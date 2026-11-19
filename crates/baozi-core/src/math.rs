@@ -200,31 +200,44 @@ impl Mat4 {
         let [xx, yy, zz, ww] = [x * x, y * y, z * z, w * w];
         let [xy, xz, yz, wx, wy, wz] = [x * y, x * z, y * z, w * x, w * y, w * z];
         let norm_squared = xx + yy + zz + ww;
-        let inv_norm = if norm_squared.is_normal() {
-            norm_squared.recip()
+        let norm_squared = if norm_squared.is_normal() {
+            norm_squared
         } else {
             f64::NAN
         };
-        let twice_inv_norm = 2.0 * inv_norm;
-        // Widened F32 products are exact. Form the numerators before applying
-        // the shared norm so equal products cancel exactly.
+        let twice_inv_norm = 2.0 * norm_squared.recip();
+        // TwoSum retains the low parts of both square sums through cancellation.
+        let two_sum = |a: f64, b: f64| {
+            let sum = a + b;
+            let virtual_b = sum - a;
+            let residual = (a - (sum - virtual_b)) + (b - virtual_b);
+            (sum, residual)
+        };
+        let diagonal = |axis_square, other_square_a, other_square_b| {
+            let (positive, positive_low) = two_sum(axis_square, ww);
+            let (negative, negative_low) = two_sum(other_square_a, other_square_b);
+            // Direct division preserves exact unit diagonals when the magnitudes match.
+            ((positive - negative) + (positive_low - negative_low)) / norm_squared
+        };
+        // Widened F32 products are exact. Off-diagonal numerators cancel
+        // equal products before applying the shared norm.
         [
             [
-                ((xx + ww) - (yy + zz)) * inv_norm * sx,
+                diagonal(xx, yy, zz) * sx,
                 (xy + wz) * twice_inv_norm * sx,
                 (xz - wy) * twice_inv_norm * sx,
                 0.0,
             ],
             [
                 (xy - wz) * twice_inv_norm * sy,
-                ((yy + ww) - (xx + zz)) * inv_norm * sy,
+                diagonal(yy, xx, zz) * sy,
                 (yz + wx) * twice_inv_norm * sy,
                 0.0,
             ],
             [
                 (xz + wy) * twice_inv_norm * sz,
                 (yz - wx) * twice_inv_norm * sz,
-                ((zz + ww) - (xx + yy)) * inv_norm * sz,
+                diagonal(zz, xx, yy) * sz,
                 0.0,
             ],
             [tx, ty, tz, 1.0],
@@ -425,6 +438,47 @@ mod tests {
             Mat4::from_trs(Vec3::ZERO, rotation, scale).cols[1],
             [0.0, 0.8, 0.6, 0.0]
         );
+
+        // A parent magnifies the rotated unit endpoint to expose the residual.
+        let t = std::f32::consts::FRAC_1_SQRT_2;
+        let tiny = f32::from_bits(0x3180_0000); // 2^-28
+        let magnification = (1_u64 << 56) as f64;
+        let [t64, tiny64] = [t, tiny].map(f64::from);
+        let endpoint = 1.0 / (2.0 * t64 * t64 + tiny64 * tiny64);
+        for axis in 0..3 {
+            for (small_component, w, expected) in [(0.0, tiny, endpoint), (tiny, 0.0, -endpoint)] {
+                let mut xyz = [t; 3];
+                xyz[(axis + 2) % 3] = small_component;
+                let [x, y, z] = xyz;
+                let rotation = Quat::from_xyzw(x, y, z, w);
+                let cols = trs_columns_f64(Vec3::ZERO, rotation, scale);
+                assert_eq!(
+                    cols[axis][axis] * magnification,
+                    expected,
+                    "axis={axis}, {rotation:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn widened_trs_preserves_exact_unit_diagonals() {
+        let magnitude = f32::from_bits(0x3f7f_ffd7);
+        let scale = Vec3::new(1.0, 1.0, 1.0);
+        let magnification = (1_u64 << 53) as f64;
+        for ([x, y, z, w], expected_diagonal) in [
+            ([-0.0, 0.0, -0.0, magnitude], [1.0; 3]),
+            ([magnitude, 0.0, 0.0, 0.0], [1.0, -1.0, -1.0]),
+            ([0.0, magnitude, 0.0, 0.0], [-1.0, 1.0, -1.0]),
+            ([0.0, 0.0, magnitude, 0.0], [-1.0, -1.0, 1.0]),
+        ] {
+            let rotation = Quat::from_xyzw(x, y, z, w);
+            let cols = trs_columns_f64(Vec3::ZERO, rotation, scale);
+            for (axis, expected) in expected_diagonal.into_iter().enumerate() {
+                let endpoint = cols[axis][axis] * magnification - expected * magnification;
+                assert_eq!(endpoint, 0.0, "axis={axis}, {rotation:?}");
+            }
+        }
     }
 
     #[test]
