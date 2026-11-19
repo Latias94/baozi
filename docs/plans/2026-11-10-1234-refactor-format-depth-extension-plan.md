@@ -2809,3 +2809,10 @@ staging bytes with identical output. The two 110-path rounds put 70 and 69
 paths within 1.2×, with seven common paths over 3×. All five RSS cases, ten
 archives and eight independent-format tests pass. U9's latency criterion stays
 open for OBJ Prepare, STL Import and small STL/PLY Extract.
+
+The [inline geometry capture qualification](../reviews/2026-11-20-inline-geometry-capture.md)
+records `cde45884`. One actual edit uses 440 fewer scratch bytes. Two reversed
+32-path rounds find no stable elapsed change. The complete 110-path rounds
+put 69 and 70 paths within 1.2×, with six paths above 3× in both rounds. All
+five RSS cases and the installed-package evidence pass. The timing criterion
+keeps U9 open.
