@@ -51,6 +51,7 @@ struct Fixture {
     owner_metadata: bool,
     point_prefix: bool,
     bad_last_normal: bool,
+    smoothing: Option<[SmoothingSurface; 2]>,
 }
 impl Fixture {
     fn lists(count: usize) -> Self {
@@ -70,10 +71,67 @@ impl Fixture {
             owner_metadata: false,
             point_prefix: false,
             bad_last_normal: false,
+            smoothing: None,
         }
     }
 }
 struct Importer(Fixture);
+
+#[derive(Clone, Copy)]
+struct SmoothingSurface {
+    topology: GeometryTopologyAuthoring<'static>,
+    indices: &'static [u32],
+    positions: &'static [f32],
+    source_vertices: &'static [u32],
+    groups: &'static [u32],
+}
+
+fn submit_smoothing(
+    context: &mut ParseContext<'_, '_>,
+    surfaces: [SmoothingSurface; 2],
+) -> ParseResult<()> {
+    let mut fields = Vec::new();
+    let primitives = std::array::from_fn::<_, 2, _>(|index| {
+        let surface = surfaces[index];
+        fields.extend([
+            GeometryAttributeAuthoring::f32(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                surface.positions,
+                Presence::Absent,
+            ),
+            GeometryAttributeAuthoring::u32(
+                AttributeSemantic::SmoothingGroup,
+                AttributeDomain::Face,
+                1,
+                surface.groups,
+            ),
+            GeometryAttributeAuthoring::u32(
+                AttributeSemantic::SmoothingVertex,
+                AttributeDomain::Vertex,
+                3,
+                surface.source_vertices,
+            ),
+        ]);
+        GeometryPrimitiveAuthoring::new(
+            surface.topology,
+            Presence::Present(surface.indices),
+            MaterialAssignment::Unspecified,
+            AuthoringRange::new(index as u32 * 3, 3),
+        )
+    });
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
+    context.submit(
+        StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
+            &meshes,
+            &primitives,
+            &mut fields,
+            &[],
+        ),
+    )
+}
+
 impl Format for Importer {
     type Options = NoFormatOptions;
 
@@ -105,6 +163,9 @@ impl Format for Importer {
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
         let f = self.0;
+        if let Some(surfaces) = f.smoothing {
+            return submit_smoothing(context, surfaces);
+        }
         let ids = if f.degenerate && f.topology != TopologyKind::TriangleList {
             [0, 1, 1, 3]
         } else {
@@ -358,6 +419,165 @@ fn targets(scene: &baozi_core::ValidatedScene) -> Vec<baozi_core::PrimitiveId> {
         .flat_map(|m| m.primitives().map(|p| p.id()))
         .collect()
 }
+
+fn corner_normals(scene: &baozi_core::ValidatedScene, index: usize) -> Vec<[f32; 3]> {
+    let primitive = scene
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .nth(index)
+        .unwrap();
+    let (domain, normals) = [
+        AttributeDomain::Corner,
+        AttributeDomain::Vertex,
+        AttributeDomain::Face,
+    ]
+    .into_iter()
+    .find_map(|domain| primitive.normals(domain).map(|normals| (domain, normals)))
+    .unwrap();
+    (0..primitive.corner_count() as usize)
+        .map(|corner| {
+            let row = match domain {
+                AttributeDomain::Corner => corner,
+                AttributeDomain::Vertex => primitive.indices().unwrap()[corner] as usize,
+                AttributeDomain::Face => corner / 3,
+            };
+            let AttributeElement::F32(value) = normals.element(row).unwrap() else {
+                panic!("F32 fixture");
+            };
+            value.try_into().unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn shared_smooth_normals_follow_lowered_strip_and_fan_surfaces() {
+    let list = SmoothingSurface {
+        topology: GeometryTopologyAuthoring::TriangleList,
+        indices: &[0, 1, 2],
+        positions: &[0., 0., 0., 1., 0., 0., 0., 1., 0.],
+        source_vertices: &[0, 0, 2, 1, 0, 2, 2, 0, 2],
+        groups: &[1],
+    };
+    let recipes = [
+        (
+            GeometryTopologyAuthoring::TriangleStrip,
+            &[0, 1, 2, 3][..],
+            [0, 1, 2, 1, 3, 2],
+        ),
+        (
+            GeometryTopologyAuthoring::TriangleFan,
+            &[0, 1, 3, 2][..],
+            [1, 2, 0, 2, 3, 0],
+        ),
+    ];
+    let options = TrianglePreparationOptions {
+        normals: Some(NormalOptions::default()),
+        ..Default::default()
+    };
+    for (topology, indices, origins) in recipes {
+        let quad = SmoothingSurface {
+            topology,
+            indices,
+            positions: &[0., 0., 0., 0., 0., 1., 1., 0., 0., 1., 0., 1.],
+            source_vertices: &[0, 0, 2, 3, 0, 2, 1, 0, 2, 4, 0, 2],
+            groups: &[1, 1],
+        };
+        for (surfaces, list_index) in [([list, quad], 0), ([quad, list], 1)] {
+            let fixture = Fixture {
+                smoothing: Some(surfaces),
+                ..Fixture::lists(2)
+            };
+            let (mut combined, _) = import(fixture).into_parts();
+            let (mut staged, _) = import(fixture).into_parts();
+            let report =
+                prepare_scene_triangles(&mut combined, options, Default::default()).unwrap();
+            let mut remaps = common::geometry(&report).remaps();
+            let remap = remaps.next().unwrap();
+            assert_eq!(remaps.len(), 0);
+            assert_eq!(remap.source_corner_origins(), origins);
+            assert_eq!(remap.source_face_triangle_offsets(), [0, 1, 2]);
+            prepare_scene_triangles(&mut staged, Default::default(), Default::default()).unwrap();
+            prepare_scene_triangles(&mut staged, options, Default::default()).unwrap();
+            for index in 0..2 {
+                assert_eq!(
+                    corner_normals(&combined, index),
+                    corner_normals(&staged, index)
+                );
+            }
+            let mixed = corner_normals(&combined, list_index)[0];
+            assert!(mixed[1] > 0.0 && mixed[2] > 0.0, "{mixed:?}");
+        }
+    }
+}
+
+#[test]
+fn sharing_a_distant_source_vertex_keeps_unrelated_local_uv_seams() {
+    let near_and_far = SmoothingSurface {
+        topology: GeometryTopologyAuthoring::TriangleList,
+        indices: &[0, 1, 2, 3, 4, 5, 0, 1, 2, 6, 7, 8],
+        positions: &[
+            0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0., 1., 1., 0., 0., 10., 0., 0.,
+            11., 0., 0., 10., 1., 0.,
+        ],
+        source_vertices: &[
+            0, 0, 2, 1, 0, 2, 2, 0, 2, 0, 0, 2, 4, 0, 2, 5, 0, 2, 6, 0, 2, 7, 0, 2, 8, 0, 2,
+        ],
+        groups: &[1, 1, 1, 1],
+    };
+    let far = SmoothingSurface {
+        topology: GeometryTopologyAuthoring::TriangleList,
+        indices: &[0, 1, 2],
+        positions: &[10., 0., 0., 10., 0., 1., 11., 0., 0.],
+        source_vertices: &[6, 0, 2, 9, 0, 2, 7, 0, 2],
+        groups: &[1],
+    };
+    let options = TrianglePreparationOptions {
+        normals: Some(NormalOptions::default()),
+        ..Default::default()
+    };
+    let fixture = Fixture {
+        smoothing: Some([near_and_far, far]),
+        ..Fixture::lists(2)
+    };
+    let (mut single, _) = import(fixture).into_parts();
+    let ids = targets(&single);
+    prepare_triangles(&mut single, &ids[..1], options, Default::default()).unwrap();
+    let local = corner_normals(&single, 0);
+    assert_eq!(
+        (local[0], local[3], local[6]),
+        ([0., 0., 1.], [0., 1., 0.], [0., 0., 1.])
+    );
+    for (far, shares) in [
+        (far, true),
+        (
+            SmoothingSurface {
+                source_vertices: &[16, 0, 2, 9, 0, 2, 17, 0, 2],
+                ..far
+            },
+            false,
+        ),
+    ] {
+        let (mut scene, _) = import(Fixture {
+            smoothing: Some([near_and_far, far]),
+            ..fixture
+        })
+        .into_parts();
+        prepare_scene_triangles(&mut scene, options, Default::default()).unwrap();
+        let combined = corner_normals(&scene, 0);
+        assert_eq!(combined[..9], local[..9]);
+        let distant = combined[9];
+        if shares {
+            let expected = std::f32::consts::FRAC_1_SQRT_2;
+            assert_eq!(distant, [0.0, expected, expected]);
+            assert_eq!(distant, corner_normals(&scene, 1)[0]);
+        } else {
+            assert_eq!(combined, local);
+        }
+    }
+}
+
 fn recipe() -> TrianglePreparationOptions {
     TrianglePreparationOptions {
         normals: Some(NormalOptions {

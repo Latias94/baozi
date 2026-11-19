@@ -274,6 +274,12 @@ rejects duplicates and stale handles, and returns an exact no-op for an unchange
 including degenerate assembly elements. Corner and Face origins transport all retained attributes,
 including sparse defaults and F64 bits; Vertex identities preserve influences and morph ordering.
 
+Smooth generation uses the effective triangle lists, including lists formed in the same call.
+Within a declared `SmoothingVertex` run, a positive smoothing group and source vertex ordinal
+share a contribution only when that pair occurs in more than one selected primitive receiving
+generated normals. Other pairs retain their primitive-local Vertex identities. Group zero stays
+face-local. Preserved authored normals remain outside the generation request.
+
 One admitted source-bound selection binds its `GeometrySelectionPlan` to the private
 `graph::construct_selected_edit` constructor. Primitive-local projected inputs feed the numeric kernels
 without intermediate Scenes. The constructor stages geometry and affected metadata mappings once,

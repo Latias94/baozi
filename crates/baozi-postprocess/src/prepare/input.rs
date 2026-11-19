@@ -4,9 +4,7 @@
 )]
 
 use super::lean::SelectionCursor;
-use super::{
-    NormalOrientation, Selection, TangentPolicy, TriangleLowering, TrianglePreparationOptions,
-};
+use super::{NormalOrientation, Selection, TangentPolicy, TrianglePreparationOptions};
 use crate::normals::input::{
     self as normals_input, GeneratedNormals, NormalInput, SharedContributions,
 };
@@ -523,12 +521,6 @@ struct SmoothingBinding<'scene> {
 
 impl<'scene> SmoothingBinding<'scene> {
     fn bind(primitive: PrimitiveRef<'scene>) -> Option<Self> {
-        if !matches!(
-            primitive.topology(),
-            TopologyKind::TriangleList | TopologyKind::Polygons
-        ) {
-            return None;
-        }
         let attribute = primitive.attribute(
             AttributeSemanticRef::SmoothingVertex,
             AttributeDomain::Vertex,
@@ -779,9 +771,12 @@ fn visit_shared_members<'scene>(
         }
         let member = run_unit(operation, || {
             let member = SmoothingBinding::bind(candidate)?;
-            let lowers = options.lowering == TriangleLowering::Lists
-                || candidate.topology() == TopologyKind::TriangleList;
-            if member.end != first.end || !lowers || candidate.face_count() == 0 {
+            if member.end != first.end
+                || !Selection::Scene
+                    .prepares(candidate.topology(), options.lowering)
+                    .unwrap_or(false)
+                || candidate.face_count() == 0
+            {
                 return None;
             }
             let normal_count = normal_fields(candidate).count();

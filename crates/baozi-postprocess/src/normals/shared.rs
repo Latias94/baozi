@@ -18,7 +18,18 @@ struct Face {
     member: usize,
     local_face: u32,
     group: u32,
+    shared_corners: u8,
     required: bool,
+}
+
+impl Face {
+    fn share(&mut self, corner: usize) {
+        self.shared_corners |= 1 << (corner % 3);
+    }
+
+    fn shares(&self, corner: usize) -> bool {
+        self.shared_corners & (1 << (corner % 3)) != 0
+    }
 }
 
 pub(crate) struct SharedContributions {
@@ -62,6 +73,7 @@ impl SharedContributions {
                             member,
                             local_face: local_face as u32,
                             group,
+                            shared_corners: 0,
                             required: false,
                         });
                     }
@@ -78,7 +90,10 @@ impl SharedContributions {
         kernel::heapsort(
             order.values_mut(),
             Action::SharedHeapStep,
-            |left, right| (key(faces.values(), left), left) < (key(faces.values(), right), right),
+            |left, right| {
+                (source_key(faces.values(), left), left)
+                    < (source_key(faces.values(), right), right)
+            },
             &mut |event| observe(operation, event),
         )
         .map_err(InputError::Kernel)?;
@@ -92,26 +107,75 @@ impl SharedContributions {
     }
 
     pub(crate) fn mark_shared(
-        &self,
+        &mut self,
         operation: &mut ActiveRuntime<'_>,
         mut mark: impl FnMut(usize),
     ) -> Result<(), InputError> {
-        let faces = self.faces.values();
-        let order = self.order.values();
+        let faces = self.faces.values_mut();
+        let order = self.order.values_mut();
         let action = Action::SharedCornerScan;
-        // Equal keys are ordered by original corner, so each member boundary is adjacent.
-        for start in (1..order.len()).step_by(action.chunk_len()) {
-            let end = start + (order.len() - start).min(action.chunk_len());
+        let mut previous = None;
+        let mut shares = false;
+        let mut any_shared = false;
+        // Original corner order puts each participating member in one consecutive range.
+        for chunk in order.chunks(action.chunk_len()) {
             run_copy_action(operation, action, || {
-                for pair in order[start - 1..end].windows(2) {
-                    let (left, right) = (pair[0], pair[1]);
-                    let (a, b) = (faces[left / 3].member, faces[right / 3].member);
-                    if a != b && key(faces, left) == key(faces, right) {
-                        mark(a);
-                        mark(b);
+                for &corner in chunk {
+                    let key = source_key(faces, corner);
+                    let face = &mut faces[corner / 3];
+                    match previous {
+                        Some((prior_key, member)) if prior_key == key => {
+                            if member != face.member {
+                                mark(member);
+                                mark(face.member);
+                                shares = true;
+                                any_shared = true;
+                            }
+                        }
+                        _ => shares = false,
                     }
+                    if shares {
+                        face.share(corner);
+                    }
+                    previous = Some((key, face.member));
                 }
             })?;
+        }
+        if !any_shared {
+            return Ok(());
+        }
+
+        let mut following = None;
+        let mut refine_local_order = false;
+        // Extend a shared key back to its first member. Other keys keep local Vertex identity.
+        for chunk in order.rchunks(action.chunk_len()) {
+            run_copy_action(operation, action, || {
+                for &corner in chunk.iter().rev() {
+                    let key = source_key(faces, corner);
+                    let face = &mut faces[corner / 3];
+                    let vertex = face.vertices[corner % 3];
+                    match following {
+                        Some((next_key, next_vertex)) if next_key == key => {
+                            refine_local_order |=
+                                !shares && face.group != 0 && vertex > next_vertex;
+                        }
+                        _ => shares = face.shares(corner),
+                    }
+                    if shares {
+                        face.share(corner);
+                    }
+                    following = Some((key, vertex));
+                }
+            })?;
+        }
+        if refine_local_order {
+            kernel::heapsort(
+                order,
+                Action::SharedHeapStep,
+                |left, right| (key(faces, left), left) < (key(faces, right), right),
+                &mut |event| observe(operation, event),
+            )
+            .map_err(InputError::Kernel)?;
         }
         Ok(())
     }
@@ -341,8 +405,18 @@ fn exact_degenerate_face<E>(cause: &kernel::Error<E>) -> Option<usize> {
     }
 }
 
-fn key(faces: &[Face], corner: usize) -> (u64, u32, usize) {
+fn source_key(faces: &[Face], corner: usize) -> (u64, u32, usize) {
     let face = &faces[corner / 3];
     let hard_face = if face.group == 0 { corner / 3 } else { 0 };
     (face.source_vertices[corner % 3], face.group, hard_face)
+}
+
+fn key(faces: &[Face], corner: usize) -> ((u64, u32, usize), u32) {
+    let face = &faces[corner / 3];
+    let local_vertex = if face.group == 0 || face.shares(corner) {
+        0
+    } else {
+        face.vertices[corner % 3]
+    };
+    (source_key(faces, corner), local_vertex)
 }
