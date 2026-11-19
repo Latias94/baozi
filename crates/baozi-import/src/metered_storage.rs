@@ -465,31 +465,51 @@ impl AccountedVec<u8> {
     /// Grows one unique acquisition allocation. A failed acquisition consumes the whole owner;
     /// no cache row or reusable source buffer needs a separately allocated replacement.
     pub(crate) fn grow_snapshot(
-        mut self,
+        self,
         required: usize,
         exec: &mut crate::store::ImportRootExecution<'_, '_>,
         dimension: crate::ImportDimension,
     ) -> Result<Self, ScopeAbortCause> {
-        const RESOURCE: &str = "asset-snapshot";
-        if required <= self.values.capacity() {
-            return Ok(self);
-        }
         let plan = GrowableCapacityPlan::for_type::<u8>(
             self.values.len(),
             self.values.capacity(),
             required,
         )
-        .map_err(|cause| capacity_plan_cause(RESOURCE, cause))?;
-        let envelope = plan.envelope_capacity() as u64;
-        exec.poll()
-            .map_err(|cause| cause.into_scope_abort_cause())?;
+        .map_err(|cause| capacity_plan_cause("asset-snapshot", cause))?;
+        self.reserve_snapshot_capacity(plan.envelope_capacity(), exec, dimension)
+    }
+
+    /// Admits one concrete byte-vector capacity. Exact readers can request their final length.
+    pub(crate) fn reserve_snapshot_capacity(
+        mut self,
+        capacity: usize,
+        exec: &mut crate::store::ImportRootExecution<'_, '_>,
+        dimension: crate::ImportDimension,
+    ) -> Result<Self, ScopeAbortCause> {
+        const RESOURCE: &str = "asset-snapshot";
+        if capacity <= self.values.capacity() {
+            return Ok(self);
+        }
+        if capacity > isize::MAX as usize {
+            return Err(capacity_plan_cause(
+                RESOURCE,
+                CapacityPlanError::AllocationTooLarge {
+                    envelope_capacity: capacity,
+                    element_size: 1,
+                },
+            ));
+        }
+        let bytes = capacity as u64;
         match &mut self.capacity {
-            Some(reservation) => exec
-                .resize(reservation, envelope)
-                .map_err(|cause| cause.into_scope_abort_cause())?,
+            Some(reservation) => {
+                exec.poll()
+                    .map_err(|cause| cause.into_scope_abort_cause())?;
+                exec.resize(reservation, bytes)
+                    .map_err(|cause| cause.into_scope_abort_cause())?;
+            }
             None => {
                 self.capacity = Some(
-                    exec.reserve(dimension, envelope)
+                    exec.reserve(dimension, bytes)
                         .map_err(|cause| cause.into_scope_abort_cause())?,
                 )
             }
@@ -497,29 +517,22 @@ impl AccountedVec<u8> {
         if fail_next_allocation() {
             return Err(ScopeAbortCause::Allocation { resource: RESOURCE });
         }
+        let additional = capacity - self.values.len();
         self.values
-            .try_reserve_exact(plan.allocator_additional())
+            .try_reserve_exact(additional)
             .map_err(|_| ScopeAbortCause::Allocation { resource: RESOURCE })?;
-        if fail_next_qualification() {
+        let actual = self.values.capacity();
+        if fail_next_qualification() || actual != capacity {
             return Err(capacity_plan_cause(
                 RESOURCE,
                 CapacityPlanError::CapacityEnvelopeViolated {
                     policy_revision: baozi_operation::CAPACITY_POLICY_REVISION,
-                    desired_capacity: plan.desired_capacity(),
-                    envelope_capacity: plan.envelope_capacity(),
-                    actual_capacity: self.values.capacity(),
+                    desired_capacity: capacity,
+                    envelope_capacity: capacity,
+                    actual_capacity: actual,
                 },
             ));
         }
-        plan.finish(self.values.len(), self.values.capacity())
-            .map_err(|cause| capacity_plan_cause(RESOURCE, cause))?;
-        exec.resize(
-            self.capacity
-                .as_mut()
-                .expect("snapshot capacity is admitted"),
-            self.values.capacity() as u64,
-        )
-        .map_err(|cause| cause.into_scope_abort_cause())?;
         Ok(self)
     }
 }

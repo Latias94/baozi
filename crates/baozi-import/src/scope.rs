@@ -3563,10 +3563,7 @@ fn read_asset_snapshot(
             usize::try_from(initial_capacity).map_err(|_| ScopeAbortCause::Allocation {
                 resource: "asset-snapshot",
             })?;
-        bytes.try_reserve_capacity(capacity, "asset-snapshot", |capacity_bytes| {
-            exec.reserve(dimension, capacity_bytes)
-                .map_err(|cause| cause.into_scope_abort_cause())
-        })?;
+        bytes = bytes.reserve_snapshot_capacity(capacity, exec, dimension)?;
     }
 
     let mut chunk = [0_u8; 16 * 1024];

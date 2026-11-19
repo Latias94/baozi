@@ -1061,50 +1061,12 @@ fn unknown_primary_lengths_do_not_invent_progress_totals() {
 
 #[cfg(feature = "format-gltf")]
 #[test]
-fn accurate_streaming_hint_imports_a_one_mib_glb_with_the_exact_length_budget() {
+fn streaming_glb_capacity_preserves_exact_lengths_around_one_mib() {
     use baozi::{
         ImportConfigOverlay, ImportRequest, ImportRequestLayer, OptionCompileLimits,
         ResourceLimitsOverlay,
     };
 
-    let mut json = br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"buffers":[{"byteLength":BIN_LENGTH}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]}"#.to_vec();
-    // The decimal BIN length has seven digits, so substituting it leaves JSON size stable.
-    let placeholder = b"BIN_LENGTH";
-    let offset = json
-        .windows(placeholder.len())
-        .position(|part| part == placeholder)
-        .unwrap();
-    json.splice(offset..offset + placeholder.len(), *b"0000000");
-    while !json.len().is_multiple_of(4) {
-        json.push(b' ');
-    }
-    let bin_length = 1024 * 1024 - 28 - json.len();
-    json[offset..offset + 7].copy_from_slice(bin_length.to_string().as_bytes());
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"glTF");
-    bytes.extend_from_slice(&2_u32.to_le_bytes());
-    bytes.extend_from_slice(&(1024_u32 * 1024).to_le_bytes());
-    bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(b"JSON");
-    bytes.extend_from_slice(&json);
-    bytes.extend_from_slice(&(bin_length as u32).to_le_bytes());
-    bytes.extend_from_slice(b"BIN\0");
-    for value in TRIANGLE.into_iter().flatten() {
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
-    bytes.resize(1024 * 1024, 0);
-    let fixture = Fixture {
-        expected: ExpectedGeometry {
-            label: "hinted GLB",
-            format: "org.baozi.gltf",
-            positions: 3,
-            indexed: false,
-            normals: false,
-        },
-        source: AssetPath::new("models/hinted.glb").unwrap(),
-        bytes: bytes.into(),
-        sidecar: None,
-    };
     let mut limits = ResourceLimitsOverlay::default();
     limits.max_live_bytes = Some(1_310_720);
     let request = ImportRequest::from_layers(
@@ -1115,11 +1077,53 @@ fn accurate_streaming_hint_imports_a_one_mib_glb_with_the_exact_length_budget() 
         .unwrap()
         .plan(&request, OptionCompileLimits::default())
         .unwrap();
-    for length in [
-        Some(AssetLength::Exact(1024 * 1024)),
-        Some(AssetLength::Hint(1024 * 1024)),
-        None,
+
+    const MIB: usize = 1024 * 1024;
+    for (byte_length, length) in [
+        (MIB - 4, Some(AssetLength::Exact((MIB - 4) as u64))),
+        (MIB, Some(AssetLength::Exact(MIB as u64))),
+        (MIB, Some(AssetLength::Hint(MIB as u64))),
+        (MIB, None),
+        (MIB + 4, Some(AssetLength::Exact((MIB + 4) as u64))),
     ] {
+        let mut json = br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"buffers":[{"byteLength":BIN_LENGTH}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]}"#.to_vec();
+        // The decimal BIN length has seven digits, so substituting it leaves JSON size stable.
+        let placeholder = b"BIN_LENGTH";
+        let offset = json
+            .windows(placeholder.len())
+            .position(|part| part == placeholder)
+            .unwrap();
+        json.splice(offset..offset + placeholder.len(), *b"0000000");
+        while !json.len().is_multiple_of(4) {
+            json.push(b' ');
+        }
+        let bin_length = byte_length - 28 - json.len();
+        json[offset..offset + 7].copy_from_slice(bin_length.to_string().as_bytes());
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"glTF");
+        bytes.extend_from_slice(&2_u32.to_le_bytes());
+        bytes.extend_from_slice(&(byte_length as u32).to_le_bytes());
+        bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(b"JSON");
+        bytes.extend_from_slice(&json);
+        bytes.extend_from_slice(&(bin_length as u32).to_le_bytes());
+        bytes.extend_from_slice(b"BIN\0");
+        for value in TRIANGLE.into_iter().flatten() {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.resize(byte_length, 0);
+        let fixture = Fixture {
+            expected: ExpectedGeometry {
+                label: "streamed GLB",
+                format: "org.baozi.gltf",
+                positions: 3,
+                indexed: false,
+                normals: false,
+            },
+            source: AssetPath::new("models/hinted.glb").unwrap(),
+            bytes: bytes.into(),
+            sidecar: None,
+        };
         let mut io = CountedAssetIo::new(&fixture);
         io.primary.length = length;
         let report = plan
@@ -1149,7 +1153,8 @@ fn accurate_streaming_hint_imports_a_one_mib_glb_with_the_exact_length_budget() 
             "streaming_glb_budget length={length:?} peak_live_bytes={}",
             report.resource_usage().peak_live_bytes()
         );
-        assert!(report.resource_usage().peak_live_bytes() < 1_310_720);
+        let peak = report.resource_usage().peak_live_bytes();
+        assert!(peak >= byte_length as u64 && peak < 1_310_720);
     }
 }
 
