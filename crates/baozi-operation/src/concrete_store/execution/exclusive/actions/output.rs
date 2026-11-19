@@ -264,14 +264,6 @@ where
     let mut context = bind_invocation_context(parts, None);
     let mut guard = InvocationRegionGuard::new(&context);
     context.checkpoint()?;
-    runtime_ledger(
-        context.parts.ordinary.failure,
-        context
-            .parts
-            .work
-            .work
-            .validate_positions([policy.work_dimension]),
-    )?;
     let actions = StoreActionExecution {
         context,
         work_position: policy.work_dimension,

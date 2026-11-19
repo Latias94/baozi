@@ -236,23 +236,8 @@ impl<
     ) -> Result<R, E> {
         let policy = self.policy;
         let parts = self.exclusive_parts().map_err(map_execution_error)?;
-        execute_store_action_parts(parts, policy, body)
+        execute_action_region(bind_invocation_context(parts, None), policy, body)
     }
-}
-
-pub(in crate::concrete_store) fn execute_store_action_parts<'op, O, PP, U, D, R, E>(
-    parts: ExclusiveOperationParts<'op, O, PP, U, D>,
-    policy: StoreExecutionPolicy,
-    body: impl for<'region> FnOnce(&mut StoreActionExecution<'region, O, PP, U, D>) -> Result<R, E>,
-) -> Result<R, E>
-where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + fmt::Debug + Send + Sync + 'static,
-    E: From<StoreRuntimeError<D>>,
-{
-    execute_action_region(bind_invocation_context(parts, None), policy, body)
 }
 
 fn execute_action_region<
@@ -272,14 +257,6 @@ where
     E: From<StoreRuntimeError<D>>,
 {
     let mut guard = InvocationRegionGuard::new(&context);
-    runtime_ledger(
-        context.parts.ordinary.failure,
-        context
-            .parts
-            .work
-            .work
-            .validate_positions([policy.work_dimension]),
-    )?;
     context
         .parts
         .ordinary
