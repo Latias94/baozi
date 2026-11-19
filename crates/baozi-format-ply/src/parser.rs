@@ -1061,11 +1061,26 @@ fn record_schema_loss(
     )
 }
 
-fn vertex_texcoord_columns(
+struct ScalarAliasColumns {
+    texcoords: [Option<usize>; 2],
+    colors: [Option<usize>; 4],
+}
+
+fn scalar_alias_columns(
     ctx: &mut ParseContext<'_, '_>,
     properties: &[Property<'_>],
-) -> ParseResult<[Option<usize>; 2]> {
-    let mut aliases = [[None; 2]; 3];
+    vertex: bool,
+) -> ParseResult<ScalarAliasColumns> {
+    let mut texcoord_aliases = [[None; 2]; 3];
+    let mut color_aliases = [[None; 4]; 2];
+    let texcoord_error = (
+        "PLY vertex texture coordinate property name appears more than once",
+        "vertex.texcoord",
+    );
+    let color_error = (
+        "PLY color property name appears more than once",
+        if vertex { "vertex.color" } else { "face.color" },
+    );
     for (index, property) in properties.iter().enumerate() {
         poll_collection(ctx, index)?;
         let Property::Scalar {
@@ -1076,33 +1091,50 @@ fn vertex_texcoord_columns(
         else {
             continue;
         };
-        let (pair, component) = match name.as_str() {
-            "s" => (0, 0),
-            "t" => (0, 1),
-            "u" => (1, 0),
-            "v" => (1, 1),
-            "texture_u" => (2, 0),
-            "texture_v" => (2, 1),
+        let (column, (message, context)) = match name.as_str() {
+            "s" if vertex => (&mut texcoord_aliases[0][0], texcoord_error),
+            "t" if vertex => (&mut texcoord_aliases[0][1], texcoord_error),
+            "u" if vertex => (&mut texcoord_aliases[1][0], texcoord_error),
+            "v" if vertex => (&mut texcoord_aliases[1][1], texcoord_error),
+            "texture_u" if vertex => (&mut texcoord_aliases[2][0], texcoord_error),
+            "texture_v" if vertex => (&mut texcoord_aliases[2][1], texcoord_error),
+            "red" => (&mut color_aliases[0][0], color_error),
+            "green" => (&mut color_aliases[0][1], color_error),
+            "blue" => (&mut color_aliases[0][2], color_error),
+            "alpha" => (&mut color_aliases[0][3], color_error),
+            "r" => (&mut color_aliases[1][0], color_error),
+            "g" => (&mut color_aliases[1][1], color_error),
+            "b" => (&mut color_aliases[1][2], color_error),
+            "a" => (&mut color_aliases[1][3], color_error),
             _ => continue,
         };
-        if aliases[pair][component].replace(index).is_some() {
+        if column.replace(index).is_some() {
             return Err(ctx.format_failure(
-                PlyFailure::new(
-                    PlyFailureCode::InvalidSchema,
-                    "PLY vertex texture coordinate property name appears more than once",
-                )
-                .with_context("vertex.texcoord")
-                .at_byte(source_location.byte_range().start()),
+                PlyFailure::new(PlyFailureCode::InvalidSchema, message)
+                    .with_context(context)
+                    .at_byte(source_location.byte_range().start()),
             ));
         }
     }
-    if let Some(pair) = aliases.iter().find(|pair| pair.iter().all(Option::is_some)) {
-        return Ok(*pair);
-    }
-    Ok([
-        aliases.iter().find_map(|pair| pair[0]),
-        aliases.iter().find_map(|pair| pair[1]),
-    ])
+    let texcoords = texcoord_aliases
+        .iter()
+        .find(|pair| pair.iter().all(Option::is_some))
+        .copied()
+        .unwrap_or_else(|| {
+            [
+                texcoord_aliases.iter().find_map(|pair| pair[0]),
+                texcoord_aliases.iter().find_map(|pair| pair[1]),
+            ]
+        });
+    let [long, short] = color_aliases;
+    // RGB selects the preferred spelling. Alpha is optional and can use either spelling.
+    let (primary, fallback) = if long[..3].contains(&None) && !short[..3].contains(&None) {
+        (short, long)
+    } else {
+        (long, short)
+    };
+    let colors = std::array::from_fn(|lane| primary[lane].or(fallback[lane]));
+    Ok(ScalarAliasColumns { texcoords, colors })
 }
 
 fn element_property_profile(
@@ -1112,13 +1144,11 @@ fn element_property_profile(
 ) -> ParseResult<ElementPropertyProfile> {
     let mut profile = ElementPropertyProfile::default();
     let mut normal_components = [false; 3];
-    let mut color_components = [false; 4];
     let vertex = domain == AttributeDomain::Vertex;
-    let texcoord_columns = if vertex {
-        vertex_texcoord_columns(ctx, element.properties.as_slice())?
-    } else {
-        [None; 2]
-    };
+    let ScalarAliasColumns {
+        texcoords: texcoord_columns,
+        colors: color_columns,
+    } = scalar_alias_columns(ctx, element.properties.as_slice(), vertex)?;
     for (property_index, property) in element.properties.as_mut_slice().iter_mut().enumerate() {
         poll_collection(ctx, property_index)?;
         match property {
@@ -1132,10 +1162,10 @@ fn element_property_profile(
                     "nx" => ScalarTarget::Normal(0),
                     "ny" => ScalarTarget::Normal(1),
                     "nz" => ScalarTarget::Normal(2),
-                    "red" | "r" => ScalarTarget::Color(0),
-                    "green" | "g" => ScalarTarget::Color(1),
-                    "blue" | "b" => ScalarTarget::Color(2),
-                    "alpha" | "a" => ScalarTarget::Color(3),
+                    _ if color_columns[0] == Some(property_index) => ScalarTarget::Color(0),
+                    _ if color_columns[1] == Some(property_index) => ScalarTarget::Color(1),
+                    _ if color_columns[2] == Some(property_index) => ScalarTarget::Color(2),
+                    _ if color_columns[3] == Some(property_index) => ScalarTarget::Color(3),
                     _ if texcoord_columns[0] == Some(property_index) => ScalarTarget::Texcoord(0),
                     _ if texcoord_columns[1] == Some(property_index) => ScalarTarget::Texcoord(1),
                     _ => ScalarTarget::Custom(profile.custom_scalar_count),
@@ -1151,8 +1181,7 @@ fn element_property_profile(
                     ScalarTarget::Texcoord(_) => {
                         profile.texcoord_width = profile.texcoord_width.with_component(*ty);
                     }
-                    ScalarTarget::Color(component) => {
-                        color_components[component] = true;
+                    ScalarTarget::Color(_) => {
                         if *ty == ScalarType::F64 {
                             profile.color_width = GeometryScalarWidth::F64;
                         }
@@ -1186,7 +1215,7 @@ fn element_property_profile(
         }
     }
     profile.channels.normals = normal_components.into_iter().all(|present| present);
-    profile.channels.colors = color_components[..3].iter().all(|&present| present);
+    profile.channels.colors = color_columns[..3].iter().all(Option::is_some);
     if vertex {
         profile.channels.texcoords = texcoord_columns.into_iter().all(|column| column.is_some());
     }

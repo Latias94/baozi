@@ -137,16 +137,28 @@ The color profile and custom scalar mappings remain independent of geometry widt
 
 ## Accepted Color Profile
 
-Baozi's PLY color profile interprets unsigned `uchar`/`uint8`, `ushort`/`uint16`, and `uint`/`uint32`
-channels as full-range normalized values. It divides by 255, 65535, or 4294967295 in F64, then
-rounds once to canonical F32. This explicitly defined numeric mapping applies to alpha as well as
-RGB; it does not infer a transfer function or promise a universal convention for every PLY producer.
+The header binds Color set 0 independently for Vertex and Face. A complete `red/green/blue`
+group has priority over a complete `r/g/b` group. If neither group is complete, each RGB lane
+uses its long spelling when present and its short spelling otherwise. Alpha uses the preferred
+group's spelling when present and falls back to the other spelling, with `alpha` preferred for
+mixed RGB. If both alpha names are absent, alpha defaults to one. An incomplete RGB selection
+follows the partial-color loss rule below. Column order has no effect on these choices.
 
-`float`/`float32` and `double`/`float64` channels must be finite and within `[0,1]` in their declared
-source type. Values outside that interval are rejected, never saturated. Signed integer colors are
-rejected because this profile defines no signed-color dialect. Missing alpha defaults to one.
+Unselected scalar aliases are retained in their source domain as ordinary custom attributes
+with their exact `ply:` names and storage based on the declared scalar types. They count toward
+the same attribute stream and cell limits as other custom scalars. Repeating the same scalar
+color property name within a domain is a schema error.
 
-Vertex and Face RGBA streams each select their storage from the declared color components:
+Baozi's PLY color profile interprets selected unsigned `uchar`/`uint8`, `ushort`/`uint16`, and
+`uint`/`uint32` channels as full-range normalized values. It divides by 255, 65535, or 4294967295
+in F64, then rounds once to canonical F32. This numeric mapping applies to RGB and alpha. The
+profile leaves the transfer function unspecified.
+
+Selected `float`/`float32` and `double`/`float64` channels must be finite and within `[0,1]` in
+their declared source type. Values outside that interval are rejected. Signed integer colors are
+rejected because this profile defines no signed-color dialect.
+
+Vertex and Face RGBA streams each select their storage from the bound color columns:
 
 - Any double component, including alpha, selects F64 RGBA. Double values retain their parsed bits;
   F32 components widen exactly. Values such as 0.1, adjacent doubles, subnormals, and signed zero
@@ -158,9 +170,9 @@ Vertex and Face RGBA streams each select their storage from the declared color c
 
 ASCII decimal parsing first rounds to the declared source type. Custom scalar fields retain their
 independent width and integer contracts. `crates/baozi-format-ply/tests/colors.rs` covers both color
-domains, RGB/RGBA, mixed component declarations, integer normalization, and literal scalar bits
-across all three encodings. The joined facade case also checks F64 color retention through explicit
-triangulation and draw sampling.
+domains, alias priority and fallback, RGB/RGBA, mixed component declarations, integer normalization,
+and literal scalar bits across all three encodings. The joined facade case also checks F64 color
+retention through explicit triangulation and draw sampling.
 
 ## Unsupported Fields and Loss Authority
 
