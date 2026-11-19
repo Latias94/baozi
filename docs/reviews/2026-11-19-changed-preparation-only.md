@@ -72,10 +72,9 @@ Frozen full-workspace nextest passes **3,059/six existing skips**, run
 `7d3f65b8-fdb5-4de4-a82f-8bfbde0a40a3`. All ten final steps pass: both capacity
 regressions, workspace tests, **32 doctests**, strict workspace and Assets Clippy,
 Assets **159/one skip**, Scene **10**, fuzz library **16**, all fuzz-bin checks
-and formatting. All 1,080 frozen inputs remain unchanged. No ordinary latency
-improvement, new full110/RSS qualification or
-new package result is claimed yet. The last complete measurements remain on
-the baseline. Parent U9 and the original timing goal stay active.
+and formatting. All 1,080 frozen inputs remain unchanged. These broad checks
+precede the three-file Core count deletion, which has its own affected
+qualification below. Parent U9 and the original timing goal stay active.
 
 ## First paired timing and final count cleanup
 
@@ -114,12 +113,73 @@ getter, without changing Core's real field, reconstruction, metadata or remap
 facts. Final Core/Postprocess nextest passes **1,154/six existing skips**, run
 `34ea2f3c-7311-452e-878d-c5d446ab43d2`; strict all-target/all-feature Core/
 Postprocess Clippy and formatting pass. Only those three Rust files differ from
-the broad qualified source. A separately identified final ordinary comparison is still required;
-neither the smaller result nor the measured capacity reduction proves it will
-remove the no-op regression.
+the broad qualified source. Final runtime is `a667a919`, executable
+`05cf908cdc65425b249578cb38194cc85a51fc956dc6f335e50f571718439981`.
+The [final reversed pair](2026-11-19-changed-preparation-final-paired.csv) again
+has **zero repeated gains and one repeated regression**. OBJ1 Prepare measures
+reference27.6045/29.1045 versus candidate27.6460/31.1040 us; neither difference
+exceeds both IQRs. Grid128 no-op is reference1.6670/1.6250 versus
+candidate2.0625/2.0830 us, still beyond both IQRs. Deleting the duplicate count
+does not remove that regression. Its cause remains unresolved after the bounded
+export failure; no inline/layout/PGO rescue is introduced. The retained change
+removes demonstrated unnecessary storage, with that latency cost explicit.
+
+## Final complete qualification
+
+All1,080 qualification inputs and603 ordinary inputs match exact runtime commit
+blobs. Ten current actual archives match618 Rust members and ten READMEs.
+Twelve extracted-package configurations execute, independent-format tests pass
+eight and direct glTF passes eight/one existing ignore. Final-source hashes
+remain unchanged around the actual package, ordinary and RSS commands.
+
+Both complete14-case/110-path rounds pass every original model/precision oracle,
+twenty successful fresh retained children per engine/path after three excluded
+warmups. All agents, builds and other task collectors are closed before timing.
+Assimp6.0.6 remains pinned at `a79ff6bbce54d3e01186a918dc6374ed55317426`, with
+its distinct F64 PLY control. The [220-row final export](2026-11-19-changed-preparation-final-complete.csv)
+records absolute nanoseconds, IQRs and ratios for every path. These complete
+campaigns are current-source observations, not additional before/after pairs.
+
+| Original memory endpoint | Baozi us, R1 / R2 | Assimp us, R1 / R2 | Ratio, R1 / R2 |
+| --- | ---: | ---: | ---: |
+| OBJ1 Prepare | 28.0625 / 30.0420 | 4.7080 / 5.1880 | 5.961 / 5.791 |
+| STL1 Import | 59.0205 / 59.7915 | 14.6250 / 15.2500 | 4.036 / 3.921 |
+| GLB32 Import | 242.2505 / 250.4585 | 152.6040 / 157.7500 | 1.587 / 1.588 |
+| Grid128 Pipeline | 10,040.4375 / 10,134.1040 | 8,526.4165 / 8,584.2495 | 1.178 / 1.181 |
+| OBJ16384 Extract | 42.1045 / 40.7500 | 178.5835 / 172.8750 | 0.236 / 0.236 |
+
+Baozi is faster on57/56 paths and within1.2x on65/66. Forty-five/44 paths exceed
+1.2x,44 repeating; five exceed3x in each round, four repeating. Repeated
+failures are OBJ1 Prepare file/memory, STL1 Import memory and F64 PLY Prepare
+memory. OBJ1 file is28.8330/28.0830 versus4.5415/4.8540 us. The tiny F64 PLY
+no-op is1.1460/1.0625 versus0.3750/0.3540 us, with ratios3.056/3.0014; it is
+retained as a failure rather than rounded below the threshold. Grid2 Prepare
+memory exceeds3x only in round one; its file path exceeds3x only in round two.
+
+The five [same-method Darwin whole-child RSS medians](2026-11-19-changed-preparation-final-rss.csv)
+all remain below3x, with three successful children per engine/case:
+
+| Pipeline memory case | Baozi bytes | Assimp bytes | Ratio |
+| --- | ---: | ---: | ---: |
+| OBJ16384 | 15,646,720 | 26,886,144 | 0.582 |
+| Grid128 | 25,526,272 | 38,076,416 | 0.670 |
+| GLB32 | 4,882,432 | 3,047,424 | 1.602 |
+| F64 PLY | 3,817,472 | 4,472,832 | 0.853 |
+| STL1024 | 3,932,160 | 2,818,048 | 1.395 |
+
+GLB32/STL1024 remain above the1.2x aspiration. These process observations do not
+replace the independent sparse-edit capacity result. Product/extension and
+current package qualification are present, but the original timing goal remains
+active with the four repeated failures and unresolved no-op regression.
 
 Machine-local evidence under `target/review/format-depth-execution` uses prefix
 `changed-preparation-only-20261119`: `red.log`/`red.json`,
 `storage-green.log`, `storage-summary.json`, `focused-verification.json`,
 `integrated-source-freeze.json` and completed `final-verification.json`.
 The independent retained-release red receipts use `retained-retirement-20261119-red`.
+Final measurements/package/source receipts use `changed-preparation-final-20261119`,
+including `qualification-sequence.json`, `committed-source-association.json`,
+`ordinary-summary.json`, `complete-summary.json`, `final-rss-summary.json` and
+`archive-source-verification.json`. The failed no-op trace export uses
+`changed-only-noop-20261119-attempt.json`; its incomplete export is not timing
+or native-instruction evidence.

@@ -71,3 +71,16 @@ and must receive its own ordinary comparison. Do not silently relabel the first
 candidate or discard the regression. Final Core/Postprocess 1,154/six skips,
 strict all-target/all-feature checks and formatting pass after the three-file
 count removal. That does not replace final elapsed observations.
+
+Final runtime `a667a919` / binary `05cf908c` completes its own reversed32 pair,
+ten exact archives/618 Rust members plus twelve extracted configurations, two
+complete110 rounds and five RSS cases. The reversed pair remains0 gains/1
+Grid128 no-op regression beyond both IQRs; removing the count duplicate does
+not repair it. Current complete medians reach65/66 paths within1.2x, with5/5
+above3x and4 repeated. All five RSS ratios remain below3x. The final capacity
+recheck remains1,020 live/740 staging bytes. The
+[report](../reviews/2026-11-19-changed-preparation-only.md) records every failing
+path and both versioned paired exports. The representation cut is retained for
+its demonstrated storage/ownership correction, with no elapsed gain claim.
+Parent U9 and the original timing goal remain active; the no-op regression's
+specific elapsed cause remains unresolved.

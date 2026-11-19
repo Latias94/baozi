@@ -2749,5 +2749,12 @@ The new 128 KiB regression fails on the baseline and passes after the cut.
 An independently reproduced retained-release retirement defect is fixed in
 `b51dbf85`. The combined source passes workspace3,059/six skips,32 docs, strict
 workspace/Assets checks, Assets159/one skip, Scene10, fuzz16/all bins and fmt.
-Paired timing and final current-source package/110/RSS observations remain
-pending; the prior complete evidence retains its `1a2b82f9` source identity.
+Final runtime `a667a919` removes the duplicate Core selection-count summary
+after its only production consumer moves. Affected Core/Postprocess1,154/six
+skips and strict checks pass. The [final source report](../reviews/2026-11-19-changed-preparation-only.md)
+now qualifies ten exact archives/618 members, twelve package configurations,
+two complete110 rounds and five RSS cases. The reversed32 pair has0 repeated
+gains and1 unresolved Grid128 no-op regression; the storage benefit is not
+called a latency repair. Complete rounds reach65/66 paths within1.2x, with5/5
+above3x and4 repeated; all5RSS remain below3x. Original timing completion and
+parent U9 remain open with every failure retained.

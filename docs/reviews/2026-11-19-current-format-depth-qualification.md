@@ -1,5 +1,9 @@
 # Current format-depth qualification
 
+The [changed-only preparation follow-up](2026-11-19-changed-preparation-only.md)
+now owns the final source's full timing/RSS/archive qualification at `a667a919`.
+This report retains its original `1a2b82f9` source and observations.
+
 Runtime `1a2b82f93c2071c95a9c8e12035477ef5677032f` integrates the shared
 source-progress simplification, the independent review's ownership/correctness
 repairs, published-glTF admission corrections and authored/effective rotation
