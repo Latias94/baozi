@@ -67,11 +67,10 @@ impl SegmentKey {
         matches!(
             self.kind,
             PrimitiveKind::Triangles | PrimitiveKind::Polygons
-        ) && self
-            == Self {
-                texcoord_lanes: self.texcoord_lanes,
-                ..other
-            }
+        ) && self.object == other.object
+            && self.kind == other.kind
+            && self.material == other.material
+            && self.texcoord == other.texcoord
     }
 }
 
@@ -908,7 +907,7 @@ pub(crate) fn scene_from_parsed<'session>(
                 && let Some(segment) = current.take()
             {
                 let record = chunk * 64 + offset;
-                // Inspect each width run once, even if it has too few positive partitions.
+                // Inspect each smoothing run once, even if it has too few positive partitions.
                 if record > inspected_until && segment.key.shares_smoothing_run(key) {
                     (inspected_until, shared_end) = smoothing::inspect_run(
                         context,

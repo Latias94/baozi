@@ -12,7 +12,7 @@ pub(super) struct Mapping<'session> {
     pub(super) rows: VertexRows<'session>,
 }
 
-/// Called at the first width split. Returns the exclusive record and mesh-local primitive ends.
+/// Called at the first partition split within a smoothing run. Returns its exclusive ends.
 pub(super) fn inspect_run(
     context: &mut ParseContext<'_, '_>,
     records: &[PrimitiveRecord],

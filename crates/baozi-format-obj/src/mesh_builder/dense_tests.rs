@@ -335,6 +335,52 @@ fn width_split_maps_preserve_source_ordinals_in_both_position_remaps() {
 }
 
 #[test]
+fn normal_presence_splits_keep_source_ordinals_and_corner_layouts() {
+    for (texcoord, lanes, uv) in [(1, 2, &[-0.0, 0.25][..]), (2, 3, &[-0.0, 0.25, -0.0])] {
+        let document = format!(
+            "{WIDTH_SPLIT_HEADER}v -1 0 0\nvn -0 1 -0\ns 1\n\
+             f 3/1 1/1 2/1\n\
+             f 5/{texcoord}/1 1/{texcoord}/1 3/{texcoord}/1\n\
+             f 5/{texcoord}/1 4/{texcoord}/1 6/{texcoord}/1\n"
+        );
+        let report = read(document.as_bytes(), None, CancellationToken::new()).unwrap();
+        assert!(report.loss_evidence().is_empty());
+        let mut primitives = report.scene().meshes().next().unwrap().primitives();
+        assert_eq!(primitives.len(), 2);
+        let without_normals = primitives.next().unwrap();
+        let with_normals = primitives.next().unwrap();
+        assert_eq!(without_normals.indices(), Some(&[0, 1, 2][..]));
+        assert_eq!(with_normals.indices(), Some(&[0, 1, 2, 0, 3, 4][..]));
+        assert_eq!(
+            smoothing_vertices(without_normals).unwrap(),
+            [[2, 0, 2], [0, 0, 2], [1, 0, 2]],
+        );
+        assert_eq!(
+            smoothing_vertices(with_normals).unwrap(),
+            [[4, 0, 2], [0, 0, 2], [2, 0, 2], [3, 0, 2], [5, 0, 2]],
+        );
+        assert!(without_normals.normals(AttributeDomain::Corner).is_none());
+        assert_corner_f32(
+            with_normals.normals(AttributeDomain::Corner).unwrap(),
+            3,
+            &[-0.0, 1.0, -0.0].repeat(6),
+        );
+        assert_corner_f32(
+            without_normals
+                .texcoords(0, AttributeDomain::Corner)
+                .unwrap(),
+            2,
+            &[-0.0, 0.25].repeat(3),
+        );
+        assert_corner_f32(
+            with_normals.texcoords(0, AttributeDomain::Corner).unwrap(),
+            lanes,
+            &uv.repeat(6),
+        );
+    }
+}
+
+#[test]
 fn shared_width_run_can_skip_hard_partitions_and_stops_at_material_changes() {
     let document = format!(
         "{WIDTH_SPLIT_HEADER}s 1\nf 3/1 1/1 2/1\ns off\nf 3/2 5/2 1/2\n\

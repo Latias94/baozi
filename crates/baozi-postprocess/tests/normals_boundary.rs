@@ -138,6 +138,45 @@ fn smooth_obj_uv_width_partitions_match_all_twelve_unpartitioned_corners() {
 }
 
 #[test]
+fn obj_replacement_smooths_across_an_authored_normal_boundary() {
+    let header = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n\
+        vt 0 0\nvt 1 0\nvt 0 1\nvt 0 0 0\nvt 1 0 0\nvt 0 1 0\n\
+        vn 0 0 1\ns 1\n";
+    let both = format!("{header}f 1/1/1 2/2/1 3/3/1\nf 1/4/1 4/5/1 2/6/1\n");
+    let one = format!("{header}f 1/1 2/2 3/3\nf 1/4/1 4/5/1 2/6/1\n");
+    let replace = TrianglePreparationOptions {
+        normals: Some(NormalOptions {
+            mode: NormalMode::Smooth,
+            existing: ExistingNormals::Replace,
+        }),
+        ..Default::default()
+    };
+    let [mut both, mut one, mut preserve] = [both.as_bytes(), one.as_bytes(), one.as_bytes()]
+        .map(|bytes| import_obj(bytes).into_parts().0);
+    for scene in [&mut both, &mut one] {
+        prepare_scene_triangles(scene, replace, Default::default()).unwrap();
+    }
+    let expected: Vec<_> = last_mesh_primitives(&both)
+        .flat_map(corner_normals)
+        .collect();
+    let actual: Vec<_> = last_mesh_primitives(&one)
+        .flat_map(corner_normals)
+        .collect();
+    assert_eq!(actual, expected);
+    let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+    assert_eq!(actual[0], [0.0, diagonal, diagonal]);
+    assert_eq!(actual[0], actual[3]);
+
+    let report =
+        prepare_scene_triangles(&mut preserve, smooth_options(), Default::default()).unwrap();
+    assert_eq!(common::geometry(&report).field_effects().normal_writes, 1);
+    let normals: Vec<_> = last_mesh_primitives(&preserve)
+        .flat_map(corner_normals)
+        .collect();
+    assert_eq!(normals, [[0.0, 0.0, 1.0]; 6]);
+}
+
+#[test]
 fn obj_zero_groups_stay_hard_with_or_without_shared_participants() {
     let mut hard = tetrahedron([2, 3, 2, 3], ["off"; 4]);
     prepare_scene_triangles(&mut hard, smooth_options(), PostProcessControl::default()).unwrap();
