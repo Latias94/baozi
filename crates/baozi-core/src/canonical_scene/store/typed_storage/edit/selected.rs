@@ -253,7 +253,11 @@ impl<'a> GeometrySelectionPlan<'a> {
             }
             let remap_fields = edit.origins.is_some();
             let mut duplicate_dependencies = false;
-            for (local, attribute) in primitive.primary().attributes().iter().enumerate() {
+            let spatial = primitive
+                .position()
+                .into_iter()
+                .chain(primitive.primary().attributes());
+            for (local, attribute) in spatial.enumerate() {
                 duplicate_dependencies |= control
                     .run_unit(|| {
                         mapping.primary_changed |= remap_fields
@@ -719,7 +723,6 @@ enum AttributeOutput<'a> {
 
 struct AttributeOutputs<'a> {
     source: std::slice::Iter<'a, StoredAttribute>,
-    current: Option<&'a StoredAttribute>,
     normal: Option<AttributeDomain>,
     tangent: bool,
     remove_normals: bool,
@@ -728,11 +731,8 @@ struct AttributeOutputs<'a> {
 
 impl<'a> AttributeOutputs<'a> {
     fn new(source: &'a [StoredAttribute], edit: &SceneGeometryReplacement) -> Self {
-        let mut source = source.iter();
-        let current = source.next();
         Self {
-            source,
-            current,
+            source: source.iter(),
             normal: edit.normals.as_ref().map(|_| edit.normal_domain),
             tangent: edit.tangents.is_some(),
             remove_normals: edit.normals.is_some(),
@@ -745,23 +745,10 @@ impl<'a> Iterator for AttributeOutputs<'a> {
     type Item = AttributeOutput<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            let Some(attribute) = self.current else {
-                return self.normal.take().map(AttributeOutput::Normal).or_else(|| {
-                    std::mem::take(&mut self.tangent).then_some(AttributeOutput::Tangent)
-                });
-            };
-            if attribute.semantic != Semantic::Position
-                && let Some(domain) = self.normal.take()
-            {
-                return Some(AttributeOutput::Normal(domain));
-            }
-            if !matches!(attribute.semantic, Semantic::Position | Semantic::Normal)
-                && std::mem::take(&mut self.tangent)
-            {
-                return Some(AttributeOutput::Tangent);
-            }
-            self.current = self.source.next();
+        if let Some(domain) = self.normal.take() {
+            return Some(AttributeOutput::Normal(domain));
+        }
+        for attribute in self.source.by_ref() {
             if self.remove_normals && attribute.semantic == Semantic::Normal
                 || self.remove_tangents && attribute.semantic == Semantic::Tangent
             {
@@ -769,6 +756,7 @@ impl<'a> Iterator for AttributeOutputs<'a> {
             }
             return Some(AttributeOutput::Source(attribute));
         }
+        std::mem::take(&mut self.tangent).then_some(AttributeOutput::Tangent)
     }
 }
 
@@ -787,19 +775,17 @@ fn plan_local<C: TypedStorageBuildControl>(
         + usize::from(removes_tangent);
     let added = usize::from(mapping.generated_normal) + usize::from(mapping.generated_tangent);
     mapping.primary_changed |= added != 0 || removed != 0;
-    // Primary fields are ordered Position, Normal, Tangent. A generated field replaces
-    // at most one authored field in the plan, and a generated Tangent always ends this block.
+    // Position precedes the primary block in logical order, with generated Normal first
+    // in that block and generated Tangent last. Each replaces at most one authored field.
+    let has_position = source.position().is_some();
     mapping.primary_output_count = attributes.len() - removed + added;
-    mapping.output_count = mapping.primary_output_count;
+    mapping.output_count = usize::from(has_position) + mapping.primary_output_count;
     if mapping.generated_normal {
-        mapping.output_normal =
-            Some(u32::from(attributes.first().is_some_and(|attribute| {
-                attribute.semantic == Semantic::Position
-            })));
+        mapping.output_normal = Some(u32::from(has_position));
     }
     if mapping.generated_tangent {
         mapping.output_tangent =
-            Some(u32::try_from(mapping.primary_output_count - 1).map_err(|_| overflow())?);
+            Some(u32::try_from(mapping.output_count - 1).map_err(|_| overflow())?);
     }
     if let Some(secondary) = source.secondary() {
         let attributes = secondary.as_ref().attributes();

@@ -555,7 +555,15 @@ impl PrimitiveFacts {
         local: usize,
     ) -> Option<(&StoredAttribute, &[u8])> {
         let attribute = self.attributes.get(local)?;
-        let names = &self.names[usize::from(local >= self.primary_count)];
+        let position_count = usize::from(
+            self.attributes
+                .first()
+                .is_some_and(|attribute| attribute.semantic == StoredAttributeSemantic::Position),
+        );
+        if local < position_count {
+            return Some((attribute, &[]));
+        }
+        let names = &self.names[usize::from(local - position_count >= self.primary_count)];
         Some((attribute, names))
     }
 
@@ -950,14 +958,16 @@ impl GeometryFixtures {
         names: Vec<u8>,
     ) -> StoredPrimitive {
         let topology = self.topology(row.vertex_count, indices, polygon_sizes);
+        let position = attributes
+            .first()
+            .is_some_and(|attribute| attribute.semantic == StoredAttributeSemantic::Position)
+            .then(|| attributes.remove(0));
         let primary_count = attributes
             .iter()
             .take_while(|attribute| {
                 matches!(
                     attribute.semantic,
-                    StoredAttributeSemantic::Position
-                        | StoredAttributeSemantic::Normal
-                        | StoredAttributeSemantic::Tangent
+                    StoredAttributeSemantic::Normal | StoredAttributeSemantic::Tangent
                 )
             })
             .count();
@@ -991,6 +1001,7 @@ impl GeometryFixtures {
         StoredPrimitive::new::<Infallible>(
             row,
             topology,
+            position,
             StoredAttributeBlock::new(attributes, primary_names),
             secondary,
         )
@@ -1099,7 +1110,8 @@ impl GeometryFixtures {
                                 >(row_plan)
                                 .unwrap();
                                 for source in data.primitives {
-                                    let (row, topology, primary, secondary) = source.into_parts();
+                                    let (row, topology, position, primary, secondary) =
+                                        source.into_parts();
                                     let (source_attributes, names) = primary.into_parts();
                                     let plan =
                                         capacity::<StoredAttribute>(source_attributes.len() as u64)
@@ -1129,6 +1141,7 @@ impl GeometryFixtures {
                                                 let primitive = StoredPrimitive::new::<Infallible>(
                                                     row,
                                                     topology,
+                                                    position,
                                                     StoredAttributeBlock::new(attributes, names),
                                                     secondary,
                                                 )

@@ -886,7 +886,7 @@ fn face_normals_convert_in_place_order_while_secondary_face_fields_share_their_b
         assert_relations(&source);
         let (output, source) = converted(source, reflected());
         let primitive = &output.primitives()[0];
-        assert_eq!(primitive.primary().attributes().len(), 2);
+        assert_eq!(primitive.primary().attributes().len(), 1);
         assert_eq!(primitive.attributes().len(), 4);
         assert_eq!(primitive.indices(), Some(&[0, 2, 1, 3, 5, 4][..]));
         assert_ne!(
@@ -1634,11 +1634,11 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
     .unwrap();
     let facts = geometry_facts(&source);
     let plan = GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
-    let mut operation = fixture_operation_with_work(55);
+    let mut operation = fixture_operation_with_work(54);
     let changes = operation
         .with_output_execution(|execution| {
             let changes = execution.with_output_storage(|storage| plan.retain(storage))?;
-            assert_eq!(execution.consumed_work()?, 54);
+            assert_eq!(execution.consumed_work()?, 53);
             Ok::<_, GeometryEditBuildError<Dimension>>(changes)
         })
         .unwrap();
@@ -1917,7 +1917,7 @@ fn unit_only_conversion_shares_numeric_fields_and_preserves_topology_after_facts
         std::ptr::from_ref(&actual.primitives()[0]) as usize,
         source.primitives_backing
     );
-    assert_ne!(
+    assert_eq!(
         actual.primitives()[0].field_backings()[0],
         source.primitives()[0].fields_backing[0]
     );

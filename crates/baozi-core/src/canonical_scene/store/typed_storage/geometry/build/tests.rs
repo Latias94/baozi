@@ -156,8 +156,8 @@ fn explicit_references_alias_numeric_payloads_across_unique_attribute_blocks() {
     );
     let first = &geometry.primitives()[0];
     let second = &geometry.primitives()[1];
-    assert_eq!(first.primary().attributes().len(), 2);
-    assert_eq!(second.primary().attributes().len(), 2);
+    assert_eq!(first.primary().attributes().len(), 1);
+    assert_eq!(second.primary().attributes().len(), 1);
     for backing in [0, 2] {
         assert_ne!(
             first.field_backings()[backing],
@@ -694,11 +694,15 @@ fn fresh_primitive_owners_keep_names_and_descriptors_local() {
     assert_eq!(second.attributes().len(), 2);
     let first_backings = first.field_backings();
     let second_backings = second.field_backings();
-    for backing in [0, 2, 3] {
+    for backing in [2, 3] {
         assert_ne!(first_backings[backing], second_backings[backing]);
     }
+    assert!(!std::ptr::eq(
+        first.position().unwrap(),
+        second.position().unwrap(),
+    ));
     for primitive in [first, second] {
-        assert_eq!(primitive.primary().attributes().len(), 1);
+        assert!(primitive.primary().attributes().is_empty());
         assert!(primitive.primary().names().is_empty());
         assert!(primitive.primary().names_owner().is_none());
         let secondary = primitive.secondary().unwrap().as_ref();

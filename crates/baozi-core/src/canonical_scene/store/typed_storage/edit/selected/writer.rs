@@ -94,6 +94,7 @@ where
     }
     Ok(storage.execution().run_unit(|| PrimitiveFieldChanges {
         row,
+        position: None,
         primary,
         secondary,
         topology,

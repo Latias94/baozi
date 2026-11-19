@@ -71,24 +71,33 @@ impl std::fmt::Debug for StoredAttributeBlock {
     }
 }
 
-/// Canonical total-local order over two independently backed descriptor slices.
+/// Canonical local order over Position and the two descriptor slices.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct PrimitiveAttributes<'a> {
+    position: Option<&'a StoredAttribute>,
     primary: &'a [StoredAttribute],
     secondary: &'a [StoredAttribute],
 }
 
 impl<'a> PrimitiveAttributes<'a> {
-    pub(super) fn new(primary: &'a [StoredAttribute], secondary: &'a [StoredAttribute]) -> Self {
-        Self { primary, secondary }
+    pub(super) fn new(
+        position: Option<&'a StoredAttribute>,
+        primary: &'a [StoredAttribute],
+        secondary: &'a [StoredAttribute],
+    ) -> Self {
+        Self {
+            position,
+            primary,
+            secondary,
+        }
     }
 
     pub(in crate::canonical_scene::store) fn len(&self) -> usize {
-        self.primary.len() + self.secondary.len()
+        usize::from(self.position.is_some()) + self.primary.len() + self.secondary.len()
     }
 
     pub(in crate::canonical_scene::store) fn is_empty(&self) -> bool {
-        self.primary.is_empty() && self.secondary.is_empty()
+        self.position.is_none() && self.primary.is_empty() && self.secondary.is_empty()
     }
 
     /// The descriptor borrows its source storage independently of this temporary view.
@@ -96,6 +105,14 @@ impl<'a> PrimitiveAttributes<'a> {
         &self,
         local: usize,
     ) -> Option<&'a StoredAttribute> {
+        let local = if let Some(position) = self.position {
+            if local == 0 {
+                return Some(position);
+            }
+            local - 1
+        } else {
+            local
+        };
         if local < self.primary.len() {
             self.primary.get(local)
         } else {
@@ -105,6 +122,7 @@ impl<'a> PrimitiveAttributes<'a> {
 
     pub(in crate::canonical_scene::store) fn iter(&self) -> PrimitiveAttributesIter<'a> {
         PrimitiveAttributesIter {
+            position: self.position,
             primary: self.primary.iter(),
             secondary: self.secondary.iter(),
         }
@@ -140,6 +158,7 @@ impl<'a> IntoIterator for &PrimitiveAttributes<'a> {
 
 #[derive(Clone)]
 pub(in crate::canonical_scene::store) struct PrimitiveAttributesIter<'a> {
+    position: Option<&'a StoredAttribute>,
     primary: slice::Iter<'a, StoredAttribute>,
     secondary: slice::Iter<'a, StoredAttribute>,
 }
@@ -148,7 +167,10 @@ impl<'a> Iterator for PrimitiveAttributesIter<'a> {
     type Item = &'a StoredAttribute;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.primary.next().or_else(|| self.secondary.next())
+        self.position
+            .take()
+            .or_else(|| self.primary.next())
+            .or_else(|| self.secondary.next())
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -162,11 +184,12 @@ impl DoubleEndedIterator for PrimitiveAttributesIter<'_> {
         self.secondary
             .next_back()
             .or_else(|| self.primary.next_back())
+            .or_else(|| self.position.take())
     }
 }
 
 impl ExactSizeIterator for PrimitiveAttributesIter<'_> {
     fn len(&self) -> usize {
-        self.primary.len() + self.secondary.len()
+        usize::from(self.position.is_some()) + self.primary.len() + self.secondary.len()
     }
 }

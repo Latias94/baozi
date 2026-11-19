@@ -232,54 +232,42 @@ impl<'a> GeometrySpacePlan<'a> {
         let flip = storage.execution().run_unit(|| {
             flip_triangles(primitive, self.conversion) && primitive.corner_count != 0
         })?;
+        let position = if let Some(position) = primitive.position() {
+            self.values_changed(position, storage.execution())
+                .map_err(map_build)?
+                .then_some(position)
+        } else {
+            None
+        };
+        let primary = primitive.primary();
+        let mut first_changed = None;
         if !flip {
-            for (local, attribute) in primitive.primary().attributes().iter().enumerate() {
+            for (local, attribute) in primary.attributes().iter().enumerate() {
                 if self
                     .values_changed(attribute, storage.execution())
                     .map_err(map_build)?
                 {
-                    return self
-                        .retain_fields(row, primitive, Some(local), storage)
-                        .map(Some);
+                    first_changed = Some(local);
+                    break;
                 }
             }
-            return Ok(None);
+            if position.is_none() && first_changed.is_none() {
+                return Ok(None);
+            }
         }
-        self.retain_fields(row, primitive, None, storage).map(Some)
-    }
-
-    fn retain_fields<O, PP, U, D>(
-        self,
-        row: usize,
-        primitive: &StoredPrimitive,
-        first_changed: Option<usize>,
-        storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    ) -> Result<PrimitiveFieldChanges, GeometryEditBuildError<D>>
-    where
-        O: OperationOwner,
-        PP: ProgressPhase,
-        U: ProgressUnit,
-        D: Copy + Debug + Send + Sync + 'static,
-    {
-        let flip = flip_triangles(primitive, self.conversion);
-        let primary = if primitive.primary().attributes().is_empty() {
-            None
-        } else {
-            let capacity = capacity::<StoredAttribute>(primitive.primary().attributes().len())
+        let position = position
+            .map(|position| self.retain_payload(position, false, Some(true), storage))
+            .transpose()?;
+        let primary = if !primary.attributes().is_empty() && (flip || first_changed.is_some()) {
+            let capacity = capacity::<StoredAttribute>(primary.attributes().len())
                 .map_err(StoreRuntimeError::Plan)?;
             let attributes = storage
                 .build_inline_prepared::<_, _, Infallible, 1>(
                     [capacity],
                     0,
                     |storage| {
-                        self.retain_attributes(
-                            primitive.primary(),
-                            capacity,
-                            flip,
-                            first_changed,
-                            storage,
-                        )
-                        .map_err(StoreOutputStorageBuildError::Runtime)
+                        self.retain_attributes(primary, capacity, flip, first_changed, storage)
+                            .map_err(StoreOutputStorageBuildError::Runtime)
                     },
                     |prepared, _| Ok(prepared),
                 )
@@ -288,22 +276,26 @@ impl<'a> GeometrySpacePlan<'a> {
                 attributes,
                 names: None,
             })
+        } else {
+            None
         };
         let secondary = match primitive.secondary() {
             Some(owner) => self.retain_secondary(owner.as_ref(), flip, storage)?,
             None => None,
         };
-        let topology = if flip && primitive.corner_count != 0 {
+        let topology = if flip {
             Some(Some(self.retain_topology(row, primitive, storage)?))
         } else {
             None
         };
-        Ok(storage.execution().run_unit(|| PrimitiveFieldChanges {
+        let fields = storage.execution().run_unit(|| PrimitiveFieldChanges {
             row: primitive.view(),
+            position,
             primary,
             secondary,
             topology,
-        })?)
+        })?;
+        Ok(Some(fields))
     }
 
     fn retain_attributes<O, PP, U, D>(

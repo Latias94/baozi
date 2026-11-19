@@ -26,6 +26,7 @@ struct Original {
     directory: usize,
     rows: usize,
     owners: Vec<usize>,
+    position_descriptors: Vec<Option<usize>>,
     field_groups: Vec<[usize; 4]>,
     topology_owners: Vec<Option<usize>>,
     numeric_owners: Vec<Vec<usize>>,
@@ -47,6 +48,14 @@ fn original(scene: &ValidatedScene) -> Original {
             .primitives
             .iter()
             .map(|row| row.primary().attributes().as_ptr() as usize)
+            .collect(),
+        position_descriptors: geometry
+            .primitives
+            .iter()
+            .map(|row| {
+                row.position()
+                    .map(|position| std::ptr::from_ref(position) as usize)
+            })
             .collect(),
         field_groups: geometry
             .primitives
@@ -442,9 +451,12 @@ fn sparse_space_conversion_commits_or_restores_changed_rows_together() {
             assert!(completed.evidence.is_some());
             assert_ne!(after.generation, before.generation);
             assert_eq!(after.rows, before.rows);
-            assert_eq!(after.owners[1], before.owners[1]);
-            assert_ne!(after.owners[0], before.owners[0]);
-            assert_ne!(after.owners[2], before.owners[2]);
+            assert_eq!(after.owners, before.owners);
+            assert_eq!(after.position_descriptors, before.position_descriptors);
+            assert_eq!(after.numeric_owners[1], before.numeric_owners[1]);
+            assert_ne!(after.numeric_owners[0], before.numeric_owners[0]);
+            assert_ne!(after.numeric_owners[2], before.numeric_owners[2]);
+            assert_ne!(after.bits, before.bits);
             assert_eq!(after.attributes, before.attributes);
             assert_ne!(after.nodes, before.nodes);
             assert_ne!(after.transform_bits, before.transform_bits);

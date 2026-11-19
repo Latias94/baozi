@@ -340,16 +340,18 @@ owns pending-root admission, independent leases and physical sharing.
 The private `SceneStorage` root owns `SceneTables`. Nodes, spatial, deformation, animation,
 geometry directory and primitive handles, appearance rows and payloads, and profile sources,
 state and metadata are ordinary inline values owning their Vec backing. The primitive table
-owns rows directly. Their primary descriptors own a Vec; names, topology and secondary
-descriptor blocks have fallible unique physical owners. Actual numeric payload aliases use
+owns rows directly, including the optional Vertex Position descriptor. Normal and Tangent
+descriptors occupy the primary Vec. Names, topology and secondary descriptor blocks have
+fallible unique physical owners. Actual numeric payload aliases use
 ordinary `Arc<T>` sharing, with independent physical lifetime and no per-field ledger attribution.
-Fresh construction builds all actual domains.
+Fresh construction builds all actual domains. Readers enumerate Position first when present.
 
 Geometry edits own `SelectedSceneChanges`: their actual Geometry changes and the existing
 `ProfileChanges` state/metadata owners. Space edits own `SceneTableChanges`, whose optional owners
 cover changed node, spatial, deformation, animation, appearance-row and profile-state/metadata
 domains. Geometry carries one field-group delta, admitted sparse deltas, dense deltas in
-source order, or no change.
+source order, or no change. Normal and Tangent edits keep the Position descriptor and payload
+in place. Space conversion swaps the Position payload when its values change.
 Appearance payloads, profile sources and the mesh directory stay in the Scene; current edits
 do not replace them. Selected and Space use the same rollback guard for reversible field-group
 swaps. Each concrete commit swaps only the remaining fixed

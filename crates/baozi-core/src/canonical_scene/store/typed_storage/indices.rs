@@ -2,7 +2,9 @@
 
 use std::ops::Deref;
 
-use baozi_operation::__retained_store_integration::authority::UniqueOutputStorage;
+use baozi_operation::__retained_store_integration::authority::{
+    SharedOutputStorage, UniqueOutputStorage,
+};
 use baozi_operation::CapacityPlan;
 
 #[cfg(test)]
@@ -12,7 +14,7 @@ use super::geometry::build::{
     GeometryConstructionError, GeometryStorageBuildError, append_source_chunks,
 };
 use super::geometry::error::GeometryAuthoringSemanticError;
-use super::{StoredAttribute, StoredPrimitiveView, TableRange};
+use super::{StoredAttribute, StoredAttributePayload, StoredPrimitiveView, TableRange};
 use crate::canonical_scene::store::production::Presence;
 use crate::canonical_scene::store::production::input::geometry::GeometryValueSource;
 
@@ -68,12 +70,15 @@ impl Deref for PrimitiveIndices {
 pub(in crate::canonical_scene::store) struct StoredPrimitive {
     row: StoredPrimitiveView,
     topology: Option<UniqueOutputStorage<StoredTopologyPayload>>,
+    position: Option<StoredAttribute>,
     primary: StoredAttributeBlock,
     secondary: Option<UniqueOutputStorage<StoredAttributeBlock>>,
 }
 
 pub(in crate::canonical_scene::store) struct PrimitiveFieldChanges {
     pub(in crate::canonical_scene::store) row: StoredPrimitiveView,
+    pub(in crate::canonical_scene::store) position:
+        Option<SharedOutputStorage<StoredAttributePayload>>,
     pub(in crate::canonical_scene::store) primary: Option<AttributeBlockChanges>,
     pub(in crate::canonical_scene::store) secondary: Option<Vec<StoredAttribute>>,
     pub(in crate::canonical_scene::store) topology:
@@ -85,20 +90,22 @@ impl PrimitiveFieldChanges {
         &self,
         source: &StoredPrimitive,
     ) -> usize {
-        self.primary
+        let primary = self
+            .primary
             .as_ref()
             .map_or(source.primary.attributes().len(), |block| {
                 block.attributes.len()
-            })
-            + self.secondary.as_ref().map_or_else(
-                || {
-                    source
-                        .secondary
-                        .as_ref()
-                        .map_or(0, |block| block.as_ref().attributes().len())
-                },
-                Vec::len,
-            )
+            });
+        let secondary = self.secondary.as_ref().map_or_else(
+            || {
+                source
+                    .secondary
+                    .as_ref()
+                    .map_or(0, |block| block.as_ref().attributes().len())
+            },
+            Vec::len,
+        );
+        usize::from(source.position.is_some()) + primary + secondary
     }
 }
 
@@ -113,20 +120,32 @@ pub(in crate::canonical_scene::store) struct StoredTopologyPayload {
 
 impl StoredPrimitive {
     #[cfg(test)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "fixtures move each original owner without cloning"
+    )]
     pub(in crate::canonical_scene::store) fn into_parts(
         self,
     ) -> (
         StoredPrimitiveView,
         Option<UniqueOutputStorage<StoredTopologyPayload>>,
+        Option<StoredAttribute>,
         StoredAttributeBlock,
         Option<UniqueOutputStorage<StoredAttributeBlock>>,
     ) {
-        (self.row, self.topology, self.primary, self.secondary)
+        (
+            self.row,
+            self.topology,
+            self.position,
+            self.primary,
+            self.secondary,
+        )
     }
 
     pub(in crate::canonical_scene::store) fn new<E>(
         row: StoredPrimitiveView,
         topology: Option<UniqueOutputStorage<StoredTopologyPayload>>,
+        position: Option<StoredAttribute>,
         primary: StoredAttributeBlock,
         secondary: Option<UniqueOutputStorage<StoredAttributeBlock>>,
     ) -> BuildResult<Self, E> {
@@ -140,9 +159,14 @@ impl StoredPrimitive {
         Ok(Self {
             row,
             topology,
+            position,
             primary,
             secondary,
         })
+    }
+
+    pub(in crate::canonical_scene::store) fn position(&self) -> Option<&StoredAttribute> {
+        self.position.as_ref()
     }
 
     pub(in crate::canonical_scene::store) fn primary(&self) -> &StoredAttributeBlock {
@@ -157,6 +181,7 @@ impl StoredPrimitive {
 
     pub(in crate::canonical_scene::store) fn attributes(&self) -> PrimitiveAttributes<'_> {
         PrimitiveAttributes::new(
+            self.position(),
             self.primary.attributes(),
             self.secondary
                 .as_ref()
@@ -168,6 +193,14 @@ impl StoredPrimitive {
         &self,
         local: usize,
     ) -> Option<(&StoredAttribute, &[u8])> {
+        let local = if let Some(position) = self.position() {
+            if local == 0 {
+                return Some((position, &[]));
+            }
+            local - 1
+        } else {
+            local
+        };
         let (block, local) = if local < self.primary.attributes().len() {
             (&self.primary, local)
         } else {
@@ -214,6 +247,13 @@ impl StoredPrimitive {
         } else {
             None
         };
+        if let Some(payload) = &mut changes.position {
+            let position = self
+                .position
+                .as_mut()
+                .expect("a checked Position delta retains its source descriptor");
+            std::mem::swap(&mut position.payload, payload);
+        }
         std::mem::swap(&mut self.row, &mut changes.row);
         if let Some(primary) = &mut changes.primary {
             primary.swap(&mut self.primary);
@@ -241,6 +281,7 @@ impl std::fmt::Debug for StoredPrimitive {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StoredPrimitive")
             .field("row", &self.row)
+            .field("position", &self.position)
             .field("primary", &self.primary)
             .field(
                 "secondary",
@@ -268,6 +309,7 @@ impl From<StoredPrimitiveView> for StoredPrimitive {
         Self {
             row,
             topology: None,
+            position: None,
             primary: StoredAttributeBlock::new(Vec::new(), None),
             secondary: None,
         }
@@ -594,6 +636,7 @@ mod tests {
             StoredPrimitive::new::<()>(
                 row,
                 topology,
+                None,
                 StoredAttributeBlock::new(Vec::new(), None),
                 None
             ),
@@ -606,6 +649,7 @@ mod tests {
                 ..row
             },
             topology,
+            None,
             StoredAttributeBlock::new(Vec::new(), None),
             None,
         )

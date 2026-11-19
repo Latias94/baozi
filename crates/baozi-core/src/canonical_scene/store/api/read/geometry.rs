@@ -545,21 +545,29 @@ impl<'s> PrimitiveRef<'s> {
     ) -> impl ExactSizeIterator<Item = AttributeRef<'s>> + DoubleEndedIterator + Clone + 's {
         (0..self.read().attributes().len()).map(move |local| AttributeRef::from_stored(self, local))
     }
-    /// Looks up an exact semantic/domain pair by binary search, without copying its values.
-    /// Position, Normal and Tangent search only their bounded primary descriptor block.
+    /// Looks up an exact semantic/domain pair without copying its values.
+    /// Position is stored directly. Normal and Tangent search the bounded primary block.
     pub fn attribute(
         self,
         semantic: AttributeSemanticRef<'_>,
         domain: AttributeDomain,
     ) -> Option<AttributeRef<'s>> {
+        if matches!(semantic, AttributeSemanticRef::Position) {
+            return if domain == AttributeDomain::Vertex {
+                self.positions()
+            } else {
+                None
+            };
+        }
         let owner = self.read();
+        let position_count = usize::from(owner.position().is_some());
         let (block, offset) = match semantic {
-            AttributeSemanticRef::Position
-            | AttributeSemanticRef::Normal
-            | AttributeSemanticRef::Tangent => (owner.primary(), 0),
+            AttributeSemanticRef::Normal | AttributeSemanticRef::Tangent => {
+                (owner.primary(), position_count)
+            }
             _ => (
                 owner.secondary()?.as_ref(),
-                owner.primary().attributes().len(),
+                position_count + owner.primary().attributes().len(),
             ),
         };
         let names = if matches!(semantic, AttributeSemanticRef::Custom(_)) {
@@ -578,7 +586,12 @@ impl<'s> PrimitiveRef<'s> {
     }
     /// Returns the Vertex-domain position attribute.
     pub fn positions(self) -> Option<AttributeRef<'s>> {
-        self.attribute(AttributeSemanticRef::Position, AttributeDomain::Vertex)
+        Some(AttributeRef {
+            primitive: self,
+            local: 0,
+            attribute: self.read().position()?,
+            names: &[],
+        })
     }
     /// Returns the normal attribute in the requested domain.
     pub fn normals(self, domain: AttributeDomain) -> Option<AttributeRef<'s>> {

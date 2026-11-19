@@ -116,6 +116,7 @@ type GeometryConstructionResult<T, C, E> = Result<T, GeometryConstructionError<C
 struct AttributeWriteState {
     previous_attribute: Option<usize>,
     inferred_vertices: u32,
+    position: Option<StoredAttribute>,
 }
 
 struct CompletedPayloads<R> {
@@ -457,26 +458,27 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
             let mut name_bytes = [0_u64; 2];
             for attribute_index in range.clone() {
                 let attribute = &self.input.attributes()[attribute_index];
-                let (bytes, primary) = storage
+                let (bytes, spatial) = storage
                     .execution()
                     .run_unit(|| {
                         Ok::<_, GeometryAuthoringSemanticError>((
                             attribute_name_bytes(attribute)?,
-                            is_primary_semantic(attribute.semantic()),
+                            is_spatial_semantic(attribute.semantic()),
                         ))
                     })
                     .map_err(StoreRuntimeError::from)
                     .map_err(TypedStorageBuildError::Control)??;
-                if secondary_start == range.end && !primary {
+                if secondary_start == range.end && !spatial {
                     secondary_start = attribute_index;
                 }
                 let block = usize::from(attribute_index >= secondary_start);
                 name_bytes[block] = checked_add(name_bytes[block], bytes, "primitive name bytes")?;
             }
+            let primary_count = secondary_start - range.start - usize::from(shape.has_position);
             let field_plans = (|| {
                 Ok::<_, StorePlanError>([
                     [
-                        capacity::<StoredAttribute>((secondary_start - range.start) as u64)?,
+                        capacity::<StoredAttribute>(primary_count as u64)?,
                         capacity::<u8>(name_bytes[0])?,
                     ],
                     [
@@ -736,6 +738,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                             material: primitive.material_assignment().map(|id| id.index()),
                         },
                         topology,
+                        state.position,
                         primary,
                         secondary,
                     )?)
@@ -890,20 +893,25 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                         storage,
                     )?
                 };
-                push(
-                    &mut attributes,
-                    plans[0],
-                    StoredAttribute {
-                        semantic,
-                        tangent_conventions,
-                        source_origin,
-                        domain,
-                        lanes: attribute_shape.lanes,
-                        element_count: attribute_shape.element_count,
-                        payload,
-                    },
-                    storage.execution(),
-                )?;
+                let stored = StoredAttribute {
+                    semantic,
+                    tangent_conventions,
+                    source_origin,
+                    domain,
+                    lanes: attribute_shape.lanes,
+                    element_count: attribute_shape.element_count,
+                    payload,
+                };
+                let is_position = semantic == StoredAttributeSemantic::Position;
+                if is_position {
+                    storage
+                        .execution()
+                        .run_unit(|| state.position = Some(stored))
+                        .map_err(StoreRuntimeError::from)
+                        .map_err(TypedStorageBuildError::Control)?;
+                } else {
+                    push(&mut attributes, plans[0], stored, storage.execution())?;
+                }
                 if let Some(completed) = completed_payloads.as_deref_mut() {
                     let plan = self
                         .completion_capacity
@@ -911,7 +919,12 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                     if completed.len() != attribute_index {
                         return Err(TypedStorageBuildError::Invariant.into());
                     }
-                    let written = attributes.last().ok_or(TypedStorageBuildError::Invariant)?;
+                    let written = if is_position {
+                        state.position.as_ref()
+                    } else {
+                        attributes.last()
+                    }
+                    .ok_or(TypedStorageBuildError::Invariant)?;
                     push(
                         completed,
                         plan,
@@ -1258,7 +1271,7 @@ fn scalar_element_count(
     collection_count(count / usize::from(lanes), "attribute elements")
 }
 
-fn is_primary_semantic(semantic: &AttributeSemantic) -> bool {
+fn is_spatial_semantic(semantic: &AttributeSemantic) -> bool {
     matches!(
         semantic,
         AttributeSemantic::Position | AttributeSemantic::Normal | AttributeSemantic::Tangent

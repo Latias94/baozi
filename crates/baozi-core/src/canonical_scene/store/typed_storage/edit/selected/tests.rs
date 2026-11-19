@@ -260,10 +260,10 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
     let retained = fixtures::apply_geometry_changes(source.data, retained);
     let source = source_facts;
     let output = &retained;
-    // Changed field descriptors and Normal payload; Position and topology keep their actual aliases.
+    // Retention writes the Normal, its payload and the field-group change.
     assert_eq!(
         work,
-        CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION) as u64 + 3
+        CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION) as u64 + 2
     );
     assert!(planning.completed < work);
     assert!(std::ptr::eq(
@@ -365,12 +365,17 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     assert_eq!(plan.mapping(0).output_normal, Some(1));
     assert_eq!(plan.output_attribute(0, 1), Some(1));
     assert!(plan.contains_output_attribute(0, 1));
+    let position = std::ptr::from_ref(source.primitives()[0].attribute(0).unwrap().0);
     let source_facts = fixtures::geometry_facts(&source);
     let (retained, work) = retain(plan, operation);
     let retained = fixtures::apply_geometry_changes(source.data, retained);
     let source = source_facts;
     let output = &retained;
-    assert_eq!(work, 4);
+    assert_eq!(work, 3);
+    assert_eq!(
+        std::ptr::from_ref(output.primitives()[0].attribute(0).unwrap().0),
+        position,
+    );
     assert!(std::ptr::eq(
         output.primitives()[0].attributes()[0].payload.as_ref(),
         source.primitives()[0].attributes()[0].payload.as_ref()
@@ -612,7 +617,7 @@ fn generated_face_normals_use_output_faces_while_authored_fields_follow_source_f
         assert_eq!(fields.row.face_count, 4);
         assert_eq!(fields.row.corner_count, 12);
         let attributes = fields.primary.unwrap().attributes;
-        let generated = &attributes[1];
+        let generated = &attributes[0];
         assert_eq!(generated.domain, AttributeDomain::Face);
         assert_eq!(generated.element_count, 4);
         assert!(generated.source_origin.is_none());
@@ -740,8 +745,8 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
         let output = &retained;
-        // One field descriptor set, count Normal payloads, and count retained Position aliases.
-        assert_eq!(work, 5 * count as u64);
+        // Each change writes the Normal payload, descriptor, change and bulk row.
+        assert_eq!(work, 4 * count as u64);
         check_relations(output);
         if let Some(previous_work) = previous {
             assert!(work <= previous_work * 4);
@@ -1135,7 +1140,7 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
             assert_eq!(rows.len(), 2);
             assert_eq!([rows[0].row, rows[1].row], [prefix, prefix + 3]);
             assert_eq!(stats.attribute_count, count + 2);
-            assert_eq!(work, 12 + u64::from(inspect_unchanged));
+            assert_eq!(work, 10 + u64::from(inspect_unchanged));
             let measured = (rows.capacity(), work);
             let baseline = &mut baseline[usize::from(inspect_unchanged)];
             if let Some(baseline) = baseline {
@@ -1259,7 +1264,7 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
                     source.primitives()[0].indices(),
                     Some(&[0, 1, 2, 0, 1, 2, 0, 1, 2][..])
                 );
-                let Payload::DenseF64(values) = fields.primary.as_ref().unwrap().attributes[2]
+                let Payload::DenseF64(values) = fields.primary.as_ref().unwrap().attributes[1]
                     .payload
                     .as_ref()
                 else {
