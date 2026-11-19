@@ -409,9 +409,18 @@ pub(crate) mod animation {
         pub(crate) sampler: Index,
         pub(crate) target: Target,
     }
-    pub(crate) struct Target {
-        pub(crate) node: Option<Index>,
-        pub(crate) path: Property,
+    #[derive(Clone, Copy)]
+    pub(crate) enum Target {
+        Core { node: Option<Index>, path: Property },
+        Pointer,
+    }
+    impl Target {
+        pub(crate) fn node(self) -> Option<Index> {
+            match self {
+                Self::Core { node, .. } => node,
+                Self::Pointer => None,
+            }
+        }
     }
     pub(crate) struct Sampler {
         pub(crate) source_range: SourceRange,

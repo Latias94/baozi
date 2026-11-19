@@ -124,6 +124,7 @@ pub(crate) enum SourceExtensionKind {
     KhrMaterialsClearcoat,
     KhrMaterialsSheen,
     KhrLightsPunctual,
+    KhrAnimationPointer,
     Other,
 }
 

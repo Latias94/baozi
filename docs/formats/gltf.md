@@ -129,7 +129,9 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
 - Perspective and orthographic camera projection data.
   Source declarations retain F64 through source-domain checks. A valid projection whose
   positive values or distinct planes collapse in the current canonical F32 representation
-  returns `UnsupportedFeature` with subject `camera-projection`, rather than `InvalidDocument`.
+  returns `UnsupportedFeature` with subject `camera-projection`. Orthographic `znear` admits
+  authored zero and positive values that narrow to a positive F32 subnormal.
+  [Khronos orthographic camera schema](https://github.com/KhronosGroup/glTF/blob/8e798b02d254cea97659a333cfcb20875b62bdd4/specification/2.0/schema/camera.orthographic.schema.json)
 - Typed `KHR_lights_punctual` directional, point and spot definitions, selected by node
   attachments. Shared definitions retain their source ordinals, names, exact extras and direct declaration
   origins; unreferenced definitions remain omitted. Light-only scenes need no geometry or
@@ -193,8 +195,12 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
   records the superseded strict global policy and its original SimpleSkin rejection.
 - A core animation channel without `target.node` contributes no runtime channel, duration or
   channel-only resource closure. Its structure, present references and extension mechanisms remain
-  checked; later retained channels preserve their original source ordinals. This core ignore rule
-  neither grants semantic-loss authority nor implements `KHR_animation_pointer`.
+  checked, and later retained channels preserve their original source ordinals. For
+  `KHR_animation_pointer`, Baozi checks the target shape, extension declaration, and core
+  references. A required declaration that passes these checks returns `UnsupportedFeature`
+  with subject `required-extension`. Optional pointer channels follow the core ignore rule and
+  the declaration emits the existing uninterpreted-extension diagnostic.
+  [Khronos animation pointer rules](https://github.com/KhronosGroup/glTF/blob/8846b1aa225dd8430322c03150919df47e3122ae/extensions/2.0/Khronos/KHR_animation_pointer/README.md#extension-usage)
 - Morph-weight animation targets the mesh instance attached to the authored source node, even when
   several nodes share a logical mesh. Step, Linear, and CubicSpline retain key-major weight vectors;
   cubic input/value/output parts each contain a complete target-width vector. Output is SCALAR F32

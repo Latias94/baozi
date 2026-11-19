@@ -93,6 +93,20 @@ fn all_ignored(document: &mut Value) {
         .truncate(1);
 }
 
+fn pointer_document() -> Value {
+    let mut document = document(false);
+    document["extensionsUsed"] = json!(["KHR_animation_pointer"]);
+    document["extensionsRequired"] = json!(["KHR_animation_pointer"]);
+    document["animations"][0]["channels"] = json!([{
+        "sampler": 0,
+        "target": {
+            "path": "pointer",
+            "extensions": {"KHR_animation_pointer": {"pointer": "/nodes/0/translation"}}
+        }
+    }]);
+    document
+}
+
 fn assert_no_dependencies(report: &ImportReport) {
     assert_eq!(report.resources().requests().len(), 0);
     assert_eq!(report.resources().acquired().len(), 1);
@@ -347,6 +361,14 @@ fn untargeted_channels_do_not_silently_admit_extension_targeting() -> TestResult
                         import_assets_result(source, [(source, bytes)], options)?;
                     assert!(diagnostics.is_empty());
                     let failure = expected_error(result)?;
+                    if extension == "KHR_animation_pointer" && site == "target" {
+                        assert_gltf_failure(
+                            &failure,
+                            GltfFailureCode::InvalidDocument,
+                            Some("requires path"),
+                        )?;
+                        continue;
+                    }
                     assert_gltf_failure(
                         &failure,
                         GltfFailureCode::UnsupportedFeature,
@@ -449,6 +471,103 @@ fn unsupported_required_extensions_fail_even_when_all_channels_are_ignored() -> 
             GltfFailureCode::UnsupportedFeature,
             Some("required extension"),
         )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn required_animation_pointer_reports_unsupported_feature() -> TestResult<()> {
+    for (source, bytes) in containers(&pointer_document())? {
+        let (result, diagnostics) =
+            import_assets_result(source, [(source, bytes)], GltfTestOptions::memory())?;
+        let failure = expected_error(result)?;
+        assert!(diagnostics.is_empty());
+        assert!(failure.source_scope_record().is_none());
+        assert_gltf_failure(
+            &failure,
+            GltfFailureCode::UnsupportedFeature,
+            Some("required extension \"KHR_animation_pointer\""),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_animation_pointers_and_core_references_remain_invalid_documents() -> TestResult<()> {
+    let mut target_with_node = pointer_document()["animations"][0]["channels"][0]["target"].clone();
+    target_with_node["node"] = json!(0);
+    for (location, value) in [
+        (
+            "/animations/0/channels/0/target",
+            json!({"path": "pointer"}),
+        ),
+        (
+            "/animations/0/channels/0/target",
+            json!({"path": "spin", "node": 0}),
+        ),
+        ("/animations/0/channels/0/target", target_with_node),
+        ("/animations/0/channels/0/target/path", json!("translation")),
+        ("/animations/0/channels/0/target/extensions", json!(null)),
+        (
+            "/animations/0/channels/0/target/extensions/KHR_animation_pointer",
+            json!({}),
+        ),
+        (
+            "/animations/0/channels/0/target/extensions/KHR_animation_pointer/pointer",
+            json!(0),
+        ),
+        (
+            "/animations/0/channels/0/target/extensions/KHR_animation_pointer/pointer",
+            json!("/extras/invalid~2escape"),
+        ),
+        ("/animations/0/channels/0/sampler", json!(99)),
+        ("/animations/0/samplers/1/output", json!(99)),
+        ("/extensionsUsed", json!([])),
+    ] {
+        let mut document = pointer_document();
+        *document.pointer_mut(location).unwrap() = value;
+        for (source, bytes) in containers(&document)? {
+            let (result, diagnostics) =
+                import_assets_result(source, [(source, bytes)], GltfTestOptions::memory())?;
+            assert!(diagnostics.is_empty());
+            let failure = expected_error(result)?;
+            assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn optional_animation_pointer_leaves_core_channels_and_duration_intact() -> TestResult<()> {
+    let mut document = pointer_document();
+    document
+        .as_object_mut()
+        .unwrap()
+        .remove("extensionsRequired");
+    for retain_core in [false, true] {
+        if retain_core {
+            document["animations"][0]["channels"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"sampler": 1, "target": {"node": 0, "path": "translation"}}));
+        }
+        for (source, bytes) in containers(&document)? {
+            let (result, diagnostics) =
+                import_assets_result(source, [(source, bytes)], GltfTestOptions::memory())?;
+            let report = result?;
+            assert_eq!(diagnostics.len(), 1);
+            assert_eq!(
+                diagnostics[0].code().as_str(),
+                "gltf.extension_uninterpreted_declaration"
+            );
+            assert!(report.loss_evidence().is_empty());
+            assert_no_dependencies(&report);
+            if retain_core {
+                assert_retained_channel(&report, 1)?;
+            } else {
+                assert_eq!(report.scene().animation_clip_count(), 0);
+            }
+        }
     }
     Ok(())
 }

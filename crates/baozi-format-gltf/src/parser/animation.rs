@@ -225,9 +225,12 @@ fn preflight_inner<'scope, 'document>(
                         "glTF animation {animation_index} channel {channel_index} is out of range"
                     ))
                 })?;
-            let Some(source_node) = source_channel.target.node else {
-                // Core channels without a node have no effect. Source preflight separately
-                // rejects extension payloads that could introduce another targeting mechanism.
+            let json::animation::Target::Core {
+                node: Some(source_node),
+                path,
+            } = source_channel.target
+            else {
+                // A channel without a core node has no effect in a core player.
                 source_channels.try_push_reserved(SourceChannelDisposition::CoreIgnored)?;
                 continue;
             };
@@ -237,7 +240,7 @@ fn preflight_inner<'scope, 'document>(
                     "glTF animation {animation_index} channel {channel_index} targets missing node {source_node_index}"
                 )));
             };
-            let property = map_property(source_channel.target.path);
+            let property = map_property(path);
             let sampler = source_animation
                 .samplers
                 .get(source_channel.sampler.value())

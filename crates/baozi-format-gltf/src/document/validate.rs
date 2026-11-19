@@ -5,13 +5,15 @@ use baozi_import::ParseContext;
 use super::mesh_encoding::{
     MeshAttributeUse, MeshEncodingClass, mesh_attribute_encoding, optional_morph_semantic,
 };
-use super::schema::{self as s};
+use super::schema as s;
 use crate::GltfFailure;
 use baozi_import::{ImportWorkClass, MeteredVec, ParseResult};
 use std::cmp::Ordering;
 
+const KHR_ANIMATION_POINTER: &str = "KHR_animation_pointer";
+
 pub(super) fn validate(ctx: &mut ParseContext<'_, '_>, root: &s::Tables<'_>) -> ParseResult<bool> {
-    let has_quantization = extensions(ctx, root)?;
+    let (has_quantization, animation_pointer_required) = extensions(ctx, root)?;
     let fail = |reason, ctx: &mut ParseContext<'_, '_>| {
         ctx.format_failure(GltfFailure::invalid_document(reason))
     };
@@ -207,6 +209,7 @@ pub(super) fn validate(ctx: &mut ParseContext<'_, '_>, root: &s::Tables<'_>) -> 
             reference(id, root.buffer_views.len(), ctx)?;
         }
     }
+    let mut has_pointer_target = false;
     for animation_index in 0..root.animations.len() {
         let animation = {
             ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
@@ -218,20 +221,40 @@ pub(super) fn validate(ctx: &mut ParseContext<'_, '_>, root: &s::Tables<'_>) -> 
         }
         for channel in &animation.channels {
             reference(channel.sampler, animation.samplers.len(), ctx)?;
-            if let Some(node) = channel.target.node {
-                reference(node, root.nodes.len(), ctx)?;
-                if root.nodes[node.value()].matrix.is_some()
-                    && !matches!(
-                        channel.target.path,
-                        s::animation::Property::MorphTargetWeights
-                    )
-                {
-                    return Err(ctx.format_failure(GltfFailure::invalid_document(
-                        "glTF TRS animation targets a matrix-authored node",
-                    )));
+            match channel.target {
+                s::animation::Target::Core {
+                    node: Some(node),
+                    path,
+                } => {
+                    reference(node, root.nodes.len(), ctx)?;
+                    if root.nodes[node.value()].matrix.is_some()
+                        && !matches!(path, s::animation::Property::MorphTargetWeights)
+                    {
+                        return Err(fail(
+                            "glTF TRS animation targets a matrix-authored node",
+                            ctx,
+                        ));
+                    }
                 }
+                s::animation::Target::Core { node: None, .. } => {}
+                s::animation::Target::Pointer => has_pointer_target = true,
             }
         }
+    }
+    if animation_pointer_required {
+        return Err(ctx.format_failure(unsupported_required(KHR_ANIMATION_POINTER)));
+    }
+    if has_pointer_target {
+        for name in &root.extensions_used {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            if name.as_str() == KHR_ANIMATION_POINTER {
+                return Ok(has_quantization);
+            }
+        }
+        return Err(fail(
+            "glTF KHR_animation_pointer must be declared in extensionsUsed",
+            ctx,
+        ));
     }
     Ok(has_quantization)
 }
@@ -259,9 +282,10 @@ fn require_quantization(
     Ok(())
 }
 
-fn extensions(ctx: &mut ParseContext<'_, '_>, root: &s::Tables<'_>) -> ParseResult<bool> {
+fn extensions(ctx: &mut ParseContext<'_, '_>, root: &s::Tables<'_>) -> ParseResult<(bool, bool)> {
     let used = sorted_names(ctx, &root.extensions_used, "extensionsUsed")?;
     let required = sorted_names(ctx, &root.extensions_required, "extensionsRequired")?;
+    let mut animation_pointer_required = false;
     for &name in required.as_slice() {
         if !contains_name(ctx, used.as_slice(), name)? {
             return Err(
@@ -271,10 +295,12 @@ fn extensions(ctx: &mut ParseContext<'_, '_>, root: &s::Tables<'_>) -> ParseResu
             );
         }
         if !super::is_supported_extension(name) {
-            return Err(ctx.format_failure(GltfFailure::unsupported(
-                "required-extension",
-                format_args!("glTF required extension {name:?} is not supported"),
-            )));
+            if name == KHR_ANIMATION_POINTER {
+                // Its target envelope and core references still need the global checks.
+                animation_pointer_required = true;
+            } else {
+                return Err(ctx.format_failure(unsupported_required(name)));
+            }
         }
     }
     let amount = u64::from(usize::BITS) * 2;
@@ -299,7 +325,14 @@ fn extensions(ctx: &mut ParseContext<'_, '_>, root: &s::Tables<'_>) -> ParseResu
             "KHR_mesh_quantization in extensionsUsed must also be in extensionsRequired",
         )));
     }
-    Ok(has_quantization)
+    Ok((has_quantization, animation_pointer_required))
+}
+
+fn unsupported_required(name: &str) -> GltfFailure {
+    GltfFailure::unsupported(
+        "required-extension",
+        format_args!("glTF required extension {name:?} is not supported"),
+    )
 }
 
 fn contains_name(ctx: &mut ParseContext<'_, '_>, names: &[&str], name: &str) -> ParseResult<bool> {

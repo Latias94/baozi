@@ -103,6 +103,7 @@ fn source_valid_projections_that_collapse_in_f32_are_capability_failures() -> Te
         json!({"type": "perspective", "perspective": {"yfov": 1e-50, "znear": 1, "zfar": 10}}),
         json!({"type": "perspective", "perspective": {"yfov": 1, "aspectRatio": 1e-50, "znear": 1, "zfar": 10}}),
         json!({"type": "orthographic", "orthographic": {"xmag": 1e-50, "ymag": 1, "znear": 0, "zfar": 10}}),
+        json!({"type": "orthographic", "orthographic": {"xmag": 2, "ymag": 1, "znear": 1e-50, "zfar": 10}}),
         json!({"type": "orthographic", "orthographic": {"xmag": 2, "ymag": 1, "znear": 0, "zfar": 1e-50}}),
     ] {
         let json = serde_json::to_vec(&camera_document(projection))?;
@@ -121,6 +122,31 @@ fn source_valid_projections_that_collapse_in_f32_are_capability_failures() -> Te
                 detail.key() == "subject"
                     && matches!(detail.value(), FormatFailureDetailValue::String(value) if value.as_str() == "camera-projection")
             }));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn orthographic_near_preserves_authored_zero_and_positive_subnormals() -> TestResult<()> {
+    for near in [0.0_f64, 1e-40] {
+        let document = camera_document(json!({
+            "type": "orthographic",
+            "orthographic": {"xmag": 2, "ymag": 1, "znear": near, "zfar": 10}
+        }));
+        let json = serde_json::to_vec(&document)?;
+        let glb = glb_with_json(&json);
+        for (source, bytes) in [("camera.gltf", json), ("camera.glb", glb)] {
+            let (report, diagnostics) =
+                import_assets(source, [(source, bytes)], GltfTestOptions::memory())?;
+            assert!(diagnostics.is_empty());
+            let CameraProjection::Orthographic(camera) =
+                report.scene().cameras().next().unwrap().projection()
+            else {
+                panic!("orthographic projection must be retained");
+            };
+            assert_eq!(camera.near().to_bits(), (near as f32).to_bits());
+            assert_eq!(camera.far(), 10.0);
         }
     }
     Ok(())

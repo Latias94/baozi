@@ -104,6 +104,7 @@ struct ExtensionValues {
     sheen: Option<Deferred<Sheen>>,
     transform: Option<Deferred<extensions::texture::TextureTransform>>,
     light: Option<Deferred<Index>>,
+    animation_pointer: bool,
 }
 
 pub(crate) struct Declarations<'scope> {
@@ -1767,7 +1768,7 @@ impl<'scope> Decoder<'scope> {
     ) -> DecodeResult<animation::Target> {
         use SourceMember::*;
         use animation::Property as P;
-        let (mut node, mut path) = (None, None);
+        let (mut node, mut path, mut pointer) = (None, None, false);
         self.object(ctx, token, |d, ctx, key, value| {
             match key.member {
                 Some(Node) => node = Some(d.id(ctx, value)?),
@@ -1776,21 +1777,79 @@ impl<'scope> Decoder<'scope> {
                         ctx,
                         value,
                         &[
-                            ("translation", P::Translation),
-                            ("rotation", P::Rotation),
-                            ("scale", P::Scale),
-                            ("weights", P::MorphTargetWeights),
+                            ("translation", Some(P::Translation)),
+                            ("rotation", Some(P::Rotation)),
+                            ("scale", Some(P::Scale)),
+                            ("weights", Some(P::MorphTargetWeights)),
+                            ("pointer", None),
                         ],
                     )?)
+                }
+                Some(Extensions) => {
+                    pointer = d
+                        .extensions(ctx, scope, key, value, false, None)?
+                        .animation_pointer;
                 }
                 _ => d.ignored(ctx, scope, key, value)?,
             }
             Ok(())
         })?;
-        Ok(animation::Target {
-            node,
-            path: Self::required(path, Path)?,
-        })
+        if let Some(path) = Self::required(path, Path)? {
+            if pointer {
+                return Err(DecodeError::invalid(
+                    "glTF KHR_animation_pointer target requires path \"pointer\"",
+                ));
+            }
+            return Ok(animation::Target::Core { node, path });
+        }
+        if node.is_some() {
+            return Err(DecodeError::invalid(
+                "glTF KHR_animation_pointer target must omit node",
+            ));
+        }
+        if !pointer {
+            return Err(DecodeError::invalid(
+                "glTF path \"pointer\" requires a KHR_animation_pointer target",
+            ));
+        }
+        Ok(animation::Target::Pointer)
+    }
+
+    fn animation_pointer(
+        &mut self,
+        ctx: &mut ParseContext<'scope, '_>,
+        token: Token,
+    ) -> DecodeResult<()> {
+        let mut pointer = None;
+        self.object(ctx, token, |d, ctx, key, value| {
+            if key.member == Some(SourceMember::Pointer) {
+                pointer = Some(d.text(ctx, value)?);
+                Ok(())
+            } else {
+                d.skip(ctx, value)
+            }
+        })?;
+        let pointer = Self::required(pointer, SourceMember::Pointer)?;
+        let pointer = pointer.as_str();
+        let invalid =
+            || DecodeError::invalid("glTF animation pointer requires a JSON Pointer to a property");
+        if !pointer.starts_with('/') {
+            return Err(invalid());
+        }
+        let mut escape = false;
+        for chunk in pointer.as_bytes().chunks(crate::parser::BYTE_POLL_INTERVAL) {
+            ctx.charge(ImportWorkClass::WorkUnits, chunk.len() as u64)?;
+            for &byte in chunk {
+                if escape && !matches!(byte, b'0' | b'1') {
+                    return Err(invalid());
+                }
+                escape = byte == b'~';
+            }
+        }
+        if escape {
+            return Err(invalid());
+        }
+        Ok(())
     }
 
     fn animation_sampler(
@@ -1995,6 +2054,14 @@ impl<'scope> Decoder<'scope> {
                                     values.light = Some(d.captured(ctx, token, |d, ctx, t| {
                                         d.light_reference(ctx, t, scope.at(S::NodePunctualLight))
                                     })?)
+                                }
+                                (
+                                    E::AnimationChannel,
+                                    S::AnimationChannelTarget,
+                                    K::KhrAnimationPointer,
+                                ) => {
+                                    d.animation_pointer(ctx, token)?;
+                                    values.animation_pointer = true;
                                 }
                                 (E::Document, S::Entity, K::KhrLightsPunctual) => {
                                     if let Some(lights) = lights.as_deref_mut() {
@@ -2448,6 +2515,7 @@ fn extension_kind(member: Option<SourceMember>) -> SourceExtensionKind {
         Some(SourceMember::KhrMaterialsClearcoat) => SourceExtensionKind::KhrMaterialsClearcoat,
         Some(SourceMember::KhrMaterialsSheen) => SourceExtensionKind::KhrMaterialsSheen,
         Some(SourceMember::KhrLightsPunctual) => SourceExtensionKind::KhrLightsPunctual,
+        Some(SourceMember::KhrAnimationPointer) => SourceExtensionKind::KhrAnimationPointer,
         _ => SourceExtensionKind::Other,
     }
 }

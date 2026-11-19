@@ -3553,6 +3553,16 @@ fn build_cameras<'scope>(
                             "glTF camera {ordinal} orthographic projection is invalid"
                         )));
                     }
+                    let near = znear as f32;
+                    if znear > 0.0 && near == 0.0 {
+                        return Err(GltfFailure::unsupported(
+                            "camera-projection",
+                            format_args!(
+                                "glTF camera {ordinal}: positive orthographic znear rounds to zero in F32"
+                            ),
+                        )
+                        .into());
+                    }
                     // Magnification signs reflect the image axes, independently of node placement.
                     let axes = LocalAxes::try_new(
                         if xmag < 0.0 {
@@ -3572,7 +3582,7 @@ fn build_cameras<'scope>(
                         axes,
                         xmag.abs() as f32,
                         ymag.abs() as f32,
-                        znear as f32,
+                        near,
                         zfar as f32,
                     )
                 }

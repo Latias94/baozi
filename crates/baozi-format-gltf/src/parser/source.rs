@@ -71,15 +71,15 @@ pub(super) fn preflight<'scope>(
     let mut extras = super::extras::ExtrasPreflight::default();
     document.visit_source_ids(ctx, |entity, ctx| {
         let entity_selected = selected(entity, document, graph, closure, animations);
-        // Node absence only permits the core ignore rule. Inspect this channel's extension
-        // containers and members even in an omitted clip, without retaining its extras.
-        let core_ignored_channel = entity.kind == SourceEntityKind::AnimationChannel
+        // A channel without a core node can carry a targeting extension. Inspect its
+        // extension payloads even in an omitted clip, without retaining its extras.
+        let channel_without_core_node = entity.kind == SourceEntityKind::AnimationChannel
             && entity
                 .parent_index
                 .and_then(|animation| document.tables().animations.get(animation))
                 .and_then(|animation| animation.channels.get(entity.source_index))
-                .is_some_and(|channel| channel.target.node.is_none());
-        if !entity_selected && !core_ignored_channel {
+                .is_some_and(|channel| channel.target.node().is_none());
+        if !entity_selected && !channel_without_core_node {
             return Ok(());
         }
         // Every payload occupies primary bytes, so the byte length bounds both searches even
@@ -114,6 +114,12 @@ pub(super) fn preflight<'scope>(
                         )
                         .into());
                     }
+                }
+                SourcePayloadKind::Extension(SourceExtensionKind::KhrAnimationPointer)
+                    if entity.kind == SourceEntityKind::AnimationChannel
+                        && payload.site == SourcePayloadSite::AnimationChannelTarget =>
+                {
+                    // The document already checked the optional target and declaration.
                 }
                 SourcePayloadKind::Extension(SourceExtensionKind::KhrTextureTransform)
                     if entity.kind == SourceEntityKind::Material
@@ -268,7 +274,7 @@ pub(super) fn selected(
                     .animations
                     .get(animation)
                     .and_then(|clip| clip.channels.get(index))
-                    .and_then(|channel| channel.target.node)
+                    .and_then(|channel| channel.target.node())
                     .and_then(|node| graph.selected.as_slice().get(node.value()))
                     .copied()
                     .unwrap_or(false)
