@@ -2787,3 +2787,14 @@ paths exceed 3×. OBJ1 Prepare file and memory, STL1 Import memory, and PLY
 triangle1 Extract memory repeat. All five RSS cases pass. The ten current
 archives retain 621 exact Rust files and the independent format passes its
 eight installed-package tests. The timing requirement keeps U9 open.
+
+The [changed Profile owner cut](../reviews/2026-11-20-edited-profile-ownership.md)
+removes the edit-only replay of owner counts. Space conversion keeps the
+existing Profile. Selected edits derive metadata moves or removal from the
+actual changed field slots. Two paired timing rounds establish no repeated
+elapsed change beyond both IQRs. The current `19f512c6` worker completes
+both 110-path rounds with 72 and 76 paths within 1.2×. OBJ1 Prepare in both
+input modes and STL1 memory Import exceed 3× in both rounds. All five RSS
+cases and the ten archive builds pass. Processor Trace locates the OBJ1
+instruction gap in shared edit work and observes 37 versus three text
+page-cache hits in STL1 Import. U9 remains open on ordinary timing.
