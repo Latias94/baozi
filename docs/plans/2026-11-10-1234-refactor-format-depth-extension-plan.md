@@ -2769,3 +2769,21 @@ typed failure. Two original 110-path rounds reach 65 and 64 paths within
 1.2×. Thirteen and 15 paths exceed 3×, nine in both rounds. All five RSS
 observations pass. The current Import and Prepare traces locate first-use
 code pages and actual edit costs. U9 remains open on timing.
+
+## 20 November: bind PLY columns and retain topology presence
+
+The [PLY repair](../reviews/2026-11-20-ply-vertex-uv-aliases.md) resolves
+semantic columns once and preserves the extra UV aliases under their exact
+source names and types. The pinned Assimp and previous Baozi both chose the
+last declared alias. All three PLY encodings now return the same primary UV
+when named columns are reordered.
+
+The [topology presence cut](../reviews/2026-11-20-stored-topology-presence.md)
+ties the presence byte to the actual primitive writer and removes the
+repeated projection from counts on read. Eight unchanged Prepare paths
+improve in both paired rounds. The exact `512b4136` worker completes both
+original 110-path rounds with 71 paths within 1.2× in each. Five and six
+paths exceed 3×. OBJ1 Prepare file and memory, STL1 Import memory, and PLY
+triangle1 Extract memory repeat. All five RSS cases pass. The ten current
+archives retain 621 exact Rust files and the independent format passes its
+eight installed-package tests. The timing requirement keeps U9 open.
