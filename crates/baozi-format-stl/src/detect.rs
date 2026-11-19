@@ -14,7 +14,10 @@ pub(crate) fn detect(
     scope: &mut DetectionScope<'_, '_>,
 ) -> DetectionResult<DetectionOutcome> {
     let binary = account_detection_work(scope, binary_probe_work_bytes(probe), || {
-        binary_facets(probe.bytes(), probe.source_len())
+        probe
+            .bytes()
+            .first_chunk()
+            .and_then(|preamble| binary_facets(preamble, probe.source_len()))
     })?;
     if binary.is_some() {
         return Ok(DetectionOutcome::Match(ReadConfidence::Certain));
@@ -72,24 +75,14 @@ fn account_detection_work<T>(
     scope.with_work(byte_count as u64, || Ok(work()))
 }
 
-pub(crate) fn exact_binary_facets(bytes: &[u8]) -> Option<u32> {
-    binary_facets(bytes, bytes.len() as u64)
-}
-
-fn binary_facets(prefix: &[u8], full_len: u64) -> Option<u32> {
-    if full_len < BINARY_PREAMBLE_BYTES as u64 || prefix.len() < BINARY_PREAMBLE_BYTES {
-        return None;
-    }
-
+pub(crate) fn binary_facets(preamble: &[u8; BINARY_PREAMBLE_BYTES], full_len: u64) -> Option<u32> {
     let count = u32::from_le_bytes([
-        prefix[HEADER_BYTES],
-        prefix[HEADER_BYTES + 1],
-        prefix[HEADER_BYTES + 2],
-        prefix[HEADER_BYTES + 3],
+        preamble[HEADER_BYTES],
+        preamble[HEADER_BYTES + 1],
+        preamble[HEADER_BYTES + 2],
+        preamble[HEADER_BYTES + 3],
     ]);
-    let expected = (BINARY_PREAMBLE_BYTES as u64)
-        .checked_add((count as u64).checked_mul(FACET_BYTES as u64)?)?;
-
+    let expected = BINARY_PREAMBLE_BYTES as u64 + u64::from(count) * FACET_BYTES as u64;
     (expected == full_len).then_some(count)
 }
 

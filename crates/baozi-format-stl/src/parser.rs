@@ -1,4 +1,3 @@
-use crate::detect::exact_binary_facets;
 use crate::error::{StlFailure, StlFailureCode};
 use crate::{ascii, binary};
 use baozi_import::authoring::{
@@ -27,8 +26,7 @@ pub(crate) struct ParsedMesh<'session> {
 pub(crate) fn read_stl(context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
     let bytes = context.primary_bytes();
     context.poll()?;
-    if let Some(facets) = exact_binary_facets(bytes) {
-        let parsed = binary::parse(context, bytes, facets)?;
+    if let Some(parsed) = binary::parse(context, bytes)? {
         scene_from_one_mesh(
             context,
             parsed.material_color,

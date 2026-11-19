@@ -121,14 +121,20 @@ fn zero_facet_binary_stl_is_typed_format_failure() {
 
 #[test]
 fn declared_count_must_match_file_size() {
-    let mut bytes = binary_stl(b"binary", &[BinaryFacet::unit_triangle()]);
-    bytes.truncate(bytes.len() - 1);
-    let failure = import_bytes_with_limits("truncated.stl", &bytes, ResourceLimits::default())
-        .expect_err("truncated binary STL must fail");
-    assert!(matches!(
-        failure.cause(),
-        ImportCause::Format(_) | ImportCause::UnsupportedFormat | ImportCause::Detection(_)
-    ));
+    let bytes = binary_stl(b"binary", &[BinaryFacet::unit_triangle()]);
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    let mut wrong_count = bytes.clone();
+    wrong_count[80..84].copy_from_slice(&u32::MAX.to_le_bytes());
+    for malformed in [&bytes[..bytes.len() - 1], &trailing, &wrong_count] {
+        let failure =
+            import_bytes_with_limits("malformed.stl", malformed, ResourceLimits::default())
+                .expect_err("binary STL length must match exactly");
+        assert!(matches!(
+            failure.cause(),
+            ImportCause::Format(_) | ImportCause::UnsupportedFormat | ImportCause::Detection(_)
+        ));
+    }
 }
 
 #[test]

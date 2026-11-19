@@ -1,4 +1,4 @@
-use crate::detect::{BINARY_PREAMBLE_BYTES, FACET_BYTES, HEADER_BYTES};
+use crate::detect::{BINARY_PREAMBLE_BYTES, FACET_BYTES, HEADER_BYTES, binary_facets};
 use crate::error::{StlFailure, StlFailureCode};
 use baozi_import::authoring::{Color, GeometryValueSource};
 use baozi_import::{
@@ -92,28 +92,13 @@ impl GeometryValueSource<f32> for BinaryField<'_> {
 pub(crate) fn parse<'input>(
     context: &mut ParseContext<'_, '_>,
     bytes: &'input [u8],
-    facets: u32,
-) -> ParseResult<BinaryStl<'input>> {
-    let face_count =
-        usize::try_from(facets).map_err(|_| context.allocation_failure("stl-binary-face-count"))?;
-    let record_bytes = face_count
-        .checked_mul(FACET_BYTES)
-        .ok_or_else(|| context.allocation_failure("stl-binary-size"))?;
-    let expected = BINARY_PREAMBLE_BYTES
-        .checked_add(record_bytes)
-        .ok_or_else(|| context.allocation_failure("stl-binary-size"))?;
-    if expected != bytes.len() {
-        let expected = usize_amount(context, expected, "stl-expected-size")?;
-        let actual = usize_amount(context, bytes.len(), "stl-actual-size")?;
-        return Err(context.format_failure(
-            StlFailure::content(
-                StlFailureCode::BinarySizeMismatch,
-                "facet-count",
-                "declared-count-does-not-match-size",
-            )
-            .with_counts(expected, actual),
-        ));
-    }
+) -> ParseResult<Option<BinaryStl<'input>>> {
+    let Some((preamble, records)) = bytes.split_first_chunk::<BINARY_PREAMBLE_BYTES>() else {
+        return Ok(None);
+    };
+    let Some(facets) = binary_facets(preamble, bytes.len() as u64) else {
+        return Ok(None);
+    };
     if facets == 0 {
         return Err(context.format_failure(StlFailure::content(
             StlFailureCode::EmptyGeometry,
@@ -124,20 +109,13 @@ pub(crate) fn parse<'input>(
     let vertex_count = facets
         .checked_mul(3)
         .ok_or_else(|| context.allocation_failure("stl-binary-vertex-count"))?;
-    let Some(header) = bytes.get(..HEADER_BYTES) else {
-        return Err(context.format_failure(StlFailure::content(
-            StlFailureCode::InvalidStructure,
-            "binary-header",
-            "truncated",
-        )));
-    };
     context.charge(
         ImportWorkClass::WorkUnits,
         usize_amount(context, BINARY_PREAMBLE_BYTES, "stl-binary-preamble")?,
     )?;
-    let object_color = materialise_default_color(header);
+    let object_color = materialise_default_color(&preamble[..HEADER_BYTES]);
     let materialise = object_color.is_some();
-    let records = bytes[BINARY_PREAMBLE_BYTES..].as_chunks::<FACET_BYTES>().0;
+    let records = records.as_chunks::<FACET_BYTES>().0;
     let mut has_facet_colors = false;
     let mut has_fallback_facets = false;
     for batch in records.chunks(MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS) {
@@ -190,7 +168,7 @@ pub(crate) fn parse<'input>(
     )?;
     context.charge(ImportWorkClass::Meshes, 1)?;
     context.poll()?;
-    Ok(BinaryStl {
+    Ok(Some(BinaryStl {
         positions: BinaryField {
             records,
             role: BinaryRole::Position,
@@ -203,7 +181,7 @@ pub(crate) fn parse<'input>(
         },
         colors,
         material_color: object_color.filter(|_| has_fallback_facets),
-    })
+    }))
 }
 
 fn f32_at(record: &[u8; FACET_BYTES], offset: usize) -> f32 {

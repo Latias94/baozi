@@ -11,7 +11,6 @@ pub enum StlFailureCode {
     InvalidNumber,
     NonFiniteNumber,
     EmptyGeometry,
-    BinarySizeMismatch,
     InternalInvariant,
 }
 
@@ -25,7 +24,6 @@ impl StlFailureCode {
             Self::InvalidNumber => "stl.invalid_number",
             Self::NonFiniteNumber => "stl.non_finite_number",
             Self::EmptyGeometry => "stl.empty_geometry",
-            Self::BinarySizeMismatch => "stl.binary_size_mismatch",
             Self::InternalInvariant => "stl.internal_invariant",
         }
     }
@@ -37,10 +35,8 @@ pub(crate) struct StlFailure {
     line: Option<u32>,
     column: Option<u32>,
     byte_offset: Option<u64>,
-    subject: Option<&'static str>,
-    reason: Option<&'static str>,
-    expected: Option<u64>,
-    actual: Option<u64>,
+    subject: &'static str,
+    reason: &'static str,
 }
 
 impl StlFailure {
@@ -54,10 +50,8 @@ impl StlFailure {
             line: None,
             column: None,
             byte_offset: None,
-            subject: Some(subject),
-            reason: Some(reason),
-            expected: None,
-            actual: None,
+            subject,
+            reason,
         }
     }
 
@@ -76,12 +70,6 @@ impl StlFailure {
 
     pub(crate) const fn at_byte(mut self, offset: u64) -> Self {
         self.byte_offset = Some(offset);
-        self
-    }
-
-    pub(crate) const fn with_counts(mut self, expected: u64, actual: u64) -> Self {
-        self.expected = Some(expected);
-        self.actual = Some(actual);
         self
     }
 
@@ -128,18 +116,8 @@ impl FormatFailureEvidenceProducer for StlFailure {
         if let Some(byte_offset) = self.byte_offset {
             sink.unsigned("byte_offset", byte_offset);
         }
-        if let Some(subject) = self.subject {
-            sink.string("subject", subject);
-        }
-        if let Some(reason) = self.reason {
-            sink.string("reason", reason);
-        }
-        if let Some(expected) = self.expected {
-            sink.unsigned("expected", expected);
-        }
-        if let Some(actual) = self.actual {
-            sink.unsigned("actual", actual);
-        }
+        sink.string("subject", self.subject);
+        sink.string("reason", self.reason);
     }
 }
 
@@ -157,7 +135,6 @@ mod tests {
             StlFailureCode::InvalidNumber,
             StlFailureCode::NonFiniteNumber,
             StlFailureCode::EmptyGeometry,
-            StlFailureCode::BinarySizeMismatch,
             StlFailureCode::InternalInvariant,
         ] {
             assert!(baozi_import::DiagnosticCode::new(code.as_str()).is_ok());
@@ -170,7 +147,7 @@ mod tests {
 
         assert_eq!(failure.code, StlFailureCode::InvalidUtf8);
         assert_eq!(failure.byte_offset, Some(37));
-        assert_eq!(failure.subject, Some("ascii-document"));
-        assert_eq!(failure.reason, Some("invalid-utf8"));
+        assert_eq!(failure.subject, "ascii-document");
+        assert_eq!(failure.reason, "invalid-utf8");
     }
 }
