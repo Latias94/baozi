@@ -13,6 +13,7 @@ use baozi_operation::{
 };
 
 use super::super::build::{allocate, append, backing_bytes, capacity, finish, push};
+use super::super::edit::selected::{SceneGeometryReplacement, SelectionRow};
 use super::super::finite::FiniteScalarPool;
 use super::super::indices::{
     GeometryU32Pool, StoredAttributeBlock, StoredPrimitive, StoredTopologyPayload,
@@ -40,11 +41,6 @@ pub(in crate::canonical_scene::store) type FixtureOperation = DirectStoreOperati
     SceneConstructionUnit,
     Dimension,
 >;
-
-pub(in crate::canonical_scene::store) type GeometryReplacement<'a> =
-    super::super::edit::selected::SceneGeometryReplacement<'a, SceneConstructionOwner, Dimension>;
-pub(in crate::canonical_scene::store) type GeometrySelectionRow<'a> =
-    super::super::edit::selected::SelectionRow<'a, SceneConstructionOwner, Dimension>;
 
 /// Reusable test input only. Every attempt admits new actual backing on its own invocation.
 #[derive(Clone, Copy)]
@@ -77,10 +73,7 @@ impl<'a> GeometryReplacementFixture<'a> {
         self,
         execution: &mut StoreActionExecution<'_, O, PP, U, D>,
         dimension: usize,
-    ) -> Result<
-        super::super::edit::selected::SceneGeometryReplacement<'a, O, D>,
-        StoreRuntimeError<D>,
-    >
+    ) -> Result<SceneGeometryReplacement<'a>, StoreRuntimeError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -92,7 +85,7 @@ impl<'a> GeometryReplacementFixture<'a> {
             values: VectorValues<'_, N>,
             execution: &mut StoreActionExecution<'_, O, PP, U, D>,
             dimension: usize,
-        ) -> Result<SceneGeneratedVectorBuffer<N, O, D>, StoreRuntimeError<D>>
+        ) -> Result<SceneGeneratedVectorBuffer<N>, StoreRuntimeError<D>>
         where
             O: OperationOwner,
             PP: ProgressPhase,
@@ -127,7 +120,7 @@ impl<'a> GeometryReplacementFixture<'a> {
                         return Err(cause);
                     }
                     values.extend_from_slice($values);
-                    SceneGeneratedVectorBuffer::$constructor(values, reservation)
+                    SceneGeneratedVectorBuffer::$constructor(reservation.bind_storage(values))
                 }};
             }
             Ok(match values {
@@ -143,7 +136,7 @@ impl<'a> GeometryReplacementFixture<'a> {
             .tangents
             .map(|values| buffer(values, execution, dimension))
             .transpose()?;
-        Ok(super::super::edit::selected::SceneGeometryReplacement {
+        Ok(SceneGeometryReplacement {
             target: self.target,
             origins: self.origins,
             normals,
@@ -180,14 +173,14 @@ where
 pub(in crate::canonical_scene::store) fn geometry_fixture_rows<'a>(
     operation: &mut FixtureOperation,
     replacements: impl Iterator<Item = GeometryReplacementFixture<'a>>,
-) -> Vec<GeometrySelectionRow<'a>> {
+) -> Vec<SelectionRow<'a>> {
     operation
         .with_action_execution(|execution| {
             replacements
                 .map(|replacement| {
                     replacement
                         .admit(execution, Dimension::Scratch as usize)
-                        .map(super::super::edit::selected::SelectionRow::for_test)
+                        .map(SelectionRow::for_test)
                 })
                 .collect::<Result<Vec<_>, _>>()
         })
@@ -238,27 +231,27 @@ pub(in crate::canonical_scene::store) fn fixture_operation_with_control(
 pub(in crate::canonical_scene::store) fn generated_f32<const N: usize>(
     operation: &mut FixtureOperation,
     values: Vec<[f32; N]>,
-) -> super::super::edit::SceneGeneratedVectorBuffer<N, SceneConstructionOwner, Dimension> {
+) -> super::super::edit::SceneGeneratedVectorBuffer<N> {
     let bytes = u64::try_from(values.capacity() * std::mem::size_of::<[f32; N]>()).unwrap();
     let reservation = operation
         .with_action_execution(|execution| {
             execution.reserve_retained(Dimension::Scratch as usize, bytes)
         })
         .unwrap();
-    super::super::edit::SceneGeneratedVectorBuffer::from_f32(values, reservation)
+    super::super::edit::SceneGeneratedVectorBuffer::from_f32(reservation.bind_storage(values))
 }
 
 pub(in crate::canonical_scene::store) fn generated_f64<const N: usize>(
     operation: &mut FixtureOperation,
     values: Vec<[f64; N]>,
-) -> super::super::edit::SceneGeneratedVectorBuffer<N, SceneConstructionOwner, Dimension> {
+) -> super::super::edit::SceneGeneratedVectorBuffer<N> {
     let bytes = u64::try_from(values.capacity() * std::mem::size_of::<[f64; N]>()).unwrap();
     let reservation = operation
         .with_action_execution(|execution| {
             execution.reserve_retained(Dimension::Scratch as usize, bytes)
         })
         .unwrap();
-    super::super::edit::SceneGeneratedVectorBuffer::from_f64(values, reservation)
+    super::super::edit::SceneGeneratedVectorBuffer::from_f64(reservation.bind_storage(values))
 }
 
 pub(in crate::canonical_scene::store) fn finish_output<T>(

@@ -457,6 +457,10 @@ Postprocess moves generated values with their original scratch admission into th
 selection. The selected writer qualifies those actual values and destination relations, then adopts
 the same allocation into its pending output root. Temporary origin/selection scratch drops before
 consuming direct completion; generated backing stays with the candidate until publication or failure.
+The captured buffer owns existing `RetainedStorage` attribution independently of accounting labels;
+temporary geometry and Profile plans carry model data rather than invocation owner/dimension types.
+The original typed execution still checks that physical owner, scratch role, exact capacity and
+destination limit before its atomic merge. This adds no storage owner or execution interface.
 Source projection, scalar bits and precision remain writer obligations; the accepted values supply
 the final field reads. `GeometryPreparationReport` owns the
 actual Normal and Tangent counts and lends correspondence for actual topology lowerings.

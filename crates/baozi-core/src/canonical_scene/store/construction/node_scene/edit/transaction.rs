@@ -259,11 +259,11 @@ pub struct SceneSpaceEditCandidate {
     evidence: evidence::SpaceConversionEvidenceDraft,
 }
 
-struct BuiltGeometryEdit<'a, 'input, O: OperationOwner, D: Copy> {
+struct BuiltGeometryEdit<'a, 'input> {
     changes: StoreBuiltOutput<SelectedSceneChanges>,
     origin: StoreOutputOrigin,
     facts: evidence::SelectionFacts,
-    plan: GeometrySelectionPlan<'a, 'input, O, D>,
+    plan: GeometrySelectionPlan<'a, 'input>,
     source_generation: SceneGenerationId,
 }
 
@@ -302,7 +302,7 @@ where
     /// Builds owned tables and evidence from a short borrow of the prepared selection.
     pub fn build_geometry<'build, 'input: 'build>(
         &'build mut self,
-        scratch: SceneGeometryPlanScratch<'build, 'input, O, D>,
+        scratch: SceneGeometryPlanScratch<'build, 'input>,
         limits: SceneValidationLimits,
         evidence_dimension: usize,
     ) -> Result<SceneGeometryEditCandidate, SceneEditRejection<D>>
@@ -382,9 +382,9 @@ where
 
 fn materialize_geometry<'build, 'input: 'build, O, PP, U, D>(
     input: &'build ValidatedScene,
-    scratch: SceneGeometryPlanScratch<'build, 'input, O, D>,
+    scratch: SceneGeometryPlanScratch<'build, 'input>,
     semantic: &mut StoreOutputExecution<'_, O, PP, U, D>,
-) -> Result<BuiltGeometryEdit<'build, 'input, O, D>, SceneEditRejection<D>>
+) -> Result<BuiltGeometryEdit<'build, 'input>, SceneEditRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,

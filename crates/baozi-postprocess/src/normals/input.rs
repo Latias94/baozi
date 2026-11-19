@@ -179,18 +179,13 @@ impl GeneratedNormals {
         }
     }
 
-    pub(crate) fn into_buffer(
-        self,
-    ) -> SceneGeneratedVectorBuffer<3, crate::operation::PostProcessOwner, PostProcessDimension>
-    {
+    pub(crate) fn into_buffer(self) -> SceneGeneratedVectorBuffer<3> {
         match self.normals {
             NormalValues::F32(values) => {
-                let (values, reservation) = values.into_parts();
-                SceneGeneratedVectorBuffer::from_f32(values, reservation)
+                SceneGeneratedVectorBuffer::from_f32(values.into_storage())
             }
             NormalValues::F64(values) => {
-                let (values, reservation) = values.into_parts();
-                SceneGeneratedVectorBuffer::from_f64(values, reservation)
+                SceneGeneratedVectorBuffer::from_f64(values.into_storage())
             }
         }
     }

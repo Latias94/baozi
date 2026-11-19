@@ -10,7 +10,7 @@ use super::super::super::indices::{
 use super::*;
 
 pub(super) fn retain_fields<O, PP, U, D>(
-    plan: &mut GeometrySelectionPlan<'_, '_, O, D>,
+    plan: &mut GeometrySelectionPlan<'_, '_>,
     index: usize,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
 ) -> Result<PrimitiveFieldChanges, GeometryEditBuildError<D>>
@@ -179,7 +179,7 @@ where
     fn write_primary(
         mut self,
         source: &StoredAttributeBlock,
-        edit: &mut SceneGeometryReplacement<'_, O, D>,
+        edit: &mut SceneGeometryReplacement<'_>,
     ) -> EditResult<(), StoreRuntimeError<D>> {
         for attribute in AttributeOutputs::new(source.attributes(), edit) {
             self.attribute(source, attribute, edit)?;
@@ -191,7 +191,7 @@ where
         &mut self,
         source: &StoredAttributeBlock,
         attribute: AttributeOutput<'_>,
-        edit: &mut SceneGeometryReplacement<'_, O, D>,
+        edit: &mut SceneGeometryReplacement<'_>,
     ) -> EditResult<(), StoreRuntimeError<D>> {
         let attribute = match attribute {
             AttributeOutput::Source(attribute) => {
@@ -313,7 +313,7 @@ where
 
 fn retain_secondary<O, PP, U, D>(
     source: &StoredAttributeBlock,
-    edit: &mut SceneGeometryReplacement<'_, O, D>,
+    edit: &mut SceneGeometryReplacement<'_>,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
 ) -> Result<Vec<StoredAttribute>, StoreRuntimeError<D>>
 where
@@ -803,7 +803,7 @@ pub(super) fn append_selector<C: TypedStorageBuildControl>(
 }
 
 pub(super) fn retain_generated<const N: usize, O, PP, U, D>(
-    buffer: SceneGeneratedVectorBuffer<N, O, D>,
+    buffer: SceneGeneratedVectorBuffer<N>,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
 ) -> Result<SharedOutputStorage<Payload>, StoreRuntimeError<D>>
 where
@@ -821,10 +821,9 @@ where
             0,
             |storage| {
                 macro_rules! adopt {
-                    ($values:expr, $reservation:expr, $width:ident, $payload:ident) => {{
-                        // Keep the allocation before its token through every fallible check.
-                        let backing = ($values, $reservation);
-                        for batch in backing.0.chunks(GENERATED_VECTORS_PER_ACTION) {
+                    ($backing:expr, $width:ident, $payload:ident) => {{
+                        let backing = $backing;
+                        for batch in backing.as_ref().chunks(GENERATED_VECTORS_PER_ACTION) {
                             let valid = storage
                                 .execution()
                                 .run_bounded(batch.as_flattened().len() as u16, || {
@@ -851,18 +850,15 @@ where
                                 );
                             }
                         }
-                        let values =
-                            storage.adopt_scratch_vec((backing.0.into_flattened(), backing.1))?;
-                        Payload::$payload(FiniteScalarPool::from_validated_vec(values))
+                        let values = storage.adopt_scratch_vec(backing)?;
+                        Payload::$payload(FiniteScalarPool::from_validated_vec(
+                            values.into_flattened(),
+                        ))
                     }};
                 }
                 Ok(match buffer.storage {
-                    GeneratedVectorStorage::F32(values, reservation) => {
-                        adopt!(values, reservation, F32, DenseF32)
-                    }
-                    GeneratedVectorStorage::F64(values, reservation) => {
-                        adopt!(values, reservation, F64, DenseF64)
-                    }
+                    GeneratedVectorStorage::F32(backing) => adopt!(backing, F32, DenseF32),
+                    GeneratedVectorStorage::F64(backing) => adopt!(backing, F64, DenseF64),
                 })
             },
             // The original backing is already part of the pending root; only its header is new.

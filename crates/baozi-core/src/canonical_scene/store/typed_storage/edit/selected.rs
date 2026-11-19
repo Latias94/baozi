@@ -48,11 +48,11 @@ pub struct SceneTriangleOrigins<'a> {
 }
 
 /// Primitive-local provisional output. Only the common transaction can resolve its source rows.
-pub struct SceneGeometryReplacement<'a, O: OperationOwner, D: Copy> {
+pub struct SceneGeometryReplacement<'a> {
     pub target: PrimitiveId,
     pub origins: Option<SceneTriangleOrigins<'a>>,
-    pub normals: Option<SceneGeneratedVectorBuffer<3, O, D>>,
-    pub tangents: Option<SceneGeneratedVectorBuffer<4, O, D>>,
+    pub normals: Option<SceneGeneratedVectorBuffer<3>>,
+    pub tangents: Option<SceneGeneratedVectorBuffer<4>>,
     pub remove_tangents: bool,
     /// Generated Normal domain (Vertex, Corner or output Face) when `normals` is present.
     /// Otherwise selects the authored Normal dependency for tangent generation.
@@ -61,7 +61,7 @@ pub struct SceneGeometryReplacement<'a, O: OperationOwner, D: Copy> {
     pub uv_domain: AttributeDomain,
 }
 
-impl<O: OperationOwner, D: Copy> SceneGeometryReplacement<'_, O, D> {
+impl SceneGeometryReplacement<'_> {
     pub const fn new(target: PrimitiveId) -> Self {
         Self {
             target,
@@ -122,8 +122,8 @@ impl LocalMapping {
     };
 }
 
-pub(in crate::canonical_scene::store) struct SelectionRow<'input, O: OperationOwner, D: Copy> {
-    replacement: SceneGeometryReplacement<'input, O, D>,
+pub(in crate::canonical_scene::store) struct SelectionRow<'input> {
+    replacement: SceneGeometryReplacement<'input>,
     mapping: LocalMapping,
 }
 
@@ -144,9 +144,9 @@ impl<E> From<TypedStorageBuildError<E>> for GeometrySelectionPlanError<E> {
 }
 
 #[cfg(test)]
-impl<'input, O: OperationOwner, D: Copy> SelectionRow<'input, O, D> {
+impl<'input> SelectionRow<'input> {
     pub(in crate::canonical_scene::store) fn for_test(
-        replacement: SceneGeometryReplacement<'input, O, D>,
+        replacement: SceneGeometryReplacement<'input>,
     ) -> Self {
         Self {
             replacement,
@@ -156,14 +156,9 @@ impl<'input, O: OperationOwner, D: Copy> SelectionRow<'input, O, D> {
 }
 
 /// No per-target GeometryStorage, whole-Scene intermediate, or per-target full-source plan exists.
-pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<
-    'a,
-    'input,
-    O: OperationOwner,
-    D: Copy,
-> {
+pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a, 'input> {
     source: &'a GeometryStorage,
-    rows: &'a mut [SelectionRow<'input, O, D>],
+    rows: &'a mut [SelectionRow<'input>],
     row_capacity: Option<CapacityPlan>,
     reconstructed_primitive_count: usize,
     first_reconstructed: usize,
@@ -171,12 +166,12 @@ pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<
     remap_counts: (usize, usize, usize),
 }
 
-impl<'a, 'input: 'a, O: OperationOwner, D: Copy> GeometrySelectionPlan<'a, 'input, O, D> {
+impl<'a, 'input: 'a> GeometrySelectionPlan<'a, 'input> {
     pub(in crate::canonical_scene::store) fn try_new<C: TypedStorageBuildControl>(
         source: &'a GeometryStorage,
         deformation: &DeformationStorage,
         generation: SceneGenerationId,
-        scratch: SceneGeometryPlanScratch<'a, 'input, O, D>,
+        scratch: SceneGeometryPlanScratch<'a, 'input>,
         control: &mut C,
     ) -> Result<Self, GeometrySelectionPlanError<C::Error>> {
         let rows = scratch.into_rows();
@@ -282,7 +277,7 @@ impl<'a, 'input: 'a, O: OperationOwner, D: Copy> GeometrySelectionPlan<'a, 'inpu
                                 });
                             }
                         }
-                        record_dependency::<C::Error, O, D>(attribute, local, edit, mapping)
+                        record_dependency::<C::Error>(attribute, local, edit, mapping)
                             .map_err(GeometrySelectionPlanError::Build)
                     })
                     .map_err(TypedStorageBuildError::Control)??;
@@ -432,13 +427,13 @@ impl<'a, 'input: 'a, O: OperationOwner, D: Copy> GeometrySelectionPlan<'a, 'inpu
     pub(in crate::canonical_scene::store) fn replacement(
         &self,
         index: usize,
-    ) -> Option<&SceneGeometryReplacement<'input, O, D>> {
+    ) -> Option<&SceneGeometryReplacement<'input>> {
         self.rows.get(index).map(|row| &row.replacement)
     }
     pub(in crate::canonical_scene::store) fn mapping(&self, index: usize) -> LocalMapping {
         self.rows[index].mapping
     }
-    pub(in crate::canonical_scene::store) fn retain<PP, U>(
+    pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
         &mut self,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     ) -> Result<GeometryChanges, GeometryEditBuildError<D>>
@@ -600,9 +595,9 @@ impl<'a, 'input: 'a, O: OperationOwner, D: Copy> GeometrySelectionPlan<'a, 'inpu
     }
 }
 
-fn validate_local<O: OperationOwner, D: Copy, C: TypedStorageBuildControl>(
+fn validate_local<C: TypedStorageBuildControl>(
     p: &StoredPrimitive,
-    edit: &SceneGeometryReplacement<'_, O, D>,
+    edit: &SceneGeometryReplacement<'_>,
     control: &mut C,
 ) -> EditResult<(), C::Error> {
     if let Some(origins) = edit.origins {
@@ -713,10 +708,7 @@ struct AttributeOutputs<'a> {
 }
 
 impl<'a> AttributeOutputs<'a> {
-    fn new<O: OperationOwner, D: Copy>(
-        source: &'a [StoredAttribute],
-        edit: &SceneGeometryReplacement<'_, O, D>,
-    ) -> Self {
+    fn new(source: &'a [StoredAttribute], edit: &SceneGeometryReplacement<'_>) -> Self {
         let mut source = source.iter();
         let current = source.next();
         Self {
@@ -761,19 +753,16 @@ impl<'a> Iterator for AttributeOutputs<'a> {
     }
 }
 
-fn mapping_changed<O: OperationOwner, D: Copy>(
-    edit: &SceneGeometryReplacement<'_, O, D>,
-    mapping: LocalMapping,
-) -> bool {
+fn mapping_changed(edit: &SceneGeometryReplacement<'_>, mapping: LocalMapping) -> bool {
     edit.origins.is_some()
         || mapping.generated_normal
         || mapping.generated_tangent
         || edit.remove_tangents && mapping.tangent.is_some()
 }
 
-fn plan_local<O: OperationOwner, D: Copy, C: TypedStorageBuildControl>(
+fn plan_local<C: TypedStorageBuildControl>(
     source: &StoredPrimitive,
-    edit: &SceneGeometryReplacement<'_, O, D>,
+    edit: &SceneGeometryReplacement<'_>,
     mapping: &mut LocalMapping,
     control: &mut C,
 ) -> EditResult<(), C::Error> {
@@ -839,10 +828,10 @@ fn plan_local<O: OperationOwner, D: Copy, C: TypedStorageBuildControl>(
     Ok(())
 }
 
-fn record_dependency<E, O: OperationOwner, D: Copy>(
+fn record_dependency<E>(
     attribute: &StoredAttribute,
     index: usize,
-    edit: &SceneGeometryReplacement<'_, O, D>,
+    edit: &SceneGeometryReplacement<'_>,
     mapping: &mut LocalMapping,
 ) -> EditResult<bool, E> {
     let index = u32::try_from(index).map_err(|_| overflow())?;
@@ -931,9 +920,9 @@ fn plan_name<E>(
     Ok(())
 }
 
-fn projection_origins<'a, O: OperationOwner, D: Copy>(
+fn projection_origins<'a>(
     attribute: &StoredAttribute,
-    edit: &SceneGeometryReplacement<'a, O, D>,
+    edit: &SceneGeometryReplacement<'a>,
 ) -> Option<SceneTriangleOrigins<'a>> {
     edit.origins.filter(|_| {
         matches!(
@@ -952,7 +941,7 @@ fn map_build<D>(error: TypedStorageBuildError<StoreRuntimeError<D>>) -> StoreRun
     }
 }
 
-impl<O: OperationOwner, D: Copy> std::fmt::Debug for GeometrySelectionPlan<'_, '_, O, D> {
+impl std::fmt::Debug for GeometrySelectionPlan<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GeometrySelectionPlan")
             .field("targets", &self.len())

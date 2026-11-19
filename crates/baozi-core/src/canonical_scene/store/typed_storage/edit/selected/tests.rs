@@ -175,12 +175,7 @@ fn requests<'a>(count: usize) -> Vec<SceneGeometryReplacement<'a>> {
 // Sparse batch retention counts selected-row inspection, changed row pushes and payload writes.
 // Publication swaps belong to the caller; invocation startup charges no work.
 fn retain(
-    mut plan: GeometrySelectionPlan<
-        '_,
-        '_,
-        crate::canonical_scene::store::construction::SceneConstructionOwner,
-        fixtures::Dimension,
-    >,
+    mut plan: GeometrySelectionPlan<'_, '_>,
     mut operation: fixtures::FixtureOperation,
 ) -> (GeometryChanges, u64) {
     let (output, work) = operation

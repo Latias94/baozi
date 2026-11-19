@@ -72,6 +72,7 @@ fn failed_shared_header_drops_the_complete_value_before_the_root_refund() {
     let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
         let mut source = scratch_vec::<u8>(execution, 4)?;
         execution.run_unit(|| source.0.extend_from_slice(&[11, 17]))?;
+        let source = source.1.bind_storage(source.0);
         execution.with_output_storage::<_, RuntimeError>(|storage| {
             storage
                 .build_shared_prepared::<_, _, Infallible, 0>(
@@ -144,6 +145,7 @@ fn adopted_scratch_preserves_pointer_and_fits_the_exact_aggregate_limit() {
             let mut source = scratch_vec::<[f32; 3]>(execution, 4)?;
             execution.run_unit(|| source.0.extend_from_slice(&[[1.0, -0.0, 0.0]; 4]))?;
             let address = source.0.as_ptr().cast::<f32>();
+            let source = source.1.bind_storage(source.0);
             let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
                 storage
                     .build_shared_prepared::<_, _, Infallible, 0>(
@@ -214,7 +216,7 @@ fn adoption_rejects_scratch_without_its_required_retained_classification() {
     let (mut operation, _) = direct_operation(OperationControl::default(), 0);
     let header = SharedOutputStorage::<Vec<u8>>::header_bytes().unwrap();
     let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
-        let source = (Vec::<u8>::new(), execution.reserve(0)?);
+        let source = execution.reserve(0)?.bind_storage(Vec::<u8>::new());
         execution.with_output_storage::<_, RuntimeError>(|storage| {
             storage
                 .build_shared_prepared::<_, _, Infallible, 0>(
@@ -256,6 +258,7 @@ fn mismatched_scratch_bytes_drop_before_refund_and_keep_the_first_failure_sticky
     let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
         let mut source = scratch_vec::<Payload>(execution, 1)?;
         let spare = scratch_vec::<u8>(execution, 0)?;
+        let spare = spare.1.bind_storage(spare.0);
         let ledger = ledger_probe(execution);
         execution.run_unit(|| {
             source.0.push(Payload {
@@ -267,6 +270,7 @@ fn mismatched_scratch_bytes_drop_before_refund_and_keep_the_first_failure_sticky
         })?;
         let source_bytes = source.0.capacity() as u64 * size_of::<Payload>() as u64 - 1;
         execution.actions.resize(&mut source.1, source_bytes)?;
+        let source = source.1.bind_storage(source.0);
         let header = SharedOutputStorage::<Vec<Payload>>::header_bytes().unwrap();
         charged = source_bytes + header;
         execution.with_output_storage::<_, RuntimeError>(|storage| {
@@ -1129,6 +1133,7 @@ fn late_cancellation_and_generation_rejection_drop_the_root_without_publication(
                 let mut source = scratch_vec::<u8>(execution, 4)?;
                 execution.run_unit(|| source.0.push(11))?;
                 execution.run_unit(|| source.0.push(17))?;
+                let source = source.1.bind_storage(source.0);
                 let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
                     storage
                         .build_shared_prepared::<_, _, Infallible, 0>(

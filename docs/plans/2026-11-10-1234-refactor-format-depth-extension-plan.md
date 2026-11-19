@@ -49,6 +49,23 @@ than automatic implementation.
 **Implemented library follow-up — 2026-11-19**
 
 **Current complete source authority:** The
+[generated storage attribution cut](../reviews/2026-11-19-generated-storage-attribution.md)
+uses the existing physical owner for generated Vec storage and removes unused
+O,D parameters from generated values, replacements, geometry and Profile data
+plans. Original typed execution, one-guard merge arithmetic, capacity limits,
+numerical qualification, first cause and rollback remain. Workspace 2,972/six
+skips, thirty doctests, strict checks and all consumers pass. Ten archives match
+615 Rust members/ten READMEs; twelve offline feature configurations and both
+external suites pass. Both reversed original32 comparisons remain neutral,
+with unchanged Flat workflow peaks/work/budget outcomes. The `a9464fdf`
+executable passes both complete110 model/precision rounds: 76/71 within 1.2x,
+34/39 above 1.2x with 34 repeating, eleven above 3x each with nine repeating.
+All five RSS ratios pass 3x. OBJ1 memory Prepare is 29.479/27.104 us versus
+4.813/4.104 us; STL1 memory Import is 52.542/59.604 us versus 12.896/13.480 us.
+This is a qualified Interface simplification with no principal small-call repair.
+U9 and the original goal remain active.
+
+**Previous complete source authority:** The
 [generated Face-normal representation](../reviews/2026-11-19-generated-face-normals.md)
 retains independently generated results once per output triangle. Existing
 Vertex/general Corner Smooth, numerical precision, source-face projection,

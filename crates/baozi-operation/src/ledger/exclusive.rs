@@ -216,12 +216,12 @@ impl<'op, O: OperationOwner, D: Copy + fmt::Debug> ExclusiveStorage<'op, O, D> {
 
     pub(crate) fn merge_retained_into(
         &self,
-        source: &mut LiveReservation<O, D>,
+        source: &mut RetainedStorageAttribution,
         root: &mut LiveReservation<O, D>,
     ) -> Result<(), LedgerCause<D>> {
         Ledger::<O, D>::merge_retained_core_in(
             self.state.shared().ok_or(LedgerCause::OwnerMismatch)?,
-            &mut source.core,
+            source,
             &mut root.core,
         )
     }

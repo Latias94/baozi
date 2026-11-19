@@ -90,13 +90,12 @@ mod tests {
     use super::selected::tests::EMPTY_DEFORMATION;
     use super::selected::{
         GeometrySelectionPlan, GeometrySelectionPlanError, SceneGeometryPlanScratch,
-        SceneTriangleOrigins,
+        SceneGeometryReplacement, SceneTriangleOrigins, SelectionRow,
     };
     use super::*;
     use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
     use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-        GeometryFixtureData, GeometryFixtures, GeometryReplacement as SceneGeometryReplacement,
-        GeometrySelectionRow as SelectionRow, finish_geometry_edit, fixture_operation,
+        GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation,
         geometry_facts,
     };
     use crate::canonical_scene::store::typed_storage::tests::{

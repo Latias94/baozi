@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::ledger::RetainedStorageAttribution;
+use crate::retained::RetainedStorage;
 use std::alloc::Layout;
 use std::sync::atomic::AtomicUsize;
 use triomphe::{Arc, UniqueArc};
@@ -186,15 +187,16 @@ impl<
     }
 
     /// Moves actual scratch backing into the already-admitted pending output root.
-    /// Requires the original scratch reservation classified by `reserve_retained`.
+    /// Requires storage bound to the original scratch reservation from `reserve_retained`.
     /// The caller installs the returned Vec inside this root's construction callback.
     pub fn adopt_scratch_vec<T>(
         &mut self,
-        mut source: (Vec<T>, RetainedStoreReservation<O, D>),
+        source: RetainedStorage<Vec<T>>,
     ) -> Result<Vec<T>, StoreRuntimeError<D>> {
         if let Some(cause) = &self.execution.sticky {
             return Err(cause.clone());
         }
+        let mut source = source.into_parts();
         let merged = (|| {
             if self.execution.actions.action_pending.is_some() {
                 return Err(StoreRuntimeError::ObservedWorkOutstanding);
@@ -203,30 +205,33 @@ impl<
                 .reservation
                 .as_mut()
                 .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-            if !source.1.raw.is_retained_output()
-                || source.1.raw.dimension_position() != self.execution.policy.scratch_dimension
+            let attribution = source
+                .1
+                .as_mut()
+                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
+            if !attribution.is_retained_at(self.execution.policy.scratch_dimension)
                 || root.raw.dimension_position() != self.execution.policy.retained_dimension
             {
                 return Err(StoreRuntimeError::ConstructionInvariantUnverified);
             }
             let bytes = crate::ledger::capacity_bytes(&source.0)
                 .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-            if source.1.raw.bytes() != bytes {
+            if attribution.bytes() != bytes {
                 return Err(StoreRuntimeError::ConstructionInvariantUnverified);
             }
             let ordinary = &self.execution.actions.context.parts.ordinary;
             ordinary.running().map_err(map_execution_error)?;
             ordinary
                 .storage
-                .merge_retained_into(&mut source.1.raw, &mut root.raw)
+                .merge_retained_into(attribution, &mut root.raw)
                 .map_err(StoreRuntimeError::Ledger)
         })();
         if let Err(cause) = merged {
             return Err(self.execution.reject(cause).into());
         }
-        // All fallible checks precede this move; tuple cleanup always drops backing first.
-        let (values, reservation) = source;
-        drop(reservation);
+        // All fallible checks precede this move; paired cleanup always drops backing first.
+        let (values, attribution) = source;
+        drop(attribution);
         Ok(values)
     }
 

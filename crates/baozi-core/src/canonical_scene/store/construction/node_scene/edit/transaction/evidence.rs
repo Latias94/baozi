@@ -28,9 +28,9 @@ pub(super) struct SelectionFacts {
 }
 
 impl SelectionFacts {
-    pub(super) fn from_changes<O: OperationOwner, D: Copy>(
+    pub(super) fn from_changes(
         input: &SceneStorage,
-        plan: &GeometrySelectionPlan<'_, '_, O, D>,
+        plan: &GeometrySelectionPlan<'_, '_>,
         output: &SelectedSceneChanges,
         reconstruction_work_items: u64,
     ) -> Option<Self> {
@@ -109,7 +109,7 @@ pub(super) struct SpaceConversionEvidenceDraft {
 
 pub(super) fn build_selection_remaps<O, PP, U, D>(
     execution: &mut StoreActionExecution<'_, O, PP, U, D>,
-    plan: &GeometrySelectionPlan<'_, '_, O, D>,
+    plan: &GeometrySelectionPlan<'_, '_>,
     dimension: usize,
 ) -> Result<StoreBuiltOutput<SelectionRemaps>, SceneEditRejection<D>>
 where

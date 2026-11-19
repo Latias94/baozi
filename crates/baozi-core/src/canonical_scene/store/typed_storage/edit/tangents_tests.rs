@@ -5,11 +5,11 @@ use crate::canonical_scene::store::typed_storage::build::{
 use crate::canonical_scene::store::typed_storage::edit::selected::tests::EMPTY_DEFORMATION;
 use crate::canonical_scene::store::typed_storage::edit::selected::{
     GeometrySelectionPlan, GeometrySelectionPlanError, SceneGeometryPlanScratch,
+    SceneGeometryReplacement, SelectionRow,
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-    GeometryFixtureData, GeometryFixtures, GeometryReplacement as SceneGeometryReplacement,
-    GeometrySelectionRow as SelectionRow, finish_geometry_edit, fixture_operation, generated_f32,
+    GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation, generated_f32,
     generated_f64, geometry_facts,
 };
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};

@@ -1,37 +1,36 @@
 //! Actual generated backing and its original scratch admission, until field retention.
 
-use baozi_operation::__retained_store_integration::authority::RetainedStoreReservation;
-use baozi_operation::OperationOwner;
+use baozi_operation::__retained_store_integration::authority::RetainedStorage;
 
 use super::VectorValues;
 
 /// Temporary generated vectors. The backing always drops before its original reservation.
-pub struct SceneGeneratedVectorBuffer<const N: usize, O: OperationOwner, D: Copy> {
-    pub(super) storage: GeneratedVectorStorage<N, O, D>,
+pub struct SceneGeneratedVectorBuffer<const N: usize> {
+    pub(super) storage: GeneratedVectorStorage<N>,
 }
 
-pub(super) enum GeneratedVectorStorage<const N: usize, O: OperationOwner, D: Copy> {
-    F32(Vec<[f32; N]>, RetainedStoreReservation<O, D>),
-    F64(Vec<[f64; N]>, RetainedStoreReservation<O, D>),
+pub(super) enum GeneratedVectorStorage<const N: usize> {
+    F32(RetainedStorage<Vec<[f32; N]>>),
+    F64(RetainedStorage<Vec<[f64; N]>>),
 }
 
-impl<const N: usize, O: OperationOwner, D: Copy> SceneGeneratedVectorBuffer<N, O, D> {
-    pub fn from_f32(values: Vec<[f32; N]>, reservation: RetainedStoreReservation<O, D>) -> Self {
+impl<const N: usize> SceneGeneratedVectorBuffer<N> {
+    pub fn from_f32(storage: RetainedStorage<Vec<[f32; N]>>) -> Self {
         Self {
-            storage: GeneratedVectorStorage::F32(values, reservation),
+            storage: GeneratedVectorStorage::F32(storage),
         }
     }
 
-    pub fn from_f64(values: Vec<[f64; N]>, reservation: RetainedStoreReservation<O, D>) -> Self {
+    pub fn from_f64(storage: RetainedStorage<Vec<[f64; N]>>) -> Self {
         Self {
-            storage: GeneratedVectorStorage::F64(values, reservation),
+            storage: GeneratedVectorStorage::F64(storage),
         }
     }
 
     pub fn values(&self) -> VectorValues<'_, N> {
         match &self.storage {
-            GeneratedVectorStorage::F32(values, _) => VectorValues::F32(values),
-            GeneratedVectorStorage::F64(values, _) => VectorValues::F64(values),
+            GeneratedVectorStorage::F32(storage) => VectorValues::F32(storage.as_ref()),
+            GeneratedVectorStorage::F64(storage) => VectorValues::F64(storage.as_ref()),
         }
     }
 

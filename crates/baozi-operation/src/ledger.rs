@@ -970,7 +970,7 @@ where
 
     fn merge_retained_core_in(
         storage: &Arc<Mutex<Option<LedgerState<D>>>>,
-        source: &mut ReservationCore<O, D>,
+        source: &mut RetainedStorageAttribution,
         root: &mut ReservationCore<O, D>,
     ) -> Result<(), LedgerCause<D>> {
         let mut state = lock(storage);

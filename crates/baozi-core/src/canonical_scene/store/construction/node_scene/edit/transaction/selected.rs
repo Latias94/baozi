@@ -16,14 +16,13 @@ pub use crate::canonical_scene::store::typed_storage::edit::selected::{
 pub(super) fn plan<
     'a,
     'input: 'a,
-    O: OperationOwner,
     D: Copy,
     C: TypedStorageBuildControl<Error = StoreRuntimeError<D>>,
 >(
     input: &'a ValidatedScene,
-    scratch: SceneGeometryPlanScratch<'a, 'input, O, D>,
+    scratch: SceneGeometryPlanScratch<'a, 'input>,
     control: &mut C,
-) -> Result<BoundSelectedGeometryEdit<'a, 'input, O, D>, SceneEditRejection<D>> {
+) -> Result<BoundSelectedGeometryEdit<'a, 'input>, SceneEditRejection<D>> {
     let source = input.as_node_scene();
     let geometry = GeometrySelectionPlan::try_new(
         source.read_geometry(),

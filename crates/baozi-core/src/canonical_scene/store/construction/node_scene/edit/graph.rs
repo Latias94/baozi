@@ -16,7 +16,7 @@ use crate::canonical_scene::store::typed_storage::{SceneTableChanges, SelectedSc
 
 pub(super) fn construct_selected_edit<O, PP, U, D>(
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    pending: &mut BoundSelectedGeometryEdit<'_, '_, O, D>,
+    pending: &mut BoundSelectedGeometryEdit<'_, '_>,
 ) -> Result<SelectedSceneChanges, SceneEditRejection<D>>
 where
     O: OperationOwner,
@@ -43,7 +43,7 @@ where
 
 pub(super) fn construct_space_edit<O, PP, U, D>(
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    pending: &BoundSpaceEdit<'_, O, D>,
+    pending: &BoundSpaceEdit<'_>,
 ) -> Result<SceneTableChanges, GeometryEditBuildError<D>>
 where
     O: OperationOwner,

@@ -5,7 +5,8 @@ use baozi_core::__scene_integration::integration::SceneEditDirectCompletion;
 use baozi_core::__scene_integration::integration::SceneEditTransaction;
 use baozi_core::ValidatedScene;
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStoreReservation, StoreActionExecution, StoreExecutionPolicy,
+    DirectStoreOperation, RetainedStorage, RetainedStoreReservation, StoreActionExecution,
+    StoreExecutionPolicy,
 };
 use baozi_operation::{
     CapacityPlan, DimensionPolicy, FinalProgress, LedgerLimits, StoreRuntimeError,
@@ -234,12 +235,7 @@ impl<T> ScratchVec<T> {
             .expect("a live scratch owner has storage")
     }
 
-    pub(crate) fn into_parts(
-        mut self,
-    ) -> (
-        Vec<T>,
-        RetainedStoreReservation<PostProcessOwner, PostProcessDimension>,
-    ) {
+    pub(crate) fn into_storage(mut self) -> RetainedStorage<Vec<T>> {
         let values = self
             .values
             .take()
@@ -256,7 +252,7 @@ impl<T> ScratchVec<T> {
                 capacity: values.capacity(),
             },
         );
-        (values, reservation)
+        reservation.bind_storage(values)
     }
 }
 

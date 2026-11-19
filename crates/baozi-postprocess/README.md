@@ -126,6 +126,9 @@ bytes do not increase merely because ownership moves. The field's shared header
 remains a real admitted allocation. Failure destroys partial fields before root
 accounting is released, and every returned error preserves the original Scene.
 No borrowed generated-payload reconstruction or compatibility route remains.
+The captured generated buffer uses the existing physical storage owner without
+accounting-label parameters. Geometry and metadata plans borrow model data;
+the original invocation retains its actual budget types and admission rules.
 
 Read-only discovery carries the first changed primitive's field binding into
 owned numerical preparation. The original operation starts while the Scene is
