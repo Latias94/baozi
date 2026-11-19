@@ -37,4 +37,8 @@ impl PrimitiveTopologies {
     pub(crate) fn insert(&mut self, topology: TopologyKind) {
         self.0 |= 1 << topology as u8;
     }
+
+    pub(crate) fn remove(&mut self, topology: TopologyKind) {
+        self.0 &= !(1 << topology as u8);
+    }
 }

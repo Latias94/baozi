@@ -7,23 +7,14 @@ use super::super::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, finish, push,
 };
 use super::super::indices::PrimitiveFieldChanges;
-use crate::{PrimitiveTopologies, TopologyKind};
-
-const TOPOLOGIES: [TopologyKind; 8] = [
-    TopologyKind::Points,
-    TopologyKind::LineList,
-    TopologyKind::LineStrip,
-    TopologyKind::LineLoop,
-    TopologyKind::TriangleList,
-    TopologyKind::TriangleStrip,
-    TopologyKind::TriangleFan,
-    TopologyKind::Polygons,
-];
+use crate::PrimitiveTopologies;
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::canonical_scene::store) struct PrimitiveTableStats {
     pub(in crate::canonical_scene::store) attribute_count: usize,
-    topology_counts: [usize; 8],
+    // Logical mesh ranges already address the complete primitive table with u32 ends.
+    topology_counts: [u32; 8],
+    topologies: PrimitiveTopologies,
 }
 
 pub(in crate::canonical_scene::store) type BuiltPrimitiveRows =
@@ -39,6 +30,7 @@ impl PrimitiveTableStats {
             .checked_add(primitive.attributes().len())?;
         let count = &mut self.topology_counts[primitive.topology as usize];
         *count = count.checked_add(1)?;
+        self.topologies.insert(primitive.topology);
         Some(self)
     }
 
@@ -50,24 +42,20 @@ impl PrimitiveTableStats {
         self.attribute_count = self
             .attribute_count
             .checked_sub(original.attributes().len())?;
-        let count = &mut self.topology_counts[original.topology as usize];
-        *count = count.checked_sub(1)?;
         self.attribute_count = self
             .attribute_count
             .checked_add(replacement.attribute_count(original))?;
-        let count = &mut self.topology_counts[replacement.row.topology as usize];
-        *count = count.checked_add(1)?;
-        Some(self)
-    }
-
-    fn topologies(self) -> PrimitiveTopologies {
-        let mut present = PrimitiveTopologies::default();
-        for (topology, count) in TOPOLOGIES.into_iter().zip(self.topology_counts) {
-            if count != 0 {
-                present.insert(topology);
+        if original.topology != replacement.row.topology {
+            let count = &mut self.topology_counts[original.topology as usize];
+            *count = count.checked_sub(1)?;
+            if *count == 0 {
+                self.topologies.remove(original.topology);
             }
+            let count = &mut self.topology_counts[replacement.row.topology as usize];
+            *count = count.checked_add(1)?;
+            self.topologies.insert(replacement.row.topology);
         }
-        present
+        Some(self)
     }
 }
 
@@ -112,8 +100,9 @@ impl PrimitiveTable {
         self.stats
     }
 
+    #[inline]
     pub(in crate::canonical_scene::store) fn topologies(&self) -> PrimitiveTopologies {
-        self.stats.topologies()
+        self.stats.topologies
     }
 
     pub(in crate::canonical_scene::store) fn swap_fields(

@@ -694,6 +694,7 @@ impl fmt::Debug for MeshInstanceRef<'_> {
 
 impl ValidatedScene {
     /// Returns the actual topology kinds without traversing the Scene's primitives.
+    #[inline]
     pub fn topologies(&self) -> crate::PrimitiveTopologies {
         self.as_node_scene()
             .read_geometry()
