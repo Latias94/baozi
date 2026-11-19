@@ -4133,7 +4133,7 @@ mod tests {
         let registry = registry
             .freeze(crate::RegistryBuildLimits::default())
             .unwrap();
-        let entry = registry.entries().next().unwrap();
+        let entry = registry.entry_at(0);
         for (failure_point, requirement, allow_optional) in [
             (
                 FailurePoint::AvailableTransition,

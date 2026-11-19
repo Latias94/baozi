@@ -6,6 +6,7 @@ use std::ops::Range;
 use baozi_core::FormatId;
 
 use crate::config::FormatSelection;
+use crate::descriptor::FormatDescriptor;
 use crate::detection::DetectionScope;
 use crate::error::{DetectionFailure, ImportCause, ScopeAbort, ScopeAbortCause};
 use crate::format::{DetectionOutcome, Probe, ReadConfidence};
@@ -91,19 +92,7 @@ impl Selection<'_> {
             }
         }
 
-        let extension_start = self.evidence.len();
-        let extension_count = request
-            .snapshot()
-            .entries()
-            .filter(|entry| Some(entry.format_id()) != preferred && self.matches_extension(entry))
-            .count();
-        self.reserve(extension_count)?;
-        for entry in request.snapshot().entries() {
-            if Some(entry.format_id()) != preferred && self.matches_extension(&entry) {
-                self.detect(&entry, None)?;
-            }
-        }
-        let extension_range = extension_start..self.evidence.len();
+        let extension_range = self.detect_candidates(preferred, true)?;
         if let Some(strongest) = self.strongest(extension_range.clone())
             && is_confirmation(strongest)
         {
@@ -118,18 +107,33 @@ impl Selection<'_> {
             return self.ambiguous(extension_range, strongest);
         }
 
-        let remaining_count = request
-            .snapshot()
-            .entries()
-            .filter(|entry| Some(entry.format_id()) != preferred && !self.matches_extension(entry))
-            .count();
-        self.reserve(remaining_count)?;
-        for entry in request.snapshot().entries() {
-            if Some(entry.format_id()) != preferred && !self.matches_extension(&entry) {
-                self.detect(&entry, None)?;
-            }
-        }
+        self.detect_candidates(preferred, false)?;
         self.choose_content_match(preferred)
+    }
+
+    fn detect_candidates(
+        &mut self,
+        preferred: Option<&FormatId>,
+        with_matching_extension: bool,
+    ) -> Result<Range<usize>, ImportCause> {
+        let registry = self.request.snapshot();
+        let hint = self.hint;
+        let extension = hint.extension();
+        let candidates = || {
+            registry
+                .descriptors()
+                .enumerate()
+                .filter(|(_, descriptor)| {
+                    Some(descriptor.id()) != preferred
+                        && matches_extension(extension, descriptor) == with_matching_extension
+                })
+        };
+        let start = self.evidence.len();
+        self.reserve(candidates().count())?;
+        for (index, _) in candidates() {
+            self.detect(&registry.entry_at(index), None)?;
+        }
+        Ok(start..self.evidence.len())
     }
 
     fn reserve(&mut self, additional: usize) -> Result<(), ImportCause> {
@@ -185,13 +189,13 @@ impl Selection<'_> {
             .map_err(store_cause)
     }
 
-    fn matches_extension(&self, entry: &RegistryEntry) -> bool {
-        self.hint.extension().is_some_and(|extension| {
-            entry
-                .descriptor()
-                .extensions()
-                .any(|candidate| candidate.eq_ignore_ascii_case(extension))
-        })
+    fn format_matches_extension(&self, id: &FormatId) -> bool {
+        let descriptor = self
+            .request
+            .snapshot()
+            .descriptor(id)
+            .expect("detector evidence belongs to the original frozen registry");
+        matches_extension(self.hint.extension(), descriptor)
     }
 
     fn strongest(&self, range: Range<usize>) -> Option<ReadConfidence> {
@@ -232,13 +236,11 @@ impl Selection<'_> {
         {
             return Ok(self.entry(evidence.format()));
         }
-        let mut extension_matches = candidates()
-            .map(|evidence| self.entry(evidence.format()))
-            .filter(|entry| self.matches_extension(entry));
-        let first = extension_matches.next();
-        if let Some(entry) = first {
+        let mut extension_matches =
+            candidates().filter(|evidence| self.format_matches_extension(evidence.format()));
+        if let Some(evidence) = extension_matches.next() {
             if extension_matches.next().is_none() {
-                return Ok(entry);
+                return Ok(self.entry(evidence.format()));
             }
         } else if !unique_unhinted_allowed {
             return Err(self.no_selection_cause());
@@ -277,8 +279,7 @@ impl Selection<'_> {
     ) -> Result<RegistryEntry, ImportCause> {
         let eligible = |evidence: &&DetectionEvidence| {
             is_match(evidence, strongest)
-                && (is_confirmation(strongest)
-                    || self.matches_extension(&self.entry(evidence.format())))
+                && (is_confirmation(strongest) || self.format_matches_extension(evidence.format()))
         };
         let count = self.evidence[range.clone()].iter().filter(eligible).count();
         let mut format_ids = AccountedVec::new();
@@ -291,8 +292,7 @@ impl Selection<'_> {
             .map_err(scope_cause)?;
         for evidence in self.evidence[range].iter() {
             if is_match(evidence, strongest)
-                && (is_confirmation(strongest)
-                    || self.matches_extension(&self.entry(evidence.format())))
+                && (is_confirmation(strongest) || self.format_matches_extension(evidence.format()))
             {
                 format_ids
                     .try_push_reserved(evidence.format().clone())
@@ -323,6 +323,14 @@ fn is_confirmation(confidence: ReadConfidence) -> bool {
 
 fn is_match(evidence: &DetectionEvidence, confidence: ReadConfidence) -> bool {
     matches!(evidence.outcome(), DetectionOutcome::Match(actual) if *actual == confidence)
+}
+
+fn matches_extension(extension: Option<&str>, descriptor: &FormatDescriptor) -> bool {
+    extension.is_some_and(|extension| {
+        descriptor
+            .extensions()
+            .any(|candidate| candidate.eq_ignore_ascii_case(extension))
+    })
 }
 
 fn scope_cause(cause: ScopeAbortCause) -> ImportCause {

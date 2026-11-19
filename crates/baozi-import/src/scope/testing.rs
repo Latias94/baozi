@@ -67,7 +67,7 @@ impl SessionFixture {
         let registry = registry
             .freeze(crate::RegistryBuildLimits::default())
             .unwrap();
-        let entry = registry.entries().next().unwrap();
+        let entry = registry.entry_at(0);
         let io = baozi_io::MemoryAssetIo::new();
         let authority = io.authority_domain();
         let limits = ResourceLimits::default();

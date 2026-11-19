@@ -46,12 +46,14 @@ mod selection;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ReadHint<'source> {
     source: Option<&'source AssetPath>,
+    extension: Option<&'source str>,
 }
 
 impl<'source> ReadHint<'source> {
     pub fn from_source(source: &'source AssetPath) -> Self {
         Self {
             source: Some(source),
+            extension: source.extension(),
         }
     }
 
@@ -60,7 +62,7 @@ impl<'source> ReadHint<'source> {
     }
 
     pub fn extension(&self) -> Option<&str> {
-        self.source.and_then(AssetPath::extension)
+        self.extension
     }
 }
 

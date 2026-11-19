@@ -327,18 +327,15 @@ impl RegistrySnapshot {
         self.data.unavailable.get(id).copied()
     }
 
-    pub(crate) fn entries(&self) -> impl ExactSizeIterator<Item = RegistryEntry> + '_ {
-        (0..self.data.entries.len()).map(|index| RegistryEntry {
+    pub(crate) fn entry_at(&self, index: usize) -> RegistryEntry {
+        RegistryEntry {
             snapshot: self.clone(),
             index,
-        })
+        }
     }
 
     pub(crate) fn entry(&self, id: &FormatId) -> Option<RegistryEntry> {
-        self.data.by_id.get(id).map(|index| RegistryEntry {
-            snapshot: self.clone(),
-            index: *index,
-        })
+        self.data.by_id.get(id).map(|&index| self.entry_at(index))
     }
 
     pub(crate) fn format_id_at(&self, index: usize) -> &FormatId {
