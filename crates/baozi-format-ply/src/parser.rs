@@ -39,7 +39,7 @@ pub(crate) fn read_ply(context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
             ));
         }
     };
-    let header = parse_header(context, bytes, &mut text)?;
+    let mut header = parse_header(context, bytes, &mut text)?;
     let decoded_utf8_bytes = match header.format {
         PlyFormat::Ascii => bytes.len(),
         PlyFormat::BinaryLittleEndian | PlyFormat::BinaryBigEndian => header.data_start,
@@ -49,7 +49,7 @@ pub(crate) fn read_ply(context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
         usize_amount(context, decoded_utf8_bytes, "ply-decoded-utf8-bytes")?,
         limits.max_decoded_utf8_bytes,
     )?;
-    let parsed = parse_body(context, bytes, &header, &mut text)?;
+    let parsed = parse_body(context, bytes, &mut header, &mut text)?;
     scene_from_parsed(context, header, parsed)
 }
 
@@ -72,11 +72,21 @@ enum ScalarType {
     F64,
 }
 
+#[derive(Clone, Copy)]
+enum ScalarTarget {
+    Unbound,
+    Position(usize),
+    Normal(usize),
+    Texcoord(usize),
+    Color(usize),
+    Custom(usize),
+}
+
 enum Property<'session> {
     Scalar {
         name: MeteredString<'session>,
         ty: ScalarType,
-        custom_attribute: Option<usize>,
+        target: ScalarTarget,
         source_location: TextDiagnosticLocation<'session>,
     },
     List {
@@ -91,7 +101,6 @@ struct Element<'session> {
     name: MeteredString<'session>,
     count: usize,
     properties: MeteredVec<'session, Property<'session>>,
-    next_custom_attribute: usize,
     source_location: TextDiagnosticLocation<'session>,
 }
 
@@ -453,7 +462,6 @@ fn parse_header<'session, 'source>(
                             name: bounded_string(ctx, name, "element name")?,
                             count,
                             properties: ctx.vec("ply-header-properties"),
-                            next_custom_attribute: 0,
                             source_location: line_location,
                         });
                     }
@@ -483,28 +491,10 @@ fn parse_header<'session, 'source>(
                                 "PLY property appeared before an element",
                             ));
                         };
-                        let name = bounded_string(ctx, name, "property name")?;
-                        let custom_attribute = if matches!(element.name.as_str(), "vertex" | "face")
-                            && !is_builtin_property(element.name.as_str(), name.as_str())
-                        {
-                            let slot = element.next_custom_attribute;
-                            element.next_custom_attribute = {
-                                slot.checked_add(1).ok_or_else(|| {
-                                    resource_limit_failure(
-                                        ctx,
-                                        "max_vertex_attribute_streams_per_mesh",
-                                        limits.max_vertex_attribute_streams_per_mesh,
-                                    )
-                                })?
-                            };
-                            Some(slot)
-                        } else {
-                            None
-                        };
                         let property = Property::Scalar {
-                            name,
+                            name: bounded_string(ctx, name, "property name")?,
                             ty: parse_scalar_type(ctx, ty, line_offset)?,
-                            custom_attribute,
+                            target: ScalarTarget::Unbound,
                             source_location: line_location,
                         };
                         ctx.push(&mut element.properties, property)?;
@@ -706,13 +696,13 @@ fn scalar_width(ty: ScalarType) -> usize {
 fn parse_body<'session, 'source>(
     ctx: &mut ParseContext<'session, '_>,
     bytes: &[u8],
-    header: &Header<'session>,
+    header: &mut Header<'session>,
     text: &mut TextInputRecordCursor<'session, 'source>,
 ) -> ParseResult<ParsedPly<'session>> {
     let limits = ctx.limits();
     let mut vertex_element = None;
     let mut face_element = None;
-    for (element_index, element) in header.elements.as_slice().iter().enumerate() {
+    for (element_index, element) in header.elements.as_mut_slice().iter_mut().enumerate() {
         poll_collection(ctx, element_index)?;
         match element.name.as_str() {
             "vertex" => vertex_element = Some(element),
@@ -741,8 +731,9 @@ fn parse_body<'session, 'source>(
 
     let vertex_count = vertex_element.count;
     let vertex_profile = element_property_profile(ctx, vertex_element, AttributeDomain::Vertex)?;
-    let face_count = face_element.map_or(0, |element| element.count);
-    let face_profile = match face_element.filter(|element| element.count != 0) {
+    let mut face_element = face_element.filter(|element| element.count != 0);
+    let face_count = face_element.as_ref().map_or(0, |element| element.count);
+    let face_profile = match face_element.as_deref_mut() {
         Some(element) => element_property_profile(ctx, element, AttributeDomain::Face)?,
         None => ElementPropertyProfile::default(),
     };
@@ -789,7 +780,7 @@ fn parse_body<'session, 'source>(
         vertex_profile.custom_scalar_count,
         AttributeDomain::Vertex,
     )?;
-    let face_custom_attributes = match face_element.filter(|element| element.count != 0) {
+    let face_custom_attributes = match face_element {
         Some(element) => custom_accumulators(
             ctx,
             element,
@@ -972,16 +963,10 @@ fn check_element_schema(ctx: &mut ParseContext<'_, '_>, element: &Element) -> Pa
     for (property_index, property) in element.properties.as_slice().iter().enumerate() {
         poll_collection(ctx, property_index)?;
         match property {
-            Property::Scalar { name, .. } => match name.as_str() {
-                "nx" => normals[0] = true,
-                "ny" => normals[1] = true,
-                "nz" => normals[2] = true,
-                "s" | "u" | "texture_u" if vertex => texcoords[0] = true,
-                "t" | "v" | "texture_v" if vertex => texcoords[1] = true,
-                "red" | "r" => colors[0] = true,
-                "green" | "g" => colors[1] = true,
-                "blue" | "b" => colors[2] = true,
-                "alpha" | "a" => colors[3] = true,
+            Property::Scalar { target, .. } => match *target {
+                ScalarTarget::Normal(component) => normals[component] = true,
+                ScalarTarget::Texcoord(component) => texcoords[component] = true,
+                ScalarTarget::Color(component) => colors[component] = true,
                 _ => {}
             },
             Property::List { name, .. }
@@ -1076,60 +1061,105 @@ fn record_schema_loss(
     )
 }
 
+fn vertex_texcoord_columns(
+    ctx: &mut ParseContext<'_, '_>,
+    properties: &[Property<'_>],
+) -> ParseResult<[Option<usize>; 2]> {
+    let mut aliases = [[None; 2]; 3];
+    for (index, property) in properties.iter().enumerate() {
+        poll_collection(ctx, index)?;
+        let Property::Scalar {
+            name,
+            source_location,
+            ..
+        } = property
+        else {
+            continue;
+        };
+        let (pair, component) = match name.as_str() {
+            "s" => (0, 0),
+            "t" => (0, 1),
+            "u" => (1, 0),
+            "v" => (1, 1),
+            "texture_u" => (2, 0),
+            "texture_v" => (2, 1),
+            _ => continue,
+        };
+        if aliases[pair][component].replace(index).is_some() {
+            return Err(ctx.format_failure(
+                PlyFailure::new(
+                    PlyFailureCode::InvalidSchema,
+                    "PLY vertex texture coordinate property name appears more than once",
+                )
+                .with_context("vertex.texcoord")
+                .at_byte(source_location.byte_range().start()),
+            ));
+        }
+    }
+    if let Some(pair) = aliases.iter().find(|pair| pair.iter().all(Option::is_some)) {
+        return Ok(*pair);
+    }
+    Ok([
+        aliases.iter().find_map(|pair| pair[0]),
+        aliases.iter().find_map(|pair| pair[1]),
+    ])
+}
+
 fn element_property_profile(
     ctx: &mut ParseContext<'_, '_>,
-    element: &Element,
+    element: &mut Element,
     domain: AttributeDomain,
 ) -> ParseResult<ElementPropertyProfile> {
     let mut profile = ElementPropertyProfile::default();
     let mut normal_components = [false; 3];
-    let mut texcoord_components = [false; 2];
-    let mut color_components = [false; 3];
+    let mut color_components = [false; 4];
     let vertex = domain == AttributeDomain::Vertex;
-    for (property_index, property) in element.properties.as_slice().iter().enumerate() {
+    let texcoord_columns = if vertex {
+        vertex_texcoord_columns(ctx, element.properties.as_slice())?
+    } else {
+        [None; 2]
+    };
+    for (property_index, property) in element.properties.as_mut_slice().iter_mut().enumerate() {
         poll_collection(ctx, property_index)?;
         match property {
             Property::Scalar {
-                name,
-                ty,
-                custom_attribute,
-                ..
+                name, ty, target, ..
             } => {
-                match name.as_str() {
-                    "x" | "y" | "z" if vertex => {
+                *target = match name.as_str() {
+                    "x" if vertex => ScalarTarget::Position(0),
+                    "y" if vertex => ScalarTarget::Position(1),
+                    "z" if vertex => ScalarTarget::Position(2),
+                    "nx" => ScalarTarget::Normal(0),
+                    "ny" => ScalarTarget::Normal(1),
+                    "nz" => ScalarTarget::Normal(2),
+                    "red" | "r" => ScalarTarget::Color(0),
+                    "green" | "g" => ScalarTarget::Color(1),
+                    "blue" | "b" => ScalarTarget::Color(2),
+                    "alpha" | "a" => ScalarTarget::Color(3),
+                    _ if texcoord_columns[0] == Some(property_index) => ScalarTarget::Texcoord(0),
+                    _ if texcoord_columns[1] == Some(property_index) => ScalarTarget::Texcoord(1),
+                    _ => ScalarTarget::Custom(profile.custom_scalar_count),
+                };
+                match *target {
+                    ScalarTarget::Position(_) => {
                         profile.position_width = profile.position_width.with_component(*ty)
                     }
-                    "nx" | "ny" | "nz" => {
-                        let component = match name.as_str() {
-                            "nx" => 0,
-                            "ny" => 1,
-                            _ => 2,
-                        };
+                    ScalarTarget::Normal(component) => {
                         normal_components[component] = true;
                         profile.normal_width = profile.normal_width.with_component(*ty);
                     }
-                    "s" | "u" | "texture_u" if vertex => {
-                        texcoord_components[0] = true;
+                    ScalarTarget::Texcoord(_) => {
                         profile.texcoord_width = profile.texcoord_width.with_component(*ty);
                     }
-                    "t" | "v" | "texture_v" if vertex => {
-                        texcoord_components[1] = true;
-                        profile.texcoord_width = profile.texcoord_width.with_component(*ty);
-                    }
-                    "red" | "r" | "green" | "g" | "blue" | "b" | "alpha" | "a" => {
-                        match name.as_str() {
-                            "red" | "r" => color_components[0] = true,
-                            "green" | "g" => color_components[1] = true,
-                            "blue" | "b" => color_components[2] = true,
-                            _ => {}
-                        }
+                    ScalarTarget::Color(component) => {
+                        color_components[component] = true;
                         if *ty == ScalarType::F64 {
                             profile.color_width = GeometryScalarWidth::F64;
                         }
                     }
-                    _ => {}
+                    ScalarTarget::Custom(_) => profile.custom_scalar_count += 1,
+                    ScalarTarget::Unbound => unreachable!("target was just bound"),
                 }
-                profile.custom_scalar_count += usize::from(custom_attribute.is_some());
             }
             Property::List {
                 name,
@@ -1156,9 +1186,9 @@ fn element_property_profile(
         }
     }
     profile.channels.normals = normal_components.into_iter().all(|present| present);
-    profile.channels.colors = color_components.into_iter().all(|present| present);
+    profile.channels.colors = color_components[..3].iter().all(|&present| present);
     if vertex {
-        profile.channels.texcoords = texcoord_components.into_iter().all(|present| present);
+        profile.channels.texcoords = texcoord_columns.into_iter().all(|column| column.is_some());
     }
     profile.stream_count = usize::from(vertex)
         + usize::from(profile.channels.normals)
@@ -1174,18 +1204,10 @@ fn parse_vertex_row<'session>(
     reader: &mut dyn RowReader,
     parsed: &mut ParsedPly<'session>,
 ) -> ParseResult<()> {
-    let mut x = None;
-    let mut y = None;
-    let mut z = None;
-    let mut nx = None;
-    let mut ny = None;
-    let mut nz = None;
-    let mut s = None;
-    let mut t = None;
-    let mut red = None;
-    let mut green = None;
-    let mut blue = None;
-    let mut alpha = None;
+    let mut position = [None; 3];
+    let mut normal = [None; 3];
+    let mut texcoord = [None; 2];
+    let mut color = [None; 4];
 
     for (property_index, property) in element.properties.as_slice().iter().enumerate() {
         if property_index != 0 {
@@ -1193,41 +1215,24 @@ fn parse_vertex_row<'session>(
         }
         match property {
             Property::Scalar {
-                name,
-                ty,
-                custom_attribute,
-                ..
+                name, ty, target, ..
             } => {
                 let value = reader.read_scalar(ctx, *ty)?;
-                match name.as_str() {
-                    "x" => x = Some(value.to_f64(ctx, "x")?),
-                    "y" => y = Some(value.to_f64(ctx, "y")?),
-                    "z" => z = Some(value.to_f64(ctx, "z")?),
-                    "nx" => nx = Some(value.to_f64(ctx, "nx")?),
-                    "ny" => ny = Some(value.to_f64(ctx, "ny")?),
-                    "nz" => nz = Some(value.to_f64(ctx, "nz")?),
-                    "s" | "u" | "texture_u" => s = Some(value.to_f64(ctx, name.as_str())?),
-                    "t" | "v" | "texture_v" => t = Some(value.to_f64(ctx, name.as_str())?),
-                    "red" | "r" => red = Some(value.to_color_component(ctx, *ty, name.as_str())?),
-                    "green" | "g" => {
-                        green = Some(value.to_color_component(ctx, *ty, name.as_str())?)
+                match *target {
+                    ScalarTarget::Position(component) => {
+                        position[component] = Some(value.to_f64(ctx, name.as_str())?);
                     }
-                    "blue" | "b" => {
-                        blue = Some(value.to_color_component(ctx, *ty, name.as_str())?)
+                    ScalarTarget::Normal(component) => {
+                        normal[component] = Some(value.to_f64(ctx, name.as_str())?);
                     }
-                    "alpha" | "a" => {
-                        alpha = Some(value.to_color_component(ctx, *ty, name.as_str())?)
+                    ScalarTarget::Texcoord(component) => {
+                        texcoord[component] = Some(value.to_f64(ctx, name.as_str())?);
                     }
-                    _ => {
-                        let Some(attribute_index) = *custom_attribute else {
-                            return Err(format_failure(
-                                ctx,
-                                PlyFailureCode::InternalInvariant,
-                                "PLY custom property has no bound attribute slot",
-                                None,
-                                Some("custom-attribute-slot"),
-                            ));
-                        };
+                    ScalarTarget::Color(component) => {
+                        color[component] =
+                            Some(value.to_color_component(ctx, *ty, name.as_str())?);
+                    }
+                    ScalarTarget::Custom(attribute_index) => {
                         push_custom_scalar(
                             ctx,
                             &parsed.custom_attributes,
@@ -1235,6 +1240,9 @@ fn parse_vertex_row<'session>(
                             name.as_str(),
                             value,
                         )?;
+                    }
+                    ScalarTarget::Unbound => {
+                        unreachable!("vertex properties are bound before reading rows")
                     }
                 }
             }
@@ -1246,6 +1254,7 @@ fn parse_vertex_row<'session>(
         }
     }
 
+    let [x, y, z] = position;
     let position = [
         x.ok_or_else(|| parse_error(ctx, None, "PLY vertex is missing x"))?,
         y.ok_or_else(|| parse_error(ctx, None, "PLY vertex is missing y"))?,
@@ -1260,13 +1269,13 @@ fn parse_vertex_row<'session>(
         ));
     }
     parsed.positions.try_push_reserved(ctx, position)?;
-    if let (Some(nx), Some(ny), Some(nz)) = (nx, ny, nz) {
+    if let [Some(nx), Some(ny), Some(nz)] = normal {
         parsed.normals.try_push_reserved(ctx, [nx, ny, nz])?;
     }
-    if let (Some(s), Some(t)) = (s, t) {
+    if let [Some(s), Some(t)] = texcoord {
         parsed.texcoords.try_push_reserved(ctx, [s, t])?;
     }
-    if let (Some(red), Some(green), Some(blue)) = (red, green, blue) {
+    if let [Some(red), Some(green), Some(blue), alpha] = color {
         parsed
             .colors
             .try_push_reserved(ctx, [red, green, blue, alpha.unwrap_or(1.0)])?;
@@ -1403,36 +1412,18 @@ fn parse_face_row<'session>(
                 count_ty, item_ty, ..
             } => skip_list(ctx, reader, *count_ty, *item_ty)?,
             Property::Scalar {
-                name,
-                ty,
-                custom_attribute,
-                ..
+                name, ty, target, ..
             } => {
                 let value = reader.read_scalar(ctx, *ty)?;
-                match name.as_str() {
-                    "nx" => normal[0] = Some(value.to_f64(ctx, "nx")?),
-                    "ny" => normal[1] = Some(value.to_f64(ctx, "ny")?),
-                    "nz" => normal[2] = Some(value.to_f64(ctx, "nz")?),
-                    "red" | "r" | "green" | "g" | "blue" | "b" | "alpha" | "a" => {
-                        let component = match name.as_str() {
-                            "red" | "r" => 0,
-                            "green" | "g" => 1,
-                            "blue" | "b" => 2,
-                            _ => 3,
-                        };
+                match *target {
+                    ScalarTarget::Normal(component) => {
+                        normal[component] = Some(value.to_f64(ctx, name.as_str())?);
+                    }
+                    ScalarTarget::Color(component) => {
                         color[component] =
                             Some(value.to_color_component(ctx, *ty, name.as_str())?);
                     }
-                    _ => {
-                        let attribute_index = custom_attribute.ok_or_else(|| {
-                            format_failure(
-                                ctx,
-                                PlyFailureCode::InternalInvariant,
-                                "PLY Face custom property has no bound attribute slot",
-                                None,
-                                Some("custom-attribute-slot"),
-                            )
-                        })?;
+                    ScalarTarget::Custom(attribute_index) => {
                         push_custom_scalar(
                             ctx,
                             &parsed.face.custom_attributes,
@@ -1441,6 +1432,7 @@ fn parse_face_row<'session>(
                             value,
                         )?;
                     }
+                    _ => unreachable!("face scalars bind only normal, color, and custom fields"),
                 }
             }
         }
@@ -2141,7 +2133,7 @@ fn custom_accumulators<'session>(
         let Property::Scalar {
             name,
             ty,
-            custom_attribute: Some(attribute_index),
+            target: ScalarTarget::Custom(attribute_index),
             source_location,
         } = property
         else {
@@ -2350,17 +2342,6 @@ fn push_custom_scalar<'session>(
         }
     }
     Ok(())
-}
-
-fn is_builtin_property(element: &str, name: &str) -> bool {
-    matches!(
-        name,
-        "nx" | "ny" | "nz" | "red" | "r" | "green" | "g" | "blue" | "b" | "alpha" | "a"
-    ) || (element == "vertex"
-        && matches!(
-            name,
-            "x" | "y" | "z" | "s" | "t" | "u" | "v" | "texture_u" | "texture_v"
-        ))
 }
 
 fn parse_ascii_scalar(

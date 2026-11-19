@@ -1,9 +1,13 @@
 mod common;
 
 use baozi_core::AttributeData;
+use baozi_format_ply::PlyFailureCode;
 use baozi_import::authoring::AttributeDomain;
-use baozi_import::{ImportReport, SceneSnapshot};
-use common::{TestResult, import_bytes, scene_snapshot, snapshot_line_containing};
+use baozi_import::{ImportReport, ResourceLimits, SceneSnapshot};
+use common::{
+    TestResult, expected_error, expected_ply_failure, import_bytes, import_bytes_result,
+    ply_string_detail, scene_snapshot, snapshot_line_containing,
+};
 
 const FORMATS: [&str; 3] = ["ascii", "binary_little_endian", "binary_big_endian"];
 const PROPERTY_NAMES: [&str; 8] = ["x", "y", "z", "nx", "ny", "nz", "s", "t"];
@@ -227,6 +231,87 @@ fn source_precision_f64_texcoords_preserve_bits_in_all_encodings() -> TestResult
     let rows = F64_PAIRS.iter().map(|row| &row[..]).collect::<Vec<_>>();
     for names in [["s", "t"], ["u", "v"], ["texture_u", "texture_v"]] {
         assert_f64_stream("texcoord", &names, &rows)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn competing_vertex_texcoord_aliases_keep_the_primary_pair_and_other_values() -> TestResult<()> {
+    let columns = [
+        ("float", "s", 0.75),
+        ("float", "t", 0.5),
+        ("double", "u", -0.0),
+        ("uint", "v", 16_777_217.0),
+    ];
+    for order in [[0, 1, 2, 3], [2, 3, 0, 1]] {
+        let mut properties = vec![("float", "x"), ("float", "y"), ("float", "z")];
+        let mut row = vec![0.0, 0.0, 0.0];
+        for index in order {
+            let (ty, name, value) = columns[index];
+            properties.push((ty, name));
+            row.push(value);
+        }
+        for format in FORMATS {
+            let (report, snapshot) = import_case(&fixture(format, &properties, &[&row]))?;
+            assert_stream(&report, &snapshot, "texcoord", 2, "f32", &[0.75, 0.5]);
+            assert_eq!(snapshot.attribute_count(), 4);
+            let u = snapshot_line_containing(&snapshot, "semantic=ply:u ");
+            assert!(u.contains("domain=vertex scalar=f64 lanes=1"));
+            assert!(u.contains("values(present,total=1)=[0x8000000000000000]"));
+            let v = snapshot_line_containing(&snapshot, "semantic=ply:v ");
+            assert!(v.contains("domain=vertex scalar=u32 lanes=1"));
+            assert!(v.contains("values(present,total=1)=[16777217]"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn complete_vertex_texcoord_pair_takes_priority_over_an_incomplete_pair() -> TestResult<()> {
+    let properties = [
+        ("float", "x"),
+        ("float", "y"),
+        ("float", "z"),
+        ("float", "u"),
+        ("float", "v"),
+        ("double", "s"),
+    ];
+    for format in FORMATS {
+        let (report, snapshot) = import_case(&fixture(
+            format,
+            &properties,
+            &[&[0.0, 0.0, 0.0, 0.25, 1.0, 16_777_217.0]],
+        ))?;
+        assert_stream(&report, &snapshot, "texcoord", 2, "f32", &[0.25, 1.0]);
+        let s = snapshot_line_containing(&snapshot, "semantic=ply:s ");
+        assert!(s.contains("domain=vertex scalar=f64 lanes=1"));
+        assert!(s.contains("values(present,total=1)=[0x4170000010000000]"));
+    }
+    Ok(())
+}
+
+#[test]
+fn duplicate_vertex_texcoord_property_name_is_invalid_schema() -> TestResult<()> {
+    let properties = [
+        ("float", "x"),
+        ("float", "y"),
+        ("float", "z"),
+        ("float", "s"),
+        ("float", "t"),
+        ("double", "s"),
+    ];
+    for format in FORMATS {
+        let bytes = fixture(format, &properties, &[&[0.0, 0.0, 0.0, 0.25, 1.0, 0.5]]);
+        let error = expected_error(import_bytes_result(
+            "duplicate-uv.ply",
+            &bytes,
+            ResourceLimits::default(),
+        )?)?;
+        let envelope = expected_ply_failure(&error, PlyFailureCode::InvalidSchema);
+        assert_eq!(
+            ply_string_detail(envelope, "context"),
+            Some("vertex.texcoord")
+        );
     }
     Ok(())
 }

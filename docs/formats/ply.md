@@ -44,6 +44,13 @@
   `max_vertex_attribute_streams_per_mesh` and `max_total_vertex_attribute_cells` also cover retained
   Face and Corner attributes.
 
+Vertex Texcoord set 0 uses the first complete pair in the order `s/t`, `u/v`,
+`texture_u/texture_v`. If no pair is complete, each component uses its highest-priority
+available alias. Header column order has no effect on that choice.
+Additional aliases remain Vertex custom attributes with their exact `ply:` names and
+declared scalar types. Repeating the same Vertex texture-coordinate property name is
+a schema error.
+
 Custom scalar storage preserves the declared floating width and all admitted integer values:
 
 | Declared custom scalar type | Retained storage |
