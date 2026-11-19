@@ -124,6 +124,31 @@ does not remove that regression. Its cause remains unresolved after the bounded
 export failure; no inline/layout/PGO rescue is introduced. The retained change
 removes demonstrated unnecessary storage, with that latency cost explicit.
 
+### Bounded unchanged-summary follow-up
+
+The same summary branch can be observed on the existing Grid2 fixture without
+exporting the preceding large Grid128 import. One separate recording per exact
+reference/final binary runs Grid2 memory Prepare with its own unchanged model/
+precision oracle. Both targets and recorders exit zero, both exports complete,
+and actual UUID/function-start membership has no endpoint gap. This is a
+locating workload, not replacement Grid128 elapsed evidence.
+
+The reference executes 404 instructions (310 main-image self); the final
+candidate executes 369 (293 main-image self). Both fault one 16,384-byte main
+text page. The named Prepare entry accounts for 307/290 self instructions;
+unmapped main-image instructions remain explicit. The branch runs no normal
+kernel, retained storage or edit transaction. Its candidate does not execute
+more instructions or another edit/validation pass in this observation.
+
+These two instrumented captures do not identify the cause of the ordinary
+Grid128 regression. They do not establish equivalent page-cache residency,
+instruction placement, scheduling or memory access across the timing campaigns.
+No instrumented duration is subtracted from ordinary medians. The final no-op
+regression remains in both paired exports, and no new runtime change follows
+from this negative locating result. Machine-local
+`changed-only-summary-20261119-{native-receipt,native-summary}.json` and the
+per-variant function files retain exact identities and observations.
+
 ## Final complete qualification
 
 All1,080 qualification inputs and603 ordinary inputs match exact runtime commit
