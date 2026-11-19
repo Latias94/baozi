@@ -12,22 +12,20 @@ use super::SceneEditCompileError;
 use super::transaction::SceneEditRejection;
 use crate::canonical_scene::store::production::{CanonicalMetadataOwner, CanonicalProfileOwner};
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes, finish,
-    push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, capacity, finish, push,
 };
 use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan;
-use crate::canonical_scene::store::typed_storage::profile::build::ProfileStatePlan;
 use crate::canonical_scene::store::typed_storage::profile::edit_metadata::{
     MetadataEditCursor, MetadataEditPlan, MetadataOwnerEdit,
 };
 use crate::canonical_scene::store::typed_storage::profile::{
-    ProfileChanges, ProfileState, ProfileStorage, StoredMetadataEntry,
+    ProfileChanges, ProfileStorage, StoredMetadataEntry,
 };
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{
-    OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
+    CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
 };
 use std::fmt::Debug;
 
@@ -81,13 +79,13 @@ fn changes_attribute_metadata<C: TypedStorageBuildControl>(
     Ok(false)
 }
 
-pub(super) struct ProfileStateRewrite<'view, 'scene> {
+pub(super) struct ProfileMetadataRewrite<'view, 'scene> {
     geometry: &'view GeometrySelectionPlan<'scene>,
-    state: ProfileStatePlan,
+    entries: CapacityPlan,
     metadata: MetadataEditPlan<&'view GeometrySelectionPlan<'scene>>,
 }
 
-impl<'view, 'scene> ProfileStateRewrite<'view, 'scene> {
+impl<'view, 'scene> ProfileMetadataRewrite<'view, 'scene> {
     pub(super) fn plan<D>(
         source: &ProfileStorage,
         geometry: &'view GeometrySelectionPlan<'scene>,
@@ -105,30 +103,23 @@ impl<'view, 'scene> ProfileStateRewrite<'view, 'scene> {
         }
         let metadata =
             MetadataEditPlan::try_new(source, geometry, control).map_err(map_planning_error)?;
-        let origins = u64::try_from(source.state.source_origins.len())
-            .map_err(|_| StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
-        let state = ProfileStatePlan::for_output(origins, u64::from(metadata.output_entries()))
+        let entries = capacity::<StoredMetadataEntry>(u64::from(metadata.output_entries()))
             .map_err(StoreRuntimeError::Plan)?;
         Ok(Some(Self {
             geometry,
-            state,
+            entries,
             metadata,
         }))
     }
 
-    fn build_state<C: TypedStorageBuildControl>(
+    fn build_entries<C: TypedStorageBuildControl>(
         self,
-        source: &ProfileState,
+        source: &[StoredMetadataEntry],
         control: &mut C,
-    ) -> BuildResult<(ProfileState, u64), C::Error> {
-        let p = self.state.capacities();
-        let mut source_origins = allocate(p[0])?;
-        for &row in &source.source_origins {
-            push(&mut source_origins, p[0], row, control)?;
-        }
-        let mut metadata_entries = allocate(p[1])?;
+    ) -> BuildResult<(Vec<StoredMetadataEntry>, u64), C::Error> {
+        let mut metadata_entries = allocate(self.entries)?;
         let mut cursor = MetadataEditCursor::new();
-        for &entry in &source.metadata_entries {
+        for &entry in source {
             let entry = control
                 .run_unit(|| {
                     let Some(owner) = self.geometry.output_owner(entry.owner) else {
@@ -156,20 +147,11 @@ impl<'view, 'scene> ProfileStateRewrite<'view, 'scene> {
                 })
                 .map_err(TypedStorageBuildError::Control)??;
             if let Some(entry) = entry {
-                push(&mut metadata_entries, p[1], entry, control)?;
+                push(&mut metadata_entries, self.entries, entry, control)?;
             }
         }
-        let bytes = backing_bytes([
-            finish(&source_origins, p[0])?,
-            finish(&metadata_entries, p[1])?,
-        ])?;
-        Ok((
-            ProfileState {
-                source_origins,
-                metadata_entries,
-            },
-            bytes,
-        ))
+        let bytes = finish(&metadata_entries, self.entries)?;
+        Ok((metadata_entries, bytes))
     }
 
     pub(super) fn retain<O, PP, U, D>(
@@ -200,15 +182,16 @@ impl<'view, 'scene> ProfileStateRewrite<'view, 'scene> {
         } else {
             None
         };
-        let state = storage
-            .build_inline_prepared(
-                self.state.capacities(),
-                0,
-                |storage| Ok(self.build_state(&source.state, storage.execution())),
-                |prepared, _control| prepared.map_err(map_storage_build),
-            )
+        let metadata_entries = storage
+            .build_inline([self.entries], 0, |control| {
+                self.build_entries(&source.state.metadata_entries, control)
+                    .map_err(map_storage_build)
+            })
             .map_err(StoreOutputStorageBuildError::into_runtime)?;
-        Ok(ProfileChanges { state, metadata })
+        Ok(ProfileChanges {
+            metadata_entries,
+            metadata,
+        })
     }
 }
 

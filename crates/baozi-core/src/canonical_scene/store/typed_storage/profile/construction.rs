@@ -19,9 +19,6 @@ pub(in crate::canonical_scene::store) struct ProfileConstruction<'input, 'nodes>
     pub(super) sources: SourceStoragePlan,
     pub(super) metadata: MetadataStoragePlan,
     pub(super) state: ProfileStatePlan,
-    entities: u64,
-    relations: u64,
-    cells: u64,
 }
 
 impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
@@ -168,23 +165,7 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
             sources: source_plan,
             metadata: metadata_plan,
             state,
-            entities,
-            relations,
-            cells,
         })
-    }
-
-    pub(in crate::canonical_scene::store) const fn entity_count(&self) -> u64 {
-        self.entities
-    }
-    pub(in crate::canonical_scene::store) const fn edge_count(&self) -> u64 {
-        self.relations
-    }
-    pub(in crate::canonical_scene::store) const fn reference_count(&self) -> u64 {
-        self.relations
-    }
-    pub(in crate::canonical_scene::store) const fn payload_cell_count(&self) -> u64 {
-        self.cells
     }
 
     pub(in crate::canonical_scene::store) const fn source_plan(&self) -> SourceStoragePlan {

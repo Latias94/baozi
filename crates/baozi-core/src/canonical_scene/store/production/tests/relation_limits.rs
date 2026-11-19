@@ -546,39 +546,27 @@ fn profile_measurement_accepts_exact_relation_limits_and_rejects_each_one_short(
             },
         );
     let owners = ProfileOwnerCatalog::new(&geometry, counts);
-    let baseline = ProfileConstruction::measure(
-        profile.batch(),
-        owners,
-        SceneValidationLimits::default(),
-        &mut RelationControl,
-    )
-    .expect("the profile descriptors must be measurable");
-    let edges = baseline.edge_count();
-    let references = baseline.reference_count();
-    assert!(edges > 0);
-    assert!(references > 0);
+    let relations = 2; // The resource reference and the direct Scene origin.
     let exact = SceneValidationLimits::default()
-        .with_max_edges(edges)
-        .with_max_references(references);
+        .with_max_edges(relations)
+        .with_max_references(relations);
     ProfileConstruction::measure(profile.batch(), owners, exact, &mut RelationControl)
         .expect("both exact relation limits must be inclusive");
-    for (limits, expected_limit, expected_actual) in [
+    for (limits, expected_limit) in [
         (
-            exact.with_max_edges(edges - 1),
+            exact.with_max_edges(relations - 1),
             ProfileAuthoringLimit::Edges,
-            edges,
         ),
         (
-            exact.with_max_references(references - 1),
+            exact.with_max_references(relations - 1),
             ProfileAuthoringLimit::References,
-            references,
         ),
     ] {
         assert!(matches!(
             ProfileConstruction::measure(profile.batch(), owners, limits, &mut RelationControl),
             Err(ProfileAuthoringFailure::Semantic(
                 ProfileAuthoringSemanticError::LimitExceeded { limit, actual, maximum }
-            )) if limit == expected_limit && actual == expected_actual && maximum == expected_actual - 1
+            )) if limit == expected_limit && actual == relations && maximum == relations - 1
         ));
     }
 }

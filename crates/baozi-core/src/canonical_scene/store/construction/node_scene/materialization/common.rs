@@ -17,7 +17,7 @@ use crate::canonical_scene::store::production::{
     AnimationAuthoringFailure, AppearanceConstruction, DeformationConstruction,
     ProfileOwnerCatalog, ProfileOwnerCounts, ScopedAuthoringControl, SpatialAuthoringFailure,
     SpatialConstruction, animation_metrics, appearance_metrics, deformation_metrics,
-    profile_metrics, remaining_limits_after, spatial_metrics,
+    remaining_limits_after, spatial_metrics,
 };
 use crate::canonical_scene::store::typed_storage::animation::build::{
     AnimationConstruction, AnimationStorageBuildError,
@@ -293,9 +293,6 @@ where
         &mut ScopedAuthoringControl::new(execution.execution()),
     )
     .map_err(NodeSceneConstructionRejection::ProfileAuthoring)?;
-    let profile_facts = profile_metrics(&profile);
-    remaining_limits_after(profile_facts, remaining)
-        .map_err(NodeSceneConstructionRejection::Aggregate)?;
     let profile = retain_profile(execution, profile)?;
     let tables = SceneTables {
         nodes,

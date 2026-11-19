@@ -10,6 +10,9 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     finish_output, fixture_operation,
 };
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
+use crate::canonical_scene::store::typed_storage::profile::{
+    ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,
+};
 
 use super::super::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
@@ -18,11 +21,10 @@ use super::super::{
     DeformationAuthoringBatch, DeformationConstruction, GeometryAuthoringBatch, ImageAuthoring,
     ImageLocalId, LightLocalId, MaterialAuthoring, MaterialBindingAuthoring, NodeAuthoringBatch,
     NodeAuthoringNode, NodeLocalId, Presence, ProfileAuthoringBatch, ProfileOwnerCatalog,
-    ProfileOwnerCounts, SamplerAuthoring, SamplerLocalId, SceneAuthoringAggregateError,
-    SceneAuthoringAggregateLimit, SceneAuthoringBatch, SceneInputEnvelopeError,
-    SpatialAuthoringBatch, SpatialConstruction, TextureAuthoring, TextureLocalId,
-    animation_metrics, appearance_metrics, deformation_metrics, geometry_metrics, node_metrics,
-    profile_metrics, remaining_limits_after, spatial_metrics, validate_scene_input_envelope,
+    ProfileOwnerCounts, SamplerAuthoring, SamplerLocalId, SceneAuthoringBatch,
+    SceneInputEnvelopeError, SpatialAuthoringBatch, SpatialConstruction, TextureAuthoring,
+    TextureLocalId, animation_metrics, appearance_metrics, deformation_metrics, geometry_metrics,
+    node_metrics, remaining_limits_after, spatial_metrics, validate_scene_input_envelope,
 };
 use super::{MetadataAuthoringBatch, TestControl, measure_node_shape, profile_fixture, trs};
 use crate::LocalAxes;
@@ -465,9 +467,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         animation_channels: animation_batch.row_counts()[1] as u32,
     };
     let profile_owners = ProfileOwnerCatalog::new(geometry, profile_counts);
-    let profile_batch =
-        ProfileConstruction::measure(profile.batch(), profile_owners, defaults, &mut control)
-            .expect("profile descriptors are measurable independently");
     let metrics = [
         spatial_metrics(&spatial_batch),
         node_metrics(&node_batch),
@@ -475,8 +474,11 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         geometry_metrics,
         deformation_metrics,
         animation_metrics(&animation_batch),
-        profile_metrics(&profile_batch),
     ];
+    // The final domain supplies one resource, one source and one direct origin.
+    let profile_entities = 2;
+    let profile_relations = 2;
+    let profile_cells = 57;
 
     let entities = checked_total([
         spatial_batch.entity_count(),
@@ -485,7 +487,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         geometry_entities,
         deformation_entities,
         animation_batch.entity_count(),
-        profile_batch.entity_count(),
+        profile_entities,
     ]);
     let edges = checked_total([
         spatial_batch.edge_count(),
@@ -494,7 +496,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         geometry_edges,
         deformation_edges,
         animation_batch.edge_count(),
-        profile_batch.edge_count(),
+        profile_relations,
     ]);
     let references = checked_total([
         spatial_batch.reference_count(),
@@ -503,7 +505,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         geometry_references,
         deformation_references,
         animation_batch.reference_count(),
-        profile_batch.reference_count(),
+        profile_relations,
     ]);
     let semantic_cells = checked_total([
         spatial_batch.semantic_cell_count(),
@@ -512,7 +514,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         geometry_semantic_cells,
         deformation_semantic_cells,
         animation_batch.semantic_cell_count(),
-        profile_batch.payload_cell_count(),
+        profile_cells,
     ]);
     let exact = defaults
         .with_max_entities(entities)
@@ -521,75 +523,66 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         .with_max_payload_cells(semantic_cells)
         .with_max_scratch_bytes(37);
 
-    let profile_limits = metrics[..6]
-        .iter()
-        .copied()
-        .try_fold(exact, |remaining, domain| {
-            remaining_limits_after(domain, remaining)
-        })
-        .expect("each preceding domain must consume the same Scene remainder");
-    assert_eq!(profile_limits.max_entities(), profile_batch.entity_count());
-    assert_eq!(profile_limits.max_edges(), profile_batch.edge_count());
-    assert_eq!(
-        profile_limits.max_references(),
-        profile_batch.reference_count()
-    );
-    assert_eq!(
-        profile_limits.max_payload_cells(),
-        profile_batch.payload_cell_count()
-    );
+    let remaining_for_profile = |limits| {
+        metrics
+            .into_iter()
+            .try_fold(limits, |remaining, domain| {
+                remaining_limits_after(domain, remaining)
+            })
+            .expect("each preceding domain fits its portion of the Scene limits")
+    };
+    let profile_limits = remaining_for_profile(exact);
+    assert_eq!(profile_limits.max_entities(), profile_entities);
+    assert_eq!(profile_limits.max_edges(), profile_relations);
+    assert_eq!(profile_limits.max_references(), profile_relations);
+    assert_eq!(profile_limits.max_payload_cells(), profile_cells);
     assert_eq!(
         profile_limits.max_scratch_bytes(),
         exact.max_scratch_bytes()
     );
-
-    let exhausted = metrics
-        .into_iter()
-        .try_fold(exact, |remaining, domain| {
-            remaining_limits_after(domain, remaining)
-        })
-        .expect("all domains must fit their exact cumulative Scene limits");
-    assert_eq!(exhausted.max_entities(), 0);
-    assert_eq!(exhausted.max_edges(), 0);
-    assert_eq!(exhausted.max_references(), 0);
-    assert_eq!(exhausted.max_payload_cells(), 0);
-    assert_eq!(exhausted.max_scratch_bytes(), exact.max_scratch_bytes());
+    ProfileConstruction::measure(
+        profile.batch(),
+        profile_owners,
+        profile_limits,
+        &mut control,
+    )
+    .expect("all domains fit their exact cumulative Scene limits");
 
     for (limit, actual, one_short) in [
         (
-            SceneAuthoringAggregateLimit::Entities,
-            entities,
+            ProfileAuthoringLimit::Entities,
+            profile_entities,
             exact.with_max_entities(entities - 1),
         ),
         (
-            SceneAuthoringAggregateLimit::Edges,
-            edges,
+            ProfileAuthoringLimit::Edges,
+            profile_relations,
             exact.with_max_edges(edges - 1),
         ),
         (
-            SceneAuthoringAggregateLimit::References,
-            references,
+            ProfileAuthoringLimit::References,
+            profile_relations,
             exact.with_max_references(references - 1),
         ),
         (
-            SceneAuthoringAggregateLimit::SemanticCells,
-            semantic_cells,
+            ProfileAuthoringLimit::PayloadCells,
+            profile_cells,
             exact.with_max_payload_cells(semantic_cells - 1),
         ),
     ] {
-        let result = metrics
-            .into_iter()
-            .try_fold(one_short, |remaining, domain| {
-                remaining_limits_after(domain, remaining)
-            });
+        let result = ProfileConstruction::measure(
+            profile.batch(),
+            profile_owners,
+            remaining_for_profile(one_short),
+            &mut control,
+        );
         assert!(matches!(
             result,
-            Err(SceneAuthoringAggregateError::LimitExceeded {
+            Err(ProfileAuthoringFailure::Semantic(ProfileAuthoringSemanticError::LimitExceeded {
                 limit: actual_limit,
                 actual: actual_count,
                 maximum,
-            }) if actual_limit == limit && actual_count <= actual
-                && actual_count.checked_sub(maximum) == Some(1)
+            })) if actual_limit == limit && actual_count == actual && maximum == actual - 1
         ));
     }
 

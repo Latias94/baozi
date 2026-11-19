@@ -86,7 +86,10 @@ impl SelectedSceneChanges {
         Self {
             geometry: self.geometry.commit(&mut tables.geometry),
             profile: self.profile.map(|profile| profile::ProfileChanges {
-                state: std::mem::replace(&mut tables.profile.state, profile.state),
+                metadata_entries: std::mem::replace(
+                    &mut tables.profile.state.metadata_entries,
+                    profile.metadata_entries,
+                ),
                 metadata: profile
                     .metadata
                     .map(|owner| std::mem::replace(&mut tables.profile.metadata, owner)),

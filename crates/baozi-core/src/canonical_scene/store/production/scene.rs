@@ -4,7 +4,6 @@ use crate::SceneValidationLimits;
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
 use crate::canonical_scene::store::typed_storage::appearance::construction::AppearanceConstruction;
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
-use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
 
 use super::input::{Presence, SceneAuthoringBatch};
 use crate::canonical_scene::store::typed_storage::deformation::construction::DeformationConstruction;
@@ -296,17 +295,6 @@ pub(in crate::canonical_scene::store) fn animation_metrics(
         edges: animation.edge_count(),
         references: animation.reference_count(),
         semantic_cells: animation.semantic_cell_count(),
-    }
-}
-
-pub(in crate::canonical_scene::store) fn profile_metrics(
-    profile: &ProfileConstruction<'_, '_>,
-) -> SceneDomainMetrics {
-    SceneDomainMetrics {
-        entities: profile.entity_count(),
-        edges: profile.edge_count(),
-        references: profile.reference_count(),
-        semantic_cells: profile.payload_cell_count(),
     }
 }
 

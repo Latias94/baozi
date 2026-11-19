@@ -228,27 +228,14 @@ fn stable_resource_identity_requires_fixture_authority_and_binds_exact_identity(
 #[test]
 fn profile_measurement_accepts_exact_limits_and_rejects_each_one_short_without_retention() {
     with_input(|input, owners| {
-        let mut control = MeasureControl::default();
-        let baseline = ProfileConstruction::measure(
-            input,
-            owners,
-            SceneValidationLimits::default(),
-            &mut control,
-        )
-        .expect("the actual input descriptors are representable");
-        let entities = baseline.entity_count();
-        let edges = baseline.edge_count();
-        let references = baseline.reference_count();
-        let cells = baseline.payload_cell_count();
-        assert!(
-            [entities, edges, references, cells]
-                .into_iter()
-                .all(|n| n > 0)
-        );
+        // One resource, one source, and one string metadata entry.
+        let entities = 2;
+        let relations = 2;
+        let cells = 79;
         let exact = SceneValidationLimits::default()
             .with_max_entities(entities)
-            .with_max_edges(edges)
-            .with_max_references(references)
+            .with_max_edges(relations)
+            .with_max_references(relations)
             .with_max_payload_cells(cells)
             .with_max_scratch_bytes(0);
         ProfileConstruction::measure(input, owners, exact, &mut MeasureControl::default())
@@ -260,14 +247,14 @@ fn profile_measurement_accepts_exact_limits_and_rejects_each_one_short_without_r
                 entities,
             ),
             (
-                exact.with_max_edges(edges - 1),
+                exact.with_max_edges(relations - 1),
                 ProfileAuthoringLimit::Edges,
-                edges,
+                relations,
             ),
             (
-                exact.with_max_references(references - 1),
+                exact.with_max_references(relations - 1),
                 ProfileAuthoringLimit::References,
-                references,
+                relations,
             ),
             (
                 exact.with_max_payload_cells(cells - 1),
@@ -326,12 +313,9 @@ fn measurement_is_allocation_free_and_payload_cardinality_does_not_walk_values()
             "descriptor measurement must not visit each dense scalar"
         );
         assert_eq!(
-            large.payload_cell_count() - small.payload_cell_count(),
-            1023 * 3
-        );
-        assert!(
             large.metadata_plan().capacities()[6].desired_capacity()
-                > small.metadata_plan().capacities()[6].desired_capacity()
+                - small.metadata_plan().capacities()[6].desired_capacity(),
+            1023 * 3
         );
     });
 }
@@ -457,7 +441,9 @@ fn sparse_profile_does_not_allocate_for_unannotated_owner_domains() {
             ProfileConstruction::measure(
                 ProfileAuthoringBatch::empty(),
                 ProfileOwnerCatalog::new(&geometry, counts),
-                SceneValidationLimits::default().with_max_scratch_bytes(0),
+                SceneValidationLimits::default()
+                    .with_max_entities(0)
+                    .with_max_scratch_bytes(0),
                 &mut MeasureControl::default(),
             )
             .unwrap(),
@@ -465,7 +451,6 @@ fn sparse_profile_does_not_allocate_for_unannotated_owner_domains() {
     });
     assert_eq!(allocation.count_total, 0);
     let plan = result.unwrap();
-    assert_eq!(plan.entity_count(), 0);
     assert!(
         plan.state_plan()
             .capacities()

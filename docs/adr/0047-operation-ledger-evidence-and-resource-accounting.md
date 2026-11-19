@@ -688,7 +688,8 @@ Appearance charges actual texture targets, material binding
 ranges, each owned binding and final coverage; local scalar/text/image checks belong to actual
 writes. It retains no resolved-slice scratch, full central scan or inherited appearance counts.
 Profile charges actual source/resource rows, supplied direct origins and metadata. Local values
-qualify at writes against the completed actual owner layout. Selected new metadata owners retain
+qualify at writes against the completed actual owner layout. Profile measures its own entities,
+edges, references and payload cells against the remainder from the prior domains. Selected new metadata owners retain
 their actual destination closure; Fresh and exact unchanged Space Profile owners have no repeated scan. Actual
 normalization scratch has one physical lifetime. There is no semantic DAG, all-owner coverage,
 profile depth state, count mirror, scalar/grammar replay or inherited work rebind. Geometry layout
@@ -696,19 +697,14 @@ and animation scalar/name replay are also absent. Real construction and publicat
 actions remain. Node graph compilation retains its
 actual linear algorithm and map; local names/targets qualify at writes, and final placement closes
 actual declarations. Deformation keeps globally omitted defaults implicit and checks authored local payloads
-once; actual requirements/uniqueness/palette relations use scoped scratch after Validate. The Scene
-allowance cumulatively includes construction, sizing, initialization and relations through the
-original ledger. Both fresh construction and changed edits narrow that actual work row before
-planning; stricter original work/byte policies and terminal-cause precedence remain. Remove the
-separate domain work totals, predicted remainder subtraction, relation work preflights and edit
-post-checks. Real factory admission/exhaustion and physical shape plans remain; they do not create
-another Core ceiling. Work denial retains the original typed Ledger detail, without a synthetic
-semantic Work category or a second counter.
+once; actual requirements/uniqueness/palette relations use scoped scratch after Validate. The
+startup work ceiling covers construction, sizing, initialization and relations through the original
+ledger. Core uses that same row for actual work. Factory admission and physical shape plans still
+serve their respective storage boundaries. A work denial retains the original typed Ledger detail.
 The retired `SceneValidationWork` category and its authoring-control arguments had no production
 reader. That public vocabulary and the test-only last-category mirror are removed; actual work
 amounts, weighted control costs, semantic errors and action/poll ordering are unchanged.
-A narrowed invocation allowance also covers its subsequent real completion work and is never
-restored to a looser ceiling.
+The invocation allowance also covers its subsequent completion work.
 
 Core authoring also uses that original operation's shared weighted cancellation cadence.
 Per-domain descriptor/node/shape counters and periodic polls are removed, along with the

@@ -7,7 +7,7 @@ use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeE
 
 use super::super::geometry::map_storage_build;
 use super::plan::BoundSelectedGeometryEdit;
-use super::profile::ProfileStateRewrite;
+use super::profile::ProfileMetadataRewrite;
 use super::transaction::SceneEditRejection;
 use crate::canonical_scene::store::typed_storage::edit::GeometryEditBuildError;
 use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
@@ -26,7 +26,7 @@ where
 {
     let geometry = pending.geometry.retain(storage)?;
     let source = pending.input.read_profile();
-    let rewrite = ProfileStateRewrite::plan(source, &pending.geometry, storage.execution())?;
+    let rewrite = ProfileMetadataRewrite::plan(source, &pending.geometry, storage.execution())?;
     let profile = rewrite
         .map(|rewrite| rewrite.retain(storage, source))
         .transpose()?;

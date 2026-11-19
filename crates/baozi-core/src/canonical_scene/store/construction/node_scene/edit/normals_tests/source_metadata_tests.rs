@@ -247,6 +247,7 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json() {
     replacement.remove_tangents = true;
     let edits = [replacement];
     let sources_before = scene_tables(&input).profile.sources.sources.as_ptr();
+    let origins_before = scene_tables(&input).profile.state.source_origins.as_ptr();
     let output = publish_selected_edit(&mut input, &edits);
     let output_geometry = &scene_tables(&input).geometry;
     assert!(output_geometry.names().is_empty());
@@ -281,6 +282,10 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json() {
         2
     );
     assert_eq!(scene_tables(&input).profile.state.source_origins.len(), 1);
+    assert_eq!(
+        scene_tables(&input).profile.state.source_origins.as_ptr(),
+        origins_before
+    );
     drop(output);
 }
 

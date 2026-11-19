@@ -261,7 +261,7 @@ operation or mutable transaction.
 
 `build_geometry` and `build_space` stage actual changed tables and complete evidence through short
 source, request, mapping and execution loans. They accept no separate Scene or operation.
-`build_space(target, source_assumptions, limits)` resolves from that same stored source inside its
+`build_space(target, source_assumptions)` resolves from that same stored source inside its
 output region before collection traversal, preflight and construction. Its resolved value remains
 private to that short source borrow. No detached public `ResolvedSceneSpaceConversion`, duplicate
 pointer source check, `BoundSourceSeal` or separate `SceneSpacePlan.source` proof participates.
@@ -726,13 +726,11 @@ metadata keys and typed values. It creates no Source/Operation DAG, all-owner at
 operation digest, parent history or depth state.
 
 Payload pools may follow producer order while descriptors use canonical owner/key ordering.
-Readers and metadata compaction use their actual checked ranges. With no metadata deletion, edits
-leave the exact payload owner in the Scene and preserve its ranges. When all supplied origin and
-metadata descriptors also retain their owners and ranges, the edit leaves the actual state owner
-in place instead of allocating, copying and sorting those same rows. Space conversion preserves
-these addresses by construction; selected geometry determines descriptor changes during its existing planning passes.
-Attribute origins live in their actual descriptors, so their removal or shifted addresses do not
-rebuild profile state. Deleted or shifted entity metadata still requires a state rewrite.
+Readers and metadata compaction use their actual checked ranges. Selected geometry stages a new
+metadata descriptor array if an owner moves or disappears. Its payload pools retain their
+addresses and ranges until an entry is removed and the survivors need compaction. Attribute
+origins live in their actual field descriptors. Other source origins keep their original backing
+through geometry editing. Space conversion preserves the Profile tables and their backing.
 The fresh writer checks real source-to-resource links, supplied origin owner/source references
 and entity/source metadata owners against the complete actual destination-domain layout, using the actual final node count and checked synthetic-root offset. Space leaves those three exact Profile owners in the
 Scene and its private writers preserve their addresses. A final replay of those same checks and

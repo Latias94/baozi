@@ -97,5 +97,5 @@ pub(super) use scene::{
 
 pub(super) use scene::{
     animation_metrics, appearance_metrics, deformation_metrics, geometry_metrics, node_metrics,
-    profile_metrics, spatial_metrics,
+    spatial_metrics,
 };
