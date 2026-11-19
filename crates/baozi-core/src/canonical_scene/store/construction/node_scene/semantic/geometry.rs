@@ -140,6 +140,9 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
                     .get(names)
                     .ok_or_else(|| invariant("attribute semantic name is unavailable"))?,
             ),
+            StoredAttributeSemantic::SmoothingVertex => {
+                NodeSceneGeometryAttributeSemantic::SmoothingVertex
+            }
         };
         let tangent_conventions = attribute
             .tangent_conventions
@@ -589,6 +592,7 @@ pub(in crate::canonical_scene::store) enum NodeSceneGeometryAttributeSemantic<'s
     Color(u32),
     SmoothingGroup,
     Custom(&'scene str),
+    SmoothingVertex,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

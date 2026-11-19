@@ -5,7 +5,6 @@ use crate::parser::usize_amount;
 
 use super::{SegmentBuilder, SegmentKey, canonical_u32, for_rows};
 
-pub(super) const SEMANTIC: &str = "obj:smoothing_vertex";
 pub(super) type VertexRows<'session> = MeteredVec<'session, [u32; 3]>;
 
 pub(super) struct Mapping<'session> {

@@ -113,6 +113,7 @@ const SEMANTIC_TEXCOORD: u8 = 3;
 const SEMANTIC_COLOR: u8 = 4;
 const SEMANTIC_SMOOTHING_GROUP: u8 = 5;
 const SEMANTIC_CUSTOM: u8 = 6;
+const SEMANTIC_SMOOTHING_VERTEX: u8 = 7;
 
 const ATTRIBUTE_DOMAIN_VERTEX: u8 = 0;
 const ATTRIBUTE_DOMAIN_CORNER: u8 = 1;
@@ -1619,6 +1620,7 @@ const fn encode_semantic(semantic: NodeSceneGeometryAttributeSemantic<'_>) -> (u
         NodeSceneGeometryAttributeSemantic::Color(set) => (SEMANTIC_COLOR, set),
         NodeSceneGeometryAttributeSemantic::SmoothingGroup => (SEMANTIC_SMOOTHING_GROUP, 0),
         NodeSceneGeometryAttributeSemantic::Custom(_) => (SEMANTIC_CUSTOM, 0),
+        NodeSceneGeometryAttributeSemantic::SmoothingVertex => (SEMANTIC_SMOOTHING_VERTEX, 0),
     }
 }
 
@@ -1631,6 +1633,7 @@ const fn semantic_name(semantic: NodeSceneGeometryAttributeSemantic<'_>) -> &str
         NodeSceneGeometryAttributeSemantic::Color(_) => "color",
         NodeSceneGeometryAttributeSemantic::SmoothingGroup => "smoothing_group",
         NodeSceneGeometryAttributeSemantic::Custom(name) => name,
+        NodeSceneGeometryAttributeSemantic::SmoothingVertex => "smoothing_vertex",
     }
 }
 

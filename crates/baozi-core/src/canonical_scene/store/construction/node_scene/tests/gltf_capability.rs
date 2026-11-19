@@ -522,6 +522,7 @@ fn encode_gltf_source(
                 encoder.u8(6);
                 encoder.utf8(custom.as_str());
             }
+            AttributeSemantic::SmoothingVertex => encoder.u8(7),
         }
     }
 

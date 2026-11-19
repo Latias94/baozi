@@ -536,6 +536,47 @@ fn color_payloads_still_reject_integer_scalar_kinds() {
 }
 
 #[test]
+fn smoothing_vertex_requires_dense_vertex_u32_triples() {
+    let semantic = AttributeSemantic::SmoothingVertex;
+    let values = [0, 0, 1];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 1),
+    )];
+    for attribute in [
+        GeometryAttributeAuthoring::u32(semantic.clone(), AttributeDomain::Corner, 3, &values),
+        GeometryAttributeAuthoring::u32(semantic.clone(), AttributeDomain::Vertex, 1, &[0]),
+        GeometryAttributeAuthoring::f32(
+            semantic.clone(),
+            AttributeDomain::Vertex,
+            3,
+            &[0.0, 0.0, 1.0],
+            Presence::Absent,
+        ),
+        GeometryAttributeAuthoring::sparse_u32(
+            semantic,
+            AttributeDomain::Vertex,
+            3,
+            1,
+            &[0],
+            &values,
+            &values,
+        ),
+    ] {
+        assert!(matches!(
+            reject_geometry(
+                GeometryAuthoringBatch::new(&meshes, &primitives, &mut [attribute], &[]),
+                0
+            ),
+            GeometryAuthoringSemanticError::AttributeSchema { attribute: 0 }
+        ));
+    }
+}
+
+#[test]
 fn malformed_indices_topology_and_projection_are_rejected_at_checked_writes() {
     let positions = [0.0_f32, 0.0, 0.0];
     let mut position = [GeometryAttributeAuthoring::f32(

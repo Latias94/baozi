@@ -509,7 +509,7 @@ impl<'scene> ObjSmoothing<'scene> {
             return None;
         }
         let attribute = primitive.attribute(
-            AttributeSemanticRef::Custom("obj:smoothing_vertex"),
+            AttributeSemanticRef::SmoothingVertex,
             AttributeDomain::Vertex,
         )?;
         let AttributeData::DenseU32 { lanes: 3, values } = attribute.data() else {

@@ -31,6 +31,8 @@ pub enum AttributeSemanticRef<'s> {
     Color(u32),
     SmoothingGroup,
     Custom(&'s str),
+    /// The borrowed form of [`SmoothingVertex`](crate::AttributeSemantic::SmoothingVertex).
+    SmoothingVertex,
 }
 
 impl<'s> AttributeSemanticRef<'s> {
@@ -184,6 +186,7 @@ impl<'s> AttributeRef<'s> {
                 name.get(self.names)
                     .expect("validated attribute semantic name exists"),
             ),
+            S::SmoothingVertex => AttributeSemanticRef::SmoothingVertex,
         }
     }
     pub fn metadata_owner(&self) -> super::EntityMetadataOwner {
@@ -604,6 +607,7 @@ fn compare_attribute_semantic(
         S::Color(_) => K::Color,
         S::SmoothingGroup => K::SmoothingGroup,
         S::Custom(_) => K::Custom,
+        S::SmoothingVertex => K::SmoothingVertex,
     };
     let requested_kind = match requested {
         R::Position => K::Position,
@@ -613,6 +617,7 @@ fn compare_attribute_semantic(
         R::Color(_) => K::Color,
         R::SmoothingGroup => K::SmoothingGroup,
         R::Custom(_) => K::Custom,
+        R::SmoothingVertex => K::SmoothingVertex,
     };
     stored_kind
         .cmp(&requested_kind)

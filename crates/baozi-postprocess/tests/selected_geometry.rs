@@ -31,6 +31,8 @@ use baozi_postprocess::{
 const FORMAT: &str = "dev.baozi.test.selected-geometry";
 const POSITIONS: [f64; 12] = [0.0, -0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0];
 const UVS: [f64; 8] = [0.0, -0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+const CUSTOM_SMOOTHING_VERTEX: &str = "obj:smoothing_vertex";
+const CUSTOM_SMOOTHING_ROWS: [u32; 9] = [0, u32::MAX, 2, 1, u32::MAX, 2, 2, u32::MAX, 2];
 
 #[derive(Clone, Copy)]
 struct Fixture {
@@ -41,6 +43,7 @@ struct Fixture {
     degenerate: bool,
     late_bad_uv: bool,
     custom: bool,
+    custom_smoothing_vertex: bool,
     winding: FrontFaceWinding,
     outer_lists: bool,
     zero_faces: bool,
@@ -59,6 +62,7 @@ impl Fixture {
             degenerate: false,
             late_bad_uv: false,
             custom: true,
+            custom_smoothing_vertex: false,
             winding: FrontFaceWinding::CounterClockwise,
             outer_lists: false,
             zero_faces: false,
@@ -164,7 +168,7 @@ impl Format for Importer {
                 }
             };
             let first = attributes.len();
-            attributes.push(if f.point_prefix {
+            attributes.push(if f.point_prefix || f.custom_smoothing_vertex {
                 GeometryAttributeAuthoring::f32(
                     AttributeSemantic::Position,
                     AttributeDomain::Vertex,
@@ -222,6 +226,24 @@ impl Format for Importer {
                     },
                 ));
             }
+            if f.custom_smoothing_vertex {
+                attributes.extend([
+                    GeometryAttributeAuthoring::u32(
+                        AttributeSemantic::SmoothingGroup,
+                        AttributeDomain::Face,
+                        1,
+                        &[1],
+                    ),
+                    GeometryAttributeAuthoring::u32(
+                        AttributeSemantic::Custom(
+                            CustomAttributeSemantic::new(CUSTOM_SMOOTHING_VERTEX).unwrap(),
+                        ),
+                        AttributeDomain::Vertex,
+                        3,
+                        &CUSTOM_SMOOTHING_ROWS,
+                    ),
+                ]);
+            }
             if f.custom {
                 attributes.push(GeometryAttributeAuthoring::sparse_f64(
                     AttributeSemantic::Custom(CustomAttributeSemantic::new("test:corner").unwrap()),
@@ -254,7 +276,11 @@ impl Format for Importer {
             primitives.push(GeometryPrimitiveAuthoring::new(
                 topology,
                 if f.indexed {
-                    Presence::Present(&ids[..corners])
+                    Presence::Present(if f.custom_smoothing_vertex && i == 1 {
+                        &[0, 2, 1]
+                    } else {
+                        &ids[..corners]
+                    })
                 } else {
                     Presence::Absent
                 },
@@ -344,6 +370,51 @@ fn recipe() -> TrianglePreparationOptions {
             AttributeDomain::Vertex,
         )),
         ..Default::default()
+    }
+}
+
+#[test]
+fn custom_smoothing_vertex_name_is_inert() {
+    let (mut scene, _) = import(Fixture {
+        custom: false,
+        custom_smoothing_vertex: true,
+        ..Fixture::lists(2)
+    })
+    .into_parts();
+    let ids = targets(&scene);
+    let report = prepare_triangles(
+        &mut scene,
+        &ids,
+        TrianglePreparationOptions {
+            normals: Some(NormalOptions {
+                mode: NormalMode::Smooth,
+                existing: ExistingNormals::Preserve,
+            }),
+            ..Default::default()
+        },
+        PostProcessControl::default(),
+    )
+    .unwrap();
+
+    let geometry = common::geometry(&report);
+    assert_eq!(geometry.field_effects().normal_writes, 2);
+    for (id, z) in ids.into_iter().zip([1.0, -1.0]) {
+        let primitive = geometry.resolve_primitive(&scene, id).unwrap();
+        let normal = primitive.normals(AttributeDomain::Face).unwrap();
+        let AttributeData::DenseF32 { lanes: 3, values } = normal.data() else {
+            panic!("expected a dense F32 Face normal");
+        };
+        assert_eq!(values, &[0.0, 0.0, z]);
+        let custom = primitive
+            .attribute(
+                AttributeSemanticRef::Custom(CUSTOM_SMOOTHING_VERTEX),
+                AttributeDomain::Vertex,
+            )
+            .unwrap();
+        let AttributeData::DenseU32 { lanes: 3, values } = custom.data() else {
+            panic!("expected the original dense U32 custom field");
+        };
+        assert_eq!(values, &CUSTOM_SMOOTHING_ROWS);
     }
 }
 

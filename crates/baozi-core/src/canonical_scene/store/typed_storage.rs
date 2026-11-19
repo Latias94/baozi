@@ -332,6 +332,7 @@ pub(super) enum StoredAttributeSemantic {
     Color(u32),
     SmoothingGroup,
     Custom(TextRange),
+    SmoothingVertex,
 }
 
 impl StoredAttributeSemantic {
@@ -344,6 +345,7 @@ impl StoredAttributeSemantic {
             AttributeSemantic::Color(set) => Self::Color(*set),
             AttributeSemantic::SmoothingGroup => Self::SmoothingGroup,
             AttributeSemantic::Custom(_) => Self::Custom(custom),
+            AttributeSemantic::SmoothingVertex => Self::SmoothingVertex,
         }
     }
 }

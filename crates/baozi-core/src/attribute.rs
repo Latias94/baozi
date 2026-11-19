@@ -103,6 +103,10 @@ pub enum AttributeSemantic {
     Color(u32),
     SmoothingGroup,
     Custom(CustomAttributeSemantic),
+    /// Dense Vertex-domain U32 triples for shared source positions across primitive partitions.
+    /// The first two lanes hold the zero-based source vertex ordinal, low word first. The last
+    /// lane holds the exclusive end of the run in the owning logical mesh's primitive order.
+    SmoothingVertex,
 }
 
 impl AttributeSemantic {
@@ -115,6 +119,7 @@ impl AttributeSemantic {
             Self::Color(_) => AttributeSemanticKind::Color,
             Self::SmoothingGroup => AttributeSemanticKind::SmoothingGroup,
             Self::Custom(_) => AttributeSemanticKind::Custom,
+            Self::SmoothingVertex => AttributeSemanticKind::SmoothingVertex,
         }
     }
 }
@@ -129,6 +134,7 @@ pub enum AttributeSemanticKind {
     Color,
     SmoothingGroup,
     Custom,
+    SmoothingVertex,
 }
 
 #[cfg(test)]

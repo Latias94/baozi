@@ -3145,6 +3145,57 @@ fn empty_scene_snapshot_is_complete_and_deterministic() {
 }
 
 #[test]
+fn smoothing_vertex_and_same_named_custom_have_distinct_v1_snapshots() {
+    let name = "obj:smoothing_vertex";
+    let rows = [0, 0, 1, 1, 0, 1, 2, 0, 1];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::TriangleList,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 2),
+    )];
+    let snapshot = |semantic| {
+        let mut attributes = [
+            GeometryAttributeAuthoring::f32(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                Presence::Absent,
+            ),
+            GeometryAttributeAuthoring::u32(semantic, AttributeDomain::Vertex, 3, &rows),
+        ];
+        let parts = build_scene_with_geometry(
+            &[],
+            &[],
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
+        );
+        capture_node_scene(&parts.scene, snapshot_limits(16_384, 64), None).unwrap()
+    };
+
+    let builtin = snapshot(AttributeSemantic::SmoothingVertex);
+    let custom = snapshot(AttributeSemantic::Custom(
+        CustomAttributeSemantic::new(name).unwrap(),
+    ));
+    assert_eq!(builtin.schema_revision, 1);
+    assert_eq!(custom.schema_revision, 1);
+    assert_ne!(builtin.digest, custom.digest);
+    assert_eq!(builtin.totals.attribute_semantic_name_bytes, 0);
+    assert_eq!(
+        custom.totals.attribute_semantic_name_bytes,
+        name.len() as u64
+    );
+    assert!(builtin.preview.text.contains("semantic=smoothing_vertex"));
+    assert!(
+        custom
+            .preview
+            .text
+            .contains("semantic=obj:smoothing_vertex")
+    );
+}
+
+#[test]
 fn geometry_tables_payload_kinds_and_totals_are_complete() {
     let parts = all_attribute_payload_kinds_scene();
 

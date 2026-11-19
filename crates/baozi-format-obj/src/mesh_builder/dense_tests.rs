@@ -260,7 +260,7 @@ const WIDTH_SPLIT_HEADER: &str = "v 1 0 0\nv 0 1 0\nv -0 0 0\nv -0 0 0\nv 0 0 1\
 
 fn smoothing_vertices(primitive: PrimitiveRef<'_>) -> Option<&[[u32; 3]]> {
     let attribute = primitive.attribute(
-        AttributeSemanticRef::Custom("obj:smoothing_vertex"),
+        AttributeSemanticRef::SmoothingVertex,
         AttributeDomain::Vertex,
     )?;
     let AttributeData::DenseU32 { lanes: 3, values } = attribute.data() else {
@@ -272,12 +272,13 @@ fn smoothing_vertices(primitive: PrimitiveRef<'_>) -> Option<&[[u32; 3]]> {
 
 #[test]
 fn width_split_maps_preserve_source_ordinals_in_both_position_remaps() {
+    let header = WIDTH_SPLIT_HEADER.replacen("v 1 0 0\n", "v 1 0 0 1 0 0\n", 1);
     for (unused_positions, relative_source, dense) in [
         ("", -3, true),
         ("v 7 0 0\nv 8 0 0\nv 9 0 0\nv 10 0 0\nv 11 0 0\n", -8, false),
     ] {
         let document = format!(
-            "{WIDTH_SPLIT_HEADER}{unused_positions}o earlier\np 1\no shared\ns 1\n\
+            "{header}{unused_positions}o earlier\np 1\no shared\ns 1\n\
              f 3/1 1/1 2/1\nf 4/1 5/1 1/1\nf 1/1 5/1 3/1\ng another\n\
              f 5/2 {relative_source}/2 1/2\nf 4/2 2/2 5/2\nf 1/2 5/2 3/2\n"
         );
@@ -305,6 +306,20 @@ fn width_split_maps_preserve_source_ordinals_in_both_position_remaps() {
         ] {
             let primitive = primitives.next().unwrap();
             assert_eq!(primitive.indices(), Some(indices.as_slice()));
+            assert_eq!(
+                primitive
+                    .attributes()
+                    .map(|attribute| attribute.semantic())
+                    .collect::<Vec<_>>(),
+                [
+                    AttributeSemanticRef::Position,
+                    AttributeSemanticRef::Texcoord(0),
+                    AttributeSemanticRef::Color(0),
+                    AttributeSemanticRef::SmoothingGroup,
+                    AttributeSemanticRef::Custom("obj:color_components"),
+                    AttributeSemanticRef::SmoothingVertex,
+                ],
+            );
             assert_eq!(
                 smoothing_vertices(primitive).unwrap(),
                 source_ids.map(|source| [source, 0, 2]),

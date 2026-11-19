@@ -1461,12 +1461,10 @@ fn submit_complete_batch<'session>(
                     }
                     if let Some(mapping) = smoothing_mappings.next_if(|row| row.primitive == index)
                     {
-                        let semantic = CustomAttributeSemantic::new(smoothing::SEMANTIC)
-                            .expect("static OBJ smoothing vertex semantic");
                         fill_attribute(
                             context,
                             GeometryAttributeAuthoring::u32(
-                                AttributeSemantic::Custom(semantic),
+                                AttributeSemantic::SmoothingVertex,
                                 AttributeDomain::Vertex,
                                 3,
                                 mapping.rows.as_slice().as_flattened(),

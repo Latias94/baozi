@@ -1385,7 +1385,7 @@ fn validate_attribute_declaration<E>(
             source,
         },
     )?;
-    validate_attribute_schema(index, input, shape.kind, shape.lanes)?;
+    validate_attribute_schema(index, input, recipe, shape)?;
     if matches!(
         recipe,
         GeometryAttributePayloadAuthoring::DenseF32 {
@@ -2406,9 +2406,14 @@ fn append_boundaries<C: TypedStorageBuildControl>(
 fn validate_attribute_schema<E>(
     attribute_index: usize,
     attribute: &GeometryAttributeAuthoring<'_, E>,
-    scalar_kind: GeometryAttributeScalarKind,
-    lanes: u8,
+    recipe: &GeometryAttributePayloadAuthoring<'_, E>,
+    shape: AttributeShape,
 ) -> Result<(), GeometryAuthoringSemanticError> {
+    let AttributeShape {
+        kind: scalar_kind,
+        lanes,
+        ..
+    } = shape;
     let kind = attribute.semantic().kind();
     let floating_geometry = matches!(
         scalar_kind,
@@ -2447,6 +2452,14 @@ fn validate_attribute_schema<E>(
                     | GeometryAttributeScalarKind::U32
                     | GeometryAttributeScalarKind::I32
             ) && (1..=16).contains(&lanes)
+        }
+        AttributeSemanticKind::SmoothingVertex => {
+            attribute.domain() == AttributeDomain::Vertex
+                && matches!(
+                    recipe,
+                    GeometryAttributePayloadAuthoring::DenseU32 { lanes: 3, .. }
+                        | GeometryAttributePayloadAuthoring::SourceU32 { lanes: 3, .. }
+                )
         }
     };
     if valid {
