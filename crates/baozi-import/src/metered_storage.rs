@@ -3,9 +3,7 @@ use crate::error::ScopeAbortCause;
 use crate::scope::ImportStorageClass;
 use crate::store::ImportStoreReservation;
 use baozi_core::OrderedMap;
-use baozi_operation::{
-    CapacityPlan, CapacityPlanError, GrowableCapacityPlan, ReplacementCapacityPlan,
-};
+use baozi_operation::{CapacityPlan, CapacityPlanError, ReplacementCapacityPlan};
 use std::cell::RefCell;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
@@ -260,6 +258,7 @@ impl<T> AccountedVec<T> {
         self.values.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {
         self.values.capacity()
     }
@@ -462,6 +461,31 @@ impl<T> Drop for AccountedVec<T> {
 }
 
 impl AccountedVec<u8> {
+    pub(crate) fn append_snapshot(
+        mut self,
+        source: &[u8],
+        eof: bool,
+        exec: &mut crate::store::ImportRootExecution<'_, '_>,
+        dimension: crate::ImportDimension,
+    ) -> Result<Self, ScopeAbortCause> {
+        if !self.has_slots(source.len()) {
+            let required = self.values.len().checked_add(source.len()).ok_or_else(|| {
+                capacity_plan_cause("asset-snapshot", CapacityPlanError::CapacityOverflow)
+            })?;
+            self = if eof {
+                self.reserve_snapshot_capacity(required, exec, dimension)?
+            } else {
+                self.grow_snapshot(required, exec, dimension)?
+            };
+        }
+        self.try_extend_from_slice_reserved(source).map_err(|()| {
+            ScopeAbortCause::DescriptorContract {
+                code: "asset-snapshot-slots-not-admitted",
+            }
+        })?;
+        Ok(self)
+    }
+
     /// Grows one unique acquisition allocation. A failed acquisition consumes the whole owner;
     /// no cache row or reusable source buffer needs a separately allocated replacement.
     pub(crate) fn grow_snapshot(
@@ -470,12 +494,9 @@ impl AccountedVec<u8> {
         exec: &mut crate::store::ImportRootExecution<'_, '_>,
         dimension: crate::ImportDimension,
     ) -> Result<Self, ScopeAbortCause> {
-        let plan = GrowableCapacityPlan::for_type::<u8>(
-            self.values.len(),
-            self.values.capacity(),
-            required,
-        )
-        .map_err(|cause| capacity_plan_cause("asset-snapshot", cause))?;
+        let plan =
+            CapacityPlan::for_type::<u8>(self.values.len(), self.values.capacity(), required)
+                .map_err(|cause| capacity_plan_cause("asset-snapshot", cause))?;
         self.reserve_snapshot_capacity(plan.envelope_capacity(), exec, dimension)
     }
 

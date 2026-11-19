@@ -3567,6 +3567,7 @@ fn read_asset_snapshot(
     }
 
     let mut chunk = [0_u8; 16 * 1024];
+    let mut pending = 0;
     loop {
         exec.poll()
             .map_err(|cause| cause.into_scope_abort_cause())?;
@@ -3597,10 +3598,10 @@ fn read_asset_snapshot(
         let requested = if eof_probe {
             1
         } else {
-            allowance.min(chunk.len() as u64) as usize
+            allowance.min((chunk.len() - pending) as u64) as usize
         };
         let before = opened.bytes_read();
-        let read = read_asset_chunk(exec, opened, &mut chunk[..requested]);
+        let read = read_asset_chunk(exec, opened, &mut chunk[pending..pending + requested]);
         let after = opened.bytes_read();
         let observed = after.checked_sub(before).ok_or({
             ScopeAbortCause::TrustedExtension {
@@ -3654,22 +3655,13 @@ fn read_asset_snapshot(
                 limit: aggregate_limit,
             }));
         }
-        let next_len = (bytes.len() as u64).saturating_add(count_u64);
-        if next_len > effective_limit {
-            return Err(ScopeAbortCause::ResourceLimit {
-                resource: "asset-bytes",
-                limit: effective_limit,
-            });
+        pending += count;
+        // A short read can be followed by more bytes. Keep a partial chunk on the stack
+        // when it would force growth, until a full chunk or a definitive EOF arrives.
+        if bytes.has_slots(pending) || pending == chunk.len() {
+            bytes = bytes.append_snapshot(&chunk[..pending], false, exec, dimension)?;
+            pending = 0;
         }
-        if bytes.capacity().saturating_sub(bytes.len()) < count {
-            let required = bytes.len() + count;
-            bytes = bytes.grow_snapshot(required, exec, dimension)?;
-        }
-        bytes
-            .try_extend_from_slice_reserved(&chunk[..count])
-            .map_err(|()| ScopeAbortCause::DescriptorContract {
-                code: "asset-snapshot-slots-not-admitted",
-            })?;
         let completed = exec
             .dimension_state(dimension)
             .map_err(|cause| cause.into_scope_abort_cause())?
@@ -3683,6 +3675,9 @@ fn read_asset_snapshot(
         .map_err(|cause| cause.into_scope_abort_cause())?;
     }
 
+    if pending != 0 {
+        bytes = bytes.append_snapshot(&chunk[..pending], true, exec, dimension)?;
+    }
     Ok(bytes)
 }
 

@@ -1,6 +1,4 @@
-use baozi_operation::{
-    CapacityPlan, CapacityPlanError, GrowableCapacityPlan, ReplacementCapacityPlan,
-};
+use baozi_operation::{CapacityPlan, CapacityPlanError, ReplacementCapacityPlan};
 
 #[test]
 fn fresh_and_growing_vectors_request_only_desired_capacity() {
@@ -85,20 +83,6 @@ fn growable_replacement_promotes_the_source_envelope_to_the_candidate_request() 
             current_capacity: 8,
         })
     ));
-}
-
-#[test]
-fn growable_in_place_plan_preserves_the_requirement_and_requests_the_envelope() {
-    let plan = GrowableCapacityPlan::for_type::<u8>(4, 4, 5).expect("growth plan");
-    assert_eq!(plan.desired_capacity(), 5);
-    assert_eq!(plan.allocator_additional(), 4);
-    assert_eq!(plan.envelope_capacity(), 8);
-    plan.verify_source(4, 4).unwrap();
-    assert!(matches!(
-        plan.verify_source(5, 8),
-        Err(CapacityPlanError::StalePlan { .. })
-    ));
-    assert_eq!(plan.finish(4, 8).unwrap(), 4);
 }
 
 #[test]

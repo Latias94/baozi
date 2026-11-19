@@ -335,9 +335,10 @@ Input-byte ceilings constrain payload counters, independently of allocator capac
 capacity, allocator slack, and the temporary overlap of an admitted replacement buffer use the
 existing `max_live_bytes` ceiling. Tightening a file's byte limit must not lower the live-memory
 ceiling to that file length or reject an otherwise legal short-read stream during buffer growth.
-An exact stream length supplies the final snapshot capacity. Unknown lengths and hints grow the
-same consuming allocation amortized as bytes arrive. Each allocator result must fit its admitted
-capacity before the snapshot can proceed.
+An exact stream length supplies the final snapshot capacity. Hinted and unknown lengths grow the
+same consuming allocation amortized when a full chunk needs room. A partial chunk can stay in the
+existing stack buffer until EOF provides its exact final capacity or another read completes it.
+Each allocator result must fit its admitted capacity before the snapshot can proceed.
 
 ### Live Storage
 

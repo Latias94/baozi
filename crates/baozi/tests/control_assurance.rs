@@ -1061,7 +1061,7 @@ fn unknown_primary_lengths_do_not_invent_progress_totals() {
 
 #[cfg(feature = "format-gltf")]
 #[test]
-fn streaming_glb_capacity_preserves_exact_lengths_around_one_mib() {
+fn streaming_glb_capacity_uses_observed_tail_around_one_mib() {
     use baozi::{
         ImportConfigOverlay, ImportRequest, ImportRequestLayer, OptionCompileLimits,
         ResourceLimitsOverlay,
@@ -1085,6 +1085,9 @@ fn streaming_glb_capacity_preserves_exact_lengths_around_one_mib() {
         (MIB, Some(AssetLength::Hint(MIB as u64))),
         (MIB, None),
         (MIB + 4, Some(AssetLength::Exact((MIB + 4) as u64))),
+        (MIB + 4, Some(AssetLength::Hint((MIB + 4) as u64))),
+        (MIB + 4, Some(AssetLength::Hint((MIB - 4) as u64))),
+        (MIB + 4, None),
     ] {
         let mut json = br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"buffers":[{"byteLength":BIN_LENGTH}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]}"#.to_vec();
         // The decimal BIN length has seven digits, so substituting it leaves JSON size stable.

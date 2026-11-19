@@ -423,10 +423,10 @@ typed constructor fixes the physical block variant independently.
 A base `CapacityPlan` describes one allocator call and requests only the additional capacity needed
 to reach that plan's own `desired`. A fixed immutable backing sets `desired` to its logical minimum;
 the envelope remains a conservative admission bound, not a hidden request target. Input-proportional
-growth uses a higher-level plan. `GrowableCapacityPlan` preserves the logical requirement in one
-plan and places the deterministic geometric target in its allocator plan's `desired`.
-`ReplacementCapacityPlan` preserves the source requirement and places that target in an empty
-candidate plan's `desired`. Each nested base plan retains the same single-call meaning.
+growth chooses a geometric capacity. `ReplacementCapacityPlan` preserves the source requirement
+and places that target in an empty candidate plan's `desired`. Each nested base plan retains the
+same single-call meaning. The consuming stream owner uses the geometric target directly to grow
+its one live backing, as described in ADR 0047.
 
 Before allocator entry, attribution and the physical account charge the complete Baozi-requested
 envelope/layout belonging to the allocator or candidate plan, not an assumed exact allocator
@@ -1117,7 +1117,7 @@ Negative:
 | A generic or interior-mutable value hides unmetered storage | Critical | no public generic retained constructor, no caller-declared footprint, sealed store element/record schemas, and compile-fail coverage for owning or mutable payload submission |
 | Structural arithmetic mutates state before discovering an invalid table | Critical | preflight count/width/overflow/table/max-new/attribution structure before set-id, work, account, or allocator side effects |
 | Allocator returns capacity outside the admitted envelope | Critical | `CapacityPlan` charges the full Baozi-requested envelope before entry but requests only desired additional capacity; `finish` accepts desired-through-envelope and immediately destroys over-envelope unpublished storage before owner release with `CapacityEnvelopeViolated`. Do not claim this postcheck prevented transient RSS overgrant. |
-| Repeated fixed `desired = len + 1` replacement is quadratic | Critical | fixed plans retain logical-minimum semantics; all incremental retained builders use `GrowableCapacityPlan` or `ReplacementCapacityPlan`, whose allocator/candidate plan carries the geometric target. Exact candidate-count and moved-element/byte scale gates reject linear replacement count or superlinear movement. |
+| Repeated fixed `desired = len + 1` replacement is quadratic | Critical | Fixed plans retain logical-minimum semantics. Incremental replacement builders use `ReplacementCapacityPlan` with a geometric candidate. Exact candidate and moved-element counts check the amortized bound. |
 | Physical-account bytes are mistaken for exact RSS | Critical | Define them as requested qualified layout/capacity only, exclude allocator metadata/size classes/hidden overgrant, require repository-managed rustc/libstd/target/profile/allocator probe evidence for strict conformance, classify unknown/custom paths as `Unverified`, and use an OS/subprocess limit for a hard process-memory boundary. |
 | A dependency update changes final-owner extraction semantics | Critical | exact version/checksum/features, narrow wrapper allowlist, source qualification, allocator-order tests, and fail-closed dependency admission |
 | Final-owner extraction moves an unbounded inline payload | High | sealed retained payload types, checked inline-size ceiling, and separate fallible backing allocations for input-proportional data |
@@ -1232,9 +1232,9 @@ Negative:
   Typed no-mutation physical rejection applies the same cleanup ordering to the complete graph.
 - Every backing allocation uses a `CapacityPlan` governed by the exact capacity-policy revision.
   Qualification evidence identifies the exact executed source closure and actual build. A fixed plan's
-  `desired` is its logical minimum. `GrowableCapacityPlan` and `ReplacementCapacityPlan` preserve
-  that requirement and place the geometric target in the allocator/candidate plan's `desired`; each
-  base plan requests only its own desired additional capacity. The complete allocator-facing
+  `desired` is its logical minimum. `ReplacementCapacityPlan` preserves that requirement and puts
+  the geometric target in the candidate plan's `desired`. Each base plan requests only its own
+  desired additional capacity. The complete allocator-facing
   Baozi-requested envelope/layout is charged before allocator entry, and replacement admission covers
   the candidate envelope while the source stays charged. `finish` accepts any observed capacity in
   that plan's `desired..=envelope`, and the envelope charge remains conservative for the allocation

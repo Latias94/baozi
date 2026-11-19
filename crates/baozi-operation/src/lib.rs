@@ -11,8 +11,7 @@ mod owner;
 mod retained;
 
 pub use capacity::{
-    CAPACITY_POLICY_REVISION, CapacityPlan, CapacityPlanError, GrowableCapacityPlan,
-    ReplacementCapacityPlan,
+    CAPACITY_POLICY_REVISION, CapacityPlan, CapacityPlanError, ReplacementCapacityPlan,
 };
 pub use concrete_store::{
     StoreCompletionError, StorePlanError, StorePreparationFailure, StorePreparationFailureClass,

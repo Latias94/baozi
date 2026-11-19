@@ -426,14 +426,12 @@ another plan's logical requirement or silently substitutes its envelope. For a f
 plan's `desired` is the logical minimum required by the caller. The complete envelope belonging to
 the allocator-facing plan is admitted before allocator entry.
 
-Input-proportional growth uses a higher-level plan instead of changing that base meaning. A
-`GrowableCapacityPlan` preserves a requirement plan whose `desired` is the logical minimum and places
-the deterministic geometric target in a separate allocator plan's `desired`. A
-`ReplacementCapacityPlan` likewise preserves the source requirement and places the geometric target
-in an empty candidate plan's `desired`; the candidate's complete envelope is admitted while the old
-backing remains live and charged. Each nested `CapacityPlan` still requests only its own `desired`.
-A first-party append loop must not repeatedly issue fixed plans with `desired = len + 1`, because an
-exact allocator or replacement implementation could otherwise perform quadratic total copying.
+Input-proportional growth chooses an amortized target. The unique stream owner uses the base
+plan's envelope calculation to choose its growth capacity and admits that capacity before growing
+the one backing. A `ReplacementCapacityPlan` preserves the source requirement and puts the
+geometric target in an empty candidate plan's `desired`. The candidate's complete envelope is
+admitted while the old backing remains live and charged. Each nested `CapacityPlan` requests its
+own `desired`. Amortized growth keeps repeated appends from copying a growing backing each time.
 
 An opaque-backend allowance is an admitted ledger quantity, not evidence that the dependency's real
 heap, stack, recursion, hidden copies, or transient RSS stayed inside that quantity. Baozi's hard
