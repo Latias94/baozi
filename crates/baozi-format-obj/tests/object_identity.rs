@@ -282,6 +282,72 @@ fn fixed_material_count_adds_no_per_face_name_sorting_work() -> TestResult<()> {
 }
 
 #[test]
+fn material_reference_work_is_bounded_as_distinct_names_grow() -> TestResult<()> {
+    for material_count in [64_usize, 128, 256, 512] {
+        let names = (0..material_count / 2)
+            .flat_map(|low| [material_count - 1 - low, low])
+            .map(|index| format!("material-{index:04}"))
+            .collect::<Vec<_>>();
+        let mut obj = String::from("mtllib palette.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\n");
+        let mut mtl = String::new();
+        for name in &names {
+            writeln!(obj, "usemtl {name}\nf 1 2 3")?;
+            writeln!(mtl, "newmtl {name}\nKd 1 0 0")?;
+        }
+        let import_tail = |tail: [&str; 2]| -> TestResult<u64> {
+            let mut input = obj.clone();
+            for name in tail.into_iter().cycle().take(material_count) {
+                writeln!(input, "usemtl {name}")?;
+            }
+            let report = import_assets(
+                "binding-work.obj",
+                [
+                    ("binding-work.obj", input.as_bytes()),
+                    ("palette.mtl", mtl.as_bytes()),
+                ],
+                ResourceLimits::default(),
+            )?;
+            assert!(report.diagnostics().is_empty());
+            let scene = report.scene();
+            assert_eq!(scene.mesh_count(), 1);
+            assert_eq!(scene.material_count(), material_count);
+            assert_eq!(scene.primitive_count(), material_count);
+            let mesh = scene.meshes().next().unwrap();
+            for ((primitive, material), name) in
+                mesh.primitives().zip(scene.materials()).zip(&names)
+            {
+                assert_eq!(material.name(), Some(name.as_str()));
+                assert_eq!(primitive.authored_material().unwrap().id(), material.id());
+                assert_eq!(primitive.face_count(), 1);
+                assert_eq!(primitive.indices(), Some(&[0, 1, 2][..]));
+                assert_eq!(
+                    primitive.positions().unwrap().data(),
+                    AttributeData::DenseF32 {
+                        lanes: 3,
+                        values: &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                    }
+                );
+            }
+            Ok(report.resource_usage().attempted_work())
+        };
+
+        let early_work = import_tail([&names[0], &names[1]])?;
+        let late_work = import_tail([&names[material_count - 2], &names[material_count - 1]])?;
+
+        // Each lookup visits at most twice the bit width of the name count. Each visit
+        // charges the fixed-width name bytes and up to two units for the node and length checks.
+        let max_levels = 2 * u64::from(material_count.ilog2() + 1);
+        let max_lookup_work = max_levels * (names[0].len() as u64 + 2);
+        let max_difference = material_count as u64 * max_lookup_work;
+        assert!(
+            early_work.abs_diff(late_work) <= max_difference,
+            "material count {material_count}: early={early_work}, late={late_work}, bound={max_difference}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn unused_object_declarations_do_not_renumber_source_identity() -> TestResult<()> {
     let report = import_bytes(
         "ordinals.obj",

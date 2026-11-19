@@ -7,8 +7,10 @@ use baozi_import::{
 use std::num::NonZeroU32;
 use std::ops::Range;
 
+use material_index::MaterialNameIndex;
 use parser::usize_amount;
 
+mod material_index;
 mod record;
 
 const MAX_NUMERIC_LITERAL_BYTES: usize = 128;
@@ -166,6 +168,7 @@ pub(crate) fn parse<'session>(
         object: None,
         group: None,
         material: None,
+        material_index: None,
         smoothing: ObjSmoothing::Unspecified,
         #[cfg(test)]
         face_count: 0,
@@ -194,6 +197,7 @@ struct ObjParser<'session> {
     object: Option<usize>,
     group: Option<StateNameId>,
     material: Option<MaterialNameId>,
+    material_index: Option<MaterialNameIndex<'session>>,
     smoothing: ObjSmoothing,
     #[cfg(test)]
     face_count: usize,
@@ -281,6 +285,7 @@ impl<'session> ObjParser<'session> {
                 self.material = parse_material_name(
                     context,
                     &mut self.parsed.material_names,
+                    &mut self.material_index,
                     self.material,
                     trailing_text_after_first_token(raw_line, token_values),
                 )?;
@@ -404,6 +409,7 @@ impl<'session> ObjParser<'session> {
 fn parse_material_name<'session>(
     context: &mut ParseContext<'session, '_>,
     names: &mut MeteredVec<'session, MeteredString<'session>>,
+    index: &mut Option<MaterialNameIndex<'session>>,
     current: Option<MaterialNameId>,
     text: Option<&str>,
 ) -> ParseResult<Option<MaterialNameId>> {
@@ -420,25 +426,8 @@ fn parse_material_name<'session>(
             return Ok(Some(current));
         }
     }
-    // Reuse the spelling's identity even after an intervening, unused usemtl.
-    for (index, name) in names.as_slice().iter().enumerate() {
-        context.charge(ImportWorkClass::WorkUnits, 1)?;
-        let id = MaterialNameId(index);
-        if Some(id) != current
-            && mtl::interruptible_str_eq(
-                context,
-                name.as_str(),
-                text,
-                "obj-material-name-comparison",
-            )?
-        {
-            return Ok(Some(id));
-        }
-    }
-    let name = parser::owned_string(context, text, "obj-material-name")?;
-    let id = MaterialNameId(names.len());
-    context.push(names, name)?;
-    Ok(Some(id))
+    let index = index.get_or_insert_with(|| MaterialNameIndex::new(context));
+    index.get_or_insert(context, names, text).map(Some)
 }
 
 fn parse_state_name<'session>(
