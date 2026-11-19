@@ -92,7 +92,7 @@ impl<
     }
 
     pub fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, StoreWorkError<D>> {
-        self.run_action(1, 1, action)
+        self.run_action(1, action)
     }
 
     /// One returned action consumes one work unit and its captured control cost.
@@ -101,7 +101,23 @@ impl<
         max_cost: u16,
         action: impl FnOnce() -> R,
     ) -> Result<R, StoreWorkError<D>> {
-        self.run_action(1, max_cost, action)
+        self.run_action(max_cost, action)
+    }
+
+    fn run_action<R>(
+        &mut self,
+        cost: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, StoreWorkError<D>> {
+        if let Some(cause) = &self.sticky {
+            return Err(StoreWorkError::from_runtime(cause.clone()));
+        }
+        let admitted = self.actions.begin_action(cost);
+        self.preserve(admitted)?;
+        let value = action();
+        let completed = self.actions.complete_action();
+        self.preserve(completed)?;
+        Ok(value)
     }
 
     pub fn run_copy<R: Copy>(
@@ -125,15 +141,6 @@ impl<
         bytes: u16,
         action: impl FnOnce() -> R,
     ) -> Result<R, StoreWorkError<D>> {
-        self.run_action(u64::from(bytes), bytes, action)
-    }
-
-    fn run_action<R>(
-        &mut self,
-        units: u64,
-        cost: u16,
-        action: impl FnOnce() -> R,
-    ) -> Result<R, StoreWorkError<D>> {
         if let Some(cause) = &self.sticky {
             return Err(StoreWorkError::from_runtime(cause.clone()));
         }
@@ -145,7 +152,7 @@ impl<
         }
         let parts = &mut self.actions.context.parts;
         let ordinary = &mut parts.ordinary;
-        ordinary.before_action(cost).map_err(|cause| {
+        ordinary.before_action(bytes).map_err(|cause| {
             reject_output_work(
                 ordinary.failure,
                 &mut self.sticky,
@@ -155,7 +162,7 @@ impl<
         let mut work = parts
             .work
             .work
-            .admit_observed(self.actions.work_position, units)
+            .admit_observed(self.actions.work_position, u64::from(bytes))
             .map_err(|cause| {
                 reject_output_work(
                     ordinary.failure,
@@ -163,13 +170,13 @@ impl<
                     StoreRuntimeError::Ledger(cause),
                 )
             })?;
-        // The callback cannot reenter this host or change the admitted row's policy.
-        // Keep the unfinished marker for callbacks that unwind before completion.
-        self.actions.action_pending = Some(cost);
+        // This private callback cannot reenter the event host. Keep its existing unfinished
+        // marker through unwind, while the lexical row loan owns the admitted byte amount.
+        self.actions.action_pending = Some(bytes);
         let value = action();
         work.complete_all();
         self.actions.action_pending = None;
-        ordinary.completed_action(cost).map_err(|cause| {
+        ordinary.completed_action(bytes).map_err(|cause| {
             reject_output_work(
                 ordinary.failure,
                 &mut self.sticky,
