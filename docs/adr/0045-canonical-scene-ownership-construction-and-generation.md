@@ -907,20 +907,17 @@ actual writes; destination relations retain real permutation marks and per-logic
 maxima, including original error locations. Every instance checks its selected skin. Missing morph
 base attributes, including empty sparse deltas, retain a typed public failure.
 
-Fresh construction reports Validate before metered actual-table sizing. Fresh and changed edit
-entry monotonically tighten the original operation's work row to the supplied additional Core
-allowance before planning. That same row governs construction, sizing, scratch initialization and
-relations, retaining non-refundable attempts and real completed prefixes. Domain measurement no
-longer checks a second predicted work total or subtracts it from subsequent domain limits; relation
-sizing and edit completion retain no independent work-ceiling check. Final factories use that same
-executor, without forecast producers or a second exact-exhaustion controller. Selected includes its actual writer and new
-profile closure; Space includes complete source preflight and actual checked writes. Real work
-denial preserves the original typed Ledger cause rather than a removed domain Work category.
-The original Operation ledger still admits every action, including evidence copying and completion;
-no second ledger, restored looser ceiling or inherited source validation schedule exists. Removed
-relation loops lose their sizing, scratch initialization and charged actions together. Exact physical
-scratch capacities are scoped and drop before their reservation. Late semantic/limit/control
-failures retain DraftBuilt and publish zero Scenes.
+Fresh construction reports Validate before metered actual-table sizing. Import and Postprocess set
+the work ceiling when starting the operation. Selected preparation deducts its attempted discovery
+work before startup. The operation's work row governs construction, sizing, scratch initialization,
+relations, evidence copying and completion. Scene validation limits cover the admitted Scene's
+structure and resources. Actual work denial retains its typed Ledger cause and attempted and
+completed prefixes.
+
+Selected construction covers its destination writes and affected profile closure. Space conversion
+covers its source preflight and destination writes. Scoped scratch payloads drop before their
+reservations. Late construction validation and control failures retain DraftBuilt and publish no
+Scene.
 
 The Scene stores actual owners, generation and lineage only. The private candidate has no proof
 slot; readers derive count/target bounds from the same immutable owners. Removed layout/grammar/

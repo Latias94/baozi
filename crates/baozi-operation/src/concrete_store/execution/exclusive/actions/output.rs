@@ -66,19 +66,6 @@ impl<
             .map(|(_, consumed)| consumed)
     }
 
-    /// Permanently narrows this invocation's original work row to an additional allowance.
-    /// Existing stricter limits and all storage policies remain in force.
-    pub fn tighten_remaining_work(&mut self, allowance: u64) -> Result<(), StoreRuntimeError<D>> {
-        let (attempted, _) = self
-            .actions
-            .context
-            .work_counters(self.policy.work_dimension)?;
-        let maximum = attempted.saturating_add(allowance);
-        self.actions
-            .context
-            .tighten_work_limit(self.policy.work_dimension, maximum)
-    }
-
     fn reject(&mut self, cause: StoreRuntimeError<D>) -> StoreWorkError<D> {
         reject_output_work(
             self.actions.context.parts.ordinary.failure,

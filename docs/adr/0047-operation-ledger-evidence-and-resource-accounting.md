@@ -518,6 +518,11 @@ row's diagnostic label. Import uses `ImportDimension`; edits use
 `PostProcessDimension::{Work,ScratchBytes,SceneOutput,OutcomeEvidence}`. Distinct decoded-text,
 line-index and other existing Import budgets remain distinct.
 
+Import and Postprocess install the actual total work ceilings at operation startup. Geometry
+preparation deducts its attempted discovery work before starting the operation. Fresh Scene
+construction and both edit paths consume their original work row through the same action APIs.
+Selected text and backend policies still tighten the dimensions they actually change.
+
 Hidden numerical APIs take `usize` positions, including storage roles, reservations,
 policy tightening and observations. `StoreExecutionPolicy` is nongeneric. Batch work calls take
 position arrays directly; observed callbacks admit one position and amount. They validate positions

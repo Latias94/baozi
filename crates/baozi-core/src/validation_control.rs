@@ -1,4 +1,5 @@
 /// Immutable limits applied by canonical authoring and central validation.
+/// Work is admitted by the original operation's ledger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SceneValidationLimits {
     max_nodes: u64,
@@ -7,7 +8,6 @@ pub struct SceneValidationLimits {
     max_entities: u64,
     max_references: u64,
     max_payload_cells: u64,
-    max_work: u64,
     max_lights: u64,
     max_metadata_entries: u64,
     max_metadata_bytes: u64,
@@ -47,13 +47,6 @@ impl SceneValidationLimits {
 
     pub const fn with_max_payload_cells(mut self, value: u64) -> Self {
         self.max_payload_cells = value;
-        self
-    }
-
-    /// Bounds additional work admitted by the original operation at Core construction entry.
-    /// A stricter existing operation limit remains in force on the original executor.
-    pub const fn with_max_work(mut self, value: u64) -> Self {
-        self.max_work = value;
         self
     }
 
@@ -122,10 +115,6 @@ impl SceneValidationLimits {
         self.max_payload_cells
     }
 
-    pub const fn max_work(self) -> u64 {
-        self.max_work
-    }
-
     pub const fn max_lights(self) -> u64 {
         self.max_lights
     }
@@ -168,7 +157,6 @@ impl Default for SceneValidationLimits {
             max_entities: 2_000_000,
             max_references: 8_000_000,
             max_payload_cells: 100_000_000,
-            max_work: 1_000_000_000,
             max_lights: 1_000_000,
             max_metadata_entries: 1_000_000,
             max_metadata_bytes: 64 * 1024 * 1024,

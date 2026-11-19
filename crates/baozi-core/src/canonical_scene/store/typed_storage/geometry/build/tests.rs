@@ -7,7 +7,7 @@ use crate::canonical_scene::store::production::{
     LogicalMeshLocalId, NodeLocalId, ScopedAuthoringControl,
 };
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-    finish_output, fixture_operation,
+    finish_output, fixture_operation, fixture_operation_with_work,
 };
 use std::mem::size_of;
 
@@ -1226,10 +1226,9 @@ fn source_factory_admits_each_read_and_write_and_checks_bytes_before_callbacks()
         &source,
     );
     let shape = attribute_shape(0, attribute.payload()).unwrap();
-    let mut operation = fixture_operation();
+    let mut operation = fixture_operation_with_work(5);
 
     let result = operation.with_output_execution(|execution| {
-        execution.tighten_remaining_work(5)?;
         execution.with_output_storage(|storage| {
             retain_payload(attribute.payload_mut(), 0, shape, storage).map_err(map_geometry_build)
         })
@@ -1270,7 +1269,7 @@ fn source_factory_admits_each_read_and_write_and_checks_bytes_before_callbacks()
 
     reads.set(0);
     let allocations = allocation_counter::measure(|| {
-        let mut operation = fixture_operation();
+        let mut operation = fixture_operation_with_work(6);
         operation
             .with_exclusive_execution::<_, StoreRuntimeError<Dimension>>(|execution| {
                 execution.tighten_dimension_policy(
@@ -1420,9 +1419,8 @@ fn source_read_preserves_typed_error_and_next_write_requires_its_own_budget() {
             &source,
         );
         let shape = attribute_shape(0, attribute.payload()).unwrap();
-        let mut operation = fixture_operation();
+        let mut operation = fixture_operation_with_work(1);
         let result = operation.with_output_execution(|execution| {
-            execution.tighten_remaining_work(1)?;
             execution.with_output_storage(|storage| {
                 retain_payload(attribute.payload_mut(), 0, shape, storage)
                     .map_err(map_geometry_build)

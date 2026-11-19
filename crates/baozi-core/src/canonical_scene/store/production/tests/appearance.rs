@@ -665,8 +665,7 @@ fn empty_appearance_has_zero_writer_work_and_one_actual_relation_action() {
         .with_max_entities(0)
         .with_max_payload_cells(0)
         .with_max_edges(0)
-        .with_max_references(0)
-        .with_max_work(0);
+        .with_max_references(0);
     let mut control = TestControl::default();
     let allocation = allocation_counter::measure(|| {
         let construction = AppearanceConstruction::measure(

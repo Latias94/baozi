@@ -19,7 +19,7 @@ use crate::canonical_scene::store::typed_storage::geometry::error::{
     GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
 };
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-    Dimension, finish_output, fixture_operation,
+    Dimension, finish_output, fixture_operation, fixture_operation_with_work,
 };
 use crate::canonical_scene::store::typed_storage::{GeometryStorage, StoredAttributePayload};
 use crate::geometry::TopologyKind;
@@ -1596,13 +1596,10 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
         assert_eq!(control.completed, denied);
     }
     for denied in 0..written {
-        let mut operation = fixture_operation();
+        let mut operation = fixture_operation_with_work(denied);
 
-        let mut initial_work = 0;
         let mut completed = 0;
         let rejected = operation.with_output_execution(|execution| {
-            initial_work = execution.consumed_work()?;
-            execution.tighten_remaining_work(denied)?;
             let result = execution.with_output_storage(|storage| {
                 measure(GeometryAuthoringBatch::new(
                     &meshes,
@@ -1612,7 +1609,7 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
                 ))
                 .retain(storage, 0)
             });
-            completed = execution.consumed_work()? - initial_work;
+            completed = execution.consumed_work()?;
             result
         });
         assert!(
@@ -1625,7 +1622,7 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
                         value,
                         limit,
                     }
-                ))) if *limit == initial_work + denied && value > limit
+                ))) if *limit == denied && value > limit
             ),
             "denied={denied}, completed={completed}, rejection={:?}",
             rejected.as_ref().err()

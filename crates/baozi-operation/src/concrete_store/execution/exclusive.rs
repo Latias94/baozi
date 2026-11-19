@@ -298,22 +298,6 @@ impl<
         )
     }
 
-    pub(in crate::concrete_store) fn tighten_work_limit(
-        &mut self,
-        dimension: usize,
-        maximum: u64,
-    ) -> Result<(), StoreInvocationError<D>> {
-        self.running()?;
-        runtime_ledger(
-            self.parts.ordinary.failure,
-            self.parts.work.tighten_work_limit(
-                &mut self.parts.ordinary.storage,
-                dimension,
-                maximum,
-            ),
-        )
-    }
-
     fn reserve_backing(
         &mut self,
 

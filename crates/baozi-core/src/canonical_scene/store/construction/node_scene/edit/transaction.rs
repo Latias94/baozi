@@ -20,7 +20,6 @@ use std::fmt::Debug;
 
 use super::SceneEditCompileError;
 use super::plan::{BoundSelectedGeometryEdit, BoundSpaceEdit, NodeSceneEditPlanError};
-use crate::SceneValidationLimits;
 use crate::canonical_scene::store::api::scene::ValidatedScene;
 use crate::canonical_scene::store::construction::node_scene::geometry::map_build;
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
@@ -305,14 +304,12 @@ where
     pub fn build_geometry(
         &mut self,
         mut selection: SceneGeometryPlanStorage<O, D>,
-        limits: SceneValidationLimits,
         evidence_dimension: usize,
     ) -> Result<Option<SceneGeometryEditCandidate>, SceneEditRejection<D>> {
         let input = &*self.input;
         let (reservation, scratch) = selection.build_parts();
         let built = self.operation.with_output_execution(|semantic| {
             semantic.validate_live_owner(reservation)?;
-            semantic.tighten_remaining_work(limits.max_work())?;
             materialize_geometry(input, scratch, semantic)
         })?;
         let Some(built) = built else {
@@ -341,14 +338,12 @@ where
         &'build mut self,
         target: TargetSpace,
         source_assumptions: Option<TargetSpace>,
-        limits: SceneValidationLimits,
     ) -> Result<Option<SceneSpaceEditCandidate>, SceneEditRejection<D>>
     where
         'scene: 'build,
     {
         let input: &'build ValidatedScene = self.input;
         self.operation.with_output_execution(|semantic| {
-            semantic.tighten_remaining_work(limits.max_work())?;
             let resolved = semantic.run_unit(|| {
                 space::resolve_scene_space_conversion(input, target, source_assumptions)
             })??;
@@ -581,11 +576,7 @@ mod tests {
             .unwrap();
         assert!(
             transaction
-                .build_space(
-                    TargetSpace::STANDARD,
-                    None,
-                    SceneValidationLimits::default()
-                )
+                .build_space(TargetSpace::STANDARD, None)
                 .unwrap()
                 .is_none()
         );

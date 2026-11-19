@@ -1,7 +1,7 @@
 use super::*;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     Dimension, GeometryFacts, GeometryFixture, GeometryFixtureData, GeometryFixtures,
-    finish_geometry_edit, fixture_operation, geometry_facts,
+    finish_geometry_edit, fixture_operation, fixture_operation_with_work, geometry_facts,
 };
 use crate::canonical_scene::store::typed_storage::indices::PrimitiveFieldChanges;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
@@ -1599,9 +1599,8 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
         assert_eq!(control.completed, stop);
         facts.assert_unchanged(&source);
     }
-    let mut operation = fixture_operation();
+    let mut operation = fixture_operation_with_work(0);
     let result = operation.with_output_execution(|execution| {
-        execution.tighten_remaining_work(0)?;
         execution.with_output_storage(|storage| plan.retain(storage))
     });
     assert!(matches!(
@@ -1635,10 +1634,9 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
     .unwrap();
     let facts = geometry_facts(&source);
     let plan = GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
-    let mut operation = fixture_operation();
+    let mut operation = fixture_operation_with_work(55);
     let changes = operation
         .with_output_execution(|execution| {
-            execution.tighten_remaining_work(55)?;
             let changes = execution.with_output_storage(|storage| plan.retain(storage))?;
             assert_eq!(execution.consumed_work()?, 54);
             Ok::<_, GeometryEditBuildError<Dimension>>(changes)

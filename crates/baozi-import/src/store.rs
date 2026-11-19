@@ -292,7 +292,6 @@ pub(crate) fn scene_validation_limits(limits: &ResourceLimits) -> SceneValidatio
         .with_max_entities(limits.max_canonical_payload_bytes)
         .with_max_references(canonical_relations)
         .with_max_payload_cells(payload_cells)
-        .with_max_work(limits.max_work_units)
         .with_max_lights(count(limits.max_lights))
         .with_max_metadata_entries(count(limits.max_metadata_entries))
         .with_max_metadata_bytes(count(limits.max_canonical_string_bytes))
@@ -506,7 +505,6 @@ mod tests {
     fn source_graph_limits_do_not_shrink_canonical_relation_envelopes() {
         let limits = ResourceLimits {
             max_graph_edges: 3,
-            max_work_units: 7,
             max_graph_depth: 1,
             max_canonical_payload_bytes: 1_024,
             ..ResourceLimits::default()

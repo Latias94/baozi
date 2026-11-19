@@ -7,8 +7,11 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
 use super::super::{SceneGeometrySelectionEvidence, materialize_geometry};
 use super::SceneGeometryReplacement as CoreGeometryReplacement;
 use super::*;
+use crate::SceneValidationLimits;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
-use crate::canonical_scene::store::construction::node_scene::edit::tests::direct_scene_edit_operation;
+use crate::canonical_scene::store::construction::node_scene::edit::tests::{
+    DEFAULT_EDIT_WORK_LIMIT, EditOperation, direct_scene_edit_operation, direct_scene_edit_runtime,
+};
 use crate::canonical_scene::store::construction::node_scene::tests::{
     profile_fixture, single_trs_batch, successful_parts, test_limits,
 };
@@ -209,11 +212,7 @@ fn captured_selection_keeps_one_request_through_planning_and_evidence() {
         assert_eq!(origins.face_offsets, &[0, 1, 2]);
     }
     let candidate = operation
-        .build_geometry(
-            selection,
-            SceneValidationLimits::default(),
-            evidence_dimension,
-        )
+        .build_geometry(selection, evidence_dimension)
         .unwrap()
         .expect("the selected edit changes geometry");
     assert_eq!(calls.get(), 2);
@@ -269,7 +268,7 @@ fn foreign_selection_reservation_rejects_before_building_the_receiving_scene() {
         .unwrap();
     let (mut receiver, _, dimension) =
         direct_scene_edit_operation(&mut input, OperationControl::default());
-    let result = receiver.build_geometry(selection, SceneValidationLimits::default(), dimension);
+    let result = receiver.build_geometry(selection, dimension);
     assert!(matches!(
         result,
         Err(SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
@@ -441,7 +440,7 @@ fn genuine_noop_consumes_selection_and_keeps_the_original_generation() {
             .unwrap();
         assert!(
             operation
-                .build_geometry(selection, SceneValidationLimits::default(), dimension)
+                .build_geometry(selection, dimension)
                 .unwrap()
                 .is_none()
         );
@@ -487,7 +486,7 @@ fn discarded_generated_candidate_leaves_source_intact_and_a_fresh_selection_publ
         })
         .unwrap();
     let discarded = operation
-        .build_geometry(selection, SceneValidationLimits::default(), dimension)
+        .build_geometry(selection, dimension)
         .unwrap()
         .unwrap();
     drop(discarded);
@@ -507,7 +506,7 @@ fn discarded_generated_candidate_leaves_source_intact_and_a_fresh_selection_publ
         })
         .unwrap();
     let candidate = operation
-        .build_geometry(selection, SceneValidationLimits::default(), dimension)
+        .build_geometry(selection, dimension)
         .unwrap()
         .unwrap();
     let completed = operation
@@ -679,11 +678,7 @@ fn run(
             )
         })
         .unwrap();
-    let candidate = match operation.build_geometry(
-        mappings,
-        SceneValidationLimits::default(),
-        evidence_dimension,
-    ) {
+    let candidate = match operation.build_geometry(mappings, evidence_dimension) {
         Ok(candidate) => {
             assert!(expected_rejection.is_none());
             candidate.expect("the fixture requests an effective edit")
@@ -1001,11 +996,7 @@ fn earlier_shape_rejection_precedes_a_later_foreign_generation_and_preserves_the
             capture_geometry_fixtures(execution, policy.scratch_dimension, edits.iter().copied())
         })
         .unwrap();
-    let cause = match operation.build_geometry(
-        mappings,
-        SceneValidationLimits::default(),
-        evidence_dimension,
-    ) {
+    let cause = match operation.build_geometry(mappings, evidence_dimension) {
         Ok(_) => panic!("five generated normals cannot cover six output corners"),
         Err(cause) => cause,
     };
@@ -1297,11 +1288,7 @@ fn field_only_edit_accepts_zero_evidence_capacity_and_reports_owned_counts() {
             })
             .unwrap();
         let candidate = operation
-            .build_geometry(
-                mappings,
-                SceneValidationLimits::default(),
-                evidence_dimension,
-            )
+            .build_geometry(mappings, evidence_dimension)
             .unwrap()
             .expect("the selected edit changes geometry");
         assert!(candidate.evidence.remaps.is_none());
@@ -1404,10 +1391,10 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
             ..SceneGeometryReplacement::new(targets[1])
         },
     ];
-    let work_started = std::cell::Cell::new(0);
-    let mut execute = |maximum| {
-        let (mut operation, policy, evidence_dimension) =
-            direct_scene_edit_operation(&mut input, OperationControl::default());
+    let mut execute = |work_limit| {
+        let (runtime, policy, evidence_dimension) =
+            direct_scene_edit_runtime(OperationControl::default(), work_limit);
+        let mut operation = EditOperation::from_operation(&mut input, runtime);
         operation
             .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
                 execution.begin_action(1)?;
@@ -1425,30 +1412,20 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
             .unwrap();
         let before = operation
             .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
-                execution
-                    .work_counters(policy.work_dimension)
-                    .map(|(_, consumed)| consumed)
+                let (attempted, consumed) = execution.work_counters(policy.work_dimension)?;
+                assert_eq!(attempted, consumed);
+                Ok(consumed)
             })
             .unwrap();
-        work_started.set(before);
-        assert!(before > 0);
         let result = operation
-            .build_geometry(
-                mappings,
-                SceneValidationLimits::default().with_max_work(maximum),
-                evidence_dimension,
-            )
+            .build_geometry(mappings, evidence_dimension)
             .map(drop);
 
         let completed = operation
             .finish_without_output(Some(0x5343_1201), final_progress())
             .unwrap();
-        let work = completed
-            .resources
-            .consumed_work()
-            .checked_sub(before)
-            .unwrap();
-        assert!(work <= maximum);
+        let consumed = completed.resources.consumed_work();
+        assert!((before..=work_limit).contains(&consumed));
         assert!(completed.evidence.is_none());
         drop(completed);
 
@@ -1461,13 +1438,25 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
             TopologyKind::TriangleStrip
         );
         assert_eq!(geometry.primitives()[1].topology, TopologyKind::TriangleFan);
-        result.map(|()| work)
+        (before, consumed, result)
     };
-    let work = execute(u64::MAX).unwrap();
-    assert!(work > 0);
-    assert_eq!(execute(work).unwrap(), work);
-    for maximum in [0, work - 1] {
-        let rejected = execute(maximum).unwrap_err();
+    let (prefix, total, probe) = execute(DEFAULT_EDIT_WORK_LIMIT);
+    probe.unwrap();
+    assert!(prefix > 0);
+    assert!(total > prefix);
+
+    let (before, consumed, exact) = execute(total);
+    exact.unwrap();
+    assert_eq!(before, prefix);
+    assert_eq!(consumed, total);
+
+    for work_limit in [prefix, total - 1] {
+        let (before, consumed, result) = execute(work_limit);
+        assert_eq!(before, prefix);
+        if work_limit == prefix {
+            assert_eq!(consumed, prefix);
+        }
+        let rejected = result.unwrap_err();
         assert!(
             matches!(rejected, SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
                 baozi_operation::LedgerCause::LimitExceeded {
@@ -1476,9 +1465,8 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
                     value,
                     limit,
                 }
-            )) if value == work_started.get() + maximum + 1 && limit == work_started.get() + maximum),
-            "rejected={rejected:?}, maximum={maximum}, start={}",
-            work_started.get(),
+            )) if value == work_limit + 1 && limit == work_limit),
+            "rejected={rejected:?}, work_limit={work_limit}, prefix={prefix}",
         );
     }
     drop(input);
@@ -1533,11 +1521,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
             capture_geometry_fixtures(execution, policy.scratch_dimension, edits.iter().copied())
         })
         .unwrap();
-    let result = operation.build_geometry(
-        mappings,
-        SceneValidationLimits::default(),
-        evidence_dimension,
-    );
+    let result = operation.build_geometry(mappings, evidence_dimension);
     let cause = match result {
         Ok(_) => panic!("evidence backing must fit its admitted byte role"),
         Err(cause) => cause,
@@ -1582,11 +1566,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
         })
         .unwrap();
     let candidate = sibling
-        .build_geometry(
-            mappings,
-            SceneValidationLimits::default(),
-            evidence_dimension,
-        )
+        .build_geometry(mappings, evidence_dimension)
         .unwrap()
         .expect("the selected edit changes geometry");
 
@@ -1670,11 +1650,7 @@ fn final_cancellation_releases_retained_remaps_and_preserves_the_source() {
             })
             .unwrap();
         let candidate = operation
-            .build_geometry(
-                mappings,
-                SceneValidationLimits::default(),
-                evidence_dimension,
-            )
+            .build_geometry(mappings, evidence_dimension)
             .unwrap()
             .expect("the selected edit changes geometry");
 

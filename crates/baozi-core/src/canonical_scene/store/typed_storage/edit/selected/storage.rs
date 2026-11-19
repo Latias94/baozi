@@ -15,7 +15,6 @@ use baozi_operation::{
 ///
 /// ```compile_fail,E0382
 /// use baozi_core::__scene_integration::integration::{SceneEditTransaction, SceneGeometryPlanStorage};
-/// use baozi_core::SceneValidationLimits;
 /// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 /// fn reuse<O, PP, U, D>(
 ///     edit: &mut SceneEditTransaction<'_, O, PP, U, D>,
@@ -23,8 +22,8 @@ use baozi_operation::{
 /// ) where O: OperationOwner, PP: ProgressPhase, U: ProgressUnit,
 ///     D: Copy + std::fmt::Debug + Send + Sync + 'static,
 /// {
-///     let _ = edit.build_geometry(selection, SceneValidationLimits::default(), 0);
-///     let _ = edit.build_geometry(selection, SceneValidationLimits::default(), 0);
+///     let _ = edit.build_geometry(selection, 0);
+///     let _ = edit.build_geometry(selection, 0);
 /// }
 /// ```
 pub struct SceneGeometryPlanStorage<O: OperationOwner, D: Copy> {

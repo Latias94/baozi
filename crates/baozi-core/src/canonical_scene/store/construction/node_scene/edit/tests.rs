@@ -241,11 +241,13 @@ pub(super) type EditOperation<'scene> = super::transaction::SceneEditTransaction
     TestDimension,
 >;
 
+pub(super) const DEFAULT_EDIT_WORK_LIMIT: u64 = 8 << 20;
+
 pub(super) fn direct_scene_edit_operation<'scene>(
     input: &'scene mut crate::ValidatedScene,
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
 ) -> (EditOperation<'scene>, StoreExecutionPolicy, usize) {
-    let (operation, policy, evidence) = direct_scene_edit_runtime(control);
+    let (operation, policy, evidence) = direct_scene_edit_runtime(control, DEFAULT_EDIT_WORK_LIMIT);
     (
         EditOperation::from_operation(input, operation),
         policy,
@@ -255,6 +257,7 @@ pub(super) fn direct_scene_edit_operation<'scene>(
 
 pub(super) fn direct_scene_edit_runtime(
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
+    work_limit: u64,
 ) -> (
     crate::canonical_scene::store::construction::SceneDirectOperation,
     StoreExecutionPolicy,
@@ -270,9 +273,14 @@ pub(super) fn direct_scene_edit_runtime(
         8 << 20,
         baozi_operation::DEFAULT_LEDGER_EVIDENCE_BYTE_LIMIT,
         dimensions.into_iter().map(|dimension| {
+            let limit = if dimension == TestDimension::Work {
+                work_limit
+            } else {
+                DEFAULT_EDIT_WORK_LIMIT
+            };
             (
                 dimension,
-                DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, 8 << 20),
+                DimensionPolicy::reservable_bytes(limit, limit, 8 << 20),
             )
         }),
     )
@@ -322,11 +330,7 @@ pub(super) fn try_publish_selected_edit(
             )
         })
         .unwrap();
-    let result = operation.build_geometry(
-        mappings,
-        SceneValidationLimits::default(),
-        evidence_dimension,
-    );
+    let result = operation.build_geometry(mappings, evidence_dimension);
     match result {
         Ok(Some(candidate)) => Ok(finish_edit(
             operation
@@ -352,7 +356,7 @@ pub(super) fn publish_space_edit(
 ) -> PublishedEdit<super::transaction::SceneSpaceConversionEvidence> {
     let (mut operation, _, _) = direct_scene_edit_operation(input, OperationControl::default());
     let candidate = operation
-        .build_space(target, assumptions, SceneValidationLimits::default())
+        .build_space(target, assumptions)
         .unwrap()
         .expect("the fixture requests a changed space declaration or conversion");
     finish_edit(

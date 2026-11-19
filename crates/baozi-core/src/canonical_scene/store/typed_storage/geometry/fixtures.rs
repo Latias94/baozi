@@ -208,13 +208,13 @@ pub(in crate::canonical_scene::store) fn geometry_fixture_rows<'a>(
         .unwrap()
 }
 
-fn limits() -> LedgerLimits<Dimension> {
+fn limits(work_limit: u64) -> LedgerLimits<Dimension> {
     LedgerLimits::new(
         u64::MAX,
         [
             (
                 Dimension::Work,
-                DimensionPolicy::counter(u64::MAX, u64::MAX),
+                DimensionPolicy::counter(work_limit, work_limit),
             ),
             (
                 Dimension::Scratch,
@@ -246,7 +246,14 @@ pub(in crate::canonical_scene::store) fn fixture_operation() -> FixtureOperation
 pub(in crate::canonical_scene::store) fn fixture_operation_with_control(
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
 ) -> FixtureOperation {
-    DirectStoreOperation::try_new(control, limits(), policy()).unwrap()
+    DirectStoreOperation::try_new(control, limits(u64::MAX), policy()).unwrap()
+}
+
+pub(in crate::canonical_scene::store) fn fixture_operation_with_work(
+    work_limit: u64,
+) -> FixtureOperation {
+    DirectStoreOperation::try_new(OperationControl::default(), limits(work_limit), policy())
+        .unwrap()
 }
 
 pub(in crate::canonical_scene::store) fn generated_f32<const N: usize>(

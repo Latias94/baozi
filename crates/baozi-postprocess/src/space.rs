@@ -8,7 +8,7 @@ pub use baozi_core::__scene_integration::integration::SceneSpaceConversionIssue 
 pub use report::SpaceConversionReport;
 
 use baozi_core::__scene_integration::integration::SceneSpaceConversionEvidence;
-use baozi_core::{SceneValidationLimits, TargetSpace, ValidatedScene};
+use baozi_core::{TargetSpace, ValidatedScene};
 
 use crate::operation::runtime::{EditInvocationError, final_progress, plan_runtime};
 use crate::scene_edit::{EditFailure, EditTerminal, finish_changed, finish_no_output};
@@ -86,11 +86,7 @@ fn execute_conversion(
     };
     #[cfg(test)]
     crate::prepare::cleanup_tests::record(crate::prepare::cleanup_tests::Event::BuildStarted);
-    let candidate = match transaction.build_space(
-        options.target,
-        options.source_assumptions,
-        SceneValidationLimits::default(),
-    ) {
+    let candidate = match transaction.build_space(options.target, options.source_assumptions) {
         Ok(Some(candidate)) => Ok(candidate),
         Ok(None) => return finish_no_output(transaction, None, invocation_error),
         Err(rejection) => Err(rejection),

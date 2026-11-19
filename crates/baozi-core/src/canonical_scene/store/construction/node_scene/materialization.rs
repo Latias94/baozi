@@ -296,7 +296,6 @@ impl<'common, 'geometry, 'source, E: Copy> NodeSceneConstruction<'common, 'geome
         U: ProgressUnit,
         D: Copy + fmt::Debug + Send + Sync + 'static,
     {
-        execution.tighten_remaining_work(self.limits.max_work())?;
         let common_input = SceneCommonInput {
             spatial: self.input.spatial(),
             nodes: self.input.nodes(),

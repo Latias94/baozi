@@ -5,12 +5,13 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
 };
 
 use super::super::super::tests::{
-    EditOperation, direct_scene_edit_operation, publish_space_edit, try_build_geometry_scene,
+    DEFAULT_EDIT_WORK_LIMIT, EditOperation, direct_scene_edit_operation, direct_scene_edit_runtime,
+    publish_space_edit, try_build_geometry_scene,
 };
 use super::super::SceneEditRejection;
 use super::*;
+use crate::ValidatedScene;
 use crate::canonical_scene::store::construction::final_progress;
-use crate::{SceneValidationLimits, ValidatedScene};
 
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, OperationControl, StorePreparationFailureClass,
@@ -36,11 +37,7 @@ fn live_output_bytes(operation: &mut EditOperation<'_>) -> u64 {
 
 fn build_space(operation: &mut EditOperation<'_>) -> super::super::SceneSpaceEditCandidate {
     operation
-        .build_space(
-            TargetSpace::STANDARD,
-            Some(TargetSpace::STANDARD),
-            SceneValidationLimits::default(),
-        )
+        .build_space(TargetSpace::STANDARD, Some(TargetSpace::STANDARD))
         .unwrap()
         .expect("the source declaration changes")
 }
@@ -78,7 +75,7 @@ fn build_geometry(
         })
         .unwrap();
     operation
-        .build_geometry(rows, SceneValidationLimits::default(), evidence_dimension)
+        .build_geometry(rows, evidence_dimension)
         .unwrap()
         .expect("the selected edit changes geometry")
 }
@@ -111,14 +108,13 @@ fn assert_original_source(input: &ValidatedScene, generation: SceneGenerationId)
 
 #[test]
 fn late_scene_attachment_keeps_original_work_and_live_scratch() {
-    use super::super::super::tests::direct_scene_edit_runtime;
     use crate::canonical_scene::store::construction::TestDimension;
 
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
     let (mut original, policy, evidence_dimension) =
-        direct_scene_edit_runtime(OperationControl::default());
+        direct_scene_edit_runtime(OperationControl::default(), DEFAULT_EDIT_WORK_LIMIT);
     let target = original
         .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             execution.begin_action(1)?;
@@ -276,13 +272,7 @@ fn space_resolution_observes_the_actual_mutable_source_and_unchanged_keeps_gener
 
     let (mut operation, _, _) =
         direct_scene_edit_operation(&mut input, OperationControl::default());
-    let candidate = operation
-        .build_space(
-            TargetSpace::STANDARD,
-            None,
-            SceneValidationLimits::default(),
-        )
-        .unwrap();
+    let candidate = operation.build_space(TargetSpace::STANDARD, None).unwrap();
     assert!(candidate.is_none());
     let completed = operation
         .finish_without_output(None, final_progress())
@@ -389,11 +379,7 @@ fn foreign_space_candidate_is_rejected_without_updating_either_actual_source() {
     .unwrap();
     // Scaling Position values stages real backing charged to the originating operation.
     let candidate = operation
-        .build_space(
-            target,
-            Some(TargetSpace::STANDARD),
-            SceneValidationLimits::default(),
-        )
+        .build_space(target, Some(TargetSpace::STANDARD))
         .unwrap()
         .expect("unit conversion changes the source geometry");
     assert!(live_output_bytes(&mut operation) > baseline);
@@ -719,8 +705,10 @@ fn direct_edit_keeps_the_cumulative_preflight_and_actual_write_work_limit() {
 
     for prefix in [0, 3] {
         for maximum in [0, total, total - 1] {
-            let (mut operation, _, _) =
-                direct_scene_edit_operation(&mut input, OperationControl::default());
+            let work_limit = prefix + maximum;
+            let (runtime, _, _) =
+                direct_scene_edit_runtime(OperationControl::default(), work_limit);
+            let mut operation = EditOperation::from_operation(&mut input, runtime);
             operation
                 .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
                     for _ in 0..prefix {
@@ -730,11 +718,7 @@ fn direct_edit_keeps_the_cumulative_preflight_and_actual_write_work_limit() {
                     Ok(())
                 })
                 .unwrap();
-            let result = operation.build_space(
-                TargetSpace::STANDARD,
-                Some(TargetSpace::STANDARD),
-                SceneValidationLimits::default().with_max_work(maximum),
-            );
+            let result = operation.build_space(TargetSpace::STANDARD, Some(TargetSpace::STANDARD));
             let failure_code = if maximum == total {
                 drop(result.expect("the exact actual Core work allowance must accept the edit"));
                 0x5343_1201
@@ -753,7 +737,7 @@ fn direct_edit_keeps_the_cumulative_preflight_and_actual_write_work_limit() {
                                 value,
                                 limit,
                             }
-                        )) if value > limit && *limit == prefix + maximum
+                        )) if value > limit && *limit == work_limit
                     ),
                     "{cause:?}"
                 );
@@ -763,7 +747,7 @@ fn direct_edit_keeps_the_cumulative_preflight_and_actual_write_work_limit() {
                 .finish_without_output(Some(failure_code), final_progress())
                 .unwrap();
             assert!(completed.evidence.is_none());
-            assert!(completed.resources.consumed_work() <= prefix + maximum);
+            assert!(completed.resources.consumed_work() <= work_limit);
             if maximum == total {
                 assert_eq!(completed.resources.consumed_work(), prefix + total);
             } else if maximum == 0 {

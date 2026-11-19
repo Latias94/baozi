@@ -19,7 +19,7 @@ pub use report::{GeometryFieldEffects, GeometryPreparationReport};
 use crate::PostProcessDimension;
 use crate::operation::runtime::REJECTION_CODE;
 use crate::scene_edit::{
-    EditFailure, EditTerminal, PreparedEdit, build_changed, finish_changed, finish_no_output,
+    EditFailure, EditTerminal, build_changed, finish_changed, finish_no_output,
 };
 use crate::{
     PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessReport,
@@ -130,7 +130,7 @@ pub(crate) fn run(
     control: PostProcessControl,
     operation: PostProcessOperation,
 ) -> Result<PostProcessReport, PostProcessRunError> {
-    let (prepared, runtime_options, prefix) = {
+    let (prepared, prefix) = {
         let scene = &*input;
         let mut host = lean::Host::new(control.into_runtime(), options.budgets.max_work_actions);
         let inspected = host.inspect(scene, selection, options);
@@ -145,7 +145,7 @@ pub(crate) fn run(
                 let mut options = options;
                 options.budgets.max_work_actions -= prefix.attempted_work_actions();
                 let prepared = prepare_unbound(scene, discovery, selection, options, control);
-                (prepared, options, prefix)
+                (prepared, prefix)
             }
             result => {
                 #[cfg(test)]
@@ -178,7 +178,7 @@ pub(crate) fn run(
             }
         }
     };
-    run_prepared(input, prepared, runtime_options, operation, prefix)
+    run_prepared(input, prepared, operation, prefix)
 }
 
 #[allow(clippy::result_large_err)]
@@ -222,7 +222,6 @@ type OwnedPreparation = (
 fn run_prepared(
     input: &mut ValidatedScene,
     prepared: Result<OwnedPreparation, crate::operation::runtime::EditInvocationError>,
-    options: TrianglePreparationOptions,
     operation: PostProcessOperation,
     prefix: PostProcessResourceEvidence,
 ) -> Result<PostProcessReport, PostProcessRunError> {
@@ -235,7 +234,7 @@ fn run_prepared(
         let mut invocation_error = None;
         let mut result = match prepared {
             Ok((runtime, prepared)) => {
-                execute_prepared(input, runtime, prepared, options, &mut invocation_error)
+                execute_prepared(input, runtime, prepared, &mut invocation_error)
             }
             Err(cause) => Err(EditFailure::invocation(cause, &mut invocation_error)),
         };
@@ -265,7 +264,6 @@ fn execute_prepared(
     source: &mut ValidatedScene,
     operation: crate::operation::runtime::DirectEditOperation,
     prepared: Result<input::PreparedSelection, PostProcessCause>,
-    options: TrianglePreparationOptions,
     invocation_error: &mut Option<crate::operation::runtime::EditInvocationError>,
 ) -> Result<EditTerminal<SceneGeometrySelectionEvidence>, EditFailure> {
     let mut transaction =
@@ -276,16 +274,7 @@ fn execute_prepared(
             return finish_no_output(transaction, Some((REJECTION_CODE, cause)), invocation_error);
         }
     };
-    let candidate = build_changed(
-        &mut transaction,
-        PreparedEdit {
-            selection: prepared.changed,
-            limits: baozi_core::SceneValidationLimits::default()
-                .with_max_work(options.budgets.max_work_actions)
-                .with_max_scratch_bytes(options.budgets.storage_bytes),
-        },
-    );
-    let candidate = match candidate {
+    let candidate = match build_changed(&mut transaction, prepared.changed) {
         Ok(Some(candidate)) => Ok(candidate),
         Ok(None) => return finish_no_output(transaction, None, invocation_error),
         Err(cause) => Err(cause),

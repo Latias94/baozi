@@ -327,7 +327,7 @@ pub(in crate::canonical_scene::store) fn publish_space_edit_for_test(
         .expect("direct space edit startup");
     let mut operation = SceneEditTransaction::from_operation(input, operation);
     let candidate = operation
-        .build_space(target, assumptions, SceneValidationLimits::default())
+        .build_space(target, assumptions)
         .expect("direct space materialization and central validation")
         .expect("the fixture must request a real space edit");
     let completed = operation

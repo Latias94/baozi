@@ -171,10 +171,7 @@ fn concave_polygon_conversion_preserves_the_authored_face_instead_of_auxiliary_f
     let generation = scene.generation();
     let target = conversion(Handedness::Right, 0.01, FrontFaceWinding::CounterClockwise).target();
     let mut operation = SceneEditTransaction::from_operation(&mut scene, fixture_operation());
-    let candidate = operation
-        .build_space(target, None, SceneValidationLimits::default())
-        .unwrap()
-        .unwrap();
+    let candidate = operation.build_space(target, None).unwrap().unwrap();
     let completion = operation.complete_space(candidate, progress()).unwrap();
     assert!(completion.evidence.is_some());
     assert_ne!(scene.generation(), generation);
@@ -223,7 +220,7 @@ fn rounded_destination_rejection_preserves_published_scene_generation_and_every_
     let facts = geometry_facts(scene.as_node_scene().read_geometry());
     let target = conversion(Handedness::Right, 0.01, FrontFaceWinding::CounterClockwise).target();
     let mut operation = SceneEditTransaction::from_operation(&mut scene, fixture_operation());
-    let error = match operation.build_space(target, None, SceneValidationLimits::default()) {
+    let error = match operation.build_space(target, None) {
         Err(error) => error,
         _ => panic!("a reversed rounded triangle must not produce a publication candidate"),
     };
@@ -273,10 +270,7 @@ fn representable_conversion_keeps_declared_winding_face_normals_corners_and_rela
             let target = conversion(handedness, 0.01, winding).target();
             let mut operation =
                 SceneEditTransaction::from_operation(&mut scene, fixture_operation());
-            let candidate = operation
-                .build_space(target, None, SceneValidationLimits::default())
-                .unwrap()
-                .unwrap();
+            let candidate = operation.build_space(target, None).unwrap().unwrap();
             let completion = operation.complete_space(candidate, progress()).unwrap();
             assert!(completion.evidence.is_some());
             assert_ne!(scene.generation(), old_generation);

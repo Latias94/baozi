@@ -9,21 +9,12 @@ use crate::{
 };
 use baozi_core::__scene_integration::integration::{
     SceneEditDirectCompletion, SceneEditGenerationRejection, SceneEditRejection,
-    SceneGeometryEditCandidate,
+    SceneGeometryEditCandidate, SceneGeometryPlanStorage,
 };
-use baozi_core::SceneValidationLimits;
 use baozi_operation::{
     ControlCause, StoreCompletionError, StorePreparationFailure, StorePreparationFailureClass,
     StoreTerminalCause,
 };
-
-pub(crate) struct PreparedEdit {
-    pub(crate) selection: baozi_core::__scene_integration::integration::SceneGeometryPlanStorage<
-        PostProcessOwner,
-        PostProcessDimension,
-    >,
-    pub(crate) limits: SceneValidationLimits,
-}
 
 #[allow(
     clippy::large_enum_variant,
@@ -91,12 +82,12 @@ type EditResult<E> = Result<EditTerminal<E>, EditFailure>;
 )]
 pub(crate) fn build_changed(
     transaction: &mut DirectEditTransaction<'_>,
-    data: PreparedEdit,
+    selection: SceneGeometryPlanStorage<PostProcessOwner, PostProcessDimension>,
 ) -> Result<Option<SceneGeometryEditCandidate>, SceneEditRejection<PostProcessDimension>> {
     #[cfg(test)]
     cleanup_tests::record(Event::BuildStarted);
     let dimension = PostProcessDimension::OutcomeEvidence as usize;
-    let candidate = transaction.build_geometry(data.selection, data.limits, dimension);
+    let candidate = transaction.build_geometry(selection, dimension);
     #[cfg(test)]
     cleanup_tests::record(Event::PreparedEditDropped);
     candidate
@@ -533,7 +524,7 @@ mod error_tests {
     #[test]
     fn topology_report_storage_rejection_keeps_the_original_scene_and_completed_usage() {
         use baozi_core::__scene_integration::integration::{
-            SceneGeometryPlanStorage, SceneGeometryReplacement, SceneTriangleOriginBuffers,
+            SceneGeometryReplacement, SceneTriangleOriginBuffers,
         };
         use baozi_operation::{CounterClass, DimensionPolicy, LedgerCause};
 
@@ -576,13 +567,7 @@ mod error_tests {
                 })
             })
             .unwrap();
-        let candidate = build_changed(
-            &mut transaction,
-            PreparedEdit {
-                selection,
-                limits: SceneValidationLimits::default(),
-            },
-        );
+        let candidate = build_changed(&mut transaction, selection);
         assert!(matches!(
             &candidate,
             Err(SceneEditRejection::Runtime(StoreRuntimeError::Ledger(

@@ -170,7 +170,6 @@ fn scene_envelope_does_not_inspect_invalid_nested_animation() {
         .with_max_nodes(1)
         .with_max_entities(5)
         .with_max_payload_cells(0)
-        .with_max_work(0)
         .with_max_scratch_bytes(0);
 
     validate_scene_input_envelope(&input, limits)
@@ -233,7 +232,6 @@ fn scene_envelope_does_not_inspect_invalid_nested_appearance() {
 
     let limits = SceneValidationLimits::default()
         .with_max_payload_cells(0)
-        .with_max_work(0)
         .with_max_scratch_bytes(0);
     // The binding targets an absent texture. Controlled semantic validation owns that error;
     // the input envelope reads only top-level collection lengths.
@@ -322,7 +320,6 @@ fn large_typed_tables_validate_envelope_without_traversal_or_allocation() {
         .with_max_nodes(ROWS as u64 + 1)
         .with_max_entities(entities)
         .with_max_payload_cells(0)
-        .with_max_work(0)
         .with_max_scratch_bytes(0);
     let allocations = allocation_counter::measure(|| {
         validate_scene_input_envelope(&input, limits).unwrap();
@@ -522,7 +519,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         .with_max_edges(edges)
         .with_max_references(references)
         .with_max_payload_cells(semantic_cells)
-        .with_max_work(1)
         .with_max_scratch_bytes(37);
 
     let profile_limits = metrics[..6]
@@ -542,7 +538,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         profile_limits.max_payload_cells(),
         profile_batch.payload_cell_count()
     );
-    assert_eq!(profile_limits.max_work(), exact.max_work());
     assert_eq!(
         profile_limits.max_scratch_bytes(),
         exact.max_scratch_bytes()
@@ -558,7 +553,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     assert_eq!(exhausted.max_edges(), 0);
     assert_eq!(exhausted.max_references(), 0);
     assert_eq!(exhausted.max_payload_cells(), 0);
-    assert_eq!(exhausted.max_work(), exact.max_work());
     assert_eq!(exhausted.max_scratch_bytes(), exact.max_scratch_bytes());
 
     for (limit, actual, one_short) in [

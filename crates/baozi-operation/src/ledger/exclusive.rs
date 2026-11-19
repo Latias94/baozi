@@ -147,27 +147,6 @@ impl<D: Copy + fmt::Debug> ExclusiveWork<'_, D> {
         let state = self.work.rows[position].state;
         Ok((state.attempted, state.consumed))
     }
-    pub(crate) fn tighten_work_limit<O: OperationOwner>(
-        &mut self,
-        storage: &mut ExclusiveStorage<'_, O, D>,
-        position: usize,
-        maximum: u64,
-    ) -> Result<(), LedgerCause<D>> {
-        self.validate_positions([position])?;
-        let live_byte_limit = storage.state.read().view().dimensions[position]
-            .policy
-            .live_byte_limit;
-        self.tighten_policy(
-            storage,
-            position,
-            DimensionPolicy {
-                attempted_limit: maximum,
-                consumed_limit: maximum,
-                live_byte_limit,
-            },
-            0,
-        )
-    }
 }
 
 impl<'op, O: OperationOwner, D: Copy + fmt::Debug> ExclusiveStorage<'op, O, D> {

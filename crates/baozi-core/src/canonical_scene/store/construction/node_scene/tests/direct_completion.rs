@@ -50,20 +50,23 @@ type SceneOperation = DirectStoreOperation<
     Dimension,
 >;
 
-fn execution_plan() -> (LedgerLimits<Dimension>, StoreExecutionPolicy) {
+fn execution_plan(work_limit: u64) -> (LedgerLimits<Dimension>, StoreExecutionPolicy) {
     let limits = LedgerLimits::new(
         u64::MAX,
         [
-            Dimension::Work,
-            Dimension::ScratchBytes,
-            Dimension::RetainedBytes,
-        ]
-        .map(|dimension| {
             (
-                dimension,
+                Dimension::Work,
+                DimensionPolicy::counter(work_limit, work_limit),
+            ),
+            (
+                Dimension::ScratchBytes,
                 DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
-            )
-        })
+            ),
+            (
+                Dimension::RetainedBytes,
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
+            ),
+        ]
         .into_iter(),
     )
     .unwrap();
@@ -79,13 +82,19 @@ fn execution_plan() -> (LedgerLimits<Dimension>, StoreExecutionPolicy) {
 fn operation(
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
 ) -> SceneOperation {
-    let (limits, policy) = execution_plan();
+    operation_with_work(control, u64::MAX)
+}
+
+fn operation_with_work(
+    control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
+    work_limit: u64,
+) -> SceneOperation {
+    let (limits, policy) = execution_plan(work_limit);
     DirectStoreOperation::try_new(control, limits, policy).unwrap()
 }
 
 fn sibling_operation() -> SceneOperation {
-    let (limits, policy) = execution_plan();
-    SceneOperation::try_new(OperationControl::default(), limits, policy).unwrap()
+    operation(OperationControl::default())
 }
 
 fn materialize(
@@ -1548,12 +1557,11 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
         for prefix in [0, 3] {
             for maximum in [0, scene_work - 1, scene_work] {
                 let generations = AtomicU64::new(0);
-                // The operation policy starts unlimited; Core narrows its original work row.
-                let mut operation = operation(OperationControl::default());
+                let work_limit = prefix + maximum;
+                let mut operation = operation_with_work(OperationControl::default(), work_limit);
                 let mut consumed = 0;
                 let result = with_skinned_points(1, |input| {
-                    let construction =
-                        SceneConstruction::try_new(input, limits.with_max_work(maximum)).unwrap();
+                    let construction = SceneConstruction::try_new(input, limits).unwrap();
                     operation.with_output_execution(|execution| {
                         for _ in 0..prefix {
                             execution.run_unit(|| ()).map_err(StoreRuntimeError::from)?;
@@ -1570,7 +1578,7 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
                     })
                 });
                 if maximum == scene_work {
-                    assert_eq!(consumed, prefix + scene_work);
+                    assert_eq!(consumed, work_limit);
                     let completed = result
                         .expect("the exact cumulative Core work limit must produce a candidate")
                         .complete_direct_with_generation_source(operation, final_progress(), || {
@@ -1580,7 +1588,8 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
                     assert!(completed.scene.is_some());
                     assert!(completed.control_cause.is_none());
                     assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
-                    assert_eq!(completed.resources.consumed_work(), prefix + scene_work);
+                    assert_eq!(completed.resources.attempted_work(), work_limit);
+                    assert_eq!(completed.resources.consumed_work(), work_limit);
                     assert_eq!(generations.load(Ordering::Relaxed), 1);
                     drop(completed);
                 } else {
@@ -1597,11 +1606,11 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
                                 dimension: Dimension::Work,
                                 value,
                                 limit,
-                            })) if *value == prefix + maximum + 1 && *limit == prefix + maximum
+                            })) if *value == work_limit + 1 && *limit == work_limit
                         ),
                         "{rejection:?}"
                     );
-                    assert_eq!(consumed, prefix + maximum);
+                    assert_eq!(consumed, work_limit);
 
                     let completed = operation
                         .finish_output::<(), SceneGenerationId>(
@@ -1617,7 +1626,8 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
                         .unwrap();
                     assert!(completed.output.is_none());
                     assert!(completed.control_cause.is_none());
-                    assert_eq!(completed.resources.consumed_work(), prefix + maximum);
+                    assert_eq!(completed.resources.attempted_work(), work_limit + 1);
+                    assert_eq!(completed.resources.consumed_work(), work_limit);
                     assert_eq!(generations.load(Ordering::Relaxed), 0);
                     assert_failed_resources(&completed.resources, completed.terminal_cause);
                 }
@@ -1791,17 +1801,14 @@ fn direct_original_work_limit_interrupts_actual_deformation_sizing() {
                 ProgressDecision::Continue
             },
         );
-        let mut operation = operation(control);
-
-        let generations = AtomicU64::new(0);
-        // The stricter original policy allows the two descriptors, then denies the first CSR group.
+        // The operation admits both descriptors and denies the first CSR group.
         let maximum = construction_consumed + 2;
+        let mut operation = operation_with_work(control, maximum);
+        let generations = AtomicU64::new(0);
         let mut consumed_at_rejection = None;
         let rejection = with_skinned_points(vertex_count, |input| {
-            let construction =
-                SceneConstruction::try_new(input, limits.with_max_work(maximum + 1)).unwrap();
+            let construction = SceneConstruction::try_new(input, limits).unwrap();
             operation.with_output_execution(|execution| {
-                execution.tighten_remaining_work(maximum)?;
                 let result = construction.materialize(
                     execution,
                     SceneCommonFunctions::core(),
