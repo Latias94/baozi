@@ -10,7 +10,8 @@ mod tangents_tests;
 pub use publication::*;
 pub(in crate::canonical_scene::store) use selected::SceneGeometryPlanScratch;
 pub use selected::{
-    GeometryFieldEffects, SceneGeometryPlanStorage, SceneGeometryReplacement, SceneTriangleOrigins,
+    GeometryFieldEffects, SceneGeometryPlanStorage, SceneGeometryReplacement,
+    SceneTriangleOriginBuffers, SceneTriangleOrigins,
 };
 use space::ResolvedSceneSpaceConversion;
 pub use space::SceneSpaceConversionIssue;
@@ -259,11 +260,11 @@ pub struct SceneSpaceEditCandidate {
     evidence: evidence::SpaceConversionEvidenceDraft,
 }
 
-struct BuiltGeometryEdit<'a, 'input> {
+struct BuiltGeometryEdit<'a> {
     changes: StoreBuiltOutput<SelectedSceneChanges>,
     origin: StoreOutputOrigin,
     facts: evidence::SelectionFacts,
-    plan: GeometrySelectionPlan<'a, 'input>,
+    plan: GeometrySelectionPlan<'a>,
     source_generation: SceneGenerationId,
 }
 
@@ -303,7 +304,7 @@ where
     /// A selection with no effective changes returns `None`, retaining the source generation.
     pub fn build_geometry(
         &mut self,
-        mut selection: SceneGeometryPlanStorage<'_, O, D>,
+        mut selection: SceneGeometryPlanStorage<O, D>,
         limits: SceneValidationLimits,
         evidence_dimension: usize,
     ) -> Result<Option<SceneGeometryEditCandidate>, SceneEditRejection<D>> {
@@ -383,11 +384,11 @@ where
     }
 }
 
-fn materialize_geometry<'build, 'input: 'build, O, PP, U, D>(
+fn materialize_geometry<'build, O, PP, U, D>(
     input: &'build ValidatedScene,
-    scratch: SceneGeometryPlanScratch<'build, 'input>,
+    scratch: SceneGeometryPlanScratch<'build>,
     semantic: &mut StoreOutputExecution<'_, O, PP, U, D>,
-) -> Result<Option<BuiltGeometryEdit<'build, 'input>>, SceneEditRejection<D>>
+) -> Result<Option<BuiltGeometryEdit<'build>>, SceneEditRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,

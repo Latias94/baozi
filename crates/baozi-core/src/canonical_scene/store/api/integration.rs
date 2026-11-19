@@ -27,7 +27,8 @@ pub use super::super::construction::node_scene::edit::transaction::{
     SceneEditLimitUnit, SceneEditRejection, SceneEditTarget, SceneEditTransaction,
     SceneGeometryEditCandidate, SceneGeometryPlanStorage, SceneGeometryReplacement,
     SceneGeometrySelectionEvidence, SceneGeometryTopologyEvidence, SceneSpaceConversionEvidence,
-    SceneSpaceConversionIssue, SceneSpaceEditCandidate, SceneTriangleOrigins,
+    SceneSpaceConversionIssue, SceneSpaceEditCandidate, SceneTriangleOriginBuffers,
+    SceneTriangleOrigins,
 };
 pub use super::super::construction::node_scene::{
     SceneBuiltTables, SceneCandidate, SceneCommonFunctions, SceneCommonInput,

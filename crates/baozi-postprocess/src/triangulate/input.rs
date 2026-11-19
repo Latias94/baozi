@@ -3,6 +3,7 @@
     reason = "bounded runtime failures stay inline so allocation and cancellation rejection need no new allocation"
 )]
 
+use baozi_core::__scene_integration::integration::SceneTriangleOrigins;
 use baozi_core::{AttributeData, AttributeRef};
 
 use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
@@ -22,6 +23,15 @@ pub(crate) struct PolygonInput<'a> {
 pub(crate) struct Origins {
     pub(crate) triangles: ScratchVec<[u32; 3]>,
     pub(crate) face_offsets: ScratchVec<u32>,
+}
+
+impl Origins {
+    pub(crate) fn view(&self) -> SceneTriangleOrigins<'_> {
+        SceneTriangleOrigins {
+            triangles: self.triangles.values(),
+            face_offsets: self.face_offsets.values(),
+        }
+    }
 }
 
 pub(crate) fn projected<'a>(

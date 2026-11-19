@@ -15,7 +15,7 @@ const GENERATED_VECTORS_PER_ACTION: usize = 8;
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    StoreOutputStorage, StoreOutputStorageBuildError,
+    RetainedStorage, StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
@@ -49,9 +49,9 @@ pub struct SceneTriangleOrigins<'a> {
 }
 
 /// Primitive-local provisional output. Only the common transaction can resolve its source rows.
-pub struct SceneGeometryReplacement<'a> {
+pub struct SceneGeometryReplacement {
     pub target: PrimitiveId,
-    pub origins: Option<SceneTriangleOrigins<'a>>,
+    pub origins: Option<SceneTriangleOriginBuffers>,
     pub normals: Option<SceneGeneratedVectorBuffer<3>>,
     pub tangents: Option<SceneGeneratedVectorBuffer<4>>,
     pub remove_tangents: bool,
@@ -62,7 +62,21 @@ pub struct SceneGeometryReplacement<'a> {
     pub uv_domain: AttributeDomain,
 }
 
-impl SceneGeometryReplacement<'_> {
+pub struct SceneTriangleOriginBuffers {
+    pub triangles: RetainedStorage<Vec<[u32; 3]>>,
+    pub face_offsets: RetainedStorage<Vec<u32>>,
+}
+
+impl SceneTriangleOriginBuffers {
+    pub fn view(&self) -> SceneTriangleOrigins<'_> {
+        SceneTriangleOrigins {
+            triangles: self.triangles.as_ref(),
+            face_offsets: self.face_offsets.as_ref(),
+        }
+    }
+}
+
+impl SceneGeometryReplacement {
     pub const fn new(target: PrimitiveId) -> Self {
         Self {
             target,
@@ -74,6 +88,10 @@ impl SceneGeometryReplacement<'_> {
             uv_set: 0,
             uv_domain: AttributeDomain::Vertex,
         }
+    }
+
+    pub fn origins(&self) -> Option<SceneTriangleOrigins<'_>> {
+        self.origins.as_ref().map(SceneTriangleOriginBuffers::view)
     }
 }
 
@@ -123,8 +141,8 @@ impl LocalMapping {
     };
 }
 
-pub(in crate::canonical_scene::store) struct SelectionRow<'input> {
-    replacement: SceneGeometryReplacement<'input>,
+pub(in crate::canonical_scene::store) struct SelectionRow {
+    replacement: SceneGeometryReplacement,
     mapping: LocalMapping,
 }
 
@@ -145,9 +163,9 @@ impl<E> From<TypedStorageBuildError<E>> for GeometrySelectionPlanError<E> {
 }
 
 #[cfg(test)]
-impl<'input> SelectionRow<'input> {
+impl SelectionRow {
     pub(in crate::canonical_scene::store) fn for_test(
-        replacement: SceneGeometryReplacement<'input>,
+        replacement: SceneGeometryReplacement,
     ) -> Self {
         Self {
             replacement,
@@ -157,9 +175,9 @@ impl<'input> SelectionRow<'input> {
 }
 
 /// No per-target GeometryStorage, whole-Scene intermediate, or per-target full-source plan exists.
-pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a, 'input> {
+pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
     source: &'a GeometryStorage,
-    rows: &'a mut [SelectionRow<'input>],
+    rows: &'a mut [SelectionRow],
     row_capacity: Option<CapacityPlan>,
     reconstructed_primitive_count: usize,
     first_reconstructed: usize,
@@ -167,12 +185,12 @@ pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a, 'input> {
     remap_counts: (usize, usize, usize),
 }
 
-impl<'a, 'input: 'a> GeometrySelectionPlan<'a, 'input> {
+impl<'a> GeometrySelectionPlan<'a> {
     pub(in crate::canonical_scene::store) fn try_new<C: TypedStorageBuildControl>(
         source: &'a GeometryStorage,
         deformation: &DeformationStorage,
         generation: SceneGenerationId,
-        scratch: SceneGeometryPlanScratch<'a, 'input>,
+        scratch: SceneGeometryPlanScratch<'a>,
         control: &mut C,
     ) -> Result<Self, GeometrySelectionPlanError<C::Error>> {
         let rows = scratch.into_rows();
@@ -367,7 +385,7 @@ impl<'a, 'input: 'a> GeometrySelectionPlan<'a, 'input> {
                     capacity::<StoredAttribute, C::Error>(secondary.as_ref().attributes().len())?;
                 }
             }
-            if let Some(origins) = edit.origins {
+            if let Some(origins) = edit.origins() {
                 remap_count += 1;
                 corner_count = corner_count
                     .checked_add(
@@ -425,7 +443,7 @@ impl<'a, 'input: 'a> GeometrySelectionPlan<'a, 'input> {
     pub(in crate::canonical_scene::store) fn replacement(
         &self,
         index: usize,
-    ) -> Option<&SceneGeometryReplacement<'input>> {
+    ) -> Option<&SceneGeometryReplacement> {
         self.rows.get(index).map(|row| &row.replacement)
     }
     pub(in crate::canonical_scene::store) fn mapping(&self, index: usize) -> LocalMapping {
@@ -595,10 +613,10 @@ impl<'a, 'input: 'a> GeometrySelectionPlan<'a, 'input> {
 
 fn validate_local<C: TypedStorageBuildControl>(
     p: &StoredPrimitive,
-    edit: &SceneGeometryReplacement<'_>,
+    edit: &SceneGeometryReplacement,
     control: &mut C,
 ) -> EditResult<(), C::Error> {
-    if let Some(origins) = edit.origins {
+    if let Some(origins) = edit.origins() {
         if origins.face_offsets.len() != p.face_count as usize + 1
             || origins.face_offsets.first() != Some(&0)
             || origins.face_offsets.last().copied().map(|n| n as usize)
@@ -665,7 +683,7 @@ fn validate_local<C: TypedStorageBuildControl>(
     {
         return Err(TypedStorageBuildError::Invariant);
     }
-    let corners = match edit.origins {
+    let corners = match edit.origins() {
         Some(o) => o.triangles.len().checked_mul(3).ok_or_else(overflow)?,
         None => p.corner_count as usize,
     };
@@ -675,7 +693,7 @@ fn validate_local<C: TypedStorageBuildControl>(
             AttributeDomain::Vertex => p.vertex_count as usize,
             AttributeDomain::Corner => corners,
             AttributeDomain::Face => edit
-                .origins
+                .origins()
                 .map_or(p.face_count as usize, |origins| origins.triangles.len()),
         };
         if values.len() != expected {
@@ -706,7 +724,7 @@ struct AttributeOutputs<'a> {
 }
 
 impl<'a> AttributeOutputs<'a> {
-    fn new(source: &'a [StoredAttribute], edit: &SceneGeometryReplacement<'_>) -> Self {
+    fn new(source: &'a [StoredAttribute], edit: &SceneGeometryReplacement) -> Self {
         let mut source = source.iter();
         let current = source.next();
         Self {
@@ -751,7 +769,7 @@ impl<'a> Iterator for AttributeOutputs<'a> {
     }
 }
 
-fn mapping_changed(edit: &SceneGeometryReplacement<'_>, mapping: LocalMapping) -> bool {
+fn mapping_changed(edit: &SceneGeometryReplacement, mapping: LocalMapping) -> bool {
     edit.origins.is_some()
         || mapping.generated_normal
         || mapping.generated_tangent
@@ -760,7 +778,7 @@ fn mapping_changed(edit: &SceneGeometryReplacement<'_>, mapping: LocalMapping) -
 
 fn plan_local<C: TypedStorageBuildControl>(
     source: &StoredPrimitive,
-    edit: &SceneGeometryReplacement<'_>,
+    edit: &SceneGeometryReplacement,
     mapping: &mut LocalMapping,
     control: &mut C,
 ) -> EditResult<(), C::Error> {
@@ -829,7 +847,7 @@ fn plan_local<C: TypedStorageBuildControl>(
 fn record_dependency<E>(
     attribute: &StoredAttribute,
     index: usize,
-    edit: &SceneGeometryReplacement<'_>,
+    edit: &SceneGeometryReplacement,
     mapping: &mut LocalMapping,
 ) -> EditResult<bool, E> {
     let index = u32::try_from(index).map_err(|_| overflow())?;
@@ -920,9 +938,9 @@ fn plan_name<E>(
 
 fn projection_origins<'a>(
     attribute: &StoredAttribute,
-    edit: &SceneGeometryReplacement<'a>,
+    edit: &'a SceneGeometryReplacement,
 ) -> Option<SceneTriangleOrigins<'a>> {
-    edit.origins.filter(|_| {
+    edit.origins().filter(|_| {
         matches!(
             attribute.domain,
             AttributeDomain::Corner | AttributeDomain::Face
@@ -939,7 +957,7 @@ fn map_build<D>(error: TypedStorageBuildError<StoreRuntimeError<D>>) -> StoreRun
     }
 }
 
-impl std::fmt::Debug for GeometrySelectionPlan<'_, '_> {
+impl std::fmt::Debug for GeometrySelectionPlan<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GeometrySelectionPlan")
             .field("targets", &self.len())

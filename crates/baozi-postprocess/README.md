@@ -102,14 +102,12 @@ operation, without a dimension snapshot backing. Dispositions, generations and r
 the actual result. The current work contract is `typed-scene-preparation-actions/v1`.
 It counts actual planning, changed-domain writes, metadata closure and typed evidence copying;
 removed whole-Scene reconstruction has no synthetic replacement charge.
-Preparation stores each changed descriptor and its computed mapping in one admitted
-Core selection table. The public report retains the complete selection count observed by
-preparation, separately from that changed-only transaction. Prepared origin buffers remain borrowed until construction and
-detached evidence finish. Capture moves each generated Normal/Tangent Vec and its
-original capacity reservation into the actual selection row. Capturing each descriptor once keeps dependency checks,
-writes and reports tied to the same request; there is no separate replacement Vec or
-repeated lazy provider. Removed descriptor allocation and mapping-initialization stages
-add no dummy charges or cancellation polls.
+Preparation writes each actual replacement directly into the admitted Core selection table.
+Each row owns the triangle origins, face offsets and generated fields it needs, with their
+original capacity reservations. Core adds the computed mapping to that row and uses it for
+dependency checks, writes and detached evidence. The public report keeps the complete
+selection count observed by preparation. The selection table admits both backings during
+growth and releases its temporary storage before terminal completion.
 The selection plan resolves each captured target once against its actual geometry,
 deformation and generation. In canonical replacement order it checks that target's
 morph and primary-field dependencies, records dependency indices in the same primary

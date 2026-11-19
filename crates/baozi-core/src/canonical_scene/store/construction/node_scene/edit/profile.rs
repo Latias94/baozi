@@ -33,17 +33,16 @@ use baozi_operation::{
 use std::fmt::Debug;
 
 #[derive(Debug, Clone, Copy)]
-pub(super) enum ProfileEditTargets<'view, 'scene, 'input> {
+pub(super) enum ProfileEditTargets<'view, 'scene> {
     Selection(
         &'view crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan<
             'scene,
-            'input,
         >,
     ),
     Space,
 }
 
-impl ProfileEditTargets<'_, '_, '_> {
+impl ProfileEditTargets<'_, '_> {
     fn output_owner(self, source: CanonicalProfileOwner) -> Option<CanonicalProfileOwner> {
         match (self, source) {
             (Self::Selection(plan), CanonicalProfileOwner::Attribute { primitive, local }) => plan
@@ -141,22 +140,22 @@ impl<D, F: FnMut() -> Result<(), NodeSceneEditPlanError<D>>> TypedStorageBuildCo
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct NodeSceneEditProfilePlan<'view, 'scene, 'input> {
+pub(super) struct NodeSceneEditProfilePlan<'view, 'scene> {
     output_counts: ProfileOwnerCounts,
-    rewrite: Option<ProfileStateRewrite<'view, 'scene, 'input>>,
+    rewrite: Option<ProfileStateRewrite<'view, 'scene>>,
 }
 
 #[derive(Clone, Copy)]
-struct ProfileStateRewrite<'view, 'scene, 'input> {
-    targets: ProfileEditTargets<'view, 'scene, 'input>,
+struct ProfileStateRewrite<'view, 'scene> {
+    targets: ProfileEditTargets<'view, 'scene>,
     state: ProfileStatePlan,
-    metadata: MetadataEditPlan<ProfileEditTargets<'view, 'scene, 'input>>,
+    metadata: MetadataEditPlan<ProfileEditTargets<'view, 'scene>>,
 }
 
-impl<'view, 'scene, 'input> NodeSceneEditProfilePlan<'view, 'scene, 'input> {
+impl<'view, 'scene> NodeSceneEditProfilePlan<'view, 'scene> {
     pub(super) fn try_new<D>(
         input: &SceneStorage,
-        targets: ProfileEditTargets<'view, 'scene, 'input>,
+        targets: ProfileEditTargets<'view, 'scene>,
         output: SceneEvidenceCounts,
         poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
     ) -> Result<Self, NodeSceneEditPlanError<D>> {
@@ -209,7 +208,7 @@ impl<'view, 'scene, 'input> NodeSceneEditProfilePlan<'view, 'scene, 'input> {
     }
 }
 
-impl ProfileStateRewrite<'_, '_, '_> {
+impl ProfileStateRewrite<'_, '_> {
     fn build_state<C: TypedStorageBuildControl>(
         self,
         input: &SceneStorage,
@@ -278,7 +277,7 @@ impl ProfileStateRewrite<'_, '_, '_> {
 pub(super) fn retain_edited_profile<O, PP, U, D>(
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     input: &SceneStorage,
-    plan: NodeSceneEditProfilePlan<'_, '_, '_>,
+    plan: NodeSceneEditProfilePlan<'_, '_>,
 ) -> Result<ProfileChanges, StoreRuntimeError<D>>
 where
     O: OperationOwner,
@@ -321,7 +320,7 @@ where
     })
 }
 
-impl MetadataOwnerEdit for ProfileEditTargets<'_, '_, '_> {
+impl MetadataOwnerEdit for ProfileEditTargets<'_, '_> {
     fn output_owner(self, owner: CanonicalMetadataOwner) -> Option<CanonicalMetadataOwner> {
         match owner {
             CanonicalMetadataOwner::Entity(owner) => {

@@ -174,32 +174,43 @@ fn captured_selection_keeps_one_request_through_planning_and_evidence() {
         direct_scene_edit_operation(&mut input, OperationControl::default());
     let mut selection = operation
         .with_action_execution(|_, execution| {
-            SceneGeometryPlanStorage::try_new(
+            let mut remaining = targets.iter().copied();
+            SceneGeometryPlanStorage::try_collect(
                 execution,
                 policy.scratch_dimension,
-                targets.iter().copied().map(|target| {
+                |execution| {
+                    let Some(target) = remaining.next() else {
+                        return Ok(None);
+                    };
                     calls.set(calls.get() + 1);
-                    CoreGeometryReplacement {
+                    let triangles = [[0, 1, 2], [1, 3, 2]];
+                    let face_offsets = [0, 1, 2];
+                    SceneGeometryReplacement {
                         origins: (target == targets[0]).then_some(SceneTriangleOrigins {
-                            triangles: &[[0, 1, 2], [1, 3, 2]],
-                            face_offsets: &[0, 1, 2],
+                            triangles: &triangles,
+                            face_offsets: &face_offsets,
                         }),
                         remove_tangents: remove_tangents.get(),
-                        ..CoreGeometryReplacement::new(target)
+                        ..SceneGeometryReplacement::new(target)
                     }
-                }),
+                    .admit(execution, policy.scratch_dimension)
+                    .map(Some)
+                },
             )
         })
         .unwrap();
     assert_eq!(calls.get(), 2);
     remove_tangents.set(true);
     for _ in 0..2 {
+        let scratch = selection.scratch();
         assert!(
-            selection
-                .scratch()
+            scratch
                 .replacements()
                 .all(|replacement| !replacement.remove_tangents)
         );
+        let origins = scratch.replacements().next().unwrap().origins().unwrap();
+        assert_eq!(origins.triangles, &[[0, 1, 2], [1, 3, 2]]);
+        assert_eq!(origins.face_offsets, &[0, 1, 2]);
     }
     let candidate = operation
         .build_geometry(
@@ -253,16 +264,14 @@ fn foreign_selection_reservation_rejects_before_building_the_receiving_scene() {
     let (mut payer, policy, _) =
         direct_scene_edit_operation(&mut donor, OperationControl::default());
     let selection = payer
-        .with_action_execution(|_, execution| {
-            SceneGeometryPlanStorage::try_new(
-                execution,
-                policy.scratch_dimension,
-                [CoreGeometryReplacement {
-                    remove_tangents: true,
-                    ..CoreGeometryReplacement::new(target)
-                }]
-                .into_iter(),
-            )
+        .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
+            let mut replacement = Some(CoreGeometryReplacement {
+                remove_tangents: true,
+                ..CoreGeometryReplacement::new(target)
+            });
+            SceneGeometryPlanStorage::try_collect(execution, policy.scratch_dimension, |_| {
+                Ok(replacement.take())
+            })
         })
         .unwrap();
     let (mut receiver, _, dimension) =
@@ -316,17 +325,14 @@ fn genuine_noop_consumes_selection_and_keeps_the_original_generation() {
         let (mut operation, policy, dimension) =
             direct_scene_edit_operation(&mut input, OperationControl::default());
         let selection = operation
-            .with_action_execution(|_, execution| {
-                SceneGeometryPlanStorage::try_new(
-                    execution,
-                    policy.scratch_dimension,
-                    [CoreGeometryReplacement {
-                        remove_tangents: mode == 2,
-                        ..CoreGeometryReplacement::new(target)
-                    }]
-                    .into_iter()
-                    .take(usize::from(mode != 0)),
-                )
+            .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
+                let mut replacement = (mode != 0).then(|| CoreGeometryReplacement {
+                    remove_tangents: mode == 2,
+                    ..CoreGeometryReplacement::new(target)
+                });
+                SceneGeometryPlanStorage::try_collect(execution, policy.scratch_dimension, |_| {
+                    Ok(replacement.take())
+                })
             })
             .unwrap();
         assert!(
@@ -428,78 +434,88 @@ fn discarded_generated_candidate_leaves_source_intact_and_a_fresh_selection_publ
 }
 
 #[test]
-fn inconsistent_selection_length_releases_storage_and_keeps_returned_prefix() {
-    use std::cell::Cell;
-
-    struct Miscounted<'a, I> {
-        inner: I,
-        declared: usize,
-        calls: &'a Cell<usize>,
-    }
-    impl<I: Iterator> Iterator for Miscounted<'_, I> {
-        type Item = I::Item;
-
-        fn next(&mut self) -> Option<Self::Item> {
-            self.calls.set(self.calls.get() + 1);
-            self.inner.next()
-        }
-
-        fn size_hint(&self) -> (usize, Option<usize>) {
-            (self.declared, Some(self.declared))
-        }
-    }
-    impl<I: Iterator> ExactSizeIterator for Miscounted<'_, I> {}
-
-    for (declared, actual) in [(3, 2), (2, 3)] {
+fn producer_error_releases_storage_and_preserves_completed_prefix_work() {
+    for (prefix_len, prefix_work) in [(1, 1), (2, 3)] {
         let source = source(false, false);
         let mut input = ValidatedScene::from_node_scene(source.scene);
         let generation = input.generation();
-        let target = input
-            .meshes()
-            .next()
-            .unwrap()
-            .primitives()
-            .next()
-            .unwrap()
-            .id();
-        let calls = Cell::new(0);
+        let [strip, fan] = {
+            let mesh = input.meshes().next().unwrap();
+            let mut targets = mesh.primitives().map(|primitive| primitive.id());
+            [targets.next().unwrap(), targets.next().unwrap()]
+        };
+        let edits = [
+            SceneGeometryReplacement {
+                origins: Some(SceneTriangleOrigins {
+                    triangles: &[[0, 1, 2], [1, 3, 2]],
+                    face_offsets: &[0, 1, 2],
+                }),
+                ..SceneGeometryReplacement::new(strip)
+            },
+            SceneGeometryReplacement {
+                origins: Some(SceneTriangleOrigins {
+                    triangles: &[[1, 2, 0], [2, 3, 0]],
+                    face_offsets: &[0, 1, 2],
+                }),
+                ..SceneGeometryReplacement::new(fan)
+            },
+        ];
+        let mut remaining = edits.iter().copied().take(prefix_len);
+        let mut calls = 0;
         let (mut operation, policy, _) =
             direct_scene_edit_operation(&mut input, OperationControl::default());
-        let rejected = operation.with_action_execution(|_, execution| {
-            let result = SceneGeometryPlanStorage::try_new(
-                execution,
-                policy.scratch_dimension,
-                Miscounted {
-                    inner: (0..actual).map(|_| CoreGeometryReplacement::new(target)),
-                    declared,
-                    calls: &calls,
-                },
-            );
-            assert!(matches!(
-                result,
-                Err(StoreRuntimeError::ConstructionInvariantUnverified)
-            ));
-            assert_eq!(
-                execution.work_counters(policy.work_dimension)?,
-                (declared as u64, declared as u64)
-            );
-            let reservation = execution.reserve_retained(policy.scratch_dimension, 8 << 20)?;
-            reservation.release_storage(());
-            result
-        });
-        assert!(matches!(
-            rejected,
-            Err(StoreRuntimeError::ConstructionInvariantUnverified)
-        ));
-        drop(rejected);
-        assert_eq!(calls.get(), 3);
-        let completed = operation
-            .finish_without_output(Some(0x5343_1201), final_progress())
+        let mut recovered = operation
+            .with_action_execution(|_, execution| {
+                let rejected = SceneGeometryPlanStorage::try_collect(
+                    execution,
+                    policy.scratch_dimension,
+                    |execution| -> Result<_, SceneEditRejection<TestDimension>> {
+                        calls += 1;
+                        let edit = remaining
+                            .next()
+                            .ok_or(SceneEditCompileError::InvalidSource)?;
+                        Ok(Some(edit.admit(execution, policy.scratch_dimension)?))
+                    },
+                );
+                assert!(matches!(
+                    rejected,
+                    Err(SceneEditRejection::Compile(
+                        SceneEditCompileError::InvalidSource
+                    ))
+                ));
+                assert_eq!(
+                    execution.work_counters(policy.work_dimension)?,
+                    (prefix_work, prefix_work)
+                );
+                let reservation = execution.reserve_retained(policy.scratch_dimension, 8 << 20)?;
+                reservation.release_storage(());
+                capture_geometry_fixtures(
+                    execution,
+                    policy.scratch_dimension,
+                    std::iter::once(edits[0]),
+                )
+            })
             .unwrap();
+        assert_eq!(calls, prefix_len + 1);
+        let scratch = recovered.scratch();
+        assert_eq!(scratch.replacements().len(), 1);
+        assert_eq!(scratch.replacements().next().unwrap().target, strip);
+        drop(recovered);
+        let completed = operation
+            .finish_without_output(None, final_progress())
+            .unwrap();
+        assert_eq!(
+            completed.terminal_cause,
+            baozi_operation::StoreTerminalCause::Success
+        );
         assert!(completed.evidence.is_none());
-        assert_eq!(completed.resources.attempted_work(), declared as u64);
-        assert_eq!(completed.resources.consumed_work(), declared as u64);
+        assert_eq!(completed.resources.attempted_work(), prefix_work + 1);
+        assert_eq!(completed.resources.consumed_work(), prefix_work + 1);
         assert_eq!(input.generation(), generation);
+        assert_eq!(
+            input.primitive(strip).unwrap().topology(),
+            TopologyKind::TriangleStrip
+        );
     }
 }
 
@@ -899,9 +915,10 @@ fn earlier_shape_rejection_precedes_a_later_foreign_generation_and_preserves_the
         .finish_without_output(Some(cause.stable_code()), final_progress())
         .unwrap();
     assert!(completed.evidence.is_none());
-    // Two captures, one target resolution, one morph lookup, one descriptor and two triangles.
-    assert_eq!(completed.resources.attempted_work(), 7);
-    assert_eq!(completed.resources.consumed_work(), 7);
+    // Two appends, one row move, one target resolution, one morph lookup, one descriptor
+    // and two triangles.
+    assert_eq!(completed.resources.attempted_work(), 8);
+    assert_eq!(completed.resources.consumed_work(), 8);
     assert_eq!(input.generation(), generation);
     let geometry = input.as_node_scene().read_geometry();
     assert_eq!(f64_bits(geometry), original_bits);

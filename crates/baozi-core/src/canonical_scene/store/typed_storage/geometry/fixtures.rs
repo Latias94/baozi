@@ -4,8 +4,8 @@ use std::convert::Infallible;
 use std::ops::Deref;
 
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, SharedOutputStorage, StoreActionExecution, StoreBuiltOutput,
-    StoreExecutionPolicy, UniqueOutputStorage,
+    DirectStoreOperation, RetainedStorage, SharedOutputStorage, StoreActionExecution,
+    StoreBuiltOutput, StoreExecutionPolicy, UniqueOutputStorage,
 };
 use baozi_operation::{
     CapacityPlan, DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, OperationOwner,
@@ -13,7 +13,10 @@ use baozi_operation::{
 };
 
 use super::super::build::{allocate, append, backing_bytes, capacity, finish, push};
-use super::super::edit::selected::{SceneGeometryReplacement, SelectionRow};
+use super::super::edit::selected::{
+    SceneGeometryPlanStorage, SceneGeometryReplacement, SceneTriangleOriginBuffers, SelectionRow,
+};
+use super::super::edit::{SceneGeneratedVectorBuffer, VectorValues};
 use super::super::finite::FiniteScalarPool;
 use super::super::indices::{
     GeometryU32Pool, StoredAttributeBlock, StoredPrimitive, StoredTopologyPayload,
@@ -73,72 +76,31 @@ impl<'a> GeometryReplacementFixture<'a> {
         self,
         execution: &mut StoreActionExecution<'_, O, PP, U, D>,
         dimension: usize,
-    ) -> Result<SceneGeometryReplacement<'a>, StoreRuntimeError<D>>
+    ) -> Result<SceneGeometryReplacement, StoreRuntimeError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
         D: Copy + std::fmt::Debug + Send + Sync + 'static,
     {
-        use super::super::edit::{SceneGeneratedVectorBuffer, VectorValues};
-        fn buffer<const N: usize, O, PP, U, D>(
-            values: VectorValues<'_, N>,
-            execution: &mut StoreActionExecution<'_, O, PP, U, D>,
-            dimension: usize,
-        ) -> Result<SceneGeneratedVectorBuffer<N>, StoreRuntimeError<D>>
-        where
-            O: OperationOwner,
-            PP: ProgressPhase,
-            U: ProgressUnit,
-            D: Copy + std::fmt::Debug + Send + Sync + 'static,
-        {
-            macro_rules! admit {
-                ($values:expr, $ty:ty, $constructor:ident) => {{
-                    let plan = CapacityPlan::for_type::<[$ty; N]>(0, 0, $values.len())
-                        .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-                    let bytes = plan
-                        .envelope_delta_bytes()
-                        .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-                    let mut reservation = execution.reserve_retained(dimension, bytes)?;
-                    let mut values = Vec::new();
-                    if values
-                        .try_reserve_exact(plan.allocator_additional())
-                        .is_err()
-                    {
-                        reservation.release_storage(values);
-                        return Err(StoreRuntimeError::AllocationFailed);
-                    }
-                    let actual = match plan.finish(0, values.capacity()) {
-                        Ok(actual) => actual,
-                        Err(cause) => {
-                            reservation.release_storage(values);
-                            return Err(StoreRuntimeError::Plan(cause.into()));
-                        }
-                    };
-                    if let Err(cause) = execution.resize(&mut reservation, actual) {
-                        reservation.release_storage(values);
-                        return Err(cause);
-                    }
-                    values.extend_from_slice($values);
-                    SceneGeneratedVectorBuffer::$constructor(reservation.bind_storage(values))
-                }};
-            }
-            Ok(match values {
-                VectorValues::F32(values) => admit!(values, f32, from_f32),
-                VectorValues::F64(values) => admit!(values, f64, from_f64),
-            })
-        }
+        let origins = match self.origins {
+            Some(origins) => Some(SceneTriangleOriginBuffers {
+                triangles: admit_slice(origins.triangles, execution, dimension)?,
+                face_offsets: admit_slice(origins.face_offsets, execution, dimension)?,
+            }),
+            None => None,
+        };
         let normals = self
             .normals
-            .map(|values| buffer(values, execution, dimension))
+            .map(|values| admit_vector(values, execution, dimension))
             .transpose()?;
         let tangents = self
             .tangents
-            .map(|values| buffer(values, execution, dimension))
+            .map(|values| admit_vector(values, execution, dimension))
             .transpose()?;
         Ok(SceneGeometryReplacement {
             target: self.target,
-            origins: self.origins,
+            origins,
             normals,
             tangents,
             remove_tangents: self.remove_tangents,
@@ -149,31 +111,90 @@ impl<'a> GeometryReplacementFixture<'a> {
     }
 }
 
-pub(in crate::canonical_scene::store) fn capture_geometry_fixtures<'a, O, PP, U, D>(
+fn admit_slice<T: Copy, O, PP, U, D>(
+    input: &[T],
     execution: &mut StoreActionExecution<'_, O, PP, U, D>,
     dimension: usize,
-    replacements: impl ExactSizeIterator<Item = GeometryReplacementFixture<'a>>,
-) -> Result<super::super::edit::selected::SceneGeometryPlanStorage<'a, O, D>, StoreRuntimeError<D>>
+) -> Result<RetainedStorage<Vec<T>>, StoreRuntimeError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
     D: Copy + std::fmt::Debug + Send + Sync + 'static,
 {
-    let replacements = replacements
-        .map(|replacement| replacement.admit(execution, dimension))
-        .collect::<Result<Vec<_>, _>>()?;
-    super::super::edit::selected::SceneGeometryPlanStorage::try_new(
-        execution,
-        dimension,
-        replacements.into_iter(),
-    )
+    let plan = CapacityPlan::for_type::<T>(0, 0, input.len())
+        .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
+    let bytes = plan
+        .envelope_delta_bytes()
+        .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
+    let mut reservation = execution.reserve_retained(dimension, bytes)?;
+    let mut values = Vec::new();
+    if values
+        .try_reserve_exact(plan.allocator_additional())
+        .is_err()
+    {
+        reservation.release_storage(values);
+        return Err(StoreRuntimeError::AllocationFailed);
+    }
+    let actual = match plan.finish(0, values.capacity()) {
+        Ok(actual) => actual,
+        Err(cause) => {
+            reservation.release_storage(values);
+            return Err(StoreRuntimeError::Plan(cause.into()));
+        }
+    };
+    if let Err(cause) = execution.resize(&mut reservation, actual) {
+        reservation.release_storage(values);
+        return Err(cause);
+    }
+    values.extend_from_slice(input);
+    Ok(reservation.bind_storage(values))
+}
+
+fn admit_vector<const N: usize, O, PP, U, D>(
+    values: VectorValues<'_, N>,
+    execution: &mut StoreActionExecution<'_, O, PP, U, D>,
+    dimension: usize,
+) -> Result<SceneGeneratedVectorBuffer<N>, StoreRuntimeError<D>>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + std::fmt::Debug + Send + Sync + 'static,
+{
+    Ok(match values {
+        VectorValues::F32(values) => {
+            SceneGeneratedVectorBuffer::from_f32(admit_slice(values, execution, dimension)?)
+        }
+        VectorValues::F64(values) => {
+            SceneGeneratedVectorBuffer::from_f64(admit_slice(values, execution, dimension)?)
+        }
+    })
+}
+
+pub(in crate::canonical_scene::store) fn capture_geometry_fixtures<'a, O, PP, U, D>(
+    execution: &mut StoreActionExecution<'_, O, PP, U, D>,
+    dimension: usize,
+    mut replacements: impl Iterator<Item = GeometryReplacementFixture<'a>>,
+) -> Result<SceneGeometryPlanStorage<O, D>, StoreRuntimeError<D>>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + std::fmt::Debug + Send + Sync + 'static,
+{
+    SceneGeometryPlanStorage::try_collect(execution, dimension, |execution| {
+        replacements
+            .next()
+            .map(|replacement| replacement.admit(execution, dimension))
+            .transpose()
+    })
 }
 
 pub(in crate::canonical_scene::store) fn geometry_fixture_rows<'a>(
     operation: &mut FixtureOperation,
     replacements: impl Iterator<Item = GeometryReplacementFixture<'a>>,
-) -> Vec<SelectionRow<'a>> {
+) -> Vec<SelectionRow> {
     operation
         .with_action_execution(|execution| {
             replacements

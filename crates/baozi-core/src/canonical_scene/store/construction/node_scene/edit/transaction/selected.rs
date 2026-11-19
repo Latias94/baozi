@@ -9,20 +9,16 @@ use crate::canonical_scene::store::typed_storage::edit::selected::{
 };
 
 pub use crate::canonical_scene::store::typed_storage::edit::selected::{
-    GeometryFieldEffects, SceneGeometryPlanStorage, SceneGeometryReplacement, SceneTriangleOrigins,
+    GeometryFieldEffects, SceneGeometryPlanStorage, SceneGeometryReplacement,
+    SceneTriangleOriginBuffers, SceneTriangleOrigins,
 };
 pub(in crate::canonical_scene::store) use crate::canonical_scene::store::typed_storage::edit::selected::SceneGeometryPlanScratch;
 
-pub(super) fn plan<
-    'a,
-    'input: 'a,
-    D: Copy,
-    C: TypedStorageBuildControl<Error = StoreRuntimeError<D>>,
->(
+pub(super) fn plan<'a, D: Copy, C: TypedStorageBuildControl<Error = StoreRuntimeError<D>>>(
     input: &'a ValidatedScene,
-    scratch: SceneGeometryPlanScratch<'a, 'input>,
+    scratch: SceneGeometryPlanScratch<'a>,
     control: &mut C,
-) -> Result<BoundSelectedGeometryEdit<'a, 'input>, SceneEditRejection<D>> {
+) -> Result<BoundSelectedGeometryEdit<'a>, SceneEditRejection<D>> {
     let source = input.as_node_scene();
     let geometry = GeometrySelectionPlan::try_new(
         source.read_geometry(),

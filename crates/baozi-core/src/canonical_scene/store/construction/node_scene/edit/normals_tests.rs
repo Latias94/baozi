@@ -304,10 +304,10 @@ fn source_scene_with_reservation(
     )
 }
 
-fn selected_profile_plan<'input>(
+fn selected_profile_plan(
     input: &SceneStorage,
-    edits: &[SceneGeometryReplacement<'input>],
-    rows: &mut Vec<SelectionRow<'input>>,
+    edits: &[SceneGeometryReplacement<'_>],
+    rows: &mut Vec<SelectionRow>,
 ) -> ProfileValidationFacts {
     let mut operation = fixtures::fixture_operation();
     *rows = geometry_fixture_rows(&mut operation, edits.iter().copied());
@@ -539,8 +539,8 @@ struct ProfileValidationFacts {
     output_counts: crate::canonical_scene::store::production::ProfileOwnerCounts,
     rewrites_payloads: bool,
 }
-impl From<NodeSceneEditProfilePlan<'_, '_, '_>> for ProfileValidationFacts {
-    fn from(plan: NodeSceneEditProfilePlan<'_, '_, '_>) -> Self {
+impl From<NodeSceneEditProfilePlan<'_, '_>> for ProfileValidationFacts {
+    fn from(plan: NodeSceneEditProfilePlan<'_, '_>) -> Self {
         Self {
             output_counts: plan.output_counts,
             rewrites_payloads: plan

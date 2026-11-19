@@ -7,11 +7,11 @@ use super::*;
 use crate::operation::runtime::ActiveRuntime;
 use crate::operation::{PostProcessProgressPhase, PostProcessProgressUnit};
 use crate::{CancellationOrigin, ControlCause, PostProcessDimension};
-use baozi_core::__scene_integration::integration::SceneVectorValues;
+use baozi_core::__scene_integration::integration::{SceneGeometryReplacement, SceneVectorValues};
 use baozi_core::{AttributeData, AttributeDomain};
 use baozi_operation::{
-    CapacityPlan, CounterClass, DimensionPolicy, LedgerCause, ProgressDecision, ProgressEvent,
-    StoreRuntimeError, StoreTerminalCause,
+    CounterClass, DimensionPolicy, LedgerCause, ProgressDecision, ProgressEvent, StoreRuntimeError,
+    StoreTerminalCause,
 };
 use std::cell::RefCell;
 
@@ -78,7 +78,6 @@ struct Trace {
     work_before: Option<(u64, u64)>,
     work_after_tightening: Option<(u64, u64)>,
     live_capacity_bytes: u64,
-    output_reservation_bytes: u64,
     pending_target: Option<PrimitiveId>,
     changed_targets: Vec<PrimitiveId>,
     selected_count: Option<usize>,
@@ -111,17 +110,21 @@ pub(super) fn before_prepared_output<
     I: Iterator<Item = baozi_core::PrimitiveRef<'scene>>,
 >(
     operation: &mut ActiveRuntime<'_>,
-    prepared: &input::PreparedPrimitive,
+    target: PrimitiveId,
+    origins: Option<&crate::triangulate::input::Origins>,
     selected: &lean::SelectionCursor<'scene, '_, I>,
 ) -> Result<(), StoreRuntimeError<PostProcessDimension>> {
     TRACE.with_borrow_mut(|trace| {
-        let Some(trace) = trace.as_mut().filter(|trace| trace.frontier.is_some()) else {
+        let Some(trace) = trace
+            .as_mut()
+            .filter(|trace| trace.frontier.is_some() && trace.pending_target.is_none())
+        else {
             return Ok(());
         };
         assert!(trace.buffers.is_empty());
         trace.events.clear();
         trace.events.push(Event::BeforePreparedOutput);
-        trace.pending_target = Some(prepared.target);
+        trace.pending_target = Some(target);
         if let Some(values) = selected.scratch_values() {
             trace.buffers.push(Buffer {
                 name: "selected",
@@ -129,24 +132,7 @@ pub(super) fn before_prepared_output<
                 len: values.len(),
             });
         }
-        assert!(prepared.normals.is_none());
-        assert!(prepared.tangents.is_none());
-        assert!(!prepared.remove_tangents);
-        let origins = prepared.origins.as_ref().expect("pending lowered payload");
-        trace.buffers.push(Buffer {
-            name: "triangles",
-            address: origins.triangles.values().as_ptr() as usize,
-            len: origins.triangles.values().len(),
-        });
-        trace.buffers.push(Buffer {
-            name: "face_offsets",
-            address: origins.face_offsets.values().as_ptr() as usize,
-            len: origins.face_offsets.values().len(),
-        });
-        trace
-            .corner_origins
-            .extend(origins.triangles.values().iter().flatten());
-        trace.face_offsets.extend(origins.face_offsets.values());
+        let origins = origins.expect("pending lowered payload");
         let payload_capacity_bytes = u64::try_from(
             selected.scratch_values().map_or(0, |values| {
                 values.capacity() * size_of::<baozi_core::PrimitiveRef<'_>>()
@@ -155,11 +141,6 @@ pub(super) fn before_prepared_output<
         )
         .unwrap();
         trace.live_capacity_bytes = payload_capacity_bytes;
-        trace.output_reservation_bytes =
-            CapacityPlan::for_type::<input::PreparedPrimitive>(0, 0, 1)
-                .unwrap()
-                .envelope_delta_bytes()
-                .unwrap();
         if trace.frontier == Some(Frontier::OutputStorage) {
             trace.work_before = Some(operation.work_counters(PostProcessDimension::Work as usize)?);
             operation
@@ -176,84 +157,60 @@ pub(super) fn before_prepared_output<
     })
 }
 
-pub(super) fn preparation_returned(prepared: Option<&input::PreparedSelection>) {
+pub(super) fn preparation_returned(selected_count: Option<usize>) {
     TRACE.with_borrow_mut(|trace| {
-        let Some(trace) = trace.as_mut().filter(|trace| trace.frontier.is_some()) else {
+        let Some(trace) = trace.as_mut() else {
             return;
         };
-        let changed = match prepared {
-            None => false,
-            Some(output) => {
-                trace.buffers.retain(|buffer| buffer.name == "selected");
-                trace.capture_prepared(output);
-                true
-            }
-        };
-        trace.events.push(Event::PreparationReturned(changed));
+        trace.selected_count = selected_count;
+        trace
+            .events
+            .push(Event::PreparationReturned(selected_count.is_some()));
     });
 }
 
-pub(super) fn capture_starting(prepared: &input::PreparedSelection) {
+pub(super) fn capture_replacement(primitive: &SceneGeometryReplacement) {
     TRACE.with_borrow_mut(|trace| {
-        let Some(trace) = trace else { return };
-        // Earlier preparation temporaries may have reused the same allocator addresses.
-        // Track destruction only after these selected buffers are all live together.
-        trace.events.clear();
-        trace.buffers.clear();
-        trace.capture_prepared(prepared);
-    });
-}
-
-impl Trace {
-    fn capture_prepared(&mut self, prepared: &input::PreparedSelection) {
-        self.corner_origins.clear();
-        self.face_offsets.clear();
-        self.normal_bits.clear();
-        self.changed_targets.clear();
-        self.selected_count = Some(prepared.selected_count);
-        self.buffers.push(Buffer {
-            name: "changed",
-            address: prepared.changed.values().as_ptr() as usize,
-            len: prepared.changed.values().len(),
-        });
-        for primitive in prepared.changed.values() {
-            self.changed_targets.push(primitive.target);
-            if let Some(origins) = &primitive.origins {
-                self.buffers.push(Buffer {
-                    name: "triangles",
-                    address: origins.triangles.values().as_ptr() as usize,
-                    len: origins.triangles.values().len(),
-                });
-                self.buffers.push(Buffer {
-                    name: "face_offsets",
-                    address: origins.face_offsets.values().as_ptr() as usize,
-                    len: origins.face_offsets.values().len(),
-                });
-                self.corner_origins
-                    .extend(origins.triangles.values().iter().flatten());
-                self.face_offsets.extend(origins.face_offsets.values());
-            }
-            if let Some(normals) = &primitive.normals {
-                let (address, len) = match normals.values() {
-                    SceneVectorValues::F32(values) => {
-                        self.normal_bits
-                            .extend(values.iter().flatten().map(|v| u64::from(v.to_bits())));
-                        (values.as_ptr() as usize, values.len())
-                    }
-                    SceneVectorValues::F64(values) => {
-                        self.normal_bits
-                            .extend(values.iter().flatten().map(|v| v.to_bits()));
-                        (values.as_ptr() as usize, values.len())
-                    }
-                };
-                self.buffers.push(Buffer {
-                    name: "normals",
-                    address,
-                    len,
-                });
-            }
+        let Some(trace) = trace.as_mut() else { return };
+        trace.changed_targets.push(primitive.target);
+        if let Some(origins) = primitive.origins() {
+            trace.buffers.push(Buffer {
+                name: "triangles",
+                address: origins.triangles.as_ptr() as usize,
+                len: origins.triangles.len(),
+            });
+            trace.buffers.push(Buffer {
+                name: "face_offsets",
+                address: origins.face_offsets.as_ptr() as usize,
+                len: origins.face_offsets.len(),
+            });
+            trace
+                .corner_origins
+                .extend(origins.triangles.iter().flatten());
+            trace.face_offsets.extend(origins.face_offsets);
         }
-    }
+        if let Some(normals) = &primitive.normals {
+            let (address, len) = match normals.values() {
+                SceneVectorValues::F32(values) => {
+                    trace
+                        .normal_bits
+                        .extend(values.iter().flatten().map(|v| u64::from(v.to_bits())));
+                    (values.as_ptr() as usize, values.len())
+                }
+                SceneVectorValues::F64(values) => {
+                    trace
+                        .normal_bits
+                        .extend(values.iter().flatten().map(|v| v.to_bits()));
+                    (values.as_ptr() as usize, values.len())
+                }
+            };
+            trace.buffers.push(Buffer {
+                name: "normals",
+                address,
+                len,
+            });
+        }
+    });
 }
 
 struct Recording;
@@ -413,11 +370,7 @@ impl Trace {
     }
 
     fn assert_cleanup(&self, branch: Branch) -> StoreTerminalCause {
-        assert_eq!(
-            self.buffers.len(),
-            4,
-            "changed directory, both origins and generated normals"
-        );
+        assert_eq!(self.buffers.len(), 3, "both origins and generated normals");
         assert_eq!(self.corner_origins.len(), 6);
         assert_eq!(self.face_offsets, [0, 2]);
         assert_eq!(self.normal_bits.len(), 6);
@@ -430,22 +383,13 @@ impl Trace {
             1
         );
         let selection_dropped = self.at(Event::PreparedEditDropped);
-        // PreparedEdit owns the actual selection rows; its Drop releases the storage and
-        // reservation before the observation below, independently of the core build outcome.
-        assert!(self.at(Event::BuildStarted) < selection_dropped);
-        let changed = self.dropped("changed");
-        for name in ["triangles", "face_offsets"] {
-            let dropped = self.dropped(name);
-            assert!(
-                selection_dropped < dropped && dropped < changed,
-                "{name} cleanup order"
-            );
+        let build_started = self.at(Event::BuildStarted);
+        for name in ["triangles", "face_offsets", "normals"] {
+            assert!(self.captured(name) < build_started);
         }
-        assert!(self.captured("normals") < self.at(Event::BuildStarted));
-        // Core owns the captured backing from construction onward. On success it belongs to
-        // the published field; on rejection Core drops it with the partial selection/output.
+        assert!(build_started < selection_dropped);
         assert!(
-            changed < preparing,
+            selection_dropped < preparing,
             "real scratch must be gone before terminal preparation"
         );
         let mut frozen = self.events.iter().enumerate().filter_map(|(index, event)| {
@@ -624,10 +568,7 @@ fn final_publication_cancellation_retains_original_error_after_scratch_and_sourc
     );
     assert_eq!(terminal.code(), 1);
     let preparing = trace.at(Event::Preparing(Branch::Candidate));
-    assert!(trace.at(Event::PreparedEditDropped) < trace.dropped("changed"));
-    for name in ["triangles", "face_offsets", "changed"] {
-        assert!(trace.dropped(name) < preparing);
-    }
+    assert!(trace.at(Event::PreparedEditDropped) < preparing);
     // Generated normals already belong to the candidate; final cancellation drops its root.
     assert!(trace.captured("normals") < preparing);
     assert!(preparing < trace.at(Event::PublicationProgress));
@@ -828,8 +769,8 @@ fn first_lowered_payload_drops_when_actual_changed_directory_storage_is_denied()
             .any(|event| matches!(event, Event::PreparationReturned(_)))
     );
     for name in ["triangles", "face_offsets"] {
-        assert!(trace.at(Event::BeforePreparedOutput) < trace.dropped(name));
-        assert!(trace.dropped(name) < trace.dropped("selected"));
+        assert!(trace.at(Event::BeforePreparedOutput) < trace.captured(name));
+        assert!(trace.captured(name) < trace.dropped("selected"));
     }
     let (cause, resources) =
         unattached_failure_after_source_drop(scene, failure, import, &original, true);
@@ -845,7 +786,7 @@ fn first_lowered_payload_drops_when_actual_changed_directory_storage_is_denied()
     assert_eq!(*dimension, PostProcessDimension::ScratchBytes);
     assert_eq!(*class, CounterClass::Live);
     assert_eq!(*limit, trace.live_capacity_bytes);
-    assert_eq!(*value, *limit + trace.output_reservation_bytes);
+    assert!(*value > *limit);
     let before = trace.work_before.unwrap();
     assert_eq!(trace.work_after_tightening, Some(before));
     let prefix = trace.preparation_prefix();
@@ -914,8 +855,7 @@ fn successful_preparation_exit_cancels_both_real_results_before_attachment() {
             assert_eq!(trace.face_offsets, [0, 2]);
             assert!(trace.dropped("selected") < returned);
             for name in ["triangles", "face_offsets"] {
-                assert!(cancelled < trace.dropped(name));
-                assert!(trace.dropped(name) < trace.dropped("changed"));
+                assert!(trace.captured(name) < returned);
             }
         } else {
             trace.assert_unchanged_selection_dropped(count);

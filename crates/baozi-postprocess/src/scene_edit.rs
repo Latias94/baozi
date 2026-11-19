@@ -17,9 +17,8 @@ use baozi_operation::{
     StoreTerminalCause,
 };
 
-pub(crate) struct PreparedEdit<'a> {
+pub(crate) struct PreparedEdit {
     pub(crate) selection: baozi_core::__scene_integration::integration::SceneGeometryPlanStorage<
-        'a,
         PostProcessOwner,
         PostProcessDimension,
     >,
@@ -92,7 +91,7 @@ type EditResult<E> = Result<EditTerminal<E>, EditFailure>;
 )]
 pub(crate) fn build_changed(
     transaction: &mut DirectEditTransaction<'_>,
-    data: PreparedEdit<'_>,
+    data: PreparedEdit,
 ) -> Result<Option<SceneGeometryEditCandidate>, SceneEditRejection<PostProcessDimension>> {
     #[cfg(test)]
     cleanup_tests::record(Event::BuildStarted);
@@ -534,7 +533,7 @@ mod error_tests {
     #[test]
     fn topology_report_storage_rejection_keeps_the_original_scene_and_completed_usage() {
         use baozi_core::__scene_integration::integration::{
-            SceneGeometryPlanStorage, SceneGeometryReplacement, SceneTriangleOrigins,
+            SceneGeometryPlanStorage, SceneGeometryReplacement, SceneTriangleOriginBuffers,
         };
         use baozi_operation::{CounterClass, DimensionPolicy, LedgerCause};
 
@@ -555,23 +554,27 @@ mod error_tests {
                 crate::PostProcessControl::default().into_runtime(),
             )
             .unwrap();
-        let replacements = [SceneGeometryReplacement {
-            origins: Some(SceneTriangleOrigins {
-                triangles: &[[0, 1, 2], [0, 2, 3]],
-                face_offsets: &[0, 2],
-            }),
-            ..SceneGeometryReplacement::new(target)
-        }];
         let selection = transaction
             .with_action_execution(|_, runtime| {
                 runtime.tighten_dimension_policy(
                     PostProcessDimension::OutcomeEvidence as usize,
                     DimensionPolicy::reservable_bytes(0, 0, 0),
                 )?;
-                SceneGeometryPlanStorage::try_new(
+                let mut triangles = crate::operation::runtime::ScratchVec::new(runtime, 2)?;
+                triangles.values_mut().extend([[0, 1, 2], [0, 2, 3]]);
+                let mut face_offsets = crate::operation::runtime::ScratchVec::new(runtime, 2)?;
+                face_offsets.values_mut().extend([0, 2]);
+                let mut replacement = Some(SceneGeometryReplacement {
+                    origins: Some(SceneTriangleOriginBuffers {
+                        triangles: triangles.into_storage(),
+                        face_offsets: face_offsets.into_storage(),
+                    }),
+                    ..SceneGeometryReplacement::new(target)
+                });
+                SceneGeometryPlanStorage::try_collect(
                     runtime,
                     PostProcessDimension::ScratchBytes as usize,
-                    replacements.into_iter(),
+                    |_| Ok::<_, StoreRuntimeError<_>>(replacement.take()),
                 )
             })
             .unwrap();

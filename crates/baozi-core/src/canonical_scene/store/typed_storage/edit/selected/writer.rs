@@ -10,7 +10,7 @@ use super::super::super::indices::{
 use super::*;
 
 pub(super) fn retain_fields<O, PP, U, D>(
-    plan: &mut GeometrySelectionPlan<'_, '_>,
+    plan: &mut GeometrySelectionPlan<'_>,
     index: usize,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
 ) -> Result<PrimitiveFieldChanges, GeometryEditBuildError<D>>
@@ -115,7 +115,7 @@ where
         _ => None,
     };
     let mut row = source.view();
-    let topology = if let Some(origins) = edit.origins {
+    let topology = if let Some(origins) = edit.origins() {
         let count = origins
             .triangles
             .len()
@@ -182,7 +182,7 @@ where
     fn write_primary(
         mut self,
         source: &StoredAttributeBlock,
-        edit: &mut SceneGeometryReplacement<'_>,
+        edit: &mut SceneGeometryReplacement,
     ) -> EditResult<(), StoreRuntimeError<D>> {
         for attribute in AttributeOutputs::new(source.attributes(), edit) {
             self.attribute(source, attribute, edit)?;
@@ -194,7 +194,7 @@ where
         &mut self,
         source: &StoredAttributeBlock,
         attribute: AttributeOutput<'_>,
-        edit: &mut SceneGeometryReplacement<'_>,
+        edit: &mut SceneGeometryReplacement,
     ) -> EditResult<(), StoreRuntimeError<D>> {
         let attribute = match attribute {
             AttributeOutput::Source(attribute) => {
@@ -316,7 +316,7 @@ where
 
 fn retain_secondary<O, PP, U, D>(
     source: &StoredAttributeBlock,
-    edit: &mut SceneGeometryReplacement<'_>,
+    edit: &mut SceneGeometryReplacement,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
 ) -> Result<Vec<StoredAttribute>, StoreRuntimeError<D>>
 where

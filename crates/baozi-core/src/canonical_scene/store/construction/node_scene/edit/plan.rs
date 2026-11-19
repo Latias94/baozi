@@ -7,11 +7,11 @@ use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelect
 use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
 
 /// Every immutable cardinality needed to plan later operation-owned materialization.
-pub(super) fn profile_plan<'view, 'scene, 'input, D>(
+pub(super) fn profile_plan<'view, 'scene, D>(
     input: &SceneStorage,
-    targets: ProfileEditTargets<'view, 'scene, 'input>,
+    targets: ProfileEditTargets<'view, 'scene>,
     poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
-) -> Result<NodeSceneEditProfilePlan<'view, 'scene, 'input>, NodeSceneEditPlanError<D>> {
+) -> Result<NodeSceneEditProfilePlan<'view, 'scene>, NodeSceneEditPlanError<D>> {
     let output = SceneEvidenceCounts::from_tables(&input.tables).ok_or(
         NodeSceneEditPlanError::InvalidSource {
             reason: "source Scene lengths exceed the canonical count domain",
@@ -20,15 +20,15 @@ pub(super) fn profile_plan<'view, 'scene, 'input, D>(
     NodeSceneEditProfilePlan::try_new(input, targets, output, poll)
 }
 
-pub(super) struct BoundSelectedGeometryEdit<'scene, 'input> {
+pub(super) struct BoundSelectedGeometryEdit<'scene> {
     pub(super) input: &'scene SceneStorage,
-    pub(super) geometry: GeometrySelectionPlan<'scene, 'input>,
+    pub(super) geometry: GeometrySelectionPlan<'scene>,
 }
 
 pub(super) struct BoundSpaceEdit<'scene> {
     pub(super) input: &'scene SceneStorage,
     pub(super) space: SceneSpacePlan<'scene>,
-    pub(super) profile: NodeSceneEditProfilePlan<'scene, 'scene, 'scene>,
+    pub(super) profile: NodeSceneEditProfilePlan<'scene, 'scene>,
 }
 
 impl<'scene> BoundSpaceEdit<'scene> {

@@ -836,10 +836,11 @@ fn selection_scratch_observes_entry_reservation_and_exit_control_before_returnin
         let entered = std::cell::Cell::new(false);
         let result = operation.with_action_execution(|_, runtime| {
             entered.set(true);
-            SceneGeometryPlanStorage::try_new(
+            let mut replacements = (0..count).map(|_| SceneGeometryReplacement::new(target));
+            SceneGeometryPlanStorage::try_collect(
                 runtime,
                 PostProcessDimension::ScratchBytes as usize,
-                (0..count).map(|_| SceneGeometryReplacement::new(target)),
+                |_| Ok::<_, StoreRuntimeError<_>>(replacements.next()),
             )
         });
         match result {

@@ -15,13 +15,15 @@ pub use options::{
 };
 pub use report::{GeometryFieldEffects, GeometryPreparationReport};
 
+#[cfg(test)]
+use crate::PostProcessDimension;
 use crate::operation::runtime::REJECTION_CODE;
 use crate::scene_edit::{
     EditFailure, EditTerminal, PreparedEdit, build_changed, finish_changed, finish_no_output,
 };
 use crate::{
-    PostProcessCause, PostProcessControl, PostProcessDimension, PostProcessOperation,
-    PostProcessReport, PostProcessResourceEvidence, PostProcessRunError,
+    PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessReport,
+    PostProcessResourceEvidence, PostProcessRunError,
 };
 use baozi_core::__scene_integration::integration::SceneGeometrySelectionEvidence;
 use baozi_core::{PrimitiveId, TopologyKind, ValidatedScene};
@@ -204,7 +206,7 @@ fn prepare_unbound<'scene, I: Iterator<Item = baozi_core::PrimitiveRef<'scene>>>
     let prepared = operation.with_action_execution(|runtime| {
         let prepared = input::prepare(scene, discovery, selection, options, runtime)?;
         #[cfg(test)]
-        cleanup_tests::preparation_returned(Some(&prepared));
+        cleanup_tests::preparation_returned(Some(prepared.selected_count));
         Ok::<_, PostProcessCause>(prepared)
     });
     Ok((operation, prepared))
@@ -268,43 +270,21 @@ fn execute_prepared(
 ) -> Result<EditTerminal<SceneGeometrySelectionEvidence>, EditFailure> {
     let mut transaction =
         crate::operation::runtime::DirectEditTransaction::from_operation(source, operation);
-    let mut prepared = match prepared {
+    let prepared = match prepared {
         Ok(prepared) => prepared,
         Err(cause) => {
             return finish_no_output(transaction, Some((REJECTION_CODE, cause)), invocation_error);
         }
     };
-    #[cfg(test)]
-    cleanup_tests::capture_starting(&prepared);
-    let candidate = {
-        let selection = transaction.with_action_execution(|_, runtime| {
-            baozi_core::__scene_integration::integration::SceneGeometryPlanStorage::try_new(
-                runtime,
-                PostProcessDimension::ScratchBytes as usize,
-                prepared.replacements(),
-            )
-        });
-        match selection {
-            Ok(selection) => build_changed(
-                &mut transaction,
-                PreparedEdit {
-                    selection,
-                    limits: baozi_core::SceneValidationLimits::default()
-                        .with_max_work(options.budgets.max_work_actions)
-                        .with_max_scratch_bytes(options.budgets.storage_bytes),
-                },
-            ),
-            Err(cause) => {
-                drop(prepared);
-                return finish_no_output(
-                    transaction,
-                    Some((REJECTION_CODE, cause.into())),
-                    invocation_error,
-                );
-            }
-        }
-    };
-    drop(prepared);
+    let candidate = build_changed(
+        &mut transaction,
+        PreparedEdit {
+            selection: prepared.changed,
+            limits: baozi_core::SceneValidationLimits::default()
+                .with_max_work(options.budgets.max_work_actions)
+                .with_max_scratch_bytes(options.budgets.storage_bytes),
+        },
+    );
     let candidate = match candidate {
         Ok(Some(candidate)) => Ok(candidate),
         Ok(None) => return finish_no_output(transaction, None, invocation_error),

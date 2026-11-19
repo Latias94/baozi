@@ -90,13 +90,14 @@ mod tests {
     use super::selected::tests::EMPTY_DEFORMATION;
     use super::selected::{
         GeometrySelectionPlan, GeometrySelectionPlanError, SceneGeometryPlanScratch,
-        SceneGeometryReplacement, SceneTriangleOrigins, SelectionRow,
+        SceneTriangleOrigins,
     };
     use super::*;
     use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
     use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-        GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation,
-        geometry_facts,
+        GeometryFixtureData, GeometryFixtures,
+        GeometryReplacementFixture as SceneGeometryReplacement, finish_geometry_edit,
+        fixture_operation, geometry_facts, geometry_fixture_rows,
     };
     use crate::canonical_scene::store::typed_storage::tests::{
         relation_appearance, relation_nodes,
@@ -327,7 +328,7 @@ mod tests {
         let mut edit = SceneGeometryReplacement::new(target());
         edit.origins = Some(origins());
         let generation = edit.target.generation();
-        let mut rows = [SelectionRow::for_test(edit)];
+        let mut rows = geometry_fixture_rows(&mut operation, std::iter::once(edit));
         let mut plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
@@ -343,6 +344,7 @@ mod tests {
             })
             .unwrap();
         let source_facts = geometry_facts(&source);
+        drop(rows);
         let output = finish_geometry_edit(operation, source.data, output);
         let source = source_facts;
         let output = &output;
@@ -549,7 +551,7 @@ mod tests {
             let mut edit = SceneGeometryReplacement::new(target());
             edit.origins = Some(origins());
             let generation = edit.target.generation();
-            let mut rows = [SelectionRow::for_test(edit)];
+            let mut rows = geometry_fixture_rows(&mut operation, std::iter::once(edit));
             let mut plan = GeometrySelectionPlan::try_new(
                 &source,
                 &EMPTY_DEFORMATION,
@@ -565,6 +567,7 @@ mod tests {
                 })
                 .unwrap();
             let source_facts = geometry_facts(&source);
+            drop(rows);
             let output = finish_geometry_edit(operation, source.data, output);
             let source = source_facts;
             let output = &output;
@@ -647,7 +650,8 @@ mod tests {
         let mut edit = SceneGeometryReplacement::new(target());
         edit.origins = Some(origins());
         let generation = edit.target.generation();
-        let mut rows = [SelectionRow::for_test(edit)];
+        let mut operation = fixture_operation();
+        let mut rows = geometry_fixture_rows(&mut operation, std::iter::once(edit));
         let mut planned = false;
         let allocations = allocation_counter::measure(|| {
             planned = GeometrySelectionPlan::try_new(
@@ -673,7 +677,7 @@ mod tests {
                 face_offsets: &FACE_OFFSETS,
             });
             let generation = edit.target.generation();
-            let mut rows = [SelectionRow::for_test(edit)];
+            let mut rows = geometry_fixture_rows(&mut operation, std::iter::once(edit));
             assert!(matches!(
                 GeometrySelectionPlan::try_new(
                     &source,
@@ -694,7 +698,7 @@ mod tests {
                 face_offsets: &offsets,
             });
             let generation = edit.target.generation();
-            let mut rows = [SelectionRow::for_test(edit)];
+            let mut rows = geometry_fixture_rows(&mut operation, std::iter::once(edit));
             assert!(matches!(
                 GeometrySelectionPlan::try_new(
                     &source,
@@ -794,7 +798,7 @@ mod tests {
             face_offsets: &offsets,
         });
         let generation = edit.target.generation();
-        let mut rows = [SelectionRow::for_test(edit)];
+        let mut rows = geometry_fixture_rows(&mut operation, std::iter::once(edit));
         let mut plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
@@ -810,6 +814,7 @@ mod tests {
             })
             .unwrap();
         let source_facts = geometry_facts(&source);
+        drop(rows);
         let output = finish_geometry_edit(operation, source.data, output);
         let source = source_facts;
         let output = &output;
