@@ -48,6 +48,15 @@ than automatic implementation.
 
 **Implemented library follow-up — 2026-11-19**
 
+The subsequent [ASCII STL attribution](../reviews/2026-11-19-ascii-stl-token-cost.md)
+locates 22.65%/23.58% of warm exclusive CPU samples in the visible admission
+specialization and 13.86%/12.87% in token-helper self work. A complete three-file
+inline-token trial passes 84 STL tests and strict checks but has zero stable
+elapsed gains/regressions in two reversed ASCII comparisons. Its exact owned
+patch is withdrawn; production remains `6a9ba55f`. Source-counter necessity is
+a separate bounded question, with no shared-contract retirement selected yet.
+These diagnostic observations do not replace the complete authority below.
+
 **Current complete source authority:** The
 [owned dense geometry handoff](../reviews/2026-11-19-owned-dense-geometry-authoring.md)
 moves completed ASCII STL Position/Face Normal and compact OBJ Position backing
