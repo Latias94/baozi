@@ -24,10 +24,9 @@ pub(in crate::canonical_scene::store) struct ProfileStorage {
     pub(in crate::canonical_scene::store) metadata: MetadataPayloads,
 }
 
-/// Source facts remain in the Scene while edits stage only changed current descriptors/pools.
-#[derive(Default)]
+/// A selected edit replaces the descriptors and may also compact their payload pools.
 pub(in crate::canonical_scene::store) struct ProfileChanges {
-    pub(in crate::canonical_scene::store) state: Option<ProfileState>,
+    pub(in crate::canonical_scene::store) state: ProfileState,
     pub(in crate::canonical_scene::store) metadata: Option<MetadataPayloads>,
 }
 

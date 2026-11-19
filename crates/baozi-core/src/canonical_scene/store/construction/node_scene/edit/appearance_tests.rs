@@ -184,7 +184,7 @@ fn changed_lengths_replace_rows_and_preserve_exact_payload_backing_and_relations
     .unwrap();
     assert!(space.appearance().changes_storage());
     assert_eq!(space.appearance().name_bytes(), 0);
-    let plan = space_profile_facts(input.as_node_scene(), double_lengths());
+    let sources = scene_tables(&input).profile.sources.sources.as_ptr();
     let rows = scene_tables(&input).appearance.rows.materials.as_ptr();
     let payload = scene_tables(&input)
         .appearance
@@ -205,7 +205,10 @@ fn changed_lengths_replace_rows_and_preserve_exact_payload_backing_and_relations
     );
     assert_eq!(appearance.rows.bindings[0].strength.get(), -4.0);
     assert_appearance_relations(appearance);
-    assert_valid_profile(scene_tables(&input), plan);
+    assert_eq!(
+        scene_tables(&input).profile.sources.sources.as_ptr(),
+        sources
+    );
     assert_eq!(
         scene_tables(&input).appearance.payloads.image_bytes,
         [0xde, 0xad, 0xbe, 0xef]

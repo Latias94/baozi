@@ -449,12 +449,13 @@ unchanged, including dense/sparse encoding and scalar bits.
 
 The concrete attribute mapping inserts a new Normal in canonical semantic order, maps a replacement
 to the old Normal, removes a deleted Tangent, and remaps only local owners in the edited primitive.
-Profile owners come from the final typed Scene layout. Generated Normal descriptors have no invented
-source origin. Surviving declarations retain their direct source references and metadata descriptors
-follow the actual owner mapping. Pure reindexing retains the unchanged metadata payload owner in the
-Scene; actual deletion compacts surviving
-pools under separately admitted storage and work. Removed metadata entry counts describe real
-deleted descriptors.
+Fresh Scene construction admits Profile owners against the final typed tables. A selected edit
+checks the changed attribute slots and retains already admitted owners for other fields and entities.
+Generated Normal descriptors have no invented source origin. Surviving declarations retain their
+direct source references and metadata descriptors follow the actual owner mapping. Pure reindexing
+retains the metadata payload owner in the Scene. Actual deletion compacts surviving pools under
+separately admitted storage and work. Removed metadata entry counts describe real deleted
+descriptors.
 
 Postprocess moves generated values with their original scratch admission into the consuming
 selection. The selected writer qualifies those actual values and destination relations, then adopts
@@ -556,9 +557,9 @@ Quaternion signs, zero/nonunit derivatives, names, f64 times/rates, source order
 influence rows, and morph weights are preserved.
 
 Unchanged deformation and animation bits leave their complete retained owners in the Scene. Complete
-numeric preflight still visits relevant payloads before output admission. Space retains the exact
-Profile owners in place and preserves their references through the same closed constructor, without lineage
-selection or profile-state replay.
+numeric preflight still visits relevant payloads before output admission. Space conversion retains
+the exact Profile owners in place. Its edit candidate carries only the domains the conversion can
+replace.
 
 Camera/light intrinsic reference axes compose as `B' = Q B`, including reflections. Camera
 clipping distances and orthographic half-extents, and finite light ranges, scale with units.

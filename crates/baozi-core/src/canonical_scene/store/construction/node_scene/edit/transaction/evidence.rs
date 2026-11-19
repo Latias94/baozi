@@ -33,28 +33,16 @@ impl SelectionFacts {
         output: &SelectedSceneChanges,
         reconstruction_work_items: u64,
     ) -> Option<Self> {
+        let source_metadata = input.tables.profile.state.metadata_entries.len();
+        let output_metadata = output.profile.as_ref().map_or(source_metadata, |profile| {
+            profile.state.metadata_entries.len()
+        });
         Some(Self {
             field_effects: plan.field_effects(),
             reconstruction_work_items,
             reconstructed_primitive_count: u32::try_from(plan.reconstructed_primitive_count())
                 .ok()?,
-            removed_metadata: u32::try_from(
-                input
-                    .tables
-                    .profile
-                    .state
-                    .metadata_entries
-                    .len()
-                    .checked_sub(
-                        output
-                            .profile
-                            .state
-                            .as_ref()
-                            .map(|state| state.metadata_entries.len())
-                            .unwrap_or_else(|| input.tables.profile.state.metadata_entries.len()),
-                    )?,
-            )
-            .ok()?,
+            removed_metadata: u32::try_from(source_metadata.checked_sub(output_metadata)?).ok()?,
         })
     }
 }

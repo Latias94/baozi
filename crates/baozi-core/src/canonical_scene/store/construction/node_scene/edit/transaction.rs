@@ -19,7 +19,7 @@ pub use space::SceneSpaceConversionIssue;
 use std::fmt::Debug;
 
 use super::SceneEditCompileError;
-use super::plan::{BoundSelectedGeometryEdit, BoundSpaceEdit, NodeSceneEditPlanError};
+use super::plan::BoundSelectedGeometryEdit;
 use crate::canonical_scene::store::api::scene::ValidatedScene;
 use crate::canonical_scene::store::construction::node_scene::geometry::map_build;
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
@@ -351,21 +351,11 @@ where
                 return Ok(None);
             }
             space::check_capabilities(resolved, semantic)?;
-            let plan = SceneSpacePlan::try_new(
-                &input.as_node_scene().tables,
-                resolved.conversion,
-                semantic,
-            )
-            .map_err(map_space)?;
-            let pending = BoundSpaceEdit::try_new(input.as_node_scene(), plan, &mut || {
-                semantic
-                    .run_unit(|| ())
-                    .map_err(StoreRuntimeError::from)
-                    .map_err(NodeSceneEditPlanError::from)
-            })
-            .map_err(map_plan)?;
+            let source = &input.as_node_scene().tables;
+            let plan = SceneSpacePlan::try_new(source, resolved.conversion, semantic)
+                .map_err(map_space)?;
             let changes = semantic.with_output_storage(|storage| {
-                super::graph::construct_space_edit(storage, &pending)
+                super::graph::construct_space_edit(storage, &source.spatial.space, &plan)
             })?;
             Ok(Some(SceneSpaceEditCandidate {
                 changes,
@@ -504,14 +494,6 @@ impl<D> SceneEditRejection<D> {
             Self::Runtime(StoreRuntimeError::Control(cause)) => Some(cause),
             _ => None,
         }
-    }
-}
-
-pub(super) fn map_plan<D>(cause: NodeSceneEditPlanError<D>) -> SceneEditRejection<D> {
-    match cause {
-        NodeSceneEditPlanError::Runtime(cause) => cause.into(),
-        NodeSceneEditPlanError::ValidationPlan(cause) => StoreRuntimeError::Plan(cause).into(),
-        NodeSceneEditPlanError::InvalidSource { .. } => SceneEditCompileError::InvalidSource.into(),
     }
 }
 

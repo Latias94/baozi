@@ -48,8 +48,6 @@ pub(in crate::canonical_scene::store) struct SceneTableChanges {
     pub(in crate::canonical_scene::store) animation: Option<animation::AnimationStorage>,
     pub(in crate::canonical_scene::store) geometry: GeometryChanges,
     pub(in crate::canonical_scene::store) appearance_rows: Option<appearance::AppearanceRows>,
-    pub(in crate::canonical_scene::store) profile_state: Option<profile::ProfileState>,
-    pub(in crate::canonical_scene::store) profile_metadata: Option<profile::MetadataPayloads>,
 }
 
 impl SceneTableChanges {
@@ -73,19 +71,13 @@ impl SceneTableChanges {
             appearance_rows: self
                 .appearance_rows
                 .map(|owner| std::mem::replace(&mut tables.appearance.rows, owner)),
-            profile_state: self
-                .profile_state
-                .map(|owner| std::mem::replace(&mut tables.profile.state, owner)),
-            profile_metadata: self
-                .profile_metadata
-                .map(|owner| std::mem::replace(&mut tables.profile.metadata, owner)),
         }
     }
 }
 
 pub(in crate::canonical_scene::store) struct SelectedSceneChanges {
     pub(in crate::canonical_scene::store) geometry: GeometryChanges,
-    pub(in crate::canonical_scene::store) profile: profile::ProfileChanges,
+    pub(in crate::canonical_scene::store) profile: Option<profile::ProfileChanges>,
 }
 
 impl SelectedSceneChanges {
@@ -93,16 +85,12 @@ impl SelectedSceneChanges {
     pub(in crate::canonical_scene::store) fn commit(self, tables: &mut SceneTables) -> Self {
         Self {
             geometry: self.geometry.commit(&mut tables.geometry),
-            profile: profile::ProfileChanges {
-                state: self
-                    .profile
-                    .state
-                    .map(|owner| std::mem::replace(&mut tables.profile.state, owner)),
-                metadata: self
-                    .profile
+            profile: self.profile.map(|profile| profile::ProfileChanges {
+                state: std::mem::replace(&mut tables.profile.state, profile.state),
+                metadata: profile
                     .metadata
                     .map(|owner| std::mem::replace(&mut tables.profile.metadata, owner)),
-            },
+            }),
         }
     }
 }

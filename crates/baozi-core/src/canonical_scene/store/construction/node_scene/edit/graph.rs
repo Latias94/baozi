@@ -6,13 +6,13 @@ use baozi_operation::__retained_store_integration::authority::{
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
 use super::super::geometry::map_storage_build;
-use super::plan::{
-    BoundSelectedGeometryEdit, BoundSpaceEdit, NodeSceneEditPlanError, profile_plan,
-};
-use super::profile::{ProfileEditTargets, retain_edited_profile};
-use super::transaction::{SceneEditRejection, map_plan};
+use super::plan::BoundSelectedGeometryEdit;
+use super::profile::ProfileStateRewrite;
+use super::transaction::SceneEditRejection;
 use crate::canonical_scene::store::typed_storage::edit::GeometryEditBuildError;
+use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
 use crate::canonical_scene::store::typed_storage::{SceneTableChanges, SelectedSceneChanges};
+use crate::scene_space::SceneSpace;
 
 pub(super) fn construct_selected_edit<O, PP, U, D>(
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
@@ -25,25 +25,18 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let geometry = pending.geometry.retain(storage)?;
-    let profile = profile_plan(
-        pending.input,
-        ProfileEditTargets::Selection(&pending.geometry),
-        &mut || {
-            storage
-                .execution()
-                .run_unit(|| ())
-                .map_err(StoreRuntimeError::from)
-                .map_err(NodeSceneEditPlanError::from)
-        },
-    )
-    .map_err(map_plan)?;
-    let profile = retain_edited_profile(storage, pending.input, profile)?;
+    let source = pending.input.read_profile();
+    let rewrite = ProfileStateRewrite::plan(source, &pending.geometry, storage.execution())?;
+    let profile = rewrite
+        .map(|rewrite| rewrite.retain(storage, source))
+        .transpose()?;
     Ok(SelectedSceneChanges { geometry, profile })
 }
 
 pub(super) fn construct_space_edit<O, PP, U, D>(
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    pending: &BoundSpaceEdit<'_>,
+    space: &SceneSpace,
+    plan: &SceneSpacePlan<'_>,
 ) -> Result<SceneTableChanges, GeometryEditBuildError<D>>
 where
     O: OperationOwner,
@@ -52,7 +45,6 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let mut changes = SceneTableChanges::default();
-    let plan = &pending.space;
     let nodes = plan.nodes();
     if nodes.changes_storage() {
         changes.nodes = Some(
@@ -64,7 +56,6 @@ where
         );
     }
     changes.geometry = plan.geometry().retain(storage)?;
-    let space = &pending.input.tables.spatial.space;
     let target = plan.conversion().target();
     if space.handedness != target.handedness()
         || space.up_axis != target.up_axis()
@@ -118,8 +109,5 @@ where
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
         );
     }
-    let profile = retain_edited_profile(storage, pending.input, pending.profile)?;
-    changes.profile_state = profile.state;
-    changes.profile_metadata = profile.metadata;
     Ok(changes)
 }

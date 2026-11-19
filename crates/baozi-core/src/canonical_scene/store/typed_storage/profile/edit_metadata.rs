@@ -39,7 +39,6 @@ pub(in crate::canonical_scene::store) struct MetadataEditPlan<D> {
     input_entries: u32,
     output_entries: u32,
     removed_entries: u32,
-    changes_owners: bool,
     capacities: [CapacityPlan; 7],
 }
 
@@ -70,15 +69,12 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
         let mut output = MetadataEditCursor::new();
         let mut output_entries = 0_u32;
         let mut removed_entries = 0_u32;
-        let mut changes_owners = false;
         for entry in entries {
             control
                 .run_unit(|| {
                     let entry = *entry;
                     validate_entry_ranges(entry, payloads)?;
-                    let owner = owners.output_owner(entry.owner);
-                    changes_owners |= owner != Some(entry.owner);
-                    if owner.is_some() {
+                    if owners.output_owner(entry.owner).is_some() {
                         output.remap(entry)?;
                         output_entries = output_entries.checked_add(1)?;
                     } else {
@@ -110,7 +106,6 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
             input_entries,
             output_entries,
             removed_entries,
-            changes_owners,
             capacities: [text?, bytes?, bools?, i64s?, u64s?, f64s?, f32s?],
         })
     }
@@ -127,10 +122,6 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
 
     pub(in crate::canonical_scene::store) const fn rewrites_payloads(self) -> bool {
         self.removed_entries != 0
-    }
-
-    pub(in crate::canonical_scene::store) const fn changes_owners(self) -> bool {
-        self.changes_owners
     }
 
     pub(in crate::canonical_scene::store) const fn output_entries(self) -> u32 {

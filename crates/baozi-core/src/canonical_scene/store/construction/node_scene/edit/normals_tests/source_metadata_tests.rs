@@ -2,7 +2,7 @@ use super::*;
 use crate::canonical_scene::store::construction::node_scene::semantic::profile::NodeSceneProfileTables;
 use crate::canonical_scene::store::construction::node_scene::tests::profile_fixture;
 use crate::canonical_scene::store::production::SourceOriginAuthoring;
-use crate::space_conversion::{SpaceConversion, TargetSpace};
+use crate::space_conversion::TargetSpace;
 
 const JSON: &[u8] = br#" { "array": [1e+02, null, {"escaped":"\u0061"}] } "#;
 
@@ -88,6 +88,7 @@ fn source_scene(polygon: bool) -> NodeSceneSuccessParts {
         SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &format, locator)
     });
     let key = NamespacedName::new("test:extras").unwrap();
+    let label = NamespacedName::new("test:label").unwrap();
     let mime = ExtensionMediaType::new("application/json").unwrap();
     let value = ExtensionValueRef::Bytes {
         media_type: &mime,
@@ -95,6 +96,11 @@ fn source_scene(polygon: bool) -> NodeSceneSuccessParts {
     };
     let metadata = [
         MetadataAuthoringEntry::for_source(SourceIdentityLocalId::new(2), &key, value),
+        MetadataAuthoringEntry::new(
+            ProfileOwner::Node(NodeLocalId::new(0)),
+            &label,
+            ExtensionValueRef::String("authored node"),
+        ),
         MetadataAuthoringEntry::new(
             ProfileOwner::Attribute {
                 primitive: 0,
@@ -136,30 +142,64 @@ fn source_scene(polygon: bool) -> NodeSceneSuccessParts {
     )
 }
 
-fn assert_source_payload(scene_tables: &SceneTables, expected_entries: usize) {
+fn assert_source_payload(scene_tables: &SceneTables, keeps_tangent_metadata: bool) {
     let profile = &scene_tables.profile;
-    let entries = &profile.state.metadata_entries;
-    assert_eq!(entries.len(), expected_entries);
-    let entry = entries
-        .iter()
-        .find(|entry| entry.owner == CanonicalMetadataOwner::SourceObject(2))
-        .unwrap();
+    let (node, extras) = profile.state.metadata_entries.split_first().unwrap();
     assert_eq!(
-        entry.key.get_str(&profile.metadata.text),
-        Some("test:extras")
+        node.owner,
+        CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Node(1))
     );
-    let StoredMetadataValue::Bytes {
-        media_type,
-        payload,
-    } = entry.value
-    else {
-        panic!()
+    assert_eq!(node.key.get_str(&profile.metadata.text), Some("test:label"));
+    let StoredMetadataValue::String(label) = node.value else {
+        panic!("node label metadata type");
     };
-    assert_eq!(
-        media_type.get_str(&profile.metadata.text),
-        Some("application/json")
+    assert_eq!(label.get_str(&profile.metadata.text), Some("authored node"));
+    let owners = [
+        CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
+            primitive: 0,
+            local: 2,
+        }),
+        CanonicalMetadataOwner::SourceObject(2),
+    ];
+    let expected = if keeps_tangent_metadata {
+        assert_eq!(
+            scene_tables
+                .geometry
+                .primitive_attributes(0)
+                .unwrap()
+                .get(2)
+                .unwrap()
+                .semantic,
+            StoredAttributeSemantic::Tangent
+        );
+        &owners[..]
+    } else {
+        &owners[1..]
+    };
+    assert!(
+        extras
+            .iter()
+            .map(|entry| entry.owner)
+            .eq(expected.iter().copied())
     );
-    assert_eq!(payload.get(&profile.metadata.bytes), Some(JSON));
+    for entry in extras {
+        assert_eq!(
+            entry.key.get_str(&profile.metadata.text),
+            Some("test:extras")
+        );
+        let StoredMetadataValue::Bytes {
+            media_type,
+            payload,
+        } = entry.value
+        else {
+            panic!("JSON metadata type");
+        };
+        assert_eq!(
+            media_type.get_str(&profile.metadata.text),
+            Some("application/json")
+        );
+        assert_eq!(payload.get(&profile.metadata.bytes), Some(JSON));
+    }
     let tables = NodeSceneProfileTables::try_new(profile, &scene_tables.geometry).unwrap();
     assert_eq!(tables.source_at(2).unwrap().index(), 2);
     assert_eq!(
@@ -206,8 +246,6 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json() {
     replacement.normals = Some(VectorValues::F32(&GENERATED_NORMALS));
     replacement.remove_tangents = true;
     let edits = [replacement];
-    let mut mappings = Vec::with_capacity(1);
-    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
     let sources_before = scene_tables(&input).profile.sources.sources.as_ptr();
     let output = publish_selected_edit(&mut input, &edits);
     let output_geometry = &scene_tables(&input).geometry;
@@ -221,8 +259,9 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json() {
             .flat_map(|primitive| primitive.attributes())
             .all(|attribute| attribute.tangent_conventions.is_none())
     );
-    assert_valid_profile(scene_tables(&input), plan);
-    assert_source_payload(scene_tables(&input), 1);
+    assert_eq!(output.evidence.removed_metadata_entries(), 1);
+    assert_source_payload(scene_tables(&input), false);
+    assert_eq!(scene_tables(&input).profile.metadata.bytes.as_slice(), JSON);
     assert_eq!(
         scene_tables(&input).profile.sources.sources.as_ptr(),
         sources_before
@@ -242,19 +281,6 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json() {
         2
     );
     assert_eq!(scene_tables(&input).profile.state.source_origins.len(), 1);
-    assert!(
-        !scene_tables(&input)
-            .profile
-            .state
-            .metadata_entries
-            .iter()
-            .any(|entry| entry.owner
-                == CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
-                    primitive: 0,
-                    local: 2
-                }))
-    );
-    assert_source_payload(scene_tables(&input), 1);
     drop(output);
 }
 
@@ -279,8 +305,6 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
         face_offsets: &[0, 2],
     });
     let edits = [replacement];
-    let mut mappings = Vec::with_capacity(1);
-    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
     let entries_before = scene_tables(&input).profile.state.metadata_entries.as_ptr();
     let metadata_before = metadata_backing(&scene_tables(&input).profile);
     let output = publish_selected_edit(&mut input, &edits);
@@ -288,7 +312,7 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
         scene_tables(&input).geometry.primitives()[0].corner_count,
         6
     );
-    assert_valid_profile(scene_tables(&input), plan);
+    assert_eq!(output.evidence.removed_metadata_entries(), 0);
     assert_eq!(
         metadata_backing(&scene_tables(&input).profile),
         metadata_before
@@ -297,7 +321,7 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
         scene_tables(&input).profile.state.metadata_entries.as_ptr(),
         entries_before
     );
-    assert_source_payload(scene_tables(&input), 2);
+    assert_source_payload(scene_tables(&input), true);
     let primitive = input.meshes().next().unwrap().primitives().next().unwrap();
     assert_eq!(
         input
@@ -337,12 +361,9 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
         crate::FrontFaceWinding::CounterClockwise,
     )
     .unwrap();
-    let conversion = SpaceConversion::try_new(&SceneSpace::STANDARD_TARGET, target, None).unwrap();
-    let plan = space_profile_facts(input.as_node_scene(), conversion);
     let entries_before = scene_tables(&input).profile.state.metadata_entries.as_ptr();
     let metadata_before = metadata_backing(&scene_tables(&input).profile);
     publish_space_edit(&mut input, target, None);
-    assert_valid_profile(scene_tables(&input), plan);
     assert_eq!(
         metadata_backing(&scene_tables(&input).profile),
         metadata_before
@@ -351,7 +372,7 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
         scene_tables(&input).profile.state.metadata_entries.as_ptr(),
         entries_before
     );
-    assert_source_payload(scene_tables(&input), 2);
+    assert_source_payload(scene_tables(&input), true);
     let primitive = input.meshes().next().unwrap().primitives().next().unwrap();
     assert_eq!(
         input
