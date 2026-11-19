@@ -76,7 +76,6 @@ pub(crate) fn build_origins(
         .ok_or(PostProcessCause::SizeOverflow)?;
     let mut face_offsets = ScratchVec::new(operation, prefixes)?;
     let mut positions = ScratchVec::new(operation, source.max_corners)?;
-    let mut corners = ScratchVec::new(operation, source.max_corners)?;
     let mut scratch = ScratchVec::new(operation, source.max_corners)?;
     let mut output = ScratchVec::new(operation, source.max_corners - 2)?;
     run_unit(operation, || face_offsets.values_mut().push(0))?;
@@ -89,11 +88,10 @@ pub(crate) fn build_origins(
     for (face, &count) in source.face_sizes.iter().enumerate() {
         let count = count as usize;
         positions.values_mut().clear();
-        corners.values_mut().clear();
         scratch.values_mut().clear();
         output.values_mut().clear();
         for local in 0..count {
-            let (corner, vertex) = run_unit(operation, || {
+            let vertex = run_unit(operation, || {
                 let corner = first_corner
                     .checked_add(local)
                     .ok_or(PostProcessCause::SizeOverflow)?;
@@ -106,12 +104,11 @@ pub(crate) fn build_origins(
                 if vertex >= source.positions.len() {
                     return Err(PostProcessCause::Positions);
                 }
-                Ok::<_, PostProcessCause>((corner, vertex))
+                Ok::<_, PostProcessCause>(vertex)
             })??;
             let value = read_position(source.positions, vertex, operation)?;
             run_unit(operation, || {
                 positions.values_mut().push(value);
-                corners.values_mut().push(corner);
                 scratch.values_mut().push(CornerScratch::default());
                 if local < count - 2 {
                     output.values_mut().push([0; 3]);
@@ -126,7 +123,6 @@ pub(crate) fn build_origins(
         };
         triangulate_polygon(
             positions.values(),
-            corners.values(),
             tolerance,
             scratch.values_mut(),
             output.values_mut(),
@@ -137,8 +133,11 @@ pub(crate) fn build_origins(
             run_unit(operation, || {
                 let mut checked = [0; 3];
                 for lane in 0..3 {
+                    let corner = first_corner
+                        .checked_add(triple[lane])
+                        .ok_or(PostProcessCause::SizeOverflow)?;
                     checked[lane] =
-                        u32::try_from(triple[lane]).map_err(|_| PostProcessCause::SizeOverflow)?;
+                        u32::try_from(corner).map_err(|_| PostProcessCause::SizeOverflow)?;
                 }
                 triangles.values_mut().push(checked);
                 Ok::<_, PostProcessCause>(())

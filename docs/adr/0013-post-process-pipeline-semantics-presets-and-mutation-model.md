@@ -310,25 +310,32 @@ reuses the same concrete geometry transaction and operation-specific evidence un
 
 ### Triangulation Contract
 
-Triangulation operates per polygon face. The private kernel accepts ordered positions and their
-source-corner identities, then writes source-corner triples into caller-admitted candidate storage.
-Canonical positions remain owned by the primitive. The caller admits actual scratch and output
-capacities before allocation; each real action uses the original operation's work and control.
+Triangulation operates per polygon face. The private kernel accepts ordered positions and writes
+face-local corner triples into caller-admitted candidate storage. The adapter adds the face's
+source offset when it appends those triples to the primitive's origin table. The caller admits
+actual scratch and output capacities before allocation. Every bounded action uses the original
+operation's work and control.
 
-Before clipping, the kernel must:
+The kernel prepares the ring before emitting triangles:
 
 - check ring/scratch/output cardinalities and honor bounded work and cancellation;
 - retain the adapter's checked source indices and validate finite 3D positions;
 - compute a stable plane and reject a degenerate or materially non-planar ring under a documented,
   scale-aware tolerance;
-- project in `f64`, retain a working-corner to source-corner map, and prove a non-zero signed area;
+- project in `f64` and establish a nonzero signed area;
 - reject non-adjacent intersections, overlapping edges, and other non-simple rings;
 - handle consecutive duplicate or zero-length edges only through an explicit reject-or-repair
   option whose repair is admitted by the loss policy and recorded in the corner remap; and
 - keep long collinear boundary chains when they still form a valid simple polygon.
 
-After clipping a ring of `n` corners, one postflight independently checks the candidate's projected
-geometry and topology under the same operation:
+For rings with at least five corners, consistently oriented turns with numerical margin and one
+complete rotation of the edge directions establish a simple, strictly convex boundary. The kernel
+then emits the triangles in clipping order and checks winding and area as it writes. The fan
+construction covers every corner, uses the boundary edges exactly once and joins adjacent triangles
+across opposite interior edges. This route takes linear work and uses the existing scratch slices.
+
+For general rings, source-edge pairs establish simplicity. After clipping, the kernel checks the
+projected geometry and topology of the actual output under the same operation:
 
 - exactly `n - 2` triangles for the simple no-hole ring, with checked arithmetic;
 - every index in range, three distinct corners per triangle, and finite non-zero triangle area;
@@ -343,7 +350,6 @@ geometry and topology under the same operation:
 - consistent source winding, polygon/triangle area agreement within the declared scale-aware
   tolerance, and deterministic indices.
 
-These index, incidence, Euler, intersection, winding, and area checks establish distinct facts.
 Candidate output preserves source face winding before directed-edge checks. Any failed
 postcondition remains a typed triangulation rejection handled by the ADR 0032 transaction.
 
@@ -361,25 +367,18 @@ not by itself establish a public promise.
 ### Concrete Kernel and Historical Backend Admission
 
 The first F operation uses the private Baozi kernel in
-`crates/baozi-postprocess/src/triangulation.rs`. It performs ear clipping on a single simple planar
-ring without holes, uses caller-admitted scratch and output slices, and returns only source-corner
-indices. The kernel allocates no storage internally. Projection and predicates use normalized
-`f64`; numerically unresolved geometry is rejected conservatively rather than repaired or accepted
-under an exact-predicate claim.
+`crates/baozi-postprocess/src/triangulation.rs`. It triangulates one simple planar ring without
+holes into caller-admitted scratch and output slices. Projection and predicates use normalized
+`f64` with conservative tolerances for unresolved geometry.
 
-The caller admits checked per-face scratch and output before entry. Each kernel action admits its
-actual work, and the kernel's postflight polls the same operation's control. Partial
-scratch or output remains private candidate data and is discarded on any error. The private kernel
-does not generate points, remove source corners, repair intersections, bridge holes, or fall back to
-a triangle fan.
+The caller admits checked per-face scratch and output before entry. The kernel polls the
+same operation before returning success. Partial scratch and output remain private until
+the edit succeeds.
 
-The private kernel checks the complete geometric contract once against its projected points and
-output ordinals, independently of its clipping links, before translating those ordinals to source
-corners. The adapter does not re-project and re-admit the same ring or validate that unchanged
-result a second time. Core checks retained indices and Corner/Face values against the actual
-origin relation. A test-only independent entry continues to admit hand-authored candidates and
-exercise the same output checks. Kernel, adapter, correspondence, cancellation, and lifetime tests
-remain required integration evidence.
+On the general route, postflight reads the projected points and corner triples independently of
+the clipping links. The adapter translates the result into primitive-wide origin ordinals. Core
+checks retained indices and Corner/Face values against that relation. The test-only postflight
+also accepts hand-authored candidate triples and exercises the same geometric checks.
 
 The earlier decision selected GeoRust `earcut` 0.4.10 behind Baozi checks. Its package/source,
 portability, license, and failure analysis remain historical evidence in
@@ -452,7 +451,8 @@ Cons:
 - A fan is incorrect for concave polygons.
 - It cannot establish the required corner, winding, and area contract for general simple rings.
 
-Decision: rejected; a fan is not an execution path or fallback.
+Decision: rejected as a general algorithm. The current kernel uses a fan only after proving
+strict convexity of the projected ring.
 
 ### Option E: Bounded private ear clipping with independent postflight
 

@@ -4,7 +4,8 @@
 //! Ear Clipping", section 2 (2024-08-03):
 //! <https://www.geometrictools.com/Documentation/TriangulationByEarClipping.pdf>.
 //! Dominant-normal projection is also used by Assimp's TriangulateProcess.cpp.
-//! There is no point removal, intersection repair, hole bridging, or fallback fan.
+//! Strictly convex rings can emit the clipping order directly. Both paths preserve
+//! all corners of a single simple ring.
 
 // Coordinates are translated and divided by the largest displacement component.
 // Thus every component is in [-1, 1]. Tolerances below are in that normalized space:
@@ -26,8 +27,6 @@ pub(crate) struct CornerScratch {
     previous: usize,
     next: usize,
     turn: f64,
-    // At most n - 2 ordinal triples occupy the existing n admitted corner slots.
-    triangle: [usize; 3],
     // Ear membership / postflight triangle reachability, and ear / vertex coverage.
     active: bool,
     ear: bool,
@@ -37,15 +36,10 @@ pub(crate) struct CornerScratch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolygonError {
     TooFewCorners,
-    CornerCountMismatch,
     InsufficientScratch,
     InsufficientOutput,
     NonFinite {
         corner: usize,
-    },
-    RepeatedSourceCorner {
-        first: usize,
-        second: usize,
     },
     CoincidentCorners {
         first: usize,
@@ -99,14 +93,14 @@ fn run_action<C, T>(
 
 /// Triangulates an ordered ring, returning `positions.len() - 2` source-corner triples.
 ///
-/// `source_corners[i]` is the caller's owner-local corner identity for `positions[i]`,
-/// not a vertex identity. Identities must be distinct; their bounds belong to the caller.
+/// Every output corner is an ordinal into `positions`. The caller applies its face offset.
 /// Every input corner is retained, including corners on straight boundary chains.
 /// Each triangle follows the original ring's winding. Repeating the closing corner is
 /// invalid, and this interface cannot represent holes.
 ///
 /// The caller admits and initializes at least `n` scratch slots and `n - 2` output
-/// slots before entry. This function allocates nothing. Time is O(n^2), scratch O(n).
+/// slots before entry. This function allocates nothing. Strict convex rings take O(n)
+/// time. General rings take O(n^2) time. Both use O(n) scratch.
 /// Each fixed-size leaf emits Begin before its physical work and Complete after
 /// normal return, including semantic rejection. Unwinding emits no Complete. No
 /// leaf encloses another leaf, an input-dependent loop, or a checkpoint. The caller
@@ -120,7 +114,6 @@ fn run_action<C, T>(
 /// are untouched, even on failure.
 pub(crate) fn triangulate_polygon<C>(
     positions: &[[f64; 3]],
-    source_corners: &[usize],
     plane_tolerance: f64,
     scratch: &mut [CornerScratch],
     output: &mut [[usize; 3]],
@@ -129,9 +122,6 @@ pub(crate) fn triangulate_polygon<C>(
     let count = positions.len();
     if count < 3 {
         return Err(PolygonError::TooFewCorners.into());
-    }
-    if source_corners.len() != count {
-        return Err(PolygonError::CornerCountMismatch.into());
     }
     let scratch = scratch
         .get_mut(..count)
@@ -142,9 +132,29 @@ pub(crate) fn triangulate_polygon<C>(
 
     control(WorkEvent::Checkpoint).map_err(TriangulationError::Control)?;
     project(positions, scratch, plane_tolerance, control)?;
-    let signed_area = admit_ring(source_corners, scratch, control)?;
-    let winding = signed_area.signum();
+    let convex = if count >= 5 {
+        convex_area(scratch, control)?
+    } else {
+        None
+    };
+    if let Some(signed_area) = convex {
+        emit_convex_fan(scratch, output, signed_area, control)?;
+    } else {
+        let signed_area = admit_ring(scratch, control)?;
+        clip_ears(scratch, output, signed_area.signum(), control)?;
+        validate_projected_triangulation(scratch, output, signed_area, control)?;
+    }
+    control(WorkEvent::Checkpoint).map_err(TriangulationError::Control)?;
+    Ok(output.len())
+}
 
+fn clip_ears<C>(
+    scratch: &mut [CornerScratch],
+    output: &mut [[usize; 3]],
+    winding: f64,
+    control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
+) -> Result<(), TriangulationError<C>> {
+    let count = scratch.len();
     for index in 0..count {
         let ear = is_ear(index, scratch, winding, control)?;
         run_action(control, || {
@@ -177,7 +187,6 @@ pub(crate) fn triangulate_polygon<C>(
             let tip = tip.ok_or(PolygonError::NumericallyUnresolved)?;
             let previous = scratch[tip].previous;
             let next = scratch[tip].next;
-            // Until postflight these are working ordinals, never public corner identities.
             output[written] = [previous, tip, next];
             written += 1;
             scratch[previous].next = next;
@@ -206,19 +215,40 @@ pub(crate) fn triangulate_polygon<C>(
     run_action(control, || {
         output[written] = [scratch[cursor].previous, cursor, scratch[cursor].next];
         Ok(())
-    })?;
-
-    finish(source_corners, scratch, output, signed_area, control)?;
-    control(WorkEvent::Checkpoint).map_err(TriangulationError::Control)?;
-    Ok(output.len())
+    })
 }
 
-/// Independently checks source-corner triples against one ordered simple polygon.
+fn emit_convex_fan<C>(
+    scratch: &[CornerScratch],
+    output: &mut [[usize; 3]],
+    signed_area: f64,
+    control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
+) -> Result<(), TriangulationError<C>> {
+    // Cutting successive ears from corner zero leaves the last corner as their
+    // common anchor. In a strictly convex ring the fan stays inside the boundary,
+    // and consecutive triangles share exactly one oppositely directed edge.
+    let anchor = scratch.len() - 1;
+    let mut area = AreaSum::default();
+    for (index, triangle) in output.iter_mut().enumerate() {
+        run_action(control, || {
+            let ordinals = [anchor, index, index + 1];
+            let [a, b, c] = ordinals.map(|corner| scratch[corner].point);
+            let oriented = orient(a, b, c);
+            if signed_area.signum() * oriented <= DETERMINANT_TOLERANCE {
+                return Err(PolygonError::InvalidTriangulation.into());
+            }
+            area.add(oriented);
+            *triangle = ordinals;
+            Ok(())
+        })?;
+    }
+    check_area_agreement(area, signed_area, scratch.len(), control)
+}
+
+/// Independently checks corner ordinals against one ordered simple polygon.
 ///
-/// Unlike the internal clipping postflight, this entry point also admits the source
-/// ring and resolves arbitrary distinct `source_corners` to ring ordinals. It neither
-/// calls ear clipping nor changes the candidate triples. It uses exactly `n` caller
-/// scratch slots, no allocation, and O(n^2) time for `n - 2` candidate triangles.
+/// This check admits the source with the general ring test before reading the output.
+/// It uses `n` caller scratch slots and O(n^2) time for `n - 2` triangles.
 ///
 /// Checks include winding, nonzero area, coverage, area agreement, directed boundary
 /// and opposite interior incidence, connected disk topology, crossings, T-junctions,
@@ -233,7 +263,6 @@ pub(crate) fn triangulate_polygon<C>(
 #[cfg(test)]
 fn validate_polygon_triangulation<C>(
     positions: &[[f64; 3]],
-    source_corners: &[usize],
     triangles: &[[usize; 3]],
     scratch: &mut [CornerScratch],
     control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
@@ -241,9 +270,6 @@ fn validate_polygon_triangulation<C>(
     let count = positions.len();
     if count < 3 {
         return Err(PolygonError::TooFewCorners.into());
-    }
-    if source_corners.len() != count {
-        return Err(PolygonError::CornerCountMismatch.into());
     }
     if triangles.len() != count - 2 {
         return Err(PolygonError::InvalidTriangulation.into());
@@ -253,28 +279,9 @@ fn validate_polygon_triangulation<C>(
         .ok_or(PolygonError::InsufficientScratch)?;
     control(WorkEvent::Checkpoint).map_err(TriangulationError::Control)?;
     project(positions, scratch, PLANAR_TOLERANCE_F64, control)?;
-    let signed_area = admit_ring(source_corners, scratch, control)?;
-    for (index, triangle) in triangles.iter().enumerate() {
-        let mut ordinals = [0; 3];
-        for lane in 0..3 {
-            let mut ordinal = None;
-            for (source_index, &source) in source_corners.iter().enumerate() {
-                if run_action(control, || Ok(source == triangle[lane]))? {
-                    ordinal = Some(source_index);
-                    break;
-                }
-            }
-            run_action(control, || {
-                ordinals[lane] = ordinal.ok_or(PolygonError::InvalidTriangulation)?;
-                Ok(())
-            })?;
-        }
-        run_action(control, || {
-            scratch[index].triangle = ordinals;
-            Ok(())
-        })?;
-    }
-    validate_projected_triangulation(scratch, triangles.len(), signed_area, control)
+    let signed_area = admit_ring(scratch, control)?;
+    validate_projected_triangulation(scratch, triangles, signed_area, control)?;
+    control(WorkEvent::Checkpoint).map_err(TriangulationError::Control)
 }
 
 fn project<C>(
@@ -383,8 +390,57 @@ fn project<C>(
     Ok(())
 }
 
+fn convex_area<C>(
+    scratch: &[CornerScratch],
+    control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
+) -> Result<Option<f64>, TriangulationError<C>> {
+    let mut area = AreaSum::default();
+    let mut winding = 0.0;
+    let mut wraps = 0_usize;
+    for (index, corner) in scratch.iter().enumerate() {
+        let accepted = run_action(control, || {
+            let previous = scratch[corner.previous].point;
+            let current = corner.point;
+            let next = scratch[corner.next].point;
+            let turn = orient(previous, current, next);
+            if index == 0 {
+                winding = turn.signum();
+            }
+            if winding * turn <= 2.0 * DETERMINANT_TOLERANCE {
+                return Ok(false);
+            }
+            // After reflecting clockwise rings, every turn advances by less than pi.
+            // Count wraps across +X using half-plane membership without angle arithmetic.
+            let upper = |from: [f64; 3], to: [f64; 3]| {
+                let vertical = winding * (to[1] - from[1]);
+                vertical > 0.0 || vertical == 0.0 && to[0] > from[0]
+            };
+            wraps += usize::from(!upper(previous, current) && upper(current, next));
+            area.add(current[0] * next[1] - current[1] * next[0]);
+            Ok(wraps <= 1)
+        })?;
+        if !accepted {
+            return Ok(None);
+        }
+    }
+    run_action(control, || {
+        // A closed chain whose edge directions rotate once with strict turns bounds
+        // a convex polygon. For each edge, the signed distances along the remaining
+        // chain increase then decrease, so all other corners lie on the same side.
+        // The least absolute determinant among triples of a convex ring occurs on
+        // adjacent turns, by applying the same distance argument to chords. The
+        // doubled turn threshold leaves room for orient's <32-epsilon error in the
+        // [-1, 1] projection and also separates all corners by more than the distance
+        // tolerance. Stars wind more than once and reach the general ring checks.
+        let area = area.total();
+        Ok(
+            (wraps == 1 && winding * area > DETERMINANT_TOLERANCE * scratch.len() as f64)
+                .then_some(area),
+        )
+    })
+}
+
 fn admit_ring<C>(
-    source_corners: &[usize],
     scratch: &mut [CornerScratch],
     control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
 ) -> Result<f64, TriangulationError<C>> {
@@ -395,9 +451,10 @@ fn admit_ring<C>(
             let a = scratch[first].point;
             let b = scratch[scratch[first].next].point;
             area.add(a[0] * b[1] - a[1] * b[0]);
-            scratch[first].turn = corner_turn(first, scratch);
+            let turn = corner_turn(first, scratch);
+            scratch[first].turn = turn;
             let previous = scratch[scratch[first].previous].point;
-            if scratch[first].turn.abs() <= DETERMINANT_TOLERANCE
+            if turn.abs() <= DETERMINANT_TOLERANCE
                 && dot3(subtract3(a, previous), subtract3(b, a)) <= 0.0
             {
                 return Err(PolygonError::NonSimple {
@@ -411,9 +468,6 @@ fn admit_ring<C>(
 
         for second in first + 1..count {
             run_action(control, || {
-                if source_corners[first] == source_corners[second] {
-                    return Err(PolygonError::RepeatedSourceCorner { first, second }.into());
-                }
                 let c = scratch[second].point;
                 let distance = subtract3(a, c);
                 if dot3(distance, distance) <= DISTANCE_TOLERANCE * DISTANCE_TOLERANCE {
@@ -488,40 +542,17 @@ fn is_ear<C>(
     Ok(true)
 }
 
-fn finish<C>(
-    source_corners: &[usize],
-    scratch: &mut [CornerScratch],
-    output: &mut [[usize; 3]],
-    signed_area: f64,
-    control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
-) -> Result<(), TriangulationError<C>> {
-    for (index, &triangle) in output.iter().enumerate() {
-        run_action(control, || {
-            scratch[index].triangle = triangle;
-            Ok(())
-        })?;
-    }
-    validate_projected_triangulation(scratch, output.len(), signed_area, control)?;
-    for triangle in output.iter_mut() {
-        run_action(control, || {
-            *triangle = triangle.map(|index| source_corners[index]);
-            Ok(())
-        })?;
-    }
-    Ok(())
-}
-
 /// Uses only projected points and candidate triples, independent of the ear links.
 /// For n slots this phase takes at most `6*n*n + 16*n + 1` bounded actions.
 fn validate_projected_triangulation<C>(
     scratch: &mut [CornerScratch],
-    triangle_count: usize,
+    triangles: &[[usize; 3]],
     signed_area: f64,
     control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
 ) -> Result<(), TriangulationError<C>> {
     let count = scratch.len();
     run_action(control, || {
-        if count < 3 || triangle_count != count - 2 {
+        if count < 3 || triangles.len() != count - 2 {
             return Err(PolygonError::InvalidTriangulation.into());
         }
         Ok(())
@@ -535,9 +566,9 @@ fn validate_projected_triangulation<C>(
         })?;
     }
     let mut area = AreaSum::default();
-    for index in 0..triangle_count {
+    for triangle in triangles {
         run_action(control, || {
-            let [a, b, c] = scratch[index].triangle;
+            let [a, b, c] = *triangle;
             if a >= count || b >= count || c >= count || a == b || b == c || c == a {
                 return Err(PolygonError::InvalidTriangulation.into());
             }
@@ -560,20 +591,15 @@ fn validate_projected_triangulation<C>(
             Ok(())
         })?;
     }
-    run_action(control, || {
-        if (area.total() - signed_area).abs() > DETERMINANT_TOLERANCE * scratch.len() as f64 {
-            return Err(PolygonError::InvalidTriangulation.into());
-        }
-        Ok(())
-    })?;
+    check_area_agreement(area, signed_area, count, control)?;
 
-    validate_output_geometry(scratch, triangle_count, signed_area.signum(), control)?;
-    let edges = validate_edge_incidence(scratch, triangle_count, control)?;
+    validate_output_geometry(scratch, triangles, signed_area.signum(), control)?;
+    let edges = validate_edge_incidence(scratch, triangles, control)?;
     // All retained vertices are boundary vertices of this one no-hole ring. Euler
     // and dual connectivity are checked separately from geometric embedding/incidence.
     run_action(control, || {
         if count
-            .checked_add(triangle_count)
+            .checked_add(triangles.len())
             .and_then(|value| value.checked_sub(edges))
             != Some(1)
         {
@@ -581,22 +607,20 @@ fn validate_projected_triangulation<C>(
         }
         Ok(())
     })?;
-    validate_disk_connectivity(scratch, triangle_count, control)?;
-    control(WorkEvent::Checkpoint).map_err(TriangulationError::Control)?;
-    Ok(())
+    validate_disk_connectivity(scratch, triangles, control)
 }
 
 fn validate_output_geometry<C>(
     scratch: &[CornerScratch],
-    triangle_count: usize,
+    triangles: &[[usize; 3]],
     winding: f64,
     control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
 ) -> Result<(), TriangulationError<C>> {
-    for first in 0..triangle_count {
-        let a = run_action(control, || Ok(scratch[first].triangle))?;
-        for second in first + 1..triangle_count {
+    for (first, triangle) in triangles.iter().enumerate() {
+        let a = run_action(control, || Ok(*triangle))?;
+        for triangle in &triangles[first + 1..] {
             run_action(control, || {
-                let b = scratch[second].triangle;
+                let b = *triangle;
                 for first_edge in triangle_edges(a) {
                     for second_edge in triangle_edges(b) {
                         if edges_improperly_intersect(first_edge, second_edge, scratch) {
@@ -632,13 +656,13 @@ fn validate_output_geometry<C>(
 
 fn validate_edge_incidence<C>(
     scratch: &mut [CornerScratch],
-    triangle_count: usize,
+    triangles: &[[usize; 3]],
     control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
 ) -> Result<usize, TriangulationError<C>> {
     let mut edges = 0_usize;
     let count = scratch.len();
-    for first in 0..triangle_count {
-        let triangle = run_action(control, || Ok(scratch[first].triangle))?;
+    for triangle in triangles {
+        let triangle = run_action(control, || Ok(*triangle))?;
         for [a, b] in triangle_edges(triangle) {
             let interior = run_action(control, || {
                 if ring_next(a, count) == b {
@@ -656,9 +680,9 @@ fn validate_edge_incidence<C>(
             let mut same = 0;
             let mut opposite = 0;
             if interior {
-                for other in &scratch[..triangle_count] {
+                for other in triangles {
                     run_action(control, || {
-                        for [c, d] in triangle_edges(other.triangle) {
+                        for [c, d] in triangle_edges(*other) {
                             same += usize::from(a == c && b == d);
                             opposite += usize::from(a == d && b == c);
                         }
@@ -698,7 +722,7 @@ fn validate_edge_incidence<C>(
 
 fn validate_disk_connectivity<C>(
     scratch: &mut [CornerScratch],
-    triangle_count: usize,
+    triangles: &[[usize; 3]],
     control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
 ) -> Result<(), TriangulationError<C>> {
     // Queue entries occupy the unused ear-link field in the same n scratch slots.
@@ -712,18 +736,17 @@ fn validate_disk_connectivity<C>(
     let mut tail = 1;
     while head < tail {
         let triangle = run_action(control, || {
-            let triangle = scratch[scratch[head].previous].triangle;
+            let triangle = triangles[scratch[head].previous];
             head += 1;
             Ok(triangle)
         })?;
-        for other in 0..triangle_count {
+        for (other, neighbor) in triangles.iter().enumerate() {
             run_action(control, || {
                 if scratch[other].active {
                     return Ok(());
                 }
-                let neighbor = scratch[other].triangle;
                 let adjacent = triangle_edges(triangle).iter().any(|&[a, b]| {
-                    triangle_edges(neighbor)
+                    triangle_edges(*neighbor)
                         .iter()
                         .any(|&[c, d]| a == d && b == c)
                 });
@@ -737,7 +760,7 @@ fn validate_disk_connectivity<C>(
         }
     }
     run_action(control, || {
-        if tail != triangle_count {
+        if tail != triangles.len() {
             return Err(PolygonError::InvalidTriangulation.into());
         }
         Ok(())
@@ -867,6 +890,20 @@ impl AreaSum {
     }
 }
 
+fn check_area_agreement<C>(
+    area: AreaSum,
+    signed_area: f64,
+    count: usize,
+    control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
+) -> Result<(), TriangulationError<C>> {
+    run_action(control, || {
+        if (area.total() - signed_area).abs() > DETERMINANT_TOLERANCE * count as f64 {
+            return Err(PolygonError::InvalidTriangulation.into());
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 #[path = "triangulation/action_tests.rs"]
 mod action_tests;
@@ -897,6 +934,13 @@ mod tests {
         [0.0, 3.0, 0.0],
     ];
     const CORNERS: [usize; 5] = [17, 4, 90, 2, 31];
+    const CONVEX: [[f64; 3]; 5] = [
+        [7.0, 0.0, 0.0],
+        [7.0, 2.0, 0.0],
+        [7.0, 3.0, 1.0],
+        [7.0, 1.0, 3.0],
+        [7.0, -1.0, 1.0],
+    ];
 
     fn run(positions: &[[f64; 3]], corners: &[usize]) -> Vec<[usize; 3]> {
         let mut scratch = vec![CornerScratch::default(); positions.len()];
@@ -904,7 +948,6 @@ mod tests {
         let mut events = Vec::new();
         let count = triangulate_polygon(
             positions,
-            corners,
             PLANAR_TOLERANCE_F64,
             &mut scratch,
             &mut output,
@@ -918,6 +961,9 @@ mod tests {
         assert_eq!(events.first(), Some(&WorkEvent::Checkpoint));
         assert_eq!(events.last(), Some(&WorkEvent::Checkpoint));
         output
+            .into_iter()
+            .map(|row| row.map(|i| corners[i]))
+            .collect()
     }
 
     fn verify(positions: &[[f64; 3]], corners: &[usize], triangles: &[[usize; 3]]) {
@@ -990,6 +1036,45 @@ mod tests {
             &reversed_corners,
             &run(&reversed_positions, &reversed_corners),
         );
+    }
+
+    #[test]
+    fn convex_ring_emits_exact_ear_order_with_bounded_fan_actions() {
+        let mut reversed_positions = CONVEX;
+        reversed_positions.reverse();
+
+        // Projection takes 28 leaves, convex admission 6, and emission 4.
+        let mut expected_events = vec![WorkEvent::Checkpoint];
+        expected_events.extend([WorkEvent::Begin, WorkEvent::Complete].repeat(38));
+        expected_events.push(WorkEvent::Checkpoint);
+        for positions in [CONVEX, reversed_positions] {
+            let mut scratch = [CornerScratch::default(); 5];
+            let mut output = [[usize::MAX; 3]; 3];
+            let mut events = Vec::new();
+            let written = triangulate_polygon(
+                &positions,
+                PLANAR_TOLERANCE_F64,
+                &mut scratch,
+                &mut output,
+                &mut |event| {
+                    record_event(&mut events, event);
+                    Ok::<_, ()>(())
+                },
+            )
+            .expect("strictly convex ring");
+            assert_eq!(written, 3);
+            assert_eq!(output, [[4, 0, 1], [4, 1, 2], [4, 2, 3]]);
+            assert_eq!(events, expected_events);
+
+            let mut postflight_scratch = [CornerScratch::default(); 5];
+            validate_polygon_triangulation(
+                &positions,
+                &output,
+                &mut postflight_scratch,
+                &mut |_| Ok::<_, ()>(()),
+            )
+            .expect("independent postflight accepts the convex fan");
+        }
     }
 
     #[test]
@@ -1073,13 +1158,12 @@ mod tests {
         assert_eq!(run(&translated, &corners), expected);
     }
 
-    fn reject(positions: &[[f64; 3]], corners: &[usize]) -> PolygonError {
+    fn reject(positions: &[[f64; 3]]) -> PolygonError {
         let mut scratch = vec![CornerScratch::default(); positions.len()];
         let mut output = vec![[usize::MAX; 3]; positions.len().saturating_sub(2)];
         let mut events = Vec::new();
         match triangulate_polygon(
             positions,
-            corners,
             PLANAR_TOLERANCE_F64,
             &mut scratch,
             &mut output,
@@ -1089,7 +1173,7 @@ mod tests {
             },
         ) {
             Err(TriangulationError::Polygon(error)) => {
-                if positions.len() >= 3 && positions.len() == corners.len() {
+                if positions.len() >= 3 {
                     assert_eq!(events.last(), Some(&WorkEvent::Complete));
                 } else {
                     assert!(events.is_empty(), "shape rejection precedes kernel entry");
@@ -1102,42 +1186,23 @@ mod tests {
 
     #[test]
     fn malformed_and_unsupported_rings_are_rejected() {
-        assert_eq!(
-            reject(&CONCAVE[..2], &CORNERS[..2]),
-            PolygonError::TooFewCorners
-        );
-        assert_eq!(
-            reject(&CONCAVE, &CORNERS[..4]),
-            PolygonError::CornerCountMismatch
-        );
+        assert_eq!(reject(&CONCAVE[..2]), PolygonError::TooFewCorners);
         for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let mut positions = CONCAVE;
             positions[2][1] = value;
-            assert_eq!(
-                reject(&positions, &CORNERS),
-                PolygonError::NonFinite { corner: 2 }
-            );
+            assert_eq!(reject(&positions), PolygonError::NonFinite { corner: 2 });
         }
-        let mut repeated = CORNERS;
-        repeated[4] = repeated[0];
-        assert!(matches!(
-            reject(&CONCAVE, &repeated),
-            PolygonError::RepeatedSourceCorner { .. }
-        ));
         let mut positions = CONCAVE;
         positions[4] = positions[0];
         assert!(matches!(
-            reject(&positions, &CORNERS),
+            reject(&positions),
             PolygonError::CoincidentCorners { .. } | PolygonError::NonSimple { .. }
         ));
         let collinear = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
-        assert_eq!(reject(&collinear, &[0, 1, 2]), PolygonError::Degenerate);
+        assert_eq!(reject(&collinear), PolygonError::Degenerate);
         let mut positions = CONCAVE;
         positions[3][2] = 1.0e-4;
-        assert!(matches!(
-            reject(&positions, &CORNERS),
-            PolygonError::NonPlanar { .. }
-        ));
+        assert!(matches!(reject(&positions), PolygonError::NonPlanar { .. }));
     }
 
     #[test]
@@ -1163,12 +1228,16 @@ mod tests {
                 [1.0, 3.0, 0.0],
                 [0.0, 3.0, 0.0],
             ],
+            // A star also has consistent nonzero local turns. The ring must be simple.
+            vec![
+                [0.0, 3.0, 0.0],
+                [2.0, -2.0, 0.0],
+                [-3.0, 1.0, 0.0],
+                [3.0, 1.0, 0.0],
+                [-2.0, -2.0, 0.0],
+            ],
         ] {
-            let corners: Vec<_> = (0..positions.len()).collect();
-            assert!(matches!(
-                reject(&positions, &corners),
-                PolygonError::NonSimple { .. }
-            ));
+            assert!(matches!(reject(&positions), PolygonError::NonSimple { .. }));
         }
         assert!(segments_may_intersect(
             [0.0, 0.0, 0.0],
@@ -1187,7 +1256,6 @@ mod tests {
         assert_eq!(
             triangulate_polygon(
                 &CONCAVE,
-                &CORNERS,
                 PLANAR_TOLERANCE_F64,
                 &mut short_scratch,
                 &mut output,
@@ -1202,7 +1270,6 @@ mod tests {
         assert_eq!(
             triangulate_polygon(
                 &CONCAVE,
-                &CORNERS,
                 PLANAR_TOLERANCE_F64,
                 &mut scratch,
                 &mut output[..2],
@@ -1215,7 +1282,6 @@ mod tests {
         assert_eq!(output, [sentinel; 4]);
         triangulate_polygon(
             &CONCAVE,
-            &CORNERS,
             PLANAR_TOLERANCE_F64,
             &mut scratch,
             &mut output,
@@ -1228,46 +1294,42 @@ mod tests {
 
     #[test]
     fn every_control_abort_withholds_a_successful_candidate() {
-        let mut scratch = [CornerScratch::default(); 5];
-        let mut output = [[usize::MAX; 3]; 3];
-        let mut baseline = Vec::new();
-        triangulate_polygon(
-            &CONCAVE,
-            &CORNERS,
-            PLANAR_TOLERANCE_F64,
-            &mut scratch,
-            &mut output,
-            &mut |event| {
-                record_event(&mut baseline, event);
-                Ok::<_, usize>(())
-            },
-        )
-        .unwrap();
-        let positions = CONCAVE;
-        let corners = CORNERS;
-        for stop in 0..baseline.len() {
-            let mut events = Vec::new();
-            let result = triangulate_polygon(
+        for positions in [CONCAVE, CONVEX] {
+            let mut scratch = [CornerScratch::default(); 5];
+            let mut output = [[usize::MAX; 3]; 3];
+            let mut baseline = Vec::new();
+            triangulate_polygon(
                 &positions,
-                &corners,
                 PLANAR_TOLERANCE_F64,
                 &mut scratch,
                 &mut output,
                 &mut |event| {
-                    record_event(&mut events, event);
-                    if events.len() == stop + 1 {
-                        Err(stop)
-                    } else {
-                        Ok(())
-                    }
+                    record_event(&mut baseline, event);
+                    Ok::<_, usize>(())
                 },
-            );
-            assert_eq!(result, Err(TriangulationError::Control(stop)));
-            assert_eq!(events, baseline[..=stop], "exact admitted/completed prefix");
-            assert_eq!(positions, CONCAVE);
-            assert_eq!(corners, CORNERS);
-            // There is no candidate count on failure. The transaction must discard
-            // output, even when the abort follows its final source-identity write.
+            )
+            .unwrap();
+            let original = positions;
+            for stop in 0..baseline.len() {
+                let mut events = Vec::new();
+                let result = triangulate_polygon(
+                    &positions,
+                    PLANAR_TOLERANCE_F64,
+                    &mut scratch,
+                    &mut output,
+                    &mut |event| {
+                        record_event(&mut events, event);
+                        if events.len() == stop + 1 {
+                            Err(stop)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                );
+                assert_eq!(result, Err(TriangulationError::Control(stop)));
+                assert_eq!(events, baseline[..=stop], "exact admitted/completed prefix");
+                assert_eq!(positions, original);
+            }
         }
     }
 }

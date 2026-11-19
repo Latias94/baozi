@@ -74,35 +74,32 @@ fn nonfinite_projection_completes_the_rejecting_leaf_without_writes() {
 }
 
 #[test]
-fn candidate_copy_completes_after_its_store_and_before_postflight() {
+fn convex_triangle_write_completes_after_storing_the_candidate() {
     for reject in [WorkEvent::Begin, WorkEvent::Complete] {
-        let mut scratch = [CornerScratch::default(); 3];
-        let mut output = [[0, 1, 2]];
+        let scratch =
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].map(|point| CornerScratch {
+                point,
+                ..CornerScratch::default()
+            });
+        let sentinel = [[usize::MAX; 3]];
+        let mut output = sentinel;
         let mut events = Vec::new();
-        let result = finish(&[13, 2, 41], &mut scratch, &mut output, 1.0, &mut |event| {
+        let result = emit_convex_fan(&scratch, &mut output, 1.0, &mut |event| {
             record_event(&mut events, event);
             if event == reject {
-                Err("copy rejected")
+                Err("write rejected")
             } else {
                 Ok(())
             }
         });
-        assert_eq!(result, Err(TriangulationError::Control("copy rejected")));
+        assert_eq!(result, Err(TriangulationError::Control("write rejected")));
         if reject == WorkEvent::Begin {
-            assert_eq!(scratch[0].triangle, [0; 3]);
+            assert_eq!(output, sentinel);
             assert_eq!(events, [WorkEvent::Begin]);
         } else {
-            assert_eq!(
-                scratch[0].triangle, output[0],
-                "the store precedes completion"
-            );
+            assert_eq!(output, [[2, 0, 1]]);
             assert_eq!(events, [WorkEvent::Begin, WorkEvent::Complete]);
         }
-        assert_eq!(
-            output,
-            [[0, 1, 2]],
-            "postflight and source mapping never ran"
-        );
     }
 }
 
