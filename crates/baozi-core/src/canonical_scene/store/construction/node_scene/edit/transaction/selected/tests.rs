@@ -224,7 +224,6 @@ fn captured_selection_keeps_one_request_through_planning_and_evidence() {
         .complete_geometry(candidate, final_progress())
         .unwrap();
     let evidence = completed.evidence.unwrap();
-    assert_eq!(evidence.selected_target_count(), 2);
     assert_eq!(evidence.field_effects(), GeometryFieldEffects::default());
     assert_eq!(evidence.remaps().len(), 1);
     assert_eq!(evidence.remaps().next().unwrap().input_target(), targets[0]);
@@ -1127,7 +1126,6 @@ fn selected_unchanged_fan_and_empty_list_keep_topology_and_final_identity() {
         face_offsets: &[0, 1, 2],
     });
     let evidence = run(&mut scene, &edits, false, None).unwrap();
-    assert_eq!(evidence.selected_target_count(), 3);
     assert_eq!(evidence.remaps().len(), 1);
     assert_eq!(evidence.remaps().next().unwrap().input_target(), ids[0]);
     for (index, topology) in [

@@ -12,8 +12,10 @@ keeps that count at its actual Postprocess preparation owner and sends only
 changed replacements to the existing Core transaction. There is no Core count
 override, new trust mode, validation framework or parallel edit implementation.
 The full selected count, exact fields, final IDs and unchanged sibling reads
-retain their public meaning. Direct Core evidence continues to count its own
-actual submitted requests.
+retain their public meaning. An initial revision also retains Core's old
+selection-count scalar; the source audit finds its only remaining readers are
+two internal assertions. The final ownership cleanup removes that duplicate
+scalar/getter, leaving one actual count owner in the Postprocess report.
 
 ## Executed capacity regression
 
@@ -74,6 +76,47 @@ and formatting. All 1,080 frozen inputs remain unchanged. No ordinary latency
 improvement, new full110/RSS qualification or
 new package result is claimed yet. The last complete measurements remain on
 the baseline. Parent U9 and the original timing goal stay active.
+
+## First paired timing and final count cleanup
+
+Both timing endpoints contain the independently verified `b51dbf85` Operation
+repair, isolating preparation from that correctness change. Reference
+`71273f836a38f78f84294c58236e72c58fdce8c5989f7978c6b0903ce258e911`
+and initial candidate `ae7eae8a` /
+`41da9186c9e0d91fb0b0fb34a12962ccda621bf79c2ddec8dbe75c52d3d42cd8`
+run the original32 memory paths in reversed order, twenty retained fresh
+children after three warmups. All original model/precision oracles pass.
+There are **zero repeated gains and one repeated regression** beyond both
+endpoint IQRs. The [64-row export](2026-11-19-changed-preparation-only-paired.csv)
+preserves every absolute value, IQR and same-round Assimp result.
+
+| Original memory endpoint | Reference us, R1 / R2 | Initial candidate us, R1 / R2 |
+| --- | ---: | ---: |
+| OBJ1 Prepare | 27.6665 / 27.3335 | 24.8125 / 30.0005 |
+| OBJ16384 Prepare | 588.6040 / 583.7705 | 584.2085 / 573.2505 |
+| Grid128 Prepare, unchanged | 1.5840 / 1.6250 | 2.1665 / 2.1460 |
+
+The original tiny changed call has no separated improvement. Grid128's no-op
+regresses by 0.5825/0.5210 us beyond IQRs of 0.13625/0.1870 us on the reference
+and 0.33275/0.3130 us on the candidate. This is not discarded for remaining
+faster than Assimp, whose same-round medians are approximately31 us.
+
+Source inspection confirms this Grid path returns from the existing summary;
+it does not execute changed preparation. One bounded Processor Trace attempt
+successfully launches the original reference and passes its oracle, but interval
+export exceeds50 seconds. The export is incomplete; no candidate capture or
+native instruction-count claim follows, and no retry is made. Static disassembly
+finds entry size8,868→8,540 bytes and stack subtraction0xb60→0xa30; these
+changes do not explain the elapsed regression by themselves.
+
+The final cleanup removes the redundant Core selection-count scalar and its
+getter, without changing Core's real field, reconstruction, metadata or remap
+facts. Final Core/Postprocess nextest passes **1,154/six existing skips**, run
+`34ea2f3c-7311-452e-878d-c5d446ab43d2`; strict all-target/all-feature Core/
+Postprocess Clippy and formatting pass. Only those three Rust files differ from
+the broad qualified source. A separately identified final ordinary comparison is still required;
+neither the smaller result nor the measured capacity reduction proves it will
+remove the no-op regression.
 
 Machine-local evidence under `target/review/format-depth-execution` uses prefix
 `changed-preparation-only-20261119`: `red.log`/`red.json`,

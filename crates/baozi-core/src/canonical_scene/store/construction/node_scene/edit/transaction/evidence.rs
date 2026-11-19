@@ -20,7 +20,6 @@ use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelect
 
 #[derive(Clone, Copy)]
 pub(super) struct SelectionFacts {
-    pub(super) selected_count: usize,
     pub(super) field_effects: GeometryFieldEffects,
     pub(super) reconstruction_work_items: u64,
     pub(super) reconstructed_primitive_count: u32,
@@ -35,7 +34,6 @@ impl SelectionFacts {
         reconstruction_work_items: u64,
     ) -> Option<Self> {
         Some(Self {
-            selected_count: plan.len(),
             field_effects: plan.field_effects(),
             reconstruction_work_items,
             reconstructed_primitive_count: u32::try_from(plan.reconstructed_primitive_count())

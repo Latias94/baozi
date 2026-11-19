@@ -15,9 +15,10 @@ and does not depend on retaining those rows.
 
 Move the observed selection count to `GeometryPreparationReport`, owned by the
 preparation which actually visits/validates the selection. Pass only changed
-replacements into the ordinary Core transaction. Core's own direct selection
-evidence continues to describe its actual submitted requests; there is no count
-override, trusted bypass, new Core entry point or validation framework. Remove
+replacements into the ordinary Core transaction. Remove Core's old count-only
+summary/getter after its last production consumer moves; the actual field,
+reconstruction, metadata and remap facts remain. There is no count override,
+trusted bypass, new Core entry point or validation framework. Remove
 the unused ID backing, prefix cursor/backfill, first-index state and their
 protocol-only fault hooks. Preserve real changed-buffer cleanup and denial,
 control and failed-edit assertions at the surviving boundaries.
@@ -60,3 +61,13 @@ fuzz 16/all bins and formatting. Ordinary paired measurement remains pending.
 Its reference and candidate both contain the independent `b51dbf85` retained-
 release repair, isolating the preparation deletion. No elapsed improvement is
 inferred from the capacity reduction.
+
+The initial reversed32 pair has zero repeated elapsed gains and one repeated
+Grid128 no-op regression (1.5840/1.6250→2.1665/2.1460 us). Its raw results are
+retained. The entry returns from the existing summary without executing changed
+preparation. A bounded trace export times out; static entry/stack reductions do
+not explain that runtime result. Final Core count cleanup is separately tested
+and must receive its own ordinary comparison. Do not silently relabel the first
+candidate or discard the regression. Final Core/Postprocess 1,154/six skips,
+strict all-target/all-feature checks and formatting pass after the three-file
+count removal. That does not replace final elapsed observations.

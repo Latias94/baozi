@@ -297,9 +297,6 @@ impl SceneGeometrySelectionEvidence {
     pub const fn removed_metadata_entries(&self) -> u32 {
         self.facts.removed_metadata
     }
-    pub const fn selected_target_count(&self) -> usize {
-        self.facts.selected_count
-    }
     pub const fn field_effects(&self) -> GeometryFieldEffects {
         self.facts.field_effects
     }
