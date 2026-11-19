@@ -246,7 +246,10 @@ rejected admission or control never retries another algorithm.
 
 `triangulate_primitive` delegates to the selected engine for one generation- and logical-mesh-qualified
 `PrimitiveId`. It lowers Polygons, TriangleStrip or TriangleFan to TriangleList; triangle lists are an
-exact no-op. Polygon triangulation requires simple planar rings without holes.
+exact no-op. Polygon triangulation requires simple rings without holes. Plane admission measures
+distance in the extent-normalized frame using `2 × f32::EPSILON` for F32 Position and `1e-10`
+for F64 Position. The F32 tolerance admits small deviations from rounding within that bound.
+Triangulation preserves the original three-dimensional tuples.
 
 The replacement preserves Vertex identity/order, primitive and mesh ownership, material binding and
 unrelated values. Corner/Face attributes follow the actual origin relation, retaining dense/sparse

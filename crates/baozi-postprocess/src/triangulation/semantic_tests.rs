@@ -22,6 +22,7 @@ fn triangulation_preserves_source_identity_and_ring_semantics() {
     let written = triangulate_polygon(
         &positions,
         &source_corners,
+        PLANAR_TOLERANCE_F64,
         &mut scratch,
         &mut output,
         &mut |event| {

@@ -8,7 +8,7 @@ use std::fmt;
 
 const ETA: f64 = f64::from_bits(1);
 const DIRECTION_EPSILON: f64 = 32.0 * f64::EPSILON;
-pub(crate) const UNIT_ERROR: f64 = 16.0 * f64::EPSILON;
+pub const UNIT_ERROR: f64 = 16.0 * f64::EPSILON;
 
 /// Why binary64 geometry arithmetic cannot publish a certified result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,42 +50,42 @@ impl fmt::Display for GeometryNumericIssue {
 impl std::error::Error for GeometryNumericIssue {}
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Pow2Scale {
+pub struct Pow2Scale {
     shift: i32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Estimate {
-    pub(crate) value: f64,
-    pub(crate) abs_error: f64,
+pub struct Estimate {
+    pub value: f64,
+    pub abs_error: f64,
 }
 
 impl Estimate {
-    pub(crate) fn is_exact_zero(self) -> bool {
+    pub fn is_exact_zero(self) -> bool {
         self.value == 0.0 && self.abs_error == 0.0
     }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Estimate3 {
-    pub(crate) value: [f64; 3],
-    pub(crate) abs_error: [f64; 3],
+pub struct Estimate3 {
+    pub value: [f64; 3],
+    pub abs_error: [f64; 3],
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Unit3 {
-    pub(crate) value: [f64; 3],
-    pub(crate) error_l2: f64,
+pub struct Unit3 {
+    pub value: [f64; 3],
+    pub error_l2: f64,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct AreaAccumulator3 {
+pub struct AreaAccumulator3 {
     sum: [f64; 3],
     correction: [f64; 3],
     abs_error: [f64; 3],
 }
 
-pub(crate) fn observe_magnitude(max_abs: &mut f64, value: f64) -> Result<(), GeometryNumericIssue> {
+pub fn observe_magnitude(max_abs: &mut f64, value: f64) -> Result<(), GeometryNumericIssue> {
     if !value.is_finite() {
         return Err(GeometryNumericIssue::NonFiniteInput);
     }
@@ -94,7 +94,7 @@ pub(crate) fn observe_magnitude(max_abs: &mut f64, value: f64) -> Result<(), Geo
 }
 
 /// `max_abs` comes from `observe_magnitude`, starting at zero.
-pub(crate) fn common_scale(max_abs: f64) -> Pow2Scale {
+pub fn common_scale(max_abs: f64) -> Pow2Scale {
     if max_abs == 0.0 {
         return Pow2Scale { shift: 0 };
     }
@@ -112,7 +112,7 @@ pub(crate) fn common_scale(max_abs: f64) -> Pow2Scale {
 }
 
 /// Applies at most three normal power-of-two factors; never constructs 2^1074.
-pub(crate) fn scale_exact(mut value: f64, scale: Pow2Scale) -> Result<f64, GeometryNumericIssue> {
+pub fn scale_exact(mut value: f64, scale: Pow2Scale) -> Result<f64, GeometryNumericIssue> {
     if !value.is_finite() {
         return Err(GeometryNumericIssue::NonFiniteInput);
     }
@@ -138,7 +138,7 @@ pub(crate) fn scale_exact(mut value: f64, scale: Pow2Scale) -> Result<f64, Geome
 }
 
 // Nonnegative bound arithmetic; zero identities avoid inventing uncertainty.
-pub(crate) fn up_add(a: f64, b: f64) -> f64 {
+pub fn up_add(a: f64, b: f64) -> f64 {
     if a == 0.0 {
         b
     } else if b == 0.0 {
@@ -148,7 +148,7 @@ pub(crate) fn up_add(a: f64, b: f64) -> f64 {
     }
 }
 
-pub(crate) fn up_mul(a: f64, b: f64) -> f64 {
+pub fn up_mul(a: f64, b: f64) -> f64 {
     if a == 0.0 || b == 0.0 {
         0.0
     } else {
@@ -172,7 +172,7 @@ fn checked(value: f64, abs_error: f64) -> Result<Estimate, GeometryNumericIssue>
 }
 
 /// Error-free addition when the operation and its intermediates cannot overflow.
-pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
     let sum = a + b;
     let virtual_b = sum - a;
     let residual = (a - (sum - virtual_b)) + (b - virtual_b);
@@ -180,12 +180,7 @@ pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
 }
 
 /// Kahan's difference of products, with bounds on all three residual roundings.
-pub(crate) fn diff_products_f64(
-    a: f64,
-    b: f64,
-    c: f64,
-    d: f64,
-) -> Result<Estimate, GeometryNumericIssue> {
+fn diff_products_f64(a: f64, b: f64, c: f64, d: f64) -> Result<Estimate, GeometryNumericIssue> {
     if [a, b, c, d].iter().any(|value| !value.is_finite()) {
         return Err(GeometryNumericIssue::NonFiniteInput);
     }
@@ -201,7 +196,7 @@ pub(crate) fn diff_products_f64(
 }
 
 /// Determinant of three scaled rows; edge subtraction residuals are bounded.
-pub(crate) fn orient2_f64(x: [f64; 3], y: [f64; 3]) -> Result<Estimate, GeometryNumericIssue> {
+pub fn orient2_f64(x: [f64; 3], y: [f64; 3]) -> Result<Estimate, GeometryNumericIssue> {
     if x.iter().chain(&y).any(|value| !value.is_finite()) {
         return Err(GeometryNumericIssue::NonFiniteInput);
     }
@@ -221,6 +216,19 @@ pub(crate) fn orient2_f64(x: [f64; 3], y: [f64; 3]) -> Result<Estimate, Geometry
     let (c, c_low) = two_sum(y[1], -y[0]);
     let (d, d_low) = two_sum(x[2], -x[0]);
     let mut estimate = diff_products_f64(a, b, c, d)?;
+    if estimate.value == 0.0 && [a_low, b_low, c_low, d_low] == [0.0; 4] {
+        let left = a * b;
+        let right = c * d;
+        // When the least possible product bit fits F64, the FMA residual is exact.
+        const MIN_EXACT_RESIDUAL: f64 = 4.0 * f64::MIN_POSITIVE / f64::EPSILON;
+        let both_zero = (a == 0.0 || b == 0.0) && (c == 0.0 || d == 0.0);
+        let same_product = left == right
+            && left.abs() >= MIN_EXACT_RESIDUAL
+            && a.mul_add(b, -left) == c.mul_add(d, -right);
+        if both_zero || same_product {
+            return Ok(Estimate::default());
+        }
+    }
     for (left, right) in [
         (a, b_low),
         (a_low, b),
@@ -235,7 +243,7 @@ pub(crate) fn orient2_f64(x: [f64; 3], y: [f64; 3]) -> Result<Estimate, Geometry
 }
 
 /// Preserves the input winding; callers retain their existing identity ordering.
-pub(crate) fn face_cross_f64(positions: [[f64; 3]; 3]) -> Result<Estimate3, GeometryNumericIssue> {
+pub fn face_cross_f64(positions: [[f64; 3]; 3]) -> Result<Estimate3, GeometryNumericIssue> {
     let mut result = Estimate3::default();
     for (axis, (left, right)) in [(1, 2), (2, 0), (0, 1)].into_iter().enumerate() {
         let estimate = orient2_f64(
@@ -251,7 +259,7 @@ pub(crate) fn face_cross_f64(positions: [[f64; 3]; 3]) -> Result<Estimate3, Geom
     Ok(result)
 }
 
-pub(crate) fn certified_uv_sign(estimate: Estimate) -> Result<f64, GeometryNumericIssue> {
+pub fn certified_uv_sign(estimate: Estimate) -> Result<f64, GeometryNumericIssue> {
     checked(estimate.value, estimate.abs_error)?;
     if estimate.is_exact_zero() {
         return Err(GeometryNumericIssue::ExactDegenerateUv);
@@ -263,10 +271,7 @@ pub(crate) fn certified_uv_sign(estimate: Estimate) -> Result<f64, GeometryNumer
 }
 
 /// Candidate state is disposable after an error, just like the kernel workspace.
-pub(crate) fn area_add(
-    acc: &mut AreaAccumulator3,
-    face: Estimate3,
-) -> Result<(), GeometryNumericIssue> {
+pub fn area_add(acc: &mut AreaAccumulator3, face: Estimate3) -> Result<(), GeometryNumericIssue> {
     for axis in 0..3 {
         checked(face.value[axis], face.abs_error[axis])?;
         let (sum, residual) = two_sum(acc.sum[axis], face.value[axis]);
@@ -283,7 +288,7 @@ pub(crate) fn area_add(
     Ok(())
 }
 
-pub(crate) fn area_finish(acc: &AreaAccumulator3) -> Result<Estimate3, GeometryNumericIssue> {
+pub fn area_finish(acc: &AreaAccumulator3) -> Result<Estimate3, GeometryNumericIssue> {
     let mut result = Estimate3::default();
     for axis in 0..3 {
         let (value, residual) = two_sum(acc.sum[axis], acc.correction[axis]);
@@ -294,11 +299,11 @@ pub(crate) fn area_finish(acc: &AreaAccumulator3) -> Result<Estimate3, GeometryN
     Ok(result)
 }
 
-pub(crate) fn max_abs3(value: [f64; 3]) -> f64 {
+pub fn max_abs3(value: [f64; 3]) -> f64 {
     value[0].abs().max(value[1].abs()).max(value[2].abs())
 }
 
-pub(crate) fn dot_with_error(a: [f64; 3], b: [f64; 3]) -> Result<Estimate, GeometryNumericIssue> {
+pub fn dot_with_error(a: [f64; 3], b: [f64; 3]) -> Result<Estimate, GeometryNumericIssue> {
     if a.iter().chain(&b).any(|value| !value.is_finite()) {
         return Err(GeometryNumericIssue::NonFiniteInput);
     }
@@ -311,7 +316,7 @@ pub(crate) fn dot_with_error(a: [f64; 3], b: [f64; 3]) -> Result<Estimate, Geome
     )
 }
 
-pub(crate) fn cross_f64(a: [f64; 3], b: [f64; 3]) -> Result<Estimate3, GeometryNumericIssue> {
+pub fn cross_f64(a: [f64; 3], b: [f64; 3]) -> Result<Estimate3, GeometryNumericIssue> {
     let mut result = Estimate3::default();
     for (axis, (left, right)) in [(1, 2), (2, 0), (0, 1)].into_iter().enumerate() {
         let estimate = diff_products_f64(a[left], b[right], a[right], b[left])?;
@@ -321,7 +326,7 @@ pub(crate) fn cross_f64(a: [f64; 3], b: [f64; 3]) -> Result<Estimate3, GeometryN
     Ok(result)
 }
 
-pub(crate) fn unit_f64(value: [f64; 3]) -> Result<[f64; 3], GeometryNumericIssue> {
+pub fn unit_f64(value: [f64; 3]) -> Result<[f64; 3], GeometryNumericIssue> {
     if value.iter().any(|component| !component.is_finite()) {
         return Err(GeometryNumericIssue::NonFiniteInput);
     }
@@ -350,7 +355,7 @@ pub(crate) fn unit_f64(value: [f64; 3]) -> Result<[f64; 3], GeometryNumericIssue
     Ok(unit)
 }
 
-pub(crate) fn unit_estimate(value: Estimate3) -> Result<Unit3, GeometryNumericIssue> {
+pub fn unit_estimate(value: Estimate3) -> Result<Unit3, GeometryNumericIssue> {
     for axis in 0..3 {
         checked(value.value[axis], value.abs_error[axis])?;
     }
@@ -374,5 +379,5 @@ pub(crate) fn unit_estimate(value: Estimate3) -> Result<Unit3, GeometryNumericIs
 }
 
 #[cfg(test)]
-#[path = "precision/tests.rs"]
+#[path = "geometry_precision/tests.rs"]
 mod tests;

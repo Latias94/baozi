@@ -677,8 +677,7 @@ impl<'a> GeometrySpacePlan<'a> {
     }
 }
 
-/// Replays the same F32 point rounding as the writer, without allocating a destination table.
-/// Only Position geometry participates; Face/Corner fields and morph deltas keep their own maps.
+/// Replays a changed position payload's unit rounding before retaining the destination.
 fn qualify_rounded_faces<C: TypedStorageBuildControl>(
     primitive: &StoredPrimitive,
     primitive_index: usize,
@@ -687,7 +686,7 @@ fn qualify_rounded_faces<C: TypedStorageBuildControl>(
     conversion: SpaceConversion,
     control: &mut C,
 ) -> Result<(), GeometrySpacePlanError<C::Error>> {
-    // With unit scale one, the signed axis permutation is exact for finite F32 points.
+    // Signed axis permutations alone are exact at both retained widths.
     if !conversion.rescales_lengths()
         || primitive.face_count == 0
         || !matches!(
@@ -697,77 +696,161 @@ fn qualify_rounded_faces<C: TypedStorageBuildControl>(
                 | TopologyKind::TriangleFan
                 | TopologyKind::Polygons
         )
-        || !matches!(
-            attribute.payload.as_ref(),
-            StoredAttributePayload::DenseF32(_) | StoredAttributePayload::SparseF32 { .. }
-        )
     {
         return Ok(());
     }
+    if attribute.domain != AttributeDomain::Vertex {
+        return Err(GeometrySpacePlanError::Invariant);
+    }
     let indices = primitive.indices();
-    let mut triangle = |corners: [usize; 3]| {
-        // Three u32-domain sparse lookups and fixed point/area arithmetic fit one bounded action.
-        control
-            .run_bounded_unit(256, || -> Result<_, GeometrySpacePlanError<C::Error>> {
-                let mut source = [[0.0; 3]; 3];
-                let mut rounded = source;
-                for (lane, corner) in corners.into_iter().enumerate() {
-                    let vertex = match indices {
-                        Some(indices) => *indices
-                            .get(corner)
-                            .ok_or(GeometrySpacePlanError::Invariant)?
-                            as usize,
-                        None => corner,
-                    };
-                    source[lane] =
-                        f32_position(attribute, vertex).ok_or(GeometrySpacePlanError::Invariant)?;
-                    rounded[lane] = conversion.point(source[lane]).map_err(|source| {
-                        GeometrySpacePlanError::Numeric {
-                            attribute: attribute_index,
-                            source,
+    let vertex = |corner: usize| {
+        let vertex = match indices {
+            Some(indices) => *indices
+                .get(corner)
+                .ok_or(GeometrySpacePlanError::Invariant)? as usize,
+            None => corner,
+        };
+        if vertex >= attribute.element_count as usize {
+            return Err(GeometrySpacePlanError::Invariant);
+        }
+        Ok(vertex)
+    };
+    let numeric = |source| GeometrySpacePlanError::Numeric {
+        attribute: attribute_index,
+        source,
+    };
+    let orientation = |face| {
+        numeric(NumericConversionError::RoundedFaceOrientation {
+            primitive: primitive_index,
+            face,
+        })
+    };
+    let f32_points = match attribute.payload.as_ref() {
+        StoredAttributePayload::DenseF32(values) => (&**values, None),
+        StoredAttributePayload::SparseF32 {
+            indices,
+            values,
+            default,
+        } => (&**values, Some((indices.as_slice(), &**default))),
+        payload => {
+            let (values, sparse) = match payload {
+                StoredAttributePayload::DenseF64(values) => (&**values, None),
+                StoredAttributePayload::SparseF64 {
+                    indices,
+                    values,
+                    default,
+                } => (&**values, Some((indices.as_slice(), &**default))),
+                _ => return Err(GeometrySpacePlanError::Invariant),
+            };
+            let qualify = |control: &mut C, face, corners: [usize; 3]| {
+                control
+                    .run_bounded_unit(256, || {
+                        let mut source = [[0.0; 3]; 3];
+                        let mut rounded = source;
+                        for (lane, corner) in corners.into_iter().enumerate() {
+                            source[lane] = position_tuple(values, sparse, vertex(corner)?)
+                                .ok_or(GeometrySpacePlanError::Invariant)?;
+                            rounded[lane] = conversion.point_f64(source[lane]).map_err(numeric)?;
                         }
-                    })?;
+                        if !conversion.retains_f64_triangle_orientation(source, rounded) {
+                            return Err(orientation(face));
+                        }
+                        Ok(())
+                    })
+                    .map_err(GeometrySpacePlanError::Control)?
+            };
+            if let Some(sizes) = primitive.polygon_face_sizes() {
+                let mut start = 0;
+                for (face, &size) in sizes.iter().enumerate() {
+                    // Wider rings keep their existing F64 conversion behavior. Advance their
+                    // corner offsets under the same control as the surrounding face traversal.
+                    if size == 3 {
+                        qualify(control, face, [start, start + 1, start + 2])?;
+                        start += 3;
+                    } else {
+                        control
+                            .run_unit(|| start += size as usize)
+                            .map_err(GeometrySpacePlanError::Control)?;
+                    }
                 }
-                Ok(conversion.triangle_areas(source, rounded))
-            })
-            .map_err(GeometrySpacePlanError::Control)?
+            } else {
+                for face in 0..primitive.face_count as usize {
+                    let corners = triangle_corners(primitive.topology, face)
+                        .ok_or(GeometrySpacePlanError::Invariant)?;
+                    qualify(control, face, corners)?;
+                }
+            }
+            return Ok(());
+        }
+    };
+    let pair = |corner| {
+        let source = position_tuple(f32_points.0, f32_points.1, vertex(corner)?)
+            .ok_or(GeometrySpacePlanError::Invariant)?;
+        Ok((source, conversion.point(source).map_err(numeric)?))
+    };
+    let areas = |points: [([f32; 3], [f32; 3]); 3]| {
+        conversion.triangle_areas(points.map(|point| point.0), points.map(|point| point.1))
     };
     let require_orientation = |face, expected, actual| {
         if SpaceConversion::retains_area_orientation(expected, actual) {
             Ok(())
         } else {
-            Err(GeometrySpacePlanError::Numeric {
-                attribute: attribute_index,
-                source: NumericConversionError::RoundedFaceOrientation {
-                    primitive: primitive_index,
-                    face,
-                },
-            })
+            Err(orientation(face))
         }
     };
-    if primitive.topology == TopologyKind::Polygons {
-        let boundaries = primitive
-            .polygon_face_sizes()
-            .ok_or(GeometrySpacePlanError::Invariant)?;
+    if let Some(boundaries) = primitive.polygon_face_sizes() {
         let mut start = 0;
         for (face, &size) in boundaries.iter().enumerate() {
             let end = start + size as usize;
-            let mut sums = [(0.0_f64, 0.0_f64); 6];
-            // Sum the complete face. Auxiliary fan triangles are signed contributions,
-            // not source faces; a concave ring can legitimately change one contribution's sign.
-            for corner in start + 1..end.saturating_sub(1) {
-                let (expected, actual) = triangle([start, corner, corner + 1])?;
-                for ((sum, correction), term) in
-                    sums.iter_mut().zip(expected.into_iter().chain(actual))
-                {
-                    let next = *sum + term;
-                    *correction += if sum.abs() >= term.abs() {
-                        (*sum - next) + term
-                    } else {
-                        (term - next) + *sum
-                    };
-                    *sum = next;
+            let check_edge = |edge, a: ([f32; 3], [f32; 3]), b: ([f32; 3], [f32; 3])| {
+                if size > 3 && a.0 != b.0 && a.1 == b.1 {
+                    return Err(numeric(
+                        NumericConversionError::RoundedPolygonEdgeCollapse {
+                            primitive: primitive_index,
+                            face,
+                            edge,
+                        },
+                    ));
                 }
+                Ok(())
+            };
+            let (first, mut previous, (expected, actual)) = control
+                .run_bounded_unit(256, || {
+                    let first = pair(start)?;
+                    let second = pair(start + 1)?;
+                    let third = pair(start + 2)?;
+                    check_edge(0, first, second)?;
+                    check_edge(1, second, third)?;
+                    Ok((first, third, areas([first, second, third])))
+                })
+                .map_err(GeometrySpacePlanError::Control)??;
+            let [ex, ey, ez] = expected;
+            let [ax, ay, az] = actual;
+            let mut sums = [ex, ey, ez, ax, ay, az].map(|sum| (sum, 0.0_f64));
+            // Read each corner once. Auxiliary triangles contribute to the ring's area.
+            for corner in start + 3..end {
+                previous = control
+                    .run_bounded_unit(256, || {
+                        let current = pair(corner)?;
+                        check_edge(corner - start - 1, previous, current)?;
+                        if corner + 1 == end {
+                            check_edge(corner - start, current, first)?;
+                        }
+                        let (expected, actual) = areas([first, previous, current]);
+                        for ((sum, correction), term) in
+                            sums.iter_mut().zip(expected.into_iter().chain(actual))
+                        {
+                            let next = *sum + term;
+                            *correction += if sum.abs() >= term.abs() {
+                                (*sum - next) + term
+                            } else {
+                                (term - next) + *sum
+                            };
+                            *sum = next;
+                        }
+                        Ok(current)
+                    })
+                    .map_err(GeometrySpacePlanError::Control)??;
             }
             let areas = sums.map(|(sum, correction)| sum + correction);
             require_orientation(
@@ -779,40 +862,42 @@ fn qualify_rounded_faces<C: TypedStorageBuildControl>(
         }
     } else {
         for face in 0..primitive.face_count as usize {
-            let corners = match primitive.topology {
-                TopologyKind::TriangleList => [3 * face, 3 * face + 1, 3 * face + 2],
-                TopologyKind::TriangleStrip if face % 2 == 1 => [face + 1, face, face + 2],
-                TopologyKind::TriangleStrip => [face, face + 1, face + 2],
-                TopologyKind::TriangleFan => [0, face + 1, face + 2],
-                _ => return Err(GeometrySpacePlanError::Invariant),
-            };
-            let (expected, actual) = triangle(corners)?;
-            require_orientation(face, expected, actual)?;
+            let [a, b, c] = triangle_corners(primitive.topology, face)
+                .ok_or(GeometrySpacePlanError::Invariant)?;
+            control
+                .run_bounded_unit(256, || {
+                    let (expected, actual) = areas([pair(a)?, pair(b)?, pair(c)?]);
+                    require_orientation(face, expected, actual)
+                })
+                .map_err(GeometrySpacePlanError::Control)??;
         }
     }
     Ok(())
 }
 
-fn f32_position(attribute: &StoredAttribute, vertex: usize) -> Option<[f32; 3]> {
-    if attribute.domain != AttributeDomain::Vertex
-        || attribute.lanes != 3
-        || vertex >= attribute.element_count as usize
-    {
-        return None;
+fn triangle_corners(topology: TopologyKind, face: usize) -> Option<[usize; 3]> {
+    match topology {
+        TopologyKind::TriangleList => Some([3 * face, 3 * face + 1, 3 * face + 2]),
+        TopologyKind::TriangleStrip if face % 2 == 1 => Some([face + 1, face, face + 2]),
+        TopologyKind::TriangleStrip => Some([face, face + 1, face + 2]),
+        TopologyKind::TriangleFan => Some([0, face + 1, face + 2]),
+        _ => None,
     }
-    let tuple = match attribute.payload.as_ref() {
-        StoredAttributePayload::DenseF32(values) => values.get(vertex * 3..vertex * 3 + 3)?,
-        StoredAttributePayload::SparseF32 {
-            indices,
-            values,
-            default,
-        } => match indices.binary_search(&(vertex as u32)) {
-            Ok(explicit) => values.get(explicit * 3..explicit * 3 + 3)?,
-            Err(_) => &**default,
+}
+
+fn position_tuple<T: Copy>(
+    values: &[T],
+    sparse: Option<(&[u32], &[T])>,
+    vertex: usize,
+) -> Option<[T; 3]> {
+    let row = match sparse {
+        Some((indices, default)) => match indices.binary_search(&(vertex as u32)) {
+            Ok(row) => row,
+            Err(_) => return default.try_into().ok(),
         },
-        _ => return None,
+        None => vertex,
     };
-    tuple.try_into().ok()
+    values.get(3 * row..3 * row + 3)?.try_into().ok()
 }
 
 fn converted_values_changed<C: TypedStorageBuildControl>(

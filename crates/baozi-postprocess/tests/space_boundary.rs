@@ -84,6 +84,62 @@ fn exact_axis_conversion_work_is_independent_of_shared_triangle_count() {
 }
 
 #[test]
+fn rescaled_f32_planar_quad_keeps_its_rounded_positions_when_triangulated() {
+    let b = 1.0_f32 + 2.0_f32.powi(-22);
+    let source = format!(
+        "v 0 0 0\nv 1 0 1\nv 1 1 {}\nv 0 1 {b}\nf 1 2 3 4\n",
+        1.0 + b
+    );
+    let target = TargetSpace::try_new(
+        Handedness::Right,
+        Axis::PositiveY,
+        Axis::NegativeZ,
+        0.01,
+        FrontFaceWinding::CounterClockwise,
+    )
+    .unwrap();
+    let conversion = options(target);
+    let control = PostProcessControl::default;
+    let mut first = common::import_obj(source.as_bytes()).into_parts().0;
+    let mut second = common::import_obj(source.as_bytes()).into_parts().0;
+    let first_id = primitive(&first).id();
+    triangulate_primitive(&mut first, first_id, control()).unwrap();
+    convert_scene_space(&mut first, conversion, control()).unwrap();
+    convert_scene_space(&mut second, conversion, control()).unwrap();
+    let rounded = dense_f32(primitive(&second).positions().unwrap(), 3).to_vec();
+    assert_ne!(
+        f64::from(rounded[8]),
+        f64::from(rounded[5]) + f64::from(rounded[11])
+    );
+    let second_id = primitive(&second).id();
+    triangulate_primitive(&mut second, second_id, control()).unwrap();
+    for scene in [&first, &second] {
+        let output = primitive(scene);
+        assert_eq!(output.face_count(), 2);
+        assert_eq!(output.corner_count(), 6);
+        assert_eq!(dense_f32(output.positions().unwrap(), 3), rounded);
+    }
+
+    let mut warped = common::import_obj(b"v 0 0 0\nv 1 0 0\nv 1 1 0.01\nv 0 1 0\nf 1 2 3 4\n")
+        .into_parts()
+        .0;
+    let generation = warped.generation();
+    let id = primitive(&warped).id();
+    let rejection = triangulate_primitive(&mut warped, id, control()).unwrap_err();
+    assert!(matches!(
+        rejection,
+        PostProcessRunError::Rejected {
+            cause: PostProcessCause::Polygon {
+                face: 0,
+                issue: baozi_postprocess::TriangulationIssue::NonPlanar { .. },
+            },
+            ..
+        }
+    ));
+    assert_eq!(warped.generation(), generation);
+}
+
+#[test]
 fn triangulate_generate_and_convert_preserves_vertex_identity_and_corner_pairing() {
     for (mode, normal_domain, normal_rows) in [
         (NormalMode::Flat, AttributeDomain::Face, 2),

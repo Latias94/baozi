@@ -25,6 +25,7 @@ fn cancellation_before_kernel_work_preserves_candidate_storage() {
     let result = triangulate_polygon(
         &positions,
         &source_corners,
+        PLANAR_TOLERANCE_F64,
         &mut scratch,
         &mut output,
         &mut |event| {
@@ -50,6 +51,7 @@ fn cancellation_after_candidate_work_is_still_a_failed_kernel_result() {
     triangulate_polygon(
         &positions,
         &source_corners,
+        PLANAR_TOLERANCE_F64,
         &mut scratch,
         &mut output,
         &mut |event| {
@@ -68,6 +70,7 @@ fn cancellation_after_candidate_work_is_still_a_failed_kernel_result() {
     let result = triangulate_polygon(
         &positions,
         &source_corners,
+        PLANAR_TOLERANCE_F64,
         &mut scratch,
         &mut output,
         &mut |event| {
@@ -102,6 +105,7 @@ fn cancellation_during_independent_postflight_preserves_candidate_input() {
     triangulate_polygon(
         &positions,
         &source_corners,
+        PLANAR_TOLERANCE_F64,
         &mut kernel_scratch,
         &mut triangles,
         &mut |_| Ok::<_, Cancelled>(()),

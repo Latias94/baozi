@@ -13,7 +13,9 @@
 // intersections/ears are rejected conservatively; these are not exact predicates.
 const DISTANCE_TOLERANCE: f64 = 128.0 * f64::EPSILON;
 const DETERMINANT_TOLERANCE: f64 = 512.0 * f64::EPSILON;
-const PLANAR_TOLERANCE: f64 = 1.0e-10;
+pub(crate) const PLANAR_TOLERANCE_F64: f64 = 1.0e-10;
+// F32 rounding can introduce a small thickness into an originally planar ring.
+pub(crate) const PLANAR_TOLERANCE_F32: f64 = 2.0 * f32::EPSILON as f64;
 
 /// One caller-admitted scratch slot per input corner. Its contents are disposable.
 #[derive(Clone, Copy, Debug, Default)]
@@ -119,6 +121,7 @@ fn run_action<C, T>(
 pub(crate) fn triangulate_polygon<C>(
     positions: &[[f64; 3]],
     source_corners: &[usize],
+    plane_tolerance: f64,
     scratch: &mut [CornerScratch],
     output: &mut [[usize; 3]],
     control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
@@ -138,7 +141,7 @@ pub(crate) fn triangulate_polygon<C>(
         .ok_or(PolygonError::InsufficientOutput)?;
 
     control(WorkEvent::Checkpoint).map_err(TriangulationError::Control)?;
-    project(positions, scratch, control)?;
+    project(positions, scratch, plane_tolerance, control)?;
     let signed_area = admit_ring(source_corners, scratch, control)?;
     let winding = signed_area.signum();
 
@@ -249,7 +252,7 @@ fn validate_polygon_triangulation<C>(
         .get_mut(..count)
         .ok_or(PolygonError::InsufficientScratch)?;
     control(WorkEvent::Checkpoint).map_err(TriangulationError::Control)?;
-    project(positions, scratch, control)?;
+    project(positions, scratch, PLANAR_TOLERANCE_F64, control)?;
     let signed_area = admit_ring(source_corners, scratch, control)?;
     for (index, triangle) in triangles.iter().enumerate() {
         let mut ordinals = [0; 3];
@@ -277,6 +280,7 @@ fn validate_polygon_triangulation<C>(
 fn project<C>(
     positions: &[[f64; 3]],
     scratch: &mut [CornerScratch],
+    plane_tolerance: f64,
     control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
 ) -> Result<(), TriangulationError<C>> {
     let mut magnitude = 0.0_f64;
@@ -369,7 +373,7 @@ fn project<C>(
     })?;
     for (index, corner) in scratch.iter_mut().enumerate() {
         run_action(control, || {
-            if dot3(normal, corner.point).abs() > PLANAR_TOLERANCE {
+            if dot3(normal, corner.point).abs() > plane_tolerance {
                 return Err(PolygonError::NonPlanar { corner: index }.into());
             }
             corner.point = [corner.point[axes[0]], corner.point[axes[1]], 0.0];
@@ -901,6 +905,7 @@ mod tests {
         let count = triangulate_polygon(
             positions,
             corners,
+            PLANAR_TOLERANCE_F64,
             &mut scratch,
             &mut output,
             &mut |event| {
@@ -1075,6 +1080,7 @@ mod tests {
         match triangulate_polygon(
             positions,
             corners,
+            PLANAR_TOLERANCE_F64,
             &mut scratch,
             &mut output,
             &mut |event| {
@@ -1182,6 +1188,7 @@ mod tests {
             triangulate_polygon(
                 &CONCAVE,
                 &CORNERS,
+                PLANAR_TOLERANCE_F64,
                 &mut short_scratch,
                 &mut output,
                 &mut control
@@ -1196,6 +1203,7 @@ mod tests {
             triangulate_polygon(
                 &CONCAVE,
                 &CORNERS,
+                PLANAR_TOLERANCE_F64,
                 &mut scratch,
                 &mut output[..2],
                 &mut control
@@ -1205,7 +1213,15 @@ mod tests {
             )),
         );
         assert_eq!(output, [sentinel; 4]);
-        triangulate_polygon(&CONCAVE, &CORNERS, &mut scratch, &mut output, &mut control).unwrap();
+        triangulate_polygon(
+            &CONCAVE,
+            &CORNERS,
+            PLANAR_TOLERANCE_F64,
+            &mut scratch,
+            &mut output,
+            &mut control,
+        )
+        .unwrap();
         assert_eq!(output[3], sentinel);
         assert!(!scratch[5].active);
     }
@@ -1218,6 +1234,7 @@ mod tests {
         triangulate_polygon(
             &CONCAVE,
             &CORNERS,
+            PLANAR_TOLERANCE_F64,
             &mut scratch,
             &mut output,
             &mut |event| {
@@ -1233,6 +1250,7 @@ mod tests {
             let result = triangulate_polygon(
                 &positions,
                 &corners,
+                PLANAR_TOLERANCE_F64,
                 &mut scratch,
                 &mut output,
                 &mut |event| {

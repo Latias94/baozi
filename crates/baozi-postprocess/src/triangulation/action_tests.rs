@@ -59,10 +59,15 @@ fn nonfinite_projection_completes_the_rejecting_leaf_without_writes() {
     let positions = [[0.0; 3], [f64::NAN, 0.0, 0.0], [1.0; 3]];
     let mut scratch = [CornerScratch::default(); 3];
     let mut events = Vec::new();
-    let result = project(&positions, &mut scratch, &mut |event| {
-        record_event(&mut events, event);
-        Ok::<_, ()>(())
-    });
+    let result = project(
+        &positions,
+        &mut scratch,
+        PLANAR_TOLERANCE_F64,
+        &mut |event| {
+            record_event(&mut events, event);
+            Ok::<_, ()>(())
+        },
+    );
     assert_eq!(result, Err(PolygonError::NonFinite { corner: 1 }.into()));
     assert_eq!(events, [WorkEvent::Begin, WorkEvent::Complete].repeat(2));
     assert!(scratch.iter().all(|corner| corner.point == [0.0; 3]));

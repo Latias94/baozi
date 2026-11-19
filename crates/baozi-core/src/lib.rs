@@ -17,6 +17,7 @@ mod format_id;
     reason = "canonical domain implementation is exposed through sealed views"
 )]
 mod geometry;
+mod geometry_precision;
 #[allow(
     dead_code,
     reason = "canonical domain implementation is exposed through sealed views"
@@ -71,6 +72,16 @@ mod validation_control;
 /// ```
 #[doc(hidden)]
 pub mod __scene_integration {
+    #[doc(hidden)]
+    pub mod geometry_precision {
+        pub use crate::geometry_precision::{
+            AreaAccumulator3, Estimate, Estimate3, GeometryNumericIssue, Pow2Scale, UNIT_ERROR,
+            area_add, area_finish, certified_uv_sign, common_scale, cross_f64, dot_with_error,
+            face_cross_f64, max_abs3, observe_magnitude, orient2_f64, scale_exact, unit_estimate,
+            unit_f64, up_add, up_mul,
+        };
+    }
+
     /// Authority-free values used to describe one complete canonical Scene input.
     ///
     /// Custom format importers should use the re-export at `baozi_import::authoring` so they do not

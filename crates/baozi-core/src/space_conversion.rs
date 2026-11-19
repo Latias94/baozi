@@ -137,9 +137,17 @@ pub enum NumericConversionError {
 
     /// Zero-based source primitive and face whose nondegenerate geometry loses orientation.
     #[error(
-        "rounded F32 positions cannot retain primitive {primitive} face {face} orientation; retain F64 positions or choose different target units"
+        "rounded positions cannot retain primitive {primitive} face {face} orientation in the requested units"
     )]
     RoundedFaceOrientation { primitive: usize, face: usize },
+
+    /// Zero-based source polygon edge whose distinct endpoints round to the same point.
+    #[error("rounded positions collapse primitive {primitive} face {face} edge {edge}")]
+    RoundedPolygonEdgeCollapse {
+        primitive: usize,
+        face: usize,
+        edge: usize,
+    },
 
     #[error("converted authored transform is invalid: {source}")]
     InvalidAuthoredTransform {
@@ -410,6 +418,82 @@ impl SpaceConversion {
             .map(|(a, b)| a * b)
             .sum::<f64>()
             > 0.0
+    }
+
+    pub(crate) fn retains_f64_triangle_orientation(
+        &self,
+        mut source: [[f64; 3]; 3],
+        rounded: [[f64; 3]; 3],
+    ) -> bool {
+        use crate::geometry_precision::{
+            Estimate3, GeometryNumericIssue, common_scale, dot_with_error, face_cross_f64,
+            scale_exact, up_add, up_mul,
+        };
+
+        fn scaled_cross(mut positions: [[f64; 3]; 3]) -> Result<Estimate3, GeometryNumericIssue> {
+            let maximum = positions
+                .iter()
+                .flatten()
+                .map(|x| x.abs())
+                .fold(0.0, f64::max);
+            let scale = common_scale(maximum);
+            for value in positions.iter_mut().flatten() {
+                *value = scale_exact(*value, scale)?;
+            }
+            let mut area = face_cross_f64(positions)?;
+            // Rescale the area and its error together so their products keep exponent headroom.
+            let maximum = area
+                .value
+                .into_iter()
+                .map(f64::abs)
+                .chain(area.abs_error)
+                .fold(0.0, f64::max);
+            let scale = common_scale(maximum);
+            for component in area.value.iter_mut().chain(&mut area.abs_error) {
+                *component = scale_exact(*component, scale)?;
+            }
+            Ok(area)
+        }
+
+        // Compare after the signed axis mapping and before the Corner winding remap.
+        for point in &mut source {
+            let Ok(mapped) = self.direction_f64(*point) else {
+                return false;
+            };
+            *point = mapped;
+        }
+        const FRACTION_BITS: u64 = (1 << 52) - 1;
+        // A power of two can lose bits only on narrowing into the subnormal range.
+        // Reversing that shift is exact, so equality witnesses no loss even at extreme exponents.
+        if self.unit_ratio.to_bits() & FRACTION_BITS == 0
+            && source
+                .iter()
+                .flatten()
+                .zip(rounded.iter().flatten())
+                .all(|(&before, &after)| before == after / self.unit_ratio)
+        {
+            return true;
+        }
+        let expected = match scaled_cross(source) {
+            Ok(area) => area,
+            Err(GeometryNumericIssue::ExactDegenerateFace) => return true,
+            Err(_) => return false,
+        };
+        let Ok(actual) = scaled_cross(rounded) else {
+            return false;
+        };
+        let Ok(dot) = dot_with_error(expected.value, actual.value) else {
+            return false;
+        };
+        let mut error = dot.abs_error;
+        for axis in 0..3 {
+            let a_error = expected.abs_error[axis];
+            let b_error = actual.abs_error[axis];
+            error = up_add(error, up_mul(expected.value[axis].abs(), b_error));
+            error = up_add(error, up_mul(actual.value[axis].abs(), a_error));
+            error = up_add(error, up_mul(a_error, b_error));
+        }
+        dot.value > error
     }
 
     /// Scales one Scene-unit distance without changing its coordinate axis or zero sign.

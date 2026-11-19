@@ -7,7 +7,10 @@ use baozi_core::__scene_integration::integration::SceneTriangleOrigins;
 use baozi_core::{AttributeData, AttributeRef};
 
 use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
-use crate::triangulation::{CornerScratch, TriangulationError, WorkEvent, triangulate_polygon};
+use crate::triangulation::{
+    CornerScratch, PLANAR_TOLERANCE_F32, PLANAR_TOLERANCE_F64, TriangulationError, WorkEvent,
+    triangulate_polygon,
+};
 use crate::{PostProcessCause, PostProcessDimension, SceneEditCompileError};
 
 const MAX_SPARSE_COMPARISONS: u64 = 33;
@@ -78,6 +81,10 @@ pub(crate) fn build_origins(
     let mut output = ScratchVec::new(operation, source.max_corners - 2)?;
     run_unit(operation, || face_offsets.values_mut().push(0))?;
 
+    let tolerance = match source.positions.data() {
+        AttributeData::DenseF32 { .. } | AttributeData::SparseF32 { .. } => PLANAR_TOLERANCE_F32,
+        _ => PLANAR_TOLERANCE_F64,
+    };
     let mut first_corner = 0_usize;
     for (face, &count) in source.face_sizes.iter().enumerate() {
         let count = count as usize;
@@ -120,6 +127,7 @@ pub(crate) fn build_origins(
         triangulate_polygon(
             positions.values(),
             corners.values(),
+            tolerance,
             scratch.values_mut(),
             output.values_mut(),
             &mut control,

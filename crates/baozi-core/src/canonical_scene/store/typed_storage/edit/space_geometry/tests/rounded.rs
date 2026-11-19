@@ -24,7 +24,7 @@ fn signed_xy(points: [[f64; 3]; 3]) -> f64 {
 fn precision_fixture(
     payload: StoredAttributePayload,
     topology: TopologyKind,
-    indexed: bool,
+    indices: Option<&[u32]>,
 ) -> GeometryFixture {
     fixture(|fixtures| {
         let mut source = empty();
@@ -49,14 +49,19 @@ fn precision_fixture(
                 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0,
             ])),
         );
+        let corners = indices.map_or(3, |values| values.len() as u32);
+        let faces = match topology {
+            TopologyKind::TriangleList => corners / 3,
+            _ => 1,
+        };
         finish_fixture(
             fixtures,
             &mut source,
             (attributes, Vec::new()),
             topology,
-            [3, 3, 1],
+            [3, corners, faces],
             (topology == TopologyKind::Polygons).then_some(&[3]),
-            indexed.then_some(&[2, 0, 1]),
+            indices,
         );
         source
     })
@@ -125,7 +130,8 @@ fn rounded_f32_faces_reject_reversal_and_collapse_without_changing_source() {
                             points.as_flattened(),
                         ))
                     };
-                    let source = precision_fixture(payload, topology, indexed);
+                    let source =
+                        precision_fixture(payload, topology, indexed.then_some(&[2, 0, 1][..]));
                     assert_relations(&source);
                     let facts = geometry_facts(&source);
                     assert!(
@@ -219,7 +225,7 @@ fn rounded_f32_face_qualification_is_admitted_and_allocates_nothing() {
     let source = precision_fixture(
         StoredAttributePayload::DenseF32(FiniteScalarPool::fixture(REVERSING.as_flattened())),
         TopologyKind::TriangleList,
-        true,
+        Some(&[2, 0, 1]),
     );
     let cm = conversion(Handedness::Right, 0.01, FrontFaceWinding::CounterClockwise);
     let facts = geometry_facts(&source);
@@ -248,7 +254,7 @@ fn same_f32_skinny_triangle_accepts_exact_scaling_without_changing_normals_or_in
     let source = precision_fixture(
         StoredAttributePayload::DenseF32(FiniteScalarPool::fixture(REVERSING.as_flattened())),
         TopologyKind::TriangleList,
-        true,
+        Some(&[2, 0, 1]),
     );
     let (output, facts) = converted(
         source,
@@ -277,7 +283,7 @@ fn same_geometry_retained_as_f64_can_convert_to_centimeters() {
     let source = precision_fixture(
         StoredAttributePayload::DenseF64(FiniteScalarPool::fixture(positions.as_flattened())),
         TopologyKind::TriangleList,
-        true,
+        Some(&[2, 0, 1]),
     );
     let (output, _) = converted(
         source,
@@ -374,4 +380,36 @@ fn zero_face_strips_and_fans_preserve_corner_streams_during_conversion() {
             }
         }
     }
+}
+
+#[test]
+fn exact_axis_conversion_work_is_independent_of_shared_f64_triangle_count() {
+    let conversion = SpaceConversion::try_new(
+        &SceneSpace::STANDARD_TARGET,
+        TargetSpace::try_new(
+            Handedness::Right,
+            Axis::PositiveZ,
+            Axis::PositiveY,
+            1.0,
+            FrontFaceWinding::CounterClockwise,
+        )
+        .unwrap(),
+        None,
+    )
+    .unwrap();
+    let work = |faces| {
+        let indices = [0, 1, 2].repeat(faces);
+        let source = precision_fixture(
+            StoredAttributePayload::DenseF64(FiniteScalarPool::fixture(&[
+                0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            ])),
+            TopologyKind::TriangleList,
+            Some(&indices),
+        );
+        let mut control = Control::default();
+        let plan = GeometrySpacePlan::try_new(&source, conversion, &mut control).unwrap();
+        assert_eq!(plan.changed_primitives, 1);
+        control.completed
+    };
+    assert_eq!(work(32), work(4096));
 }

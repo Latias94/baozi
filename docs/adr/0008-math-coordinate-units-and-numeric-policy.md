@@ -210,6 +210,13 @@ intermediates and one final F32 rounding; F64 values use F64 arithmetic directly
 permutation and copy/remap paths preserve admitted bits except the requested sign change.
 Non-finite output or a nonzero component underflowing to zero rejects the transaction.
 
+When changing units, conversion checks triangular faces against their actual rounded positions
+at either width. The F64 check compares scaled area vectors with an absolute error bound. An exact
+power-of-two rescale with a reversible component shift preserves orientation directly. A reversed,
+collapsed or unresolved nondegenerate triangle reports its primitive and face. F32 polygon rings
+also preserve their total area orientation and distinguish previously distinct adjacent endpoints,
+including the closing edge. Simple-ring admission remains part of explicit triangulation.
+
 Custom fields have no inferred spatial meaning. Coordinate or unit conversion preserves their
 names, scalar widths, domains, values and provenance rather than rejecting the Scene or treating
 an opaque vector as a direction. A required winding reversal still permutes Corner custom tuples

@@ -8,7 +8,7 @@ extern crate self as baozi_postprocess;
 mod error;
 mod normals;
 mod operation;
-mod precision;
+use baozi_core::__scene_integration::geometry_precision as precision;
 mod prepare;
 pub use prepare::{
     GeometryFieldEffects, GeometryPreparationReport, NormalOrientation, PostProcessBudgets,
