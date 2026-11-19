@@ -88,7 +88,7 @@ construction and Import completion. The prior same-binary page-residency
 intervention also reduced first-call latency on this input. The trace counts
 describe one instrumented child per engine and endpoint. The ordinary
 medians above measure the full effect at the public workflow boundaries.
-[Earlier residency intervention](2026-11-19-selected-primary-field-edits.md)
+[Earlier text and stack residency intervention](2026-11-13-import-text-pages.md)
 
 The machine-local trace receipt, endpoint summary and per-function counts use
 `edited-profile-current-native-20261120` under
