@@ -687,7 +687,9 @@ fn qualify_rounded_faces<C: TypedStorageBuildControl>(
     conversion: SpaceConversion,
     control: &mut C,
 ) -> Result<(), GeometrySpacePlanError<C::Error>> {
-    if primitive.face_count == 0
+    // With unit scale one, the signed axis permutation is exact for finite F32 points.
+    if !conversion.rescales_lengths()
+        || primitive.face_count == 0
         || !matches!(
             primitive.topology,
             TopologyKind::TriangleList

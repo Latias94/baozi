@@ -45,6 +45,45 @@ fn dense_f32(attribute: baozi_core::AttributeRef<'_>, expected_lanes: u8) -> &[f
 }
 
 #[test]
+fn exact_axis_conversion_work_is_independent_of_shared_triangle_count() {
+    let target = TargetSpace::try_new(
+        Handedness::Right,
+        Axis::PositiveZ,
+        Axis::PositiveY,
+        1.0,
+        FrontFaceWinding::CounterClockwise,
+    )
+    .unwrap();
+    let work = |faces| {
+        let mut source = b"v 0 0 0\nv 1 0 0\nv 0 1 0\n".to_vec();
+        for _ in 0..faces {
+            source.extend_from_slice(b"f 1 2 3\n");
+        }
+        let mut scene = common::import_obj(&source).into_parts().0;
+        let report =
+            convert_scene_space(&mut scene, options(target), PostProcessControl::default())
+                .expect("signed axis permutation must succeed");
+        assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
+        assert!(!common::space(&report).reverses_triangle_winding());
+        let output = primitive(&scene);
+        assert_eq!(output.face_count(), faces);
+        assert_eq!(
+            dense_f32(output.positions().unwrap(), 3),
+            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+        );
+        assert!(
+            output
+                .indices()
+                .unwrap()
+                .chunks_exact(3)
+                .all(|face| face == [0, 1, 2])
+        );
+        report.resources().consumed_work_actions()
+    };
+    assert_eq!(work(4096), work(32));
+}
+
+#[test]
 fn triangulate_generate_and_convert_preserves_vertex_identity_and_corner_pairing() {
     for (mode, normal_domain, normal_rows) in [
         (NormalMode::Flat, AttributeDomain::Face, 2),

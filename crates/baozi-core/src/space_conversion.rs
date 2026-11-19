@@ -315,9 +315,13 @@ impl SpaceConversion {
         }
     }
 
+    pub(crate) fn rescales_lengths(&self) -> bool {
+        self.unit_ratio != 1.0
+    }
+
     /// Whether the numeric point map sQ differs from identity, independently of winding.
     pub(crate) fn changes_coordinates(&self) -> bool {
-        self.unit_ratio != 1.0 || self.source_axes != [0, 1, 2] || self.negative != [false; 3]
+        self.rescales_lengths() || self.source_axes != [0, 1, 2] || self.negative != [false; 3]
     }
 
     /// Whether coordinates and corner order both remain unchanged.
