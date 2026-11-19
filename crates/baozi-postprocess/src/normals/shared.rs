@@ -18,11 +18,14 @@ struct Face {
     member: usize,
     local_face: u32,
     group: u32,
+    required: bool,
 }
 
 pub(crate) struct SharedContributions {
     faces: ScratchVec<Face>,
     order: ScratchVec<usize>,
+    face_failure: Option<(usize, InputError)>,
+    evaluate_until: usize,
 }
 
 impl SharedContributions {
@@ -59,6 +62,7 @@ impl SharedContributions {
                             member,
                             local_face: local_face as u32,
                             group,
+                            required: false,
                         });
                     }
                 })?;
@@ -79,7 +83,12 @@ impl SharedContributions {
         )
         .map_err(InputError::Kernel)?;
         observe(operation, WorkEvent::Checkpoint)?;
-        Ok(Self { faces, order })
+        Ok(Self {
+            evaluate_until: faces.values().len(),
+            faces,
+            order,
+            face_failure: None,
+        })
     }
 
     pub(crate) fn mark_shared(
@@ -107,6 +116,7 @@ impl SharedContributions {
         Ok(())
     }
 
+    /// Returns whether the member precedes the first failed face and needs normal output.
     pub(crate) fn evaluate_member(
         &mut self,
         faces: Range<usize>,
@@ -114,28 +124,94 @@ impl SharedContributions {
         rows: &[[u32; 3]],
         scale: Option<Pow2Scale>,
         operation: &mut ActiveRuntime<'_>,
-    ) -> Result<(), InputError> {
+    ) -> Result<bool, InputError> {
         let input = source.kernel_input();
         let wide = scale.is_some();
         let action = Action::SharedFaceEvaluate {
             sparse: input.positions.is_sparse(),
             wide,
         };
-        let mut control = |event| observe(operation, event);
-        for chunk in self.faces.values_mut()[faces].chunks_mut(action.chunk_len()) {
-            kernel::run_action(&mut control, action, || {
-                for face in chunk {
+        let mut start = faces.start;
+        while start < faces.end.min(self.evaluate_until) {
+            let end = start + (faces.end.min(self.evaluate_until) - start).min(action.chunk_len());
+            let prefix_only = self.face_failure.is_some();
+            let result = kernel::run_action(&mut |event| observe(operation, event), action, || {
+                for face in &mut self.faces.values_mut()[start..end] {
+                    if prefix_only && !face.required {
+                        continue;
+                    }
                     let local = face.local_face as usize;
-                    face.cross = kernel::read_keyed_face_cross(input, local, scale, |vertex| {
+                    let cross = kernel::read_keyed_face_cross(input, local, scale, |vertex| {
                         source_vertex(rows[vertex])
-                    })?;
-                    kernel::finish_face(face.cross, local, wide, false)?;
+                    })
+                    .and_then(|cross| {
+                        kernel::finish_face(cross, local, wide, false)?;
+                        Ok(cross)
+                    });
+                    match cross {
+                        Ok(cross) => face.cross = cross,
+                        // A witnessed zero area contributes exactly zero to earlier buckets.
+                        Err(cause) if prefix_only && exact_degenerate_face(&cause).is_some() => {}
+                        Err(cause) => return Err(cause),
+                    }
                 }
                 Ok(())
-            })
-            .map_err(InputError::Kernel)?;
+            });
+            let Err(cause) = result else {
+                start = end;
+                continue;
+            };
+            if matches!(cause, kernel::Error::Control(_)) {
+                return Err(InputError::Kernel(cause));
+            }
+            let Some(face) = exact_degenerate_face(&cause) else {
+                return Err(self
+                    .face_failure
+                    .take()
+                    .map_or(InputError::Kernel(cause), |(_, first)| first));
+            };
+            // Leave the zero cross in place and request only missing contributions to the prefix.
+            let member = self.faces.values()[start].member;
+            self.face_failure = Some((member, InputError::Kernel(cause)));
+            start = faces.start + face + 1;
+            self.evaluate_until = if member != 0 && start < self.evaluate_until {
+                self.mark_required_faces(member, start, operation)?
+            } else {
+                start
+            };
         }
-        Ok(())
+        Ok(self.face_failure.is_none())
+    }
+
+    fn mark_required_faces(
+        &mut self,
+        before_member: usize,
+        from_face: usize,
+        operation: &mut ActiveRuntime<'_>,
+    ) -> Result<usize, InputError> {
+        let faces = self.faces.values_mut();
+        let order = self.order.values();
+        let action = Action::SharedCornerScan;
+        let mut previous = None;
+        let mut required = false;
+        let mut end = from_face;
+        for chunk in order.chunks(action.chunk_len()) {
+            run_copy_action(operation, action, || {
+                for &corner in chunk {
+                    let face = corner / 3;
+                    let bucket = key(faces, corner);
+                    if previous != Some(bucket) {
+                        previous = Some(bucket);
+                        required = faces[face].member < before_member;
+                    }
+                    if required && face >= from_face {
+                        faces[face].required = true;
+                        end = end.max(face + 1);
+                    }
+                }
+            })?;
+        }
+        Ok(end)
     }
 
     pub(crate) fn retain_shared(
@@ -168,11 +244,15 @@ impl SharedContributions {
         wide: bool,
         operation: &mut ActiveRuntime<'_>,
         mut publish: impl FnMut(usize, usize, [f64; 3]) -> Result<(), GeometryNumericIssue>,
-    ) -> Result<(), (usize, InputError)> {
+    ) -> Result<Option<(usize, InputError)>, InputError> {
         let faces = self.faces.values();
         let mut control = |event| observe(operation, event);
-        control(WorkEvent::Checkpoint).map_err(|cause| (0, InputError::Runtime(cause)))?;
-        let first_member = Cell::new(0);
+        control(WorkEvent::Checkpoint)?;
+        let mut failure = self.face_failure;
+        let first_failed = Cell::new(failure.as_ref().map_or(usize::MAX, |(member, _)| *member));
+        if first_failed.get() == 0 {
+            return Ok(failure);
+        }
         kernel::finish_smooth_buckets(
             self.order.values(),
             wide,
@@ -180,17 +260,20 @@ impl SharedContributions {
             |corner| key(faces, corner),
             |corner| {
                 let face = &faces[corner / 3];
-                first_member.set(face.member);
-                (
+                (face.member < first_failed.get()).then_some((
                     face.vertices[corner % 3] as usize,
                     Some(face.group),
                     3 * face.local_face as usize + corner % 3,
-                )
+                ))
             },
             |corner| faces[corner / 3].cross,
             |rows, normal| {
+                let before = first_failed.get();
                 for &corner in rows {
                     let face = &faces[corner / 3];
+                    if face.member >= before {
+                        break;
+                    }
                     publish(
                         face.member,
                         3 * face.local_face as usize + corner % 3,
@@ -199,11 +282,19 @@ impl SharedContributions {
                 }
                 Ok(())
             },
+            |corner, cause| {
+                // The first corner of the bucket belongs to its earliest selected member.
+                // Later buckets can belong to an earlier member than the bucket that failed.
+                let member = faces[corner / 3].member;
+                first_failed.set(member);
+                failure = Some((member, InputError::Kernel(cause)));
+                Ok(member != 0)
+            },
             &mut control,
         )
-        .map_err(|cause| (first_member.get(), InputError::Kernel(cause)))?;
-        control(WorkEvent::Checkpoint).map_err(|cause| (0, InputError::Runtime(cause)))?;
-        Ok(())
+        .map_err(InputError::Kernel)?;
+        control(WorkEvent::Checkpoint)?;
+        Ok(failure)
     }
 }
 
@@ -237,6 +328,17 @@ pub(crate) fn shared_scale<'a>(
 
 fn source_vertex([low, high, _]: [u32; 3]) -> u64 {
     u64::from(low) | (u64::from(high) << 32)
+}
+
+fn exact_degenerate_face<E>(cause: &kernel::Error<E>) -> Option<usize> {
+    match cause {
+        kernel::Error::DegenerateFace { face }
+        | kernel::Error::Numerical {
+            face,
+            issue: GeometryNumericIssue::ExactDegenerateFace,
+        } => Some(*face),
+        _ => None,
+    }
 }
 
 fn key(faces: &[Face], corner: usize) -> (u64, u32, usize) {

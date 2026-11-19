@@ -130,7 +130,7 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
     // This is the first storage admission: the host-covered Vec keeps its original backing.
     selected.adopt(operation)?;
     let mut first = Some(first);
-    let mut shared = SharedPreparation::Local;
+    let mut shared: Option<SharedRun<'scene>> = None;
     let changed = SceneGeometryPlanStorage::try_collect(operation, |operation| {
         loop {
             let BoundPrimitive {
@@ -142,7 +142,9 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                 Some(first) => first,
                 None => {
                     let Some(primitive) = selected.next(scene, operation)? else {
-                        shared.check_deferred(None)?;
+                        if let Some((_, cause)) = shared.take().and_then(|run| run.failure) {
+                            return Err(cause);
+                        }
                         return Ok::<_, PostProcessCause>(None);
                     };
                     let (topology, faces) =
@@ -218,15 +220,23 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                     .normals
                     .is_some_and(|o| o.mode == NormalMode::Smooth);
             if smooth
-                && matches!(shared, SharedPreparation::Local)
+                && shared.is_none()
                 && selected_count > 1
                 && primitive.index_in_mesh() + 1 < primitive.mesh().primitive_count()
-                && let Some(member) = run_unit(operation, || ObjSmoothing::bind(primitive))?
+                && let Some(member) = run_unit(operation, || SmoothingBinding::bind(primitive))?
                 && primitive.index_in_mesh() + 1 < member.end
             {
                 shared = SharedRun::project(scene, &selected, member, options, operation)?;
             }
-            let shared_output = shared.take(target, operation)?;
+            let shared_output = if let Some(run) = &mut shared {
+                let output = run.take(target, operation)?;
+                if run.next == run.members.values().len() && run.failure.is_none() {
+                    shared = None;
+                }
+                output
+            } else {
+                None
+            };
             let (projection, mut normals) = if let Some((projection, normals)) = shared_output {
                 (projection, Some(normals))
             } else {
@@ -254,7 +264,6 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                 };
                 (projection, normals)
             };
-            shared.check_deferred(Some(target))?;
             if let Some(normals) = &mut normals {
                 let reverse = match options.orientation {
                     NormalOrientation::StoredOrder => false,
@@ -493,14 +502,14 @@ fn face_smoothing_groups(primitive: PrimitiveRef<'_>) -> Result<Option<&[u32]>, 
 }
 
 #[derive(Clone, Copy)]
-struct ObjSmoothing<'scene> {
+struct SmoothingBinding<'scene> {
     primitive: PrimitiveRef<'scene>,
     vertices: &'scene [[u32; 3]],
     groups: &'scene [u32],
     end: usize,
 }
 
-impl<'scene> ObjSmoothing<'scene> {
+impl<'scene> SmoothingBinding<'scene> {
     fn bind(primitive: PrimitiveRef<'scene>) -> Option<Self> {
         if !matches!(
             primitive.topology(),
@@ -599,67 +608,7 @@ impl SharedMember<'_> {
 struct SharedRun<'scene> {
     members: ScratchVec<SharedMember<'scene>>,
     next: usize,
-}
-
-enum SharedPreparation<'scene> {
-    Local,
-    Ready(SharedRun<'scene>),
-    Deferred {
-        error: Option<(PrimitiveId, PostProcessCause)>,
-        replay_local: bool,
-    },
-}
-
-impl<'scene> SharedPreparation<'scene> {
-    fn defer_geometry(
-        target: PrimitiveId,
-        cause: PostProcessCause,
-        replay_local: bool,
-    ) -> Result<Self, PostProcessCause> {
-        match cause {
-            PostProcessCause::Positions
-            | PostProcessCause::SizeOverflow
-            | PostProcessCause::Compile(SceneEditCompileError::InvalidSource)
-            | PostProcessCause::Polygon { .. }
-            | PostProcessCause::Normal(_) => Ok(Self::Deferred {
-                error: Some((target, cause)),
-                replay_local,
-            }),
-            _ => Err(cause),
-        }
-    }
-
-    fn check_deferred(&mut self, target: Option<PrimitiveId>) -> Result<(), PostProcessCause> {
-        if let Self::Deferred { error, .. } = self
-            && let Some((_, cause)) =
-                error.take_if(|(failed, _)| target.is_none_or(|id| id == *failed))
-        {
-            return Err(cause);
-        }
-        Ok(())
-    }
-
-    fn take(
-        &mut self,
-        target: PrimitiveId,
-        operation: &mut ActiveRuntime<'_>,
-    ) -> Result<Option<(ProjectedTriangles<'scene>, GeneratedNormals)>, PostProcessCause> {
-        if let Self::Deferred {
-            replay_local: false,
-            ..
-        } = self
-        {
-            self.check_deferred(Some(target))?;
-        }
-        let Self::Ready(run) = self else {
-            return Ok(None);
-        };
-        let output = run.take(target, operation)?;
-        if run.next == run.members.values().len() {
-            *self = Self::Local;
-        }
-        Ok(output)
-    }
+    failure: Option<(PrimitiveId, PostProcessCause)>,
 }
 
 impl<'scene> SharedRun<'scene> {
@@ -667,10 +616,10 @@ impl<'scene> SharedRun<'scene> {
     fn project<I: Iterator<Item = PrimitiveRef<'scene>>>(
         scene: &'scene ValidatedScene,
         selected: &SelectionCursor<'scene, '_, I>,
-        first: ObjSmoothing<'scene>,
+        first: SmoothingBinding<'scene>,
         options: TrianglePreparationOptions,
         operation: &mut ActiveRuntime<'_>,
-    ) -> Result<SharedPreparation<'scene>, PostProcessCause> {
+    ) -> Result<Option<Self>, PostProcessCause> {
         let following = || selected.following(scene, first.primitive, first.end);
         // Admit the exact number of participants after confirming the run has multiple members.
         let mut count = 1;
@@ -679,24 +628,19 @@ impl<'scene> SharedRun<'scene> {
             Ok(())
         })?;
         if count == 1 {
-            return Ok(SharedPreparation::Local);
+            return Ok(None);
         }
         let mut members = ScratchVec::new(operation, count)?;
-        let mut projecting = first.primitive.id();
-        let mut project = |member: ObjSmoothing<'scene>,
+        let mut project = |member: SmoothingBinding<'scene>,
                            operation: &mut ActiveRuntime<'_>|
          -> Result<(), PostProcessCause> {
-            projecting = member.primitive.id();
             let member = member.project(operation)?;
             run_unit(operation, || members.values_mut().push(member))?;
             Ok(())
         };
-        if let Err(cause) = project(first, operation)
-            .and_then(|()| visit_shared_members(following(), first, options, operation, project))
-        {
-            // Let ordinary preparation diagnose earlier primitives before the speculative error.
-            return SharedPreparation::defer_geometry(projecting, cause, true);
-        }
+        // A failed projection leaves shared inputs incomplete for the whole run.
+        project(first, operation)?;
+        visit_shared_members(following(), first, options, operation, project)?;
 
         let mut contributions = SharedContributions::group(
             members.values().iter().map(SharedMember::source),
@@ -711,7 +655,11 @@ impl<'scene> SharedRun<'scene> {
             }
         })?;
         if sharing_count == 0 {
-            return Ok(SharedPreparation::Ready(Self { members, next: 0 }));
+            return Ok(Some(Self {
+                members,
+                next: 0,
+                failure: None,
+            }));
         }
         let scale = normals_input::shared_scale(
             members
@@ -729,36 +677,41 @@ impl<'scene> SharedRun<'scene> {
             let face_end = face_start + corners as usize / 3;
             if shares {
                 let (source, rows) = member.source();
-                if let Err(cause) = contributions.evaluate_member(
+                if contributions.evaluate_member(
                     face_start..face_end,
                     source,
                     rows,
                     scale,
                     operation,
-                ) {
-                    return SharedPreparation::defer_geometry(member.target, cause.into(), true);
+                )? {
+                    drop(run_unit(operation, || member.groups.take())?);
+                    member.normals =
+                        Some(GeneratedNormals::shared(corners, member.wide, operation)?);
                 }
-                drop(run_unit(operation, || member.groups.take())?);
-                member.normals = Some(GeneratedNormals::shared(corners, member.wide, operation)?);
             }
             face_start = face_end;
         }
         if sharing_count != count {
             contributions.retain_shared(operation, |index| members.values()[index].shared)?;
         }
-        let result = contributions.finish(scale.is_some(), operation, |member, corner, normal| {
-            members.values_mut()[member]
-                .normals
-                .as_mut()
-                .expect("shared normal output")
-                .publish_shared_row(corner, normal)
-        });
-        if let Err((member, cause)) = result {
-            // Report a shared-bucket failure at its first member's normal stage.
-            let target = members.values()[member].target;
-            return SharedPreparation::defer_geometry(target, cause.into(), false);
-        }
-        Ok(SharedPreparation::Ready(Self { members, next: 0 }))
+        let failure = contributions
+            .finish(scale.is_some(), operation, |member, corner, normal| {
+                members.values_mut()[member]
+                    .normals
+                    .as_mut()
+                    .expect("shared normal output")
+                    .publish_shared_row(corner, normal)
+            })?
+            .map(|(member, cause)| {
+                let target = members.values()[member].target;
+                members.values_mut().truncate(member);
+                (target, cause.into())
+            });
+        Ok(Some(Self {
+            members,
+            next: 0,
+            failure,
+        }))
     }
 
     #[inline(never)]
@@ -767,7 +720,12 @@ impl<'scene> SharedRun<'scene> {
         target: PrimitiveId,
         operation: &mut ActiveRuntime<'_>,
     ) -> Result<Option<(ProjectedTriangles<'scene>, GeneratedNormals)>, PostProcessCause> {
-        let member = &mut self.members.values_mut()[self.next];
+        if let Some((_, cause)) = self.failure.take_if(|(failed, _)| *failed == target) {
+            return Err(cause);
+        }
+        let Some(member) = self.members.values_mut().get_mut(self.next) else {
+            return Ok(None);
+        };
         if !run_unit(operation, || member.target == target)? {
             return Ok(None);
         }
@@ -789,10 +747,13 @@ impl<'scene> SharedRun<'scene> {
 
 fn visit_shared_members<'scene>(
     mut candidates: impl Iterator<Item = Result<PrimitiveRef<'scene>, SceneLookupError>>,
-    first: ObjSmoothing<'scene>,
+    first: SmoothingBinding<'scene>,
     options: TrianglePreparationOptions,
     operation: &mut ActiveRuntime<'_>,
-    mut visit: impl FnMut(ObjSmoothing<'scene>, &mut ActiveRuntime<'_>) -> Result<(), PostProcessCause>,
+    mut visit: impl FnMut(
+        SmoothingBinding<'scene>,
+        &mut ActiveRuntime<'_>,
+    ) -> Result<(), PostProcessCause>,
 ) -> Result<(), PostProcessCause> {
     let existing = options.normals.expect("shared normals requested").existing;
     let mesh = first.primitive.id().logical_mesh();
@@ -804,7 +765,7 @@ fn visit_shared_members<'scene>(
             break;
         }
         let member = run_unit(operation, || {
-            let member = ObjSmoothing::bind(candidate)?;
+            let member = SmoothingBinding::bind(candidate)?;
             let lowers = options.lowering == TriangleLowering::Lists
                 || candidate.topology() == TopologyKind::TriangleList;
             if member.end != first.end || !lowers || candidate.face_count() == 0 {

@@ -134,8 +134,8 @@ impl Action {
             Self::DirectVertexFinish => 5,
             Self::VertexExpand => 3,
             Self::SmoothCandidate => 3,
-            Self::SharedBucketStart | Self::SharedSmoothCandidate => 6,
-            Self::SharedOutputElement => 8,
+            Self::SharedBucketStart | Self::SharedSmoothCandidate => 7,
+            Self::SharedOutputElement => 9,
             Self::ScratchChunk
             | Self::UniformGroupChunk
             | Self::CursorResetChunk
@@ -700,14 +700,15 @@ pub(crate) fn generate_into<E, P: PositionSource>(
             false,
             |corner| smoothing_key(input, corner),
             |corner| {
-                (
+                Some((
                     input.vertex(corner),
                     input.smoothing_groups.map(|groups| groups[corner / 3]),
                     corner,
-                )
+                ))
             },
             |corner| workspace.face_crosses[corner / 3],
             |rows, normal| output.publish_rows(rows, normal),
+            |_, cause| Err(cause),
             &mut control,
         )?;
     }
@@ -716,15 +717,17 @@ pub(crate) fn generate_into<E, P: PositionSource>(
 }
 
 /// Finishes buckets ordered by smoothing identity and then by their original corner order.
+/// An absent location skips the bucket. A handled bucket failure can stop the scan early.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finish_smooth_buckets<E, K: Eq>(
     order: &[usize],
     wide: bool,
     shared: bool,
     key_at: impl Fn(usize) -> K,
-    location: impl Fn(usize) -> (usize, Option<u32>, usize),
+    location: impl Fn(usize) -> Option<(usize, Option<u32>, usize)>,
     cross_at: impl Fn(usize) -> Estimate3,
     mut publish: impl FnMut(&[usize], [f64; 3]) -> Result<(), GeometryNumericIssue>,
+    mut reject: impl FnMut(usize, Error<E>) -> Result<bool, Error<E>>,
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<(), Error<E>> {
     let (start_action, candidate_action, output_action) = if shared {
@@ -742,27 +745,39 @@ pub(super) fn finish_smooth_buckets<E, K: Eq>(
     };
     let mut start = 0;
     while start < order.len() {
-        let (key, (vertex, group, corner)) = run_action(control, start_action, || {
+        let (first, key, location) = run_action(control, start_action, || {
             let first = order[start];
-            Ok((key_at(first), location(first)))
+            Ok((first, key_at(first), location(first)))
         })?;
-        let numeric_error = |issue| Error::SmoothNumerical {
-            vertex,
-            group,
-            corner,
-            issue,
+        let mut reject_bucket = |cause| match cause {
+            Error::Control(_) => Err(cause),
+            _ => reject(first, cause),
         };
+        let numeric_error = |issue| {
+            let (vertex, group, corner) = location.expect("active bucket has a location");
+            Error::SmoothNumerical {
+                vertex,
+                group,
+                corner,
+                issue,
+            }
+        };
+        let mut active = location.is_some();
         let mut end = start;
         let mut sum = [0.0_f64; 3];
         let mut correction = [0.0_f64; 3];
         let mut area = AreaAccumulator3::default();
         while end < order.len() {
-            let same_bucket = run_action(control, candidate_action, || {
+            match run_action(control, candidate_action, || {
                 let limit = end + (order.len() - end).min(candidate_action.chunk_len());
                 while end < limit {
                     let corner = order[end];
                     if key_at(corner) != key {
                         return Ok(false);
+                    }
+                    end += 1;
+                    if !active {
+                        continue;
                     }
                     let cross = cross_at(corner);
                     if wide {
@@ -770,44 +785,59 @@ pub(super) fn finish_smooth_buckets<E, K: Eq>(
                     } else {
                         accumulate(&mut sum, &mut correction, cross.value);
                     }
-                    end += 1;
                 }
                 Ok(true)
-            })?;
-            if !same_bucket {
-                break;
+            }) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(cause) => {
+                    if !reject_bucket(cause)? {
+                        return Ok(());
+                    }
+                    active = false;
+                }
             }
         }
-        let normal = run_action(control, Action::BucketFinish, || {
-            if wide {
-                let estimate = precision::area_finish(&area).map_err(numeric_error)?;
-                Ok(precision::unit_estimate(estimate)
-                    .map_err(|issue| {
-                        numeric_error(match issue {
-                            GeometryNumericIssue::ZeroVector => {
-                                GeometryNumericIssue::UncertainDirection
-                            }
-                            issue => issue,
+        if active && let Some((vertex, group, corner)) = location {
+            let result = (|| {
+                let normal = run_action(control, Action::BucketFinish, || {
+                    if wide {
+                        let estimate = precision::area_finish(&area).map_err(numeric_error)?;
+                        Ok(precision::unit_estimate(estimate)
+                            .map_err(|issue| {
+                                numeric_error(match issue {
+                                    GeometryNumericIssue::ZeroVector => {
+                                        GeometryNumericIssue::UncertainDirection
+                                    }
+                                    issue => issue,
+                                })
+                            })?
+                            .value)
+                    } else {
+                        let sum = [
+                            sum[0] + correction[0],
+                            sum[1] + correction[1],
+                            sum[2] + correction[2],
+                        ];
+                        unit_exact_source(sum).ok_or(Error::InvalidSmoothSum {
+                            vertex,
+                            group,
+                            corner,
                         })
-                    })?
-                    .value)
-            } else {
-                let sum = [
-                    sum[0] + correction[0],
-                    sum[1] + correction[1],
-                    sum[2] + correction[2],
-                ];
-                unit_exact_source(sum).ok_or(Error::InvalidSmoothSum {
-                    vertex,
-                    group,
-                    corner,
-                })
+                    }
+                })?;
+                for chunk in order[start..end].chunks(output_action.chunk_len()) {
+                    run_action(control, output_action, || {
+                        publish(chunk, normal).map_err(numeric_error)
+                    })?;
+                }
+                Ok(())
+            })();
+            if let Err(cause) = result
+                && !reject_bucket(cause)?
+            {
+                return Ok(());
             }
-        })?;
-        for chunk in order[start..end].chunks(output_action.chunk_len()) {
-            run_action(control, output_action, || {
-                publish(chunk, normal).map_err(numeric_error)
-            })?;
         }
         start = end;
     }

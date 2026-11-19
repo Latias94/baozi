@@ -6,8 +6,8 @@ use baozi_core::{
 use baozi_postprocess::{
     CancellationOrigin, ControlCause, ExistingNormals, GeometryFieldEffects, NormalIssue,
     NormalMode, NormalOptions, PostProcessCancellationToken, PostProcessCause, PostProcessControl,
-    PostProcessOperation, PostProcessRunDisposition, PostProcessRunError, TangentOptions,
-    TangentPolicy, TrianglePreparationOptions, generate_normals, generate_tangents,
+    PostProcessOperation, PostProcessRunDisposition, PostProcessRunError, TangentIssue,
+    TangentOptions, TangentPolicy, TrianglePreparationOptions, generate_normals, generate_tangents,
     prepare_scene_triangles, prepare_triangles,
 };
 use common::import_obj;
@@ -263,6 +263,99 @@ fn obj_opposing_shared_contributions_reject_even_when_local_normals_exist() {
         )
         .unwrap();
     }
+}
+
+#[test]
+fn obj_shared_normal_rejection_preserves_the_prepared_prefix() {
+    let header = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 3 0 0\nv 4 0 0\nv 3 1 0\nv 5 0 0\n\
+        vt 0 0\nvt 0 0 0\ns 1\nf 1/1 2/1 3/1\nf 1/1 3/1 2/1\n";
+    let middle = "f 1/2 2/2 3/2\ns 2\nf 4/2 5/2 6/2\n";
+    for (middle, last, expected) in [
+        (
+            middle,
+            "f 4/1 6/1 5/1\n",
+            NormalIssue::InvalidSmoothSum {
+                vertex: 3,
+                group: Some(2),
+                corner: 3,
+            },
+        ),
+        (
+            middle,
+            "f 4/1 5/1 7/1\n",
+            NormalIssue::DegenerateFace { face: 0 },
+        ),
+        (
+            "s 2\nf 4/2 5/2 7/2\ns 1\nf 1/2 2/2 3/2\nf 1/2 2/2 7/2\ns 2\n",
+            "f 4/1 6/1 5/1\n",
+            NormalIssue::DegenerateFace { face: 0 },
+        ),
+    ] {
+        let source = format!("{header}{middle}{last}");
+        let mut scene = import_obj(source.as_bytes()).into_parts().0;
+        let generation = scene.generation();
+        let targets: Vec<_> = last_mesh_primitives(&scene).map(|p| p.id()).collect();
+        assert_eq!(targets.len(), 3);
+        let options = smooth_options();
+        let error = prepare_triangles(
+            &mut scene,
+            &[targets[2], targets[1], targets[0]],
+            options,
+            PostProcessControl::default(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                PostProcessRunError::Rejected { cause: PostProcessCause::Normal(issue), .. }
+                    if issue == &expected
+            ),
+            "{error:?}"
+        );
+
+        let options = TrianglePreparationOptions {
+            tangents: TangentPolicy::Generate(TangentOptions::new(
+                AttributeDomain::Corner,
+                0,
+                AttributeDomain::Corner,
+            )),
+            ..options
+        };
+        let error = prepare_scene_triangles(&mut scene, options, PostProcessControl::default())
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            PostProcessRunError::Rejected {
+                cause: PostProcessCause::Tangent(TangentIssue::DegenerateUv { face: 0 }),
+                ..
+            }
+        ));
+        assert_eq!(scene.generation(), generation);
+    }
+}
+
+#[test]
+fn obj_shared_normal_projection_reports_the_incomplete_polygon_input() {
+    let source = b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n\
+        v 3 0 0\nv 4 0 0\nv 4 1 0\nv 3 1 0\nv 5 0 0\nv 6 0 0\n\
+        vt 0 0\nvt 0 0 0\ns 1\nf 1/1 2/1 3/1 4/1\nf 1/1 4/1 3/1 2/1\n\
+        f 1/2 2/2 3/2 4/2\ns 2\nf 5/2 6/2 7/2 8/2\nf 5/1 6/1 9/1 10/1\n";
+    let mut scene = import_obj(source).into_parts().0;
+    let generation = scene.generation();
+    let error =
+        prepare_scene_triangles(&mut scene, smooth_options(), PostProcessControl::default())
+            .unwrap_err();
+    assert!(matches!(
+        error,
+        PostProcessRunError::Rejected {
+            cause: PostProcessCause::Polygon {
+                face: 0,
+                issue: baozi_postprocess::TriangulationIssue::Degenerate,
+            },
+            ..
+        }
+    ));
+    assert_eq!(scene.generation(), generation);
 }
 
 #[test]
