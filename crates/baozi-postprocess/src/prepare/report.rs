@@ -4,10 +4,17 @@ use baozi_core::{PrimitiveId, PrimitiveRef, SceneLookupError, ValidatedScene};
 
 pub struct GeometryPreparationReport {
     pub(crate) evidence: SceneGeometrySelectionEvidence,
+    selected_count: usize,
 }
 impl GeometryPreparationReport {
-    pub(crate) const fn new(evidence: SceneGeometrySelectionEvidence) -> Self {
-        Self { evidence }
+    pub(crate) const fn new(
+        evidence: SceneGeometrySelectionEvidence,
+        selected_count: usize,
+    ) -> Self {
+        Self {
+            evidence,
+            selected_count,
+        }
     }
     /// Completed changed-geometry and Profile materialization work on the original executor,
     /// including metadata planning after generated fields move into geometry storage.
@@ -26,8 +33,9 @@ impl GeometryPreparationReport {
         self.evidence.removed_metadata_entries()
     }
     /// Number of primitives in the evaluated selection.
+    /// Unchanged primitives are observed by preparation without entering the edit transaction.
     pub fn selected_target_count(&self) -> usize {
-        self.evidence.selected_target_count()
+        self.selected_count
     }
     /// Counts writes, replacements and removals that occurred in the accepted edit.
     pub fn field_effects(&self) -> GeometryFieldEffects {

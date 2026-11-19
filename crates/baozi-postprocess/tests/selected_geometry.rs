@@ -375,6 +375,11 @@ fn one_changed_triangle_after_4095_points_fits_the_fixed_storage_budget() {
     assert!(!import.matches_scene(&scene));
     assert!(report.matches_scene(&scene));
     assert!(report.resources().peak_staging_bytes() <= 2_883_584);
+    println!(
+        "sparse_selected_preparation peak_live_bytes={} peak_staging_bytes={}",
+        report.resources().peak_live_bytes(),
+        report.resources().peak_staging_bytes(),
+    );
     let effects = common::geometry(&report);
     assert_eq!(effects.selected_target_count(), 4096);
     assert_eq!(effects.reconstructed_primitive_count(), 1);
@@ -431,6 +436,38 @@ fn one_changed_triangle_after_4095_points_fits_the_fixed_storage_budget() {
     );
     assert_eq!(scene.generation(), generated);
     assert_eq!(unchanged.resources().peak_staging_bytes(), 0);
+}
+
+#[test]
+fn unchanged_selected_primitives_do_not_consume_edit_payload_storage() {
+    let (mut scene, _) = import(Fixture {
+        point_prefix: true,
+        indexed: false,
+        custom: false,
+        ..Fixture::lists(4096)
+    })
+    .into_parts();
+    let report = prepare_scene_triangles(
+        &mut scene,
+        TrianglePreparationOptions {
+            normals: Some(NormalOptions {
+                mode: NormalMode::Flat,
+                existing: ExistingNormals::Preserve,
+            }),
+            budgets: PostProcessBudgets {
+                storage_bytes: 128 * 1024,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        PostProcessControl::default(),
+    )
+    .expect("one changed field must not allocate complete edit rows for 4095 unchanged points");
+    let geometry = common::geometry(&report);
+    assert_eq!(geometry.selected_target_count(), 4096);
+    assert_eq!(geometry.reconstructed_primitive_count(), 1);
+    assert_eq!(geometry.field_effects().normal_writes, 1);
+    assert!(report.resources().peak_live_bytes() <= 128 * 1024);
 }
 
 #[test]

@@ -59,7 +59,7 @@ pub fn prepare_triangles(
 /// Prepare every surface primitive atomically in canonical Scene mesh/primitive order.
 /// Points and lines retain their topology and all authored fields, including normals and tangents.
 /// Discovery borrows primitives directly without target lookups. Changed preparation retains
-/// compact target IDs for evidence, with payload rows only for actual changes. Surfaces use the
+/// the observed selection count, with payload rows only for actual changes. Surfaces use the
 /// same policies and single transaction as [`prepare_triangles`]. A changed report summarizes
 /// field writes and lends remaps for topology lowering. Empty and non-surface Scenes finish unchanged.
 /// The topology summary also finishes list-only Scenes unchanged when normals are not requested
@@ -180,7 +180,7 @@ pub(crate) fn run(
 }
 
 #[allow(clippy::result_large_err)]
-fn prepare_unbound<'scene, I: Iterator<Item = baozi_core::PrimitiveRef<'scene>> + Clone>(
+fn prepare_unbound<'scene, I: Iterator<Item = baozi_core::PrimitiveRef<'scene>>>(
     scene: &'scene ValidatedScene,
     discovery: lean::Discovery<'scene, '_, I>,
     selection: Selection<'_>,
@@ -224,6 +224,11 @@ fn run_prepared(
     operation: PostProcessOperation,
     prefix: PostProcessResourceEvidence,
 ) -> Result<PostProcessReport, PostProcessRunError> {
+    let selected_count = prepared
+        .as_ref()
+        .ok()
+        .and_then(|(_, selection)| selection.as_ref().ok())
+        .map_or(0, |selection| selection.selected_count);
     let (result, invocation_failure) = {
         let mut invocation_error = None;
         let mut result = match prepared {
@@ -244,7 +249,13 @@ fn run_prepared(
             invocation_error.map(|error| error.with_preparation_resources(prefix)),
         )
     };
-    finish_preparation(input.generation(), operation, result, invocation_failure)
+    finish_preparation(
+        input.generation(),
+        operation,
+        result,
+        invocation_failure,
+        selected_count,
+    )
 }
 
 #[allow(clippy::result_large_err)]
@@ -319,6 +330,7 @@ fn finish_preparation(
     operation: PostProcessOperation,
     result: Result<EditTerminal<SceneGeometrySelectionEvidence>, EditFailure>,
     invocation_failure: Option<crate::PostProcessInvocationFailure>,
+    selected_count: usize,
 ) -> Result<PostProcessReport, PostProcessRunError> {
     match result {
         Ok(EditTerminal::Unchanged { resources }) => Ok(PostProcessReport::geometry(
@@ -334,7 +346,7 @@ fn finish_preparation(
             operation,
             output_generation,
             resources,
-            Some(GeometryPreparationReport::new(evidence)),
+            Some(GeometryPreparationReport::new(evidence, selected_count)),
         )),
         Err(error) => Err(error.into_error(operation, invocation_failure)),
     }

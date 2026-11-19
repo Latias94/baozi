@@ -4,7 +4,7 @@
 )]
 
 use super::*;
-use crate::operation::runtime::{ActiveRuntime, ScratchVec};
+use crate::operation::runtime::ActiveRuntime;
 use crate::operation::{PostProcessProgressPhase, PostProcessProgressUnit};
 use crate::{CancellationOrigin, ControlCause, PostProcessDimension};
 use baozi_core::__scene_integration::integration::SceneVectorValues;
@@ -44,7 +44,6 @@ pub(crate) enum Event {
     Preparing(Branch),
     Frozen(StoreTerminalCause),
     BeforePreparedOutput,
-    PreparedPrefixReady(usize),
     PreparationReturned(bool),
     PreparationPrefix {
         attempted: u64,
@@ -58,7 +57,6 @@ pub(crate) enum Event {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Frontier {
     OutputStorage,
-    BackfillAppend,
     PreparationReturn,
     FinalProgress,
 }
@@ -82,7 +80,8 @@ struct Trace {
     live_capacity_bytes: u64,
     output_reservation_bytes: u64,
     pending_target: Option<PrimitiveId>,
-    prefix_targets: Vec<PrimitiveId>,
+    changed_targets: Vec<PrimitiveId>,
+    selected_count: Option<usize>,
     preparation_prefix: Option<(u64, u64)>,
 }
 
@@ -109,7 +108,7 @@ pub(crate) fn record(event: Event) {
 
 pub(super) fn before_prepared_output<
     'scene,
-    I: Iterator<Item = baozi_core::PrimitiveRef<'scene>> + Clone,
+    I: Iterator<Item = baozi_core::PrimitiveRef<'scene>>,
 >(
     operation: &mut ActiveRuntime<'_>,
     prepared: &input::PreparedPrimitive,
@@ -157,7 +156,7 @@ pub(super) fn before_prepared_output<
         .unwrap();
         trace.live_capacity_bytes = payload_capacity_bytes;
         trace.output_reservation_bytes =
-            CapacityPlan::for_type::<PrimitiveId>(0, 0, selected.len())
+            CapacityPlan::for_type::<input::PreparedPrimitive>(0, 0, 1)
                 .unwrap()
                 .envelope_delta_bytes()
                 .unwrap();
@@ -177,42 +176,6 @@ pub(super) fn before_prepared_output<
     })
 }
 
-pub(super) fn prepared_prefix_ready(
-    operation: &mut ActiveRuntime<'_>,
-    prepared: &input::PreparedPrimitive,
-    output: &ScratchVec<PrimitiveId>,
-) -> Result<(), StoreRuntimeError<PostProcessDimension>> {
-    TRACE.with_borrow_mut(|trace| {
-        let Some(trace) = trace.as_mut().filter(|trace| trace.frontier.is_some()) else {
-            return Ok(());
-        };
-        let prefix = output.values();
-        trace.events.push(Event::PreparedPrefixReady(prefix.len()));
-        assert_eq!(trace.pending_target, Some(prepared.target));
-        if trace.frontier == Some(Frontier::BackfillAppend) {
-            assert_eq!(prefix.len(), 1, "deny the second physical backfill append");
-            trace.buffers.push(Buffer {
-                name: "prepared",
-                address: prefix.as_ptr() as usize,
-                len: prefix.len(),
-            });
-            trace.prefix_targets.extend(prefix.iter().copied());
-            let before = operation.work_counters(PostProcessDimension::Work as usize)?;
-            trace.work_before = Some(before);
-            operation
-                .tighten_dimension_policy(
-                    PostProcessDimension::Work as usize,
-                    DimensionPolicy::counter(before.0 + 2, before.1 + 1),
-                )
-                .expect("tightening must retain the literal completed prefix");
-            trace.work_after_tightening =
-                Some(operation.work_counters(PostProcessDimension::Work as usize)?);
-            assert_eq!(trace.work_after_tightening, Some(before));
-        }
-        Ok(())
-    })
-}
-
 pub(super) fn preparation_returned(prepared: Option<&input::PreparedSelection>) {
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace.as_mut().filter(|trace| trace.frontier.is_some()) else {
@@ -221,14 +184,8 @@ pub(super) fn preparation_returned(prepared: Option<&input::PreparedSelection>) 
         let changed = match prepared {
             None => false,
             Some(output) => {
-                trace.buffers.push(Buffer {
-                    name: "prepared",
-                    address: output.targets.values().as_ptr() as usize,
-                    len: output.targets.values().len(),
-                });
-                trace
-                    .prefix_targets
-                    .extend(output.targets.values().iter().copied());
+                trace.buffers.retain(|buffer| buffer.name == "selected");
+                trace.capture_prepared(output);
                 true
             }
         };
@@ -242,51 +199,61 @@ pub(super) fn capture_starting(prepared: &input::PreparedSelection) {
         // Earlier preparation temporaries may have reused the same allocator addresses.
         // Track destruction only after these selected buffers are all live together.
         trace.events.clear();
-        trace.buffers.push(Buffer {
-            name: "prepared",
+        trace.buffers.clear();
+        trace.capture_prepared(prepared);
+    });
+}
+
+impl Trace {
+    fn capture_prepared(&mut self, prepared: &input::PreparedSelection) {
+        self.corner_origins.clear();
+        self.face_offsets.clear();
+        self.normal_bits.clear();
+        self.changed_targets.clear();
+        self.selected_count = Some(prepared.selected_count);
+        self.buffers.push(Buffer {
+            name: "changed",
             address: prepared.changed.values().as_ptr() as usize,
             len: prepared.changed.values().len(),
         });
         for primitive in prepared.changed.values() {
+            self.changed_targets.push(primitive.target);
             if let Some(origins) = &primitive.origins {
-                trace.buffers.push(Buffer {
+                self.buffers.push(Buffer {
                     name: "triangles",
                     address: origins.triangles.values().as_ptr() as usize,
                     len: origins.triangles.values().len(),
                 });
-                trace.buffers.push(Buffer {
+                self.buffers.push(Buffer {
                     name: "face_offsets",
                     address: origins.face_offsets.values().as_ptr() as usize,
                     len: origins.face_offsets.values().len(),
                 });
-                trace
-                    .corner_origins
+                self.corner_origins
                     .extend(origins.triangles.values().iter().flatten());
-                trace.face_offsets.extend(origins.face_offsets.values());
+                self.face_offsets.extend(origins.face_offsets.values());
             }
             if let Some(normals) = &primitive.normals {
                 let (address, len) = match normals.values() {
                     SceneVectorValues::F32(values) => {
-                        trace
-                            .normal_bits
+                        self.normal_bits
                             .extend(values.iter().flatten().map(|v| u64::from(v.to_bits())));
                         (values.as_ptr() as usize, values.len())
                     }
                     SceneVectorValues::F64(values) => {
-                        trace
-                            .normal_bits
+                        self.normal_bits
                             .extend(values.iter().flatten().map(|v| v.to_bits()));
                         (values.as_ptr() as usize, values.len())
                     }
                 };
-                trace.buffers.push(Buffer {
+                self.buffers.push(Buffer {
                     name: "normals",
                     address,
                     len,
                 });
             }
         }
-    });
+    }
 }
 
 struct Recording;
@@ -449,7 +416,7 @@ impl Trace {
         assert_eq!(
             self.buffers.len(),
             4,
-            "prepared, both origins and generated normals"
+            "changed directory, both origins and generated normals"
         );
         assert_eq!(self.corner_origins.len(), 6);
         assert_eq!(self.face_offsets, [0, 2]);
@@ -466,11 +433,11 @@ impl Trace {
         // PreparedEdit owns the actual selection rows; its Drop releases the storage and
         // reservation before the observation below, independently of the core build outcome.
         assert!(self.at(Event::BuildStarted) < selection_dropped);
-        let prepared = self.dropped("prepared");
+        let changed = self.dropped("changed");
         for name in ["triangles", "face_offsets"] {
             let dropped = self.dropped(name);
             assert!(
-                selection_dropped < dropped && dropped < prepared,
+                selection_dropped < dropped && dropped < changed,
                 "{name} cleanup order"
             );
         }
@@ -478,7 +445,7 @@ impl Trace {
         // Core owns the captured backing from construction onward. On success it belongs to
         // the published field; on rejection Core drops it with the partial selection/output.
         assert!(
-            prepared < preparing,
+            changed < preparing,
             "real scratch must be gone before terminal preparation"
         );
         let mut frozen = self.events.iter().enumerate().filter_map(|(index, event)| {
@@ -657,8 +624,8 @@ fn final_publication_cancellation_retains_original_error_after_scratch_and_sourc
     );
     assert_eq!(terminal.code(), 1);
     let preparing = trace.at(Event::Preparing(Branch::Candidate));
-    assert!(trace.at(Event::PreparedEditDropped) < trace.dropped("prepared"));
-    for name in ["triangles", "face_offsets", "prepared"] {
+    assert!(trace.at(Event::PreparedEditDropped) < trace.dropped("changed"));
+    for name in ["triangles", "face_offsets", "changed"] {
         assert!(trace.dropped(name) < preparing);
     }
     // Generated normals already belong to the candidate; final cancellation drops its root.
@@ -706,8 +673,8 @@ fn delayed_output_fixture() -> baozi_import::ImportReport {
     crate::test_fixtures::import_obj(
         b"v -0.0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n\
           vt -0.0 0.25\nvt 1 0.25\nvt 1 1\nvt 0 1\nvn -0.0 0 1\n\
-          o prefix-first\nf 1/1/1 2/2/1 3/3/1\n\
-          o prefix-second\nf 1/1/1 3/3/1 4/4/1\n\
+          o unchanged-first\nf 1/1/1 2/2/1 3/3/1\n\
+          o unchanged-second\nf 1/1/1 3/3/1 4/4/1\n\
           o pending-quad\nf 1/1/1 2/2/1 3/3/1 4/4/1\n\
           o unselected\nf 2/2/1 3/3/1 4/4/1\n",
     )
@@ -832,7 +799,7 @@ impl Trace {
 }
 
 #[test]
-fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
+fn first_lowered_payload_drops_when_actual_changed_directory_storage_is_denied() {
     let (mut scene, import) = delayed_output_fixture().into_parts();
     let original = primitive_snapshots(&scene);
     assert_eq!(original.len(), 4);
@@ -854,10 +821,12 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
     assert_eq!(trace.buffers.len(), 3);
     assert_eq!(trace.corner_origins.len(), 6);
     assert_eq!(trace.face_offsets, [0, 2]);
-    assert!(!trace.events.iter().any(|event| matches!(
-        event,
-        Event::PreparedPrefixReady(_) | Event::PreparationReturned(_)
-    )));
+    assert!(
+        !trace
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::PreparationReturned(_)))
+    );
     for name in ["triangles", "face_offsets"] {
         assert!(trace.at(Event::BeforePreparedOutput) < trace.dropped(name));
         assert!(trace.dropped(name) < trace.dropped("selected"));
@@ -871,7 +840,7 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
         limit,
     })) = &cause
     else {
-        panic!("the real output storage admission must fail: {cause:?}");
+        panic!("the real changed directory admission must fail: {cause:?}");
     };
     assert_eq!(*dimension, PostProcessDimension::ScratchBytes);
     assert_eq!(*class, CounterClass::Live);
@@ -883,57 +852,6 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
     assert_eq!(resources.attempted_work_actions(), prefix.0 + before.0);
     assert_eq!(resources.consumed_work_actions(), prefix.1 + before.1);
     assert!(resources.peak_staging_bytes() >= trace.live_capacity_bytes);
-}
-
-#[test]
-fn denied_second_backfill_append_drops_real_initialized_prefix_and_pending_lowered_payload() {
-    let (mut scene, import) = delayed_output_fixture().into_parts();
-    let original = primitive_snapshots(&scene);
-    let targets = [original[2].target, original[1].target, original[0].target];
-    let recording = Recording::start_at(Frontier::BackfillAppend);
-    let failure = prepare_triangles(
-        &mut scene,
-        &targets,
-        TrianglePreparationOptions::default(),
-        PostProcessControl::default(),
-    )
-    .unwrap_err();
-    let trace = recording.finish();
-    trace.assert_unattached();
-    assert_eq!(trace.pending_target, Some(original[2].target));
-    assert_eq!(trace.prefix_targets, [original[0].target]);
-    assert_eq!(trace.buffers.len(), 4);
-    assert_eq!(trace.corner_origins.len(), 6);
-    assert_eq!(trace.face_offsets, [0, 2]);
-    assert!(trace.at(Event::BeforePreparedOutput) < trace.at(Event::PreparedPrefixReady(1)));
-    assert!(trace.at(Event::PreparedPrefixReady(1)) < trace.dropped("prepared"));
-    for name in ["triangles", "face_offsets"] {
-        assert!(trace.dropped("prepared") < trace.dropped(name));
-        assert!(trace.dropped(name) < trace.dropped("selected"));
-    }
-    assert!(!trace.events.iter().any(|event| matches!(
-        event,
-        Event::PreparedPrefixReady(2..) | Event::PreparationReturned(_)
-    )));
-    let (cause, resources) =
-        unattached_failure_after_source_drop(scene, failure, import, &original, true);
-    let PostProcessCause::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
-        dimension,
-        class,
-        value,
-        limit,
-    })) = &cause
-    else {
-        panic!("the second backfill append admission must fail: {cause:?}");
-    };
-    let before = trace.work_before.unwrap();
-    assert_eq!(trace.work_after_tightening, Some(before));
-    assert_eq!(*dimension, PostProcessDimension::Work);
-    assert_eq!(*class, CounterClass::Consumed);
-    assert_eq!((*value, *limit), (before.1 + 2, before.1 + 1));
-    let prefix = trace.preparation_prefix();
-    assert_eq!(resources.attempted_work_actions(), prefix.0 + before.0 + 2);
-    assert_eq!(resources.consumed_work_actions(), prefix.1 + before.1 + 1);
 }
 
 struct CancelAfterPreparation;
@@ -989,20 +907,15 @@ fn successful_preparation_exit_cancels_both_real_results_before_attachment() {
             "known-error terminal cleanup must not poll again"
         );
         if changed {
-            assert_eq!(
-                trace.prefix_targets,
-                original[..3]
-                    .iter()
-                    .map(|primitive| primitive.target)
-                    .collect::<Vec<_>>()
-            );
+            assert_eq!(trace.changed_targets, [original[2].target]);
+            assert_eq!(trace.selected_count, Some(count));
             assert_eq!(trace.pending_target, Some(original[2].target));
             assert_eq!(trace.corner_origins.len(), 6);
             assert_eq!(trace.face_offsets, [0, 2]);
             assert!(trace.dropped("selected") < returned);
             for name in ["triangles", "face_offsets"] {
                 assert!(cancelled < trace.dropped(name));
-                assert!(trace.dropped(name) < trace.dropped("prepared"));
+                assert!(trace.dropped(name) < trace.dropped("changed"));
             }
         } else {
             trace.assert_unchanged_selection_dropped(count);

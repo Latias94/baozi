@@ -724,16 +724,17 @@ fn ordered_unchanged_selection_has_no_backing_or_ledger_scratch() {
 }
 
 #[test]
-fn retained_first_binding_and_id_only_prefix_preserve_canonical_changed_tail_order() {
+fn retained_first_binding_preserves_full_selection_count_and_canonical_changed_tail_order() {
     for mode in 0..3 {
         let (mut scene, _) = crate::test_fixtures::import_obj(
             b"v -0.0 0 0\nv 1 0 0\nv 0 1 0\nvn -0.0 0 1\n\
               o first\nf 1//1 2//1 3//1\no second\nf 1//1 3//1 2//1\n\
-              o changed\nf 1 2 3\no suffix\nf 2//1 1//1 3//1\n",
+              o first-change\nf 1 2 3\no second-change\nf 2 1 3\n\
+              o suffix\nf 2//1 1//1 3//1\n",
         )
         .into_parts();
         let original = source_snapshot(&scene);
-        assert_eq!(original.len(), 4);
+        assert_eq!(original.len(), 5);
         let mut targets: Vec<_> = original.iter().map(|p| p.target).collect();
         if mode == 1 {
             targets.reverse();
@@ -764,7 +765,7 @@ fn retained_first_binding_and_id_only_prefix_preserve_canonical_changed_tail_ord
         assert_eq!(
             geometry.field_effects(),
             GeometryFieldEffects {
-                normal_writes: 1,
+                normal_writes: 2,
                 ..Default::default()
             }
         );
@@ -774,7 +775,7 @@ fn retained_first_binding_and_id_only_prefix_preserve_canonical_changed_tail_ord
         for (index, source) in original.iter().enumerate() {
             let primitive = geometry.resolve_primitive(&scene, source.target).unwrap();
             assert_eq!(primitive.id(), current[index].target);
-            if index == 2 {
+            if matches!(index, 2 | 3) {
                 let normal = primitive.normals(AttributeDomain::Face).unwrap();
                 assert_eq!(normal.len(), 1);
                 assert!(primitive.normals(AttributeDomain::Corner).is_none());
@@ -788,9 +789,25 @@ fn retained_first_binding_and_id_only_prefix_preserve_canonical_changed_tail_ord
                     .filter(|event| **event == Event::Binding(source.target))
                     .count(),
                 1,
-                "the first changed binding is consumed, and the prefix is not spatially rebound"
+                "each spatial binding is visited once, including the retained first change"
             );
         }
+        let bindings: Vec<_> = trace
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Binding(target) => Some(*target),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            bindings,
+            original
+                .iter()
+                .map(|primitive| primitive.target)
+                .collect::<Vec<_>>(),
+            "the retained first binding and changed tail follow canonical primitive order"
+        );
         if mode == 1 {
             let storage = trace.storage.as_ref().unwrap();
             let adoption = trace.adoption.as_ref().unwrap();

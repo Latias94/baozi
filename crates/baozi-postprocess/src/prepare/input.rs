@@ -22,7 +22,7 @@ pub(super) mod selection_tests;
 // Validated logical meshes own nonempty primitive ranges, so each next() is bounded.
 pub(super) fn scene_primitives<'scene>(
     scene: &'scene ValidatedScene,
-) -> impl Iterator<Item = PrimitiveRef<'scene>> + Clone + use<'scene> {
+) -> impl Iterator<Item = PrimitiveRef<'scene>> + use<'scene> {
     scene.meshes().flat_map(|mesh| mesh.primitives())
 }
 
@@ -112,27 +112,20 @@ pub(super) struct PreparedPrimitive {
     pub uv_domain: AttributeDomain,
 }
 
-/// Selected targets stay compact; only changed primitives retain payloads and remap backing.
+/// Only changed primitives enter Core; preparation owns the complete observed selection count.
 pub(super) struct PreparedSelection {
     pub changed: ScratchVec<PreparedPrimitive>,
-    pub targets: ScratchVec<PrimitiveId>,
+    pub selected_count: usize,
 }
 
 impl PreparedSelection {
     pub(super) fn replacements(
         &mut self,
     ) -> impl ExactSizeIterator<Item = SceneGeometryReplacement<'_>> {
-        let mut changed = self.changed.values_mut().iter_mut().peekable();
-        self.targets.values().iter().map(move |&target| {
-            if changed.peek().is_some_and(|row| row.target == target) {
-                changed
-                    .next()
-                    .expect("checked changed target")
-                    .take_replacement()
-            } else {
-                SceneGeometryReplacement::new(target)
-            }
-        })
+        self.changed
+            .values_mut()
+            .iter_mut()
+            .map(PreparedPrimitive::take_replacement)
     }
 }
 
@@ -154,7 +147,7 @@ impl PreparedPrimitive {
     }
 }
 
-pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
+pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
     scene: &'scene ValidatedScene,
     discovery: super::lean::Discovery<'scene, '_, I>,
     selection: Selection<'_>,
@@ -164,8 +157,8 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
     let super::lean::Discovery {
         first,
         mut selected,
-        first_index,
     } = discovery;
+    let selected_count = selected.len();
     // This is the first storage admission: the host-covered Vec keeps its original backing.
     selected.adopt(operation)?;
     let mut output: Option<PreparedSelection> = None;
@@ -192,16 +185,12 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
                 }
             }
         };
-        let target = run_unit(operation, || primitive.id())?;
         if !selection.prepares(topology, options.lowering)?
             || faces == 0
             || topology == TopologyKind::TriangleList
                 && options.normals.is_none()
                 && options.tangents == TangentPolicy::Preserve
         {
-            if let Some(output) = &mut output {
-                run_unit(operation, || output.targets.values_mut().push(target))?;
-            }
             continue;
         }
         let spatial = match spatial {
@@ -210,18 +199,16 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
                 let mut spatial = SpatialBindings::default();
                 let mut attributes = primitive.attributes();
                 #[cfg(test)]
-                selection_tests::binding_started(target);
+                selection_tests::binding_started(primitive.id());
                 while run_unit(operation, || spatial.visit(&mut attributes, options))? {}
                 spatial
             }
         };
         // Only actual replacements require Position and dependency qualification.
         if topology == TopologyKind::TriangleList && !spatial.changes(options) {
-            if let Some(output) = &mut output {
-                run_unit(operation, || output.targets.values_mut().push(target))?;
-            }
             continue;
         }
+        let target = run_unit(operation, || primitive.id())?;
         let SpatialBindings {
             positions,
             selected_normal,
@@ -454,25 +441,14 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
             empty => {
                 #[cfg(test)]
                 super::cleanup_tests::before_prepared_output(operation, &prepared, &selected)?;
-                let mut output = PreparedSelection {
+                let output = PreparedSelection {
                     changed: ScratchVec::new(operation, 0)?,
-                    targets: ScratchVec::new(operation, selected.len())?,
+                    selected_count,
                 };
-                let mut previous = selected.prefix(first_index);
-                while let Some(target) = previous.next(operation)? {
-                    run_unit(operation, || output.targets.values_mut().push(target))?;
-                    #[cfg(test)]
-                    super::cleanup_tests::prepared_prefix_ready(
-                        operation,
-                        &prepared,
-                        &output.targets,
-                    )?;
-                }
                 empty.insert(output)
             }
         };
         output.changed.push(operation, prepared)?;
-        run_unit(operation, || output.targets.values_mut().push(target))?;
     }
     Ok(output.expect("discovery retained the first actual replacement"))
 }

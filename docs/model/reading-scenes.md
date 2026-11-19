@@ -100,6 +100,9 @@ strictly ascending target IDs without selection storage; changed explicit select
 actual sorting/mapping storage. Every explicit target lookup runs in caller order before duplicate
 or topology checks. Explicit point/line targets retain their unsupported-topology rejection;
 work evidence includes the actual discovery and inspection passes.
+Preparation owns the complete observed selection count. Only changed replacements enter the
+Core transaction; unchanged targets need no copied ID directory or complete edit rows. The report
+still resolves any surviving input primitive in the accepted generation, including unchanged ones.
 Control-cost credits are separate from consumed actions. Duplicate/stale targets, unsupported
 dependencies, a later target's numerical failure or cancellation return the original immutable Scene.
 Consumed work never exceeds the supplied cap. Attempted-work evidence also retains the final

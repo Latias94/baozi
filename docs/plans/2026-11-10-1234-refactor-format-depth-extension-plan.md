@@ -2738,3 +2738,16 @@ same-method RSS cases pass3x. The bounded product audit finds no confirmed
 R1–R9/R11 or AE1–AE4 gap in its inspected scope. U9 and the original goal remain
 active on the recorded timing differences; no ratio-only or language-wide
 conclusion follows.
+
+The [integrated native attribution](../reviews/2026-11-19-integrated-primary-attribution.md)
+then selects a concrete [changed-only preparation cut](2026-11-19-changed-preparation-only-plan.md).
+Preparation owns its observed selection count; unchanged targets no longer
+need a copied ID directory, prefix replay or full Core edit row. The original
+4,095 Points/one Triangle operation drops from 1,409,724 to 1,020 peak live
+bytes, preserving all 4,096 selected targets and one actual reconstruction.
+The new 128 KiB regression fails on the baseline and passes after the cut.
+An independently reproduced retained-release retirement defect is fixed in
+`b51dbf85`. The combined source passes workspace3,059/six skips,32 docs, strict
+workspace/Assets checks, Assets159/one skip, Scene10, fuzz16/all bins and fmt.
+Paired timing and final current-source package/110/RSS observations remain
+pending; the prior complete evidence retains its `1a2b82f9` source identity.

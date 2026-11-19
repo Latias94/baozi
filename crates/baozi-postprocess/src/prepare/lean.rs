@@ -30,7 +30,6 @@ pub(super) struct Host {
 pub(super) struct Discovery<'scene, 'targets, I> {
     pub first: BoundPrimitive<'scene>,
     pub selected: SelectionCursor<'scene, 'targets, I>,
-    pub first_index: usize,
 }
 
 pub(super) enum SelectionCursor<'scene, 'targets, I> {
@@ -44,7 +43,6 @@ pub(super) enum SelectionCursor<'scene, 'targets, I> {
         next: usize,
     },
     Scene {
-        start: I,
         remaining: I,
         len: usize,
     },
@@ -75,31 +73,7 @@ impl Drop for SelectionStorage<'_> {
     }
 }
 
-pub(super) enum Prefix<'cursor, 'scene, I> {
-    Empty,
-    Ids(std::slice::Iter<'cursor, PrimitiveId>),
-    Unordered(std::slice::Iter<'cursor, PrimitiveRef<'scene>>),
-    Scene(std::iter::Take<I>),
-}
-
-impl<'scene, I: Iterator<Item = PrimitiveRef<'scene>>> Prefix<'_, 'scene, I> {
-    pub(super) fn next(
-        &mut self,
-        operation: &mut ActiveRuntime<'_>,
-    ) -> Result<Option<PrimitiveId>, PostProcessCause> {
-        Ok(match self {
-            Self::Empty => None,
-            Self::Ids(ids) => run_unit(operation, || ids.next().copied())?,
-            Self::Unordered(values) => run_unit(operation, || values.next().map(|p| p.id()))?,
-            Self::Scene(primitives) => match run_unit(operation, || primitives.next())? {
-                Some(primitive) => Some(run_unit(operation, || primitive.id())?),
-                None => None,
-            },
-        })
-    }
-}
-
-impl<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone> SelectionCursor<'scene, '_, I> {
+impl<'scene, I: Iterator<Item = PrimitiveRef<'scene>>> SelectionCursor<'scene, '_, I> {
     pub(super) fn len(&self) -> usize {
         match self {
             Self::One(_) => 1,
@@ -150,15 +124,6 @@ impl<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone> SelectionCursor<'
             }
             Self::Scene { remaining, .. } => run_unit(operation, || remaining.next())?,
         })
-    }
-
-    pub(super) fn prefix(&self, count: usize) -> Prefix<'_, 'scene, I> {
-        match self {
-            Self::One(_) => Prefix::Empty,
-            Self::Ordered { ids, .. } => Prefix::Ids(ids[..count].iter()),
-            Self::Unordered { storage, .. } => Prefix::Unordered(storage.values[..count].iter()),
-            Self::Scene { start, .. } => Prefix::Scene(start.clone().take(count)),
-        }
     }
 
     #[cfg(test)]
@@ -218,11 +183,7 @@ impl Host {
         options: TrianglePreparationOptions,
     ) -> Result<
         Option<
-            Discovery<
-                'scene,
-                'targets,
-                impl Iterator<Item = PrimitiveRef<'scene>> + Clone + use<'scene>,
-            >,
+            Discovery<'scene, 'targets, impl Iterator<Item = PrimitiveRef<'scene>> + use<'scene>>,
         >,
         PostProcessCause,
     > {
@@ -241,10 +202,8 @@ impl Host {
                 {
                     return Ok(None);
                 }
-                let start = scene_primitives(scene);
                 SelectionCursor::Scene {
-                    remaining: start.clone(),
-                    start,
+                    remaining: scene_primitives(scene),
                     len: scene.primitive_count(),
                 }
             }
@@ -387,7 +346,6 @@ impl Host {
                 }
             }
         };
-        let mut first_index = 0;
         loop {
             let primitive = match &mut selected {
                 SelectionCursor::One(primitive) => primitive.take(),
@@ -412,13 +370,8 @@ impl Host {
                 return Ok(None);
             };
             if let Some(first) = self.bind(primitive, selection, options)? {
-                return Ok(Some(Discovery {
-                    first,
-                    selected,
-                    first_index,
-                }));
+                return Ok(Some(Discovery { first, selected }));
             }
-            first_index += 1;
         }
     }
 

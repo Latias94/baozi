@@ -39,9 +39,10 @@ state, preserving source-width arithmetic and finalizing only after all faces. S
 unused vertices retain Corner output through their actual indices. Temporary storage and work
 follow those real passes; there is no face cache or Corner sort in this route.
 Points and lines retain all authored fields, including normals and tangents. Discovery uses no
-target lookups or collected selection. Once a change is found, preparation keeps compact target
-IDs for selection evidence and stores payload rows only for primitives that change. Remap backing
-exists only for topology lowering.
+target lookups or collected selection. Preparation records the observed selection count and
+stores payload rows only for primitives that change. Only those replacements enter Core's
+admitted selection table; unchanged targets require no ID copy or edit row. Remap backing exists
+only for topology lowering.
 `prepare_triangles` accepts an explicit primitive ID selection and rejects selected points and
 lines. It resolves handles in caller order, reports the first lookup failure before duplicate or
 topology errors, and executes valid selections in canonical Scene order.
@@ -101,8 +102,9 @@ operation, without a dimension snapshot backing. Dispositions, generations and r
 the actual result. The current work contract is `typed-scene-preparation-actions/v1`.
 It counts actual planning, changed-domain writes, metadata closure and typed evidence copying;
 removed whole-Scene reconstruction has no synthetic replacement charge.
-Preparation stores each prepared descriptor and its computed mapping in one admitted
-selection table. Prepared origin buffers remain borrowed until construction and
+Preparation stores each changed descriptor and its computed mapping in one admitted
+Core selection table. The public report retains the complete selection count observed by
+preparation, separately from that changed-only transaction. Prepared origin buffers remain borrowed until construction and
 detached evidence finish. Capture moves each generated Normal/Tangent Vec and its
 original capacity reservation into the actual selection row. Capturing each descriptor once keeps dependency checks,
 writes and reports tied to the same request; there is no separate replacement Vec or
@@ -138,9 +140,9 @@ borrowed immutably; only after those borrows end does it attach the mutable Scen
 for checked construction and completion. Ordered target IDs keep ordinary public
 lookups without a selection allocation. Unordered targets keep the same sorted
 reference backing through preparation, with its actual capacity covered throughout
-the transfer into original-operation scratch accounting. Unchanged prefix rows
-need only target-ID backfill; they do not replay field discovery. Summary and
-all-unchanged requests still create no canonical operation.
+the transfer into original-operation scratch accounting. Unchanged targets contribute to the
+observed selection count without a retained ID mirror, prefix backfill or Core edit row.
+Summary and all-unchanged requests still create no canonical operation.
 
 All multi-target topology, Normal and Tangent preparation uses the same source-bound private
 `graph::construct_selected_edit` constructor. Its concrete changed-owner root contains Geometry
