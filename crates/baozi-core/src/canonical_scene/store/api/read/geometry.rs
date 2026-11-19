@@ -501,6 +501,10 @@ impl<'s> PrimitiveRef<'s> {
     pub fn mesh(self) -> LogicalMeshRef<'s> {
         LogicalMeshRef::at(self.scene, self.mesh)
     }
+    /// Zero-based index within the owning logical mesh's primitive order.
+    pub const fn index_in_mesh(self) -> usize {
+        self.local
+    }
     pub fn topology(self) -> TopologyKind {
         self.read().topology
     }

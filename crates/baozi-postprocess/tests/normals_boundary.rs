@@ -1,12 +1,17 @@
 mod common;
 
-use baozi_core::{AttributeData, AttributeDomain, AttributeSemanticRef};
+use baozi_core::{
+    AttributeData, AttributeDomain, AttributeSemanticRef, PrimitiveRef, ValidatedScene,
+};
 use baozi_postprocess::{
     CancellationOrigin, ControlCause, ExistingNormals, GeometryFieldEffects, NormalIssue,
     NormalMode, NormalOptions, PostProcessCancellationToken, PostProcessCause, PostProcessControl,
-    PostProcessOperation, PostProcessRunDisposition, PostProcessRunError, generate_normals,
+    PostProcessOperation, PostProcessRunDisposition, PostProcessRunError, TangentOptions,
+    TangentPolicy, TrianglePreparationOptions, generate_normals, generate_tangents,
+    prepare_scene_triangles, prepare_triangles,
 };
 use common::import_obj;
+use std::fmt::Write as _;
 
 const TWO_FACES: &[u8] = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n\
     vt 0 0\nvt 1 0\nvt 0 1\nvt 1 1\ns 1\nf 1/1 2/2 3/3\nf 1/4 4/3 2/2\n";
@@ -15,6 +20,392 @@ fn assert_vector(actual: &[f32], expected: [f32; 3]) {
     assert_eq!(actual.len(), 3);
     for (actual, expected) in actual.iter().zip(expected) {
         assert!((actual - expected).abs() < 2.0e-6, "{actual} != {expected}");
+    }
+}
+
+const TETRAHEDRON_HEADER: &str = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n\
+    vt -0 0.25\nvt 0.5 -0\nvt 1 0.75\nvt -0 0.25 -0\nvt 0.5 -0 0\nvt 1 0.75 -0\n\
+    o earlier\np 1\no tetrahedron\n";
+
+fn tetrahedron(widths: [u8; 4], groups: [&str; 4]) -> ValidatedScene {
+    let mut source = TETRAHEDRON_HEADER.to_string();
+    for (([a, b, c], width), group) in [[1, 3, 2], [1, 2, 4], [1, 4, 3], [2, 3, 4]]
+        .into_iter()
+        .zip(widths)
+        .zip(groups)
+    {
+        let first_uv = if width == 2 { 1 } else { 4 };
+        writeln!(
+            source,
+            "s {group}\nf {a}/{first_uv} {b}/{} {c}/{}",
+            first_uv + 1,
+            first_uv + 2
+        )
+        .unwrap();
+    }
+    import_obj(source.as_bytes()).into_parts().0
+}
+
+fn last_mesh_primitives(scene: &ValidatedScene) -> impl Iterator<Item = PrimitiveRef<'_>> + '_ {
+    scene.meshes().last().unwrap().primitives()
+}
+
+fn uv_bits(scene: &ValidatedScene) -> Vec<(u8, Vec<u32>)> {
+    last_mesh_primitives(scene)
+        .map(|primitive| {
+            let AttributeData::DenseF32 { lanes, values } = primitive
+                .texcoords(0, AttributeDomain::Corner)
+                .unwrap()
+                .data()
+            else {
+                panic!("authored corner UVs");
+            };
+            (lanes, values.iter().map(|value| value.to_bits()).collect())
+        })
+        .collect()
+}
+
+fn corner_normals(primitive: PrimitiveRef<'_>) -> Vec<[f32; 3]> {
+    let normals = [
+        AttributeDomain::Corner,
+        AttributeDomain::Vertex,
+        AttributeDomain::Face,
+    ]
+    .into_iter()
+    .find_map(|domain| primitive.normals(domain))
+    .expect("generated normal field");
+    let AttributeData::DenseF32 { lanes: 3, values } = normals.data() else {
+        panic!("generated F32 normals");
+    };
+    let rows = values.as_chunks::<3>().0;
+    (0..primitive.corner_count() as usize)
+        .map(|corner| {
+            let row = match normals.domain() {
+                AttributeDomain::Corner => corner,
+                AttributeDomain::Vertex => primitive.indices().unwrap()[corner] as usize,
+                AttributeDomain::Face => corner / 3,
+            };
+            rows[row]
+        })
+        .collect()
+}
+
+fn smooth_options() -> TrianglePreparationOptions {
+    TrianglePreparationOptions {
+        normals: Some(NormalOptions::default()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn smooth_obj_uv_width_partitions_match_all_twelve_unpartitioned_corners() {
+    let mut split = tetrahedron([2, 3, 2, 3], ["1"; 4]);
+    let mut unsplit = tetrahedron([2; 4], ["1"; 4]);
+    let split_uv = uv_bits(&split);
+    let unsplit_uv = uv_bits(&unsplit);
+    assert_eq!(
+        split_uv.iter().map(|(lanes, _)| *lanes).collect::<Vec<_>>(),
+        [2, 3, 2, 3]
+    );
+    assert_eq!(unsplit_uv.len(), 1);
+    assert_eq!(unsplit_uv[0].0, 2);
+    for (scene, partitions) in [(&mut split, 4), (&mut unsplit, 1)] {
+        let report =
+            prepare_scene_triangles(scene, smooth_options(), PostProcessControl::default())
+                .unwrap();
+        assert_eq!(
+            common::geometry(&report).field_effects().normal_writes,
+            partitions
+        );
+    }
+    let split_normals: Vec<_> = last_mesh_primitives(&split)
+        .flat_map(corner_normals)
+        .collect();
+    let unsplit_normals: Vec<_> = last_mesh_primitives(&unsplit)
+        .flat_map(corner_normals)
+        .collect();
+    assert_eq!(split_normals.len(), 12);
+    assert_eq!(unsplit_normals.len(), 12);
+    for (split, unsplit) in split_normals.iter().zip(unsplit_normals) {
+        assert_vector(split, unsplit);
+    }
+    let diagonal = 1.0_f32 / 3.0_f32.sqrt();
+    for corner in [0, 3, 6] {
+        assert_vector(&split_normals[corner], [-diagonal; 3]);
+    }
+    assert_eq!(uv_bits(&split), split_uv);
+    assert_eq!(uv_bits(&unsplit), unsplit_uv);
+}
+
+#[test]
+fn obj_zero_groups_stay_hard_with_or_without_shared_participants() {
+    let mut hard = tetrahedron([2, 3, 2, 3], ["off"; 4]);
+    prepare_scene_triangles(&mut hard, smooth_options(), PostProcessControl::default()).unwrap();
+    let diagonal = 1.0_f32 / 3.0_f32.sqrt();
+    let expected = [
+        [0.0, 0.0, -1.0],
+        [0.0, -1.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [diagonal; 3],
+    ];
+    for (primitive, face_normal) in last_mesh_primitives(&hard).zip(expected) {
+        for normal in corner_normals(primitive) {
+            assert_vector(&normal, face_normal);
+        }
+    }
+
+    let mut mixed = tetrahedron([2, 2, 3, 3], ["1", "off", "1", "2"]);
+    prepare_scene_triangles(&mut mixed, smooth_options(), PostProcessControl::default()).unwrap();
+    let normals: Vec<_> = last_mesh_primitives(&mixed)
+        .flat_map(corner_normals)
+        .collect();
+    let shared = -std::f32::consts::FRAC_1_SQRT_2;
+    assert_vector(&normals[0], [shared, 0.0, shared]);
+    assert_vector(&normals[6], [shared, 0.0, shared]);
+    for &corner in &[3, 4, 5, 9, 10, 11] {
+        assert_vector(&normals[corner], expected[corner / 3]);
+    }
+}
+
+#[test]
+fn obj_shared_normal_lookahead_keeps_the_first_degenerate_face_in_selection_order() {
+    let source = format!(
+        "{TETRAHEDRON_HEADER}v 2 0 0\n\
+         s 1\nf 1/1 3/2 2/3\n\
+         s off\nf 1/4 2/5 5/6\n\
+         s 1\nf 1/1 4/2 3/3\nf 1/1 5/2 2/3\n"
+    );
+    let mut scene = import_obj(source.as_bytes()).into_parts().0;
+    let generation = scene.generation();
+    let ids: Vec<_> = last_mesh_primitives(&scene).map(|p| p.id()).collect();
+    assert_eq!(ids.len(), 3);
+    let options = smooth_options();
+    let error =
+        prepare_scene_triangles(&mut scene, options, PostProcessControl::default()).unwrap_err();
+    assert!(matches!(
+        error,
+        PostProcessRunError::Rejected {
+            cause: PostProcessCause::Normal(NormalIssue::DegenerateFace { face: 0 }),
+            ..
+        }
+    ));
+    let error = prepare_triangles(
+        &mut scene,
+        &[ids[2], ids[0]],
+        options,
+        PostProcessControl::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        PostProcessRunError::Rejected {
+            cause: PostProcessCause::Normal(NormalIssue::DegenerateFace { face: 1 }),
+            ..
+        }
+    ));
+    assert_eq!(scene.generation(), generation);
+}
+
+#[test]
+fn obj_disjoint_smoothing_groups_keep_face_normals_for_explicit_tangents() {
+    let source = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n\
+        vt 0 0\nvt 1 0\nvt 0 1\nvt 0 0 0\nvt 1 0 0\nvt 0 1 0\n\
+        s 1\nf 1/1 2/2 3/3\ns 2\nf 1/4 4/5 2/6\n";
+    let mut scene = import_obj(source).into_parts().0;
+    prepare_scene_triangles(&mut scene, smooth_options(), PostProcessControl::default()).unwrap();
+    let target = {
+        let mut primitives = last_mesh_primitives(&scene);
+        let first = primitives.next().unwrap();
+        let second = primitives.next().unwrap();
+        for primitive in [first, second] {
+            assert!(primitive.normals(AttributeDomain::Face).is_some());
+            assert!(primitive.normals(AttributeDomain::Corner).is_none());
+        }
+        first.id()
+    };
+    let report = generate_tangents(
+        &mut scene,
+        target,
+        TangentOptions::new(AttributeDomain::Face, 0, AttributeDomain::Corner),
+        PostProcessControl::default(),
+    )
+    .unwrap();
+    assert_eq!(common::geometry(&report).field_effects().tangent_writes, 1);
+}
+
+#[test]
+fn obj_opposing_shared_contributions_reject_even_when_local_normals_exist() {
+    let source = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 0 0 0\n\
+        s 1\nf 1/1 2/1 3/1\nf 1/2 3/2 2/2\n";
+    let mut scene = import_obj(source).into_parts().0;
+    assert_eq!(last_mesh_primitives(&scene).count(), 2);
+    let generation = scene.generation();
+    let error =
+        prepare_scene_triangles(&mut scene, smooth_options(), PostProcessControl::default())
+            .unwrap_err();
+    assert!(matches!(
+        error,
+        PostProcessRunError::Rejected {
+            cause: PostProcessCause::Normal(NormalIssue::InvalidSmoothSum { group: Some(1), .. }),
+            ..
+        }
+    ));
+    assert_eq!(scene.generation(), generation);
+    for index in 0..2 {
+        let mut local = import_obj(source).into_parts().0;
+        let target = last_mesh_primitives(&local).nth(index).unwrap().id();
+        generate_normals(
+            &mut local,
+            target,
+            NormalOptions::default(),
+            TangentPolicy::Preserve,
+            PostProcessControl::default(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn obj_single_selection_and_preserve_exclude_other_normal_contributions() {
+    let mut scene = tetrahedron([2, 3, 2, 3], ["1"; 4]);
+    let target = last_mesh_primitives(&scene).next().unwrap().id();
+    generate_normals(
+        &mut scene,
+        target,
+        NormalOptions::default(),
+        TangentPolicy::Preserve,
+        PostProcessControl::default(),
+    )
+    .unwrap();
+    {
+        let mut primitives = last_mesh_primitives(&scene);
+        let selected = primitives.next().unwrap();
+        assert!(selected.normals(AttributeDomain::Face).is_some());
+        assert_eq!(corner_normals(selected), [[0.0, 0.0, -1.0]; 3]);
+        assert!(primitives.all(|primitive| {
+            !primitive
+                .attributes()
+                .any(|a| a.semantic() == AttributeSemanticRef::Normal)
+        }));
+    }
+
+    let report =
+        prepare_scene_triangles(&mut scene, smooth_options(), PostProcessControl::default())
+            .unwrap();
+    assert_eq!(common::geometry(&report).field_effects().normal_writes, 3);
+    let normals: Vec<_> = last_mesh_primitives(&scene)
+        .flat_map(corner_normals)
+        .collect();
+    assert_eq!(&normals[..3], &[[0.0, 0.0, -1.0]; 3]);
+    let shared = -std::f32::consts::FRAC_1_SQRT_2;
+    assert_vector(&normals[3], [shared, shared, 0.0]);
+    assert_vector(&normals[6], [shared, shared, 0.0]);
+}
+
+#[test]
+fn obj_explicit_subset_accumulates_in_canonical_order() {
+    let mut scene = tetrahedron([2, 3, 2, 3], ["1"; 4]);
+    let targets: Vec<_> = last_mesh_primitives(&scene).map(|p| p.id()).collect();
+    let report = prepare_triangles(
+        &mut scene,
+        &[targets[2], targets[0]],
+        smooth_options(),
+        PostProcessControl::default(),
+    )
+    .unwrap();
+    assert_eq!(common::geometry(&report).field_effects().normal_writes, 2);
+    let shared = -std::f32::consts::FRAC_1_SQRT_2;
+    for (index, primitive) in last_mesh_primitives(&scene).enumerate() {
+        if index % 2 == 0 {
+            assert_vector(&corner_normals(primitive)[0], [shared, 0.0, shared]);
+        } else {
+            assert!(primitive.normals(AttributeDomain::Face).is_none());
+            assert!(primitive.normals(AttributeDomain::Corner).is_none());
+        }
+    }
+}
+
+#[test]
+fn obj_uv_width_smoothing_uses_source_indices_for_coincident_positions() {
+    let source = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nv 0 0 0\n\
+        vt 0 0\nvt 0 0 0\ns 1\nf 1/1 2/1 3/1\nf 5/2 4/2 2/2\n";
+    let mut scene = import_obj(source).into_parts().0;
+    prepare_scene_triangles(&mut scene, smooth_options(), PostProcessControl::default()).unwrap();
+    let normals: Vec<_> = last_mesh_primitives(&scene)
+        .flat_map(corner_normals)
+        .collect();
+    assert_vector(&normals[0], [0.0, 0.0, 1.0]);
+    assert_vector(&normals[3], [0.0, 1.0, 0.0]);
+    let shared = std::f32::consts::FRAC_1_SQRT_2;
+    assert_vector(&normals[1], [0.0, shared, shared]);
+    assert_vector(&normals[5], [0.0, shared, shared]);
+}
+
+#[test]
+fn obj_uv_width_smoothing_reuses_polygon_lowering() {
+    let header = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\n\
+        vt -0 0.25\nvt -0 0.25 -0\ns 1\nf 1/1 2/1 3/1 4/1\n";
+    let mut results = Vec::new();
+    for uv in [1, 2] {
+        let source = format!("{header}f 1/{uv} 5/{uv} 6/{uv} 2/{uv}\n");
+        let mut scene = import_obj(source.as_bytes()).into_parts().0;
+        let before = uv_bits(&scene);
+        let report =
+            prepare_scene_triangles(&mut scene, smooth_options(), PostProcessControl::default())
+                .unwrap();
+        assert_eq!(common::geometry(&report).remaps().len(), uv);
+        for ((lanes, values), (source_lanes, source)) in uv_bits(&scene).into_iter().zip(before) {
+            assert_eq!(lanes, source_lanes);
+            assert!(
+                values
+                    .chunks_exact(lanes as usize)
+                    .all(|value| value == &source[..lanes as usize])
+            );
+        }
+        let normals: Vec<_> = last_mesh_primitives(&scene)
+            .flat_map(corner_normals)
+            .collect();
+        assert_eq!(normals.len(), 12);
+        results.push(normals);
+    }
+    for (unsplit, split) in results[0].iter().zip(&results[1]) {
+        assert_vector(split, *unsplit);
+    }
+}
+
+#[test]
+fn obj_uv_width_smoothing_is_atomic_at_the_observed_work_and_storage_limits() {
+    let mut scene = tetrahedron([2, 3, 2, 3], ["1"; 4]);
+    let options = smooth_options();
+    let report =
+        prepare_scene_triangles(&mut scene, options, PostProcessControl::default()).unwrap();
+    for budgets in [
+        baozi_postprocess::PostProcessBudgets {
+            max_work_actions: report.resources().attempted_work_actions() - 1,
+            ..options.budgets
+        },
+        baozi_postprocess::PostProcessBudgets {
+            storage_bytes: report.resources().peak_live_bytes() - 1,
+            ..options.budgets
+        },
+    ] {
+        let mut scene = tetrahedron([2, 3, 2, 3], ["1"; 4]);
+        let generation = scene.generation();
+        let original_uv = uv_bits(&scene);
+        let error = prepare_scene_triangles(
+            &mut scene,
+            TrianglePreparationOptions { budgets, ..options },
+            PostProcessControl::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, PostProcessRunError::Rejected { .. }));
+        assert_eq!(scene.generation(), generation);
+        assert_eq!(uv_bits(&scene), original_uv);
+        assert!(last_mesh_primitives(&scene).all(|primitive| {
+            !primitive
+                .attributes()
+                .any(|a| a.semantic() == AttributeSemanticRef::Normal)
+        }));
     }
 }
 

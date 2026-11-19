@@ -12,6 +12,10 @@ use super::options::NormalMode;
 use crate::PostProcessDimension;
 use crate::operation::runtime::{ActiveRuntime, ScratchVec};
 
+#[path = "shared.rs"]
+mod shared;
+pub(crate) use shared::{SharedContributions, shared_scale};
+
 #[derive(Debug)]
 pub(crate) enum InputError {
     Kernel(kernel::Error<StoreRuntimeError<PostProcessDimension>>),
@@ -168,6 +172,25 @@ impl DirectStates {
 }
 
 impl GeneratedNormals {
+    pub(crate) fn shared(
+        corner_count: u32,
+        wide_output: bool,
+        operation: &mut ActiveRuntime<'_>,
+    ) -> Result<Self, InputError> {
+        Ok(Self {
+            normals: NormalValues::new(operation, corner_count as usize, wide_output)?,
+            domain: AttributeDomain::Corner,
+        })
+    }
+
+    pub(crate) fn publish_shared_row(
+        &mut self,
+        corner: usize,
+        normal: [f64; 3],
+    ) -> Result<(), crate::GeometryNumericIssue> {
+        self.normals.output().publish_rows(&[corner], normal)
+    }
+
     pub(crate) const fn domain(&self) -> AttributeDomain {
         self.domain
     }
@@ -233,13 +256,7 @@ pub(crate) fn generate(
 ) -> Result<GeneratedNormals, InputError> {
     let corners = source.corner_count;
     let faces = corners / 3;
-    let input = kernel::Input {
-        positions: source.positions,
-        vertex_ids: source
-            .indices
-            .map_or(kernel::VertexIds::NonIndexed, kernel::VertexIds::Indexed),
-        smoothing_groups: source.smoothing_groups,
-    };
+    let input = source.kernel_input();
     let mode = match source.mode {
         NormalMode::Flat => kernel::Mode::Flat,
         NormalMode::Smooth => kernel::Mode::Smooth,
@@ -380,6 +397,16 @@ impl<'a> NormalInput<'a> {
             smoothing_groups,
             mode,
             wide_output,
+        }
+    }
+
+    fn kernel_input(&self) -> kernel::Input<'a, kernel::BoundPositions<'a>> {
+        kernel::Input {
+            positions: self.positions,
+            vertex_ids: self
+                .indices
+                .map_or(kernel::VertexIds::NonIndexed, kernel::VertexIds::Indexed),
+            smoothing_groups: self.smoothing_groups,
         }
     }
 }

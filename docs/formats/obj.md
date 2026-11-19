@@ -45,6 +45,15 @@ Status values: `Supported`, `Partial`, `ParsedLossy`, `IgnoredWithDiagnostic`, `
 - Winding handling: face order is preserved as-authored.
 - Topology handling: source records become ordered point, line-list, triangle, or polygon primitives. Triangles and polygons have separate partitions; polygons retain their face sizes. A topology change starts a new primitive under the same source object.
 - Smoothing handling: `s off` and `s 0` map to Face-domain smoothing group `0`; positive decimal group identifiers are preserved as dense Face-domain `u32` values on surfaces. A primitive with no face governed by an `s` statement has no smoothing attribute. Once an explicit smoothing state reaches a face, earlier unspecified faces in that primitive are represented as `0` so the attribute remains dense, and the state continues across object, group, material, and topology boundaries until another `s` statement changes it. Smoothing changes do not split a primitive by themselves.
+- Source positions across UV widths. Consecutive surface partitions that differ only in UV width
+  form one run. When at least two partitions in the run contain a positive smoothing group, each
+  partition that contains a positive group gains `obj:smoothing_vertex`, a dense three-lane `u32`
+  Vertex attribute. Its rows hold the low and high words of the zero-based source `v` ordinal,
+  followed by the run's exclusive end in the owning logical mesh's primitive order. That end is
+  constant across the run and includes any hard-only partitions within it. Smooth normal generation
+  shares contributions for matching source positions and positive Face smoothing groups among the
+  selected partitions receiving generated normals. Joint generation writes Corner normals. Material
+  and object boundaries delimit each run. The original Corner UV widths and values are preserved.
 - Post-process boundary: raw OBJ parsing preserves polygon topology. Call
   `baozi::postprocess::triangulate_primitive` with the optional `postprocess` feature for an explicit
   single-primitive edit. The operation preserves winding and authored Corner/Face attributes,

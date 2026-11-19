@@ -14,7 +14,7 @@ use crate::operation::{PostProcessOwner, RuntimePostProcessControl};
 use crate::{
     PostProcessCause, PostProcessDimension, PostProcessResourceEvidence, SceneEditLimitUnit,
 };
-use baozi_core::{PrimitiveId, PrimitiveRef, TopologyKind, ValidatedScene};
+use baozi_core::{PrimitiveId, PrimitiveRef, SceneLookupError, TopologyKind, ValidatedScene};
 use baozi_operation::__retained_store_integration::authority::RetainedStoreReservation;
 use baozi_operation::{CapacityPlan, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, StoreRuntimeError};
 
@@ -121,6 +121,37 @@ impl<'scene, I: Iterator<Item = PrimitiveRef<'scene>>> SelectionCursor<'scene, '
             }
             Self::Scene { remaining, .. } => run_unit(operation, || remaining.next())?,
         })
+    }
+
+    pub(super) fn following<'cursor>(
+        &'cursor self,
+        scene: &'scene ValidatedScene,
+        primitive: PrimitiveRef<'scene>,
+        mesh_end: usize,
+    ) -> impl Iterator<Item = Result<PrimitiveRef<'scene>, SceneLookupError>> + 'cursor
+    where
+        'scene: 'cursor,
+    {
+        let (ids, refs, mesh_range) = match self {
+            Self::One(_) => (&[][..], &[][..], None),
+            Self::Ordered { ids, next } => (&ids[*next..], &[][..], None),
+            Self::Unordered { storage, next } => (&[][..], &storage.values[*next..], None),
+            Self::Scene { .. } => (
+                &[][..],
+                &[][..],
+                Some(
+                    primitive
+                        .mesh()
+                        .primitives()
+                        .take(mesh_end)
+                        .skip(primitive.index_in_mesh() + 1),
+                ),
+            ),
+        };
+        ids.iter()
+            .map(move |&id| scene.primitive(id))
+            .chain(refs.iter().copied().map(Ok))
+            .chain(mesh_range.into_iter().flatten().map(Ok))
     }
 
     #[cfg(test)]

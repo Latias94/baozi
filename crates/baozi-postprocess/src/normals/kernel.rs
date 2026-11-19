@@ -35,6 +35,12 @@ pub(crate) enum Action {
         wide: bool,
         emit: bool,
     },
+    SharedFaceEvaluate {
+        sparse: bool,
+        wide: bool,
+    },
+    SharedFaceKey,
+    SharedCornerScan,
     DirectFaceAccumulate {
         sparse: bool,
         wide: bool,
@@ -42,9 +48,12 @@ pub(crate) enum Action {
     DirectVertexFinish,
     VertexExpand,
     BucketStart,
+    SharedBucketStart,
     SmoothCandidate,
+    SharedSmoothCandidate,
     BucketFinish,
     OutputElement,
+    SharedOutputElement,
     OrientElement,
     ScratchChunk,
     UniformGroupChunk,
@@ -54,6 +63,7 @@ pub(crate) enum Action {
     ScatterChunk,
     OrderInitChunk,
     HeapStep,
+    SharedHeapStep,
     HeapExtract,
 }
 
@@ -69,10 +79,15 @@ impl Action {
             | Self::StoredPositionMagnitude
             | Self::FaceEvaluate { .. }
             | Self::DirectFaceAccumulate { .. }
+            | Self::SharedFaceEvaluate { .. }
+            | Self::SharedFaceKey
+            | Self::SharedCornerScan
             | Self::DirectVertexFinish
             | Self::VertexExpand
             | Self::SmoothCandidate
+            | Self::SharedSmoothCandidate
             | Self::OutputElement
+            | Self::SharedOutputElement
             | Self::OrientElement => {
                 let count = baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS
                     / self.element_cost() as usize;
@@ -103,12 +118,24 @@ impl Action {
                     + if wide || emit { 1 } else { 0 }
                     + 1
             }
+            Self::SharedFaceEvaluate { sparse, wide } => {
+                Self::FaceEvaluate {
+                    sparse,
+                    wide,
+                    emit: false,
+                }
+                .element_cost()
+                    + 16
+            }
+            Self::SharedFaceKey | Self::SharedCornerScan => 12,
             Self::DirectFaceAccumulate { sparse, wide } => {
                 9 + if sparse { 99 } else { 0 } + if wide { 10 } else { 0 } + 18
             }
             Self::DirectVertexFinish => 5,
             Self::VertexExpand => 3,
             Self::SmoothCandidate => 3,
+            Self::SharedBucketStart | Self::SharedSmoothCandidate => 6,
+            Self::SharedOutputElement => 8,
             Self::ScratchChunk
             | Self::UniformGroupChunk
             | Self::CursorResetChunk
@@ -117,6 +144,7 @@ impl Action {
             | Self::ScatterChunk
             | Self::OrderInitChunk => 32,
             Self::HeapStep => 3,
+            Self::SharedHeapStep => 16,
             Self::PrimitiveScale
             | Self::BucketStart
             | Self::BucketFinish
@@ -180,7 +208,7 @@ impl<P: PositionSource> Input<'_, P> {
         }
     }
 
-    fn vertex(self, corner: usize) -> usize {
+    pub(super) fn vertex(self, corner: usize) -> usize {
         match self.vertex_ids {
             VertexIds::Indexed(ids) => ids[corner] as usize,
             VertexIds::NonIndexed => corner,
@@ -401,7 +429,7 @@ impl Output<'_> {
         }
     }
 
-    fn publish_rows(
+    pub(super) fn publish_rows(
         &mut self,
         corners: &[usize],
         normal: [f64; 3],
@@ -656,89 +684,137 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                     Ok(())
                 })?;
             }
-            heapsort(input, workspace.corner_order, &mut control)?;
+            heapsort(
+                workspace.corner_order,
+                Action::HeapStep,
+                |left, right| {
+                    (smoothing_key(input, left), left) < (smoothing_key(input, right), right)
+                },
+                &mut control,
+            )?;
         }
         control(WorkEvent::Checkpoint).map_err(Error::Control)?;
-        let mut start = 0;
-        while start < corners {
-            let (first, key) = run_action(&mut control, Action::BucketStart, || {
-                let first = workspace.corner_order[start];
-                Ok((first, smoothing_key(input, first)))
-            })?;
-            let mut end = start;
-            let mut sum = [0.0_f64; 3];
-            let mut correction = [0.0_f64; 3];
-            let mut area = AreaAccumulator3::default();
-            let numeric_error = |issue| Error::SmoothNumerical {
-                vertex: key.0,
-                group: input.smoothing_groups.map(|groups| groups[first / 3]),
-                corner: first,
-                issue,
-            };
-            let candidate_action = Action::SmoothCandidate;
-            while end < corners {
-                let same_bucket = run_action(&mut control, candidate_action, || {
-                    let limit = (corners - end).min(candidate_action.chunk_len()) + end;
-                    while end < limit {
-                        let corner = workspace.corner_order[end];
-                        if smoothing_key(input, corner) != key {
-                            return Ok(false);
-                        }
-                        let cross = workspace.face_crosses[corner / 3];
-                        if wide {
-                            precision::area_add(&mut area, cross).map_err(numeric_error)?;
-                        } else {
-                            accumulate(&mut sum, &mut correction, cross.value);
-                        }
-                        end += 1;
-                    }
-                    Ok(true)
-                })?;
-                if !same_bucket {
-                    break;
-                }
-            }
-            let normal = run_action(&mut control, Action::BucketFinish, || {
-                if wide {
-                    let estimate = precision::area_finish(&area).map_err(numeric_error)?;
-                    Ok(precision::unit_estimate(estimate)
-                        .map_err(|issue| {
-                            numeric_error(match issue {
-                                GeometryNumericIssue::ZeroVector => {
-                                    GeometryNumericIssue::UncertainDirection
-                                }
-                                issue => issue,
-                            })
-                        })?
-                        .value)
-                } else {
-                    let sum = [
-                        sum[0] + correction[0],
-                        sum[1] + correction[1],
-                        sum[2] + correction[2],
-                    ];
-                    unit_exact_source(sum).ok_or(Error::InvalidSmoothSum {
-                        vertex: key.0,
-                        group: input.smoothing_groups.map(|groups| groups[first / 3]),
-                        corner: first,
-                    })
-                }
-            })?;
-            for chunk in
-                workspace.corner_order[start..end].chunks(Action::OutputElement.chunk_len())
-            {
-                run_action(&mut control, Action::OutputElement, || {
-                    output.publish_rows(chunk, normal).map_err(numeric_error)
-                })?;
-            }
-            start = end;
-        }
+        finish_smooth_buckets(
+            workspace.corner_order,
+            wide,
+            false,
+            |corner| smoothing_key(input, corner),
+            |corner| {
+                (
+                    input.vertex(corner),
+                    input.smoothing_groups.map(|groups| groups[corner / 3]),
+                    corner,
+                )
+            },
+            |corner| workspace.face_crosses[corner / 3],
+            |rows, normal| output.publish_rows(rows, normal),
+            &mut control,
+        )?;
     }
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
     Ok(())
 }
 
-fn check_input<E>(input: Input<'_, impl PositionSource>) -> Result<usize, Error<E>> {
+/// Finishes buckets ordered by smoothing identity and then by their original corner order.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finish_smooth_buckets<E, K: Eq>(
+    order: &[usize],
+    wide: bool,
+    shared: bool,
+    key_at: impl Fn(usize) -> K,
+    location: impl Fn(usize) -> (usize, Option<u32>, usize),
+    cross_at: impl Fn(usize) -> Estimate3,
+    mut publish: impl FnMut(&[usize], [f64; 3]) -> Result<(), GeometryNumericIssue>,
+    control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
+) -> Result<(), Error<E>> {
+    let (start_action, candidate_action, output_action) = if shared {
+        (
+            Action::SharedBucketStart,
+            Action::SharedSmoothCandidate,
+            Action::SharedOutputElement,
+        )
+    } else {
+        (
+            Action::BucketStart,
+            Action::SmoothCandidate,
+            Action::OutputElement,
+        )
+    };
+    let mut start = 0;
+    while start < order.len() {
+        let (key, (vertex, group, corner)) = run_action(control, start_action, || {
+            let first = order[start];
+            Ok((key_at(first), location(first)))
+        })?;
+        let numeric_error = |issue| Error::SmoothNumerical {
+            vertex,
+            group,
+            corner,
+            issue,
+        };
+        let mut end = start;
+        let mut sum = [0.0_f64; 3];
+        let mut correction = [0.0_f64; 3];
+        let mut area = AreaAccumulator3::default();
+        while end < order.len() {
+            let same_bucket = run_action(control, candidate_action, || {
+                let limit = end + (order.len() - end).min(candidate_action.chunk_len());
+                while end < limit {
+                    let corner = order[end];
+                    if key_at(corner) != key {
+                        return Ok(false);
+                    }
+                    let cross = cross_at(corner);
+                    if wide {
+                        precision::area_add(&mut area, cross).map_err(numeric_error)?;
+                    } else {
+                        accumulate(&mut sum, &mut correction, cross.value);
+                    }
+                    end += 1;
+                }
+                Ok(true)
+            })?;
+            if !same_bucket {
+                break;
+            }
+        }
+        let normal = run_action(control, Action::BucketFinish, || {
+            if wide {
+                let estimate = precision::area_finish(&area).map_err(numeric_error)?;
+                Ok(precision::unit_estimate(estimate)
+                    .map_err(|issue| {
+                        numeric_error(match issue {
+                            GeometryNumericIssue::ZeroVector => {
+                                GeometryNumericIssue::UncertainDirection
+                            }
+                            issue => issue,
+                        })
+                    })?
+                    .value)
+            } else {
+                let sum = [
+                    sum[0] + correction[0],
+                    sum[1] + correction[1],
+                    sum[2] + correction[2],
+                ];
+                unit_exact_source(sum).ok_or(Error::InvalidSmoothSum {
+                    vertex,
+                    group,
+                    corner,
+                })
+            }
+        })?;
+        for chunk in order[start..end].chunks(output_action.chunk_len()) {
+            run_action(control, output_action, || {
+                publish(chunk, normal).map_err(numeric_error)
+            })?;
+        }
+        start = end;
+    }
+    Ok(())
+}
+
+pub(super) fn check_input<E>(input: Input<'_, impl PositionSource>) -> Result<usize, Error<E>> {
     let corners = input.corner_count();
     if !corners.is_multiple_of(3) {
         return Err(Error::CornerCount { actual: corners });
@@ -838,7 +914,7 @@ fn sparse_maximum_magnitude<E>(
 }
 
 /// Keeps the width-dependent numeric validation shared by every normal face evaluation.
-fn finish_face<E>(
+pub(super) fn finish_face<E>(
     cross: Estimate3,
     face: usize,
     wide: bool,
@@ -885,6 +961,15 @@ fn read_face_cross<E, P: PositionSource>(
     face: usize,
     scale: Option<Pow2Scale>,
 ) -> Result<Estimate3, Error<E>> {
+    read_keyed_face_cross(input, face, scale, |vertex| vertex)
+}
+
+pub(super) fn read_keyed_face_cross<E, P: PositionSource, K: Ord>(
+    input: Input<'_, P>,
+    face: usize,
+    scale: Option<Pow2Scale>,
+    key: impl Fn(usize) -> K,
+) -> Result<Estimate3, Error<E>> {
     let first = 3 * face;
     let mut vertices = {
         let vertices = [
@@ -908,7 +993,7 @@ fn read_face_cross<E, P: PositionSource>(
     // Opposite faces must cancel bit-for-bit instead of normalizing a rounding residual.
     let mut reversed = false;
     for (left, right) in [(0, 1), (1, 2), (0, 1)] {
-        if vertices[left] > vertices[right] {
+        if key(vertices[left]) > key(vertices[right]) {
             vertices.swap(left, right);
             reversed = !reversed;
         }
@@ -1036,11 +1121,6 @@ fn smoothing_key(input: Input<'_, impl PositionSource>, corner: usize) -> (usize
     )
 }
 
-fn less(input: Input<'_, impl PositionSource>, left: usize, right: usize) -> bool {
-    // The corner tie-break gives a deterministic original-order accumulation within each bucket.
-    (smoothing_key(input, left), left) < (smoothing_key(input, right), right)
-}
-
 fn uniform_smoothing_groups<E>(
     groups: Option<&[u32]>,
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
@@ -1112,39 +1192,42 @@ fn stable_vertex_order<E>(
     Ok(())
 }
 
-fn heapsort<E>(
-    input: Input<'_, impl PositionSource>,
+// Callers break ties by original corner order for deterministic accumulation.
+pub(super) fn heapsort<E>(
     order: &mut [usize],
+    step_action: Action,
+    less: impl Fn(usize, usize) -> bool,
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<(), Error<E>> {
     for root in (0..order.len() / 2).rev() {
-        sift_down(input, order, root, order.len(), control)?;
+        sift_down(order, root, order.len(), step_action, &less, control)?;
     }
     for end in (1..order.len()).rev() {
         run_action(control, Action::HeapExtract, || {
             order.swap(0, end);
             Ok(())
         })?;
-        sift_down(input, order, 0, end, control)?;
+        sift_down(order, 0, end, step_action, &less, control)?;
     }
     Ok(())
 }
 
 fn sift_down<E>(
-    input: Input<'_, impl PositionSource>,
     order: &mut [usize],
     mut root: usize,
     end: usize,
+    step_action: Action,
+    less: &impl Fn(usize, usize) -> bool,
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<(), Error<E>> {
     // This bound also keeps 2 * root + 1 in range without overflowing.
     while root < end / 2 {
-        let next = run_action(control, Action::HeapStep, || {
+        let next = run_action(control, step_action, || {
             let mut child = 2 * root + 1;
-            if child + 1 < end && less(input, order[child], order[child + 1]) {
+            if child + 1 < end && less(order[child], order[child + 1]) {
                 child += 1;
             }
-            if !less(input, order[root], order[child]) {
+            if !less(order[root], order[child]) {
                 return Ok(None);
             }
             order.swap(root, child);

@@ -28,6 +28,7 @@ use baozi_import::{
 };
 
 mod dense;
+mod smoothing;
 
 #[cfg(test)]
 mod dense_tests;
@@ -60,6 +61,17 @@ impl SegmentKey {
             normal: channel(record.channels.normal),
             texcoord_lanes: record.channels.texcoord_lanes,
         }
+    }
+
+    fn shares_smoothing_run(self, other: Self) -> bool {
+        matches!(
+            self.kind,
+            PrimitiveKind::Triangles | PrimitiveKind::Polygons
+        ) && self
+            == Self {
+                texcoord_lanes: self.texcoord_lanes,
+                ..other
+            }
     }
 }
 
@@ -94,14 +106,6 @@ struct CornerChannelSelection {
 impl CornerChannelSelection {
     fn retained_count(self) -> usize {
         usize::from(self.texcoords) + usize::from(self.normals)
-    }
-
-    fn retained_amount(self, context: &ParseContext<'_, '_>) -> ParseResult<u64> {
-        usize_amount(
-            context,
-            self.retained_count(),
-            "obj-canonical-attribute-stream-count",
-        )
     }
 }
 
@@ -308,6 +312,7 @@ struct SegmentBuilder<'session> {
     groups: MeteredVec<'session, GroupRun>,
     element_count: usize,
     has_colors: bool,
+    has_positive_smoothing: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -406,6 +411,7 @@ impl<'session> SegmentBuilder<'session> {
             groups: context.vec("obj-group-runs"),
             element_count: 0,
             has_colors: false,
+            has_positive_smoothing: false,
         })
     }
 
@@ -479,8 +485,11 @@ impl<'session> SegmentBuilder<'session> {
             context.push(&mut self.face_vertex_counts, count_u32)?;
         }
         if let Some(groups) = self.smoothing_groups.as_mut() {
-            context.push(groups, smoothing.unwrap_or(0))?;
+            let group = smoothing.unwrap_or(0);
+            self.has_positive_smoothing |= group != 0;
+            context.push(groups, group)?;
         } else if let Some(value) = smoothing {
+            self.has_positive_smoothing = value != 0;
             let mut groups = context.vec("obj-face-smoothing-groups");
             context.reserve(&mut groups, smoothing_cells)?;
             mtl::for_work_chunks(
@@ -541,6 +550,7 @@ impl<'session> SegmentBuilder<'session> {
         &self,
         context: &mut ParseContext<'session, '_>,
         parsed: &ParsedObj<'_>,
+        smoothing_end: Option<u32>,
     ) -> ParseResult<BuiltGeometryStreams<'session>> {
         if self.corner_references.is_empty() {
             return Err(
@@ -551,10 +561,11 @@ impl<'session> SegmentBuilder<'session> {
             texcoords: self.key.texcoord.is_complete(),
             normals: self.key.normal.is_complete(),
         };
+        let additional_streams = channels.retained_count() + usize::from(smoothing_end.is_some());
         let stream_count = checked_attribute_stream_count(
             context,
             self.attribute_stream_count,
-            channels.retained_count(),
+            additional_streams,
         )?;
         let cells = self
             .corner_references
@@ -564,15 +575,24 @@ impl<'session> SegmentBuilder<'session> {
         context.charge_batch([
             (
                 ImportWorkClass::AttributeStreams,
-                channels.retained_amount(context)?,
+                usize_amount(
+                    context,
+                    additional_streams,
+                    "obj-canonical-attribute-stream-count",
+                )?,
             ),
             (
                 ImportWorkClass::AttributeCells,
                 usize_amount(context, cells, "obj-canonical-attribute-cells")?,
             ),
         ])?;
-        let mut streams =
-            self.materialize_admitted_geometry(context, parsed, channels, stream_count)?;
+        let mut streams = self.materialize_admitted_geometry(
+            context,
+            parsed,
+            channels,
+            stream_count,
+            smoothing_end,
+        )?;
         if self.has_colors
             && let Some(source_colors) = parsed.colors.as_ref()
         {
@@ -616,6 +636,7 @@ impl<'session> SegmentBuilder<'session> {
         parsed: &ParsedObj<'_>,
         channels: CornerChannelSelection,
         total_attribute_stream_count: usize,
+        smoothing_end: Option<u32>,
     ) -> ParseResult<BuiltGeometryStreams<'session>> {
         let corner_count = self.corner_references.len();
         if dense::eligible(corner_count, parsed.positions.len()) {
@@ -625,6 +646,7 @@ impl<'session> SegmentBuilder<'session> {
                 self.corner_references.as_slice(),
                 channels,
                 total_attribute_stream_count,
+                smoothing_end,
             );
         }
         // Source-sparse segments retain the occurrence-based general algorithm.
@@ -751,8 +773,22 @@ impl<'session> SegmentBuilder<'session> {
             },
         )?;
 
-        drop(first_position_occurrences);
         drop(sorted_positions);
+        let smoothing_vertices = smoothing_end
+            .map(|end| {
+                smoothing::collect_vertices(
+                    context,
+                    unique_position_count,
+                    corner_count,
+                    end,
+                    |i| {
+                        first_position_occurrences.as_slice()[i]
+                            .then(|| self.corner_references.as_slice()[i].position)
+                    },
+                )
+            })
+            .transpose()?;
+        drop(first_position_occurrences);
         let corner_sources =
             BuiltCornerSources::new(context, parsed, self.corner_references.as_slice(), channels)?;
         Ok(BuiltGeometryStreams {
@@ -761,6 +797,7 @@ impl<'session> SegmentBuilder<'session> {
             indices,
             attribute_stream_count: total_attribute_stream_count,
             colors: None,
+            smoothing_vertices,
         })
     }
 
@@ -769,8 +806,12 @@ impl<'session> SegmentBuilder<'session> {
         context: &mut ParseContext<'session, '_>,
         parsed: &ParsedObj<'_>,
         material: Option<MaterialLocalId>,
-    ) -> ParseResult<BuiltSegment<'session>> {
-        let streams = self.materialize_geometry(context, parsed)?;
+        smoothing_end: Option<u32>,
+    ) -> ParseResult<(
+        BuiltSegment<'session>,
+        Option<smoothing::VertexRows<'session>>,
+    )> {
+        let streams = self.materialize_geometry(context, parsed, smoothing_end)?;
         let SegmentBuilder {
             key,
             corner_references,
@@ -780,6 +821,7 @@ impl<'session> SegmentBuilder<'session> {
             groups,
             element_count: _,
             has_colors: _,
+            has_positive_smoothing: _,
         } = self;
         drop(corner_references);
         let BuiltGeometryStreams {
@@ -788,19 +830,23 @@ impl<'session> SegmentBuilder<'session> {
             indices,
             attribute_stream_count,
             colors,
+            smoothing_vertices,
         } = streams;
-        Ok(BuiltSegment {
-            key,
-            positions,
-            corner_sources,
-            indices,
-            face_vertex_counts,
-            smoothing_groups,
-            attribute_stream_count,
-            material,
-            groups,
-            colors,
-        })
+        Ok((
+            BuiltSegment {
+                key,
+                positions,
+                corner_sources,
+                indices,
+                face_vertex_counts,
+                smoothing_groups,
+                attribute_stream_count,
+                material,
+                groups,
+                colors,
+            },
+            smoothing_vertices,
+        ))
     }
 }
 
@@ -810,6 +856,7 @@ struct BuiltGeometryStreams<'session> {
     indices: MeteredVec<'session, u32>,
     attribute_stream_count: usize,
     colors: Option<BuiltColors<'session>>,
+    smoothing_vertices: Option<smoothing::VertexRows<'session>>,
 }
 
 #[derive(Clone, Copy)]
@@ -847,21 +894,44 @@ pub(crate) fn scene_from_parsed<'session>(
     }
     let projection = prepare_material_bindings(context, library, &parsed)?;
     let mut segments = context.vec("obj-complete-batch-segments");
+    let mut smoothing_mappings = context.vec("obj-smoothing-vertex-mappings");
     let mut current: Option<SegmentBuilder<'session>> = None;
-    for faces in parsed.primitives.as_slice().chunks(64) {
+    let mut object_start = 0;
+    let mut inspected_until = 0;
+    let mut shared_end = None;
+    let records = parsed.primitives.as_slice();
+    for (chunk, faces) in records.chunks(64).enumerate() {
         context.poll()?;
-        for face in faces {
+        for (offset, face) in faces.iter().enumerate() {
             let key = SegmentKey::from_record(face);
             if current.as_ref().is_some_and(|segment| segment.key != key)
                 && let Some(segment) = current.take()
             {
+                let record = chunk * 64 + offset;
+                // Inspect each width run once, even if it has too few positive partitions.
+                if record > inspected_until && segment.key.shares_smoothing_run(key) {
+                    (inspected_until, shared_end) = smoothing::inspect_run(
+                        context,
+                        records,
+                        record,
+                        &segment,
+                        segments.len() - object_start,
+                    )?;
+                }
+                let smoothing_end = shared_end.filter(|_| segment.has_positive_smoothing);
                 flush_segment(
                     context,
                     &mut segments,
                     projection.bindings.as_slice(),
                     &parsed,
                     segment,
+                    smoothing_end,
+                    &mut smoothing_mappings,
                 )?;
+                // The segment just flushed still belonged to the run at its exclusive end.
+                if record == inspected_until {
+                    shared_end = None;
+                }
             }
             if current.is_none() {
                 if segments
@@ -870,6 +940,7 @@ pub(crate) fn scene_from_parsed<'session>(
                     .is_none_or(|segment: &BuiltSegment<'_>| segment.key.object != key.object)
                 {
                     context.charge(ImportWorkClass::Meshes, 1)?;
+                    object_start = segments.len();
                 }
                 current = Some(SegmentBuilder::new(context, key)?);
             }
@@ -882,15 +953,24 @@ pub(crate) fn scene_from_parsed<'session>(
         }
     }
     if let Some(segment) = current {
+        let smoothing_end = shared_end.filter(|_| segment.has_positive_smoothing);
         flush_segment(
             context,
             &mut segments,
             projection.bindings.as_slice(),
             &parsed,
             segment,
+            smoothing_end,
+            &mut smoothing_mappings,
         )?;
     }
-    submit_complete_batch(context, &parsed, &projection.materials, &mut segments)
+    submit_complete_batch(
+        context,
+        &parsed,
+        &projection.materials,
+        &mut segments,
+        smoothing_mappings.as_slice(),
+    )
 }
 
 fn flush_segment<'session>(
@@ -899,6 +979,8 @@ fn flush_segment<'session>(
     material_bindings: &[Option<MaterialLocalId>],
     parsed: &ParsedObj<'_>,
     segment: SegmentBuilder<'session>,
+    smoothing_end: Option<u32>,
+    smoothing_mappings: &mut MeteredVec<'session, smoothing::Mapping<'session>>,
 ) -> ParseResult<()> {
     record_partial_attribute_losses(
         context,
@@ -922,7 +1004,16 @@ fn flush_segment<'session>(
         None
     };
     context.charge(ImportWorkClass::Primitives, 1)?;
-    let built = segment.finish(context, parsed, material)?;
+    let (built, smoothing_vertices) = segment.finish(context, parsed, material, smoothing_end)?;
+    if let Some(rows) = smoothing_vertices {
+        context.push(
+            smoothing_mappings,
+            smoothing::Mapping {
+                primitive: segments.len(),
+                rows,
+            },
+        )?;
+    }
     context.push(segments, built)
 }
 
@@ -1153,6 +1244,7 @@ fn submit_complete_batch<'session>(
     parsed: &ParsedObj<'session>,
     materials: &MeteredVec<'session, BuiltMaterial<'_, 'session>>,
     segments: &mut MeteredVec<'session, BuiltSegment<'session>>,
+    smoothing_mappings: &[smoothing::Mapping<'_>],
 ) -> ParseResult<()> {
     let segment_count = segments.len();
     let mut object_ranges = context.vec("obj-source-object-ranges");
@@ -1268,6 +1360,7 @@ fn submit_complete_batch<'session>(
         let segment_sources = corner_sources.as_slice();
 
         let mut attribute_start = 0;
+        let mut smoothing_mappings = smoothing_mappings.iter().peekable();
         mtl::for_work_chunks(
             context,
             segment_count,
@@ -1363,6 +1456,20 @@ fn submit_complete_batch<'session>(
                                 AttributeDomain::Vertex,
                                 1,
                                 colors.components.as_slice(),
+                            ),
+                        )?;
+                    }
+                    if let Some(mapping) = smoothing_mappings.next_if(|row| row.primitive == index)
+                    {
+                        let semantic = CustomAttributeSemantic::new(smoothing::SEMANTIC)
+                            .expect("static OBJ smoothing vertex semantic");
+                        fill_attribute(
+                            context,
+                            GeometryAttributeAuthoring::u32(
+                                AttributeSemantic::Custom(semantic),
+                                AttributeDomain::Vertex,
+                                3,
+                                mapping.rows.as_slice().as_flattened(),
                             ),
                         )?;
                     }

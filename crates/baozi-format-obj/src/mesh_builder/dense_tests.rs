@@ -1,10 +1,12 @@
 use super::{BuiltGeometryStreams, dense};
-use baozi_core::{AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef};
+use baozi_core::{
+    AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef, PrimitiveRef,
+};
 use baozi_import::{
-    ImportCause, ImportConfigOverlay, ImportFailure, ImportOperationControl, ImportReport,
-    ImportRequest, ImportRequestLayer, ImportTerminalFailureClass, OptionCompileLimits,
-    ParseContext, ParseResult, RegistryBuildLimits, RegistryBuilder, ResourceLimits,
-    ResourceLimitsOverlay, ScopeAbortCause,
+    ImportCause, ImportConfigOverlay, ImportDimension, ImportFailure, ImportOperationControl,
+    ImportReport, ImportRequest, ImportRequestLayer, ImportTerminalFailureClass, LedgerCause,
+    OptionCompileLimits, ParseContext, ParseResult, RegistryBuildLimits, RegistryBuilder,
+    ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause,
 };
 use baozi_io::AssetPath;
 use baozi_operation::{CancellationToken, ControlCause};
@@ -190,12 +192,24 @@ fn read(
     max_work: Option<u64>,
     token: CancellationToken,
 ) -> Result<ImportReport, ImportFailure> {
-    let mut registry = RegistryBuilder::new();
-    crate::register(&mut registry).unwrap();
     let mut limits = ResourceLimits::default();
     if let Some(limit) = max_work {
         limits.max_work_units = limit;
     }
+    read_with_limits(bytes, limits, token)
+}
+
+#[allow(
+    clippy::result_large_err,
+    reason = "tests inspect the terminal failure"
+)]
+fn read_with_limits(
+    bytes: &[u8],
+    limits: ResourceLimits,
+    token: CancellationToken,
+) -> Result<ImportReport, ImportFailure> {
+    let mut registry = RegistryBuilder::new();
+    crate::register(&mut registry).unwrap();
     let request = ImportRequest::new().with_caller_layer(ImportRequestLayer::new(
         ImportConfigOverlay::default()
             .with_resource_limits(ResourceLimitsOverlay::from_limits(limits)),
@@ -239,6 +253,151 @@ fn counts(failure: &ImportFailure) -> (u64, u64) {
 fn assert_cancelled(failure: &ImportFailure) {
     assert!(matches!(failure.cause(), ImportCause::Scope(abort)
         if matches!(abort.cause(), ScopeAbortCause::Control(ControlCause::Cancelled { .. }))));
+}
+
+const WIDTH_SPLIT_HEADER: &str = "v 1 0 0\nv 0 1 0\nv -0 0 0\nv -0 0 0\nv 0 0 1\n\
+    vt -0 0.25\nvt -0 0.25 -0\n";
+
+fn smoothing_vertices(primitive: PrimitiveRef<'_>) -> Option<&[[u32; 3]]> {
+    let attribute = primitive.attribute(
+        AttributeSemanticRef::Custom("obj:smoothing_vertex"),
+        AttributeDomain::Vertex,
+    )?;
+    let AttributeData::DenseU32 { lanes: 3, values } = attribute.data() else {
+        panic!("expected a three-lane dense U32 source vertex map");
+    };
+    assert_eq!(attribute.len(), primitive.vertex_count() as usize);
+    Some(values.as_chunks::<3>().0)
+}
+
+#[test]
+fn width_split_maps_preserve_source_ordinals_in_both_position_remaps() {
+    for (unused_positions, relative_source, dense) in [
+        ("", -3, true),
+        ("v 7 0 0\nv 8 0 0\nv 9 0 0\nv 10 0 0\nv 11 0 0\n", -8, false),
+    ] {
+        let document = format!(
+            "{WIDTH_SPLIT_HEADER}{unused_positions}o earlier\np 1\no shared\ns 1\n\
+             f 3/1 1/1 2/1\nf 4/1 5/1 1/1\nf 1/1 5/1 3/1\ng another\n\
+             f 5/2 {relative_source}/2 1/2\nf 4/2 2/2 5/2\nf 1/2 5/2 3/2\n"
+        );
+        let token = CancellationToken::new();
+        let guard = ProbeGuard::install("", None, token.clone());
+        let report = read(document.as_bytes(), None, token).unwrap();
+        assert_eq!(guard.finish().routes, [false, dense, dense]);
+        assert!(report.diagnostics().is_empty());
+        assert!(report.loss_evidence().is_empty());
+        let mut primitives = report.scene().meshes().flat_map(|mesh| mesh.primitives());
+        assert!(smoothing_vertices(primitives.next().unwrap()).is_none());
+        for (lanes, uv, indices, source_ids) in [
+            (
+                2,
+                &[-0.0, 0.25][..],
+                [0, 1, 2, 3, 4, 1, 1, 4, 0],
+                [2, 0, 1, 3, 4],
+            ),
+            (
+                3,
+                &[-0.0, 0.25, -0.0],
+                [0, 1, 2, 3, 4, 0, 2, 0, 1],
+                [4, 2, 0, 3, 1],
+            ),
+        ] {
+            let primitive = primitives.next().unwrap();
+            assert_eq!(primitive.indices(), Some(indices.as_slice()));
+            assert_eq!(
+                smoothing_vertices(primitive).unwrap(),
+                source_ids.map(|source| [source, 0, 2]),
+            );
+            assert_corner_f32(
+                primitive.texcoords(0, AttributeDomain::Corner).unwrap(),
+                lanes,
+                &uv.repeat(9),
+            );
+        }
+        assert!(primitives.next().is_none());
+    }
+}
+
+#[test]
+fn shared_width_run_can_skip_hard_partitions_and_stops_at_material_changes() {
+    let document = format!(
+        "{WIDTH_SPLIT_HEADER}s 1\nf 3/1 1/1 2/1\ns off\nf 3/2 5/2 1/2\n\
+         s 1\nf 3/1 2/1 5/1\nusemtl other\nf 3/1 1/1 2/1\nf 3/2 5/2 1/2\n"
+    );
+    let report = read(document.as_bytes(), None, CancellationToken::new()).unwrap();
+    let primitives = report.scene().meshes().next().unwrap().primitives();
+    assert_eq!(primitives.len(), 5);
+    let material = primitives
+        .clone()
+        .next_back()
+        .unwrap()
+        .authored_material()
+        .unwrap()
+        .id();
+    for (index, (primitive, expected_end)) in primitives
+        .zip([Some(3), None, Some(3), Some(5), Some(5)])
+        .enumerate()
+    {
+        assert_eq!(
+            primitive.authored_material().map(|material| material.id()),
+            (index >= 3).then_some(material),
+        );
+        match (smoothing_vertices(primitive), expected_end) {
+            (Some(rows), Some(end)) => assert!(rows.iter().all(|row| row[2] == end)),
+            (None, None) => {}
+            (actual, expected) => panic!("unexpected source map {actual:?} for end {expected:?}"),
+        }
+    }
+}
+
+#[test]
+fn smoothing_vertex_rows_require_positive_groups_in_multiple_width_partitions() {
+    let cases = [
+        "f 3/1 1/1 2/1\nf 3/2 5/2 1/2\n",
+        "s 0\nf 3/1 1/1 2/1\nf 3/2 5/2 1/2\n",
+        "s 1\nf 3/1 1/1 2/1\ns off\nf 3/2 5/2 1/2\n",
+        "s 1\nf 3/1 1/1 2/1\nf 3/1 5/1 1/1\n",
+        "s 1\no same\nf 3/1 1/1 2/1\no same\nf 3/2 5/2 1/2\n",
+        "s 1\nf 3/1 1/1 2/1\nf 3/2 1/2 2/2 5/2\n",
+        "s 1\nl 3/1 1/1\nl 3/2 5/2\n",
+    ];
+    for faces in cases {
+        let document = format!("{WIDTH_SPLIT_HEADER}{faces}");
+        let report = read(document.as_bytes(), None, CancellationToken::new()).unwrap();
+        assert!(
+            report
+                .scene()
+                .meshes()
+                .flat_map(|mesh| mesh.primitives())
+                .all(|primitive| smoothing_vertices(primitive).is_none()),
+            "unexpected source vertex map for {faces:?}",
+        );
+    }
+}
+
+#[test]
+fn smoothing_vertex_rows_use_the_existing_attribute_budget() {
+    let document = format!("{WIDTH_SPLIT_HEADER}s 1\nf 3/1 1/1 2/1\nf 3/2 5/2 1/2\n");
+    let mut limits = ResourceLimits::default();
+    limits.max_total_vertex_attribute_cells = 16;
+    let report = read_with_limits(
+        document.as_bytes(),
+        limits.clone(),
+        CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(report.scene().attribute_count(), 8);
+    limits.max_total_vertex_attribute_cells = 15;
+    let failure = read_with_limits(document.as_bytes(), limits, CancellationToken::new())
+        .expect_err("the source vertex rows contribute to the aggregate cell budget");
+    assert!(matches!(failure.cause(), ImportCause::Scope(abort)
+    if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+        dimension: ImportDimension::AttributeCells,
+        value: 16,
+        limit: 15,
+        ..
+    }))));
 }
 
 fn wide_document(count: usize) -> String {

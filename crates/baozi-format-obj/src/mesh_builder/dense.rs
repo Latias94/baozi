@@ -1,6 +1,6 @@
 use super::{
     BuiltCornerSources, BuiltGeometryStreams, CornerChannelSelection, IndexedPosition, ObjFailure,
-    ParsedObj, ROWS_PER_POLL, VertexReference, for_rows, usize_amount,
+    ParsedObj, ROWS_PER_POLL, VertexReference, for_rows, smoothing, usize_amount,
 };
 use baozi_import::{CapacityPlan, ImportWorkClass, MeteredVec, ParseContext, ParseResult};
 
@@ -80,6 +80,7 @@ pub(super) fn materialize<'session>(
     corners: &[VertexReference],
     channels: CornerChannelSelection,
     attribute_stream_count: usize,
+    smoothing_end: Option<u32>,
 ) -> ParseResult<BuiltGeometryStreams<'session>> {
     let mut position_remap = SourceRemap::new(
         context,
@@ -134,6 +135,14 @@ pub(super) fn materialize<'session>(
         }
     }
     context.poll()?;
+    let sources = position_remap.sources.as_slice();
+    let smoothing_vertices = smoothing_end
+        .map(|end| {
+            smoothing::collect_vertices(context, sources.len(), sources.len(), end, |i| {
+                Some(sources[i])
+            })
+        })
+        .transpose()?;
     let corner_sources = BuiltCornerSources::new(context, parsed, corners, channels)?;
     let built = BuiltGeometryStreams {
         positions,
@@ -141,9 +150,10 @@ pub(super) fn materialize<'session>(
         indices,
         attribute_stream_count,
         colors: None,
+        smoothing_vertices,
     };
     #[cfg(test)]
-    super::dense_tests::capture(position_remap.sources.as_slice(), &built);
+    super::dense_tests::capture(sources, &built);
     // This per-segment Position lookup is never borrowed by canonical authoring.
     drop(position_remap);
     Ok(built)
