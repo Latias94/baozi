@@ -8,14 +8,17 @@ pub(crate) fn can_read(
     hint: &ReadHint,
     scope: &mut DetectionScope<'_, '_>,
 ) -> DetectionResult<DetectionOutcome> {
-    let bytes = probe.bytes();
+    if starts_with_accounted(scope, probe.bytes(), b"glTF")? {
+        return Ok(DetectionOutcome::Match(ReadConfidence::Certain));
+    }
+
+    let json_object = json_object_prefix(probe, scope)?;
     let extension_match = hint.extension().is_some_and(|extension| {
         extension.eq_ignore_ascii_case("gltf") || extension.eq_ignore_ascii_case("glb")
     });
-
-    if starts_with_accounted(scope, bytes, b"glTF")? {
-        Ok(DetectionOutcome::Match(ReadConfidence::Certain))
-    } else if looks_like_gltf_json(bytes, scope)? {
+    if let Some(text) = json_object
+        && has_gltf_json_signature(text, scope)?
+    {
         Ok(DetectionOutcome::Match(ReadConfidence::Likely))
     } else if extension_match {
         Ok(DetectionOutcome::Match(ReadConfidence::Maybe))
@@ -23,20 +26,31 @@ pub(crate) fn can_read(
         Ok(DetectionOutcome::Inconclusive(
             DetectionInconclusive::ProbeExhausted,
         ))
+    } else if json_object.is_some() {
+        Ok(DetectionOutcome::Inconclusive(
+            DetectionInconclusive::InsufficientContentEvidence,
+        ))
     } else {
         Ok(DetectionOutcome::NoMatch)
     }
 }
 
-fn looks_like_gltf_json(bytes: &[u8], scope: &mut DetectionScope<'_, '_>) -> DetectionResult<bool> {
-    let Some(text) = valid_utf8_prefix(bytes, scope)? else {
-        return Ok(false);
+fn json_object_prefix<'bytes>(
+    probe: &Probe<'bytes>,
+    scope: &mut DetectionScope<'_, '_>,
+) -> DetectionResult<Option<&'bytes str>> {
+    let Some(text) = valid_utf8_prefix(probe, scope)? else {
+        return Ok(None);
     };
     let text = strip_bom_accounted(text, scope)?;
     let text = account_detection_work(scope, text.len(), || text.trim_start())?;
-    if !starts_with_accounted(scope, text.as_bytes(), b"{")? {
-        return Ok(false);
-    }
+    Ok(starts_with_accounted(scope, text.as_bytes(), b"{")?.then_some(text))
+}
+
+fn has_gltf_json_signature(
+    text: &str,
+    scope: &mut DetectionScope<'_, '_>,
+) -> DetectionResult<bool> {
     for needle in ["\"asset\"", "\"version\"", "\"2.0\""] {
         let contains = account_detection_work(scope, text.len(), || text.contains(needle))?;
         if !contains {
@@ -47,13 +61,14 @@ fn looks_like_gltf_json(bytes: &[u8], scope: &mut DetectionScope<'_, '_>) -> Det
 }
 
 fn valid_utf8_prefix<'bytes>(
-    bytes: &'bytes [u8],
+    probe: &Probe<'bytes>,
     scope: &mut DetectionScope<'_, '_>,
 ) -> DetectionResult<Option<&'bytes str>> {
+    let bytes = probe.bytes();
     let decoded = account_detection_work(scope, bytes.len(), || std::str::from_utf8(bytes))?;
     Ok(match decoded {
         Ok(text) => Some(text),
-        Err(error) if error.error_len().is_none() => {
+        Err(error) if !probe.is_complete() && error.error_len().is_none() => {
             let prefix = &bytes[..error.valid_up_to()];
             account_detection_work(scope, prefix.len(), || std::str::from_utf8(prefix))?.ok()
         }

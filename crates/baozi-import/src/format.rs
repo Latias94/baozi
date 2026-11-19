@@ -22,7 +22,10 @@ pub enum ReadConfidence {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DetectionInconclusive {
+    /// The detector needs bytes outside the admitted probe.
     ProbeExhausted,
+    /// The detector's content checks leave the format undecided on a complete probe.
+    InsufficientContentEvidence,
 }
 
 /// Stable classification of a detector-local failure.

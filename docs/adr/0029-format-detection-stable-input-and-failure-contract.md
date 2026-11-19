@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-11-18
+updated: 2026-11-20
 authors:
   - Codex
 decision_type: architecture
@@ -99,10 +99,23 @@ Each consulted importer returns exactly one typed outcome:
 | `Match(confidence)`, where confidence is `Maybe`, `Likely`, or `Certain` | Admitted evidence supports this format at the stated strength. |
 | `NoMatch` | The admitted evidence conclusively contradicts this format. |
 | `Inconclusive(ProbeExhausted)` | The detector needs bytes outside the configured probe admission. |
+| `Inconclusive(InsufficientContentEvidence)` | The complete probe leaves the format undecided by the detector's content checks. |
 | `Fault(code, bounded_detail)` | Trusted detector implementation failed or unwound; it made no claim about the asset. |
 
 Detectors must be deterministic, bounded, side-effect free, and panic-contained where unwind is
 available. Their detail text follows diagnostic byte and sensitive-path bounds.
+
+For glTF, the leading `glTF` magic yields `Certain`. UTF-8 text that starts with `{` after an
+optional BOM and leading whitespace yields `Likely` when it contains the literal tokens `"asset"`,
+`"version"`, and `"2.0"`. A probe cut inside a UTF-8 code point can still match from its valid
+prefix. When neither signature matches, a case-insensitive `.gltf` or `.glb` extension yields
+`Maybe`.
+
+When all three checks miss, a partial probe yields `ProbeExhausted`. A complete probe of valid
+UTF-8 text with the same object prefix yields `InsufficientContentEvidence`. Other complete probes
+yield `NoMatch`. JSON escapes can hide the literal tokens. Forced selection can pass either
+inconclusive result to the existing glTF parser, which interprets escaped keys and validates the
+document. Automatic selection considers only matching outcomes.
 
 ### Selection
 
@@ -252,7 +265,8 @@ Negative:
 | Direct-byte snapshot | Detector and parser observe the original caller slice; no input copy or escaped caller borrow exists. |
 | Direct-byte evidence | Physical-open attempted and consumed are both zero; logical primary/total byte admission precedes input processing, and borrowed input creates no physical live charge. |
 | Direct-byte source isolation | Reused labels/slices retain distinct existing session issuers; no fabricated backend domain is created. Dependency requests perform no backend open and required dependencies fail. |
-| Probe boundaries | Zero, below, exact, and above probe limits distinguish `Inconclusive` from `NoMatch`. |
+| Probe boundaries | Zero, below, exact, and above probe limits distinguish missing bytes, inconclusive content, and contradictory evidence. |
+| glTF object probes | Forced imports of escaped keys yield the same geometry as literal keys with both partial and complete probes. Generic JSON without a glTF signature or extension leaves glTF unselected. Complete contrary input yields a forced contradiction. |
 | Order independence | Every registration permutation yields identical selection/ambiguity and actual cohort call evidence. |
 | Fault aggregation | Called faults remain evidence; uncalled faults are not fabricated. Content fallback retains strongest-match and no-clean-unsupported rules. |
 | Forced/preferred behavior | Forced outcomes, strong preferred confirmation, weak-preferred fallback, wrong extension and shared-extension ambiguity are exercised. |

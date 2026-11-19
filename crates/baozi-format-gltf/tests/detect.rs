@@ -1,7 +1,14 @@
 mod common;
 
-use baozi_import::{DetectionInconclusive, DetectionOutcome, ReadConfidence};
-use common::{TestResult, detection_outcome, triangle_gltf};
+use baozi_format_gltf::{FORMAT_ID, GltfImporter};
+use baozi_import::authoring::FormatId;
+use baozi_import::{
+    DetectionFailure, DetectionInconclusive, DetectionOptions, DetectionOutcome, FormatSelection,
+    ImportCause, ImportConfigOverlay, ImportOperationControl, ImportPlan, ImportRequest,
+    ImportRequestLayer, OptionCompileLimits, ReadConfidence, RegistryBuildLimits, RegistryBuilder,
+};
+use baozi_io::AssetPath;
+use common::{TestResult, data_uri_gltf, detection_outcome, expected_error, triangle_gltf};
 
 #[test]
 fn detects_gltf_json() -> TestResult<()> {
@@ -60,4 +67,137 @@ fn development_probe_limit_bounds_content_detection() -> TestResult<()> {
         DetectionOutcome::Match(ReadConfidence::Likely)
     );
     Ok(())
+}
+
+#[test]
+fn forced_gltf_imports_escaped_asset_and_version_keys() -> TestResult<()> {
+    let plain = String::from_utf8(data_uri_gltf())?;
+    let forced = FormatSelection::Forced(FormatId::new(FORMAT_ID)?);
+    let baseline = gltf_plan(plain.len() as u64, forced.clone())?.read_bytes(
+        AssetPath::new("triangle")?,
+        plain.as_bytes(),
+        ImportOperationControl::default(),
+    )?;
+    assert_eq!(
+        baseline.selected_detection().outcome(),
+        &DetectionOutcome::Match(ReadConfidence::Likely)
+    );
+    assert!(baseline.diagnostics().is_empty());
+    let baseline_scene = baseline.scene();
+    let baseline_mesh = baseline_scene.meshes().next().unwrap();
+    let expected = baseline_mesh.primitives().next().unwrap();
+    let expected_positions = expected.positions().unwrap();
+
+    for (key, escaped_key) in [
+        (r#""asset""#, r#""\u0061sset""#),
+        (r#""version""#, r#""\u0076ersion""#),
+    ] {
+        let escaped = plain.replacen(key, escaped_key, 1);
+        let complete = escaped.len() as u64;
+        for (source, budget, outcome) in [
+            (
+                "triangle",
+                complete - 1,
+                DetectionOutcome::Inconclusive(DetectionInconclusive::ProbeExhausted),
+            ),
+            (
+                "triangle",
+                complete,
+                DetectionOutcome::Inconclusive(DetectionInconclusive::InsufficientContentEvidence),
+            ),
+            (
+                "triangle.gltf",
+                complete,
+                DetectionOutcome::Match(ReadConfidence::Maybe),
+            ),
+        ] {
+            let report = gltf_plan(budget, forced.clone())?.read_bytes(
+                AssetPath::new(source)?,
+                escaped.as_bytes(),
+                ImportOperationControl::default(),
+            )?;
+            assert_eq!(
+                report.selected_detection().outcome(),
+                &outcome,
+                "{key} in {source} with {budget} probe bytes"
+            );
+            assert!(report.diagnostics().is_empty());
+            let scene = report.scene();
+            assert_eq!(scene.mesh_count(), baseline_scene.mesh_count());
+            assert_eq!(scene.primitive_count(), baseline_scene.primitive_count());
+            let mesh = scene.meshes().next().unwrap();
+            let actual = mesh.primitives().next().unwrap();
+            assert_eq!(actual.topology(), expected.topology());
+            assert_eq!(actual.indices(), expected.indices());
+            assert_eq!(actual.vertex_count(), expected.vertex_count());
+            let positions = actual.positions().unwrap();
+            for vertex in 0..actual.vertex_count() as usize {
+                assert_eq!(
+                    positions.element(vertex),
+                    expected_positions.element(vertex)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn generic_json_does_not_select_gltf_automatically() -> TestResult<()> {
+    let bytes = br#"{"name":"settings","enabled":true}"#;
+    let failure = expected_error(
+        gltf_plan(bytes.len() as u64, FormatSelection::Automatic)?.read_bytes(
+            AssetPath::new("settings.json")?,
+            bytes,
+            ImportOperationControl::default(),
+        ),
+    )?;
+    assert!(matches!(
+        failure.cause(),
+        ImportCause::Detection(DetectionFailure::NoSelection {
+            had_match: false,
+            had_inconclusive: true,
+            had_fault: false,
+        })
+    ));
+    assert_eq!(
+        failure.detection_evidence()[0].outcome(),
+        &DetectionOutcome::Inconclusive(DetectionInconclusive::InsufficientContentEvidence)
+    );
+    Ok(())
+}
+
+#[test]
+fn forced_gltf_rejects_contrary_complete_probes() -> TestResult<()> {
+    let forced = FormatSelection::Forced(FormatId::new(FORMAT_ID)?);
+    for bytes in [b"ply\nformat ascii 1.0\nend_header\n".as_slice(), b"{\xe5"] {
+        let failure = expected_error(gltf_plan(bytes.len() as u64, forced.clone())?.read_bytes(
+            AssetPath::new("triangle")?,
+            bytes,
+            ImportOperationControl::default(),
+        ))?;
+        assert!(matches!(
+            failure.cause(),
+            ImportCause::Detection(DetectionFailure::ForcedFormatContradiction { format })
+                if format.as_str() == FORMAT_ID
+        ));
+        assert_eq!(
+            failure.detection_evidence()[0].outcome(),
+            &DetectionOutcome::NoMatch
+        );
+    }
+    Ok(())
+}
+
+fn gltf_plan(max_probe_bytes: u64, selection: FormatSelection) -> TestResult<ImportPlan> {
+    let mut registry = RegistryBuilder::new();
+    registry.register(GltfImporter)?;
+    let snapshot = registry.freeze(RegistryBuildLimits::default())?;
+    let config = ImportConfigOverlay::default()
+        .with_detection_options(DetectionOptions::new(max_probe_bytes)?)
+        .with_format_selection(selection);
+    Ok(snapshot.plan(
+        &ImportRequest::new().with_caller_layer(ImportRequestLayer::new(config)),
+        OptionCompileLimits::default(),
+    )?)
 }
