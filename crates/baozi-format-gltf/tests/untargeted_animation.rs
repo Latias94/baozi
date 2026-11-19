@@ -156,8 +156,7 @@ fn mixed_core_channels_keep_duration_source_ordinal_and_payload_in_json_and_glb(
 }
 
 #[test]
-fn ignored_clip_then_shared_sampler_keeps_later_clip_and_channel_source_identity() -> TestResult<()>
-{
+fn source_channel_ordinals_repeat_across_clips_without_aliasing_their_owners() -> TestResult<()> {
     let mut document = document(false);
     let mut ignored = document["animations"][0].clone();
     ignored["name"] = json!("Ignored");
@@ -166,35 +165,45 @@ fn ignored_clip_then_shared_sampler_keeps_later_clip_and_channel_source_identity
     // The ignored and retained channel now use the same real sampler. Its resource is
     // selected once, while the earlier clip's sidecar remains entirely unselected.
     mixed["channels"][0]["sampler"] = json!(1);
-    document["animations"] = json!([ignored, mixed]);
+    document["animations"] = json!([ignored, mixed, mixed]);
     for (source, bytes) in containers(&document)? {
         let (report, diagnostics) = import_assets(source, [(source, bytes)], sidecar_options())?;
         assert!(diagnostics.is_empty());
         assert!(report.loss_evidence().is_empty());
         let scene = report.scene();
-        assert_eq!(scene.animation_clip_count(), 1);
-        let clip = scene.animation_clips().next().unwrap();
-        assert_eq!(clip.name(), Some("Mixed"));
-        assert_eq!(clip.duration(), 1.0);
-        assert_eq!(clip.channel_count(), 1);
-        let channel = clip.channel(0).unwrap();
-        assert_eq!(channel.key_times(), &[0.0, 1.0]);
-        assert_eq!(channel.values(), &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
-        let source = scene.source_origin(channel.metadata_owner())?.unwrap();
-        let locator = structural_locator(source.locator()).unwrap();
-        assert_eq!(locator.kind(), SourceObjectKind::AnimationChannel);
-        assert_eq!(locator.parent_index(), Some(1));
-        assert_eq!(locator.index(), 1);
+        assert_eq!(scene.animation_clip_count(), 2);
+        for (index, clip) in scene.animation_clips().enumerate() {
+            assert_eq!(clip.name(), Some("Mixed"));
+            assert_eq!(clip.duration(), 1.0);
+            assert_eq!(clip.channel_count(), 1);
+            let channel = clip.channel(0).unwrap();
+            assert_eq!(channel.key_times(), &[0.0, 1.0]);
+            assert_eq!(channel.values(), &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+            let source = scene.source_origin(channel.metadata_owner())?.unwrap();
+            let locator = structural_locator(source.locator()).unwrap();
+            assert_eq!(locator.kind(), SourceObjectKind::AnimationChannel);
+            assert_eq!(locator.parent_index(), Some(index as u64 + 1));
+            assert_eq!(locator.index(), 1);
+        }
         let snapshot =
             scene.capture_snapshot(SceneSnapshotLimits::try_new(64 * 1024, 4_096, 4_000_000)?)?;
         assert!(!snapshot.preview_bytes_truncated());
         assert!(!snapshot.preview_items_truncated());
-        assert!(snapshot.preview().contains("channel[2]"));
+        let labels: Vec<_> = snapshot
+            .preview()
+            .lines()
+            .filter_map(|line| {
+                line.split_whitespace()
+                    .next()
+                    .filter(|label| label.starts_with("channel["))
+            })
+            .collect();
+        assert_eq!(labels, ["channel[1]", "channel[1]"]);
         let scope = report.source_scope_record().unwrap();
         let channels = scope.counts(SourceScopeEntityKind::AnimationChannel);
-        assert_eq!((channels.selected(), channels.omitted()), (1, 2));
+        assert_eq!((channels.selected(), channels.omitted()), (2, 3));
         let samplers = scope.counts(SourceScopeEntityKind::AnimationSampler);
-        assert_eq!((samplers.selected(), samplers.omitted()), (1, 3));
+        assert_eq!((samplers.selected(), samplers.omitted()), (2, 4));
         assert_no_dependencies(&report);
     }
     Ok(())

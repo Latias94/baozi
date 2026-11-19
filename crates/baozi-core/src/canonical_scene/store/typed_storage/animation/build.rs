@@ -180,8 +180,8 @@ impl<'input> AnimationConstruction<'input> {
             .into());
         }
         let mut previous_clip = None;
-        let mut previous_channel = None;
         for (clip_index, clip) in self.input.clips().iter().copied().enumerate() {
+            let mut previous_channel = None;
             ensure_room(&storage.clips, capacities[CLIPS])?;
             let channel_start = storage.channels.len();
             let name_start = storage.names.len();

@@ -61,9 +61,10 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
 - Contiguous `TEXCOORD_n` and `COLOR_n` sets have no fixed eight-set limit. Actual descriptors,
   logical cells, work and storage bounds determine admission; large set numbers do not create
   max-index-sized tables. Indexed spelling and continuity rules are detailed below.
-- Selected FLOAT base NORMAL and TANGENT.xyz must have an absolute squared-length error at
-  most `1e-4`, evaluated from decoded F32 components in F64. This is Baozi's admission tolerance,
-  not a normative glTF epsilon. Invalid directions return `InvalidAccessor`; admitted values
+- Selected FLOAT base NORMAL and TANGENT.xyz use the pinned Khronos Validator's absolute
+  length tolerance `0.00769`, evaluated from decoded F32 components in F64. The equivalent
+  squared interval avoids a square root per sample. This is a compatibility policy, not a
+  normative glTF epsilon. Invalid directions return `InvalidAccessor`; admitted values
   retain their authored bits. Existing finite-value and TANGENT.w checks precede the length
   check. It runs in the existing sample traversal after sparse replacement. Quantized directions
   retain their separate decoded-magnitude policy, and morph directions are signed displacements
@@ -126,6 +127,9 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
   base semantic. Cardinality, finite values, ordered POSITION bounds, and morph-cell admission are
   checked before canonical publication; unsupported morph semantics are rejected explicitly.
 - Perspective and orthographic camera projection data.
+  Source declarations retain F64 through source-domain checks. A valid projection whose
+  positive values or distinct planes collapse in the current canonical F32 representation
+  returns `UnsupportedFeature` with subject `camera-projection`, rather than `InvalidDocument`.
 - Typed `KHR_lights_punctual` directional, point and spot definitions, selected by node
   attachments. Shared definitions retain their source ordinals, names, exact extras and direct declaration
   origins; unreferenced definitions remain omitted. Light-only scenes need no geometry or
@@ -157,6 +161,9 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
   A clearcoat normal binding requires authored NORMAL and TANGENT attributes or a base normal
   texture, as the extension specifies. Import does not silently generate the missing frame.
 - Base color, metallic-roughness, normal, occlusion, and emissive texture URI references.
+  Texture `source` is optional in the document. Unselected source-less textures remain
+  omitted; selected textures without a supported image provider return `UnsupportedFeature`
+  with subject `texture-source`. Present out-of-range image references remain document errors.
 - The typed `KHR_texture_transform` slice for selected base color, metallic-roughness, normal,
   occlusion, emissive, clearcoat and sheen texture bindings, including the extension `texCoord` override. Its
   finite transform and canonical UV-set bounds are checked before dependency I/O, and the values
@@ -173,6 +180,8 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
   domain, interpolation, retained channel order, and non-contiguous source indexes preserved through
   canonical storage. Whole clips outside the selected scene are scope omissions; mixed-target clips
   require explicit `SourceSemanticLoss` authority before outside channels may be filtered.
+  Channel source indices are local to each source clip, retain gaps after filtering and may
+  repeat across clips. Canonical channel rows and metadata owners remain globally distinct.
   Rotation values use Baozi's canonical `abs(norm2 - 1) <= 1e-4` policy, computed in F64 from
   retained F32 components. This differs from the Khronos validator's length-tolerance policy.
   The unchanged official SimpleSkin fixture passes the pinned validator but remains an explicit

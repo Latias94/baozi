@@ -1570,7 +1570,7 @@ impl<'scope> Decoder<'scope> {
         Ok(super::schema::Texture {
             source_range: self.range(token.start, self.reader.cursor(), ctx)?,
             name,
-            source: Self::required(source, Source)?,
+            source,
             sampler,
         })
     }
@@ -1859,12 +1859,12 @@ impl<'scope> Decoder<'scope> {
             (None, None, None, None, None, None);
         self.object(ctx, token, |d, ctx, key, value| {
             match key.member {
-                Some(Xmag) if !perspective => xmag = Some(d.float(ctx, value)?),
-                Some(Ymag) if !perspective => ymag = Some(d.float(ctx, value)?),
-                Some(Znear) => znear = Some(d.float(ctx, value)?),
-                Some(Zfar) => zfar = Some(d.float(ctx, value)?),
-                Some(Yfov) if perspective => yfov = Some(d.float(ctx, value)?),
-                Some(AspectRatio) if perspective => aspect_ratio = Some(d.float(ctx, value)?),
+                Some(Xmag) if !perspective => xmag = Some(d.number(ctx, value)?),
+                Some(Ymag) if !perspective => ymag = Some(d.number(ctx, value)?),
+                Some(Znear) => znear = Some(d.number(ctx, value)?),
+                Some(Zfar) => zfar = Some(d.number(ctx, value)?),
+                Some(Yfov) if perspective => yfov = Some(d.number(ctx, value)?),
+                Some(AspectRatio) if perspective => aspect_ratio = Some(d.number(ctx, value)?),
                 _ => d.ignored(ctx, scope, key, value)?,
             }
             Ok(())

@@ -192,7 +192,9 @@ pub(super) fn validate(ctx: &mut ParseContext<'_, '_>, root: &s::Tables<'_>) -> 
         }
     }
     for texture in &root.textures {
-        reference(texture.source, root.images.len(), ctx)?;
+        if let Some(id) = texture.source {
+            reference(id, root.images.len(), ctx)?;
+        }
         if let Some(id) = texture.sampler {
             reference(id, root.samplers.len(), ctx)?;
         }

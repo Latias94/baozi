@@ -199,10 +199,11 @@ fn imported_primitives(
         })
         .collect();
     payload.import(json!({
-        "scene": 0, "scenes": [{"nodes": [0, 1, 2]}],
+        "scene": 0, "scenes": [{"nodes": [0, 3]}],
         "nodes": [
             {"mesh": 0, "skin": 0, "translation": [placement, 0.0, 0.0], "scale": [-1.0, 1.0, 1.0]},
-            {"translation": [2.0, 0.0, 0.0]}, {"translation": [2.0, 0.0, 0.0]}
+            {"translation": [2.0, 0.0, 0.0]}, {"translation": [2.0, 0.0, 0.0]},
+            {"children": [1, 2]}
         ],
         "skins": [{"joints": [1, 2]}], "meshes": [{"primitives": primitives}]
     }))

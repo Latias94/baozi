@@ -95,12 +95,45 @@ fn schema_valid_large_perspective_fov_is_a_typed_projection_capability_failure()
 }
 
 #[test]
+fn source_valid_projections_that_collapse_in_f32_are_capability_failures() -> TestResult<()> {
+    for projection in [
+        json!({"type": "perspective", "perspective": {"yfov": 1, "znear": 1, "zfar": 1.00000001}}),
+        json!({"type": "orthographic", "orthographic": {"xmag": 2, "ymag": 1, "znear": 1, "zfar": 1.00000001}}),
+        json!({"type": "perspective", "perspective": {"yfov": 1, "znear": 1e-50, "zfar": 10}}),
+        json!({"type": "perspective", "perspective": {"yfov": 1e-50, "znear": 1, "zfar": 10}}),
+        json!({"type": "perspective", "perspective": {"yfov": 1, "aspectRatio": 1e-50, "znear": 1, "zfar": 10}}),
+        json!({"type": "orthographic", "orthographic": {"xmag": 1e-50, "ymag": 1, "znear": 0, "zfar": 10}}),
+        json!({"type": "orthographic", "orthographic": {"xmag": 2, "ymag": 1, "znear": 0, "zfar": 1e-50}}),
+    ] {
+        let json = serde_json::to_vec(&camera_document(projection))?;
+        let glb = glb_with_json(&json);
+        for (source, bytes) in [("camera.gltf", json), ("camera.glb", glb)] {
+            let (result, diagnostics) =
+                import_assets_result(source, [(source, bytes)], GltfTestOptions::memory())?;
+            assert!(diagnostics.is_empty());
+            let error = expected_error(result)?;
+            assert_gltf_failure(
+                &error,
+                GltfFailureCode::UnsupportedFeature,
+                Some("camera 0"),
+            )?;
+            assert!(gltf_failure(&error)?.details().iter().any(|detail| {
+                detail.key() == "subject"
+                    && matches!(detail.value(), FormatFailureDetailValue::String(value) if value.as_str() == "camera-projection")
+            }));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn schema_invalid_camera_values_remain_invalid_documents() -> TestResult<()> {
     for projection in [
         json!({"type": "orthographic", "orthographic": {"xmag": 0, "ymag": 1, "znear": 0, "zfar": 10}}),
         json!({"type": "orthographic", "orthographic": {"xmag": -0.0, "ymag": 1, "znear": 0, "zfar": 10}}),
         json!({"type": "orthographic", "orthographic": {"xmag": 2, "ymag": 0, "znear": 0, "zfar": 10}}),
         json!({"type": "orthographic", "orthographic": {"xmag": -2, "ymag": 1, "znear": -1, "zfar": 10}}),
+        json!({"type": "orthographic", "orthographic": {"xmag": -2, "ymag": 1, "znear": -1e-50, "zfar": 10}}),
         json!({"type": "orthographic", "orthographic": {"xmag": -2, "ymag": 1, "znear": 10, "zfar": 10}}),
         json!({"type": "perspective", "perspective": {"yfov": 0, "znear": 1, "zfar": 10}}),
         json!({"type": "perspective", "perspective": {"yfov": 1, "aspectRatio": 0, "znear": 1, "zfar": 10}}),

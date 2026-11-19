@@ -115,8 +115,23 @@ The next bounded corrections have distinct owners:
   metadata ownership. The glTF adapter supplies the original local ordinal,
   including gaps after omitted channels. A public two-clip regression must
   distinguish repeated source ordinals from distinct canonical owners/origins.
+- FLOAT base directions use the pinned Validator's length tolerance `0.00769`,
+  replacing Baozi's separate squared-length envelope `1e-4`. Keep finite samples,
+  exact tangent handedness, raw component bits, sparse replacement and the
+  existing work/cancellation boundaries. This is a glTF adapter policy; Core's
+  authored quaternion and effective-rotation contract is a separate change.
 
 The retained SimpleSkin quaternion-policy rejection is an explicit compatibility
 gap to measure and report alongside the successful cases. Changing its authored
 versus effective rotation contract requires coherent Core and consumer behavior;
 an importer-only tolerance exception is not a complete repair.
+
+The [executed differential report](../reviews/2026-11-19-gltf-validator-assimp-differential.md)
+now records 31 identical inputs, including eight unchanged official samples.
+Of the 26 zero-error inputs, Baozi acceptance rises from 19 to 22; all five
+invalid controls remain rejected. Two additional invalid-document failures
+become explicit capability failures. Core/glTF 1,346/four skips, Assets 156/one
+skip, both strict Clippy checks and the excluded glTF consumer eight/one skip
+pass on the final 1,079-input freeze. The four remaining zero-error rejections
+are explicit camera/image capabilities and the separate authored/effective
+quaternion contract; the parent performance/product goal remains active.

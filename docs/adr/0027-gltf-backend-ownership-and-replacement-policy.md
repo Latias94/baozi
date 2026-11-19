@@ -332,8 +332,10 @@ Negative:
   validated before narrowing and observed in the existing materialization traversal, including
   optional influence bounds. Pure implicit-zero descriptors retain the core exception. The exact
   rational normalized-conversion rule below is unchanged; directions are not silently normalized.
-- Short-component vertex bases and distinct accessors sharing a vertex view require explicit
-  stride under the pinned core text. Sparse values remain tightly packed and component-aligned.
+- Packed vertex elements whose complete byte size is four-byte aligned need no explicit
+  stride, including UBYTE VEC4 and USHORT VEC2/VEC4. Distinct accessors sharing a vertex view
+  still require explicit stride. This follows published glTF 2.0.1 and the pinned Validator;
+  sparse values remain tightly packed and component-aligned.
   Global buffer-view schema range errors remain document failures; selected encoding/layout/
   bounds errors identify the accessor. Count/paired-set and influence-sum semantics retain their
   own existing failure owner.

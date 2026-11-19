@@ -404,7 +404,7 @@ fn preflight_inner<'scope, 'document>(
             materialization_channels.try_push_reserved(
                 AnimationMaterializationContract::Retained(AnimationChannelContract {
                     source: runtime_channel,
-                    source_index: visited_channels - 1,
+                    source_index: channel_index,
                     animation_index,
                     channel_index,
                     source_node_index,

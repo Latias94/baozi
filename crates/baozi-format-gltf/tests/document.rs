@@ -228,7 +228,7 @@ fn omitted_core_rows_still_validate_references_hooks_and_unused_samplers() -> Te
         r#""nodes":[{"mesh":0}]"#,
         r#""accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"VEC3"}]"#,
         r#""cameras":[{"type":"perspective","orthographic":{"xmag":1,"ymag":1,"znear":0,"zfar":10}}]"#,
-        r#""textures":[{}]"#,
+        r#""textures":[{"source":0}]"#,
         r#""buffers":[{"byteLength":4}],"bufferViews":[{"buffer":0,"byteLength":4,"byteStride":256}]"#,
         r#""buffers":[{"byteLength":12}],"bufferViews":[{"buffer":0,"byteLength":12}],"accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"VEC3"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]"#,
         r#""buffers":[{"byteLength":4}],"bufferViews":[{"buffer":0,"byteLength":4}],"accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"SCALAR"}],"animations":[{"channels":[],"samplers":[{"input":0,"output":1}]}]"#,

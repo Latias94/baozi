@@ -13,6 +13,7 @@ pub enum AnimationTargetAuthoring {
 }
 
 /// One typed channel payload. Target semantics determine `value_width`.
+/// Source indices increase within each clip, retaining gaps. Different clips may reuse them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AnimationChannelAuthoring<'a> {
     source_index: u32,
@@ -93,7 +94,8 @@ impl<'a> AnimationChannelAuthoring<'a> {
     }
 }
 
-/// One source animation clip retaining a contiguous range of source channels.
+/// One source animation clip retaining a contiguous range in the batch's channel table.
+/// The range uses retained row offsets, independently of clip-local channel source indices.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AnimationClipAuthoring<'a> {
     source_index: u32,

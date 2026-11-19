@@ -2,10 +2,13 @@ mod common;
 
 use baozi_core::{AttributeElement, TextureRole};
 use baozi_format_gltf::GltfFailureCode;
-use baozi_import::{ImportTerminalCause, ImportTerminalFailureClass};
+use baozi_import::{
+    FormatFailureDetailValue, ImportTerminalCause, ImportTerminalFailureClass,
+    SourceScopeEntityKind,
+};
 use common::{
-    GltfTestOptions, TestResult, assert_gltf_failure, expected_error, glb_with_json, import_assets,
-    import_assets_result,
+    GltfTestOptions, TestResult, assert_gltf_failure, expected_error, glb_with_json, gltf_failure,
+    import_assets, import_assets_result,
 };
 use serde_json::{Value, json};
 
@@ -36,6 +39,67 @@ fn point_document(selected: bool) -> Value {
         }],
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "mode": 0}]}]
     })
+}
+
+#[test]
+fn omitted_texture_source_is_optional_and_selected_image_provision_is_explicit() -> TestResult<()> {
+    for selected in [false, true] {
+        let mut document: Value = serde_json::from_slice(&common::data_uri_gltf())?;
+        document["textures"] = json!([{}]);
+        if selected {
+            document["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"] =
+                json!({"index": 0});
+        }
+        for (source, bytes) in encodings(&document)? {
+            let (result, diagnostics) =
+                import_assets_result(source, [(source, bytes)], GltfTestOptions::memory())?;
+            assert!(diagnostics.is_empty());
+            if selected {
+                let failure = expected_error(result)?;
+                assert_gltf_failure(
+                    &failure,
+                    GltfFailureCode::UnsupportedFeature,
+                    Some("texture 0"),
+                )?;
+                assert!(gltf_failure(&failure)?.details().iter().any(|detail| {
+                    detail.key() == "subject"
+                        && matches!(detail.value(), FormatFailureDetailValue::String(value) if value.as_str() == "texture-source")
+                }));
+                assert!(failure.source_scope_record().is_none());
+            } else {
+                let report = result?;
+                assert_eq!(report.scene().mesh_count(), 1);
+                assert_eq!(report.scene().texture_count(), 0);
+                assert_eq!(report.scene().image_count(), 0);
+                assert_eq!(report.resources().requests().len(), 0);
+                let counts = report
+                    .source_scope_record()
+                    .unwrap()
+                    .counts(SourceScopeEntityKind::Texture);
+                assert_eq!((counts.selected(), counts.omitted()), (0, 1));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn present_invalid_texture_source_is_rejected_even_when_omitted() -> TestResult<()> {
+    let mut document = point_document(false);
+    document["textures"] = json!([{"source": 7}]);
+    for (source, bytes) in encodings(&document)? {
+        let (result, diagnostics) =
+            import_assets_result(source, [(source, bytes)], GltfTestOptions::memory())?;
+        assert!(diagnostics.is_empty());
+        let failure = expected_error(result)?;
+        assert_gltf_failure(
+            &failure,
+            GltfFailureCode::InvalidDocument,
+            Some("out of range"),
+        )?;
+        assert!(failure.source_scope_record().is_none());
+    }
+    Ok(())
 }
 
 #[test]

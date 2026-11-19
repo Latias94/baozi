@@ -898,7 +898,7 @@ fn writer_rejects_invalid_duration_and_declared_rates() {
 }
 
 #[test]
-fn writer_enforces_clip_and_global_channel_source_order() {
+fn writer_enforces_channel_source_order_within_each_clip() {
     for actual in [3, 2] {
         let clips = [clip(3, 0, 0), clip(actual, 0, 0)];
         assert!(
@@ -923,12 +923,23 @@ fn writer_enforces_clip_and_global_channel_source_order() {
         ];
         let one_clip = [clip(3, 0, 2)];
         let two_clips = [clip(3, 0, 1), clip(9, 1, 1)];
-        for (clips, expected_channel) in [(&one_clip[..], 1), (&two_clips[..], 0)] {
-            assert!(
-                matches!(semantic_error(AnimationAuthoringBatch::new(clips, &channels)),
-                AnimationAuthoringSemanticError::ChannelSourceIndexOrder { channel, previous: 5, actual: rejected } if channel == expected_channel && rejected == actual)
-            );
-        }
+        assert!(
+            matches!(semantic_error(AnimationAuthoringBatch::new(&one_clip, &channels)),
+            AnimationAuthoringSemanticError::ChannelSourceIndexOrder { channel: 1, previous: 5, actual: rejected } if rejected == actual)
+        );
+        let (storage, _) = build_input(
+            AnimationAuthoringBatch::new(&two_clips, &channels),
+            &mut Control::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            storage
+                .channels
+                .iter()
+                .map(|row| row.source_index)
+                .collect::<Vec<_>>(),
+            [5, actual]
+        );
     }
 }
 

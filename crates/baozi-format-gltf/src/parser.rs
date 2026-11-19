@@ -1198,13 +1198,14 @@ fn build_shared_appearance_resources<'scope>(
         {
             continue;
         }
-        let Some(image_id) = storage
-            .image_ids
-            .as_slice()
-            .get(texture.source().index())
-            .copied()
-            .flatten()
-        else {
+        let Some(image_id) = texture.source().and_then(|image| {
+            storage
+                .image_ids
+                .as_slice()
+                .get(image.index())
+                .copied()
+                .flatten()
+        }) else {
             return Err(gltf_parse_error(format_args!(
                 "glTF texture {texture_index} references an image outside the closure"
             )));
@@ -2681,7 +2682,15 @@ fn mark_texture(
             "glTF closure references missing texture {texture_index}"
         ))
     })?;
-    let image_index = texture.source.value();
+    let image_index = texture
+        .source
+        .ok_or_else(|| {
+            GltfFailure::unsupported(
+                "texture-source",
+                format_args!("glTF texture {texture_index} has no supported image source"),
+            )
+        })?
+        .value();
     mark_bool(ctx, &mut closure.images, image_index, "image")?;
     let image = root.images.get(image_index).ok_or_else(|| {
         gltf_parse_error(format_args!(
@@ -3560,7 +3569,13 @@ fn build_cameras<'scope>(
                         Axis::NegativeZ,
                     )
                     .map_err(|_| GltfFailure::internal("glTF camera axes must be independent"))?;
-                    CameraProjection::orthographic(axes, xmag.abs(), ymag.abs(), znear, zfar)
+                    CameraProjection::orthographic(
+                        axes,
+                        xmag.abs() as f32,
+                        ymag.abs() as f32,
+                        znear as f32,
+                        zfar as f32,
+                    )
                 }
                 json::Projection::Perspective {
                     yfov,
@@ -3579,10 +3594,10 @@ fn build_cameras<'scope>(
                     }
                     CameraProjection::perspective(
                         LocalAxes::STANDARD,
-                        yfov,
-                        aspect_ratio,
-                        znear,
-                        zfar,
+                        yfov as f32,
+                        aspect_ratio.map(|value| value as f32),
+                        znear as f32,
+                        zfar.map(|value| value as f32),
                     )
                 }
             };

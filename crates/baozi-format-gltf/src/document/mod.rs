@@ -610,11 +610,13 @@ impl<'a> Texture<'a> {
             .as_ref()
             .map(Text::as_str)
     }
-    pub(crate) fn source(&self) -> Image<'a> {
-        Image {
-            doc: self.doc,
-            index: self.doc.tables.textures[self.index].source.value(),
-        }
+    pub(crate) fn source(&self) -> Option<Image<'a>> {
+        self.doc.tables.textures[self.index]
+            .source
+            .map(|source| Image {
+                doc: self.doc,
+                index: source.value(),
+            })
     }
     pub(crate) fn sampler(&self) -> Sampler<'a> {
         Sampler {

@@ -14,9 +14,9 @@ pub(super) use source::{FloatAttributeSource, IndexSource};
 
 type SourceResult<T> = std::result::Result<T, GltfFailure>;
 
-// Baozi's FLOAT base-direction admission policy, not a glTF-specified epsilon.
+// Match the pinned Khronos Validator's length policy, not a glTF-specified epsilon.
 // Quantized directions and signed morph displacements have separate contracts.
-const FLOAT_BASE_DIRECTION_SQUARED_LENGTH_TOLERANCE: f64 = 1.0e-4;
+const FLOAT_BASE_DIRECTION_LENGTH_TOLERANCE: f64 = 0.00769;
 
 pub(super) fn bind<'bytes>(
     ctx: &mut ParseContext<'_, '_>,

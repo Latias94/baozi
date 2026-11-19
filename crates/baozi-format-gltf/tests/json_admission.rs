@@ -740,11 +740,11 @@ fn grammar_error_wins_over_utf8_encountered_only_in_a_later_suffix() -> TestResu
 #[test]
 fn missing_fields_references_and_selected_issues_wait_until_they_are_known() -> TestResult<()> {
     for document in [
-        br#"{"asset":{"version":"2.0"},"textures":[{"vendor":01}]}"#.to_vec(),
+        br#"{"asset":{"version":"2.0"},"cameras":[{"vendor":01}]}"#.to_vec(),
         br#"{"asset":{"version":"2.0"},"scene":999,"vendor":01}"#.to_vec(),
         br#"{"asset":{"version":"2.0"},"materials":[{"extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":-1}}}],"vendor":01}"#.to_vec(),
     ] {
-        // Missing texture.source is not known before that object closes; scene references
+        // Missing camera.type is not known before that object closes; scene references
         // need all tables, and a material payload's issue needs selection eligibility.
         let offset = document.windows(2).position(|bytes| bytes == b"01").unwrap() + 1;
         for (source, bytes, base) in [("known-later.gltf", document.clone(), 0), ("known-later.glb", glb_with_json(&document), 20)] {
@@ -754,7 +754,7 @@ fn missing_fields_references_and_selected_issues_wait_until_they_are_known() -> 
             assert_format_range(&failure, "json-number", base + offset, 1)?;
         }
     }
-    let document = br#"{"asset":{"version":"2.0"},"textures":[{}],"vendor":01}"#.to_vec();
+    let document = br#"{"asset":{"version":"2.0"},"cameras":[{}],"vendor":01}"#.to_vec();
     let (result, diagnostics) = import_assets_result(
         "close-first.gltf",
         [("close-first.gltf", document)],
@@ -764,7 +764,7 @@ fn missing_fields_references_and_selected_issues_wait_until_they_are_known() -> 
     let failure = expected_error(result)?;
     assert_eq!(
         string_detail(gltf_failure(&failure)?, "reason"),
-        Some("source")
+        Some("type")
     );
     Ok(())
 }

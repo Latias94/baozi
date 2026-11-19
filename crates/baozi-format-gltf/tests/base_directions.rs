@@ -183,17 +183,17 @@ fn invalid_directions_in_one_source_read_share_one_completed_prefix() -> TestRes
 
 #[test]
 fn float_direction_tolerance_has_adjacent_f32_controls_on_both_boundaries() -> TestResult<()> {
-    // Adjacent F32 values bracket sqrt(1 - 1e-4) and sqrt(1 + 1e-4).
+    // Independent adjacent F32 witnesses bracket lengths 1 - 0.00769 and 1 + 0.00769.
     for accessor in [1, 2] {
         for (bits, accepted) in [
-            (0x3f7f_fcb9, false),
-            (0x3f7f_fcba, true),
-            (0x3f80_01a3, true),
-            (0x3f80_01a4, false),
-            (0xbf7f_fcb9, false),
-            (0xbf7f_fcba, true),
-            (0xbf80_01a3, true),
-            (0xbf80_01a4, false),
+            (0x3f7e_0807, false),
+            (0x3f7e_0808, true),
+            (0x3f80_fbfc, true),
+            (0x3f80_fbfd, false),
+            (0xbf7e_0807, false),
+            (0xbf7e_0808, true),
+            (0xbf80_fbfc, true),
+            (0xbf80_fbfd, false),
         ] {
             let (document, mut binary) = fixture();
             set_xyz(&mut binary, accessor, 1, [f32::from_bits(bits), 0.0, -0.0]);
@@ -373,42 +373,43 @@ fn declaring_quantization_does_not_exempt_float_base_directions() -> TestResult<
 fn float_base_directions_preserve_authored_bits_and_sparse_replacement() -> TestResult<()> {
     for accessor in [1, 2] {
         for storage in 0..3 {
-            let (mut document, mut binary) = fixture();
-            let xyz = [0.6, -0.8, -0.0];
-            set_xyz(&mut binary, accessor, 2, xyz);
-            if accessor == 2 {
-                binary[116..120].copy_from_slice(&(-1.0_f32).to_le_bytes());
-            }
-            if storage != 0 {
-                sparsify(&mut document, &mut binary, accessor, storage == 1);
-                // A replaced dense value is not the logical source direction.
-                set_xyz(&mut binary, accessor, 2, [0.0; 3]);
-            }
-            let report = import(&document, binary)?;
-            let primitive = report
-                .scene()
-                .meshes()
-                .next()
-                .unwrap()
-                .primitives()
-                .next()
-                .unwrap();
-            let semantic = if accessor == 1 {
-                AttributeSemanticRef::Normal
-            } else {
-                AttributeSemanticRef::Tangent
-            };
-            let attribute = primitive
-                .attribute(semantic, AttributeDomain::Vertex)
-                .unwrap();
-            let Some(AttributeElement::F32(value)) = attribute.element(2) else {
-                panic!("fixture direction must remain F32");
-            };
-            for (actual, expected) in value.iter().zip(xyz) {
-                assert_eq!(actual.to_bits(), expected.to_bits());
-            }
-            if accessor == 2 {
-                assert_eq!(value[3].to_bits(), (-1.0_f32).to_bits());
+            for xyz in [[0.6_f32, -0.8, -0.0], [1.0002, 0.0, -0.0]] {
+                let (mut document, mut binary) = fixture();
+                set_xyz(&mut binary, accessor, 2, xyz);
+                if accessor == 2 {
+                    binary[116..120].copy_from_slice(&(-1.0_f32).to_le_bytes());
+                }
+                if storage != 0 {
+                    sparsify(&mut document, &mut binary, accessor, storage == 1);
+                    // A replaced dense value is not the logical source direction.
+                    set_xyz(&mut binary, accessor, 2, [0.0; 3]);
+                }
+                let report = import(&document, binary)?;
+                let primitive = report
+                    .scene()
+                    .meshes()
+                    .next()
+                    .unwrap()
+                    .primitives()
+                    .next()
+                    .unwrap();
+                let semantic = if accessor == 1 {
+                    AttributeSemanticRef::Normal
+                } else {
+                    AttributeSemanticRef::Tangent
+                };
+                let attribute = primitive
+                    .attribute(semantic, AttributeDomain::Vertex)
+                    .unwrap();
+                let Some(AttributeElement::F32(value)) = attribute.element(2) else {
+                    panic!("fixture direction must remain F32");
+                };
+                for (actual, expected) in value.iter().zip(xyz) {
+                    assert_eq!(actual.to_bits(), expected.to_bits());
+                }
+                if accessor == 2 {
+                    assert_eq!(value[3].to_bits(), (-1.0_f32).to_bits());
+                }
             }
         }
     }

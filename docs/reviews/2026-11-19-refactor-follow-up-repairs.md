@@ -72,8 +72,9 @@ point for the separate Validator/Assimp differential follow-up.
 
 No fresh integrated package, full110/RSS, GPU readback or wall-clock claim is
 made before those runs execute. The original parent goal remains open. The
-ongoing glTF differential audit keeps omitted texture-source and camera source
-precision questions open until actual observations.
+subsequent [glTF differential execution](2026-11-19-gltf-validator-assimp-differential.md)
+records the actual optional-texture and camera-precision corrections, complete
+31-case before/after observations, and remaining quaternion/capability limits.
 
 ## Development sequence and superseded focused checks
 

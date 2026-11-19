@@ -437,7 +437,7 @@ pub(crate) struct Image<'scope> {
 pub(crate) struct Texture<'scope> {
     pub(crate) source_range: SourceRange,
     pub(crate) name: Option<Text<'scope>>,
-    pub(crate) source: Index,
+    pub(crate) source: Option<Index>,
     pub(crate) sampler: Option<Index>,
 }
 #[derive(Clone, Copy)]
@@ -537,15 +537,15 @@ pub(crate) struct Camera<'scope> {
 #[derive(Clone, Copy)]
 pub(crate) enum Projection {
     Orthographic {
-        xmag: f32,
-        ymag: f32,
-        znear: f32,
-        zfar: f32,
+        xmag: f64,
+        ymag: f64,
+        znear: f64,
+        zfar: f64,
     },
     Perspective {
-        yfov: f32,
-        aspect_ratio: Option<f32>,
-        znear: f32,
-        zfar: Option<f32>,
+        yfov: f64,
+        aspect_ratio: Option<f64>,
+        znear: f64,
+        zfar: Option<f64>,
     },
 }
