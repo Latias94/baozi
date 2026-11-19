@@ -6,7 +6,7 @@
 use std::{collections::TryReserveError, error::Error, fmt};
 
 use baozi::{
-    AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain, CancellationToken,
+    AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain, CancellationToken, Mat4,
     MorphDeltaSemantic, SkinMatrixSpaces, TopologyKind,
 };
 
@@ -351,10 +351,7 @@ pub fn evaluate(
             let s = trs.scale();
             LocalPose::Trs {
                 translation: [t.x, t.y, t.z].map(f64::from),
-                rotation: baozi::normalize_rotation_f64([q.x, q.y, q.z, q.w].map(f64::from))
-                    .ok_or(EvaluationError::InvalidAsset(
-                        "invalid authored base rotation",
-                    ))?,
+                rotation: [q.x, q.y, q.z, q.w].map(f64::from),
                 scale: [s.x, s.y, s.z].map(f64::from),
             }
         } else {
@@ -669,30 +666,10 @@ impl LocalPose {
         match self {
             Self::Matrix(matrix) => matrix,
             Self::Trs {
-                translation: [tx, ty, tz],
-                rotation: [x, y, z, w],
-                scale: [sx, sy, sz],
-            } => [
-                [
-                    (1.0 - 2.0 * (y * y + z * z)) * sx,
-                    2.0 * (x * y + w * z) * sx,
-                    2.0 * (x * z - w * y) * sx,
-                    0.0,
-                ],
-                [
-                    2.0 * (x * y - w * z) * sy,
-                    (1.0 - 2.0 * (x * x + z * z)) * sy,
-                    2.0 * (y * z + w * x) * sy,
-                    0.0,
-                ],
-                [
-                    2.0 * (x * z + w * y) * sz,
-                    2.0 * (y * z - w * x) * sz,
-                    (1.0 - 2.0 * (x * x + y * y)) * sz,
-                    0.0,
-                ],
-                [tx, ty, tz, 1.0],
-            ],
+                translation,
+                rotation,
+                scale,
+            } => Mat4::trs_columns_f64(translation, rotation, scale),
         }
     }
 }
@@ -932,7 +909,16 @@ fn sample_channel(
         finite([value], "curve evaluation")?;
     }
     if matches!(channel.target, ChannelTarget::Rotation(_)) {
-        normalize_quaternion(output, index)?;
+        // Interpolants can span the F64 range. Exact keys keep their widened
+        // F32 components so matrix products can cancel before normalization.
+        if key.is_none() {
+            let normalized =
+                baozi::normalize_rotation_f64(std::array::from_fn(|lane| output[lane]))
+                    .ok_or(EvaluationError::ZeroLengthQuaternion { channel: index })?;
+            output.copy_from_slice(&normalized);
+        } else if output.iter().all(|&value| value == 0.0) {
+            return Err(EvaluationError::ZeroLengthQuaternion { channel: index });
+        }
     }
     Ok(())
 }
@@ -961,14 +947,6 @@ fn two_sum(a: f64, b: f64) -> (f64, f64) {
     (sum, residual)
 }
 
-fn normalize_quaternion(value: &mut [f64], channel: usize) -> Result<()> {
-    finite(value.iter().copied(), "quaternion normalization")?;
-    let normalized = baozi::normalize_rotation_f64(std::array::from_fn(|lane| value[lane]))
-        .ok_or(EvaluationError::ZeroLengthQuaternion { channel })?;
-    value.copy_from_slice(&normalized);
-    Ok(())
-}
-
 fn slerp(first: [f32; 4], second: [f32; 4], u: f64, channel: usize) -> Result<[f64; 4]> {
     let first = first.map(f64::from);
     let second = second.map(f64::from);
@@ -987,7 +965,7 @@ fn slerp(first: [f32; 4], second: [f32; 4], u: f64, channel: usize) -> Result<[f
     let first = first.map(|value| value / first_norm);
     let signed_norm = if negative { -second_norm } else { second_norm };
     let second = second.map(|value| value / signed_norm);
-    // The caller normalizes the interpolated quaternion alongside the other key paths.
+    // The caller normalizes the interpolated quaternion before composing its matrix.
     Ok(if cosine == 1.0 {
         std::array::from_fn(|lane| (1.0 - u) * first[lane] + u * second[lane])
     } else {

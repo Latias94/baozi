@@ -503,6 +503,70 @@ fn static_default_and_key_rotations_share_effective_geometry_without_rewriting_s
 }
 
 #[test]
+fn scaled_hierarchy_preserves_exact_zero_in_base_bounds_and_detached_rotation() -> Result<()> {
+    let rotation = [2.0, 9.0, 3.0, 6.0].map(|component| component * (1437.0_f32 / 16384.0));
+    let parent_x_scale = 2.0_f32.powi(55);
+    // Two F32 positions, the origin and unit Y.
+    let position_uri = "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAA";
+    let document = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [
+            {"scale": [parent_x_scale, 1.0, 1.0], "children": [1]},
+            {"rotation": rotation, "mesh": 0}
+        ],
+        "meshes": [{"primitives": [{"mode": 1, "attributes": {"POSITION": 0}}]}],
+        "buffers": [{"uri": position_uri, "byteLength": 24}],
+        "bufferViews": [{"buffer": 0, "byteLength": 24}],
+        "accessors": [{
+            "bufferView": 0, "componentType": 5126, "count": 2, "type": "VEC3",
+            "min": [0, 0, 0], "max": [0, 1, 0]
+        }]
+    });
+    let bytes = serde_json::to_vec(&document)?;
+    let report = Importer::new()?.read_bytes("scaled-rotation.gltf", &bytes)?;
+    let scene = report.scene();
+    let limits = SpatialQueryLimits::new(100, 4096);
+    let bounds = scene
+        .base_pose_world_transforms(limits, None)?
+        .scene_bounds(scene, limits, None)?
+        .ok_or("missing line bounds")?;
+    assert_eq!(bounds.min, [0.0; 3]);
+    assert_eq!(bounds.max[0], 0.0);
+    point(bounds.max, [0.0, 0.8, 0.6]);
+
+    let mut asset = ApplicationAsset::from_scene(scene)?;
+    drop(report);
+    let node = asset.instances[0].node;
+    let sampled = evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?;
+    let positions = &sampled.draws[0].world_positions;
+    assert_eq!(positions.len(), 2);
+    assert_eq!(positions[0], [0.0; 3]);
+    assert_eq!(positions[1][0], 0.0);
+    point(positions[1], [0.0, 0.8, 0.6]);
+
+    let keys = [rotation, rotation.map(|value| -value)].concat();
+    set_channel(
+        &mut asset,
+        channel(ChannelTarget::Rotation(node), Interpolation::Step, &keys),
+    );
+    for time in [0.0, 1.0, 2.0] {
+        assert_eq!(&at(&asset, time)?.draws[0].world_positions, positions);
+    }
+    let source = asset.nodes[node]
+        .transform
+        .authored_trs()
+        .unwrap()
+        .rotation();
+    assert_eq!(
+        [source.x, source.y, source.z, source.w].map(f32::to_bits),
+        rotation.map(f32::to_bits)
+    );
+    Ok(())
+}
+
+#[test]
 fn public_core_authored_rotations_accept_nonunit_and_subnormal_amplitudes() -> Result<()> {
     let tiny = f32::from_bits(1);
     for (key, expected) in [

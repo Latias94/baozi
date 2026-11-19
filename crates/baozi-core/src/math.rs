@@ -122,9 +122,8 @@ impl Quat {
 
     /// Admits every finite, nonzero authored quaternion, independent of its length.
     ///
-    /// Admission preserves source components. Rotation arithmetic separately derives
-    /// a temporary unit quaternion through [`normalize_rotation_f64`]. Signed zeros
-    /// count as zero; subnormal nonzero components are admitted.
+    /// Admission preserves source components. TRS composition uses their effective
+    /// unit rotation. Signed zeros count as zero. Subnormal nonzero components are admitted.
     pub fn is_admissible_rotation(self) -> bool {
         self.is_finite() && (self.x != 0.0 || self.y != 0.0 || self.z != 0.0 || self.w != 0.0)
     }
@@ -184,35 +183,62 @@ impl Mat4 {
                 .map(|column| column.map(|component| component as f32)),
         }
     }
+
+    /// Composes column-major `T * R * S` without rounding matrix cells to F32.
+    ///
+    /// The XYZW rotation must have a finite, normal squared length. Widened finite
+    /// nonzero F32 quaternions and normalized F64 samples meet this requirement.
+    /// A zero, subnormal, or nonfinite squared length yields nonfinite rotation cells.
+    pub fn trs_columns_f64(
+        translation: [f64; 3],
+        rotation: [f64; 4],
+        scale: [f64; 3],
+    ) -> [[f64; 4]; 4] {
+        let [tx, ty, tz] = translation;
+        let [x, y, z, w] = rotation;
+        let [sx, sy, sz] = scale;
+        let [xx, yy, zz, ww] = [x * x, y * y, z * z, w * w];
+        let [xy, xz, yz, wx, wy, wz] = [x * y, x * z, y * z, w * x, w * y, w * z];
+        let norm_squared = xx + yy + zz + ww;
+        let inv_norm = if norm_squared.is_normal() {
+            norm_squared.recip()
+        } else {
+            f64::NAN
+        };
+        let twice_inv_norm = 2.0 * inv_norm;
+        // Widened F32 products are exact. Form the numerators before applying
+        // the shared norm so equal products cancel exactly.
+        [
+            [
+                ((xx + ww) - (yy + zz)) * inv_norm * sx,
+                (xy + wz) * twice_inv_norm * sx,
+                (xz - wy) * twice_inv_norm * sx,
+                0.0,
+            ],
+            [
+                (xy - wz) * twice_inv_norm * sy,
+                ((yy + ww) - (xx + zz)) * inv_norm * sy,
+                (yz + wx) * twice_inv_norm * sy,
+                0.0,
+            ],
+            [
+                (xz + wy) * twice_inv_norm * sz,
+                (yz - wx) * twice_inv_norm * sz,
+                ((zz + ww) - (xx + yy)) * inv_norm * sz,
+                0.0,
+            ],
+            [tx, ty, tz, 1.0],
+        ]
+    }
 }
 
-/// Shared TRS arithmetic for unchecked math and fallible derived queries.
+/// Shared authored TRS arithmetic for unchecked math and fallible derived queries.
 pub(crate) fn trs_columns_f64(translation: Vec3, rotation: Quat, scale: Vec3) -> [[f64; 4]; 4] {
-    let xyzw = [rotation.x, rotation.y, rotation.z, rotation.w].map(f64::from);
-    let [x, y, z, w] = normalize_rotation_f64(xyzw).unwrap_or([f64::NAN; 4]);
-    let [sx, sy, sz] = [scale.x, scale.y, scale.z].map(f64::from);
-    let [xx, xy, xz, yy, yz, zz, wx, wy, wz] = [
-        x * (x + x),
-        x * (y + y),
-        x * (z + z),
-        y * (y + y),
-        y * (z + z),
-        z * (z + z),
-        w * (x + x),
-        w * (y + y),
-        w * (z + z),
-    ];
-    [
-        [(1.0 - (yy + zz)) * sx, (xy + wz) * sx, (xz - wy) * sx, 0.0],
-        [(xy - wz) * sy, (1.0 - (xx + zz)) * sy, (yz + wx) * sy, 0.0],
-        [(xz + wy) * sz, (yz - wx) * sz, (1.0 - (xx + yy)) * sz, 0.0],
-        [
-            f64::from(translation.x),
-            f64::from(translation.y),
-            f64::from(translation.z),
-            1.0,
-        ],
-    ]
+    Mat4::trs_columns_f64(
+        [translation.x, translation.y, translation.z].map(f64::from),
+        [rotation.x, rotation.y, rotation.z, rotation.w].map(f64::from),
+        [scale.x, scale.y, scale.z].map(f64::from),
+    )
 }
 
 impl Default for Mat4 {
@@ -384,6 +410,21 @@ mod tests {
             assert!(!matrix.is_finite(), "{rotation:?}");
             assert_eq!(matrix.cols[3], [4.0, 5.0, 6.0, 1.0]);
         }
+    }
+
+    #[test]
+    fn widened_trs_preserves_exact_quaternion_product_cancellation() {
+        let factor = 1437.0_f32 / 16384.0;
+        let rotation = Quat::from_xyzw(2.0 * factor, 9.0 * factor, 3.0 * factor, 6.0 * factor);
+        let scale = Vec3::new(1.0, 1.0, 1.0);
+        let [x, y, z, _] = trs_columns_f64(Vec3::ZERO, rotation, scale)[1];
+        assert_eq!(x, 0.0);
+        assert!((y - 0.8).abs() <= f64::EPSILON);
+        assert!((z - 0.6).abs() <= f64::EPSILON);
+        assert_eq!(
+            Mat4::from_trs(Vec3::ZERO, rotation, scale).cols[1],
+            [0.0, 0.8, 0.6, 0.0]
+        );
     }
 
     #[test]
