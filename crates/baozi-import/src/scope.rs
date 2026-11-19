@@ -3659,7 +3659,7 @@ fn read_asset_snapshot(
         // A short read can be followed by more bytes. Keep a partial chunk on the stack
         // when it would force growth, until a full chunk or a definitive EOF arrives.
         if bytes.has_slots(pending) || pending == chunk.len() {
-            bytes = bytes.append_snapshot(&chunk[..pending], false, exec, dimension)?;
+            bytes = bytes.append_snapshot(&chunk[..pending], effective_limit, exec, dimension)?;
             pending = 0;
         }
         let completed = exec
@@ -3676,7 +3676,7 @@ fn read_asset_snapshot(
     }
 
     if pending != 0 {
-        bytes = bytes.append_snapshot(&chunk[..pending], true, exec, dimension)?;
+        bytes = bytes.append_snapshot(&chunk[..pending], opened.bytes_read(), exec, dimension)?;
     }
     Ok(bytes)
 }
@@ -4756,6 +4756,53 @@ mod tests {
                 drop(snapshot);
                 assert_eq!(current_live_bytes(host), baseline);
             });
+        }
+    }
+
+    #[test]
+    fn streaming_snapshot_growth_stops_at_the_backend_limit() {
+        let limits = ResourceLimits {
+            max_live_bytes: 192 * 1024,
+            ..ResourceLimits::default()
+        };
+        for (length, hard_limit) in [(147_452, 147_452), (147_456, 147_456), (147_456, 147_460)] {
+            for metadata in [
+                Some(AssetLength::Exact(length)),
+                Some(AssetLength::Hint(length)),
+                None,
+            ] {
+                with_store_root_body(limits.clone(), ImportOperationControl::default(), |host| {
+                    let baseline = current_live_bytes(host);
+                    let payload = vec![0x5a; length as usize];
+                    let opened = OpenedAsset::new(
+                        AuthorityDomain::new(),
+                        AssetPath::new("bounded.bin").unwrap(),
+                        Cursor::new(payload.clone()),
+                        metadata,
+                    )
+                    .with_backend_hard_limit(hard_limit);
+                    let snapshot = read_opened_asset(
+                        host,
+                        OpenedAssetOwner::new(opened),
+                        ImportProgressPhase::AcquirePrimary,
+                        ImportDimension::PrimaryBytes,
+                        limits.max_primary_asset_bytes,
+                        limits.max_total_asset_bytes,
+                    )
+                    .unwrap_or_else(|cause| panic!("{length} bytes, {metadata:?}: {cause:?}"));
+
+                    assert_eq!(&*snapshot, payload.as_slice());
+                    let expected_capacity = if matches!(metadata, Some(AssetLength::Exact(_))) {
+                        length
+                    } else {
+                        hard_limit
+                    };
+                    assert_eq!(snapshot.capacity_bytes(), expected_capacity);
+                    assert_eq!(current_live_bytes(host), baseline + expected_capacity);
+                    drop(snapshot);
+                    assert_eq!(current_live_bytes(host), baseline);
+                });
+            }
         }
     }
 

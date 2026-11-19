@@ -464,7 +464,7 @@ impl AccountedVec<u8> {
     pub(crate) fn append_snapshot(
         mut self,
         source: &[u8],
-        eof: bool,
+        growth_limit: u64,
         exec: &mut crate::store::ImportRootExecution<'_, '_>,
         dimension: crate::ImportDimension,
     ) -> Result<Self, ScopeAbortCause> {
@@ -472,11 +472,19 @@ impl AccountedVec<u8> {
             let required = self.values.len().checked_add(source.len()).ok_or_else(|| {
                 capacity_plan_cause("asset-snapshot", CapacityPlanError::CapacityOverflow)
             })?;
-            self = if eof {
-                self.reserve_snapshot_capacity(required, exec, dimension)?
+            let growth_limit = usize::try_from(growth_limit).unwrap_or(usize::MAX);
+            let capacity = if required < growth_limit {
+                let plan = CapacityPlan::for_type::<u8>(
+                    self.values.len(),
+                    self.values.capacity(),
+                    required,
+                )
+                .map_err(|cause| capacity_plan_cause("asset-snapshot", cause))?;
+                plan.envelope_capacity().min(growth_limit)
             } else {
-                self.grow_snapshot(required, exec, dimension)?
+                required
             };
+            self = self.reserve_snapshot_capacity(capacity, exec, dimension)?;
         }
         self.try_extend_from_slice_reserved(source).map_err(|()| {
             ScopeAbortCause::DescriptorContract {
@@ -486,21 +494,7 @@ impl AccountedVec<u8> {
         Ok(self)
     }
 
-    /// Grows one unique acquisition allocation. A failed acquisition consumes the whole owner;
-    /// no cache row or reusable source buffer needs a separately allocated replacement.
-    pub(crate) fn grow_snapshot(
-        self,
-        required: usize,
-        exec: &mut crate::store::ImportRootExecution<'_, '_>,
-        dimension: crate::ImportDimension,
-    ) -> Result<Self, ScopeAbortCause> {
-        let plan =
-            CapacityPlan::for_type::<u8>(self.values.len(), self.values.capacity(), required)
-                .map_err(|cause| capacity_plan_cause("asset-snapshot", cause))?;
-        self.reserve_snapshot_capacity(plan.envelope_capacity(), exec, dimension)
-    }
-
-    /// Admits one concrete byte-vector capacity. Exact readers can request their final length.
+    /// Grows one unique acquisition allocation. Failure consumes the entire snapshot owner.
     pub(crate) fn reserve_snapshot_capacity(
         mut self,
         capacity: usize,
@@ -763,7 +757,7 @@ mod tests {
                             .dimension_state(ImportDimension::PrimaryBytes)?
                             .live_bytes();
                         let mut bytes = AccountedVec::new()
-                            .grow_snapshot(64, exec, ImportDimension::PrimaryBytes)
+                            .reserve_snapshot_capacity(64, exec, ImportDimension::PrimaryBytes)
                             .unwrap();
                         bytes.try_extend_from_slice_reserved(&[7; 64]).unwrap();
                         if qualification {
@@ -772,7 +766,12 @@ mod tests {
                             FAIL_NEXT_ALLOCATION.with(|fault| fault.set(true));
                         }
                         let failure = bytes
-                            .grow_snapshot(128, exec, ImportDimension::PrimaryBytes)
+                            .append_snapshot(
+                                &[8; 64],
+                                u64::MAX,
+                                exec,
+                                ImportDimension::PrimaryBytes,
+                            )
                             .unwrap_err();
                         assert!(matches!(
                             failure,
