@@ -2758,3 +2758,14 @@ gains and1 unresolved Grid128 no-op regression; the storage benefit is not
 called a latency repair. Complete rounds reach65/66 paths within1.2x, with5/5
 above3x and4 repeated; all5RSS remain below3x. Original timing completion and
 parent U9 remain open with every failure retained.
+
+The [19 November qualification](../reviews/2026-11-19-binary-admission-and-root-world-queries.md)
+records `6764353a` after shared OBJ smoothing, one full-input binary STL
+layout check and direct world matrices for forests of roots. The workspace
+passes 3,092 tests with six skips and the package rehearsal verifies ten
+archives with 621 exact Rust members. The 55-observation glTF replay includes
+all eight official assets and retains each successful decoded value and
+typed failure. Two original 110-path rounds reach 65 and 64 paths within
+1.2×. Thirteen and 15 paths exceed 3×, nine in both rounds. All five RSS
+observations pass. The current Import and Prepare traces locate first-use
+code pages and actual edit costs. U9 remains open on timing.
