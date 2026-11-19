@@ -240,8 +240,14 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
             let (projection, mut normals) = if let Some((projection, normals)) = shared_output {
                 (projection, Some(normals))
             } else {
-                let projection =
-                    ProjectedTriangles::new(primitive, topology, faces, positions, operation)?;
+                let projection = ProjectedTriangles::new(
+                    primitive,
+                    topology,
+                    faces,
+                    positions,
+                    generate_normal || generate_tangent,
+                    operation,
+                )?;
                 let normals = if generate_normal {
                     let groups = if smooth {
                         run_unit(operation, || face_smoothing_groups(primitive))??
@@ -383,6 +389,7 @@ impl<'scene> ProjectedTriangles<'scene> {
         topology: TopologyKind,
         faces: u32,
         positions: AttributeRef<'scene>,
+        project_indices: bool,
         operation: &mut ActiveRuntime<'_>,
     ) -> Result<Self, PostProcessCause> {
         let (corners, indices, sizes) = run_unit(operation, || {
@@ -429,16 +436,21 @@ impl<'scene> ProjectedTriangles<'scene> {
                 .checked_mul(3)
                 .ok_or(PostProcessCause::SizeOverflow)?;
             let corners = u32::try_from(count).map_err(|_| PostProcessCause::SizeOverflow)?;
-            let mut projected = ScratchVec::new(operation, count)?;
-            for triangle in origins.triangles.values() {
-                for &corner in triangle {
-                    let vertex = run_unit(operation, || {
-                        indices.map_or(corner, |ids| ids[corner as usize])
-                    })?;
-                    run_unit(operation, || projected.values_mut().push(vertex))?;
+            let projected_indices = if project_indices {
+                let mut projected = ScratchVec::new(operation, count)?;
+                for triangle in origins.triangles.values() {
+                    for &corner in triangle {
+                        let vertex = run_unit(operation, || {
+                            indices.map_or(corner, |ids| ids[corner as usize])
+                        })?;
+                        run_unit(operation, || projected.values_mut().push(vertex))?;
+                    }
                 }
-            }
-            (corners, Some(projected))
+                Some(projected)
+            } else {
+                None
+            };
+            (corners, projected_indices)
         } else {
             (corners, None)
         };
@@ -553,7 +565,8 @@ impl<'scene> SmoothingBinding<'scene> {
             )
         })?;
         let positions = require_positions(positions)?;
-        let triangles = ProjectedTriangles::new(primitive, topology, faces, positions, operation)?;
+        let triangles =
+            ProjectedTriangles::new(primitive, topology, faces, positions, true, operation)?;
         let groups = triangles.project_groups(self.groups, operation)?;
         Ok(SharedMember {
             target,
