@@ -20,17 +20,18 @@ const IDENTITY: [[f64; 4]; 4] = [
 
 /// Explicit bounds for a derived spatial query, independent of Scene storage accounting.
 ///
-/// World-table work counts two units per source node: one to initialize its output slot and one
-/// to evaluate and write its world matrix and enqueue its node index. Bounds-query work counts
-/// visited instances, effective morph weights, primitives, inspected attribute descriptors, and
-/// logical Position elements. Point transformations use fixed-size F64 arithmetic.
+/// World-table work counts one unit per source node for evaluation and final output.
+/// A forest with child edges also counts one unit per node for slot initialization.
+/// Bounds-query work counts visited instances, effective morph weights, primitives,
+/// inspected attribute descriptors, and logical Position elements.
+/// Point transformations use fixed-size F64 arithmetic.
 /// Sparse bounds transform explicit rows and, at its first omitted ordinal, the default once.
 /// Repeated implicit rows keep their logical work charges in batches of at most 256, with a
 /// cancellation check before each batch; no repeated point arithmetic or heap storage is needed.
 /// World-table bytes bound the combined actual capacities of the owned F64 transform table and
-/// temporary `usize` traversal queue, excluding their inline owners. Bounds queries allocate no heap
-/// storage or dense copies of sparse attributes. A single-node result owns its matrix inline and
-/// needs no heap table or traversal queue.
+/// any temporary `usize` traversal queue, excluding their inline owners. A forest of roots
+/// appends final matrices directly, so it needs no queue. A single-node result owns its matrix
+/// inline. Bounds queries allocate no heap storage or dense copies of sparse attributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpatialQueryLimits {
     max_work: u64,
@@ -402,10 +403,10 @@ impl ValidatedScene {
     /// unit, when dequeuing each parent, and before returning. Both query buffers are discarded
     /// on any failure.
     ///
-    /// For N source nodes, construction charges 2N work units: N to initialize output slots and
-    /// N to evaluate and write matrices at their actual node indices and enqueue those indices.
-    /// An N-entry `usize` queue traverses a multi-node forest independently of node enumeration.
-    /// A single-node result evaluates its root and initializes one inline matrix, without a queue.
+    /// For N source nodes, a forest containing only roots takes N work units and writes its
+    /// matrices once in source node order. A forest with child edges takes 2N units and uses an
+    /// N-entry `usize` queue to compose matrices independently of source node order.
+    /// A single-node result owns its one matrix inline.
     /// The complete work and combined requested matrix/queue capacity are checked before allocation;
     /// combined actual capacities are checked before initialization. The queue is released before
     /// returning, and the result's `allocated_bytes()` describes only its retained matrix storage.
@@ -414,61 +415,70 @@ impl ValidatedScene {
         limits: SpatialQueryLimits,
         cancellation: Option<&CancellationToken>,
     ) -> Result<BasePoseWorldTransforms, SpatialQueryError> {
-        let mut query = Query::new(limits, cancellation)?;
+        let query = Query::new(limits, cancellation)?;
         let count = self.node_count();
+        let has_children = count > 1 && self.root_count() < count;
         let work = u64::try_from(count).map_err(|_| SpatialQueryError::SizeOverflow)?;
-        let work = work.checked_mul(2).ok_or(SpatialQueryError::SizeOverflow)?;
+        let work = work
+            .checked_mul(1 + u64::from(has_children))
+            .ok_or(SpatialQueryError::SizeOverflow)?;
         check_limit(SpatialQueryLimit::Work, work, limits.max_work)?;
+        // The validated forest fixes the work count before allocation. Traversal only polls.
         if count == 1 {
-            query.step()?;
-            let transform = local_columns(self.base_pose_transform(0));
-            query.step()?;
-            let transforms = WorldTransforms::Single(transform);
+            query.poll()?;
+            let transforms = WorldTransforms::Single(local_columns(self.base_pose_transform(0)));
             query.poll()?;
             return Ok(BasePoseWorldTransforms {
                 generation: self.generation(),
                 transforms,
             });
         }
-        query.bytes(world_table_bytes(count, count)?)?;
+        let queued = if has_children { count } else { 0 };
+        query.bytes(world_table_bytes(count, queued)?)?;
         let mut transforms = Vec::new();
         transforms
             .try_reserve_exact(count)
             .map_err(|_| SpatialQueryError::AllocationFailed)?;
-        query.bytes(world_table_bytes(transforms.capacity(), count)?)?;
-        let mut queue = Vec::<usize>::new();
-        queue
-            .try_reserve_exact(count)
-            .map_err(|_| SpatialQueryError::AllocationFailed)?;
-        query.bytes(world_table_bytes(transforms.capacity(), queue.capacity())?)?;
-        for _ in 0..count {
-            query.step()?;
-            transforms.push(IDENTITY);
-        }
-        for root in self.base_pose_children(None) {
-            query.step()?;
-            let index = root.index() as usize;
-            transforms[index] = local_columns(self.base_pose_transform(index));
-            queue.push(index);
-        }
-        let mut next = 0;
-        while let Some(&node) = queue.get(next) {
-            query.poll()?;
-            next += 1;
-            let parent = transforms[node];
-            for child in self.base_pose_children(Some(node)) {
-                query.step()?;
-                let index = child.index() as usize;
-                let world = compose(parent, local_columns(self.base_pose_transform(index)))
-                    .map_err(|source| SpatialQueryError::TransformNumeric {
-                        node: child,
-                        source,
-                    })?;
-                transforms[index] = world;
+        query.bytes(world_table_bytes(transforms.capacity(), queued)?)?;
+        if has_children {
+            let mut queue = Vec::<usize>::new();
+            queue
+                .try_reserve_exact(count)
+                .map_err(|_| SpatialQueryError::AllocationFailed)?;
+            query.bytes(world_table_bytes(transforms.capacity(), queue.capacity())?)?;
+            for _ in 0..count {
+                query.poll()?;
+                transforms.push(IDENTITY);
+            }
+            for root in self.base_pose_children(None) {
+                query.poll()?;
+                let index = root.index() as usize;
+                transforms[index] = local_columns(self.base_pose_transform(index));
                 queue.push(index);
             }
+            let mut next = 0;
+            while let Some(&node) = queue.get(next) {
+                query.poll()?;
+                next += 1;
+                let parent = transforms[node];
+                for child in self.base_pose_children(Some(node)) {
+                    query.poll()?;
+                    let index = child.index() as usize;
+                    let world = compose(parent, local_columns(self.base_pose_transform(index)))
+                        .map_err(|source| SpatialQueryError::TransformNumeric {
+                            node: child,
+                            source,
+                        })?;
+                    transforms[index] = world;
+                    queue.push(index);
+                }
+            }
+        } else {
+            for index in 0..count {
+                query.poll()?;
+                transforms.push(local_columns(self.base_pose_transform(index)));
+            }
         }
-        drop(queue);
         query.poll()?;
         Ok(BasePoseWorldTransforms {
             generation: self.generation(),

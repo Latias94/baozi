@@ -1475,6 +1475,73 @@ fn skinned_animated_scene_allows_base_transforms_but_rejects_static_bounds() {
 }
 
 #[test]
+fn all_root_world_table_only_allocates_the_final_matrices_in_source_order() {
+    let mut matrix = Mat4::IDENTITY;
+    matrix.cols[3][0] = 3.0;
+    let nodes = [
+        NodeAuthoringNode::new(
+            Presence::Absent,
+            AuthoredTransform::try_matrix(matrix).unwrap(),
+            Presence::Absent,
+            Presence::Absent,
+        ),
+        SINGLE_TRS_NODES[0],
+    ];
+    let roots = [NodeLocalId::new(1), NodeLocalId::new(0)];
+    let scene = publish_static_scene(
+        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+        GeometryAuthoringBatch::empty(),
+    );
+    let ids: Vec<_> = scene.nodes().map(|node| node.id()).collect();
+    assert_eq!(scene.roots().next().unwrap().id(), ids[1]);
+    let bytes = (2 * size_of::<[[f64; 4]; 4]>()) as u64;
+    let denied = allocation_counter::measure(|| {
+        assert_eq!(
+            scene
+                .base_pose_world_transforms(SpatialQueryLimits::new(1, bytes), None)
+                .unwrap_err(),
+            SpatialQueryError::LimitExceeded {
+                limit: SpatialQueryLimit::Work,
+                actual: 2,
+                maximum: 1,
+            }
+        );
+        assert_eq!(
+            scene
+                .base_pose_world_transforms(SpatialQueryLimits::new(2, bytes - 1), None)
+                .unwrap_err(),
+            SpatialQueryError::LimitExceeded {
+                limit: SpatialQueryLimit::Bytes,
+                actual: bytes,
+                maximum: bytes - 1,
+            }
+        );
+    });
+    assert_eq!(denied.count_total, 0);
+    let mut table = None;
+    let allocations = allocation_counter::measure(|| {
+        table = Some(
+            scene
+                .base_pose_world_transforms(SpatialQueryLimits::new(2, bytes), None)
+                .unwrap(),
+        );
+    });
+    assert_eq!(allocations.count_total, 1);
+    assert_eq!(allocations.bytes_total, bytes);
+    drop(scene);
+    let table = table.unwrap();
+    assert_eq!(table.allocated_bytes() as u64, bytes);
+    assert_eq!(
+        table.node_transform(ids[0]).unwrap()[3],
+        [3.0, 0.0, 0.0, 1.0]
+    );
+    assert_eq!(
+        table.node_transform(ids[1]).unwrap()[3],
+        [0.0, 0.0, 0.0, 1.0]
+    );
+}
+
+#[test]
 fn spatial_limits_charge_combined_live_bytes_and_complete_query_work() {
     let scene = shared_triangle_scene();
     let before = snapshot_digest(&scene);
@@ -1482,10 +1549,17 @@ fn spatial_limits_charge_combined_live_bytes_and_complete_query_work() {
 
     let matrix_bytes = size_of::<[[f64; 4]; 4]>() as u64;
     let query_bytes = matrix_bytes + size_of::<usize>() as u64;
-    let multi_nodes = [SINGLE_TRS_NODES[0]; 2];
-    let multi_roots = [NodeLocalId::new(0), NodeLocalId::new(1)];
+    let multi_nodes = [
+        SINGLE_TRS_NODES[0],
+        NodeAuthoringNode::new(
+            parent(0, 0),
+            AuthoredTransform::identity_trs(),
+            Presence::Absent,
+            Presence::Absent,
+        ),
+    ];
     let multi_scene = publish_static_scene(
-        NodeAuthoringBatch::new(Presence::Present(&multi_roots), &multi_nodes),
+        NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &multi_nodes),
         GeometryAuthoringBatch::empty(),
     );
     for maximum in [0, 2 * matrix_bytes, 2 * query_bytes - 1] {
@@ -1504,27 +1578,25 @@ fn spatial_limits_charge_combined_live_bytes_and_complete_query_work() {
         assert_eq!(allocations.count_total, 0);
         assert_eq!(allocations.bytes_total, 0);
     }
-    for maximum in [0, 1] {
-        let allocations = allocation_counter::measure(|| {
-            assert_eq!(
-                scene
-                    .base_pose_world_transforms(SpatialQueryLimits::new(maximum, 0), None)
-                    .unwrap_err(),
-                SpatialQueryError::LimitExceeded {
-                    limit: SpatialQueryLimit::Work,
-                    actual: 2,
-                    maximum,
-                }
-            );
-        });
-        assert_eq!(allocations.count_total, 0);
-        assert_eq!(allocations.bytes_total, 0);
-    }
+    let refused = allocation_counter::measure(|| {
+        assert_eq!(
+            scene
+                .base_pose_world_transforms(SpatialQueryLimits::new(0, 0), None)
+                .unwrap_err(),
+            SpatialQueryError::LimitExceeded {
+                limit: SpatialQueryLimit::Work,
+                actual: 1,
+                maximum: 0,
+            }
+        );
+    });
+    assert_eq!(refused.count_total, 0);
+    assert_eq!(refused.bytes_total, 0);
     let mut table = None;
     let allocations = allocation_counter::measure(|| {
         table = Some(
             scene
-                .base_pose_world_transforms(SpatialQueryLimits::new(2, 0), None)
+                .base_pose_world_transforms(SpatialQueryLimits::new(1, 0), None)
                 .unwrap(),
         );
     });

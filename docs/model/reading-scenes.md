@@ -331,15 +331,15 @@ through the fixed TRS expression, without repeating a finite-output scan. `Aabb:
 over exact real arithmetic. Negative, nonuniform and zero scales
 need no inverse and are supported.
 
-For one source node, the result owns its F64 matrix inline and needs no heap table or traversal
-queue. Its `allocated_bytes()` is zero, and it admits a zero-byte query limit. Multi-node
-construction allocates final F64 matrices and a temporary node-index queue under the explicit
-combined capacity-byte limit, checking both requested and actual capacities before initialization.
-Final public node indices retain the producer batch order, independent of traversal. The query
-charges one work unit per node for result initialization and one for evaluation, with the complete
-2N work allowance checked before effects. Returned `allocated_bytes()` describes only retained
-matrix backing; the query limit also covers any temporary queue. Bounds-query work counts visited instances, effective morph weights,
-primitives, inspected attributes and logical Position elements.
+Final public node indices retain the producer batch order, independent of traversal. A forest
+of roots appends each final F64 matrix directly and takes one work unit per node. A single root
+lives inline, admits a zero-byte limit and reports zero `allocated_bytes()`. A forest with child
+edges also initializes the matrix slots and admits a temporary queue of node indices. For N
+source nodes that construction takes 2N work units. The query checks complete work and requested
+capacity before allocation, then checks actual capacity before initialization. The byte limit
+covers the table and any queue, while `allocated_bytes()` describes the retained table.
+Bounds-query work counts visited instances, effective morph weights, primitives, inspected
+attributes and logical Position elements.
 Sparse Position arithmetic transforms each explicit row once and the default once if any logical
 row is implicit. Rows are visited in source order, with the default evaluated at the first missing
 ordinal; a numeric error therefore identifies that same first failing logical vertex. Empty and
