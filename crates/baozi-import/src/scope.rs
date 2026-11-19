@@ -405,16 +405,21 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
             .map_err(|cause| latch_abort(self.terminal, cause.into_scope_abort_cause()))
     }
 
+    /// Builds through an exclusive attribute-row loan, consuming reached owned fields.
+    ///
+    /// Unvisited owners remain in the caller's rows on rejection. Destroy remaining parser
+    /// storage before returning from the format; ending this loan does not release that backing.
     pub fn submit<E: Copy + FormatFailureEvidenceProducer>(
         &mut self,
-        input: crate::authoring::StaticSceneBuilder<'_, E>,
+        input: crate::authoring::StaticSceneBuilder<'_, '_, '_, E>,
     ) -> ParseResult<()> {
         self.submit_complete(input.into_batch())
     }
 
+    /// Submits complete domain tables with the same field ownership and cleanup as [`Self::submit`].
     pub fn submit_complete<E: Copy + FormatFailureEvidenceProducer>(
         &mut self,
-        input: SceneAuthoringBatch<'_, E>,
+        input: SceneAuthoringBatch<'_, '_, '_, E>,
     ) -> ParseResult<()> {
         preflight_terminal(self.terminal)?;
         self.check_execution_running()?;
@@ -423,7 +428,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
 
     pub(crate) fn publish_scene<E: Copy + FormatFailureEvidenceProducer>(
         &mut self,
-        input: SceneAuthoringBatch<'_, E>,
+        input: SceneAuthoringBatch<'_, '_, '_, E>,
     ) -> ParseResult<()> {
         preflight_terminal(self.terminal)?;
         self.check_execution_running()?;

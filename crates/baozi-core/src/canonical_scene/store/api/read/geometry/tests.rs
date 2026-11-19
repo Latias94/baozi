@@ -106,7 +106,7 @@ fn attribute_scene(data: AttributeData<'_>, count: u32) -> ValidatedScene {
             AuthoringRange::new(1, 2),
         ),
     ];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             domain,
@@ -131,7 +131,7 @@ fn attribute_scene(data: AttributeData<'_>, count: u32) -> ValidatedScene {
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
         NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
         AppearanceAuthoringBatch::empty(),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         DeformationAuthoringBatch::new(&[], &[], &logical_morphs, &primitive_deformations, &[]),
         AnimationAuthoringBatch::empty(),
         ProfileAuthoringBatch::empty(),

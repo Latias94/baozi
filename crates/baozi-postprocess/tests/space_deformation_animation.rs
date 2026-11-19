@@ -217,7 +217,7 @@ impl Format for DeformationAnimationImporter {
             )
             .with_name("joint"),
         ];
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -533,7 +533,7 @@ impl Format for DeformationAnimationImporter {
             SpatialAuthoringBatch::new(&space, &[], &[]),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
             AppearanceAuthoringBatch::empty(),
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
             DeformationAuthoringBatch::new(
                 &skins,
                 &definitions,

@@ -1,6 +1,8 @@
 use std::convert::Infallible;
 use std::fmt;
 
+use baozi_operation::__retained_store_integration::authority::RetainedStorage;
+
 use crate::attribute::{AttributeDomain, AttributeSemantic, TangentConventions};
 
 use super::appearance::MaterialLocalId;
@@ -138,10 +140,16 @@ pub enum GeometryTopologyAuthoring<'a> {
     Polygons(&'a [u32]),
 }
 
-/// Borrowed canonical attribute payload, before retained leaf construction.
-#[derive(Debug)]
+/// Canonical attribute input before its single retained leaf construction.
 pub(in crate::canonical_scene::store) enum GeometryAttributePayloadAuthoring<'a, E = Infallible> {
     Reference(GeometryAttributeLocalId),
+    OwnedF32 {
+        lanes: u8,
+        backing: Option<RetainedStorage<Vec<f32>>>,
+    },
+    OwnedF32x3 {
+        backing: Option<RetainedStorage<Vec<[f32; 3]>>>,
+    },
     DenseF32 {
         lanes: u8,
         source_values: &'a [f32],
@@ -209,10 +217,147 @@ pub(in crate::canonical_scene::store) enum GeometryAttributePayloadAuthoring<'a,
     },
 }
 
-impl<E> Copy for GeometryAttributePayloadAuthoring<'_, E> {}
-impl<E> Clone for GeometryAttributePayloadAuthoring<'_, E> {
-    fn clone(&self) -> Self {
-        *self
+impl<E> fmt::Debug for GeometryAttributePayloadAuthoring<'_, E> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Reference(target) => formatter.debug_tuple("Reference").field(target).finish(),
+            Self::OwnedF32 { lanes, backing } => formatter
+                .debug_struct("OwnedF32")
+                .field("lanes", lanes)
+                .field(
+                    "scalar_count",
+                    &backing.as_ref().map(|value| value.as_ref().len()),
+                )
+                .finish(),
+            Self::OwnedF32x3 { backing } => formatter
+                .debug_struct("OwnedF32x3")
+                .field(
+                    "triple_count",
+                    &backing.as_ref().map(|value| value.as_ref().len()),
+                )
+                .finish(),
+            Self::DenseF32 {
+                lanes,
+                source_values,
+                source_indices,
+            } => formatter
+                .debug_struct("DenseF32")
+                .field("lanes", lanes)
+                .field("source_values", source_values)
+                .field("source_indices", source_indices)
+                .finish(),
+            Self::DenseF64 { lanes, values } => formatter
+                .debug_struct("DenseF64")
+                .field("lanes", lanes)
+                .field("values", values)
+                .finish(),
+            Self::DenseU32 { lanes, values } => formatter
+                .debug_struct("DenseU32")
+                .field("lanes", lanes)
+                .field("values", values)
+                .finish(),
+            Self::DenseI32 { lanes, values } => formatter
+                .debug_struct("DenseI32")
+                .field("lanes", lanes)
+                .field("values", values)
+                .finish(),
+            Self::SourceF32 {
+                lanes,
+                logical_count,
+                source,
+            } => formatter
+                .debug_struct("SourceF32")
+                .field("lanes", lanes)
+                .field("logical_count", logical_count)
+                .field("source", source)
+                .finish(),
+            Self::SourceF64 {
+                lanes,
+                logical_count,
+                source,
+            } => formatter
+                .debug_struct("SourceF64")
+                .field("lanes", lanes)
+                .field("logical_count", logical_count)
+                .field("source", source)
+                .finish(),
+            Self::SourceU32 {
+                lanes,
+                logical_count,
+                source,
+            } => formatter
+                .debug_struct("SourceU32")
+                .field("lanes", lanes)
+                .field("logical_count", logical_count)
+                .field("source", source)
+                .finish(),
+            Self::SourceI32 {
+                lanes,
+                logical_count,
+                source,
+            } => formatter
+                .debug_struct("SourceI32")
+                .field("lanes", lanes)
+                .field("logical_count", logical_count)
+                .field("source", source)
+                .finish(),
+            Self::SparseF32 {
+                lanes,
+                logical_count,
+                indices,
+                values,
+                default,
+            } => formatter
+                .debug_struct("SparseF32")
+                .field("lanes", lanes)
+                .field("logical_count", logical_count)
+                .field("indices", indices)
+                .field("values", values)
+                .field("default", default)
+                .finish(),
+            Self::SparseF64 {
+                lanes,
+                logical_count,
+                indices,
+                values,
+                default,
+            } => formatter
+                .debug_struct("SparseF64")
+                .field("lanes", lanes)
+                .field("logical_count", logical_count)
+                .field("indices", indices)
+                .field("values", values)
+                .field("default", default)
+                .finish(),
+            Self::SparseU32 {
+                lanes,
+                logical_count,
+                indices,
+                values,
+                default,
+            } => formatter
+                .debug_struct("SparseU32")
+                .field("lanes", lanes)
+                .field("logical_count", logical_count)
+                .field("indices", indices)
+                .field("values", values)
+                .field("default", default)
+                .finish(),
+            Self::SparseI32 {
+                lanes,
+                logical_count,
+                indices,
+                values,
+                default,
+            } => formatter
+                .debug_struct("SparseI32")
+                .field("lanes", lanes)
+                .field("logical_count", logical_count)
+                .field("indices", indices)
+                .field("values", values)
+                .field("default", default)
+                .finish(),
+        }
     }
 }
 
@@ -431,6 +576,57 @@ impl<'a> GeometryAttributeAuthoring<'a, Infallible> {
 }
 
 impl<'a, E> GeometryAttributeAuthoring<'a, E> {
+    /// Transfers completed F32 backing at the final checked write without copying its values.
+    ///
+    /// The original capacity is retained and charged. A consumed row cannot define another
+    /// payload; explicit references in the same batch share its completed output instead.
+    /// On failure, rows not reached by the writer keep their owners for caller cleanup.
+    pub fn owned_f32(
+        semantic: AttributeSemantic,
+        domain: AttributeDomain,
+        lanes: u8,
+        backing: RetainedStorage<Vec<f32>>,
+    ) -> Self {
+        Self {
+            tangent_conventions: if matches!(&semantic, AttributeSemantic::Tangent) {
+                Some(TangentConventions::UNKNOWN)
+            } else {
+                None
+            },
+            semantic,
+            domain,
+            payload: GeometryAttributePayloadAuthoring::OwnedF32 {
+                lanes,
+                backing: Some(backing),
+            },
+            source_origin: None,
+        }
+    }
+
+    /// Transfers completed three-lane F32 backing without changing any scalar bits.
+    ///
+    /// Finite values and the declaration are checked before adoption. The final writer
+    /// safely flattens the adopted allocation while preserving its original capacity bytes.
+    pub fn owned_f32x3(
+        semantic: AttributeSemantic,
+        domain: AttributeDomain,
+        backing: RetainedStorage<Vec<[f32; 3]>>,
+    ) -> Self {
+        Self {
+            tangent_conventions: if matches!(&semantic, AttributeSemantic::Tangent) {
+                Some(TangentConventions::UNKNOWN)
+            } else {
+                None
+            },
+            semantic,
+            domain,
+            payload: GeometryAttributePayloadAuthoring::OwnedF32x3 {
+                backing: Some(backing),
+            },
+            source_origin: None,
+        }
+    }
+
     /// Shares the final numeric payload of an earlier, directly authored attribute.
     ///
     /// The target must precede this row in the batch's flat attribute slice and must not
@@ -594,8 +790,14 @@ impl<'a, E> GeometryAttributeAuthoring<'a, E> {
 
     pub(in crate::canonical_scene::store) const fn payload(
         &self,
-    ) -> GeometryAttributePayloadAuthoring<'a, E> {
-        self.payload
+    ) -> &GeometryAttributePayloadAuthoring<'a, E> {
+        &self.payload
+    }
+
+    pub(in crate::canonical_scene::store) fn payload_mut(
+        &mut self,
+    ) -> &mut GeometryAttributePayloadAuthoring<'a, E> {
+        &mut self.payload
     }
 }
 
@@ -722,34 +924,31 @@ impl GeometryMeshInstanceAuthoring {
     }
 }
 
-/// Borrowed, flat geometry-domain input supplied by a format adapter.
+/// Flat geometry input with an exclusive loan of its attribute rows.
+///
+/// The final writer consumes owned backing from reached rows exactly once. Borrowed sources
+/// remain borrowed, and unvisited owners stay in the caller's rows on rejection. Construct a
+/// fresh batch to reuse borrowed rows; consumed owned definitions must first be replaced.
 #[derive(Debug)]
-pub struct GeometryAuthoringBatch<'a, E = Infallible> {
-    logical_meshes: &'a [GeometryLogicalMeshAuthoring<'a>],
-    primitives: &'a [GeometryPrimitiveAuthoring<'a, E>],
-    attributes: &'a [GeometryAttributeAuthoring<'a, E>],
-    mesh_instances: &'a [GeometryMeshInstanceAuthoring],
+pub struct GeometryAuthoringBatch<'rows, 'a, E = Infallible> {
+    logical_meshes: &'rows [GeometryLogicalMeshAuthoring<'a>],
+    primitives: &'rows [GeometryPrimitiveAuthoring<'a, E>],
+    attributes: &'rows mut [GeometryAttributeAuthoring<'a, E>],
+    mesh_instances: &'rows [GeometryMeshInstanceAuthoring],
 }
 
-impl<E> Copy for GeometryAuthoringBatch<'_, E> {}
-impl<E> Clone for GeometryAuthoringBatch<'_, E> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<'a> GeometryAuthoringBatch<'a, Infallible> {
+impl<'rows, 'a> GeometryAuthoringBatch<'rows, 'a, Infallible> {
     pub const fn empty() -> Self {
-        Self::new(&[], &[], &[], &[])
+        Self::new(&[], &[], &mut [], &[])
     }
 }
 
-impl<'a, E> GeometryAuthoringBatch<'a, E> {
+impl<'rows, 'a, E> GeometryAuthoringBatch<'rows, 'a, E> {
     pub const fn new(
-        logical_meshes: &'a [GeometryLogicalMeshAuthoring<'a>],
-        primitives: &'a [GeometryPrimitiveAuthoring<'a, E>],
-        attributes: &'a [GeometryAttributeAuthoring<'a, E>],
-        mesh_instances: &'a [GeometryMeshInstanceAuthoring],
+        logical_meshes: &'rows [GeometryLogicalMeshAuthoring<'a>],
+        primitives: &'rows [GeometryPrimitiveAuthoring<'a, E>],
+        attributes: &'rows mut [GeometryAttributeAuthoring<'a, E>],
+        mesh_instances: &'rows [GeometryMeshInstanceAuthoring],
     ) -> Self {
         Self {
             logical_meshes,
@@ -759,19 +958,25 @@ impl<'a, E> GeometryAuthoringBatch<'a, E> {
         }
     }
 
-    pub const fn logical_meshes(self) -> &'a [GeometryLogicalMeshAuthoring<'a>] {
+    pub const fn logical_meshes(&self) -> &'rows [GeometryLogicalMeshAuthoring<'a>] {
         self.logical_meshes
     }
 
-    pub const fn primitives(self) -> &'a [GeometryPrimitiveAuthoring<'a, E>] {
+    pub const fn primitives(&self) -> &'rows [GeometryPrimitiveAuthoring<'a, E>] {
         self.primitives
     }
 
-    pub const fn attributes(self) -> &'a [GeometryAttributeAuthoring<'a, E>] {
+    pub const fn attributes(&self) -> &[GeometryAttributeAuthoring<'a, E>] {
         self.attributes
     }
 
-    pub const fn mesh_instances(self) -> &'a [GeometryMeshInstanceAuthoring] {
+    pub(in crate::canonical_scene::store) fn attributes_mut(
+        &mut self,
+    ) -> &mut [GeometryAttributeAuthoring<'a, E>] {
+        self.attributes
+    }
+
+    pub const fn mesh_instances(&self) -> &'rows [GeometryMeshInstanceAuthoring] {
         self.mesh_instances
     }
 }

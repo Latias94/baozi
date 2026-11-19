@@ -65,6 +65,7 @@ pub(super) use input::deformation::{
     MorphTargetIdentity, PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring,
     SkinAuthoring, SkinLocalId,
 };
+#[cfg(test)]
 pub(super) use input::geometry::GeometryAuthoringBatch;
 #[cfg(test)]
 pub(super) use input::geometry::{

@@ -25,7 +25,7 @@ fn source_appearance_geometry(nonzero: bool, with_geometry: bool) -> NodeSceneSu
         GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, LogicalMeshLocalId,
         LogicalMorphAuthoring, MeshInstanceDeformationAuthoring, PrimitiveDeformationAuthoring,
     };
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         crate::attribute::AttributeSemantic::Position,
         crate::attribute::AttributeDomain::Vertex,
         3,
@@ -50,7 +50,7 @@ fn source_appearance_geometry(nonzero: bool, with_geometry: bool) -> NodeSceneSu
         Presence::Absent,
     )];
     let geometry = if with_geometry {
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances)
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances)
     } else {
         GeometryAuthoringBatch::empty()
     };

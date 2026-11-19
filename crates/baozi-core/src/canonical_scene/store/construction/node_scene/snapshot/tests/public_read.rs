@@ -246,7 +246,7 @@ fn f64_builtin_scene(attribute: GeometryAttributeAuthoring<'_>) -> NodeSceneSucc
     } else {
         attribute
     };
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -257,9 +257,9 @@ fn f64_builtin_scene(attribute: GeometryAttributeAuthoring<'_>) -> NodeSceneSucc
         attribute,
     ];
     let attributes = if is_position {
-        &attributes[1..]
+        &mut attributes[1..]
     } else {
-        &attributes[..]
+        &mut attributes[..]
     };
     let indices = [0, 1, 2, 0, 2, 3];
     let primitives = [GeometryPrimitiveAuthoring::new(
@@ -732,7 +732,7 @@ fn borrowed_readers_preserve_dense_sparse_and_presence_without_allocation() {
 #[test]
 fn material_assignment_public_reads_and_snapshot_preserve_source_presence() {
     let build = |assignment| {
-        let attributes = [GeometryAttributeAuthoring::f32(
+        let mut attributes = [GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
             3,
@@ -760,7 +760,7 @@ fn material_assignment_public_reads_and_snapshot_preserve_source_presence() {
             &[],
             &[],
             AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         )
     };
     let mut digests = Vec::new();
@@ -817,7 +817,7 @@ fn attribute_lookup_matches_semantic_and_domain_without_allocation() {
     let corner_normals = [[0.0_f32, 1.0, 0.0]; 6];
     let vertex_texcoords = [[0.0_f32, 0.0]; 4];
     let corner_texcoords = [[1.0_f32, 1.0]; 6];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -865,7 +865,7 @@ fn attribute_lookup_matches_semantic_and_domain_without_allocation() {
     let parts = build_scene_with_geometry(
         &[],
         &[],
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
     );
     let scene = ValidatedScene::from_node_scene(parts.scene);
 
@@ -975,7 +975,7 @@ fn spatial_readers_follow_node_attachments_and_preserve_unknowns() {
     )];
     let positions = [0.0_f32, 0.0, 0.0];
     let tangents = [1.0_f32, 0.0, 0.0, 1.0];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -1003,7 +1003,7 @@ fn spatial_readers_follow_node_attachments_and_preserve_unknowns() {
         &nodes,
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &cameras, &lights),
         AppearanceAuthoringBatch::empty(),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
     );
     let scene = ValidatedScene::from_node_scene(parts.scene);
     let node = scene.roots().next().unwrap();
@@ -1089,7 +1089,7 @@ fn spatial_and_tangent_readers_borrow_retained_values_after_authoring_storage_is
         let lights = light_definitions;
         let positions = [0.0_f32, 0.0, 0.0];
         let tangents = [1.0_f32, 0.0, 0.0, 1.0];
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -1118,7 +1118,7 @@ fn spatial_and_tangent_readers_borrow_retained_values_after_authoring_storage_is
             &nodes,
             SpatialAuthoringBatch::new(&space, &cameras, &lights),
             AppearanceAuthoringBatch::empty(),
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         )
     };
     let scene = ValidatedScene::from_node_scene(parts.scene);

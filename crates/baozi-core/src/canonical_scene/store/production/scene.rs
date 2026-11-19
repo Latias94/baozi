@@ -16,7 +16,7 @@ use crate::canonical_scene::store::typed_storage::spatial::construction::Spatial
 /// Nested shape, scratch, references, and semantics remain the responsibility of the controlled
 /// domain validators. Only top-level lengths are read here, with no input-sized traversal.
 pub(in crate::canonical_scene::store) fn validate_scene_input_envelope<E>(
-    input: SceneAuthoringBatch<'_, E>,
+    input: &SceneAuthoringBatch<'_, '_, '_, E>,
     limits: SceneValidationLimits,
 ) -> Result<(), SceneInputEnvelopeError> {
     let shape = SceneTopLevelShape::from_input(input);
@@ -67,7 +67,7 @@ struct SceneTopLevelShape {
 }
 
 impl SceneTopLevelShape {
-    fn from_input<E>(input: SceneAuthoringBatch<'_, E>) -> Self {
+    fn from_input<E>(input: &SceneAuthoringBatch<'_, '_, '_, E>) -> Self {
         let spatial = input.spatial();
         let nodes = input.nodes();
         let appearance = input.appearance();
@@ -262,7 +262,7 @@ pub(in crate::canonical_scene::store) fn appearance_metrics(
 }
 
 pub(in crate::canonical_scene::store) fn geometry_metrics<E: Copy>(
-    geometry: &GeometryConstruction<'_, E>,
+    geometry: &GeometryConstruction<'_, '_, E>,
 ) -> SceneDomainMetrics {
     SceneDomainMetrics {
         entities: geometry.entity_count(),

@@ -111,7 +111,7 @@ impl ImportStoreSessionOwner {
 
     pub(crate) fn submit_scene<E: Copy>(
         &mut self,
-        construction: SceneConstruction<'_, E>,
+        construction: SceneConstruction<'_, '_, '_, E>,
     ) -> Result<(), ImportStoreActivationError<E>> {
         let data = &mut self.storage[0];
         if !matches!(data.pending, ImportPendingScene::Unsubmitted) {

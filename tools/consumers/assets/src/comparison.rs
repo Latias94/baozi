@@ -932,7 +932,7 @@ mod reader_adoption_tests {
                 StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
                     &meshes,
                     &primitives,
-                    &attributes,
+                    &mut attributes,
                     &[],
                 ),
             )
@@ -1141,7 +1141,7 @@ mod reader_adoption_tests {
             StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
                 &meshes,
                 &primitives,
-                &attributes,
+                &mut attributes,
                 &[],
             ),
         )

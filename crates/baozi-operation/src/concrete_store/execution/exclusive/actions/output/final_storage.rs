@@ -187,7 +187,7 @@ impl<
     }
 
     /// Moves actual scratch backing into the already-admitted pending output root.
-    /// Requires storage bound to the original scratch reservation from `reserve_retained`.
+    /// Accepts original ordinary or retained scratch attribution, or an unallocated empty Vec.
     /// The caller installs the returned Vec inside this root's construction callback.
     pub fn adopt_scratch_vec<T>(
         &mut self,
@@ -205,17 +205,27 @@ impl<
                 .reservation
                 .as_mut()
                 .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-            let attribution = source
-                .1
-                .as_mut()
-                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-            if !attribution.is_retained_at(self.execution.policy.scratch_dimension)
-                || root.raw.dimension_position() != self.execution.policy.retained_dimension
-            {
+            if root.raw.dimension_position() != self.execution.policy.retained_dimension {
                 return Err(StoreRuntimeError::ConstructionInvariantUnverified);
             }
             let bytes = crate::ledger::capacity_bytes(&source.0)
                 .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
+            let Some(attribution) = source.1.as_mut() else {
+                if bytes != 0 || !source.0.is_empty() {
+                    return Err(StoreRuntimeError::ConstructionInvariantUnverified);
+                }
+                return self
+                    .execution
+                    .actions
+                    .context
+                    .parts
+                    .ordinary
+                    .running()
+                    .map_err(map_execution_error);
+            };
+            if !attribution.is_at(self.execution.policy.scratch_dimension) {
+                return Err(StoreRuntimeError::ConstructionInvariantUnverified);
+            }
             if attribution.bytes() != bytes {
                 return Err(StoreRuntimeError::ConstructionInvariantUnverified);
             }

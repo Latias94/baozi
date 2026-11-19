@@ -268,7 +268,7 @@ impl Format for Importer {
         context.submit(
             StaticSceneBuilder::new(Presence::Present(&[]), &[])
                 .with_scene_space(&space)
-                .with_geometry(&meshes, &primitives, &attributes, &[])
+                .with_geometry(&meshes, &primitives, &mut attributes, &[])
                 .with_profile(ProfileAuthoringBatch::new(
                     &[],
                     &[],

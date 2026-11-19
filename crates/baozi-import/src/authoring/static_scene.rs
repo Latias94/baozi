@@ -20,6 +20,9 @@ static UNKNOWN_SPACE: SceneSpace = SceneSpace::UNKNOWN;
 /// each omitted deformation table. Submission resolves image bytes through their resource rows.
 /// A producer may supply direct declaration origins for actual source objects; omitted origins
 /// remain absent.
+/// Attribute rows are borrowed exclusively so completed owned fields can move into the Scene.
+/// Common tables and geometry sources have independent borrows, permitting local resource
+/// completion without extending the exclusive attribute loan.
 ///
 /// Images may carry encoded bytes, reference primary-document resource zero, or reference an
 /// acquired dependency registered with [`crate::ParseContext::resource`]. Metadata, deformation,
@@ -27,33 +30,33 @@ static UNKNOWN_SPACE: SceneSpace = SceneSpace::UNKNOWN;
 /// [`crate::ParseContext::submit_complete`] accepts a bulk [`SceneAuthoringBatch`] through the
 /// same completion path.
 /// All input passes through the same checked Scene construction and publication boundary.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 #[must_use = "submit borrowed static Scene input through ParseContext::submit"]
-pub struct StaticSceneBuilder<'input, E = Infallible> {
-    scene_space: &'input SceneSpace,
-    cameras: &'input [CameraProjection],
-    lights: &'input [LightDefinition],
-    roots: Presence<&'input [NodeLocalId]>,
-    nodes: &'input [NodeAuthoringNode<'input>],
-    logical_meshes: &'input [GeometryLogicalMeshAuthoring<'input>],
-    primitives: &'input [GeometryPrimitiveAuthoring<'input, E>],
-    attributes: &'input [GeometryAttributeAuthoring<'input, E>],
-    mesh_instances: &'input [GeometryMeshInstanceAuthoring],
-    images: &'input [ImageAuthoring<'input>],
-    samplers: &'input [SamplerAuthoring],
-    textures: &'input [TextureAuthoring],
-    bindings: &'input [MaterialBindingAuthoring<'input>],
-    materials: &'input [MaterialAuthoring<'input>],
-    deformation: DeformationAuthoringBatch<'input>,
-    animations: AnimationAuthoringBatch<'input>,
-    profile: ProfileAuthoringBatch<'input>,
+pub struct StaticSceneBuilder<'common, 'geometry, 'source, E = Infallible> {
+    scene_space: &'common SceneSpace,
+    cameras: &'common [CameraProjection],
+    lights: &'common [LightDefinition],
+    roots: Presence<&'common [NodeLocalId]>,
+    nodes: &'common [NodeAuthoringNode<'common>],
+    logical_meshes: &'geometry [GeometryLogicalMeshAuthoring<'source>],
+    primitives: &'geometry [GeometryPrimitiveAuthoring<'source, E>],
+    attributes: &'geometry mut [GeometryAttributeAuthoring<'source, E>],
+    mesh_instances: &'geometry [GeometryMeshInstanceAuthoring],
+    images: &'common [ImageAuthoring<'common>],
+    samplers: &'common [SamplerAuthoring],
+    textures: &'common [TextureAuthoring],
+    bindings: &'common [MaterialBindingAuthoring<'common>],
+    materials: &'common [MaterialAuthoring<'common>],
+    deformation: DeformationAuthoringBatch<'common>,
+    animations: AnimationAuthoringBatch<'common>,
+    profile: ProfileAuthoringBatch<'common>,
 }
 
-impl<'input> StaticSceneBuilder<'input> {
+impl<'common, 'geometry, 'source> StaticSceneBuilder<'common, 'geometry, 'source> {
     /// Starts a static Scene, preserving absent and present-empty root declarations.
     pub const fn new(
-        roots: Presence<&'input [NodeLocalId]>,
-        nodes: &'input [NodeAuthoringNode<'input>],
+        roots: Presence<&'common [NodeLocalId]>,
+        nodes: &'common [NodeAuthoringNode<'common>],
     ) -> Self {
         Self {
             scene_space: &UNKNOWN_SPACE,
@@ -63,7 +66,7 @@ impl<'input> StaticSceneBuilder<'input> {
             nodes,
             logical_meshes: &[],
             primitives: &[],
-            attributes: &[],
+            attributes: &mut [],
             mesh_instances: &[],
             images: &[],
             samplers: &[],
@@ -77,9 +80,9 @@ impl<'input> StaticSceneBuilder<'input> {
     }
 }
 
-impl<'input, E: Copy> StaticSceneBuilder<'input, E> {
+impl<'common, 'geometry, 'source, E: Copy> StaticSceneBuilder<'common, 'geometry, 'source, E> {
     /// Uses explicit source space declarations without transforming any input.
-    pub const fn with_scene_space(mut self, scene_space: &'input SceneSpace) -> Self {
+    pub const fn with_scene_space(mut self, scene_space: &'common SceneSpace) -> Self {
         self.scene_space = scene_space;
         self
     }
@@ -87,22 +90,22 @@ impl<'input, E: Copy> StaticSceneBuilder<'input, E> {
     /// Borrows complete camera/light definitions; placement remains node-owned.
     pub const fn with_spatial_definitions(
         mut self,
-        cameras: &'input [CameraProjection],
-        lights: &'input [LightDefinition],
+        cameras: &'common [CameraProjection],
+        lights: &'common [LightDefinition],
     ) -> Self {
         self.cameras = cameras;
         self.lights = lights;
         self
     }
 
-    /// Borrows the existing flat geometry tables in their producer-local order.
+    /// Exclusively borrows attribute rows and borrows the other geometry tables in producer order.
     pub const fn with_geometry<S: Copy>(
         self,
-        logical_meshes: &'input [GeometryLogicalMeshAuthoring<'input>],
-        primitives: &'input [GeometryPrimitiveAuthoring<'input, S>],
-        attributes: &'input [GeometryAttributeAuthoring<'input, S>],
-        mesh_instances: &'input [GeometryMeshInstanceAuthoring],
-    ) -> StaticSceneBuilder<'input, S> {
+        logical_meshes: &'geometry [GeometryLogicalMeshAuthoring<'source>],
+        primitives: &'geometry [GeometryPrimitiveAuthoring<'source, S>],
+        attributes: &'geometry mut [GeometryAttributeAuthoring<'source, S>],
+        mesh_instances: &'geometry [GeometryMeshInstanceAuthoring],
+    ) -> StaticSceneBuilder<'common, 'geometry, 'source, S> {
         StaticSceneBuilder {
             scene_space: self.scene_space,
             cameras: self.cameras,
@@ -127,11 +130,11 @@ impl<'input, E: Copy> StaticSceneBuilder<'input, E> {
     /// Borrows appearance tables. Session images resolve their referenced resource snapshots.
     pub const fn with_appearance(
         mut self,
-        images: &'input [ImageAuthoring<'input>],
-        samplers: &'input [SamplerAuthoring],
-        textures: &'input [TextureAuthoring],
-        bindings: &'input [MaterialBindingAuthoring<'input>],
-        materials: &'input [MaterialAuthoring<'input>],
+        images: &'common [ImageAuthoring<'common>],
+        samplers: &'common [SamplerAuthoring],
+        textures: &'common [TextureAuthoring],
+        bindings: &'common [MaterialBindingAuthoring<'common>],
+        materials: &'common [MaterialAuthoring<'common>],
     ) -> Self {
         self.images = images;
         self.samplers = samplers;
@@ -141,7 +144,7 @@ impl<'input, E: Copy> StaticSceneBuilder<'input, E> {
         self
     }
 
-    pub const fn with_metadata(mut self, metadata: MetadataAuthoringBatch<'input>) -> Self {
+    pub const fn with_metadata(mut self, metadata: MetadataAuthoringBatch<'common>) -> Self {
         self.profile = self.profile.with_metadata(metadata);
         self
     }
@@ -153,13 +156,13 @@ impl<'input, E: Copy> StaticSceneBuilder<'input, E> {
     /// Explicit present-empty influence rows and morph overrides retain their authored presence.
     pub const fn with_deformation(
         mut self,
-        deformation: DeformationAuthoringBatch<'input>,
+        deformation: DeformationAuthoringBatch<'common>,
     ) -> Self {
         self.deformation = deformation;
         self
     }
 
-    pub const fn with_animations(mut self, animations: AnimationAuthoringBatch<'input>) -> Self {
+    pub const fn with_animations(mut self, animations: AnimationAuthoringBatch<'common>) -> Self {
         self.animations = animations;
         self
     }
@@ -170,12 +173,12 @@ impl<'input, E: Copy> StaticSceneBuilder<'input, E> {
     /// [`super::ObservedResourceAuthoring::with_snapshot_bytes`].
     /// Registering a dependency with [`crate::ParseContext::resource`] lets the session
     /// supply the resource rows instead.
-    pub const fn with_profile(mut self, profile: ProfileAuthoringBatch<'input>) -> Self {
+    pub const fn with_profile(mut self, profile: ProfileAuthoringBatch<'common>) -> Self {
         self.profile = profile;
         self
     }
 
-    pub(crate) const fn into_batch(self) -> SceneAuthoringBatch<'input, E> {
+    pub(crate) const fn into_batch(self) -> SceneAuthoringBatch<'common, 'geometry, 'source, E> {
         SceneAuthoringBatch::new(
             SpatialAuthoringBatch::new(self.scene_space, self.cameras, self.lights),
             NodeAuthoringBatch::new(self.roots, self.nodes),

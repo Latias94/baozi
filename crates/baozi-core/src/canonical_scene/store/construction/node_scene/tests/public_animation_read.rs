@@ -124,7 +124,14 @@ fn build_animation_scene_with_names(names: [Option<&str>; 4]) -> NodeSceneSucces
     let appearance = AppearanceAuthoringBatch::empty();
     let geometry = GeometryAuthoringBatch::empty();
     let deformation = DeformationAuthoringBatch::empty();
-    let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
+    let profile = profile_fixture(
+        spatial,
+        nodes,
+        appearance,
+        &geometry,
+        deformation,
+        animation,
+    );
     successful_parts(
         NodeSceneTestTransaction::try_new(
             test_limits(),
@@ -417,7 +424,14 @@ fn animation_pipeline_preserves_finite_key_times_outside_declared_duration() {
     let appearance = AppearanceAuthoringBatch::empty();
     let geometry = GeometryAuthoringBatch::empty();
     let deformation = DeformationAuthoringBatch::empty();
-    let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
+    let profile = profile_fixture(
+        spatial,
+        nodes,
+        appearance,
+        &geometry,
+        deformation,
+        animation,
+    );
     let parts = successful_parts(
         NodeSceneTestTransaction::try_new(
             test_limits(),

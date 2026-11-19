@@ -28,5 +28,12 @@ impl<T> AsRef<T> for RetainedStorage<T> {
     }
 }
 
+impl<T> RetainedStorage<Vec<T>> {
+    /// Creates an empty vector without allocating backing or issuing a reservation.
+    pub const fn empty() -> Self {
+        Self::new(Vec::new(), None)
+    }
+}
+
 #[cfg(test)]
 mod tests;

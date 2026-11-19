@@ -317,6 +317,11 @@ pub(super) fn geometry_validation_error(
                 target: *target,
             }
         }
+        Source::AttributeBackingConsumed { attribute } => {
+            SceneValidationError::AttributeBackingConsumed {
+                attribute: *attribute,
+            }
+        }
         Source::MissingPosition {
             primitive,
             vertex_count,

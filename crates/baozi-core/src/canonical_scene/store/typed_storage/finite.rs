@@ -43,7 +43,7 @@ pub(in crate::canonical_scene::store) struct FiniteScalarPool<T> {
 }
 
 impl<T: FiniteScalar> FiniteScalarPool<T> {
-    /// The retained generated-field writer has qualified every scalar in bounded actions.
+    /// The final owned or generated-field writer qualified every scalar in bounded actions.
     pub(in crate::canonical_scene::store::typed_storage) fn from_validated_vec(
         values: Vec<T>,
     ) -> Self {

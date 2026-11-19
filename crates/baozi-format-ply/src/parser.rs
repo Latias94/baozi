@@ -1776,7 +1776,7 @@ fn scene_from_parsed<'session>(
     let geometry = GeometryAuthoringBatch::new(
         &logical_meshes,
         &primitives,
-        attributes.as_slice(),
+        attributes.as_mut_slice(),
         &mesh_instances,
     );
     let node_batch = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);

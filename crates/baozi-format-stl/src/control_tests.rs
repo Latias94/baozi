@@ -71,6 +71,7 @@ struct Probe {
     last: Option<WrittenPrefix>,
     observations: usize,
     cancel_requests: usize,
+    owned_fields: Vec<[usize; 2]>,
 }
 
 thread_local! {
@@ -94,6 +95,7 @@ impl ScopedProbe {
                 last: None,
                 observations: 0,
                 cancel_requests: 0,
+                owned_fields: Vec::new(),
             });
         });
         Self
@@ -118,6 +120,17 @@ pub(super) fn facet_written(facets: usize, positions: &[[f32; 3]], normals: &[[f
         normals: normals.len(),
         last_position: positions.last().copied(),
         last_normal: normals.last().copied(),
+    });
+}
+
+pub(super) fn ascii_buffers_finished(positions: &[[f32; 3]], normals: &[[f32; 3]]) {
+    WRITE_PROBE.with(|slot| {
+        if let Some(probe) = slot.borrow_mut().as_mut() {
+            probe.owned_fields.push([
+                positions.as_ptr().cast::<f32>() as usize,
+                normals.as_ptr().cast::<f32>() as usize,
+            ]);
+        }
     });
 }
 
@@ -422,6 +435,75 @@ fn assert_geometry_bound(probe: &Probe) {
         raised.rows,
         last.rows,
     );
+}
+
+#[test]
+fn ascii_single_and_multiple_solids_move_both_finished_fields() {
+    let plan = import_plan();
+    for solid_count in [1, 2] {
+        let mut document = String::new();
+        for solid in 0..solid_count {
+            writeln!(
+                document,
+                "solid part{solid}\nfacet normal 0 -0 {}\nouter loop\nvertex -0 {solid} -0\nvertex 1 {solid} 0\nvertex 0 {solid} 1\nendloop\nendfacet\nendsolid part{solid}",
+                solid + 2,
+            )
+            .unwrap();
+        }
+        let probe = ScopedProbe::install(usize::MAX, CancellationToken::new());
+        let report = plan
+            .read_bytes(
+                AssetPath::new("owned-ascii.stl").unwrap(),
+                document.as_bytes(),
+                ImportOperationControl::default(),
+            )
+            .expect("completed ASCII buffers transfer through the actual importer");
+        let probe = probe.finish();
+        assert_eq!(probe.owned_fields.len(), solid_count);
+        assert!(report.diagnostics().is_empty());
+        assert!(report.loss_evidence().is_empty());
+        let (scene, evidence) = report.into_parts();
+        assert!(evidence.matches_scene(&scene));
+        drop(evidence);
+        drop(document);
+        assert_eq!(scene.mesh_count(), solid_count);
+        assert_eq!(scene.attribute_count(), 2 * solid_count);
+        for (solid, (mesh, pointers)) in scene.meshes().zip(probe.owned_fields).enumerate() {
+            assert_eq!(mesh.name(), Some(format!("part{solid}").as_str()));
+            let primitive = mesh.primitives().next().unwrap();
+            assert_eq!(primitive.topology(), TopologyKind::TriangleList);
+            assert!(primitive.indices().is_none());
+            let positions = primitive.positions().unwrap();
+            assert_eq!(positions.domain(), AttributeDomain::Vertex);
+            assert_eq!(positions.len(), 3);
+            let AttributeData::DenseF32 { lanes: 3, values } = positions.data() else {
+                panic!("ASCII positions retain their completed F32 triples");
+            };
+            assert_eq!(values.as_ptr() as usize, pointers[0]);
+            let y = solid as f32;
+            assert_eq!(
+                values
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>(),
+                [-0.0_f32, y, -0.0, 1.0, y, 0.0, 0.0, y, 1.0].map(f32::to_bits),
+            );
+            let normals = primitive.normals(AttributeDomain::Face).unwrap();
+            assert_eq!(normals.domain(), AttributeDomain::Face);
+            assert_eq!(normals.len(), 1);
+            let AttributeData::DenseF32 { lanes: 3, values } = normals.data() else {
+                panic!("ASCII normals retain their completed F32 triples");
+            };
+            assert_eq!(values.as_ptr() as usize, pointers[1]);
+            assert_eq!(
+                values
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>(),
+                [0.0_f32, -0.0, (solid + 2) as f32].map(f32::to_bits),
+            );
+        }
+    }
 }
 
 #[test]

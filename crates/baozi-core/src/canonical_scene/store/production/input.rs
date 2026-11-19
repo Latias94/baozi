@@ -192,52 +192,45 @@ impl<'a> ProfileAuthoringBatch<'a> {
     }
 }
 
-/// One borrowed producer input for every domain of a canonical Scene.
+/// One producer input for every domain, with exclusive geometry attribute rows.
 ///
 /// The store accepts this aggregate as a unit so admission, validation, and
 /// publication cannot observe a node graph without its spatial foundation or
 /// the appearance, geometry, deformation, and animation domains that qualify
 /// the same Scene, or without its source identities and metadata.
 #[derive(Debug)]
-pub struct SceneAuthoringBatch<'a, E = Infallible> {
-    spatial: spatial::SpatialAuthoringBatch<'a>,
-    nodes: NodeAuthoringBatch<'a>,
-    appearance: appearance::AppearanceAuthoringBatch<'a>,
-    geometry: geometry::GeometryAuthoringBatch<'a, E>,
-    deformation: deformation::DeformationAuthoringBatch<'a>,
-    animations: animation::AnimationAuthoringBatch<'a>,
-    profile: ProfileAuthoringBatch<'a>,
+pub struct SceneAuthoringBatch<'common, 'geometry, 'source, E = Infallible> {
+    spatial: spatial::SpatialAuthoringBatch<'common>,
+    nodes: NodeAuthoringBatch<'common>,
+    appearance: appearance::AppearanceAuthoringBatch<'common>,
+    geometry: geometry::GeometryAuthoringBatch<'geometry, 'source, E>,
+    deformation: deformation::DeformationAuthoringBatch<'common>,
+    animations: animation::AnimationAuthoringBatch<'common>,
+    profile: ProfileAuthoringBatch<'common>,
 }
 
-impl<E> Copy for SceneAuthoringBatch<'_, E> {}
-impl<E> Clone for SceneAuthoringBatch<'_, E> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<'a, E> SceneAuthoringBatch<'a, E> {
+impl<'common, 'geometry, 'source, E> SceneAuthoringBatch<'common, 'geometry, 'source, E> {
     pub const fn with_deformation(
         mut self,
-        deformation: deformation::DeformationAuthoringBatch<'a>,
+        deformation: deformation::DeformationAuthoringBatch<'common>,
     ) -> Self {
         self.deformation = deformation;
         self
     }
 
-    pub const fn with_profile(mut self, profile: ProfileAuthoringBatch<'a>) -> Self {
+    pub const fn with_profile(mut self, profile: ProfileAuthoringBatch<'common>) -> Self {
         self.profile = profile;
         self
     }
 
     pub const fn new(
-        spatial: spatial::SpatialAuthoringBatch<'a>,
-        nodes: NodeAuthoringBatch<'a>,
-        appearance: appearance::AppearanceAuthoringBatch<'a>,
-        geometry: geometry::GeometryAuthoringBatch<'a, E>,
-        deformation: deformation::DeformationAuthoringBatch<'a>,
-        animations: animation::AnimationAuthoringBatch<'a>,
-        profile: ProfileAuthoringBatch<'a>,
+        spatial: spatial::SpatialAuthoringBatch<'common>,
+        nodes: NodeAuthoringBatch<'common>,
+        appearance: appearance::AppearanceAuthoringBatch<'common>,
+        geometry: geometry::GeometryAuthoringBatch<'geometry, 'source, E>,
+        deformation: deformation::DeformationAuthoringBatch<'common>,
+        animations: animation::AnimationAuthoringBatch<'common>,
+        profile: ProfileAuthoringBatch<'common>,
     ) -> Self {
         Self {
             spatial,
@@ -250,32 +243,38 @@ impl<'a, E> SceneAuthoringBatch<'a, E> {
         }
     }
 
-    pub const fn spatial(self) -> spatial::SpatialAuthoringBatch<'a> {
+    pub const fn spatial(&self) -> spatial::SpatialAuthoringBatch<'common> {
         self.spatial
     }
 
-    pub const fn nodes(self) -> NodeAuthoringBatch<'a> {
+    pub const fn nodes(&self) -> NodeAuthoringBatch<'common> {
         self.nodes
     }
 
-    pub const fn appearance(self) -> appearance::AppearanceAuthoringBatch<'a> {
+    pub const fn appearance(&self) -> appearance::AppearanceAuthoringBatch<'common> {
         self.appearance
     }
 
-    pub const fn geometry(self) -> geometry::GeometryAuthoringBatch<'a, E> {
-        self.geometry
+    pub const fn geometry(&self) -> &geometry::GeometryAuthoringBatch<'geometry, 'source, E> {
+        &self.geometry
     }
 
-    pub const fn deformation(self) -> deformation::DeformationAuthoringBatch<'a> {
+    pub const fn deformation(&self) -> deformation::DeformationAuthoringBatch<'common> {
         self.deformation
     }
 
-    pub const fn animations(self) -> animation::AnimationAuthoringBatch<'a> {
+    pub const fn animations(&self) -> animation::AnimationAuthoringBatch<'common> {
         self.animations
     }
 
-    pub const fn profile(self) -> ProfileAuthoringBatch<'a> {
+    pub const fn profile(&self) -> ProfileAuthoringBatch<'common> {
         self.profile
+    }
+
+    pub(in crate::canonical_scene::store) fn into_geometry(
+        self,
+    ) -> geometry::GeometryAuthoringBatch<'geometry, 'source, E> {
+        self.geometry
     }
 }
 

@@ -133,7 +133,7 @@ pub(super) fn submit(context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
         StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
             &meshes,
             &primitives,
-            &attributes,
+            &mut attributes,
             &[],
         ),
     )

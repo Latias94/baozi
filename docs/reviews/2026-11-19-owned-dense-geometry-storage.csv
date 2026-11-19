@@ -1,0 +1,4 @@
+case,reference_import_peak_bytes,candidate_import_peak_bytes,delta_bytes,delta_percent,reference_import_work,candidate_import_work
+stl-ascii-1024,262749,219544,-43205,-16.4434498323495,8042595,8042595
+stl-ascii-16384,4133470,3475865,-657605,-15.909272354704395,8045589,8045589
+obj-grid-128,19401542,19401542,0,0.0,8114039,8114039

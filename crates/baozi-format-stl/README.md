@@ -9,6 +9,10 @@ solids become separate meshes and root nodes; binary STL uses one root. Binary
 header and facet color mappings are experimental and do not imply universal
 compatibility with conflicting STL color conventions.
 
+ASCII import transfers its completed Position and Face Normal buffers into the
+checked scene storage with their original capacity. Binary import reads fields
+from the borrowed facet records through the geometry source interface.
+
 The importer preserves source coordinates and winding without inferring units,
 repairing degenerate triangles, welding vertices, or generating missing normals.
 ASCII facets require exactly three vertices. Textures, sidecars, cameras, lights,

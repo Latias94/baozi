@@ -125,7 +125,7 @@ impl Format for IndependentFormat {
             .with_name(name)
         });
         let positions = [-0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-        let attributes = std::array::from_fn::<_, 3, _>(|_| {
+        let mut attributes = std::array::from_fn::<_, 3, _>(|_| {
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -157,7 +157,7 @@ impl Format for IndependentFormat {
                 StaticSceneBuilder::new(Presence::Present(&roots), &nodes).with_geometry(
                     &meshes,
                     &primitives,
-                    &attributes,
+                    &mut attributes,
                     &instances,
                 ),
             );
@@ -353,7 +353,7 @@ impl Format for IndependentFormat {
             SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
             AppearanceAuthoringBatch::empty(),
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
             deformation,
             AnimationAuthoringBatch::empty(),
             profile,

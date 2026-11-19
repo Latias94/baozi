@@ -90,7 +90,7 @@ fn source(directions: bool, tangent_morph: bool) -> NodeSceneSuccessParts {
         0,
         primitives.len() as u32,
     ))];
-    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
     let definitions = [MorphTargetDefinitionAuthoring::new(
         MorphTargetIdentity::new(0),
         Presence::Absent,
@@ -130,7 +130,7 @@ fn source(directions: bool, tangent_morph: bool) -> NodeSceneSuccessParts {
         spatial,
         single_trs_batch(),
         appearance,
-        geometry,
+        &geometry,
         deformation,
         animation,
     );
@@ -768,7 +768,7 @@ fn common_normal_change_refuses_preserved_tangent_and_its_morph_before_publicati
 #[test]
 fn selected_normal_edits_preserve_implicit_defaults_and_exact_position_payload() {
     let positions = [0.0_f64, -0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-    let attributes = [GeometryAttributeAuthoring::f64(
+    let mut attributes = [GeometryAttributeAuthoring::f64(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -785,7 +785,7 @@ fn selected_normal_edits_preserve_implicit_defaults_and_exact_position_payload()
         NodeLocalId::new(0),
         LogicalMeshLocalId::new(0),
     )];
-    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances);
+    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances);
     let deformation = DeformationAuthoringBatch::empty();
     let spatial = SpatialAuthoringBatch::new(&crate::SceneSpace::STANDARD_TARGET, &[], &[]);
     let appearance = AppearanceAuthoringBatch::empty();
@@ -794,7 +794,7 @@ fn selected_normal_edits_preserve_implicit_defaults_and_exact_position_payload()
         spatial,
         single_trs_batch(),
         appearance,
-        geometry,
+        &geometry,
         deformation,
         animation,
     );

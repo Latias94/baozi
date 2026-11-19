@@ -134,7 +134,7 @@ fn initialize(
     Ok(true)
 }
 
-fn geometry(input: GeometryAuthoringBatch<'_>) -> GeometryStorage {
+fn geometry(input: GeometryAuthoringBatch<'_, '_>) -> GeometryStorage {
     let construction = GeometryConstruction::measure(
         input,
         SceneValidationLimits::default(),
@@ -443,7 +443,7 @@ fn unresolved_geometry_mesh_targets_do_not_skip_checked_instance_writes() {
         NodeLocalId::new(0),
         LogicalMeshLocalId::new(0),
     )];
-    let geometry = geometry(GeometryAuthoringBatch::new(&[], &[], &[], &instances));
+    let geometry = geometry(GeometryAuthoringBatch::new(&[], &[], &mut [], &instances));
     let skins = [SkinAuthoring::new(
         Presence::Absent,
         &[],
@@ -501,7 +501,7 @@ fn actual_instance_relations_reject_bad_skin_ids_and_complete_override_widths() 
     let geometry = geometry(GeometryAuthoringBatch::new(
         &meshes,
         &primitives,
-        &[],
+        &mut [],
         &instances,
     ));
     let skins = [SkinAuthoring::new(
@@ -555,7 +555,7 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
         crate::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, 3),
     )];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -581,7 +581,7 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
     let geometry = geometry(GeometryAuthoringBatch::new(
         &meshes,
         &primitives,
-        &attributes,
+        &mut attributes,
         &[],
     ));
     let definitions = [0, 1, 2].map(|identity| {
@@ -745,7 +745,12 @@ fn borrowed_deformation_names_are_checked_at_writes_and_retained_verbatim() {
         crate::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, 0),
     )];
-    let geometry = geometry(GeometryAuthoringBatch::new(&meshes, &primitives, &[], &[]));
+    let geometry = geometry(GeometryAuthoringBatch::new(
+        &meshes,
+        &primitives,
+        &mut [],
+        &[],
+    ));
     let logical = [LogicalMorphAuthoring::new(
         AuthoringRange::new(0, 1),
         &[0.0],
@@ -825,7 +830,7 @@ fn omitted_tables_write_independent_final_defaults_and_nonempty_wrong_lengths_fa
     let geometry = geometry(GeometryAuthoringBatch::new(
         &meshes,
         &primitives,
-        &[],
+        &mut [],
         &instances,
     ));
     let logical = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[]); 2];
@@ -993,7 +998,7 @@ fn unselected_definitions_and_overrides_keep_their_writer_and_relation_obligatio
     let geometry = geometry(GeometryAuthoringBatch::new(
         &meshes,
         &primitives,
-        &[],
+        &mut [],
         &instances,
     ));
     let definitions = [0, 0].map(|identity| {

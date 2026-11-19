@@ -38,7 +38,7 @@ struct EmptySceneInput<'input> {
 }
 
 impl EmptySceneInput<'_> {
-    fn batch(&self) -> SceneAuthoringBatch<'_> {
+    fn batch(&self) -> SceneAuthoringBatch<'_, '_, '_> {
         let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
         let appearance = AppearanceAuthoringBatch::empty();
         let geometry = GeometryAuthoringBatch::empty();
@@ -70,7 +70,7 @@ fn empty_scene_input<'input>(
         spatial,
         nodes,
         appearance,
-        geometry,
+        &geometry,
         deformation,
         animations,
     );
@@ -89,13 +89,13 @@ fn scene_envelope_accepts_empty_and_populated_inputs() {
     let empty_roots = [];
     let empty_nodes = [];
     let empty_input = empty_scene_input(Presence::Present(&empty_roots), &empty_nodes);
-    validate_scene_input_envelope(empty_input.batch(), SceneValidationLimits::default())
+    validate_scene_input_envelope(&empty_input.batch(), SceneValidationLimits::default())
         .expect("the empty Scene shape is representable");
 
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent)];
     let populated_input = empty_scene_input(Presence::Present(&roots), &nodes);
-    validate_scene_input_envelope(populated_input.batch(), SceneValidationLimits::default())
+    validate_scene_input_envelope(&populated_input.batch(), SceneValidationLimits::default())
         .expect("the populated node shape is representable");
 }
 
@@ -107,7 +107,7 @@ fn scene_envelope_rejects_top_level_input_limit_overflow() {
 
     assert!(matches!(
         validate_scene_input_envelope(
-            node_limit_input.batch(),
+            &node_limit_input.batch(),
             SceneValidationLimits::default().with_max_nodes(1),
         ),
         Err(SceneInputEnvelopeError::LimitExceeded {
@@ -119,7 +119,7 @@ fn scene_envelope_rejects_top_level_input_limit_overflow() {
     let entity_limit_input = empty_scene_input(Presence::Present(&roots), &nodes);
     assert!(matches!(
         validate_scene_input_envelope(
-            entity_limit_input.batch(),
+            &entity_limit_input.batch(),
             SceneValidationLimits::default().with_max_entities(1),
         ),
         Err(SceneInputEnvelopeError::LimitExceeded {
@@ -153,7 +153,7 @@ fn scene_envelope_does_not_inspect_invalid_nested_animation() {
         spatial,
         nodes,
         appearance,
-        geometry,
+        &geometry,
         deformation,
         animations,
     );
@@ -173,7 +173,7 @@ fn scene_envelope_does_not_inspect_invalid_nested_animation() {
         .with_max_work(0)
         .with_max_scratch_bytes(0);
 
-    validate_scene_input_envelope(input, limits)
+    validate_scene_input_envelope(&input, limits)
         .expect("the envelope must not inspect invalid nested animation semantics");
 }
 
@@ -217,7 +217,7 @@ fn scene_envelope_does_not_inspect_invalid_nested_appearance() {
         spatial,
         nodes,
         appearance,
-        geometry,
+        &geometry,
         deformation,
         animations,
     );
@@ -237,7 +237,7 @@ fn scene_envelope_does_not_inspect_invalid_nested_appearance() {
         .with_max_scratch_bytes(0);
     // The binding targets an absent texture. Controlled semantic validation owns that error;
     // the input envelope reads only top-level collection lengths.
-    validate_scene_input_envelope(input, limits)
+    validate_scene_input_envelope(&input, limits)
         .expect("appearance envelope should be representable without deep validation");
 }
 
@@ -325,9 +325,9 @@ fn large_typed_tables_validate_envelope_without_traversal_or_allocation() {
         .with_max_work(0)
         .with_max_scratch_bytes(0);
     let allocations = allocation_counter::measure(|| {
-        validate_scene_input_envelope(input, limits).unwrap();
+        validate_scene_input_envelope(&input, limits).unwrap();
         assert!(matches!(
-            validate_scene_input_envelope(input, limits.with_max_entities(entities - 1)),
+            validate_scene_input_envelope(&input, limits.with_max_entities(entities - 1)),
             Err(SceneInputEnvelopeError::LimitExceeded { limit: "entity lower bound", actual, maximum })
                 if actual == entities && maximum == entities - 1
         ));
@@ -391,7 +391,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         spatial_input,
         node_input,
         appearance_input,
-        geometry_input,
+        &geometry_input,
         deformation_input,
         animation_input,
     );

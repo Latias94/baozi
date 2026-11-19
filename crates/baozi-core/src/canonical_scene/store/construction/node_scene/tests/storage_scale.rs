@@ -31,13 +31,20 @@ const MIB: usize = 1024 * 1024;
 fn measured_scene(
     nodes: NodeAuthoringBatch<'_>,
     appearance: AppearanceAuthoringBatch<'_>,
-    geometry: GeometryAuthoringBatch<'_>,
+    geometry: GeometryAuthoringBatch<'_, '_>,
     deformation: DeformationAuthoringBatch<'_>,
     metadata: MetadataAuthoringBatch<'_>,
 ) -> (NodeSceneSuccessParts, AllocationInfo) {
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let animation = AnimationAuthoringBatch::empty();
-    let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
+    let profile = profile_fixture(
+        spatial,
+        nodes,
+        appearance,
+        &geometry,
+        deformation,
+        animation,
+    );
     let input = SceneAuthoringBatch::new(
         spatial,
         nodes,
@@ -190,7 +197,7 @@ fn metadata_bytes(scene: &ValidatedScene) -> &[u8] {
 fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
     let indices = [0_u32, 1, 2];
     let values = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -208,7 +215,7 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
         NodeLocalId::new(0),
         LogicalMeshLocalId::new(0),
     )];
-    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances);
+    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances);
     let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
     let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[])];
     let instance_deformations = [MeshInstanceDeformationAuthoring::new(
@@ -226,7 +233,14 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let appearance = AppearanceAuthoringBatch::empty();
     let animation = AnimationAuthoringBatch::empty();
-    let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
+    let profile = profile_fixture(
+        spatial,
+        nodes,
+        appearance,
+        &geometry,
+        deformation,
+        animation,
+    );
     let input = SceneAuthoringBatch::new(
         spatial,
         nodes,
@@ -257,6 +271,15 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
     assert!(denied.scene.is_none());
     assert_released(denied);
 
+    let input = SceneAuthoringBatch::new(
+        spatial,
+        nodes,
+        appearance,
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
+        deformation,
+        animation,
+        profile.batch(),
+    );
     let build = NodeSceneTestTransaction::try_new(
         test_limits_with_work(10),
         input,
@@ -285,6 +308,15 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
 
     let cancellation = CancelOnSignalPoll::new();
     cancellation.cancel_after_additional_polls(1);
+    let input = SceneAuthoringBatch::new(
+        spatial,
+        nodes,
+        appearance,
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
+        deformation,
+        animation,
+        profile.batch(),
+    );
     let build = NodeSceneTestTransaction::with_cancellation(
         test_limits(),
         input,
@@ -316,7 +348,7 @@ fn independent_indexed_primitive_buffers_scale() {
                 vec![x, 0.0, 0.0, x + 1.0, 0.0, 0.0, x, 1.0, 0.0]
             })
             .collect();
-        let attributes: Vec<_> = source_positions
+        let mut attributes: Vec<_> = source_positions
             .iter()
             .map(|values| {
                 GeometryAttributeAuthoring::f32(
@@ -344,7 +376,7 @@ fn independent_indexed_primitive_buffers_scale() {
             0,
             u32::try_from(count).unwrap(),
         ))];
-        let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+        let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
         let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
         let primitive_deformations =
             vec![PrimitiveDeformationAuthoring::new(Presence::Absent, &[]); count];
@@ -554,7 +586,7 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
             size_of_val(values.as_slice()) + size_of_val(indices.as_slice()),
             8 * MIB
         );
-        let attributes = [GeometryAttributeAuthoring::f32(
+        let mut attributes = [GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
             3,
@@ -573,7 +605,8 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
             .copied()
             .map(|node| GeometryMeshInstanceAuthoring::new(node, LogicalMeshLocalId::new(0)))
             .collect();
-        let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances);
+        let geometry =
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances);
         let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
         let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[])];
         let instance_deformations =
@@ -826,7 +859,7 @@ fn influence_and_metadata_validation_scale() {
             let nodes = NodeAuthoringBatch::new(Presence::Present(&roots), &node_rows);
             let values = vec![0.0_f32; vertices * 3];
             let indices: Vec<_> = (0..u32::try_from(vertices).unwrap()).collect();
-            let attributes = [GeometryAttributeAuthoring::f32(
+            let mut attributes = [GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
                 3,
@@ -845,7 +878,7 @@ fn influence_and_metadata_validation_scale() {
                 LogicalMeshLocalId::new(0),
             )];
             let geometry =
-                GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances);
+                GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances);
             let inverse_binds = [Mat4::IDENTITY; 4];
             let skins = [SkinAuthoring::new(
                 Presence::Absent,

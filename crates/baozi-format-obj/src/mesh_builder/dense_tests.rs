@@ -1,5 +1,5 @@
 use super::{BuiltGeometryStreams, dense};
-use baozi_core::{AttributeData, AttributeDomain, AttributeRef};
+use baozi_core::{AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef};
 use baozi_import::{
     ImportCause, ImportConfigOverlay, ImportFailure, ImportOperationControl, ImportReport,
     ImportRequest, ImportRequestLayer, ImportTerminalFailureClass, OptionCompileLimits,
@@ -35,6 +35,7 @@ struct Probe {
     completed: usize,
     routes: Vec<bool>,
     captured: Vec<Captured>,
+    position_pointers: Vec<usize>,
 }
 
 thread_local! {
@@ -60,6 +61,7 @@ impl ProbeGuard {
                 completed: 0,
                 routes: Vec::new(),
                 captured: Vec::new(),
+                position_pointers: Vec::new(),
             });
         });
         Self(PhantomData)
@@ -147,6 +149,14 @@ pub(super) fn capture(positions: &[usize], built: &BuiltGeometryStreams<'_>) {
                 positions: bits(built.positions.as_slice()),
                 indices: built.indices.as_slice().to_vec(),
             });
+        }
+    });
+}
+
+pub(super) fn owned_positions(positions: &[f32]) {
+    PROBE.with(|slot| {
+        if let Some(probe) = slot.borrow_mut().as_mut() {
+            probe.position_pointers.push(positions.as_ptr() as usize);
         }
     });
 }
@@ -298,6 +308,14 @@ fn dense_staging_preserves_source_identity_order_and_signed_zero() {
         .unwrap();
     assert_eq!(primitive.vertex_count(), 3);
     assert_eq!(primitive.indices(), Some(built.indices.as_slice()));
+    let positions = primitive.positions().unwrap();
+    assert_eq!(positions.domain(), AttributeDomain::Vertex);
+    let AttributeData::DenseF32 { lanes: 3, values } = positions.data() else {
+        panic!("OBJ positions retain their completed F32 backing");
+    };
+    assert_eq!(probe.position_pointers.len(), 1);
+    assert_eq!(values.as_ptr() as usize, probe.position_pointers[0]);
+    assert_eq!(bits(values), built.positions);
     assert_corner_f32(
         primitive.texcoords(0, AttributeDomain::Corner).unwrap(),
         2,
@@ -358,7 +376,9 @@ fn complete_source_coverage_preserves_corner_order_across_scalar_chunks() {
 
 #[test]
 fn dense_and_sparse_segments_choose_independently_and_do_not_alias() {
-    let mut document = identity_document();
+    let mut document = identity_document()
+        .replacen("v -0 7 -0\n", "v -0 7 -0 0.25 0.5 0.75\n", 1)
+        .replacen("o first\n", "o first\ns 7\ng first\n", 1);
     document.push_str("o sparse\nf 8/8/8 3/3/3 6/6/6\n");
     document.push_str("o last\nf 3/3/3 8/8/8 6/6/6 3/3/3 6/6/6 8/8/8 3/3/3 6/6/6 8/8/8\n");
     let token = CancellationToken::new();
@@ -369,14 +389,74 @@ fn dense_and_sparse_segments_choose_independently_and_do_not_alias() {
     assert_eq!(probe.captured[0].position_sources, [7, 2, 5]);
     assert_eq!(probe.captured[1].position_sources, [2, 7, 5]);
     assert_eq!(probe.captured[1].indices, [0, 1, 2, 0, 2, 1, 0, 2, 1]);
+    assert_eq!(probe.position_pointers.len(), 3);
+    assert!(
+        probe
+            .position_pointers
+            .windows(2)
+            .all(|pair| pair[0] != pair[1])
+    );
     assert_eq!(report.scene().mesh_count(), 3);
     let corner_sources: [&[usize]; 3] = [
         &[7, 2, 7, 5, 2, 5, 7, 2, 5],
         &[7, 2, 5],
         &[2, 7, 5, 2, 5, 7, 2, 5, 7],
     ];
-    for (mesh, sources) in report.scene().meshes().zip(corner_sources) {
+    for (index, (mesh, sources)) in report.scene().meshes().zip(corner_sources).enumerate() {
         let primitive = mesh.primitives().next().unwrap();
+        assert_eq!(
+            primitive
+                .attributes()
+                .map(|attribute| (attribute.semantic(), attribute.domain()))
+                .collect::<Vec<_>>(),
+            [
+                (AttributeSemanticRef::Position, AttributeDomain::Vertex),
+                (AttributeSemanticRef::Normal, AttributeDomain::Corner),
+                (AttributeSemanticRef::Texcoord(0), AttributeDomain::Corner),
+                (AttributeSemanticRef::Color(0), AttributeDomain::Vertex),
+                (AttributeSemanticRef::SmoothingGroup, AttributeDomain::Face),
+                (
+                    AttributeSemanticRef::Custom("obj:color_components"),
+                    AttributeDomain::Vertex,
+                ),
+            ],
+        );
+        let positions = primitive.positions().unwrap();
+        assert_eq!(positions.domain(), AttributeDomain::Vertex);
+        assert_eq!(positions.len(), 3);
+        let AttributeData::DenseF32 { lanes: 3, values } = positions.data() else {
+            panic!("both OBJ materialization routes transfer dense F32 positions");
+        };
+        assert_eq!(values.as_ptr() as usize, probe.position_pointers[index]);
+        let expected = if index == 2 {
+            [2.0, 0.0, 0.0, -0.0, 7.0, -0.0, 2.0, 0.0, 0.0]
+        } else {
+            [-0.0, 7.0, -0.0, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0]
+        };
+        assert_eq!(bits(values), bits(&expected));
+        assert_eq!(
+            primitive
+                .attribute(
+                    AttributeSemanticRef::Custom("obj:color_components"),
+                    AttributeDomain::Vertex,
+                )
+                .unwrap()
+                .data(),
+            AttributeData::DenseU32 {
+                lanes: 1,
+                values: if index == 2 { &[0, 3, 0] } else { &[3, 0, 0] },
+            },
+        );
+        assert_eq!(
+            primitive
+                .attribute(AttributeSemanticRef::SmoothingGroup, AttributeDomain::Face)
+                .unwrap()
+                .data(),
+            AttributeData::DenseU32 {
+                lanes: 1,
+                values: &[7],
+            },
+        );
         let texcoords: Vec<f32> = sources
             .iter()
             .flat_map(|source| {

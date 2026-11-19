@@ -113,8 +113,8 @@ pub(in crate::canonical_scene::store) enum GeometryConstructionRejection<E> {
 type GeometryConstructionResult<T, C, E> = Result<T, GeometryConstructionError<C, E>>;
 
 #[derive(Default)]
-struct AttributeWriteState<'input> {
-    previous_key: Option<(&'input AttributeSemantic, AttributeDomain)>,
+struct AttributeWriteState {
+    previous_attribute: Option<usize>,
     inferred_vertices: u32,
 }
 
@@ -124,11 +124,11 @@ struct CompletedPayloads<R> {
     reservation: R,
 }
 
-/// One immutable input and fixed numeric admission facts, consumed by its only build.
+/// One exclusive input and fixed admission facts, consumed by its only build.
 /// Measurement allocates no descriptor directory, payload scratch, or reservation.
 #[derive(Debug)]
-pub(in crate::canonical_scene::store) struct GeometryConstruction<'input, E = Infallible> {
-    input: GeometryAuthoringBatch<'input, E>,
+pub(in crate::canonical_scene::store) struct GeometryConstruction<'rows, 'input, E = Infallible> {
+    input: GeometryAuthoringBatch<'rows, 'input, E>,
     source_count: usize,
     lengths: [u64; 9],
     directory_name_bytes: u64,
@@ -138,10 +138,10 @@ pub(in crate::canonical_scene::store) struct GeometryConstruction<'input, E = In
     max_scratch_bytes: u64,
 }
 
-impl<'input, E: Copy> GeometryConstruction<'input, E> {
+impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
     #[cfg(test)]
     pub(in crate::canonical_scene::store) fn measure<C: CanonicalAuthoringControl>(
-        input: GeometryAuthoringBatch<'input, E>,
+        input: GeometryAuthoringBatch<'rows, 'input, E>,
         limits: SceneValidationLimits,
         control: &mut C,
     ) -> Result<Self, GeometryAuthoringFailure<C::Error>> {
@@ -151,7 +151,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
     pub(in crate::canonical_scene::store) fn measure_with_source_count<
         C: CanonicalAuthoringControl,
     >(
-        input: GeometryAuthoringBatch<'input, E>,
+        input: GeometryAuthoringBatch<'rows, 'input, E>,
         source_count: usize,
         limits: SceneValidationLimits,
         control: &mut C,
@@ -336,7 +336,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
 
     /// The directory envelope excludes child fields admitted by the same pending output builder.
     fn build<O, PP, U, D>(
-        self,
+        mut self,
         plans: [CapacityPlan; 5],
         authored_node_count: usize,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
@@ -429,12 +429,15 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                         });
                         let vertex_count = match position {
                             Some(attribute) => {
-                                let recipe = resolve_attribute_payload(
+                                resolved_attribute_shape(
                                     range.start,
                                     attribute.payload(),
                                     self.input.attributes(),
-                                )?;
-                                attribute_shape(range.start, recipe)?.element_count
+                                    completed_payloads
+                                        .as_ref()
+                                        .map(|completed| completed.payloads.as_slice()),
+                                )?
+                                .element_count
                             }
                             None => 0,
                         };
@@ -635,7 +638,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
 
     #[allow(clippy::too_many_arguments)]
     fn build_primitive<O, PP, U, D>(
-        &self,
+        &mut self,
         primitive_index: usize,
         range: std::ops::Range<usize>,
         shape: PrimitiveShape,
@@ -745,12 +748,12 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
 
     #[allow(clippy::too_many_arguments)]
     fn build_attribute_block<O, PP, U, D>(
-        &self,
+        &mut self,
         primitive_index: usize,
         range: std::ops::Range<usize>,
         shape: PrimitiveShape,
         plans: [CapacityPlan; 2],
-        state: &mut AttributeWriteState<'input>,
+        state: &mut AttributeWriteState,
         mut completed_payloads: Option<&mut Vec<SharedOutputStorage<StoredAttributePayload>>>,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     ) -> GeometryConstructionResult<(StoredAttributeBlock, u64), StoreRuntimeError<D>, E>
@@ -770,11 +773,13 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             let mut names = allocate(plans[1])?;
             for attribute_index in range {
                 let attribute = &self.input.attributes()[attribute_index];
-                let (recipe, attribute_shape, source_origin) = storage
+                let (attribute_shape, source_origin) = storage
                     .execution()
                     .run_unit(|| {
                         let key = (attribute.semantic(), attribute.domain());
-                        if let Some(previous) = state.previous_key {
+                        if let Some(previous) = state.previous_attribute {
+                            let previous = &self.input.attributes()[previous];
+                            let previous = (previous.semantic(), previous.domain());
                             match previous.cmp(&key) {
                                 std::cmp::Ordering::Equal => {
                                     return Err(
@@ -798,7 +803,12 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                             attribute.payload(),
                             self.input.attributes(),
                         )?;
-                        let measured = attribute_shape(attribute_index, recipe)?;
+                        let measured = resolved_attribute_shape(
+                            attribute_index,
+                            attribute.payload(),
+                            self.input.attributes(),
+                            completed_payloads.as_deref().map(Vec::as_slice),
+                        )?;
                         validate_attribute_declaration(
                             attribute_index,
                             attribute,
@@ -831,11 +841,11 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                         } else {
                             None
                         };
-                        Ok::<_, GeometryAuthoringSemanticError>((recipe, measured, source_origin))
+                        Ok::<_, GeometryAuthoringSemanticError>((measured, source_origin))
                     })
                     .map_err(StoreRuntimeError::from)
                     .map_err(TypedStorageBuildError::Control)??;
-                state.previous_key = Some((attribute.semantic(), attribute.domain()));
+                state.previous_attribute = Some(attribute_index);
                 if attribute.domain() == AttributeDomain::Vertex {
                     state.inferred_vertices =
                         state.inferred_vertices.max(attribute_shape.element_count);
@@ -856,6 +866,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                     attribute.tangent_conventions(),
                     storage.execution(),
                 )?;
+                let semantic = StoredAttributeSemantic::from_authored(attribute.semantic(), custom);
+                let domain = attribute.domain();
                 let payload = if let GeometryAttributePayloadAuthoring::Reference(target) =
                     attribute.payload()
                 {
@@ -871,19 +883,21 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                         .map_err(StoreRuntimeError::from)
                         .map_err(TypedStorageBuildError::Control)??
                 } else {
-                    retain_payload(recipe, attribute_index, attribute_shape, storage)?
+                    retain_payload(
+                        self.input.attributes_mut()[attribute_index].payload_mut(),
+                        attribute_index,
+                        attribute_shape,
+                        storage,
+                    )?
                 };
                 push(
                     &mut attributes,
                     plans[0],
                     StoredAttribute {
-                        semantic: StoredAttributeSemantic::from_authored(
-                            attribute.semantic(),
-                            custom,
-                        ),
+                        semantic,
                         tangent_conventions,
                         source_origin,
-                        domain: attribute.domain(),
+                        domain,
                         lanes: attribute_shape.lanes,
                         element_count: attribute_shape.element_count,
                         payload,
@@ -945,11 +959,11 @@ struct AttributeShape {
     scalars: [u64; 4],
 }
 
-fn resolve_attribute_payload<'input, E>(
+fn resolve_attribute_payload<'row, 'input, E>(
     index: usize,
-    payload: GeometryAttributePayloadAuthoring<'input, E>,
-    attributes: &[GeometryAttributeAuthoring<'input, E>],
-) -> Result<GeometryAttributePayloadAuthoring<'input, E>, GeometryAuthoringSemanticError> {
+    payload: &'row GeometryAttributePayloadAuthoring<'input, E>,
+    attributes: &'row [GeometryAttributeAuthoring<'input, E>],
+) -> Result<&'row GeometryAttributePayloadAuthoring<'input, E>, GeometryAuthoringSemanticError> {
     let GeometryAttributePayloadAuthoring::Reference(target) = payload else {
         return Ok(payload);
     };
@@ -968,10 +982,48 @@ fn resolve_attribute_payload<'input, E>(
     Ok(recipe)
 }
 
+/// Shared owned targets have already transferred their input owner. Their actual output
+/// supplies scalar length; the preserved defining row still supplies its variant and lanes.
+fn resolved_attribute_shape<E>(
+    index: usize,
+    payload: &GeometryAttributePayloadAuthoring<'_, E>,
+    attributes: &[GeometryAttributeAuthoring<'_, E>],
+    completed: Option<&[SharedOutputStorage<StoredAttributePayload>]>,
+) -> Result<AttributeShape, GeometryAuthoringSemanticError> {
+    let recipe = resolve_attribute_payload(index, payload, attributes)?;
+    let lanes = match recipe {
+        GeometryAttributePayloadAuthoring::OwnedF32 {
+            lanes,
+            backing: None,
+        } => *lanes,
+        GeometryAttributePayloadAuthoring::OwnedF32x3 { backing: None } => 3,
+        _ => return attribute_shape(index, recipe),
+    };
+    if let GeometryAttributePayloadAuthoring::Reference(target) = payload
+        && let Some(StoredAttributePayload::DenseF32(values)) = completed
+            .and_then(|completed| completed.get(target.index() as usize))
+            .map(AsRef::as_ref)
+    {
+        let element_count = scalar_element_count(index, lanes, values.len())?;
+        return Ok(AttributeShape {
+            kind: GeometryAttributeScalarKind::F32,
+            lanes,
+            element_count,
+            scalars: [
+                usize_count(values.len(), "geometry attribute scalars")?,
+                0,
+                0,
+                0,
+            ],
+        });
+    }
+    Err(GeometryAuthoringSemanticError::AttributeBackingConsumed { attribute: index })
+}
+
 /// Length facts only. This never reads a scalar, selector, boundary, or name byte.
 fn attribute_shape<E>(
     index: usize,
-    payload: GeometryAttributePayloadAuthoring<'_, E>,
+    payload: &GeometryAttributePayloadAuthoring<'_, E>,
 ) -> Result<AttributeShape, GeometryAuthoringSemanticError> {
     use GeometryAttributePayloadAuthoring as Payload;
     use GeometryAttributeScalarKind as Kind;
@@ -991,38 +1043,55 @@ fn attribute_shape<E>(
             attribute: index,
             target: target.index(),
         }),
+        Payload::OwnedF32 { lanes, backing } => {
+            let backing = backing.as_ref().ok_or(
+                GeometryAuthoringSemanticError::AttributeBackingConsumed { attribute: index },
+            )?;
+            dense(Kind::F32, *lanes, backing.as_ref().len(), 0)
+        }
+        Payload::OwnedF32x3 { backing } => {
+            let backing = backing.as_ref().ok_or(
+                GeometryAuthoringSemanticError::AttributeBackingConsumed { attribute: index },
+            )?;
+            let count = backing
+                .as_ref()
+                .len()
+                .checked_mul(3)
+                .ok_or_else(|| overflow("geometry attribute scalars"))?;
+            dense(Kind::F32, 3, count, 0)
+        }
         Payload::DenseF32 {
             lanes,
             source_values,
             source_indices,
         } => {
-            let mut shape = dense(Kind::F32, lanes, source_values.len(), 0)?;
+            let mut shape = dense(Kind::F32, *lanes, source_values.len(), 0)?;
             if let Presence::Present(indices) = source_indices {
                 shape.element_count =
                     collection_count(indices.len(), "attribute source projection elements")?;
                 shape.scalars[0] = checked_mul(
                     u64::from(shape.element_count),
-                    u64::from(lanes),
+                    u64::from(*lanes),
                     "projected attribute scalars",
                 )?;
             }
             Ok(shape)
         }
-        Payload::DenseF64 { lanes, values } => dense(Kind::F64, lanes, values.len(), 1),
-        Payload::DenseU32 { lanes, values } => dense(Kind::U32, lanes, values.len(), 2),
-        Payload::DenseI32 { lanes, values } => dense(Kind::I32, lanes, values.len(), 3),
+        Payload::DenseF64 { lanes, values } => dense(Kind::F64, *lanes, values.len(), 1),
+        Payload::DenseU32 { lanes, values } => dense(Kind::U32, *lanes, values.len(), 2),
+        Payload::DenseI32 { lanes, values } => dense(Kind::I32, *lanes, values.len(), 3),
         Payload::SourceF32 {
             lanes,
             logical_count,
             ..
         } => {
             let count = usize::try_from(checked_mul(
-                u64::from(logical_count),
-                u64::from(lanes),
+                u64::from(*logical_count),
+                u64::from(*lanes),
                 "geometry source scalars",
             )?)
             .map_err(|_| overflow("geometry source scalars"))?;
-            dense(Kind::F32, lanes, count, 0)
+            dense(Kind::F32, *lanes, count, 0)
         }
         Payload::SourceF64 {
             lanes,
@@ -1030,12 +1099,12 @@ fn attribute_shape<E>(
             ..
         } => {
             let count = usize::try_from(checked_mul(
-                u64::from(logical_count),
-                u64::from(lanes),
+                u64::from(*logical_count),
+                u64::from(*lanes),
                 "geometry source scalars",
             )?)
             .map_err(|_| overflow("geometry source scalars"))?;
-            dense(Kind::F64, lanes, count, 1)
+            dense(Kind::F64, *lanes, count, 1)
         }
         Payload::SourceU32 {
             lanes,
@@ -1043,12 +1112,12 @@ fn attribute_shape<E>(
             ..
         } => {
             let count = usize::try_from(checked_mul(
-                u64::from(logical_count),
-                u64::from(lanes),
+                u64::from(*logical_count),
+                u64::from(*lanes),
                 "geometry source scalars",
             )?)
             .map_err(|_| overflow("geometry source scalars"))?;
-            dense(Kind::U32, lanes, count, 2)
+            dense(Kind::U32, *lanes, count, 2)
         }
         Payload::SourceI32 {
             lanes,
@@ -1056,12 +1125,12 @@ fn attribute_shape<E>(
             ..
         } => {
             let count = usize::try_from(checked_mul(
-                u64::from(logical_count),
-                u64::from(lanes),
+                u64::from(*logical_count),
+                u64::from(*lanes),
                 "geometry source scalars",
             )?)
             .map_err(|_| overflow("geometry source scalars"))?;
-            dense(Kind::I32, lanes, count, 3)
+            dense(Kind::I32, *lanes, count, 3)
         }
         Payload::SparseF32 {
             lanes,
@@ -1073,8 +1142,8 @@ fn attribute_shape<E>(
             index,
             Kind::F32,
             0,
-            lanes,
-            logical_count,
+            *lanes,
+            *logical_count,
             indices.len(),
             values.len(),
             default.len(),
@@ -1089,8 +1158,8 @@ fn attribute_shape<E>(
             index,
             Kind::F64,
             1,
-            lanes,
-            logical_count,
+            *lanes,
+            *logical_count,
             indices.len(),
             values.len(),
             default.len(),
@@ -1105,8 +1174,8 @@ fn attribute_shape<E>(
             index,
             Kind::U32,
             2,
-            lanes,
-            logical_count,
+            *lanes,
+            *logical_count,
             indices.len(),
             values.len(),
             default.len(),
@@ -1121,8 +1190,8 @@ fn attribute_shape<E>(
             index,
             Kind::I32,
             3,
-            lanes,
-            logical_count,
+            *lanes,
+            *logical_count,
             indices.len(),
             values.len(),
             default.len(),
@@ -1299,7 +1368,7 @@ fn list_face_count(
 fn validate_attribute_declaration<E>(
     index: usize,
     input: &GeometryAttributeAuthoring<'_, E>,
-    recipe: GeometryAttributePayloadAuthoring<'_, E>,
+    recipe: &GeometryAttributePayloadAuthoring<'_, E>,
     shape: AttributeShape,
 ) -> Result<(), GeometryAuthoringSemanticError> {
     match (input.semantic(), input.tangent_conventions()) {
@@ -1333,7 +1402,7 @@ fn validate_attribute_declaration<E>(
 fn validate_cardinality<E>(
     index: usize,
     input: &GeometryAttributeAuthoring<'_, E>,
-    recipe: GeometryAttributePayloadAuthoring<'_, E>,
+    recipe: &GeometryAttributePayloadAuthoring<'_, E>,
     actual: u32,
     shape: PrimitiveShape,
 ) -> Result<(), GeometryAuthoringSemanticError> {
@@ -1563,7 +1632,7 @@ fn retained_build_error<D, E: Copy>(
 }
 
 fn retain_payload<O, PP, U, D, E: Copy>(
-    payload: GeometryAttributePayloadAuthoring<'_, E>,
+    payload: &mut GeometryAttributePayloadAuthoring<'_, E>,
     attribute: usize,
     shape: AttributeShape,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
@@ -1574,6 +1643,68 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
+    if matches!(
+        payload,
+        GeometryAttributePayloadAuthoring::OwnedF32 { .. }
+            | GeometryAttributePayloadAuthoring::OwnedF32x3 { .. }
+    ) {
+        return storage
+            .build_shared_prepared(
+                [],
+                0,
+                |storage| {
+                    let values = match payload {
+                        GeometryAttributePayloadAuthoring::OwnedF32 { backing, .. } => backing
+                            .as_ref()
+                            .ok_or(StoreOutputStorageBuildError::Rejected(
+                                GeometryConstructionRejection::Semantic(
+                                    GeometryAuthoringSemanticError::AttributeBackingConsumed {
+                                        attribute,
+                                    },
+                                ),
+                            ))?
+                            .as_ref()
+                            .as_slice(),
+                        GeometryAttributePayloadAuthoring::OwnedF32x3 { backing } => backing
+                            .as_ref()
+                            .ok_or(StoreOutputStorageBuildError::Rejected(
+                                GeometryConstructionRejection::Semantic(
+                                    GeometryAuthoringSemanticError::AttributeBackingConsumed {
+                                        attribute,
+                                    },
+                                ),
+                            ))?
+                            .as_ref()
+                            .as_slice()
+                            .as_flattened(),
+                        _ => return Err(StoreRuntimeError::ConstructionInvariantUnverified.into()),
+                    };
+                    qualify_owned_f32(values, attribute, storage.execution())
+                        .map_err(map_geometry_build)?;
+                    let values = match payload {
+                        GeometryAttributePayloadAuthoring::OwnedF32 { backing, .. } => storage
+                            .adopt_scratch_vec(
+                                backing
+                                    .take()
+                                    .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?,
+                            )?,
+                        GeometryAttributePayloadAuthoring::OwnedF32x3 { backing } => storage
+                            .adopt_scratch_vec(
+                                backing
+                                    .take()
+                                    .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?,
+                            )?
+                            .into_flattened(),
+                        _ => return Err(StoreRuntimeError::ConstructionInvariantUnverified.into()),
+                    };
+                    Ok(StoredAttributePayload::DenseF32(
+                        FiniteScalarPool::from_validated_vec(values),
+                    ))
+                },
+                |prepared, _| Ok((prepared, 0)),
+            )
+            .map_err(retained_build_error);
+    }
     let plans = payload_capacities(payload, shape)
         .map_err(StoreRuntimeError::Plan)
         .map_err(TypedStorageBuildError::Control)?;
@@ -1584,8 +1715,30 @@ where
         .map_err(retained_build_error)
 }
 
+fn qualify_owned_f32<C: TypedStorageBuildControl, E>(
+    values: &[f32],
+    attribute: usize,
+    control: &mut C,
+) -> GeometryConstructionResult<(), C::Error, E> {
+    for (block, scalars) in values.chunks(FLOAT_WRITE_SCALARS).enumerate() {
+        let invalid = control
+            .run_bounded_unit(scalars.len() as u16, || {
+                scalars.iter().position(|value| !value.is_finite())
+            })
+            .map_err(TypedStorageBuildError::Control)?;
+        if let Some(scalar) = invalid {
+            return Err(GeometryAuthoringSemanticError::NonFiniteAttributeValue {
+                attribute,
+                scalar: block * FLOAT_WRITE_SCALARS + scalar,
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
 fn payload_capacities<E>(
-    payload: GeometryAttributePayloadAuthoring<'_, E>,
+    payload: &GeometryAttributePayloadAuthoring<'_, E>,
     shape: AttributeShape,
 ) -> Result<[CapacityPlan; 3], StorePlanError> {
     use GeometryAttributePayloadAuthoring as Payload;
@@ -1600,7 +1753,9 @@ fn payload_capacities<E>(
         };
     }
     Ok(match payload {
-        Payload::Reference(_) => return Err(StorePlanError::InvalidStorageShape),
+        Payload::Reference(_) | Payload::OwnedF32 { .. } | Payload::OwnedF32x3 { .. } => {
+            return Err(StorePlanError::InvalidStorageShape);
+        }
         Payload::SourceF32 { .. } => [capacity::<f32>(shape.scalars[0])?, empty, empty],
         Payload::DenseF32 { .. } => [capacity::<f32>(shape.scalars[0])?, empty, empty],
         Payload::SourceF64 { .. } => [capacity::<f64>(shape.scalars[1])?, empty, empty],
@@ -1638,13 +1793,15 @@ fn payload_capacities<E>(
 
 fn write_payload<C: TypedStorageBuildControl, E>(
     plans: [CapacityPlan; 3],
-    payload: GeometryAttributePayloadAuthoring<'_, E>,
+    payload: &GeometryAttributePayloadAuthoring<'_, E>,
     attribute: usize,
     control: &mut C,
 ) -> GeometryConstructionResult<(StoredAttributePayload, u64), C::Error, E> {
     use GeometryAttributePayloadAuthoring as Payload;
     let written = match payload {
-        Payload::Reference(_) => return Err(TypedStorageBuildError::Invariant.into()),
+        Payload::Reference(_) | Payload::OwnedF32 { .. } | Payload::OwnedF32x3 { .. } => {
+            return Err(TypedStorageBuildError::Invariant.into());
+        }
         Payload::DenseF32 {
             lanes,
             source_values,
@@ -1661,7 +1818,7 @@ fn write_payload<C: TypedStorageBuildControl, E>(
                     source_values,
                     indices,
                     attribute,
-                    lanes,
+                    *lanes,
                     control,
                 )?,
             }
@@ -1772,7 +1929,7 @@ fn write_payload<C: TypedStorageBuildControl, E>(
                 &mut indices,
                 plans[0],
                 attribute,
-                logical_count,
+                *logical_count,
                 source_indices,
                 control,
             )?;
@@ -1805,7 +1962,7 @@ fn write_payload<C: TypedStorageBuildControl, E>(
                 &mut indices,
                 plans[0],
                 attribute,
-                logical_count,
+                *logical_count,
                 source_indices,
                 control,
             )?;
@@ -1838,7 +1995,7 @@ fn write_payload<C: TypedStorageBuildControl, E>(
                 &mut indices,
                 plans[0],
                 attribute,
-                logical_count,
+                *logical_count,
                 source_indices,
                 control,
             )?;
@@ -1864,7 +2021,7 @@ fn write_payload<C: TypedStorageBuildControl, E>(
                 &mut indices,
                 plans[0],
                 attribute,
-                logical_count,
+                *logical_count,
                 source_indices,
                 control,
             )?;

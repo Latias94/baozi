@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
+use std::mem::size_of;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -103,13 +104,20 @@ fn materialize_nodes(
 fn materialize_geometry<E: Copy>(
     operation: &mut SceneOperation,
     nodes: NodeAuthoringBatch<'_>,
-    geometry: GeometryAuthoringBatch<'_, E>,
+    geometry: GeometryAuthoringBatch<'_, '_, E>,
 ) -> Result<SceneCandidate, SceneConstructionRejection<Dimension, E>> {
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let appearance = AppearanceAuthoringBatch::empty();
     let deformation = DeformationAuthoringBatch::empty();
     let animation = AnimationAuthoringBatch::empty();
-    let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
+    let profile = profile_fixture(
+        spatial,
+        nodes,
+        appearance,
+        &geometry,
+        deformation,
+        animation,
+    );
     let construction = SceneConstruction::try_new(
         SceneAuthoringBatch::new(
             spatial,
@@ -175,7 +183,7 @@ fn direct_numeric_sources_keep_native_values_after_the_borrowed_owners_drop() {
             destination.copy_from_slice(&indices[offset..offset + destination.len()]);
             Ok::<_, Infallible>(destination.len())
         };
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f64_source(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -216,7 +224,7 @@ fn direct_numeric_sources_keep_native_values_after_the_borrowed_owners_drop() {
         let candidate = materialize_geometry(
             &mut operation,
             single_trs_batch(),
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         )
         .unwrap();
         assert_eq!(*position_reads.borrow(), [(0, 32), (32, 32), (64, 5)]);
@@ -306,7 +314,7 @@ fn direct_shared_numeric_source_is_read_once_and_its_owner_outlives_the_scene() 
             Ok::<_, Infallible>(destination.len())
         };
         let definition = GeometryAttributeLocalId::new(0);
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f64_source(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -343,7 +351,7 @@ fn direct_shared_numeric_source_is_read_once_and_its_owner_outlives_the_scene() 
         let candidate = materialize_geometry(
             &mut operation,
             single_trs_batch(),
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         )
         .unwrap();
         assert_eq!(*reads.borrow(), [(0, 32), (32, 32), (64, 5)]);
@@ -397,7 +405,7 @@ fn direct_shared_numeric_source_is_read_once_and_its_owner_outlives_the_scene() 
 #[test]
 fn direct_invalid_shared_attribute_retains_its_public_coordinates() {
     for (attribute, target) in [(1, 1), (1, 2), (1, u32::MAX), (2, 1)] {
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -427,7 +435,7 @@ fn direct_invalid_shared_attribute_retains_its_public_coordinates() {
         let rejection = materialize_geometry(
             &mut operation,
             single_trs_batch(),
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         )
         .err()
         .expect("only an earlier direct definition is a valid sharing target");
@@ -458,10 +466,6 @@ fn direct_source_rejection_preserves_a_borrowed_non_debug_error_and_releases_pri
 
     let context = String::from("borrowed decoder failure");
     let reads = RefCell::new(Vec::new());
-    let position_source = |_: usize, destination: &mut [f64]| {
-        destination.fill(0.0);
-        Ok::<_, SourceFailure<'_>>(destination.len())
-    };
     let failing_source = |offset: usize, destination: &mut [f64]| {
         reads.borrow_mut().push(offset);
         if offset == 32 {
@@ -470,13 +474,31 @@ fn direct_source_rejection_preserves_a_borrowed_non_debug_error_and_releases_pri
         destination.fill(0.0);
         Ok(destination.len())
     };
-    let attributes = [
-        GeometryAttributeAuthoring::f64_source(
+    let mut operation = operation(OperationControl::default());
+    let positions = vec![[-0.0_f32, f32::from_bits(1), 3.0]; 23];
+    let positions = operation
+        .with_output_execution(|execution| {
+            execution
+                .reserve((positions.capacity() * size_of::<[f32; 3]>()) as u64)
+                .map(|reservation| reservation.bind_storage(positions))
+                .map_err(StoreRuntimeError::from)
+        })
+        .unwrap();
+    let unused = vec![0.0_f32; 46];
+    let unused_address = unused.as_ptr();
+    let unused = operation
+        .with_output_execution(|execution| {
+            execution
+                .reserve((unused.capacity() * size_of::<f32>()) as u64)
+                .map(|reservation| reservation.bind_storage(unused))
+                .map_err(StoreRuntimeError::from)
+        })
+        .unwrap();
+    let mut attributes = [
+        GeometryAttributeAuthoring::owned_f32x3(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
-            3,
-            23,
-            &position_source,
+            positions,
         ),
         GeometryAttributeAuthoring::shared(
             AttributeSemantic::Normal,
@@ -490,20 +512,24 @@ fn direct_source_rejection_preserves_a_borrowed_non_debug_error_and_releases_pri
             23,
             &failing_source,
         ),
+        GeometryAttributeAuthoring::owned_f32(
+            AttributeSemantic::Texcoord(1),
+            AttributeDomain::Vertex,
+            2,
+            unused,
+        ),
     ];
     let primitives = [GeometryPrimitiveAuthoring::new(
         GeometryTopologyAuthoring::Points,
         Presence::Absent,
         crate::MaterialAssignment::Unspecified,
-        AuthoringRange::new(0, 3),
+        AuthoringRange::new(0, 4),
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-    let mut operation = operation(OperationControl::default());
-
     let rejection = materialize_geometry(
         &mut operation,
         single_trs_batch(),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
     )
     .err()
     .expect("the original source error must reject construction");
@@ -518,6 +544,21 @@ fn direct_source_rejection_preserves_a_borrowed_non_debug_error_and_releases_pri
     assert!(rejection.scene_validation_error().is_none());
     assert!(rejection.runtime_error().is_none());
 
+    use crate::canonical_scene::store::production::GeometryAttributePayloadAuthoring as Payload;
+    assert!(matches!(
+        attributes[0].payload(),
+        Payload::OwnedF32x3 { backing: None }
+    ));
+    let Payload::OwnedF32 {
+        backing: Some(unused),
+        ..
+    } = attributes[3].payload()
+    else {
+        panic!("the writer must leave unvisited owned fields in the caller's rows");
+    };
+    assert_eq!(unused.as_ref().as_ptr(), unused_address);
+    drop(attributes);
+
     let completed = operation
         .finish_output::<(), ()>(
             None,
@@ -531,6 +572,127 @@ fn direct_source_rejection_preserves_a_borrowed_non_debug_error_and_releases_pri
     };
     assert_eq!(failure.class(), StorePreparationFailureClass::Requested);
     assert_eq!(failure.code(), 0x5343_1110);
+    assert!(completed.output.is_none());
+}
+
+#[test]
+fn consumed_owned_definition_reports_its_actual_attribute_coordinate() {
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 1),
+    )];
+    let mut attributes: [GeometryAttributeAuthoring<'_>; 1] =
+        [GeometryAttributeAuthoring::owned_f32(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            baozi_operation::__retained_store_integration::authority::RetainedStorage::<
+                Vec<f32>,
+            >::empty(),
+        )];
+    let mut operation = operation(OperationControl::default());
+    let candidate = materialize_geometry(
+        &mut operation,
+        single_trs_batch(),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
+    )
+    .unwrap();
+    drop(candidate);
+    drop(operation);
+    let mut retry = sibling_operation();
+    let rejection = materialize_geometry(
+        &mut retry,
+        single_trs_batch(),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
+    )
+    .err()
+    .expect("a consumed owned definition cannot be submitted twice");
+    assert_eq!(
+        rejection.scene_validation_error(),
+        Some(crate::SceneValidationError::AttributeBackingConsumed { attribute: 0 }),
+    );
+    assert!(rejection.is_authoring_rejection());
+    assert!(!rejection.is_draft_built());
+    assert!(rejection.source_error().is_none());
+    assert!(rejection.runtime_error().is_none());
+    let completed = retry
+        .finish_output::<(), ()>(
+            None,
+            Some(rejection.stable_code()),
+            final_progress(),
+            || panic!("a depleted field cannot reserve a generation"),
+        )
+        .unwrap();
+    assert!(completed.output.is_none());
+    assert!(
+        matches!(completed.terminal_cause, StoreTerminalCause::Failure(cause)
+        if cause.class() == StorePreparationFailureClass::Requested)
+    );
+}
+
+#[test]
+fn owned_geometry_keeps_final_material_relation_coordinates_and_draft_state() {
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
+    let primitives = [
+        GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(0, 1),
+        ),
+        GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::Authored(
+                crate::canonical_scene::store::production::MaterialLocalId::new(7),
+            ),
+            AuthoringRange::new(1, 1),
+        ),
+    ];
+    let mut attributes: [GeometryAttributeAuthoring<'_>; 2] = [
+        GeometryAttributeAuthoring::owned_f32x3(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            baozi_operation::__retained_store_integration::authority::RetainedStorage::<
+                Vec<[f32; 3]>,
+            >::empty(),
+        ),
+        GeometryAttributeAuthoring::shared(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            GeometryAttributeLocalId::new(0),
+        ),
+    ];
+    let mut operation = operation(OperationControl::default());
+    let rejection = materialize_geometry(
+        &mut operation,
+        single_trs_batch(),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
+    )
+    .err()
+    .expect("the final material target must be checked after the owned write");
+    assert!(rejection.is_draft_built());
+    assert_eq!(
+        rejection.scene_validation_error(),
+        Some(crate::SceneValidationError::MaterialOutOfRange {
+            primitive: 1,
+            material: 7,
+            appearance_material_count: 0,
+        }),
+    );
+    assert!(rejection.source_error().is_none());
+    assert!(rejection.runtime_error().is_none());
+    let completed = operation
+        .finish_output::<(), ()>(
+            None,
+            Some(rejection.stable_code()),
+            final_progress(),
+            || panic!("a failed final relation cannot reserve a generation"),
+        )
+        .unwrap();
     assert!(completed.output.is_none());
 }
 
@@ -554,7 +716,7 @@ fn direct_source_short_and_excess_counts_are_typed_geometry_rejections() {
                     destination.len() - 1
                 })
             };
-            let attributes = [if index_stream {
+            let mut attributes = [if index_stream {
                 GeometryAttributeAuthoring::f32(
                     AttributeSemantic::Position,
                     AttributeDomain::Vertex,
@@ -588,7 +750,7 @@ fn direct_source_short_and_excess_counts_are_typed_geometry_rejections() {
             let rejection = materialize_geometry(
                 &mut operation,
                 single_trs_batch(),
-                GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+                GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
             )
             .err()
             .expect("a source must return exactly the requested count");
@@ -633,7 +795,7 @@ fn direct_sources_cannot_bypass_finite_values_or_vertex_index_checks() {
             }
             Ok::<_, Infallible>(destination.len())
         };
-        let attributes = [if f64_width {
+        let mut attributes = [if f64_width {
             GeometryAttributeAuthoring::f64_source(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -662,7 +824,7 @@ fn direct_sources_cannot_bypass_finite_values_or_vertex_index_checks() {
         let rejection = materialize_geometry(
             &mut operation,
             single_trs_batch(),
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         )
         .err()
         .unwrap();
@@ -682,7 +844,7 @@ fn direct_sources_cannot_bypass_finite_values_or_vertex_index_checks() {
         }
         Ok::<_, Infallible>(destination.len())
     };
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -702,7 +864,7 @@ fn direct_sources_cannot_bypass_finite_values_or_vertex_index_checks() {
     let rejection = materialize_geometry(
         &mut operation,
         single_trs_batch(),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
     )
     .err()
     .unwrap();
@@ -735,7 +897,7 @@ fn direct_source_reads_stop_at_the_original_cancellation_frontier() {
             cancellation.cancel();
             Ok::<_, Infallible>(destination.len())
         };
-        let attributes = [GeometryAttributeAuthoring::f32_source(
+        let mut attributes = [GeometryAttributeAuthoring::f32_source(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
             3,
@@ -752,7 +914,7 @@ fn direct_source_reads_stop_at_the_original_cancellation_frontier() {
         let rejection = materialize_geometry(
             &mut operation,
             single_trs_batch(),
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         )
         .err()
         .expect("cancellation must interrupt the original source writer");
@@ -788,7 +950,7 @@ fn direct_source_reads_stop_at_the_original_cancellation_frontier() {
 
 fn with_skinned_points<R>(
     vertex_count: usize,
-    test: impl FnOnce(SceneAuthoringBatch<'_>) -> R,
+    test: impl FnOnce(SceneAuthoringBatch<'_, '_, '_>) -> R,
 ) -> R {
     use crate::attribute::{AttributeDomain, AttributeSemantic};
     use crate::canonical_scene::store::production::{
@@ -805,7 +967,7 @@ fn with_skinned_points<R>(
     let nodes = single_trs_batch();
     let appearance = AppearanceAuthoringBatch::empty();
     let positions = vec![0.0; vertex_count * 3];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -823,7 +985,7 @@ fn with_skinned_points<R>(
         NodeLocalId::new(0),
         LogicalMeshLocalId::new(0),
     )];
-    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances);
+    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances);
     let joints = [NodeLocalId::new(0)];
     let inverse_bind_matrices = [Mat4::IDENTITY];
     let skins = [SkinAuthoring::new(
@@ -854,7 +1016,14 @@ fn with_skinned_points<R>(
         &instance_deformations,
     );
     let animation = AnimationAuthoringBatch::empty();
-    let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
+    let profile = profile_fixture(
+        spatial,
+        nodes,
+        appearance,
+        &geometry,
+        deformation,
+        animation,
+    );
     test(SceneAuthoringBatch::new(
         spatial,
         nodes,
@@ -1157,7 +1326,7 @@ fn invalid_direct_origin_releases_previously_built_geometry() {
     let mut operation = operation(OperationControl::default());
 
     let nodes = single_trs_batch();
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -1191,7 +1360,7 @@ fn invalid_direct_origin_releases_previously_built_geometry() {
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
         nodes,
         AppearanceAuthoringBatch::empty(),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
         DeformationAuthoringBatch::new(&[], &[], &morphs, &deformations, &instance_deformations),
         AnimationAuthoringBatch::empty(),
         ProfileAuthoringBatch::new(&[], &[], MetadataAuthoringBatch::empty())
@@ -1259,7 +1428,14 @@ fn direct_appearance_relation_failure_preserves_coordinate_and_draft_owners() {
     let geometry = GeometryAuthoringBatch::empty();
     let deformation = DeformationAuthoringBatch::empty();
     let animation = AnimationAuthoringBatch::empty();
-    let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
+    let profile = profile_fixture(
+        spatial,
+        nodes,
+        appearance,
+        &geometry,
+        deformation,
+        animation,
+    );
     let construction = SceneConstruction::try_new(
         SceneAuthoringBatch::new(
             spatial,
@@ -1374,22 +1550,24 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
                 let generations = AtomicU64::new(0);
                 // The operation policy starts unlimited; Core narrows its original work row.
                 let mut operation = operation(OperationControl::default());
-                let construction =
-                    SceneConstruction::try_new(input, limits.with_max_work(maximum)).unwrap();
                 let mut consumed = 0;
-                let result = operation.with_output_execution(|execution| {
-                    for _ in 0..prefix {
-                        execution.run_unit(|| ()).map_err(StoreRuntimeError::from)?;
-                    }
-                    assert_eq!(execution.consumed_work()?, prefix);
-                    let result = construction.materialize(
-                        execution,
-                        SceneCommonFunctions::core(),
-                        SceneConstructionPhase::Validation,
-                        SceneConstructionUnit::WorkUnits,
-                    );
-                    consumed = execution.consumed_work()?;
-                    result
+                let result = with_skinned_points(1, |input| {
+                    let construction =
+                        SceneConstruction::try_new(input, limits.with_max_work(maximum)).unwrap();
+                    operation.with_output_execution(|execution| {
+                        for _ in 0..prefix {
+                            execution.run_unit(|| ()).map_err(StoreRuntimeError::from)?;
+                        }
+                        assert_eq!(execution.consumed_work()?, prefix);
+                        let result = construction.materialize(
+                            execution,
+                            SceneCommonFunctions::core(),
+                            SceneConstructionPhase::Validation,
+                            SceneConstructionUnit::WorkUnits,
+                        );
+                        consumed = execution.consumed_work()?;
+                        result
+                    })
                 });
                 if maximum == scene_work {
                     assert_eq!(consumed, prefix + scene_work);
@@ -1503,10 +1681,10 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
             let mut operation = operation(control);
 
             let generations = AtomicU64::new(0);
-            let construction = SceneConstruction::try_new(input, limits).unwrap();
             let mut consumed_at_rejection = None;
-            let rejection = operation
-                .with_output_execution(|execution| {
+            let rejection = with_skinned_points(vertex_count, |input| {
+                let construction = SceneConstruction::try_new(input, limits).unwrap();
+                operation.with_output_execution(|execution| {
                     let result = construction.materialize(
                         execution,
                         SceneCommonFunctions::core(),
@@ -1516,8 +1694,9 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
                     consumed_at_rejection = Some(execution.consumed_work().unwrap());
                     result
                 })
-                .err()
-                .expect("Validate cancellation must reject the actual deformation draft");
+            })
+            .err()
+            .expect("Validate cancellation must reject the actual deformation draft");
             assert_eq!(validation_entries.load(Ordering::Relaxed), 1);
             let sizing_consumed = consumed_at_rejection
                 .expect("the original output execution must observe the rejection")
@@ -1617,11 +1796,11 @@ fn direct_original_work_limit_interrupts_actual_deformation_sizing() {
         let generations = AtomicU64::new(0);
         // The stricter original policy allows the two descriptors, then denies the first CSR group.
         let maximum = construction_consumed + 2;
-        let construction =
-            SceneConstruction::try_new(input, limits.with_max_work(maximum + 1)).unwrap();
         let mut consumed_at_rejection = None;
-        let rejection = operation
-            .with_output_execution(|execution| {
+        let rejection = with_skinned_points(vertex_count, |input| {
+            let construction =
+                SceneConstruction::try_new(input, limits.with_max_work(maximum + 1)).unwrap();
+            operation.with_output_execution(|execution| {
                 execution.tighten_remaining_work(maximum)?;
                 let result = construction.materialize(
                     execution,
@@ -1632,8 +1811,9 @@ fn direct_original_work_limit_interrupts_actual_deformation_sizing() {
                 consumed_at_rejection = Some(execution.consumed_work().unwrap());
                 result
             })
-            .err()
-            .expect("the original work limit must interrupt the actual CSR sizing pass");
+        })
+        .err()
+        .expect("the original work limit must interrupt the actual CSR sizing pass");
         assert_eq!(validation_entries.load(Ordering::Relaxed), 1);
         assert_eq!(consumed_at_rejection, Some(maximum));
         assert!(rejection.is_draft_built(), "{rejection:?}");

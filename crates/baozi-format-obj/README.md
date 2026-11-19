@@ -8,6 +8,10 @@ The profile covers points, independent polylines, triangles and preserved polygo
 independent Corner UV/normal indices, negative indices, smoothing groups, and
 RGB/RGBA vertex colors. Each source object retains one logical mesh with ordered
 topology/material/channel partitions; groups remain membership metadata.
+Both Position compaction paths transfer their completed buffers into checked scene
+storage with their original capacity. UV and normal fields remain independent
+Corner projections from the source declarations.
+
 MTL support maps a bounded subset of material fields, including `map_Kd` diffuse,
 `map_Ks` specular, `map_d` opacity and `bump`/`map_bump` scalar-height bindings.
 Sidecars and image bytes are acquired through the session dependency resolver,

@@ -51,7 +51,7 @@ mod validation_control;
 ///
 /// ```compile_fail,E0616
 /// use baozi_core::__scene_integration::integration::SceneConstruction;
-/// fn extract(construction: SceneConstruction<'_>) { let _ = construction.0; }
+/// fn extract(construction: SceneConstruction<'_, '_, '_>) { let _ = construction.0; }
 /// ```
 ///
 /// A validated candidate keeps its actual table owners and proof inseparable:

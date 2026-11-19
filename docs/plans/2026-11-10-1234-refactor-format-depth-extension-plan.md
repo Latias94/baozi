@@ -49,6 +49,29 @@ than automatic implementation.
 **Implemented library follow-up — 2026-11-19**
 
 **Current complete source authority:** The
+[owned dense geometry handoff](../reviews/2026-11-19-owned-dense-geometry-authoring.md)
+moves completed ASCII STL Position/Face Normal and compact OBJ Position backing
+into checked Core fields. Geometry rows are exclusive and own actual attributed
+buffers; six other domains retain borrowed representations. Existing explicit
+sharing uses completed payloads, while original source-E, numerical, capacity,
+control, first-cause and cleanup duties remain. The same merge adopts ordinary
+scratch without early promotion. An actual OBJ Color/SmoothingGroup ordering
+defect found by the combined test is corrected directly. Workspace 2,989/six
+skips, thirty docs, strict workspace/Assets and Assets 146/one skip pass; the
+final two-file removal of a nominal storage-class restriction separately passes
+503 Import tests/strict Import. Scene ten, fuzz sixteen/bins and formatting pass.
+Ten archives match 615 Rust members/ten READMEs, with twelve configurations and
+both external suites. All paired original32 and separately declared ASCII
+oracles pass with zero stable gains/regressions. Actual ASCII Import peaks fall
+16.443%/15.909%; Grid128 peak stays unchanged. The `44b29fc3` executable passes
+both complete110 model/precision rounds, with 44/44 above 1.2x, 12/10 above 3x
+and ten repeating. All five RSS ratios pass 3x. OBJ1 memory Prepare is
+26.958/28.146 us versus 5.021/5.021 us; STL1 memory Import is 80.792/77.271 us
+versus 19.188/17.083 us. Separate ASCII Import remains about 4x Assimp.
+This is an actual ownership/storage improvement with a neutral paired elapsed
+result. U9 and the original timing goal remain active.
+
+**Previous complete source authority:** The
 [generated storage attribution cut](../reviews/2026-11-19-generated-storage-attribution.md)
 uses the existing physical owner for generated Vec storage and removes unused
 O,D parameters from generated values, replacements, geometry and Profile data

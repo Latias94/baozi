@@ -43,7 +43,7 @@ pub(super) fn submit<'session>(
         materials,
         logical_meshes,
         primitives,
-        attributes,
+        mut attributes,
         mesh_instances,
         skin_authoring,
         logical_morphs,
@@ -423,7 +423,7 @@ pub(super) fn submit<'session>(
     let geometry = GeometryAuthoringBatch::new(
         logical_meshes.as_slice(),
         primitives.as_slice(),
-        attributes.as_slice(),
+        attributes.as_mut_slice(),
         mesh_instances.as_slice(),
     );
     let mesh_instance_deformations = {

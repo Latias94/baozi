@@ -85,7 +85,7 @@ impl Format for CustomScene {
             .with_name(""),
         ];
         let positions = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -187,7 +187,7 @@ impl Format for CustomScene {
                 .with_scene_space(&baozi::SceneSpace::STANDARD_TARGET)
                 .with_spatial_definitions(&cameras, &lights)
                 .with_appearance(&images, &samplers, &textures, &bindings, &materials)
-                .with_geometry(&meshes, &primitives, &attributes, &instances),
+                .with_geometry(&meshes, &primitives, &mut attributes, &instances),
         )
     }
 }

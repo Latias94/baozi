@@ -3,7 +3,9 @@
 //! Construction owns local ranges, names and complete field/topology payloads.
 //! Only material targets and mesh-instance mesh/node attachments remain after those writes.
 
-use crate::canonical_scene::store::production::GeometryAuthoringBatch;
+use crate::canonical_scene::store::production::input::geometry::{
+    GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
+};
 
 use super::super::appearance::AppearanceRows;
 use super::super::validation::TypedStorageValidationControl;
@@ -34,7 +36,8 @@ impl GeometryRelationError {
     /// offset; synthetic targets and private corruption remain invariants.
     pub(in crate::canonical_scene::store) fn into_authoring<E>(
         self,
-        input: GeometryAuthoringBatch<'_, E>,
+        primitives: &[GeometryPrimitiveAuthoring<'_, E>],
+        mesh_instances: &[GeometryMeshInstanceAuthoring],
     ) -> Option<GeometryAuthoringSemanticError> {
         use GeometryAuthoringSemanticError as Error;
 
@@ -44,8 +47,7 @@ impl GeometryRelationError {
                 material,
                 appearance_material_count,
             } => {
-                (input
-                    .primitives()
+                (primitives
                     .get(primitive)?
                     .material_assignment()
                     .effective()?
@@ -66,7 +68,7 @@ impl GeometryRelationError {
                 if owner == 0 {
                     return None;
                 }
-                let owner = input.mesh_instances().get(instance)?.owner().index();
+                let owner = mesh_instances.get(instance)?.owner().index();
                 let node_count = node_count.checked_sub(1)?;
                 (owner as usize >= node_count).then_some(())?;
                 Error::InstanceOwnerOutOfRange {
@@ -80,7 +82,7 @@ impl GeometryRelationError {
                 logical_mesh,
                 logical_mesh_count,
             } => {
-                (input.mesh_instances().get(instance)?.logical_mesh().index() == logical_mesh)
+                (mesh_instances.get(instance)?.logical_mesh().index() == logical_mesh)
                     .then_some(())?;
                 Error::InstanceMeshOutOfRange {
                     instance,

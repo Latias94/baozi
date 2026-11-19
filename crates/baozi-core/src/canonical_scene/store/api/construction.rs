@@ -20,23 +20,25 @@ use crate::validation_control::SceneValidationLimits;
 /// through the hidden import seam, where the session supplies invocation resource authority.
 ///
 /// ```compile_fail,E0599
-/// fn duplicate(
-///     construction: baozi_core::__scene_integration::integration::SceneConstruction<'_>,
-/// ) -> baozi_core::__scene_integration::integration::SceneConstruction<'_> {
+/// fn duplicate<'common, 'geometry, 'source>(
+///     construction: baozi_core::__scene_integration::integration::SceneConstruction<'common, 'geometry, 'source>,
+/// ) -> baozi_core::__scene_integration::integration::SceneConstruction<'common, 'geometry, 'source> {
 ///     construction.clone()
 /// }
 /// ```
 #[must_use = "a SceneConstruction must be submitted to one import session owner"]
-pub struct SceneConstruction<'input, E = Infallible>(NodeSceneConstruction<'input, E>);
+pub struct SceneConstruction<'common, 'geometry, 'source, E = Infallible>(
+    NodeSceneConstruction<'common, 'geometry, 'source, E>,
+);
 
-impl<'input, E: Copy> SceneConstruction<'input, E> {
+impl<'common, 'geometry, 'source, E: Copy> SceneConstruction<'common, 'geometry, 'source, E> {
     /// Admits a complete authoring batch without acquiring operation or storage authority.
     #[allow(
         clippy::result_large_err,
         reason = "the bounded construction error remains allocation-free across the hidden seam"
     )]
     pub fn try_new(
-        input: SceneAuthoringBatch<'input, E>,
+        input: SceneAuthoringBatch<'common, 'geometry, 'source, E>,
         validation_limits: SceneValidationLimits,
     ) -> Result<Self, SceneConstructionStartError> {
         NodeSceneConstruction::try_new(input, validation_limits)
@@ -47,7 +49,7 @@ impl<'input, E: Copy> SceneConstruction<'input, E> {
     /// Transfers the description to the concrete construction session.
     pub(in crate::canonical_scene::store) fn into_node_scene_construction(
         self,
-    ) -> NodeSceneConstruction<'input, E> {
+    ) -> NodeSceneConstruction<'common, 'geometry, 'source, E> {
         self.0
     }
 }

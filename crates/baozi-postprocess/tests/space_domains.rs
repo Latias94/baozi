@@ -167,7 +167,7 @@ impl Format for DomainImporter {
         context.submit(
             StaticSceneBuilder::new(Presence::Present(&[NodeLocalId::new(0)]), &nodes)
                 .with_scene_space(&space)
-                .with_geometry(&meshes, &primitives, &attributes, &[]),
+                .with_geometry(&meshes, &primitives, &mut attributes, &[]),
         )
     }
 }

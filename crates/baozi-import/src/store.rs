@@ -9,7 +9,7 @@ use std::fmt;
 
 use baozi_core::{SceneValidationLimits, ValidatedScene as CanonicalValidatedScene};
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStoreDimensionState, RetainedStoreReservation,
+    DirectStoreOperation, RetainedStorage, RetainedStoreDimensionState, RetainedStoreReservation,
     StoreExecutionPolicy, StoreImporterBoundary,
 };
 use baozi_operation::{
@@ -97,6 +97,13 @@ impl fmt::Debug for ImportStoreReservation {
 impl ImportStoreReservation {
     pub(crate) const fn bytes(&self) -> u64 {
         self.bytes
+    }
+
+    pub(crate) fn bind_storage<T>(mut self, value: T) -> RetainedStorage<T> {
+        self.raw
+            .take()
+            .expect("a live import reservation owns its backing")
+            .bind_storage(value)
     }
 
     pub(crate) fn release_storage<T>(mut self, value: T) {
@@ -610,7 +617,9 @@ mod tests {
 
     fn with_two_node_construction_parent<R>(
         child_parent: NodeLocalId,
-        action: impl for<'input> FnOnce(SceneConstruction<'input>) -> R,
+        action: impl for<'common, 'geometry, 'source> FnOnce(
+            SceneConstruction<'common, 'geometry, 'source>,
+        ) -> R,
     ) -> R {
         let roots = [NodeLocalId::new(0)];
         let nodes = [
@@ -642,7 +651,9 @@ mod tests {
     }
 
     fn with_two_node_construction<R>(
-        action: impl for<'input> FnOnce(SceneConstruction<'input>) -> R,
+        action: impl for<'common, 'geometry, 'source> FnOnce(
+            SceneConstruction<'common, 'geometry, 'source>,
+        ) -> R,
     ) -> R {
         with_two_node_construction_parent(NodeLocalId::new(0), action)
     }

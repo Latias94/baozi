@@ -1,5 +1,6 @@
 //! Direct parser services. The host owns operation entry, accounting and publication.
 use super::*;
+use baozi_operation::__retained_store_integration::authority::RetainedStorage;
 
 impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     pub(crate) fn with_services<T>(
@@ -116,6 +117,61 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
             class: ImportStorageClass::FormatNormalization,
             resource,
         }
+    }
+
+    /// Couples completed F32 geometry to its original ordinary scratch reservation.
+    pub fn bind_geometry_f32(
+        &mut self,
+        values: MeteredVec<'session, f32>,
+    ) -> ParseResult<RetainedStorage<Vec<f32>>> {
+        self.bind_geometry_vec(values)
+    }
+
+    /// Couples completed F32 triples to their original ordinary scratch reservation.
+    pub fn bind_geometry_f32x3(
+        &mut self,
+        values: MeteredVec<'session, [f32; 3]>,
+    ) -> ParseResult<RetainedStorage<Vec<[f32; 3]>>> {
+        self.bind_geometry_vec(values)
+    }
+
+    fn bind_geometry_vec<T>(
+        &mut self,
+        values: MeteredVec<'session, T>,
+    ) -> ParseResult<RetainedStorage<Vec<T>>> {
+        preflight_terminal(self.terminal)?;
+        if self.callback_active.get() {
+            return Err(self.descriptor_contract_failure("parse-capability-reentered"));
+        }
+        self.check_session(values.identity.issuer)?;
+        values.identity.preflight_active()?;
+        self.poll()?;
+        if values.class.dimension() != ImportDimension::ScratchBytes {
+            return Err(self.descriptor_contract_failure("geometry-storage-class-invalid"));
+        }
+        let bytes = values
+            .capacity()
+            .checked_mul(size_of::<T>())
+            .and_then(|bytes| u64::try_from(bytes).ok())
+            .ok_or_else(|| self.allocation_failure(values.resource))?;
+        match values.capacity.as_ref() {
+            Some(token) if token.bytes() != bytes => {
+                return Err(self
+                    .descriptor_contract_failure("metered-storage-capacity-reservation-mismatch"));
+            }
+            None if values.capacity() != 0 => {
+                return Err(self
+                    .descriptor_contract_failure("metered-storage-capacity-without-reservation"));
+            }
+            _ => {}
+        }
+        let MeteredVec {
+            values, capacity, ..
+        } = values;
+        Ok(match capacity {
+            Some(token) => token.bind_storage(values),
+            None => RetainedStorage::<Vec<T>>::empty(),
+        })
     }
 
     pub fn string(&self, resource: &'static str) -> MeteredString<'session> {

@@ -129,12 +129,8 @@ impl<T> MeteredVec<'_, T> {
         &self.values
     }
 
-    /// Provides mutable element access only for `Copy` values, which cannot own drop-managed
-    /// backing storage.
-    pub fn as_mut_slice(&mut self) -> &mut [T]
-    where
-        T: Copy,
-    {
+    /// Provides mutable element access without permitting changes to the backing capacity.
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
         &mut self.values
     }
 

@@ -94,7 +94,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
 
     pub(crate) fn complete_authoring<E: Copy + crate::FormatFailureEvidenceProducer>(
         &mut self,
-        input: SceneAuthoringBatch<'_, E>,
+        input: SceneAuthoringBatch<'_, '_, '_, E>,
     ) -> ParseResult<()> {
         // Local ownership permits borrowing snapshot bytes while completion mutates the context.
         // The registry keeps its IDs until the parse context is dropped; no borrow enters Scene.

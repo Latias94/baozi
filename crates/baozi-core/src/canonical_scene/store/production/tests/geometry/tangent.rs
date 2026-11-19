@@ -22,7 +22,7 @@ fn checked_writer_rejects_incompatible_mikk_encoding_and_non_tangent_declaration
             schema_id: ExtensionSchemaId::new("test:sign", 1).unwrap(),
         },
     ] {
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -44,7 +44,7 @@ fn checked_writer_rejects_incompatible_mikk_encoding_and_non_tangent_declaration
         ];
         assert!(matches!(
             reject_geometry(
-                GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+                GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                 0
             ),
             GeometryAuthoringSemanticError::TangentConventions {
@@ -53,7 +53,7 @@ fn checked_writer_rejects_incompatible_mikk_encoding_and_non_tangent_declaration
             }
         ));
     }
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -69,7 +69,7 @@ fn checked_writer_rejects_incompatible_mikk_encoding_and_non_tangent_declaration
     )];
     assert!(matches!(
         reject_geometry(
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
             0
         ),
         GeometryAuthoringSemanticError::TangentConventions {
@@ -86,7 +86,7 @@ fn vertex_and_corner_tangents_retain_independent_inline_declarations() {
     };
     let positions = [0.0_f32; 9];
     let tangents = [1.0_f32; 12];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -121,7 +121,7 @@ fn vertex_and_corner_tangents_retain_independent_inline_declarations() {
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let retained = build_geometry(
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         0,
     );
     let storage = &retained;
@@ -150,7 +150,7 @@ fn tangent_schema_names_versions_and_mesh_name_presence_are_retained_exactly() {
     let tangents = [-0.0_f64; 12];
     let basis = "test:triangle-basis";
     let encoding = "test:bitangent-sign";
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f64(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -188,7 +188,7 @@ fn tangent_schema_names_versions_and_mesh_name_presence_are_retained_exactly() {
             Presence::Absent => mesh,
             Presence::Present(name) => mesh.with_name(name),
         }];
-        let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+        let input = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
         let construction = measure(input);
         let name_len = match name {
             Presence::Absent => 0,

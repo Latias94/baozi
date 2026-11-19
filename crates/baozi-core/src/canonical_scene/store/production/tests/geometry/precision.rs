@@ -13,7 +13,7 @@ fn explicit_sharing_retains_sparse_native_values_defaults_and_selectors_in_one_o
     let values = [f64::from_bits(1), 1.0e200, -f64::from_bits(1)];
     let default = [-0.0_f64, 0.0, 3.0];
     let custom = |name| AttributeSemantic::Custom(CustomAttributeSemantic::new(name).unwrap());
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::sparse_f64(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -57,9 +57,20 @@ fn explicit_sharing_retains_sparse_native_values_defaults_and_selectors_in_one_o
             GeometryAttributeLocalId::new(4),
         ),
     ];
-    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
-    assert_eq!(measure(input).semantic_cell_count(), 2 * (7 + 5 + 5) + 24);
-    let geometry = build_geometry(input, 0);
+    assert_eq!(
+        measure(GeometryAuthoringBatch::new(
+            &meshes,
+            &primitives,
+            &mut attributes,
+            &[]
+        ))
+        .semantic_cell_count(),
+        2 * (7 + 5 + 5) + 24
+    );
+    let geometry = build_geometry(
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
+        0,
+    );
     let primitive = &geometry.primitives()[0];
     for definition in [0, 2, 4] {
         let original = primitive.attribute(definition).unwrap().0;
@@ -169,7 +180,7 @@ fn precision_contract_f64_builtins_reject_nonfinite_dense_sparse_and_default_wri
                         &default[..lane_count],
                     )
                 };
-                let attributes = [
+                let mut attributes = [
                     GeometryAttributeAuthoring::f32(
                         AttributeSemantic::Position,
                         AttributeDomain::Vertex,
@@ -181,9 +192,9 @@ fn precision_contract_f64_builtins_reject_nonfinite_dense_sparse_and_default_wri
                 ];
                 let (primitives, attributes, attribute_index) =
                     if semantic == AttributeSemantic::Position {
-                        (&one_attribute, &attributes[1..], 0)
+                        (&one_attribute, &mut attributes[1..], 0)
                     } else {
-                        (&two_attributes, &attributes[..], 1)
+                        (&two_attributes, &mut attributes[..], 1)
                     };
                 let scalar_index = if location == 2 {
                     2 * lane_count - 1
@@ -229,7 +240,7 @@ fn precision_contract_f64_admission_keeps_builtin_lanes_and_domains() {
         (AttributeSemantic::SmoothingGroup, AttributeDomain::Face, 1),
     ] {
         for sparse in [false, true] {
-            let attributes = [if sparse {
+            let mut attributes = [if sparse {
                 GeometryAttributeAuthoring::sparse_f64(
                     semantic.clone(),
                     domain,
@@ -249,7 +260,7 @@ fn precision_contract_f64_admission_keeps_builtin_lanes_and_domains() {
             }];
             assert!(matches!(
                 reject_geometry(
-                    GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+                    GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                     0
                 ),
                 GeometryAuthoringSemanticError::AttributeSchema { attribute: 0 }
@@ -281,7 +292,7 @@ fn precision_contract_sparse_f64_checks_indices_tuple_shapes_and_domain_cardinal
             6 => (2, &[0], &values[..3], &default),
             _ => unreachable!(),
         };
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -300,7 +311,7 @@ fn precision_contract_sparse_f64_checks_indices_tuple_shapes_and_domain_cardinal
             ),
         ];
         let error = reject_geometry(
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
             0,
         );
         match case {
@@ -364,7 +375,7 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
     let u32_values = [0, 16_777_217, u32::MAX];
     let i32_values = [i32::MIN, -1, i32::MAX];
     let name = |value| AttributeSemantic::Custom(CustomAttributeSemantic::new(value).unwrap());
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f64(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -426,7 +437,7 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let retained = build_geometry(
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         0,
     );
     let storage = &retained;
@@ -577,7 +588,7 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
         AuthoringRange::new(0, 1),
     )];
     for count in [0, u32::MAX] {
-        let attributes = [GeometryAttributeAuthoring::sparse_f64(
+        let mut attributes = [GeometryAttributeAuthoring::sparse_f64(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
             3,
@@ -586,7 +597,7 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
             &[],
             &default,
         )];
-        let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+        let input = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
         let construction = measure(input);
         assert_eq!(construction.semantic_cell_count(), 3);
         let mut operation = fixture_operation();
@@ -635,7 +646,7 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
         drop(retained);
         for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let invalid_default = [default[0], default[1], invalid];
-            let attributes = [GeometryAttributeAuthoring::sparse_f64(
+            let mut attributes = [GeometryAttributeAuthoring::sparse_f64(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
                 3,
@@ -648,7 +659,7 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
                 reject_nonfinite_geometry(GeometryAuthoringBatch::new(
                     &meshes,
                     &primitives,
-                    &attributes,
+                    &mut attributes,
                     &[]
                 )),
                 (0, 2)

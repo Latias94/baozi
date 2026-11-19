@@ -449,7 +449,7 @@ fn parse(context: &mut ParseContext<'_, '_>, options: &ExternalOptions) -> Parse
         Presence::Absent,
         Presence::Absent,
     )];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f64_source(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -488,7 +488,7 @@ fn parse(context: &mut ParseContext<'_, '_>, options: &ExternalOptions) -> Parse
     .expect("fixed material semantics")];
     context.submit(
         StaticSceneBuilder::new(Presence::Present(&roots), &nodes)
-            .with_geometry(&meshes, &primitives, &attributes, &instances)
+            .with_geometry(&meshes, &primitives, &mut attributes, &instances)
             .with_appearance(
                 appearance.images.as_slice(),
                 &samplers,

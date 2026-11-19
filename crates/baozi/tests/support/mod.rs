@@ -71,7 +71,7 @@ pub(crate) fn submit_point_geometry_scene(scope: &mut ParseContext<'_, '_>) -> P
         Presence::Absent,
     )];
     let positions = [0.0_f32, 0.0, 0.0];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -101,7 +101,12 @@ pub(crate) fn submit_point_geometry_scene(scope: &mut ParseContext<'_, '_>) -> P
         SpatialAuthoringBatch::new(&scene_space, &[], &[]),
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         AppearanceAuthoringBatch::empty(),
-        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &attributes, &mesh_instances),
+        GeometryAuthoringBatch::new(
+            &logical_meshes,
+            &primitives,
+            &mut attributes,
+            &mesh_instances,
+        ),
         DeformationAuthoringBatch::new(
             &[],
             &[],

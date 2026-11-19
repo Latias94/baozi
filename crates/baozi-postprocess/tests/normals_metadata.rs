@@ -215,7 +215,7 @@ impl Format for MetadataImporter {
             ProfileOwner::Scene,
             SourceIdentityLocalId::new(0),
         )];
-        let attributes: Vec<_> = attributes
+        let mut attributes: Vec<_> = attributes
             .into_iter()
             .enumerate()
             .map(|(index, attribute)| {
@@ -318,7 +318,7 @@ impl Format for MetadataImporter {
             SpatialAuthoringBatch::new(&space, &[], &[]),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
             AppearanceAuthoringBatch::empty(),
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
             DeformationAuthoringBatch::new(
                 &[],
                 &[],

@@ -103,7 +103,7 @@ fn publish_scene(
         crate::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, 1),
     )];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -120,7 +120,7 @@ fn publish_scene(
     let geometry = if instances.is_empty() {
         GeometryAuthoringBatch::empty()
     } else {
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances)
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances)
     };
     let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
     let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[])];

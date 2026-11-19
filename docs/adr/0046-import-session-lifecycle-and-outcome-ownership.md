@@ -233,7 +233,7 @@ enter the terminal result.
 
 ### Candidate Submission and Scene Activation
 
-`ParseContext::submit(StaticSceneBuilder<'_>)` and `submit_complete(SceneAuthoringBatch<'_>)` return
+`ParseContext::submit(StaticSceneBuilder)` and `submit_complete(SceneAuthoringBatch)` return
 `ParseResult<()>`. Both inputs pass through one authoring completion path before canonical
 construction. Missing deformation tables align with geometry; actual document/resource identities
 and direct source origins supply present source facts without an all-owner coverage or digest proof.
@@ -242,6 +242,12 @@ Metadata, deformation and animation compose over the same data-only tables. Auth
 are admitted by host writers before synchronous construction borrows the original operation.
 Complex scenes stage owned payloads and descriptor tables in outer locals, then borrow those tables
 for the final batch. No self-referential prepared object or second canonical model is required.
+The attribute-row table is lent exclusively; completed compatible F32 buffers can transfer their
+original ordinary storage owner at the final checked write. Ending the loan does not destroy
+unvisited owned fields. The producer releases those fields and remaining scratch before parser
+return and original-operation completion. The aggregate and builder are non-Copy; borrowed-only
+reuse constructs a new exclusive request. Local completed resources shorten their common-domain
+borrow independently of the attribute-row and source lifetimes.
 
 Numerical sources may decode from stable bytes during submission instead of staging complete
 value arrays. Their Copy error type implements `FormatFailureEvidenceProducer`, with Infallible

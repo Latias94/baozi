@@ -1013,7 +1013,7 @@ impl Format for FieldImporter {
             return context.submit(
                 StaticSceneBuilder::new(Presence::Present(&[]), &[])
                     .with_scene_space(&SceneSpace::STANDARD_TARGET)
-                    .with_geometry(&meshes, &primitives, &attributes, &[]),
+                    .with_geometry(&meshes, &primitives, &mut attributes, &[]),
             );
         };
 
@@ -1072,7 +1072,7 @@ impl Format for FieldImporter {
             SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &[], &[]),
             NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
             AppearanceAuthoringBatch::empty(),
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
             DeformationAuthoringBatch::new(&[], &definitions, &logical_morphs, &deformation, &[]),
             AnimationAuthoringBatch::empty(),
             ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty())

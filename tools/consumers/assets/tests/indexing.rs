@@ -436,7 +436,7 @@ mod color_domains {
             } else {
                 &colors[..]
             };
-            let attributes = [
+            let mut attributes = [
                 GeometryAttributeAuthoring::f32(
                     AttributeSemantic::Position,
                     AttributeDomain::Vertex,
@@ -498,7 +498,7 @@ mod color_domains {
             scope.submit(
                 StaticSceneBuilder::new(Presence::Present(&roots), &nodes)
                     .with_scene_space(&SceneSpace::STANDARD_TARGET)
-                    .with_geometry(&meshes, &primitives, &attributes, &instances),
+                    .with_geometry(&meshes, &primitives, &mut attributes, &instances),
             )
         }
     }

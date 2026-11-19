@@ -228,7 +228,7 @@ impl GltfSourceEncoder {
 }
 
 fn encode_gltf_source(
-    input: SceneAuthoringBatch<'_>,
+    input: &SceneAuthoringBatch<'_, '_, '_>,
     source_images: &[GltfSourceImage<'_>],
 ) -> Vec<u8> {
     fn encode_f32_slice(encoder: &mut GltfSourceEncoder, values: &[f32]) {
@@ -709,25 +709,25 @@ fn encode_gltf_source(
                 source_indices,
             } => {
                 encoder.u8(0);
-                encoder.u8(lanes);
+                encoder.u8(*lanes);
                 encode_f32_slice(encoder, source_values);
-                encoder.presence(source_indices, |encoder, indices| {
+                encoder.presence(*source_indices, |encoder, indices| {
                     encode_u32_slice(encoder, indices);
                 });
             }
             GeometryAttributePayloadAuthoring::DenseF64 { lanes, values } => {
                 encoder.u8(6);
-                encoder.u8(lanes);
+                encoder.u8(*lanes);
                 encode_f64_slice(encoder, values);
             }
             GeometryAttributePayloadAuthoring::DenseU32 { lanes, values } => {
                 encoder.u8(1);
-                encoder.u8(lanes);
+                encoder.u8(*lanes);
                 encode_u32_slice(encoder, values);
             }
             GeometryAttributePayloadAuthoring::DenseI32 { lanes, values } => {
                 encoder.u8(4);
-                encoder.u8(lanes);
+                encoder.u8(*lanes);
                 encode_i32_slice(encoder, values);
             }
             GeometryAttributePayloadAuthoring::SourceF32 { .. }
@@ -735,6 +735,10 @@ fn encode_gltf_source(
             | GeometryAttributePayloadAuthoring::SourceU32 { .. }
             | GeometryAttributePayloadAuthoring::SourceI32 { .. } => {
                 panic!("the wire fixture encodes borrowed slices; sources run only in checked construction")
+            }
+            GeometryAttributePayloadAuthoring::OwnedF32 { .. }
+            | GeometryAttributePayloadAuthoring::OwnedF32x3 { .. } => {
+                panic!("the wire fixture encodes borrowed definitions; owned fields run only in checked construction")
             }
             GeometryAttributePayloadAuthoring::Reference(..) => {
                 panic!("the wire fixture encodes numeric definitions; references run only in checked construction")
@@ -747,8 +751,8 @@ fn encode_gltf_source(
                 default,
             } => {
                 encoder.u8(2);
-                encoder.u8(lanes);
-                encoder.u32(logical_count);
+                encoder.u8(*lanes);
+                encoder.u32(*logical_count);
                 encode_u32_slice(encoder, indices);
                 encode_f32_slice(encoder, values);
                 encode_f32_slice(encoder, default);
@@ -761,8 +765,8 @@ fn encode_gltf_source(
                 default,
             } => {
                 encoder.u8(3);
-                encoder.u8(lanes);
-                encoder.u32(logical_count);
+                encoder.u8(*lanes);
+                encoder.u32(*logical_count);
                 encode_u32_slice(encoder, indices);
                 encode_u32_slice(encoder, values);
                 encode_u32_slice(encoder, default);
@@ -775,8 +779,8 @@ fn encode_gltf_source(
                 default,
             } => {
                 encoder.u8(7);
-                encoder.u8(lanes);
-                encoder.u32(logical_count);
+                encoder.u8(*lanes);
+                encoder.u32(*logical_count);
                 encode_u32_slice(encoder, indices);
                 encode_f64_slice(encoder, values);
                 encode_f64_slice(encoder, default);
@@ -789,8 +793,8 @@ fn encode_gltf_source(
                 default,
             } => {
                 encoder.u8(5);
-                encoder.u8(lanes);
-                encoder.u32(logical_count);
+                encoder.u8(*lanes);
+                encoder.u32(*logical_count);
                 encode_u32_slice(encoder, indices);
                 encode_i32_slice(encoder, values);
                 encode_i32_slice(encoder, default);
@@ -916,7 +920,7 @@ fn encode_gltf_source(
 fn with_gltf_capability_input<R>(
     scope: GltfCapabilityScope,
     mutation: GltfCapabilityMutation,
-    use_input: impl FnOnce(SceneAuthoringBatch<'_>, &[GltfSourceImage<'_>]) -> R,
+    use_input: impl FnOnce(SceneAuthoringBatch<'_, '_, '_>, &[GltfSourceImage<'_>]) -> R,
 ) -> R {
     let node_zero_transform = if mutation == GltfCapabilityMutation::NodeTranslation {
         AuthoredTransform::try_trs(
@@ -1166,7 +1170,7 @@ fn with_gltf_capability_input<R>(
     let texture_only_appearance =
         AppearanceAuthoringBatch::new(&images, &samplers, &textures, &[], &[]);
 
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -1237,7 +1241,7 @@ fn with_gltf_capability_input<R>(
     let geometry = GeometryAuthoringBatch::new(
         &logical_meshes,
         &primitives,
-        &attributes,
+        &mut attributes,
         &geometry_instances,
     );
 
@@ -1518,7 +1522,7 @@ fn with_gltf_capability_input<R>(
         spatial,
         node_batch,
         appearance,
-        geometry,
+        &geometry,
         deformation,
         animations,
     );
@@ -1539,7 +1543,7 @@ fn with_gltf_capability_input<R>(
 fn with_gltf_scene_input<R>(
     scope: GltfCapabilityScope,
     mutation: GltfCapabilityMutation,
-    use_input: impl FnOnce(SceneAuthoringBatch<'_>) -> R,
+    use_input: impl FnOnce(SceneAuthoringBatch<'_, '_, '_>) -> R,
 ) -> R {
     with_gltf_capability_input(scope, mutation, |input, _| use_input(input))
 }
@@ -1555,7 +1559,7 @@ fn build_gltf_scene_with_generation_source(
 }
 
 fn build_gltf_scene_input_with_generation_source(
-    input: SceneAuthoringBatch<'_>,
+    input: SceneAuthoringBatch<'_, '_, '_>,
     scope: GltfCapabilityScope,
     mutation: GltfCapabilityMutation,
     reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
@@ -1597,7 +1601,7 @@ pub(in crate::canonical_scene::store) fn collect_gltf_capability_vectors_for_pro
 -> GltfCapabilityVectorObservations {
     fn observe(mutation: GltfCapabilityMutation) -> (Vec<u8>, [u8; 32]) {
         with_gltf_capability_input(GltfCapabilityScope::All, mutation, |input, images| {
-            let source_vector = encode_gltf_source(input, images);
+            let source_vector = encode_gltf_source(&input, images);
             let parts = build_gltf_scene_input_with_generation_source(
                 input,
                 GltfCapabilityScope::All,
@@ -2710,22 +2714,28 @@ fn full_gltf_invocation_byte_limit_preserves_generation_until_success() {
             drop(baseline);
             for maximum in [peak - 1, peak] {
                 let generations = AtomicU64::new(0);
-                let terminal = NodeSceneTestTransaction::try_new(
-                    SceneConstructionLimits {
-                        operation_live_bytes: maximum,
-                        dimension_live_bytes: maximum,
-                        ..test_limits()
+                let terminal = with_gltf_scene_input(
+                    GltfCapabilityScope::All,
+                    GltfCapabilityMutation::Baseline,
+                    |input| {
+                        NodeSceneTestTransaction::try_new(
+                            SceneConstructionLimits {
+                                operation_live_bytes: maximum,
+                                dimension_live_bytes: maximum,
+                                ..test_limits()
+                            },
+                            input,
+                            SceneValidationLimits::default(),
+                        )
+                        .unwrap()
+                        .finish_draft()
+                        .unwrap()
+                        .complete_with_generation_source_for_test(|| {
+                            SceneGenerationId::reserve_from(&generations)
+                        })
+                        .unwrap()
                     },
-                    input,
-                    SceneValidationLimits::default(),
-                )
-                .unwrap()
-                .finish_draft()
-                .unwrap()
-                .complete_with_generation_source_for_test(|| {
-                    SceneGenerationId::reserve_from(&generations)
-                })
-                .unwrap();
+                );
                 match terminal {
                     NodeSceneConstructionTerminal::Success(parts) => {
                         assert_eq!(maximum, peak);

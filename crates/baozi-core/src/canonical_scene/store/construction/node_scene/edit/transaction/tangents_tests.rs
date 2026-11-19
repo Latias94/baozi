@@ -87,7 +87,7 @@ fn precision_source(
         AuthoringRange::new(0, attributes.len() as u32),
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
     let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
     let deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[])];
     let deformation = DeformationAuthoringBatch::new(&[], &[], &logical_morphs, &deformations, &[]);
@@ -98,7 +98,7 @@ fn precision_source(
         spatial,
         single_trs_batch(),
         appearance,
-        geometry,
+        &geometry,
         deformation,
         animation,
     );

@@ -108,7 +108,7 @@ impl Format for PrecisionImporter {
                 &self.0.positions[3],
             ),
         };
-        let attributes = [
+        let mut attributes = [
             position,
             GeometryAttributeAuthoring::sparse_f64(
                 AttributeSemantic::Texcoord(0),
@@ -131,7 +131,7 @@ impl Format for PrecisionImporter {
         context.submit(
             StaticSceneBuilder::new(Presence::Present(&[]), &[])
                 .with_scene_space(&SceneSpace::STANDARD_TARGET)
-                .with_geometry(&meshes, &primitives, &attributes, &[]),
+                .with_geometry(&meshes, &primitives, &mut attributes, &[]),
         )
     }
 }

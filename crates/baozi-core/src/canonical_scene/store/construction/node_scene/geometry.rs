@@ -14,7 +14,7 @@ use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeE
 
 pub(super) fn retain_geometry<O, PP, U, D, E: Copy>(
     execution: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    construction: GeometryConstruction<'_, E>,
+    construction: GeometryConstruction<'_, '_, E>,
     authored_node_count: usize,
 ) -> Result<GeometryStorage, StoreOutputStorageBuildError<GeometryConstructionRejection<E>, D>>
 where

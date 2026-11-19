@@ -48,15 +48,15 @@ fn execution_plan(
 }
 
 #[must_use = "the admitted Scene input must be materialized or deliberately dropped"]
-pub(in crate::canonical_scene::store) struct NodeSceneTestTransaction<'input> {
+pub(in crate::canonical_scene::store) struct NodeSceneTestTransaction<'common, 'geometry, 'source> {
     operation: SceneDirectOperation,
-    construction: NodeSceneConstruction<'input>,
+    construction: NodeSceneConstruction<'common, 'geometry, 'source>,
 }
 
-impl<'input> NodeSceneTestTransaction<'input> {
+impl<'common, 'geometry, 'source> NodeSceneTestTransaction<'common, 'geometry, 'source> {
     pub(in crate::canonical_scene::store) fn try_new(
         limits: SceneConstructionLimits,
-        input: SceneAuthoringBatch<'input>,
+        input: SceneAuthoringBatch<'common, 'geometry, 'source>,
         validation_limits: SceneValidationLimits,
     ) -> Result<Self, SceneConstructionStartError> {
         Self::with_control(
@@ -70,7 +70,7 @@ impl<'input> NodeSceneTestTransaction<'input> {
     fn with_control(
         limits: SceneConstructionLimits,
         control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
-        input: SceneAuthoringBatch<'input>,
+        input: SceneAuthoringBatch<'common, 'geometry, 'source>,
         validation_limits: SceneValidationLimits,
     ) -> Result<Self, SceneConstructionStartError> {
         let construction = NodeSceneConstruction::try_new(input, validation_limits)?;
@@ -84,7 +84,7 @@ impl<'input> NodeSceneTestTransaction<'input> {
 
     pub(in crate::canonical_scene::store) fn with_cancellation(
         limits: SceneConstructionLimits,
-        input: SceneAuthoringBatch<'input>,
+        input: SceneAuthoringBatch<'common, 'geometry, 'source>,
         validation_limits: SceneValidationLimits,
         cancellation: impl baozi_operation::CancellationSignal,
     ) -> Result<Self, SceneConstructionStartError> {

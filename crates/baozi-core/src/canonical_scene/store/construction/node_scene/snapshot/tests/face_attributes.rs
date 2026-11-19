@@ -4,7 +4,7 @@ use crate::{AttributeData, AttributeElement, AttributeSemanticRef, ValidatedScen
 fn build_face_scene(key: &str, z: f32) -> NodeSceneSuccessParts {
     let positions = [0.0_f32; 18];
     let normals = [-0.0_f32, 0.0, z, 0.0, -0.0, -4.0];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -36,7 +36,7 @@ fn build_face_scene(key: &str, z: f32) -> NodeSceneSuccessParts {
     build_scene_with_geometry(
         &[],
         &[],
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
     )
 }
 
@@ -107,7 +107,7 @@ fn color_scene(
     } else {
         GeometryAttributeAuthoring::f64(AttributeSemantic::Color(0), domain, lanes, &values)
     };
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -127,7 +127,7 @@ fn color_scene(
     build_scene_with_geometry(
         &[],
         &[],
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
     )
 }
 

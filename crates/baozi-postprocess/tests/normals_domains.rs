@@ -283,7 +283,7 @@ impl Format for DomainImporter {
             MultipleFields::Normals => (AttributeSemantic::Normal, 3, normal.as_slice()),
             MultipleFields::Tangents => (AttributeSemantic::Tangent, 4, tangent.as_slice()),
         };
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -317,7 +317,7 @@ impl Format for DomainImporter {
             StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
                 &meshes,
                 &primitives,
-                &attributes,
+                &mut attributes,
                 &[],
             ),
         )

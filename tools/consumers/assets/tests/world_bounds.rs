@@ -113,7 +113,7 @@ impl Format for WorldBoundsFixture {
             .with_name("second"),
         ];
         let roots = [root];
-        let attributes = [GeometryAttributeAuthoring::f32(
+        let mut attributes = [GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
             3,
@@ -139,7 +139,7 @@ impl Format for WorldBoundsFixture {
         scope.submit(
             baozi_import::authoring::StaticSceneBuilder::new(Presence::Present(&roots), &nodes)
                 .with_scene_space(&space)
-                .with_geometry(&meshes, &primitives, &attributes, &instances),
+                .with_geometry(&meshes, &primitives, &mut attributes, &instances),
         )
     }
 }

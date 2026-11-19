@@ -83,7 +83,7 @@ impl Format for SourceFixture {
         let tangents = [
             1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0,
         ];
-        let attributes: [_; 6] = std::array::from_fn(|index| {
+        let mut attributes: [_; 6] = std::array::from_fn(|index| {
             let (semantic, lanes, values): (_, _, &[f32]) = match index % 3 {
                 0 => (AttributeSemantic::Position, 3, &positions),
                 1 => (AttributeSemantic::Normal, 3, &normals),
@@ -180,7 +180,7 @@ impl Format for SourceFixture {
             SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &[], &[]),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
             AppearanceAuthoringBatch::empty(),
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
             DeformationAuthoringBatch::new(&[], &[], &logical_morphs, &deformations, &[]),
             AnimationAuthoringBatch::empty(),
             ProfileAuthoringBatch::new(

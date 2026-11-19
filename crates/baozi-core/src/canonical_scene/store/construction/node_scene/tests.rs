@@ -118,7 +118,7 @@ pub(super) fn profile_fixture<E>(
     _spatial: SpatialAuthoringBatch<'_>,
     _nodes: NodeAuthoringBatch<'_>,
     _appearance: AppearanceAuthoringBatch<'_>,
-    _geometry: GeometryAuthoringBatch<'_, E>,
+    _geometry: &GeometryAuthoringBatch<'_, '_, E>,
     _deformation: DeformationAuthoringBatch<'_>,
     _animation: AnimationAuthoringBatch<'_>,
 ) -> ProfileFixture {
@@ -532,7 +532,7 @@ fn many_primitives_materialize_with_primitive_local_fields() {
     let nodes = [];
     let position = [0.0_f32, 0.0, 0.0];
     let index = [0_u32];
-    let attributes = (0..PRIMITIVE_COUNT)
+    let mut attributes = (0..PRIMITIVE_COUNT)
         .map(|_| {
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
@@ -572,7 +572,7 @@ fn many_primitives_materialize_with_primitive_local_fields() {
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let node_batch = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
     let appearance = AppearanceAuthoringBatch::empty();
-    let geometry = GeometryAuthoringBatch::new(&logical_meshes, &primitives, &attributes, &[]);
+    let geometry = GeometryAuthoringBatch::new(&logical_meshes, &primitives, &mut attributes, &[]);
     let deformation =
         DeformationAuthoringBatch::new(&[], &[], &logical_morphs, &primitive_deformations, &[]);
     let animations = AnimationAuthoringBatch::empty();
@@ -580,7 +580,7 @@ fn many_primitives_materialize_with_primitive_local_fields() {
         spatial,
         node_batch,
         appearance,
-        geometry,
+        &geometry,
         deformation,
         animations,
     );
@@ -666,7 +666,7 @@ fn published_primitive_id_order_matches_logical_enumeration_across_in_place_edit
         [31.0, 0.0, 0.0, 131.0, 0.0, 0.0],
         [32.0, 0.0, 0.0, 132.0, 0.0, 0.0],
     ];
-    let attributes = position_values
+    let mut attributes = position_values
         .iter()
         .enumerate()
         .map(|(index, values)| {
@@ -718,7 +718,7 @@ fn published_primitive_id_order_matches_logical_enumeration_across_in_place_edit
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let nodes = single_trs_batch();
     let appearance = AppearanceAuthoringBatch::empty();
-    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances);
+    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances);
     let deformation = DeformationAuthoringBatch::new(
         &[],
         &[],
@@ -727,7 +727,14 @@ fn published_primitive_id_order_matches_logical_enumeration_across_in_place_edit
         &instance_deformations,
     );
     let animation = AnimationAuthoringBatch::empty();
-    let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
+    let profile = profile_fixture(
+        spatial,
+        nodes,
+        appearance,
+        &geometry,
+        deformation,
+        animation,
+    );
     let parts = successful_parts(
         NodeSceneTestTransaction::try_new(
             test_limits(),
@@ -975,7 +982,7 @@ fn cancelled_authoring_preserves_control_as_the_terminal_first_cause() {
 }
 
 fn assert_nonfinite_geometry_rejection(
-    attributes: &[GeometryAttributeAuthoring<'_>],
+    attributes: &mut [GeometryAttributeAuthoring<'_>],
     attribute: usize,
     scalar: usize,
 ) {
@@ -1001,7 +1008,7 @@ fn assert_nonfinite_geometry_rejection(
         spatial,
         node_batch,
         appearance,
-        geometry,
+        &geometry,
         deformation,
         animations,
     );
@@ -1059,14 +1066,14 @@ fn assert_nonfinite_geometry_rejection(
 #[test]
 fn nonfinite_geometry_input_is_an_authoring_rejected_scene() {
     let positions = [0.0_f32, f32::NAN, 0.0];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
         &positions,
         Presence::Absent,
     )];
-    assert_nonfinite_geometry_rejection(&attributes, 0, 1);
+    assert_nonfinite_geometry_rejection(&mut attributes, 0, 1);
 }
 
 #[test]
@@ -1075,7 +1082,7 @@ fn nonfinite_sparse_default_rejection_retains_source_coordinates_and_releases_pa
         let positions = [0.0_f32; 3];
         let prefix = [16_777_217.0_f64, -0.0, f64::from_bits(1)];
         let default = [1.0_f64, f64::INFINITY, 0.0];
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -1101,7 +1108,7 @@ fn nonfinite_sparse_default_rejection_retains_source_coordinates_and_releases_pa
                 &default,
             ),
         ];
-        assert_nonfinite_geometry_rejection(&attributes, 2, 1);
+        assert_nonfinite_geometry_rejection(&mut attributes, 2, 1);
     }
 }
 

@@ -773,7 +773,7 @@ impl baozi_import::Format for DirectGeometry {
         };
         let semantic = AttributeSemantic::Position;
         let domain = AttributeDomain::Vertex;
-        let positions = [match self.positions {
+        let mut positions = [match self.positions {
             AttributeData::DenseF32 { lanes, values } => {
                 GeometryAttributeAuthoring::f32(semantic, domain, lanes, values, Presence::Absent)
             }
@@ -822,7 +822,7 @@ impl baozi_import::Format for DirectGeometry {
         context.submit(
             StaticSceneBuilder::new(Presence::Present(&[]), &[])
                 .with_scene_space(&baozi_core::SceneSpace::STANDARD_TARGET)
-                .with_geometry(&meshes, &primitives, &positions, &[]),
+                .with_geometry(&meshes, &primitives, &mut positions, &[]),
         )
     }
 }

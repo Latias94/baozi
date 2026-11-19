@@ -70,6 +70,8 @@ pub(in crate::canonical_scene::store) enum GeometryAuthoringSemanticError {
     UnownedAttributes { unowned: usize },
     #[error("attribute {attribute} shared target {target} must be an earlier direct definition")]
     AttributeReference { attribute: usize, target: u32 },
+    #[error("attribute {attribute} owned backing has already been consumed")]
+    AttributeBackingConsumed { attribute: usize },
     #[error("primitive {primitive} has no POSITION attribute for {vertex_count} vertices")]
     MissingPosition { primitive: usize, vertex_count: u32 },
     #[error("primitive {primitive} attribute {attribute} repeats an earlier canonical key")]

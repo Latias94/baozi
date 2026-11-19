@@ -72,7 +72,9 @@ impl CanonicalAuthoringControl for MeasureControl {
     }
 }
 
-fn measure<'input>(input: GeometryAuthoringBatch<'input>) -> GeometryConstruction<'input> {
+fn measure<'rows, 'input>(
+    input: GeometryAuthoringBatch<'rows, 'input>,
+) -> GeometryConstruction<'rows, 'input> {
     GeometryConstruction::measure(
         input,
         SceneValidationLimits::default(),
@@ -82,7 +84,7 @@ fn measure<'input>(input: GeometryAuthoringBatch<'input>) -> GeometryConstructio
 }
 
 fn build_geometry(
-    input: GeometryAuthoringBatch<'_>,
+    input: GeometryAuthoringBatch<'_, '_>,
     authored_node_count: usize,
 ) -> GeometryStorage {
     let construction = measure(input);
@@ -97,7 +99,7 @@ fn build_geometry(
 }
 
 fn reject_geometry(
-    input: GeometryAuthoringBatch<'_>,
+    input: GeometryAuthoringBatch<'_, '_>,
     authored_node_count: usize,
 ) -> GeometryAuthoringSemanticError {
     let construction = match GeometryConstruction::measure(
@@ -121,7 +123,7 @@ fn reject_geometry(
     }
 }
 
-fn reject_nonfinite_geometry(input: GeometryAuthoringBatch<'_>) -> (usize, usize) {
+fn reject_nonfinite_geometry(input: GeometryAuthoringBatch<'_, '_>) -> (usize, usize) {
     match reject_geometry(input, 0) {
         GeometryAuthoringSemanticError::NonFiniteAttributeValue { attribute, scalar } => {
             (attribute, scalar)
@@ -146,7 +148,7 @@ fn direct_attribute_references_reject_invalid_targets_without_reading_sources() 
         AuthoringRange::new(0, 3),
     )];
     for (consumer, target) in [(0, 0), (0, 1), (0, u32::MAX), (1, 1), (1, 2), (2, 1)] {
-        let attributes = [
+        let mut attributes = [
             if consumer == 0 {
                 GeometryAttributeAuthoring::shared(
                     AttributeSemantic::Position,
@@ -175,7 +177,7 @@ fn direct_attribute_references_reject_invalid_targets_without_reading_sources() 
         ];
         assert!(matches!(
             GeometryConstruction::measure(
-                GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+                GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                 SceneValidationLimits::default(),
                 &mut MeasureControl::default(),
             ),
@@ -201,7 +203,7 @@ fn shared_attributes_keep_the_consumers_schema_and_cardinality() {
         (AttributeSemantic::Tangent, AttributeDomain::Vertex),
         (AttributeSemantic::Color(0), AttributeDomain::Face),
     ] {
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f64(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -211,7 +213,7 @@ fn shared_attributes_keep_the_consumers_schema_and_cardinality() {
             GeometryAttributeAuthoring::shared(semantic, domain, GeometryAttributeLocalId::new(0)),
         ];
         let error = reject_geometry(
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
             0,
         );
         if domain == AttributeDomain::Face {
@@ -252,7 +254,7 @@ fn shared_projected_f32_keeps_the_definitions_projection_checks_on_each_consumer
                 AuthoringRange::new(2, 2),
             ),
         ];
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f64(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -279,7 +281,7 @@ fn shared_projected_f32_keeps_the_definitions_projection_checks_on_each_consumer
             ),
         ];
         let error = reject_geometry(
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
             0,
         );
         if projected_domain == AttributeDomain::Vertex {
@@ -315,7 +317,7 @@ fn sharing_measurement_stays_allocation_free_and_counts_each_logical_payload() {
         crate::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, 2),
     )];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32_source(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -329,10 +331,9 @@ fn sharing_measurement_stays_allocation_free_and_counts_each_logical_payload() {
             GeometryAttributeLocalId::new(0),
         ),
     ];
-    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
     let allocations = allocation_counter::measure(|| {
         let construction = GeometryConstruction::measure(
-            input,
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
             SceneValidationLimits::default().with_max_payload_cells(6),
             &mut MeasureControl::default(),
         )
@@ -343,7 +344,7 @@ fn sharing_measurement_stays_allocation_free_and_counts_each_logical_payload() {
         assert_eq!(construction.semantic_cell_count(), 6);
         assert!(matches!(
             GeometryConstruction::measure(
-                input,
+                GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                 SceneValidationLimits::default().with_max_payload_cells(5),
                 &mut MeasureControl::default(),
             ),
@@ -357,7 +358,7 @@ fn sharing_measurement_stays_allocation_free_and_counts_each_logical_payload() {
         ));
         assert!(matches!(
             GeometryConstruction::measure(
-                input,
+                GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                 SceneValidationLimits::default().with_max_scratch_bytes(0),
                 &mut MeasureControl::default(),
             ),
@@ -392,7 +393,7 @@ fn f64_custom_attributes_reject_nonfinite_at_checked_writes_in_every_primitive_d
     ] {
         for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let values = [1.0, 2.0, invalid];
-            let attributes = [
+            let mut attributes = [
                 GeometryAttributeAuthoring::f32(
                     AttributeSemantic::Position,
                     AttributeDomain::Vertex,
@@ -411,7 +412,7 @@ fn f64_custom_attributes_reject_nonfinite_at_checked_writes_in_every_primitive_d
                 reject_nonfinite_geometry(GeometryAuthoringBatch::new(
                     &meshes,
                     &primitives,
-                    &attributes,
+                    &mut attributes,
                     &[],
                 )),
                 (1, 2)
@@ -441,7 +442,7 @@ fn f64_custom_attributes_enforce_lanes_shape_and_domain_cardinality() {
             AttributeDomain::Corner,
             AttributeDomain::Face,
         ] {
-            let attributes = [
+            let mut attributes = [
                 GeometryAttributeAuthoring::f32(
                     AttributeSemantic::Position,
                     AttributeDomain::Vertex,
@@ -457,7 +458,7 @@ fn f64_custom_attributes_enforce_lanes_shape_and_domain_cardinality() {
                 ),
             ];
             let error = reject_geometry(
-                GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+                GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                 0,
             );
             match lanes {
@@ -525,7 +526,7 @@ fn color_payloads_still_reject_integer_scalar_kinds() {
         ] {
             assert!(matches!(
                 reject_geometry(
-                    GeometryAuthoringBatch::new(&meshes, &primitives, &[attribute], &[]),
+                    GeometryAuthoringBatch::new(&meshes, &primitives, &mut [attribute], &[]),
                     0
                 ),
                 GeometryAuthoringSemanticError::AttributeSchema { attribute: 0 }
@@ -537,7 +538,7 @@ fn color_payloads_still_reject_integer_scalar_kinds() {
 #[test]
 fn malformed_indices_topology_and_projection_are_rejected_at_checked_writes() {
     let positions = [0.0_f32, 0.0, 0.0];
-    let position = [GeometryAttributeAuthoring::f32(
+    let mut position = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -555,7 +556,7 @@ fn malformed_indices_topology_and_projection_are_rejected_at_checked_writes() {
     )];
     assert!(matches!(
         reject_geometry(
-            GeometryAuthoringBatch::new(&mesh, &indexed, &position, &[]),
+            GeometryAuthoringBatch::new(&mesh, &indexed, &mut position, &[]),
             0,
         ),
         GeometryAuthoringSemanticError::VertexIndexOutOfRange {
@@ -574,7 +575,7 @@ fn malformed_indices_topology_and_projection_are_rejected_at_checked_writes() {
     )];
     assert!(matches!(
         reject_geometry(
-            GeometryAuthoringBatch::new(&mesh, &incomplete_triangle, &position, &[]),
+            GeometryAuthoringBatch::new(&mesh, &incomplete_triangle, &mut position, &[]),
             0,
         ),
         GeometryAuthoringSemanticError::ListCornerCount {
@@ -587,7 +588,7 @@ fn malformed_indices_topology_and_projection_are_rejected_at_checked_writes() {
 
     let normal_source = [0.0_f32, 0.0, 1.0];
     let bad_projection = [1_u32];
-    let projected = [
+    let mut projected = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -611,7 +612,7 @@ fn malformed_indices_topology_and_projection_are_rejected_at_checked_writes() {
     )];
     assert!(matches!(
         reject_geometry(
-            GeometryAuthoringBatch::new(&mesh, &projected_primitive, &projected, &[]),
+            GeometryAuthoringBatch::new(&mesh, &projected_primitive, &mut projected, &[]),
             0,
         ),
         GeometryAuthoringSemanticError::SourceProjectionOutOfRange {
@@ -641,7 +642,7 @@ fn ordinary_f32_dense_sparse_values_and_defaults_reject_at_checked_writes() {
             } else {
                 default[0] = invalid;
             }
-            let attributes = [match location {
+            let mut attributes = [match location {
                 0 => GeometryAttributeAuthoring::f32(
                     AttributeSemantic::Position,
                     AttributeDomain::Vertex,
@@ -672,7 +673,7 @@ fn ordinary_f32_dense_sparse_values_and_defaults_reject_at_checked_writes() {
                 reject_nonfinite_geometry(GeometryAuthoringBatch::new(
                     &mesh,
                     &points,
-                    &attributes,
+                    &mut attributes,
                     &[],
                 )),
                 (0, if location == 2 { values.len() } else { 0 })
@@ -694,7 +695,7 @@ fn sparse_shape_order_and_defaults_are_rejected_before_publication() {
     let sparse_indices = [0_u32];
     let sparse_values = [1.0_f32, 0.5, 0.25];
     let short_default = [0.0_f32, 0.0];
-    let short_default_attributes = [
+    let mut short_default_attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -714,7 +715,7 @@ fn sparse_shape_order_and_defaults_are_rejected_before_publication() {
     ];
     assert!(matches!(
         reject_geometry(
-            GeometryAuthoringBatch::new(&mesh, &primitive, &short_default_attributes, &[]),
+            GeometryAuthoringBatch::new(&mesh, &primitive, &mut short_default_attributes, &[]),
             0,
         ),
         GeometryAuthoringSemanticError::SparseDefaultShape {
@@ -727,7 +728,7 @@ fn sparse_shape_order_and_defaults_are_rejected_before_publication() {
     let duplicate_indices = [0_u32, 0];
     let duplicate_values = [1.0_f32, 0.5, 0.25, 0.25, 0.5, 1.0];
     let sparse_default = [0.0_f32, 0.0, 0.0];
-    let duplicate_attributes = [
+    let mut duplicate_attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -747,7 +748,7 @@ fn sparse_shape_order_and_defaults_are_rejected_before_publication() {
     ];
     assert!(matches!(
         reject_geometry(
-            GeometryAuthoringBatch::new(&mesh, &primitive, &duplicate_attributes, &[]),
+            GeometryAuthoringBatch::new(&mesh, &primitive, &mut duplicate_attributes, &[]),
             0,
         ),
         GeometryAuthoringSemanticError::SparseIndexOrder {
@@ -801,13 +802,13 @@ fn measure_counts_only_descriptor_lengths_and_write_checks_original_float_values
         crate::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, 1),
     )];
-    let attributes = [GeometryAttributeAuthoring::f64(
+    let mut attributes = [GeometryAttributeAuthoring::f64(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
         &[1.0, f64::NAN, 2.0],
     )];
-    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
     let mut measured = MeasureControl::default();
     let construction =
         GeometryConstruction::measure(input, SceneValidationLimits::default(), &mut measured)
@@ -836,7 +837,7 @@ fn obj_projection_retains_shared_vertices_and_exact_field_and_corner_values() {
     let indices = [0, 1, 2, 0, 2, 1];
     let normals = [0.0, -0.0, 1.0, 0.0, 0.0, -1.0];
     let uv = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.5];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -877,7 +878,7 @@ fn obj_projection_retains_shared_vertices_and_exact_field_and_corner_values() {
         LogicalMeshLocalId::new(0),
     )];
     let retained = build_geometry(
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
         3,
     );
     let storage = &retained;
@@ -980,7 +981,7 @@ fn complete_projected_source_rejects_discarded_nan_before_selector_lookup() {
         let mut source = [0.0_f32; 258];
         source[scalar] = f32::NAN;
         for projection in [[0, 0, 0], [86, 86, 86]] {
-            let attributes = [
+            let mut attributes = [
                 GeometryAttributeAuthoring::f32(
                     AttributeSemantic::Position,
                     AttributeDomain::Vertex,
@@ -1000,7 +1001,7 @@ fn complete_projected_source_rejects_discarded_nan_before_selector_lookup() {
                 reject_nonfinite_geometry(GeometryAuthoringBatch::new(
                     &meshes,
                     &primitives,
-                    &attributes,
+                    &mut attributes,
                     &[]
                 )),
                 (1, scalar)
@@ -1021,7 +1022,7 @@ fn present_empty_projection_qualifies_every_source_scalar_and_retains_no_scalars
     for scalar in [0, 31, 32, 64, 257] {
         let mut source = [0.0_f32; 258];
         source[scalar] = f32::NEG_INFINITY;
-        let attributes = [GeometryAttributeAuthoring::f32(
+        let mut attributes = [GeometryAttributeAuthoring::f32(
             AttributeSemantic::Normal,
             AttributeDomain::Corner,
             3,
@@ -1032,21 +1033,21 @@ fn present_empty_projection_qualifies_every_source_scalar_and_retains_no_scalars
             reject_nonfinite_geometry(GeometryAuthoringBatch::new(
                 &meshes,
                 &primitives,
-                &attributes,
+                &mut attributes,
                 &[]
             )),
             (0, scalar)
         );
     }
     let source = [1.0_f32; 258];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Normal,
         AttributeDomain::Corner,
         3,
         &source,
         Presence::Present(&[]),
     )];
-    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
     let construction = measure(input);
     assert_eq!(construction.semantic_cell_count(), 0);
     let mut operation = fixture_operation();
@@ -1092,7 +1093,7 @@ fn capacity_limits_cover_names_and_complete_projection() {
         crate::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, 2),
     )];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -1108,8 +1109,12 @@ fn capacity_limits_cover_names_and_complete_projection() {
             Presence::Present(&[100, 0, 100]),
         ),
     ];
-    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
-    let construction = measure(input);
+    let construction = measure(GeometryAuthoringBatch::new(
+        &meshes,
+        &primitives,
+        &mut attributes,
+        &[],
+    ));
     assert_eq!(construction.entity_count(), 4);
     assert_eq!(
         (construction.edge_count(), construction.reference_count()),
@@ -1123,7 +1128,12 @@ fn capacity_limits_cover_names_and_complete_projection() {
         .with_max_payload_cells(cells)
         .with_max_scratch_bytes(0);
     let mut measured = MeasureControl::default();
-    let construction = GeometryConstruction::measure(input, limits, &mut measured).unwrap();
+    let construction = GeometryConstruction::measure(
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
+        limits,
+        &mut measured,
+    )
+    .unwrap();
     let mut operation = fixture_operation();
     let storage = operation
         .with_output_execution(|execution| {
@@ -1148,7 +1158,7 @@ fn capacity_limits_cover_names_and_complete_projection() {
         ),
     ] {
         assert!(
-            matches!(GeometryConstruction::measure(input, limit, &mut MeasureControl::default()),
+            matches!(GeometryConstruction::measure(GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]), limit, &mut MeasureControl::default()),
             Err(GeometryAuthoringFailure::Semantic(GeometryAuthoringSemanticError::LimitExceeded { limit, .. })) if limit == expected)
         );
     }
@@ -1157,7 +1167,7 @@ fn capacity_limits_cover_names_and_complete_projection() {
 #[test]
 fn actual_indices_keep_later_primitive_and_corner_coordinates() {
     let positions = [0.0_f32; 9];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -1192,7 +1202,7 @@ fn actual_indices_keep_later_primitive_and_corner_coordinates() {
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
     assert!(matches!(
         reject_geometry(
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
             0
         ),
         GeometryAuthoringSemanticError::VertexIndexOutOfRange {
@@ -1207,7 +1217,7 @@ fn actual_indices_keep_later_primitive_and_corner_coordinates() {
 #[test]
 fn absent_and_present_empty_indices_keep_different_draw_cardinalities() {
     let positions = [0.0_f32; 9];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -1239,7 +1249,7 @@ fn absent_and_present_empty_indices_keep_different_draw_cardinalities() {
     ];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
     let retained = build_geometry(
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         0,
     );
     let storage = &retained;
@@ -1256,17 +1266,19 @@ fn direct_node_owners_keep_original_producer_ids_and_defer_destination_relations
         GeometryMeshInstanceAuthoring::new(NodeLocalId::new(1), LogicalMeshLocalId::new(99)),
         GeometryMeshInstanceAuthoring::new(NodeLocalId::new(0), LogicalMeshLocalId::new(0)),
     ];
-    let input = GeometryAuthoringBatch::new(&[], &[], &[], &instances);
-    let retained = build_geometry(input, 2);
+    let retained = build_geometry(
+        GeometryAuthoringBatch::new(&[], &[], &mut [], &instances),
+        2,
+    );
     let storage = &retained;
     assert_eq!(storage.mesh_instances()[0].owner_node.0, 2);
     assert_eq!(storage.mesh_instances()[1].owner_node.0, 1);
     assert_eq!(storage.mesh_instances()[0].logical_mesh.0, 99);
     let mut operation = fixture_operation();
     assert!(matches!(
-        operation
-            .with_output_execution(|execution| execution
-                .with_output_storage(|storage| measure(input).retain(storage, 1))),
+        operation.with_output_execution(|execution| execution.with_output_storage(|storage| {
+            measure(GeometryAuthoringBatch::new(&[], &[], &mut [], &instances)).retain(storage, 1)
+        })),
         Err(StoreOutputStorageBuildError::Rejected(
             GeometryConstructionRejection::Semantic(
                 GeometryAuthoringSemanticError::InstanceOwnerOutOfRange {
@@ -1282,7 +1294,7 @@ fn direct_node_owners_keep_original_producer_ids_and_defer_destination_relations
 #[test]
 fn missing_position_reconstructs_attempted_vertices_only_on_the_failure_path() {
     let normals = [1.0_f32; 3];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Normal,
         AttributeDomain::Vertex,
         3,
@@ -1303,7 +1315,7 @@ fn missing_position_reconstructs_attempted_vertices_only_on_the_failure_path() {
             8
         };
         assert!(
-            matches!(reject_geometry(GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]), 0),
+            matches!(reject_geometry(GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]), 0),
             GeometryAuthoringSemanticError::MissingPosition { primitive: 0, vertex_count } if vertex_count == expected)
         );
     }
@@ -1312,7 +1324,7 @@ fn missing_position_reconstructs_attempted_vertices_only_on_the_failure_path() {
 #[test]
 fn actual_writer_rejects_unowned_ranges_bad_names_and_duplicate_keys() {
     let values = [0.0_f32; 3];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -1328,13 +1340,16 @@ fn actual_writer_rejects_unowned_ranges_bad_names_and_duplicate_keys() {
     let mesh = GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1));
     assert!(matches!(
         reject_geometry(
-            GeometryAuthoringBatch::new(&[], &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&[], &primitives, &mut attributes, &[]),
             0
         ),
         GeometryAuthoringSemanticError::UnownedPrimitives { unowned: 1 }
     ));
     assert!(matches!(
-        reject_geometry(GeometryAuthoringBatch::new(&[], &[], &attributes, &[]), 0),
+        reject_geometry(
+            GeometryAuthoringBatch::new(&[], &[], &mut attributes, &[]),
+            0
+        ),
         GeometryAuthoringSemanticError::UnownedAttributes { unowned: 1 }
     ));
     assert!(matches!(
@@ -1342,7 +1357,7 @@ fn actual_writer_rejects_unowned_ranges_bad_names_and_duplicate_keys() {
             GeometryAuthoringBatch::new(
                 &[mesh.with_name("bad\tname")],
                 &primitives,
-                &attributes,
+                &mut attributes,
                 &[]
             ),
             0
@@ -1357,7 +1372,7 @@ fn actual_writer_rejects_unowned_ranges_bad_names_and_duplicate_keys() {
             GeometryAuthoringBatch::new(
                 &[GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 0))],
                 &primitives,
-                &attributes,
+                &mut attributes,
                 &[]
             ),
             0
@@ -1369,7 +1384,7 @@ fn actual_writer_rejects_unowned_ranges_bad_names_and_duplicate_keys() {
             GeometryAuthoringBatch::new(
                 &[GeometryLogicalMeshAuthoring::new(AuthoringRange::new(1, 1))],
                 &primitives,
-                &attributes,
+                &mut attributes,
                 &[]
             ),
             0
@@ -1385,7 +1400,7 @@ fn actual_writer_rejects_unowned_ranges_bad_names_and_duplicate_keys() {
             GeometryAuthoringBatch::new(
                 &[GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))],
                 &primitives,
-                &attributes,
+                &mut attributes,
                 &[]
             ),
             0
@@ -1403,7 +1418,7 @@ fn actual_writer_rejects_unowned_ranges_bad_names_and_duplicate_keys() {
     )];
     assert!(matches!(
         reject_geometry(
-            GeometryAuthoringBatch::new(&[mesh], &wrong_start, &attributes, &[]),
+            GeometryAuthoringBatch::new(&[mesh], &wrong_start, &mut attributes, &[]),
             0
         ),
         GeometryAuthoringSemanticError::PrimitiveAttributeRangeOrder {
@@ -1412,7 +1427,7 @@ fn actual_writer_rejects_unowned_ranges_bad_names_and_duplicate_keys() {
             actual: 1
         }
     ));
-    let duplicate = [
+    let mut duplicate = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -1436,7 +1451,7 @@ fn actual_writer_rejects_unowned_ranges_bad_names_and_duplicate_keys() {
     )];
     assert!(matches!(
         reject_geometry(
-            GeometryAuthoringBatch::new(&[mesh], &primitives, &duplicate, &[]),
+            GeometryAuthoringBatch::new(&[mesh], &primitives, &mut duplicate, &[]),
             0
         ),
         GeometryAuthoringSemanticError::DuplicateAttributeKey {
@@ -1447,7 +1462,7 @@ fn actual_writer_rejects_unowned_ranges_bad_names_and_duplicate_keys() {
     let ordered = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(1, 1))];
     assert!(matches!(
         reject_geometry(
-            GeometryAuthoringBatch::new(&ordered, &primitives, &duplicate[..1], &[]),
+            GeometryAuthoringBatch::new(&ordered, &primitives, &mut duplicate[..1], &[]),
             0
         ),
         GeometryAuthoringSemanticError::PrimitiveAttributeRangeOutOfBounds {
@@ -1460,7 +1475,7 @@ fn actual_writer_rejects_unowned_ranges_bad_names_and_duplicate_keys() {
 #[test]
 fn polygon_sum_must_match_the_draw_before_a_primitive_is_attached() {
     let positions = [0.0_f32; 12];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -1476,7 +1491,7 @@ fn polygon_sum_must_match_the_draw_before_a_primitive_is_attached() {
     )];
     assert!(matches!(
         reject_geometry(
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
             0
         ),
         GeometryAuthoringSemanticError::PolygonCornerCountMismatch {
@@ -1492,7 +1507,7 @@ fn polygon_sum_must_match_the_draw_before_a_primitive_is_attached() {
         AuthoringRange::new(0, 1),
     )];
     let retained = build_geometry(
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         0,
     );
     let storage = &retained;
@@ -1516,7 +1531,7 @@ fn material_assignment_presence_and_origin_tags_survive_checked_writing() {
             AuthoringRange::new(0, 0),
         )];
         let retained = build_geometry(
-            GeometryAuthoringBatch::new(&meshes, &primitives, &[], &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut [], &[]),
             0,
         );
         let storage = &retained;
@@ -1530,7 +1545,7 @@ fn material_assignment_presence_and_origin_tags_survive_checked_writing() {
 #[test]
 fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage() {
     let values = [1.0_f32; 3];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -1544,11 +1559,13 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
         AuthoringRange::new(0, 1),
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1)).with_name("mesh")];
-    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
     let mut measured = MeasureControl::default();
-    let construction =
-        GeometryConstruction::measure(input, SceneValidationLimits::default(), &mut measured)
-            .unwrap();
+    let construction = GeometryConstruction::measure(
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
+        SceneValidationLimits::default(),
+        &mut measured,
+    )
+    .unwrap();
     let mut operation = fixture_operation();
     let (storage, written) = operation
         .with_output_execution(|execution| {
@@ -1569,7 +1586,11 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
             ..MeasureControl::default()
         };
         assert!(matches!(
-            GeometryConstruction::measure(input, SceneValidationLimits::default(), &mut control),
+            GeometryConstruction::measure(
+                GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
+                SceneValidationLimits::default(),
+                &mut control
+            ),
             Err(GeometryAuthoringFailure::Control(MeasureInterrupted))
         ));
         assert_eq!(control.completed, denied);
@@ -1582,7 +1603,15 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
         let rejected = operation.with_output_execution(|execution| {
             initial_work = execution.consumed_work()?;
             execution.tighten_remaining_work(denied)?;
-            let result = execution.with_output_storage(|storage| measure(input).retain(storage, 0));
+            let result = execution.with_output_storage(|storage| {
+                measure(GeometryAuthoringBatch::new(
+                    &meshes,
+                    &primitives,
+                    &mut attributes,
+                    &[],
+                ))
+                .retain(storage, 0)
+            });
             completed = execution.consumed_work()? - initial_work;
             result
         });

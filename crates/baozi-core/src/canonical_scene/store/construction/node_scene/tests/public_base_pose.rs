@@ -31,13 +31,20 @@ const UNLIMITED: SpatialQueryLimits = SpatialQueryLimits::new(u64::MAX, u64::MAX
 
 fn publish_scene(
     nodes: NodeAuthoringBatch<'_>,
-    geometry: GeometryAuthoringBatch<'_>,
+    geometry: GeometryAuthoringBatch<'_, '_>,
     deformation: DeformationAuthoringBatch<'_>,
     animation: AnimationAuthoringBatch<'_>,
 ) -> ValidatedScene {
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let appearance = AppearanceAuthoringBatch::empty();
-    let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
+    let profile = profile_fixture(
+        spatial,
+        nodes,
+        appearance,
+        &geometry,
+        deformation,
+        animation,
+    );
     let parts = successful_parts(
         NodeSceneTestTransaction::try_new(
             test_limits(),
@@ -63,7 +70,7 @@ fn publish_scene(
 
 fn publish_static_scene(
     nodes: NodeAuthoringBatch<'_>,
-    geometry: GeometryAuthoringBatch<'_>,
+    geometry: GeometryAuthoringBatch<'_, '_>,
 ) -> ValidatedScene {
     let meshes = vec![
         LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[]);
@@ -97,7 +104,7 @@ fn snapshot_digest(scene: &ValidatedScene) -> [u8; 32] {
 // Canonical attribute order puts Position first. Normal and Texcoord remain unvisited by the
 // bounds query, so the work budget distinguishes lookup from scanning the complete range.
 fn shared_triangle_scene() -> ValidatedScene {
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -133,7 +140,7 @@ fn shared_triangle_scene() -> ValidatedScene {
     ];
     publish_static_scene(
         NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &SINGLE_TRS_NODES),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
     )
 }
 
@@ -206,7 +213,7 @@ fn precision_contract_public_bounds_retain_f64_derived_values() {
             Presence::Absent,
         )];
         let positions = [position, 0.0, 0.0];
-        let attributes = [GeometryAttributeAuthoring::f32(
+        let mut attributes = [GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
             3,
@@ -226,7 +233,7 @@ fn precision_contract_public_bounds_retain_f64_derived_values() {
         )];
         let scene = publish_static_scene(
             NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
         );
         let before = snapshot_digest(&scene);
         let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
@@ -308,7 +315,7 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
         )
         .with_name("other-leaf"),
     ];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -328,7 +335,7 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
     ];
     let scene = publish_static_scene(
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
     );
     let before = snapshot_digest(&scene);
     let generation = scene.generation();
@@ -483,7 +490,7 @@ fn authored_trs_supports_rotation_negative_and_zero_scale_without_sampling_anima
         Presence::Absent,
         Presence::Absent,
     )];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -526,7 +533,7 @@ fn authored_trs_supports_rotation_negative_and_zero_scale_without_sampling_anima
     )];
     let scene = publish_scene(
         NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
         DeformationAuthoringBatch::new(&[], &[], &morphs, &deformations, &overrides),
         AnimationAuthoringBatch::new(&clips, &channels),
     );
@@ -571,7 +578,7 @@ fn shear_bounds_transform_actual_vertices_without_introducing_local_box_corners(
         Presence::Absent,
         Presence::Absent,
     )];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -591,7 +598,7 @@ fn shear_bounds_transform_actual_vertices_without_introducing_local_box_corners(
     )];
     let scene = publish_static_scene(
         NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
     );
     let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
     let node = scene.nodes().next().unwrap();
@@ -624,7 +631,7 @@ fn sparse_positions_match_dense_vertices_and_ignore_defaults_without_omissions()
         Presence::Absent,
     )];
     let sparse_values = [-2.0, 4.0, 0.0, 3.0, 2.0, -5.0];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::sparse_f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -690,7 +697,7 @@ fn sparse_positions_match_dense_vertices_and_ignore_defaults_without_omissions()
     });
     let scene = publish_static_scene(
         NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
     );
     let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
     let dense_and_sparse = Some(Aabb {
@@ -737,7 +744,7 @@ fn precision_contract_public_f64_dense_and_sparse_bounds_preserve_logical_values
     let dense = [
         first[0], first[1], first[2], second[0], second[1], second[2], first[0], first[1], first[2],
     ];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f64(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -800,7 +807,7 @@ fn precision_contract_public_f64_dense_and_sparse_bounds_preserve_logical_values
     });
     let scene = publish_static_scene(
         NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &SINGLE_TRS_NODES),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
     );
     let before = snapshot_digest(&scene);
 
@@ -878,7 +885,7 @@ fn precision_contract_public_f64_positions_use_composed_f64_world_matrices() {
         1.0e-100,
         -f64::from_bits(1),
     ];
-    let attributes = [GeometryAttributeAuthoring::f64(
+    let mut attributes = [GeometryAttributeAuthoring::f64(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -897,7 +904,7 @@ fn precision_contract_public_f64_positions_use_composed_f64_world_matrices() {
     )];
     let scene = publish_static_scene(
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
     );
     let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
     let instance = scene.mesh_instances().next().unwrap();
@@ -923,7 +930,7 @@ fn precision_contract_public_f64_positions_use_composed_f64_world_matrices() {
 
 #[test]
 fn bounds_distinguish_empty_points_indices_and_uninstanced_meshes() {
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -996,7 +1003,7 @@ fn bounds_distinguish_empty_points_indices_and_uninstanced_meshes() {
             LogicalMeshLocalId::new(index as u32),
         )
     });
-    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances);
+    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances);
     let nodes = NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &SINGLE_TRS_NODES);
     let scene = publish_static_scene(nodes, geometry);
     let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
@@ -1030,7 +1037,7 @@ fn bounds_distinguish_empty_points_indices_and_uninstanced_meshes() {
     );
     let uninstanced = publish_static_scene(
         nodes,
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
     );
     let table = uninstanced
         .base_pose_world_transforms(UNLIMITED, None)
@@ -1070,7 +1077,7 @@ fn bounds_distinguish_empty_points_indices_and_uninstanced_meshes() {
 fn morph_overrides_take_precedence_and_nonzero_weights_reject_even_empty_geometry() {
     for positions in [&[2.0, 3.0, 4.0][..], &[][..]] {
         for defaults in [[0.25, -0.5], [0.0, -0.0]] {
-            let attributes = [GeometryAttributeAuthoring::f32(
+            let mut attributes = [GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
                 3,
@@ -1127,7 +1134,7 @@ fn morph_overrides_take_precedence_and_nonzero_weights_reject_even_empty_geometr
             ];
             let scene = publish_scene(
                 NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &SINGLE_TRS_NODES),
-                GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+                GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
                 DeformationAuthoringBatch::new(
                     &[],
                     &definitions,
@@ -1630,7 +1637,7 @@ fn numeric_position_failures_identify_instance_primitive_and_logical_vertex() {
                 &failing_position,
             ),
         ] {
-            let attributes = [
+            let mut attributes = [
                 GeometryAttributeAuthoring::f32(
                     AttributeSemantic::Position,
                     AttributeDomain::Vertex,
@@ -1655,7 +1662,7 @@ fn numeric_position_failures_identify_instance_primitive_and_logical_vertex() {
             ];
             let scene = publish_static_scene(
                 NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-                GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+                GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
             );
             let before = snapshot_digest(&scene);
             let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();

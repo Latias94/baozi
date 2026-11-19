@@ -396,15 +396,15 @@ fn relation_failures_recover_original_authoring_coordinates_only_on_failure() {
         NodeLocalId::new(19),
         LogicalMeshLocalId::new(3),
     )];
-    let input: GeometryAuthoringBatch<'_> =
-        GeometryAuthoringBatch::new(&[], &primitives, &[], &instances);
+    let input: GeometryAuthoringBatch<'_, '_> =
+        GeometryAuthoringBatch::new(&[], &primitives, &mut [], &instances);
     assert!(matches!(
         GeometryRelationError::Material {
             primitive: 1,
             material: 7,
             appearance_material_count: 2,
         }
-        .into_authoring(input),
+        .into_authoring(input.primitives(), input.mesh_instances()),
         Some(GeometryAuthoringSemanticError::MaterialOutOfRange {
             primitive: 1,
             material: 7,
@@ -417,7 +417,7 @@ fn relation_failures_recover_original_authoring_coordinates_only_on_failure() {
             logical_mesh: 3,
             logical_mesh_count: 1,
         }
-        .into_authoring(input),
+        .into_authoring(input.primitives(), input.mesh_instances()),
         Some(GeometryAuthoringSemanticError::InstanceMeshOutOfRange {
             instance: 0,
             logical_mesh: 3,
@@ -430,7 +430,7 @@ fn relation_failures_recover_original_authoring_coordinates_only_on_failure() {
             owner: 27,
             node_count: 3,
         }
-        .into_authoring(input),
+        .into_authoring(input.primitives(), input.mesh_instances()),
         Some(GeometryAuthoringSemanticError::InstanceOwnerOutOfRange {
             instance: 0,
             owner: 19,
@@ -443,7 +443,7 @@ fn relation_failures_recover_original_authoring_coordinates_only_on_failure() {
             owner: 0,
             node_count: 3,
         }
-        .into_authoring(input)
+        .into_authoring(input.primitives(), input.mesh_instances())
         .is_none()
     );
 }

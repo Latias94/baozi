@@ -102,7 +102,7 @@ impl TypedStorageBuildControl for Control {
 }
 
 fn retain_geometry(
-    input: GeometryAuthoringBatch<'_>,
+    input: GeometryAuthoringBatch<'_, '_>,
     authored_node_count: usize,
     limits: SceneValidationLimits,
 ) -> GeometryStorage {
@@ -140,7 +140,7 @@ fn with_fixture<T>(
         GeometryMeshInstanceAuthoring::new(NodeLocalId::new(2), LogicalMeshLocalId::new(0)),
     ];
     let geometry_storage = retain_geometry(
-        GeometryAuthoringBatch::new(&meshes, &primitives, &[], &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut [], &instances),
         authored_node_count,
         limits,
     );
@@ -1424,7 +1424,7 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
         LogicalMeshLocalId::new(0),
     )];
     let geometry = retain_geometry(
-        GeometryAuthoringBatch::new(&meshes, &primitives, &[], &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut [], &instances),
         authored_node_count,
         limits,
     );

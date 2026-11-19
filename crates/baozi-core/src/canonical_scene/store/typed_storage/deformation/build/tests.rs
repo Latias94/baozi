@@ -110,7 +110,7 @@ impl TypedStorageBuildControl for Control {
 }
 
 fn retain_geometry(
-    input: GeometryAuthoringBatch<'_>,
+    input: GeometryAuthoringBatch<'_, '_>,
     authored_node_count: usize,
     limits: SceneValidationLimits,
 ) -> GeometryStorage {
@@ -141,7 +141,7 @@ fn with_fixture<T>(
             GeometryLogicalMeshAuthoring::new(AuthoringRange::new(2, 1)),
         ];
         let positions = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-        let attributes = [GeometryAttributeAuthoring::f32(
+        let mut attributes = [GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
             3,
@@ -178,7 +178,7 @@ fn with_fixture<T>(
             GeometryAuthoringBatch::new(
                 &meshes,
                 &geometry_primitives,
-                &attributes,
+                &mut attributes,
                 &geometry_instances,
             ),
             authored_node_count,

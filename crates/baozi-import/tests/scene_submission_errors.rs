@@ -62,6 +62,7 @@ enum Input {
     InvalidProfileOwner,
     InvalidMetadataValue,
     NumericalSourceFailure,
+    OwnedBeforeNumericalSourceFailure,
     NumericalSourcePanic,
 }
 
@@ -104,9 +105,9 @@ impl Format for CustomImporter {
     fn parse(&self, _options: &Self::Options, scope: &mut ParseContext<'_, '_>) -> ParseResult<()> {
         let result = match self.input {
             Input::InvalidParent => support::submit_invalid_parent_scene(scope),
-            Input::NumericalSourceFailure | Input::NumericalSourcePanic => {
-                submit_numerical_source(scope, self.input)
-            }
+            Input::NumericalSourceFailure
+            | Input::OwnedBeforeNumericalSourceFailure
+            | Input::NumericalSourcePanic => submit_numerical_source(scope, self.input),
             _ => submit_triangle(scope, self.input),
         };
         if result.is_err()
@@ -152,18 +153,40 @@ fn submit_numerical_source(scope: &mut ParseContext<'_, '_>, input: Input) -> Pa
         Presence::Absent,
         Presence::Absent,
     )];
-    let attributes = [GeometryAttributeAuthoring::f32_source(
-        AttributeSemantic::Position,
-        AttributeDomain::Vertex,
-        3,
-        32,
-        &source,
-    )];
+    let owned_first = matches!(input, Input::OwnedBeforeNumericalSourceFailure);
+    let mut attributes = [
+        if owned_first {
+            let mut completed = scope.vec("completed-position-before-source-error");
+            scope.extend(&mut completed, &values)?;
+            GeometryAttributeAuthoring::owned_f32(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                scope.bind_geometry_f32(completed)?,
+            )
+        } else {
+            GeometryAttributeAuthoring::f32_source(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                32,
+                &source,
+            )
+        },
+        GeometryAttributeAuthoring::f32_source(
+            AttributeSemantic::Normal,
+            AttributeDomain::Vertex,
+            3,
+            32,
+            &source,
+        ),
+    ];
+    let attribute_count = if owned_first { 2 } else { 1 };
     let primitives = [GeometryPrimitiveAuthoring::new(
         GeometryTopologyAuthoring::Points,
         Presence::Absent,
         baozi_import::authoring::MaterialAssignment::Unspecified,
-        AuthoringRange::new(0, 1),
+        AuthoringRange::new(0, attribute_count),
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let instances = [GeometryMeshInstanceAuthoring::new(
@@ -174,7 +197,7 @@ fn submit_numerical_source(scope: &mut ParseContext<'_, '_>, input: Input) -> Pa
         StaticSceneBuilder::new(Presence::Present(&roots), &nodes).with_geometry(
             &meshes,
             &primitives,
-            &attributes,
+            &mut attributes[..attribute_count as usize],
             &instances,
         ),
     )
@@ -262,7 +285,7 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
     } else {
         &normals[..]
     };
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -463,7 +486,12 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
         SpatialAuthoringBatch::new(&scene_space, &[], &[]),
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         appearance,
-        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &attributes, &mesh_instances),
+        GeometryAuthoringBatch::new(
+            &logical_meshes,
+            &primitives,
+            &mut attributes,
+            &mesh_instances,
+        ),
         DeformationAuthoringBatch::new(
             skin_rows,
             &[],
@@ -546,33 +574,38 @@ fn valid_custom_triangle_is_accepted() {
 
 #[test]
 fn numerical_source_failure_keeps_original_format_detail_without_a_built_draft() {
-    let failure = failure(Input::NumericalSourceFailure);
-    let ImportCause::Format(envelope) = failure.cause() else {
-        panic!("the source must keep its format error: {failure}");
-    };
-    assert_eq!(envelope.code(), "test.numerical_source");
-    assert_eq!(envelope.details().len(), 1);
-    assert_eq!(envelope.details().get(0).unwrap().key(), "scalar");
-    assert!(matches!(
-        envelope.details().get(0).unwrap().value(),
-        FormatFailureDetailValue::Unsigned(73)
-    ));
-    assert_eq!(
-        failure.cause().owner(),
-        CauseOwner::Format(envelope.format().clone())
-    );
-    assert!(failure.scene_validation_error().is_none());
-    assert_eq!(
-        failure.last_completed().phase(),
-        ImportPhase::SelectionCompleted
-    );
-    assert!(matches!(
-        failure.resource_usage().terminal_cause(),
-        ImportTerminalCause::Failure(terminal)
-            if terminal.class() == ImportTerminalFailureClass::Requested
-                && terminal.code() == 0x5343_1110
-    ));
-    assert!(failure.terminal_control_cause().is_none());
+    for input in [
+        Input::NumericalSourceFailure,
+        Input::OwnedBeforeNumericalSourceFailure,
+    ] {
+        let failure = failure(input);
+        let ImportCause::Format(envelope) = failure.cause() else {
+            panic!("the source must keep its format error: {failure}");
+        };
+        assert_eq!(envelope.code(), "test.numerical_source");
+        assert_eq!(envelope.details().len(), 1);
+        assert_eq!(envelope.details().get(0).unwrap().key(), "scalar");
+        assert!(matches!(
+            envelope.details().get(0).unwrap().value(),
+            FormatFailureDetailValue::Unsigned(73)
+        ));
+        assert_eq!(
+            failure.cause().owner(),
+            CauseOwner::Format(envelope.format().clone())
+        );
+        assert!(failure.scene_validation_error().is_none());
+        assert_eq!(
+            failure.last_completed().phase(),
+            ImportPhase::SelectionCompleted
+        );
+        assert!(matches!(
+            failure.resource_usage().terminal_cause(),
+            ImportTerminalCause::Failure(terminal)
+                if terminal.class() == ImportTerminalFailureClass::Requested
+                    && terminal.code() == 0x5343_1110
+        ));
+        assert!(failure.terminal_control_cause().is_none());
+    }
 }
 
 #[test]

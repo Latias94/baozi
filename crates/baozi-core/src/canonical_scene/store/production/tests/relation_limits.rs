@@ -197,7 +197,7 @@ fn appearance_relation_limits_reject_each_one_short() {
 }
 
 fn expect_geometry_semantic(
-    result: Result<GeometryConstruction<'_>, GeometryAuthoringFailure<Infallible>>,
+    result: Result<GeometryConstruction<'_, '_>, GeometryAuthoringFailure<Infallible>>,
 ) -> GeometryAuthoringSemanticError {
     match result {
         Err(GeometryAuthoringFailure::Semantic(error)) => error,
@@ -209,7 +209,7 @@ fn expect_geometry_semantic(
 #[test]
 fn geometry_measurement_accepts_exact_relation_limits_and_rejects_each_one_short() {
     let positions = [0.0_f32, 0.0, 0.0];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -224,13 +224,16 @@ fn geometry_measurement_accepts_exact_relation_limits_and_rejects_each_one_short
     )];
     let logical_meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
 
-    let input = GeometryAuthoringBatch::new(&logical_meshes, &primitives, &attributes, &[]);
     let exact = SceneValidationLimits::default()
         .with_max_edges(2)
         .with_max_references(2);
     let mut control = RelationControl;
-    let measured = GeometryConstruction::measure(input, exact, &mut control)
-        .expect("exact geometry relation limits must accept the input");
+    let measured = GeometryConstruction::measure(
+        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &mut attributes, &[]),
+        exact,
+        &mut control,
+    )
+    .expect("exact geometry relation limits must accept the input");
     assert_eq!(measured.edge_count(), 2);
     assert_eq!(measured.reference_count(), 2);
     let mut operation = fixture_operation();
@@ -249,7 +252,7 @@ fn geometry_measurement_accepts_exact_relation_limits_and_rejects_each_one_short
         ),
     ] {
         let error = expect_geometry_semantic(GeometryConstruction::measure(
-            input,
+            GeometryAuthoringBatch::new(&logical_meshes, &primitives, &mut attributes, &[]),
             one_short,
             &mut control,
         ));
@@ -509,7 +512,7 @@ fn profile_measurement_accepts_exact_relation_limits_and_rejects_each_one_short(
         spatial,
         nodes,
         AppearanceAuthoringBatch::empty(),
-        GeometryAuthoringBatch::empty(),
+        &GeometryAuthoringBatch::empty(),
         DeformationAuthoringBatch::empty(),
         AnimationAuthoringBatch::empty(),
     );

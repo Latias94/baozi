@@ -39,7 +39,7 @@ fn non_topological_node_identities_reach_every_fresh_domain_and_world_query() {
         )
         .with_name(names[local])
     });
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -109,7 +109,7 @@ fn non_topological_node_identities_reach_every_fresh_domain_and_world_query() {
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         AppearanceAuthoringBatch::empty(),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
         DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]),
         AnimationAuthoringBatch::new(&clips, &channels),
         ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&metadata))

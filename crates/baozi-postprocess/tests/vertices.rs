@@ -144,7 +144,7 @@ fn submit_rich(context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
         Presence::Absent,
     )];
     let implicit_default = [-f32::from_bits(1)];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -244,7 +244,7 @@ fn submit_rich(context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
     context.submit(
         StaticSceneBuilder::new(Presence::Present(&roots), &nodes)
             .with_scene_space(&SceneSpace::STANDARD_TARGET)
-            .with_geometry(&meshes, &primitives, &attributes, &instances),
+            .with_geometry(&meshes, &primitives, &mut attributes, &instances),
     )
 }
 
@@ -281,7 +281,7 @@ fn submit_simple(context: &mut ParseContext<'_, '_>, fixture: Fixture) -> ParseR
             unreachable!("these fixtures have explicit submissions")
         }
     };
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -298,7 +298,7 @@ fn submit_simple(context: &mut ParseContext<'_, '_>, fixture: Fixture) -> ParseR
     context.submit(
         StaticSceneBuilder::new(Presence::Present(&[]), &[])
             .with_scene_space(&SceneSpace::STANDARD_TARGET)
-            .with_geometry(&meshes, &primitives, &attributes, &[]),
+            .with_geometry(&meshes, &primitives, &mut attributes, &[]),
     )
 }
 
@@ -522,7 +522,7 @@ fn submit_deformed(
         SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &[], &[]),
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         AppearanceAuthoringBatch::empty(),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
         DeformationAuthoringBatch::new(
             &skins,
             &definitions,

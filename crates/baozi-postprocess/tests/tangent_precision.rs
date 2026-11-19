@@ -148,7 +148,7 @@ impl Format for Importer {
                 Presence::Absent,
             )
         };
-        let attributes = [position, normal, uv];
+        let mut attributes = [position, normal, uv];
         let primitives = [GeometryPrimitiveAuthoring::new(
             GeometryTopologyAuthoring::TriangleList,
             Presence::Present(&[0, 1, 2]),
@@ -159,7 +159,7 @@ impl Format for Importer {
         context.submit(
             StaticSceneBuilder::new(Presence::Present(&[]), &[])
                 .with_scene_space(&SceneSpace::STANDARD_TARGET)
-                .with_geometry(&meshes, &primitives, &attributes, &[]),
+                .with_geometry(&meshes, &primitives, &mut attributes, &[]),
         )
     }
 }

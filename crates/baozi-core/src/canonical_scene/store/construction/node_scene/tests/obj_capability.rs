@@ -191,8 +191,11 @@ pub(in crate::canonical_scene::store) struct ObjCapabilityCanonicalShapeObservat
 }
 
 impl ObjCanonicalProjection<'_> {
-    fn with_scene_input<R>(&self, use_input: impl FnOnce(SceneAuthoringBatch<'_>) -> R) -> R {
-        let attributes = [
+    fn with_scene_input<R>(
+        &self,
+        use_input: impl FnOnce(SceneAuthoringBatch<'_, '_, '_>) -> R,
+    ) -> R {
+        let mut attributes = [
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -233,7 +236,7 @@ impl ObjCanonicalProjection<'_> {
             LogicalMeshLocalId::new(0),
         )];
         let geometry =
-            GeometryAuthoringBatch::new(&logical_meshes, &primitives, &attributes, &instances);
+            GeometryAuthoringBatch::new(&logical_meshes, &primitives, &mut attributes, &instances);
         let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
         let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[])];
         let mesh_instance_deformations = [MeshInstanceDeformationAuthoring::new(

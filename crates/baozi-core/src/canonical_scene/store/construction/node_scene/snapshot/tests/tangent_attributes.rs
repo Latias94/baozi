@@ -19,7 +19,7 @@ fn build_tangent_scene(
     let tangents = [
         1.0_f32, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0,
     ];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -58,7 +58,7 @@ fn build_tangent_scene(
     build_scene_with_geometry(
         &roots,
         &nodes,
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
     )
 }
 

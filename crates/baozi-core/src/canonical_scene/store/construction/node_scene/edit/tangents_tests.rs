@@ -98,7 +98,7 @@ fn source_scene(had_tangent: bool) -> NodeSceneSuccessParts {
         ),
     ];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
-    let attributes: Vec<_> = attributes
+    let mut attributes: Vec<_> = attributes
         .into_iter()
         .enumerate()
         .map(|(index, attribute)| {
@@ -109,7 +109,7 @@ fn source_scene(had_tangent: bool) -> NodeSceneSuccessParts {
             }
         })
         .collect();
-    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
     let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
     let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[]); 2];
     let deformation =

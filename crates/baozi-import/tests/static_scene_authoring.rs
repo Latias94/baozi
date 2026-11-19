@@ -189,7 +189,7 @@ impl Format for CustomImporter {
             ),
         ];
         let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -259,8 +259,20 @@ impl Format for CustomImporter {
         let nodes = &nodes[..node_count];
         let meshes = &meshes[..row_count];
         let primitives = &primitives[..row_count];
-        let attributes = &attributes[..row_count];
+        let attributes = &mut attributes[..row_count];
         let instances = &instances[..row_count];
+
+        if matches!(self.input, Input::BulkDefault) {
+            return scope.submit_complete(SceneAuthoringBatch::new(
+                SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+                NodeAuthoringBatch::new(roots, nodes),
+                AppearanceAuthoringBatch::empty(),
+                GeometryAuthoringBatch::new(meshes, primitives, attributes, instances),
+                DeformationAuthoringBatch::empty(),
+                AnimationAuthoringBatch::empty(),
+                ProfileAuthoringBatch::empty(),
+            ));
+        }
 
         // The submission helper aligns empty deformation rows without inventing source origins.
         let mut builder = StaticSceneBuilder::new(roots, nodes)
@@ -273,17 +285,6 @@ impl Format for CustomImporter {
                 baozi_import::authoring::ExtensionValueRef::F64(23.5),
             )];
             return scope.submit(builder.with_metadata(MetadataAuthoringBatch::new(&entries)));
-        }
-        if matches!(self.input, Input::BulkDefault) {
-            return scope.submit_complete(SceneAuthoringBatch::new(
-                SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
-                NodeAuthoringBatch::new(roots, nodes),
-                AppearanceAuthoringBatch::empty(),
-                GeometryAuthoringBatch::new(meshes, primitives, attributes, instances),
-                DeformationAuthoringBatch::empty(),
-                AnimationAuthoringBatch::empty(),
-                ProfileAuthoringBatch::empty(),
-            ));
         }
         if matches!(self.input, Input::PrimarySource) {
             let format = scope.selected_format_id();

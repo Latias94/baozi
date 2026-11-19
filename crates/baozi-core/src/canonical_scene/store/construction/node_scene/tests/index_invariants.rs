@@ -4,7 +4,7 @@ use super::*;
 fn source_bad_index_preserves_nonzero_primitive_and_corner_in_the_public_error() {
     for index in [3, u32::MAX] {
         let positions = [0.0_f32; 9];
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -43,11 +43,18 @@ fn source_bad_index_preserves_nonzero_primitive_and_corner_in_the_public_error()
         let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
         let nodes = NodeAuthoringBatch::new(Presence::Present(&[]), &[]);
         let appearance = AppearanceAuthoringBatch::empty();
-        let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+        let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
         let deformation =
             DeformationAuthoringBatch::new(&[], &[], &logical_morphs, &primitive_deformations, &[]);
         let animation = AnimationAuthoringBatch::empty();
-        let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
+        let profile = profile_fixture(
+            spatial,
+            nodes,
+            appearance,
+            &geometry,
+            deformation,
+            animation,
+        );
         let input = SceneAuthoringBatch::new(
             spatial,
             nodes,

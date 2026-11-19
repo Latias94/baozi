@@ -357,10 +357,10 @@ fn build_scene(roots: &[NodeLocalId], nodes: &[NodeAuthoringNode]) -> NodeSceneS
     build_scene_with_geometry(roots, nodes, GeometryAuthoringBatch::empty())
 }
 
-fn build_scene_with_geometry<'input>(
+fn build_scene_with_geometry<'rows, 'input>(
     roots: &'input [NodeLocalId],
     nodes: &'input [NodeAuthoringNode],
-    geometry: GeometryAuthoringBatch<'input>,
+    geometry: GeometryAuthoringBatch<'rows, 'input>,
 ) -> NodeSceneSuccessParts {
     build_scene_with_appearance_and_geometry(
         roots,
@@ -370,11 +370,11 @@ fn build_scene_with_geometry<'input>(
     )
 }
 
-fn build_scene_with_appearance_and_geometry<'input>(
+fn build_scene_with_appearance_and_geometry<'rows, 'input>(
     roots: &'input [NodeLocalId],
     nodes: &'input [NodeAuthoringNode],
     appearance: AppearanceAuthoringBatch<'input>,
-    geometry: GeometryAuthoringBatch<'input>,
+    geometry: GeometryAuthoringBatch<'rows, 'input>,
 ) -> NodeSceneSuccessParts {
     build_scene_with_spatial_appearance_and_geometry(
         roots,
@@ -385,12 +385,12 @@ fn build_scene_with_appearance_and_geometry<'input>(
     )
 }
 
-fn build_scene_with_spatial_appearance_and_geometry<'input>(
+fn build_scene_with_spatial_appearance_and_geometry<'rows, 'input>(
     roots: &'input [NodeLocalId],
     nodes: &'input [NodeAuthoringNode],
     spatial: SpatialAuthoringBatch<'input>,
     appearance: AppearanceAuthoringBatch<'input>,
-    geometry: GeometryAuthoringBatch<'input>,
+    geometry: GeometryAuthoringBatch<'rows, 'input>,
 ) -> NodeSceneSuccessParts {
     build_scene_with_spatial_appearance_geometry_and_metadata(
         roots,
@@ -417,12 +417,12 @@ fn build_scene_with_metadata<'input>(
     )
 }
 
-fn build_scene_with_spatial_appearance_geometry_and_metadata<'input>(
+fn build_scene_with_spatial_appearance_geometry_and_metadata<'rows, 'input>(
     roots: &'input [NodeLocalId],
     nodes: &'input [NodeAuthoringNode],
     spatial: SpatialAuthoringBatch<'input>,
     appearance: AppearanceAuthoringBatch<'input>,
-    geometry: GeometryAuthoringBatch<'input>,
+    geometry: GeometryAuthoringBatch<'rows, 'input>,
     metadata: MetadataAuthoringBatch<'input>,
 ) -> NodeSceneSuccessParts {
     let logical_morphs = vec![
@@ -459,7 +459,7 @@ fn build_scene_with_spatial_appearance_geometry_and_metadata<'input>(
     publish_scene_input(input)
 }
 
-fn publish_scene_input(input: SceneAuthoringBatch<'_>) -> NodeSceneSuccessParts {
+fn publish_scene_input(input: SceneAuthoringBatch<'_, '_, '_>) -> NodeSceneSuccessParts {
     let build = NodeSceneTestTransaction::try_new(
         operation_limits(),
         input,
@@ -564,7 +564,7 @@ fn direct_source_scene(
 fn direct_source_scene_with_geometry(
     origins: &[SourceOriginAuthoring],
     digest: ContentDigest,
-    geometry: GeometryAuthoringBatch<'_>,
+    geometry: GeometryAuthoringBatch<'_, '_>,
 ) -> NodeSceneSuccessParts {
     let resource =
         ResourceIdentity::new("fixtures/direct-sources.glb").expect("direct source resource");
@@ -630,7 +630,7 @@ fn direct_source_scene_with_geometry(
 
 #[test]
 fn attribute_origins_merge_between_primitive_and_instance_and_resume_after_rejected_read() {
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -679,7 +679,7 @@ fn attribute_origins_merge_between_primitive_and_instance_and_resume_after_rejec
     let parts = direct_source_scene_with_geometry(
         &origins,
         ContentDigest::sha256([0x42; 32]),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
     );
     inspect_single_node_profile(&parts.scene, |cursor| {
         assert_eq!(cursor.count_origins_with(|| Ok::<_, ()>(())).unwrap(), 4);
@@ -765,7 +765,7 @@ fn empty_primitive_origin_reads_remain_cancellable_and_resume_at_the_later_sourc
         0,
         primitives.len() as u32,
     ))];
-    let attributes = [GeometryAttributeAuthoring::f64(
+    let mut attributes = [GeometryAttributeAuthoring::f64(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -775,7 +775,7 @@ fn empty_primitive_origin_reads_remain_cancellable_and_resume_at_the_later_sourc
     let parts = direct_source_scene_with_geometry(
         &[],
         ContentDigest::sha256([0x42; 32]),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
     );
     inspect_single_node_profile(&parts.scene, |cursor| {
         let mut visits = 0;
@@ -838,7 +838,7 @@ fn attribute_profile_sources_and_snapshots_use_canonical_primitive_rows_across_m
     });
     let positions = [0.0, -0.0, 1.0];
     let precise = [f64::from_bits(0x3ff0_0000_0000_0001)];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -887,7 +887,7 @@ fn attribute_profile_sources_and_snapshots_use_canonical_primitive_rows_across_m
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
         super::super::tests::single_trs_batch(),
         AppearanceAuthoringBatch::empty(),
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         DeformationAuthoringBatch::new(&[], &[], &logical_morphs, &primitive_deformations, &[]),
         AnimationAuthoringBatch::empty(),
         ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&metadata)),
@@ -1366,7 +1366,7 @@ fn point_geometry_scene(positions: &[f32]) -> NodeSceneSuccessParts {
         Presence::Absent,
         Presence::Absent,
     )];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -1397,7 +1397,7 @@ fn point_geometry_scene(positions: &[f32]) -> NodeSceneSuccessParts {
         &roots,
         &nodes,
         AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
-        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &mut attributes, &instances),
     )
 }
 
@@ -1410,7 +1410,7 @@ fn f64_custom_geometry_scene(domain: AttributeDomain, values: &[f64]) -> NodeSce
         Presence::Absent,
     )];
     let positions = vec![0.0_f32; values.len() * 3];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -1435,7 +1435,7 @@ fn f64_custom_geometry_scene(domain: AttributeDomain, values: &[f64]) -> NodeSce
     build_scene_with_geometry(
         &roots,
         &nodes,
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
     )
 }
 
@@ -1470,7 +1470,7 @@ fn named_point_geometry_scene_with_shading(
         None => node,
     }];
     let positions = [0.0_f32, 0.0, 0.0];
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -1507,7 +1507,7 @@ fn named_point_geometry_scene_with_shading(
         &roots,
         &nodes,
         AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
-        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &mut attributes, &instances),
     )
 }
 
@@ -1521,7 +1521,7 @@ fn point_index_presence_scene(indices_present: bool) -> NodeSceneSuccessParts {
     } else {
         Presence::Absent
     };
-    let attributes = [GeometryAttributeAuthoring::f32(
+    let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -1538,7 +1538,7 @@ fn point_index_presence_scene(indices_present: bool) -> NodeSceneSuccessParts {
     build_scene_with_geometry(
         &roots,
         &nodes,
-        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &mut attributes, &[]),
     )
 }
 
@@ -1549,7 +1549,7 @@ fn corner_normal_scene<'input>(
     let roots = [];
     let nodes = [];
     let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -1575,7 +1575,7 @@ fn corner_normal_scene<'input>(
     build_scene_with_geometry(
         &roots,
         &nodes,
-        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &attributes, &[]),
+        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &mut attributes, &[]),
     )
 }
 
@@ -1605,7 +1605,7 @@ fn all_attribute_payload_kinds_scene() -> NodeSceneSuccessParts {
         CustomAttributeSemantic::new("ply:dense_signed").expect("dense PLY custom semantic");
     let sparse_i32_semantic =
         CustomAttributeSemantic::new("ply:sparse_signed").expect("sparse PLY custom semantic");
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -1705,7 +1705,7 @@ fn all_attribute_payload_kinds_scene() -> NodeSceneSuccessParts {
         &roots,
         &nodes,
         AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
-        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &attributes, &instances),
+        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &mut attributes, &instances),
     )
 }
 
@@ -2360,7 +2360,7 @@ fn tangent_attribute_convention_mutation_vectors_are_digest_visible() {
         AuthoringRange::new(0, 2),
     )];
     let snapshot = |conventions: &TangentConventions| {
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -2380,7 +2380,7 @@ fn tangent_attribute_convention_mutation_vectors_are_digest_visible() {
         let parts = build_scene_with_geometry(
             &[],
             &[],
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         );
         capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(16_384, 64), None)
             .expect("tangent attribute convention snapshot")

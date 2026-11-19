@@ -58,8 +58,8 @@ Core policy:
 ```mermaid
 flowchart LR
     Input[Primary and dependency snapshots] --> Parser[Format-owned parser]
-    Parser --> Borrowed[Borrowed slices and numerical sources]
-    Borrowed --> Submit[ParseContext synchronous submit]
+    Parser --> Fields[Owned fields, borrowed slices and numerical sources]
+    Fields --> Submit[ParseContext synchronous submit]
     Submit --> Storage[Checked retained table writes]
     Storage --> Relations[Actual destination relations]
     Relations --> Pending[Session-owned private candidate]
@@ -78,7 +78,7 @@ sequenceDiagram
 
     User->>Session: read_memory(bytes)
     Session->>Parser: parse(options, context)
-    Parser->>Context: submit borrowed authoring input
+    Parser->>Context: submit exclusive attribute rows and borrowed domains
     Context->>Core: build under the original operation
     Core-->>Context: private candidate after actual relations
     Context-->>Parser: ParseResult of unit

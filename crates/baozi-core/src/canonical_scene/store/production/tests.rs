@@ -64,7 +64,7 @@ fn profile_fixture(
     _spatial: SpatialAuthoringBatch<'_>,
     _nodes: NodeAuthoringBatch<'_>,
     _appearance: AppearanceAuthoringBatch<'_>,
-    _geometry: GeometryAuthoringBatch<'_>,
+    _geometry: &GeometryAuthoringBatch<'_, '_>,
     _deformation: DeformationAuthoringBatch<'_>,
     _animation: AnimationAuthoringBatch<'_>,
 ) -> ProfileFixture {

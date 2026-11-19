@@ -203,7 +203,7 @@ fn source_scene_with_reservation(
         normal_index,
         tangent_index,
     ];
-    let attributes: Vec<_> = attributes
+    let mut attributes: Vec<_> = attributes
         .into_iter()
         .enumerate()
         .map(|(index, attribute)| {
@@ -214,7 +214,7 @@ fn source_scene_with_reservation(
             }
         })
         .collect();
-    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
     let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
     let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[]); 2];
     let deformation =
@@ -1087,7 +1087,7 @@ fn space_attribute_preflight_controls_empty_primitive_runs() {
             );
             EMPTY_COUNT
         ];
-        let attributes = [GeometryAttributeAuthoring::f64(
+        let mut attributes = [GeometryAttributeAuthoring::f64(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
             3,
@@ -1108,7 +1108,7 @@ fn space_attribute_preflight_controls_empty_primitive_runs() {
         let geometry = GeometryAuthoringBatch::new(
             &meshes,
             &primitives,
-            &attributes[..usize::from(with_position)],
+            &mut attributes[..usize::from(with_position)],
             &[],
         );
         let input = SceneAuthoringBatch::new(

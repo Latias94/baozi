@@ -79,7 +79,7 @@ fn try_build_scene_with_primitives(
         single_trs_batch()
     };
     let appearance = AppearanceAuthoringBatch::empty();
-    let attributes: Vec<_> = (0..count)
+    let mut attributes: Vec<_> = (0..count)
         .map(|index| {
             GeometryAttributeAuthoring::f64(
                 AttributeSemantic::Position,
@@ -108,7 +108,7 @@ fn try_build_scene_with_primitives(
         count as u32,
     ))];
     let geometry = if count != 0 {
-        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[])
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[])
     } else {
         GeometryAuthoringBatch::empty()
     };
@@ -118,7 +118,7 @@ fn try_build_scene_with_primitives(
         spatial,
         nodes,
         appearance,
-        geometry,
+        &geometry,
         deformation,
         animations,
     );
@@ -178,7 +178,7 @@ fn build_spatial_scene(
         spatial,
         node_batch,
         appearance,
-        geometry,
+        &geometry,
         deformation,
         animations,
     );

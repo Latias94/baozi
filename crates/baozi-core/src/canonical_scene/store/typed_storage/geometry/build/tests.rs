@@ -9,6 +9,7 @@ use crate::canonical_scene::store::production::{
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     finish_output, fixture_operation,
 };
+use std::mem::size_of;
 
 #[derive(Default)]
 struct Control {
@@ -83,7 +84,7 @@ fn explicit_references_alias_numeric_payloads_across_unique_attribute_blocks() {
             AuthoringRange::new(offset, 4),
         )
     });
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f64_source(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -131,7 +132,7 @@ fn explicit_references_alias_numeric_payloads_across_unique_attribute_blocks() {
             GeometryAttributeLocalId::new(0),
         ),
     ];
-    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
     let mut operation = fixture_operation();
     let geometry = operation
         .with_output_execution(|execution| {
@@ -226,7 +227,7 @@ fn completion_prefix_uses_scratch_only_for_explicit_references_and_drops_before_
             crate::MaterialAssignment::Unspecified,
             AuthoringRange::new(0, 2),
         )];
-        let attributes = [
+        let mut attributes = [
             GeometryAttributeAuthoring::f32_source(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -267,7 +268,7 @@ fn completion_prefix_uses_scratch_only_for_explicit_references_and_drops_before_
         let geometry = operation
             .with_output_execution(|execution| {
                 let construction = GeometryConstruction::measure(
-                    GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+                    GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                     SceneValidationLimits::default().with_max_scratch_bytes(scratch_bytes),
                     &mut ScopedAuthoringControl::new(execution),
                 )
@@ -319,7 +320,7 @@ fn completion_prefix_scratch_denial_precedes_every_numeric_source_callback() {
         crate::MaterialAssignment::Unspecified,
         AuthoringRange::new(0, 2),
     )];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32_source(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -345,7 +346,7 @@ fn completion_prefix_scratch_denial_precedes_every_numeric_source_callback() {
             .unwrap();
         let rejected = operation.with_output_execution(|execution| {
             let construction = GeometryConstruction::measure(
-                GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+                GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                 SceneValidationLimits::default(),
                 &mut ScopedAuthoringControl::new(execution),
             )
@@ -415,7 +416,7 @@ fn cancellation_after_completed_aliases_releases_partial_geometry_and_prefix_sto
             AuthoringRange::new(offset, 2),
         )
     });
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32_source(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -447,7 +448,7 @@ fn cancellation_after_completed_aliases_releases_partial_geometry_and_prefix_sto
         );
         let rejected = operation.with_output_execution(|execution| {
             let construction = GeometryConstruction::measure(
-                GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+                GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                 SceneValidationLimits::default(),
                 &mut ScopedAuthoringControl::new(execution),
             )
@@ -492,7 +493,7 @@ fn instance_owners_use_checked_direct_node_rows_and_original_error_coordinates()
         GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1)),
         GeometryLogicalMeshAuthoring::new(AuthoringRange::new(1, 1)),
     ];
-    let attributes = std::array::from_fn::<_, 2, _>(|_| {
+    let mut attributes = std::array::from_fn::<_, 2, _>(|_| {
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -520,8 +521,8 @@ fn instance_owners_use_checked_direct_node_rows_and_original_error_coordinates()
             NodeLocalId::new(owner),
             LogicalMeshLocalId::new(1),
         )];
-        let input: GeometryAuthoringBatch<'_> =
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances);
+        let input: GeometryAuthoringBatch<'_, '_> =
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances);
         let mut operation = fixture_operation();
         let result = operation.with_output_execution(|execution| {
             let construction = GeometryConstruction::measure(
@@ -579,7 +580,7 @@ fn attribute_source_reference_is_checked_before_reading_numeric_values() {
             crate::MaterialAssignment::Unspecified,
             AuthoringRange::new(0, 1),
         )];
-        let attributes = [GeometryAttributeAuthoring::f64_source(
+        let mut attributes = [GeometryAttributeAuthoring::f64_source(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
             3,
@@ -587,7 +588,7 @@ fn attribute_source_reference_is_checked_before_reading_numeric_values() {
             &reader,
         )
         .with_source_origin(SourceIdentityLocalId::new(source_index))];
-        let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+        let input = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
         let mut operation = fixture_operation();
 
         let result = operation.with_output_execution(|execution| {
@@ -638,7 +639,7 @@ fn fresh_primitive_owners_keep_names_and_descriptors_local() {
             AuthoringRange::new(offset, 2),
         )
     });
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f64(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -664,7 +665,7 @@ fn fresh_primitive_owners_keep_names_and_descriptors_local() {
             &[11],
         ),
     ];
-    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
     let mut operation = fixture_operation();
     let geometry = operation
         .with_output_execution(|execution| {
@@ -740,10 +741,10 @@ fn complete_finite_field_uses_bounded_native_copies_and_preserves_literal_bits()
             lanes: 3,
             values: &source,
         };
-    let shape = attribute_shape(7, payload).unwrap();
-    let plans = payload_capacities(payload, shape).unwrap();
+    let shape = attribute_shape(7, &payload).unwrap();
+    let plans = payload_capacities(&payload, shape).unwrap();
     let mut control = Control::default();
-    let (written, _) = write_payload(plans, payload, 7, &mut control).unwrap();
+    let (written, _) = write_payload(plans, &payload, 7, &mut control).unwrap();
     let StoredAttributePayload::DenseF64(values) = written else {
         panic!("dense field changed representation");
     };
@@ -937,7 +938,7 @@ fn complete_projection_source_qualification_is_cancellable_before_observing_disc
                 source_values: &values,
                 source_indices: Presence::Present(selectors),
             };
-        let plans = payload_capacities(payload, attribute_shape(8, payload).unwrap()).unwrap();
+        let plans = payload_capacities(&payload, attribute_shape(8, &payload).unwrap()).unwrap();
         let mut pool = FiniteScalarPool::allocate::<u64>(plans[0]).unwrap();
         let mut control = Control {
             deny_before: Some(8),
@@ -976,10 +977,10 @@ fn complete_projected_field_keeps_selector_order_and_original_scalar_bits() {
             source_values: &source,
             source_indices: Presence::Present(&selectors),
         };
-    let shape = attribute_shape(7, payload).unwrap();
-    let plans = payload_capacities(payload, shape).unwrap();
+    let shape = attribute_shape(7, &payload).unwrap();
+    let plans = payload_capacities(&payload, shape).unwrap();
     let mut control = Control::default();
-    let (written, bytes) = write_payload(plans, payload, 7, &mut control).unwrap();
+    let (written, bytes) = write_payload(plans, &payload, 7, &mut control).unwrap();
     let StoredAttributePayload::DenseF32(values) = written else {
         panic!("projected field changed scalar representation");
     };
@@ -1020,10 +1021,10 @@ fn complete_sparse_field_retains_native_precision_and_all_three_actual_backings(
             values: &source,
             default: &default,
         };
-    let shape = attribute_shape(7, payload).unwrap();
-    let plans = payload_capacities(payload, shape).unwrap();
+    let shape = attribute_shape(7, &payload).unwrap();
+    let plans = payload_capacities(&payload, shape).unwrap();
     let mut control = Control::default();
-    let (written, bytes) = write_payload(plans, payload, 7, &mut control).unwrap();
+    let (written, bytes) = write_payload(plans, &payload, 7, &mut control).unwrap();
     let StoredAttributePayload::SparseF64 {
         indices,
         values,
@@ -1085,7 +1086,7 @@ fn retained_topology_distinguishes_absent_streams_from_present_empty_streams() {
             crate::MaterialAssignment::Unspecified,
             AuthoringRange::new(0, 0),
         )];
-        let input = GeometryAuthoringBatch::new(&meshes, &primitives, &[], &[]);
+        let input = GeometryAuthoringBatch::new(&meshes, &primitives, &mut [], &[]);
         let mut operation = fixture_operation();
         let geometry = operation
             .with_output_execution(|execution| {
@@ -1119,27 +1120,27 @@ fn retained_topology_distinguishes_absent_streams_from_present_empty_streams() {
 #[test]
 fn primitive_order_rejection_releases_the_root_and_previous_primitive_fields() {
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
-    let attributes = [
-        GeometryAttributeAuthoring::f64(
-            AttributeSemantic::Position,
-            AttributeDomain::Vertex,
-            3,
-            &[0.0; 9],
-        ),
-        GeometryAttributeAuthoring::shared(
-            AttributeSemantic::Position,
-            AttributeDomain::Vertex,
-            GeometryAttributeLocalId::new(0),
-        ),
-        GeometryAttributeAuthoring::f32(
-            AttributeSemantic::Texcoord(0),
-            AttributeDomain::Corner,
-            2,
-            &[1.0, 1.0, f32::NAN, 1.0],
-            Presence::Present(&[0, 0, 0]),
-        ),
-    ];
     for indices in [[0, 1, 2], [0, 1, 3]] {
+        let mut attributes = [
+            GeometryAttributeAuthoring::f64(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                &[0.0; 9],
+            ),
+            GeometryAttributeAuthoring::shared(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                GeometryAttributeLocalId::new(0),
+            ),
+            GeometryAttributeAuthoring::f32(
+                AttributeSemantic::Texcoord(0),
+                AttributeDomain::Corner,
+                2,
+                &[1.0, 1.0, f32::NAN, 1.0],
+                Presence::Present(&[0, 0, 0]),
+            ),
+        ];
         let primitives = [
             GeometryPrimitiveAuthoring::new(
                 GeometryTopologyAuthoring::TriangleList,
@@ -1154,7 +1155,7 @@ fn primitive_order_rejection_releases_the_root_and_previous_primitive_fields() {
                 AuthoringRange::new(1, 2),
             ),
         ];
-        let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+        let input = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
         let mut operation = fixture_operation();
 
         let rejected = operation.with_output_execution(|execution| {
@@ -1217,21 +1218,20 @@ fn source_factory_admits_each_read_and_write_and_checks_bytes_before_callbacks()
         destination.fill(0.0);
         Ok::<_, Infallible>(destination.len())
     };
-    let attribute = GeometryAttributeAuthoring::f32_source(
+    let mut attribute = GeometryAttributeAuthoring::f32_source(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
         3,
         32,
         &source,
     );
-    let payload = attribute.payload();
-    let shape = attribute_shape(0, payload).unwrap();
+    let shape = attribute_shape(0, attribute.payload()).unwrap();
     let mut operation = fixture_operation();
 
     let result = operation.with_output_execution(|execution| {
         execution.tighten_remaining_work(5)?;
         execution.with_output_storage(|storage| {
-            retain_payload(payload, 0, shape, storage).map_err(map_geometry_build)
+            retain_payload(attribute.payload_mut(), 0, shape, storage).map_err(map_geometry_build)
         })
     });
     assert!(matches!(
@@ -1282,7 +1282,8 @@ fn source_factory_admits_each_read_and_write_and_checks_bytes_before_callbacks()
         let retained = operation
             .with_output_execution(|execution| {
                 let retained = execution.with_output_storage(|storage| {
-                    retain_payload(payload, 0, shape, storage).map_err(map_geometry_build)
+                    retain_payload(attribute.payload_mut(), 0, shape, storage)
+                        .map_err(map_geometry_build)
                 })?;
                 assert_eq!(execution.consumed_work()?, 6);
                 Ok::<
@@ -1346,7 +1347,8 @@ fn source_factory_admits_each_read_and_write_and_checks_bytes_before_callbacks()
     let allocations = allocation_counter::measure(|| {
         let result = operation.with_output_execution(|execution| {
             execution.with_output_storage(|storage| {
-                retain_payload(payload, 0, shape, storage).map_err(map_geometry_build)
+                retain_payload(attribute.payload_mut(), 0, shape, storage)
+                    .map_err(map_geometry_build)
             })
         });
         assert!(matches!(
@@ -1410,20 +1412,20 @@ fn source_read_preserves_typed_error_and_next_write_requires_its_own_budget() {
                 Ok(destination.len())
             }
         };
-        let attribute = GeometryAttributeAuthoring::f32_source(
+        let mut attribute = GeometryAttributeAuthoring::f32_source(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
             3,
             1,
             &source,
         );
-        let payload = attribute.payload();
-        let shape = attribute_shape(0, payload).unwrap();
+        let shape = attribute_shape(0, attribute.payload()).unwrap();
         let mut operation = fixture_operation();
         let result = operation.with_output_execution(|execution| {
             execution.tighten_remaining_work(1)?;
             execution.with_output_storage(|storage| {
-                retain_payload(payload, 0, shape, storage).map_err(map_geometry_build)
+                retain_payload(attribute.payload_mut(), 0, shape, storage)
+                    .map_err(map_geometry_build)
             })
         });
         if fail_read {
@@ -1464,5 +1466,349 @@ fn source_read_preserves_typed_error_and_next_write_requires_its_own_budget() {
             finished.resources.attempted_work(),
             if fail_read { 1 } else { 2 },
         );
+    }
+}
+
+#[test]
+fn owned_dense_backing_keeps_capacity_bits_and_shared_lengths_after_consumption() {
+    for triples in [false, true] {
+        for count in [0, 22] {
+            let mut operation = fixture_operation();
+            let (owned, address, scalar_capacity) = if triples {
+                let mut values = Vec::with_capacity(97);
+                values.resize(count, [-0.0_f32, f32::from_bits(1), 3.0]);
+                let address = values.as_ptr().cast::<f32>();
+                let scalar_capacity = values.capacity() * 3;
+                let backing = operation
+                    .with_output_execution(|execution| {
+                        execution
+                            .reserve((scalar_capacity * size_of::<f32>()) as u64)
+                            .map(|reservation| reservation.bind_storage(values))
+                            .map_err(StoreRuntimeError::from)
+                    })
+                    .unwrap();
+                (
+                    GeometryAttributeAuthoring::owned_f32x3(
+                        AttributeSemantic::Position,
+                        AttributeDomain::Vertex,
+                        backing,
+                    ),
+                    address,
+                    scalar_capacity,
+                )
+            } else {
+                let mut values = Vec::with_capacity(291);
+                for _ in 0..count {
+                    values.extend_from_slice(&[-0.0_f32, f32::from_bits(1), 3.0]);
+                }
+                let address = values.as_ptr();
+                let scalar_capacity = values.capacity();
+                let backing = operation
+                    .with_output_execution(|execution| {
+                        execution
+                            .reserve((scalar_capacity * size_of::<f32>()) as u64)
+                            .map(|reservation| reservation.bind_storage(values))
+                            .map_err(StoreRuntimeError::from)
+                    })
+                    .unwrap();
+                (
+                    GeometryAttributeAuthoring::owned_f32(
+                        AttributeSemantic::Position,
+                        AttributeDomain::Vertex,
+                        3,
+                        backing,
+                    ),
+                    address,
+                    scalar_capacity,
+                )
+            };
+            let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
+            let primitives = [(0, 2), (2, 1)].map(|(offset, count)| {
+                GeometryPrimitiveAuthoring::new(
+                    GeometryTopologyAuthoring::Points,
+                    Presence::Absent,
+                    crate::MaterialAssignment::Unspecified,
+                    AuthoringRange::new(offset, count),
+                )
+            });
+            let mut attributes: [GeometryAttributeAuthoring<'_>; 3] = [
+                owned,
+                GeometryAttributeAuthoring::shared(
+                    AttributeSemantic::Normal,
+                    AttributeDomain::Vertex,
+                    GeometryAttributeLocalId::new(0),
+                ),
+                GeometryAttributeAuthoring::shared(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    GeometryAttributeLocalId::new(0),
+                ),
+            ];
+            let output = operation
+                .with_output_execution(|execution| {
+                    let construction = GeometryConstruction::measure(
+                        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
+                        SceneValidationLimits::default(),
+                        &mut ScopedAuthoringControl::new(execution),
+                    )
+                    .unwrap();
+                    execution.with_output_storage(|storage| construction.retain(storage, 0))
+                })
+                .unwrap();
+            let geometry = finish_output(operation, output);
+            let defining = &geometry.primitives()[0].attributes()[0];
+            let StoredAttributePayload::DenseF32(values) = defining.payload.as_ref() else {
+                panic!("owned F32 changed its scalar representation");
+            };
+            assert_eq!(values.as_ptr(), address);
+            assert_eq!(values.capacity(), scalar_capacity);
+            assert_eq!(values.len(), count * 3);
+            for tuple in values.chunks_exact(3) {
+                assert_eq!(
+                    [tuple[0], tuple[1], tuple[2]].map(f32::to_bits),
+                    [(-0.0_f32).to_bits(), 1, 3.0_f32.to_bits()],
+                );
+            }
+            for consumer in [
+                &geometry.primitives()[0].attributes()[1],
+                &geometry.primitives()[1].attributes()[0],
+            ] {
+                assert_eq!(consumer.element_count as usize, count);
+                assert_eq!(consumer.lanes, 3);
+                assert!(std::ptr::eq(
+                    consumer.payload.as_ref(),
+                    defining.payload.as_ref()
+                ));
+            }
+            assert!(matches!(
+                attributes[0].payload(),
+                GeometryAttributePayloadAuthoring::OwnedF32 { backing: None, .. }
+                    | GeometryAttributePayloadAuthoring::OwnedF32x3 { backing: None },
+            ));
+            let mut retry = fixture_operation();
+            retry
+                .with_output_execution(|execution| {
+                    assert!(matches!(
+                        GeometryConstruction::measure(
+                            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
+                            SceneValidationLimits::default(),
+                            &mut ScopedAuthoringControl::new(execution),
+                        ),
+                        Err(GeometryAuthoringFailure::Semantic(
+                            GeometryAuthoringSemanticError::AttributeBackingConsumed {
+                                attribute: 0
+                            },
+                        )),
+                    ));
+                    Ok::<_, StoreRuntimeError<super::super::fixtures::Dimension>>(())
+                })
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn owned_payload_admission_allocates_only_its_shared_header() {
+    let mut operation = fixture_operation();
+    let mut values = Vec::with_capacity(193);
+    values.extend_from_slice(&[-0.0_f32, f32::from_bits(1), 2.0]);
+    let address = values.as_ptr();
+    let scalar_capacity = values.capacity();
+    let backing = operation
+        .with_output_execution(|execution| {
+            execution
+                .reserve((scalar_capacity * size_of::<f32>()) as u64)
+                .map(|reservation| reservation.bind_storage(values))
+                .map_err(StoreRuntimeError::from)
+        })
+        .unwrap();
+    let mut attribute: GeometryAttributeAuthoring<'_> = GeometryAttributeAuthoring::owned_f32(
+        AttributeSemantic::Position,
+        AttributeDomain::Vertex,
+        3,
+        backing,
+    );
+    let shape = attribute_shape(0, attribute.payload()).unwrap();
+    let mut output = None;
+    let allocations = allocation_counter::measure(|| {
+        output = Some(
+            operation
+                .with_output_execution(|execution| {
+                    execution.with_output_storage(|storage| {
+                        retain_payload(attribute.payload_mut(), 0, shape, storage)
+                            .map_err(map_geometry_build)
+                    })
+                })
+                .unwrap(),
+        );
+    });
+    assert_eq!(allocations.count_total, 1);
+    let payload = finish_output(operation, output.unwrap());
+    let StoredAttributePayload::DenseF32(values) = payload.as_ref() else {
+        panic!("owned F32 changed its scalar representation");
+    };
+    assert_eq!(values.as_ptr(), address);
+    assert_eq!(values.capacity(), scalar_capacity);
+}
+
+#[test]
+fn owned_finite_checks_keep_original_scalar_coordinates_and_bounded_control() {
+    let mut values = [[1.0_f32; 3]; 22];
+    values[21][2] = f32::INFINITY;
+    let mut control = Control::default();
+    assert!(matches!(
+        qualify_owned_f32::<_, Infallible>(values.as_flattened(), 7, &mut control),
+        Err(GeometryConstructionError::Write(
+            GeometryStorageBuildError::Semantic(
+                GeometryAuthoringSemanticError::NonFiniteAttributeValue {
+                    attribute: 7,
+                    scalar: 65,
+                },
+            )
+        )),
+    ));
+    assert_eq!(control.bounded_costs, [64, 2]);
+    let mut denied = Control {
+        deny_before: Some(1),
+        ..Control::default()
+    };
+    assert!(matches!(
+        qualify_owned_f32::<_, Infallible>(values.as_flattened(), 7, &mut denied),
+        Err(GeometryConstructionError::Write(
+            GeometryStorageBuildError::Storage(TypedStorageBuildError::Control(1),)
+        )),
+    ));
+    assert_eq!(denied.completed, 1);
+    assert_eq!(denied.bounded_costs, [64]);
+}
+
+#[test]
+fn owned_nonfinite_rejection_keeps_the_unadopted_backing_for_caller_cleanup() {
+    use crate::canonical_scene::store::construction::{
+        SceneConstructionPhase, SceneConstructionUnit,
+    };
+
+    for triples in [false, true] {
+        let mut operation = fixture_operation();
+        let mut attribute: GeometryAttributeAuthoring<'_> = if triples {
+            let mut values = vec![[1.0_f32; 3]; 22];
+            values[21][2] = f32::NAN;
+            let backing = operation
+                .with_output_execution(|execution| {
+                    execution
+                        .reserve((values.capacity() * size_of::<[f32; 3]>()) as u64)
+                        .map(|reservation| reservation.bind_storage(values))
+                        .map_err(StoreRuntimeError::from)
+                })
+                .unwrap();
+            GeometryAttributeAuthoring::owned_f32x3(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                backing,
+            )
+        } else {
+            let mut values = vec![1.0_f32; 66];
+            values[65] = f32::NAN;
+            let backing = operation
+                .with_output_execution(|execution| {
+                    execution
+                        .reserve((values.capacity() * size_of::<f32>()) as u64)
+                        .map(|reservation| reservation.bind_storage(values))
+                        .map_err(StoreRuntimeError::from)
+                })
+                .unwrap();
+            GeometryAttributeAuthoring::owned_f32(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                backing,
+            )
+        };
+        let shape = attribute_shape(7, attribute.payload()).unwrap();
+        let rejected = operation.with_output_execution(|execution| {
+            execution.with_output_storage(|storage| {
+                retain_payload(attribute.payload_mut(), 7, shape, storage)
+                    .map_err(map_geometry_build)
+            })
+        });
+        assert!(matches!(
+            rejected,
+            Err(StoreOutputStorageBuildError::Rejected(
+                GeometryConstructionRejection::Semantic(
+                    GeometryAuthoringSemanticError::NonFiniteAttributeValue {
+                        attribute: 7,
+                        scalar: 65,
+                    },
+                ),
+            ))
+        ));
+        assert!(matches!(
+            attribute.payload(),
+            GeometryAttributePayloadAuthoring::OwnedF32 {
+                backing: Some(_),
+                ..
+            } | GeometryAttributePayloadAuthoring::OwnedF32x3 { backing: Some(_) },
+        ));
+        drop(attribute);
+        let completed = operation
+            .finish_without_output(
+                None,
+                baozi_operation::FinalProgress::new(
+                    SceneConstructionPhase::Publication,
+                    SceneConstructionUnit::Scene,
+                    1,
+                ),
+            )
+            .expect("caller cleanup must release unadopted ordinary storage");
+        assert!(completed.output.is_none());
+        assert!(completed.control_cause.is_none());
+    }
+}
+
+#[test]
+fn zero_capacity_owned_fields_need_no_fabricated_reservation() {
+    for triples in [false, true] {
+        let mut attributes: [GeometryAttributeAuthoring<'_>; 1] = [if triples {
+            GeometryAttributeAuthoring::owned_f32x3(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                baozi_operation::__retained_store_integration::authority::RetainedStorage::<
+                    Vec<[f32; 3]>,
+                >::empty(),
+            )
+        } else {
+            GeometryAttributeAuthoring::owned_f32(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                baozi_operation::__retained_store_integration::authority::RetainedStorage::<Vec<f32>>::empty(),
+            )
+        }];
+        let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+        let primitives = [GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(0, 1),
+        )];
+        let mut operation = fixture_operation();
+        let output = operation
+            .with_output_execution(|execution| {
+                let construction = GeometryConstruction::measure(
+                    GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
+                    SceneValidationLimits::default(),
+                    &mut ScopedAuthoringControl::new(execution),
+                )
+                .unwrap();
+                execution.with_output_storage(|storage| construction.retain(storage, 0))
+            })
+            .unwrap();
+        let geometry = finish_output(operation, output);
+        let attributes = geometry.primitives()[0].attributes();
+        let StoredAttributePayload::DenseF32(values) = attributes[0].payload.as_ref() else {
+            panic!("empty owned F32 changed its representation");
+        };
+        assert!(values.is_empty());
+        assert_eq!(values.capacity(), 0);
     }
 }

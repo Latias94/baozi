@@ -12,7 +12,7 @@ fn source_scene(polygon: bool) -> NodeSceneSuccessParts {
     let tangents = [
         1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0,
     ];
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -61,7 +61,7 @@ fn source_scene(polygon: bool) -> NodeSceneSuccessParts {
         AuthoringRange::new(0, 3),
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
     let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
     let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[])];
     let deformation =
@@ -70,7 +70,14 @@ fn source_scene(polygon: bool) -> NodeSceneSuccessParts {
     let nodes = single_trs_batch();
     let appearance = AppearanceAuthoringBatch::empty();
     let animation = AnimationAuthoringBatch::empty();
-    let fixture = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
+    let fixture = profile_fixture(
+        spatial,
+        nodes,
+        appearance,
+        &geometry,
+        deformation,
+        animation,
+    );
     let format = FormatId::new("org.baozi.source-metadata").unwrap();
     let locators = [
         SourceObjectLocator::indexed(SourceObjectKind::Buffer, 0),

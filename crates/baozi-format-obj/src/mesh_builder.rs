@@ -889,7 +889,7 @@ pub(crate) fn scene_from_parsed<'session>(
             segment,
         )?;
     }
-    submit_complete_batch(context, &parsed, &projection.materials, &segments)
+    submit_complete_batch(context, &parsed, &projection.materials, &mut segments)
 }
 
 fn flush_segment<'session>(
@@ -1206,7 +1206,7 @@ fn submit_complete_batch<'session>(
     context: &mut ParseContext<'session, '_>,
     parsed: &ParsedObj<'session>,
     materials: &MeteredVec<'session, BuiltMaterial<'_, 'session>>,
-    segments: &MeteredVec<'session, BuiltSegment<'session>>,
+    segments: &mut MeteredVec<'session, BuiltSegment<'session>>,
 ) -> ParseResult<()> {
     let segment_count = segments.len();
     let mut object_ranges = context.vec("obj-source-object-ranges");
@@ -1240,7 +1240,7 @@ fn submit_complete_batch<'session>(
     let mesh_count = object_ranges.len();
     // Borrowed readers must outlive the attributes through synchronous submission.
     let mut corner_sources = context.vec("obj-complete-batch-corner-sources");
-    let (roots, nodes, logical_meshes, primitives, attributes, mesh_instances) = {
+    let (roots, nodes, logical_meshes, primitives, mut attributes, mesh_instances) = {
         let mut roots = context.vec("obj-complete-batch-roots");
         let mut nodes = context.vec("obj-complete-batch-nodes");
         let mut logical_meshes = context.vec("obj-complete-batch-logical-meshes");
@@ -1270,6 +1270,40 @@ fn submit_complete_batch<'session>(
             },
         )?;
         context.reserve(&mut attributes, attribute_count)?;
+        // Move completed Position owners before Corner readers borrow the segments.
+        // The existing final directory reserves each segment's ordered attribute range.
+        mtl::for_work_chunks(
+            context,
+            segment_count,
+            "obj-authoring-owned-positions-work",
+            |context, range| {
+                for segment in &mut segments.as_mut_slice()[range] {
+                    let positions = std::mem::replace(
+                        &mut segment.positions,
+                        context.vec("obj-segment-position-scalars"),
+                    );
+                    #[cfg(test)]
+                    dense_tests::owned_positions(positions.as_slice());
+                    attributes.try_push_reserved(GeometryAttributeAuthoring::owned_f32(
+                        AttributeSemantic::Position,
+                        AttributeDomain::Vertex,
+                        3,
+                        context.bind_geometry_f32(positions)?,
+                    ))?;
+                    // Every provisional row is filled below before the batch is submitted.
+                    for _ in 1..segment.attribute_stream_count {
+                        attributes.try_push_reserved(GeometryAttributeAuthoring::f32(
+                            AttributeSemantic::Position,
+                            AttributeDomain::Vertex,
+                            3,
+                            &[],
+                            Presence::Absent,
+                        ))?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
         if any_corner_sources {
             context.reserve(&mut corner_sources, segment_count)?;
             mtl::for_work_chunks(
@@ -1287,6 +1321,7 @@ fn submit_complete_batch<'session>(
         }
         let segment_sources = corner_sources.as_slice();
 
+        let mut attribute_start = 0;
         mtl::for_work_chunks(
             context,
             segment_count,
@@ -1295,50 +1330,79 @@ fn submit_complete_batch<'session>(
                 for index in range {
                     let segment = &segments.as_slice()[index];
                     let sources = segment_sources.get(index);
-                    let attribute_start = attributes.len();
                     let attribute_offset =
                         canonical_u32(context, attribute_start, "obj-attribute-offset")?;
-                    attributes.try_push_reserved(GeometryAttributeAuthoring::f32(
-                        AttributeSemantic::Position,
-                        AttributeDomain::Vertex,
-                        3,
-                        segment.positions.as_slice(),
-                        Presence::Absent,
-                    ))?;
+                    let attribute_end = attribute_start + segment.attribute_stream_count;
+                    let mut pending_attributes =
+                        attributes.as_mut_slice()[attribute_start + 1..attribute_end].iter_mut();
+                    let mut fill_attribute =
+                        |context: &mut ParseContext<'_, '_>, attribute| -> ParseResult<()> {
+                            let slot = pending_attributes.next().ok_or_else(|| {
+                                context.format_failure(ObjFailure::internal(
+                                    "segment-attribute-stream-count-mismatch",
+                                ))
+                            })?;
+                            *slot = attribute;
+                            Ok(())
+                        };
                     if let Some(source) = sources.and_then(|sources| sources.normals.as_ref()) {
-                        attributes.try_push_reserved(GeometryAttributeAuthoring::f32_source(
-                            AttributeSemantic::Normal,
-                            AttributeDomain::Corner,
-                            3,
-                            canonical_u32(
-                                context,
-                                source.indices.len(),
-                                "obj-normal-corner-count",
-                            )?,
-                            source,
-                        ))?;
+                        let count = canonical_u32(
+                            context,
+                            source.indices.len(),
+                            "obj-normal-corner-count",
+                        )?;
+                        fill_attribute(
+                            context,
+                            GeometryAttributeAuthoring::f32_source(
+                                AttributeSemantic::Normal,
+                                AttributeDomain::Corner,
+                                3,
+                                count,
+                                source,
+                            ),
+                        )?;
                     }
                     if let Some(source) = sources.and_then(|sources| sources.texcoords.as_ref()) {
-                        attributes.try_push_reserved(GeometryAttributeAuthoring::f32_source(
-                            AttributeSemantic::Texcoord(0),
-                            AttributeDomain::Corner,
-                            segment.key.texcoord_lanes,
-                            canonical_u32(
-                                context,
-                                source.indices.len(),
-                                "obj-texcoord-corner-count",
-                            )?,
-                            source,
-                        ))?;
+                        let count = canonical_u32(
+                            context,
+                            source.indices.len(),
+                            "obj-texcoord-corner-count",
+                        )?;
+                        fill_attribute(
+                            context,
+                            GeometryAttributeAuthoring::f32_source(
+                                AttributeSemantic::Texcoord(0),
+                                AttributeDomain::Corner,
+                                segment.key.texcoord_lanes,
+                                count,
+                                source,
+                            ),
+                        )?;
                     }
                     if let Some(colors) = segment.colors.as_ref() {
-                        attributes.try_push_reserved(GeometryAttributeAuthoring::f32(
-                            AttributeSemantic::Color(0),
-                            AttributeDomain::Vertex,
-                            4,
-                            colors.values.as_slice().as_flattened(),
-                            Presence::Absent,
-                        ))?;
+                        fill_attribute(
+                            context,
+                            GeometryAttributeAuthoring::f32(
+                                AttributeSemantic::Color(0),
+                                AttributeDomain::Vertex,
+                                4,
+                                colors.values.as_slice().as_flattened(),
+                                Presence::Absent,
+                            ),
+                        )?;
+                    }
+                    if let Some(smoothing_groups) = segment.smoothing_groups.as_ref() {
+                        fill_attribute(
+                            context,
+                            GeometryAttributeAuthoring::u32(
+                                AttributeSemantic::SmoothingGroup,
+                                AttributeDomain::Face,
+                                1,
+                                smoothing_groups.as_slice(),
+                            ),
+                        )?;
+                    }
+                    if let Some(colors) = segment.colors.as_ref() {
                         // Zero marks an effective white fallback; 3/4 mark authored RGB/RGBA.
                         let semantic = CustomAttributeSemantic::new("obj:color_components")
                             .map_err(|_| {
@@ -1346,23 +1410,17 @@ fn submit_complete_batch<'session>(
                                     "invalid-color-presence-semantic",
                                 ))
                             })?;
-                        attributes.try_push_reserved(GeometryAttributeAuthoring::u32(
-                            AttributeSemantic::Custom(semantic),
-                            AttributeDomain::Vertex,
-                            1,
-                            colors.components.as_slice(),
-                        ))?;
+                        fill_attribute(
+                            context,
+                            GeometryAttributeAuthoring::u32(
+                                AttributeSemantic::Custom(semantic),
+                                AttributeDomain::Vertex,
+                                1,
+                                colors.components.as_slice(),
+                            ),
+                        )?;
                     }
-                    if let Some(smoothing_groups) = segment.smoothing_groups.as_ref() {
-                        attributes.try_push_reserved(GeometryAttributeAuthoring::u32(
-                            AttributeSemantic::SmoothingGroup,
-                            AttributeDomain::Face,
-                            1,
-                            smoothing_groups.as_slice(),
-                        ))?;
-                    }
-                    let authored_attribute_count = attributes.len() - attribute_start;
-                    if authored_attribute_count != segment.attribute_stream_count {
+                    if pending_attributes.next().is_some() {
                         return Err(context.format_failure(ObjFailure::internal(
                             "segment-attribute-stream-count-mismatch",
                         )));
@@ -1371,7 +1429,7 @@ fn submit_complete_batch<'session>(
                         attribute_offset,
                         canonical_u32(
                             context,
-                            authored_attribute_count,
+                            segment.attribute_stream_count,
                             "obj-attribute-range-count",
                         )?,
                     );
@@ -1392,6 +1450,7 @@ fn submit_complete_batch<'session>(
                         ),
                         attribute_range,
                     ))?;
+                    attribute_start = attribute_end;
                 }
                 Ok(())
             },
@@ -1823,7 +1882,7 @@ fn submit_complete_batch<'session>(
     let geometry = GeometryAuthoringBatch::new(
         logical_meshes.as_slice(),
         primitives.as_slice(),
-        attributes.as_slice(),
+        attributes.as_mut_slice(),
         mesh_instances.as_slice(),
     );
     let deformation = DeformationAuthoringBatch::empty();

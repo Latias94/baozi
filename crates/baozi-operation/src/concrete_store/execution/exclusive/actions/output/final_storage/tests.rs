@@ -32,13 +32,26 @@ fn scratch_vec<T>(
     execution: &mut Execution<'_>,
     count: usize,
 ) -> Result<(Vec<T>, RetainedStoreReservation<TestOwner, TestDimension>), RuntimeError> {
+    scratch_vec_with_classification(execution, count, true)
+}
+
+fn scratch_vec_with_classification<T>(
+    execution: &mut Execution<'_>,
+    count: usize,
+    retained: bool,
+) -> Result<(Vec<T>, RetainedStoreReservation<TestOwner, TestDimension>), RuntimeError> {
     let plan = CapacityPlan::for_type::<T>(0, 0, count)
         .map_err(|cause| RuntimeError::Plan(cause.into()))?;
-    let mut reservation = execution.actions.reserve_retained(
-        execution.policy.scratch_dimension,
-        plan.envelope_delta_bytes()
-            .map_err(|cause| RuntimeError::Plan(cause.into()))?,
-    )?;
+    let bytes = plan
+        .envelope_delta_bytes()
+        .map_err(|cause| RuntimeError::Plan(cause.into()))?;
+    let mut reservation = if retained {
+        execution
+            .actions
+            .reserve_retained(execution.policy.scratch_dimension, bytes)?
+    } else {
+        execution.reserve(bytes)?
+    };
     let mut values = Vec::new();
     values
         .try_reserve_exact(plan.allocator_additional())
@@ -118,105 +131,112 @@ fn failed_shared_header_drops_the_complete_value_before_the_root_refund() {
 
 #[test]
 fn adopted_scratch_preserves_pointer_and_fits_the_exact_aggregate_limit() {
-    let keys = test_keys();
-    let backing = 4 * size_of::<[f32; 3]>() as u64;
-    let total = backing + SharedOutputStorage::<Vec<f32>>::header_bytes().unwrap();
-    let limits = LedgerLimits::new(
-        total,
-        [
-            (
-                TestDimension::ScratchBytes,
-                DimensionPolicy::reservable_bytes(0, 0, total),
-            ),
-            (
-                TestDimension::RetainedBytes,
-                DimensionPolicy::reservable_bytes(0, 0, total),
-            ),
-            (TestDimension::Work, DimensionPolicy::counter(1, 1)),
-        ]
-        .into_iter(),
-    )
-    .unwrap();
-    let mut operation =
-        TestOperation::try_new(OperationControl::default(), limits, execution_policy(keys))
+    for retained in [false, true] {
+        let keys = test_keys();
+        let backing = 4 * size_of::<[f32; 3]>() as u64;
+        let total = backing + SharedOutputStorage::<Vec<f32>>::header_bytes().unwrap();
+        let limits = LedgerLimits::new(
+            total,
+            [
+                (
+                    TestDimension::ScratchBytes,
+                    DimensionPolicy::reservable_bytes(0, 0, total),
+                ),
+                (
+                    TestDimension::RetainedBytes,
+                    DimensionPolicy::reservable_bytes(0, 0, total),
+                ),
+                (TestDimension::Work, DimensionPolicy::counter(1, 1)),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        let mut operation =
+            TestOperation::try_new(OperationControl::default(), limits, execution_policy(keys))
+                .unwrap();
+        let (root, origin, address) = operation
+            .with_output_execution::<_, RuntimeError>(|execution| {
+                let mut source =
+                    scratch_vec_with_classification::<[f32; 3]>(execution, 4, retained)?;
+                execution.run_unit(|| source.0.extend_from_slice(&[[1.0, -0.0, 0.0]; 4]))?;
+                let address = source.0.as_ptr().cast::<f32>();
+                let source = source.1.bind_storage(source.0);
+                let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
+                    storage
+                        .build_shared_prepared::<_, _, Infallible, 0>(
+                            [],
+                            0,
+                            |storage| {
+                                let ledger = ledger_probe(storage.execution());
+                                assert_eq!(ledger.current_live_bytes(), total);
+                                assert_eq!(ledger.active_reservations(), 2);
+                                let values = storage.adopt_scratch_vec(source)?;
+                                assert_eq!(values.as_ptr().cast::<f32>(), address);
+                                assert_eq!(ledger.current_live_bytes(), total);
+                                assert_eq!(ledger.active_reservations(), 1);
+                                assert_eq!(storage.execution().consumed_work()?, 1);
+                                Ok(values.into_flattened())
+                            },
+                            |values, _| Ok((values, 0)),
+                        )
+                        .map_err(StoreOutputStorageBuildError::into_runtime)
+                })?;
+                Ok((root, execution.origin(), address))
+            })
             .unwrap();
-    let (root, origin, address) = operation
-        .with_output_execution::<_, RuntimeError>(|execution| {
-            let mut source = scratch_vec::<[f32; 3]>(execution, 4)?;
-            execution.run_unit(|| source.0.extend_from_slice(&[[1.0, -0.0, 0.0]; 4]))?;
-            let address = source.0.as_ptr().cast::<f32>();
-            let source = source.1.bind_storage(source.0);
-            let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
-                storage
-                    .build_shared_prepared::<_, _, Infallible, 0>(
-                        [],
-                        0,
-                        |storage| {
-                            let ledger = ledger_probe(storage.execution());
-                            assert_eq!(ledger.current_live_bytes(), total);
-                            assert_eq!(ledger.active_reservations(), 2);
-                            let values = storage.adopt_scratch_vec(source)?;
-                            assert_eq!(values.as_ptr().cast::<f32>(), address);
-                            assert_eq!(ledger.current_live_bytes(), total);
-                            assert_eq!(ledger.active_reservations(), 1);
-                            assert_eq!(storage.execution().consumed_work()?, 1);
-                            Ok(values.into_flattened())
-                        },
-                        |values, _| Ok((values, 0)),
-                    )
-                    .map_err(StoreOutputStorageBuildError::into_runtime)
-            })?;
-            Ok((root, execution.origin(), address))
-        })
-        .unwrap();
-    assert_eq!(root.as_ref().as_ref().as_ptr(), address);
-    assert_eq!(root.as_ref().as_ref().capacity(), 12);
-    assert_eq!(
-        root.as_ref().as_ref().as_slice(),
-        [[1.0, -0.0, 0.0]; 4].as_flattened()
-    );
-    assert_eq!(root.as_ref().as_ref()[1].to_bits(), (-0.0_f32).to_bits());
-    assert_eq!(
-        operation
-            .dimension(keys.dimension)
-            .unwrap()
-            .current_live_bytes(),
-        0
-    );
-    assert_eq!(
-        operation
-            .dimension(keys.retained_dimension)
-            .unwrap()
-            .current_live_bytes(),
-        total
-    );
-    let ledger = operation.test_shared_probe();
-    assert_eq!(ledger.current_live_bytes(), total);
-    assert_eq!(ledger.active_reservations(), 1);
-    let finished = operation
-        .finish_output(Some((origin, root)), None, test_final_progress(), || Ok(7))
-        .unwrap();
-    assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
-    assert_eq!(finished.resources.peak_live_bytes(), total);
-    assert_eq!(finished.resources.peak_staging_bytes(), backing);
-    assert_eq!(
-        (
-            finished.resources.attempted_work(),
-            finished.resources.consumed_work()
-        ),
-        (1, 1)
-    );
-    assert!(!ledger.is_available());
-    let (root, _) = finished.output.unwrap();
-    assert_eq!(root.into_inner().as_ref().as_ptr(), address);
+        assert_eq!(root.as_ref().as_ref().as_ptr(), address);
+        assert_eq!(root.as_ref().as_ref().capacity(), 12);
+        assert_eq!(
+            root.as_ref().as_ref().as_slice(),
+            [[1.0, -0.0, 0.0]; 4].as_flattened()
+        );
+        assert_eq!(root.as_ref().as_ref()[1].to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(
+            operation
+                .dimension(keys.dimension)
+                .unwrap()
+                .current_live_bytes(),
+            0
+        );
+        assert_eq!(
+            operation
+                .dimension(keys.retained_dimension)
+                .unwrap()
+                .current_live_bytes(),
+            total
+        );
+        let ledger = operation.test_shared_probe();
+        assert_eq!(ledger.current_live_bytes(), total);
+        assert_eq!(ledger.active_reservations(), 1);
+        let finished = operation
+            .finish_output(Some((origin, root)), None, test_final_progress(), || Ok(7))
+            .unwrap();
+        assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+        assert_eq!(finished.resources.peak_live_bytes(), total);
+        assert_eq!(finished.resources.peak_staging_bytes(), backing);
+        assert_eq!(
+            (
+                finished.resources.attempted_work(),
+                finished.resources.consumed_work()
+            ),
+            (1, 1)
+        );
+        assert!(!ledger.is_available());
+        let (root, _) = finished.output.unwrap();
+        assert_eq!(root.into_inner().as_ref().as_ptr(), address);
+    }
 }
 
 #[test]
-fn adoption_rejects_scratch_without_its_required_retained_classification() {
+fn adoption_rejects_a_source_outside_scratch_even_with_zero_capacity() {
     let (mut operation, _) = direct_operation(OperationControl::default(), 0);
     let header = SharedOutputStorage::<Vec<u8>>::header_bytes().unwrap();
     let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
-        let source = execution.reserve(0)?.bind_storage(Vec::<u8>::new());
+        let source = execution
+            .actions
+            .context
+            .reserve_backing(execution.policy.retained_dimension, 0)?
+            .bind_storage(Vec::<u8>::new());
         execution.with_output_storage::<_, RuntimeError>(|storage| {
             storage
                 .build_shared_prepared::<_, _, Infallible, 0>(
@@ -248,6 +268,116 @@ fn adoption_rejects_scratch_without_its_required_retained_classification() {
         .unwrap();
     assert_eq!(finished.resources.attempted_work(), 0);
     assert_eq!(finished.resources.consumed_work(), 0);
+}
+
+#[test]
+fn unallocated_empty_scratch_moves_without_a_fabricated_reservation() {
+    let (mut operation, _) = direct_operation(OperationControl::default(), 0);
+    let header = SharedOutputStorage::<Vec<u8>>::header_bytes().unwrap();
+    let (root, origin) = operation
+        .with_output_execution::<_, RuntimeError>(|execution| {
+            let source = RetainedStorage::<Vec<u8>>::empty();
+            let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
+                storage
+                    .build_shared_prepared::<_, _, Infallible, 0>(
+                        [],
+                        0,
+                        |storage| {
+                            let ledger = ledger_probe(storage.execution());
+                            assert_eq!(ledger.active_reservations(), 1);
+                            assert_eq!(ledger.current_live_bytes(), header);
+                            let values = storage.adopt_scratch_vec(source)?;
+                            assert_eq!(values.capacity(), 0);
+                            assert_eq!(ledger.active_reservations(), 1);
+                            assert_eq!(ledger.current_live_bytes(), header);
+                            Ok(values)
+                        },
+                        |values, _| Ok((values, 0)),
+                    )
+                    .map_err(StoreOutputStorageBuildError::into_runtime)
+            })?;
+            Ok((root, execution.origin()))
+        })
+        .unwrap();
+    let finished = operation
+        .finish_output(Some((origin, root)), None, test_final_progress(), || Ok(7))
+        .unwrap();
+    assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+    assert_eq!(finished.resources.peak_live_bytes(), header);
+    assert_eq!(finished.resources.peak_staging_bytes(), 0);
+    assert_eq!(finished.resources.attempted_work(), 0);
+    assert_eq!(finished.resources.consumed_work(), 0);
+    let (root, _) = finished.output.unwrap();
+    assert!(root.into_inner().as_ref().is_empty());
+}
+
+#[test]
+fn missing_attribution_rejects_real_capacity_even_when_length_is_zero() {
+    for count in [0, 2] {
+        let (mut operation, _) = direct_operation(OperationControl::default(), 0);
+        let mut values = Vec::<u8>::with_capacity(4);
+        values.extend_from_slice(&[11, 17][..count]);
+        let source = RetainedStorage::new(values, None);
+        let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
+            execution.with_output_storage::<_, RuntimeError>(|storage| {
+                storage
+                    .build_shared_prepared::<_, _, Infallible, 0>(
+                        [],
+                        0,
+                        |storage| storage.adopt_scratch_vec(source).map_err(Into::into),
+                        |values, _| Ok((values, 0)),
+                    )
+                    .map_err(StoreOutputStorageBuildError::into_runtime)
+            })
+        });
+        assert_eq!(
+            result.err(),
+            Some(RuntimeError::ConstructionInvariantUnverified)
+        );
+        let ledger = operation.test_shared_probe();
+        assert_eq!(ledger.current_live_bytes(), 0);
+        assert_eq!(ledger.active_reservations(), 0);
+        let finished = operation
+            .finish_without_output(None, test_final_progress())
+            .unwrap();
+        assert!(finished.output.is_none());
+    }
+}
+
+#[test]
+fn attributed_empty_scratch_still_requires_the_original_ledger() {
+    let (mut foreign, _) = direct_operation(OperationControl::default(), 0);
+    let source = foreign
+        .with_output_execution::<_, RuntimeError>(|execution| {
+            Ok(execution.reserve(0)?.bind_storage(Vec::<u8>::new()))
+        })
+        .unwrap();
+    let (mut operation, _) = direct_operation(OperationControl::default(), 0);
+    let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
+        execution.with_output_storage::<_, RuntimeError>(|storage| {
+            storage
+                .build_shared_prepared::<_, _, Infallible, 0>(
+                    [],
+                    0,
+                    |storage| storage.adopt_scratch_vec(source).map_err(Into::into),
+                    |values, _| Ok((values, 0)),
+                )
+                .map_err(StoreOutputStorageBuildError::into_runtime)
+        })
+    });
+    assert_eq!(
+        result.err(),
+        Some(RuntimeError::Ledger(crate::LedgerCause::OwnerMismatch))
+    );
+    for operation in [operation, foreign] {
+        let ledger = operation.test_shared_probe();
+        assert_eq!(ledger.current_live_bytes(), 0);
+        assert_eq!(ledger.active_reservations(), 0);
+        let finished = operation
+            .finish_without_output(None, test_final_progress())
+            .unwrap();
+        assert!(finished.output.is_none());
+    }
 }
 
 #[test]

@@ -212,7 +212,7 @@ impl Format for CameraLightImporter {
             )
             .with_name(NAMES[index])
         });
-        let attributes = [GeometryAttributeAuthoring::f32(
+        let mut attributes = [GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
             3,
@@ -276,7 +276,7 @@ impl Format for CameraLightImporter {
             SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &cameras, &lights),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
             AppearanceAuthoringBatch::empty(),
-            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
             DeformationAuthoringBatch::new(
                 &[],
                 &[],

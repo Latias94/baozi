@@ -10,6 +10,15 @@ registry, storage, and proof mechanisms retain their internal/backend status.
 Dependencies require origin-qualified resolver authority. Registering a format
 does not establish Baozi maturity or authorize filesystem or network access.
 
+Scene submission exclusively borrows attribute rows. Completed F32 scalar or
+triple buffers can move through `bind_geometry_f32`/`bind_geometry_f32x3` and
+the corresponding owned attribute constructors with their original allocation
+and capacity charge. Ordinary slices and `GeometryValueSource` readers retain
+their checked borrowed paths. Reached owned fields are consumed; unvisited
+fields remain in the caller's rows on error and must drop with parser scratch
+before the format returns. Construct a fresh exclusive batch to reuse borrowed
+rows. Final Scenes retain no input or session borrow.
+
 Asset reads retain the actual backend, frozen authority and acquired snapshot.
 `read_bytes` borrows the caller's immutable slice and source label without creating
 an AssetIo or backend domain. Both lend one coherent primary view to the same

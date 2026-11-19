@@ -212,7 +212,7 @@ fn deformation_scene() -> NodeSceneSuccessParts {
             LogicalMeshLocalId::new(index as u32),
         )
     });
-    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances);
+    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances);
     let first_name = "Palette α";
     let empty_name = "";
     let joints = [NodeLocalId::new(0), NodeLocalId::new(1)];
@@ -351,7 +351,14 @@ fn deformation_scene() -> NodeSceneSuccessParts {
     let nodes = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
     let appearance = AppearanceAuthoringBatch::empty();
     let animation = AnimationAuthoringBatch::empty();
-    let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
+    let profile = profile_fixture(
+        spatial,
+        nodes,
+        appearance,
+        &geometry,
+        deformation,
+        animation,
+    );
     publish_scene_input(SceneAuthoringBatch::new(
         spatial,
         nodes,

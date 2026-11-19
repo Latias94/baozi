@@ -40,7 +40,7 @@ pub use super::super::typed_storage::edit::{
 };
 pub use super::construction::{SceneConstruction, SceneConstructionStartError};
 
-impl<E: Copy> SceneConstruction<'_, E> {
+impl<E: Copy> SceneConstruction<'_, '_, '_, E> {
     /// Builds and centrally validates the actual tables through the original operation controls.
     #[allow(
         clippy::result_large_err,

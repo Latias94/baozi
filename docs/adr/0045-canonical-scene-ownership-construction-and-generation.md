@@ -79,7 +79,7 @@ the internal activation state machine.
 ### One Opaque Construction Description
 
 `baozi-core` owns one opaque, single-use Scene construction description, `SceneConstruction`, at the
-hidden integration seam. Format code submits borrowed typed authoring values through the outer
+hidden integration seam. Format code submits typed authoring values through the outer
 `ParseContext`; import creates and consumes that description with its sole operation owner. Format
 code cannot own, inspect, replace, serialize, clone, or reactivate unpublished canonical storage.
 
@@ -169,14 +169,24 @@ owners are destroyed before consuming completion.
 ### Submission and Pending Owner Separation
 
 The public parser contract is `Format::parse(...) -> ParseResult<()>`. The outer
-`ParseContext::submit(StaticSceneBuilder<'_>)` and `submit_complete(SceneAuthoringBatch<'_>)` also
+`ParseContext::submit(StaticSceneBuilder)` and `submit_complete(SceneAuthoringBatch)` also
 return `ParseResult<()>`; they install the session's private pending owner rather than returning a
 descriptor. There is no public `SceneDraft` or parser-held candidate to return, clone, or pair later.
 Parser service loans end before synchronous construction borrows the same original operation.
 Parser-local storage may remain alive to supply borrowed authoring input and is released before
 direct completion.
 
-Geometry input may borrow slices or a `GeometryValueSource<T, E>`. The latter supplies bounded
+Geometry lends attribute rows exclusively. A completed F32 scalar or triple field may move its
+original ordinary scratch backing through the final checked writer; the same ledger transfers
+its real capacity into the pending output root without a separate retained classification or
+second numerical allocation. A consumed defining row keeps its declaration, while explicit
+references share its already-built payload through the existing completion prefix. Unvisited
+owned fields remain in caller-owned rows on failure and drop before direct completion. Fresh
+exclusive requests permit reuse of borrowed fields; owned definitions require replacement.
+Common-domain borrows, geometry-table loans and inner numerical sources have independent
+lifetimes, so local resource completion does not extend an exclusive geometry loan.
+
+Geometry input may also borrow slices or a `GeometryValueSource<T, E>`. The latter supplies bounded
 scalar reads to the existing checked writer, avoiding a complete transport-only numerical vector.
 The field factory admits its actual storage envelope before preparation. The original executor
 then admits each source-read and final-write action separately before its effect. An affordable read

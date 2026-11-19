@@ -42,7 +42,7 @@ pub(super) fn submit(
     let sparse_values = [-101, -404];
     let face_values: Vec<_> = (0..faces).map(|face| f64::from(face) + 0.5).collect();
     let vertex_values: Vec<_> = (0..vertices).map(|vertex| vertex as u32 * 11).collect();
-    let attributes = [
+    let mut attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -87,7 +87,7 @@ pub(super) fn submit(
         StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
             &meshes,
             &primitives,
-            &attributes,
+            &mut attributes,
             &[],
         ),
     )
