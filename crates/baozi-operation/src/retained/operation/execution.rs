@@ -40,16 +40,6 @@ fn preserve_ledger<T, D>(
     })
 }
 
-fn ensure_running<D>(
-    failure: &Cell<Option<PreparationFailureCode>>,
-) -> Result<(), ExecutionError<D>> {
-    if failure.get().is_some() {
-        Err(ExecutionError::Stopped)
-    } else {
-        Ok(())
-    }
-}
-
 pub(crate) fn check_execution_state<D>(
     failure: &Cell<Option<PreparationFailureCode>>,
     state: &Cell<StoreExecutionState>,
@@ -158,7 +148,6 @@ impl ExecutionActionControl<'_> {
                 .recorded_control_cause()
                 .map_or(ExecutionError::Stopped, ExecutionError::Control));
         }
-        ensure_running(self.failure)?;
         match checked_action_debt(self.debt.get(), max_cost) {
             Err(()) => return self.reject_action_cost(),
             Ok(None) => self.checkpoint()?,
