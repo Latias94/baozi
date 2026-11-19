@@ -1716,10 +1716,10 @@ fn precancelled_queries_return_no_result_without_allocation_or_scene_mutation() 
 }
 
 #[test]
-fn derived_transforms_exceeding_f32_range_preserve_the_scene() {
+fn effective_rotation_and_hierarchy_cells_at_or_beyond_f32_range_preserve_the_scene() {
     let almost_unit = Quat::from_xyzw(0.0, 1.00002, 0.0, 0.0);
-    assert!(almost_unit.is_unit());
-    let root_overflow = [NodeAuthoringNode::new(
+    assert!(almost_unit.is_admissible_rotation());
+    let root_rotation = [NodeAuthoringNode::new(
         Presence::Absent,
         AuthoredTransform::try_trs(Vec3::ZERO, almost_unit, Vec3::new(f32::MAX, 1.0, 1.0)).unwrap(),
         Presence::Absent,
@@ -1744,14 +1744,8 @@ fn derived_transforms_exceeding_f32_range_preserve_the_scene() {
         )
         .with_name("root"),
     ];
-    let y = f64::from(almost_unit.y);
     for (nodes, root_index, inspected_name, expected) in [
-        (
-            &root_overflow[..],
-            0,
-            "root",
-            (1.0 - y * (y + y)) * f64::from(f32::MAX),
-        ),
+        (&root_rotation[..], 0, "root", -f64::from(f32::MAX)),
         (&chain_overflow[..], 1, "child", 2.0 * f64::from(f32::MAX)),
     ] {
         let roots = [NodeLocalId::new(root_index)];
@@ -1766,8 +1760,92 @@ fn derived_transforms_exceeding_f32_range_preserve_the_scene() {
             .find(|node| node.name() == Some(inspected_name))
             .unwrap();
         assert_eq!(table.node_transform(node.id()).unwrap()[0][0], expected);
+        if inspected_name == "root" {
+            let retained = node.authored_transform().authored_trs().unwrap().rotation();
+            assert_eq!(
+                [retained.x, retained.y, retained.z, retained.w].map(f32::to_bits),
+                [almost_unit.x, almost_unit.y, almost_unit.z, almost_unit.w].map(f32::to_bits),
+            );
+        }
         assert_eq!(snapshot_digest(&scene), before);
         drop(scene);
+    }
+}
+
+#[test]
+fn root_and_descendant_effective_rotations_preserve_arbitrary_source_magnitudes() {
+    for component in [
+        f32::from_bits(0x3f35_07c8),
+        f32::from_bits(1),
+        2.0,
+        f32::MAX,
+    ] {
+        let mut previous_digest = None;
+        for sign in [1.0, -1.0] {
+            let a = component * sign;
+            let rotation = Quat::from_xyzw(-0.0, 0.0, a, a);
+            let nodes = [
+                NodeAuthoringNode::new(
+                    Presence::Absent,
+                    AuthoredTransform::try_trs(
+                        Vec3::new(1.0, 2.0, 3.0),
+                        rotation,
+                        Vec3::new(1.0, 1.0, 1.0),
+                    )
+                    .unwrap(),
+                    Presence::Absent,
+                    Presence::Absent,
+                ),
+                NodeAuthoringNode::new(
+                    parent(0, 0),
+                    AuthoredTransform::try_trs(
+                        Vec3::new(4.0, 0.0, 0.0),
+                        rotation,
+                        Vec3::new(1.0, 1.0, 1.0),
+                    )
+                    .unwrap(),
+                    Presence::Absent,
+                    Presence::Absent,
+                ),
+            ];
+            let scene = publish_static_scene(
+                NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
+                GeometryAuthoringBatch::empty(),
+            );
+            let before = snapshot_digest(&scene);
+            let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
+            // Each local rotation maps X to Y. The child world rotation maps X to -X.
+            let expected = [
+                [
+                    [0.0, 1.0, 0.0, 0.0],
+                    [-1.0, 0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [1.0, 2.0, 3.0, 1.0],
+                ],
+                [
+                    [-1.0, 0.0, 0.0, 0.0],
+                    [0.0, -1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [1.0, 6.0, 3.0, 1.0],
+                ],
+            ];
+            for (node, expected) in scene.nodes().zip(expected) {
+                let world = table.node_transform(node.id()).unwrap();
+                for (actual, expected) in world.iter().flatten().zip(expected.iter().flatten()) {
+                    assert!((actual - expected).abs() <= 8.0e-15);
+                }
+                let retained = node.authored_transform().authored_trs().unwrap().rotation();
+                assert_eq!(
+                    [retained.x, retained.y, retained.z, retained.w].map(f32::to_bits),
+                    [(-0.0_f32).to_bits(), 0, a.to_bits(), a.to_bits()],
+                );
+            }
+            assert_eq!(snapshot_digest(&scene), before);
+            if let Some(previous) = previous_digest {
+                assert_ne!(previous, before);
+            }
+            previous_digest = Some(before);
+        }
     }
 }
 

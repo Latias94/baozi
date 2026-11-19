@@ -1000,10 +1000,8 @@ pub enum SceneValidationError {
         sample: usize,
         component: usize,
     },
-    #[error(
-        "animation clip {clip} channel {channel} rotation sample {sample} is not a unit quaternion"
-    )]
-    NonUnitQuaternion {
+    #[error("animation clip {clip} channel {channel} rotation sample {sample} has zero length")]
+    ZeroLengthQuaternion {
         clip: usize,
         channel: usize,
         sample: usize,
@@ -1170,7 +1168,7 @@ impl SceneValidationError {
             | Self::UnexpectedTangents { .. }
             | Self::TangentShape { .. }
             | Self::NonFiniteSample { .. }
-            | Self::NonUnitQuaternion { .. }
+            | Self::ZeroLengthQuaternion { .. }
             | Self::DuplicateTarget { .. } => SceneValidationDomain::Animation,
             Self::InvalidSceneSpace(..)
             | Self::InvalidCameraProjection { .. }
@@ -1352,7 +1350,7 @@ impl SceneValidationError {
             Self::UnexpectedTangents { .. } => "animation.unexpected-tangents",
             Self::TangentShape { .. } => "animation.tangent-shape",
             Self::NonFiniteSample { .. } => "animation.non-finite-sample",
-            Self::NonUnitQuaternion { .. } => "animation.non-unit-quaternion",
+            Self::ZeroLengthQuaternion { .. } => "animation.zero-length-quaternion",
             Self::DuplicateTarget { .. } => "animation.duplicate-target",
             Self::InvalidSceneSpace(..) => "spatial.invalid-scene-space",
             Self::InvalidCameraProjection { .. } => "spatial.invalid-camera-projection",

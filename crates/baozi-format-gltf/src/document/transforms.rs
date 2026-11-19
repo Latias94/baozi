@@ -2,6 +2,13 @@
 
 const ORTHOGONAL_REL_TOLERANCE: f64 = 64.0 * f32::EPSILON as f64;
 
+pub(crate) fn rotation_is_unit(rotation: [f64; 4]) -> bool {
+    // The pinned Validator's source-length policy, independent of Core's effective rotation.
+    const LENGTH_TOLERANCE: f64 = 0.00769;
+    let norm2 = rotation.into_iter().map(|value| value * value).sum::<f64>();
+    rotation.into_iter().all(f64::is_finite) && (norm2.sqrt() - 1.0).abs() <= LENGTH_TOLERANCE
+}
+
 pub(super) fn node_matrix(matrix: &[[f32; 4]; 4]) -> Result<(), &'static str> {
     for column in matrix {
         for cell in column {

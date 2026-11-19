@@ -24,6 +24,7 @@ pub use baozi_format_obj::{ObjImportOptions, ObjTextDecodingMode};
 
 pub use baozi_core::{
     Aabb, Color, FormatId, FormatIdError, Mat4, Quat, SceneGenerationId, Vec2, Vec3, Vec4,
+    normalize_rotation_f64,
 };
 pub use baozi_core::{
     AlphaCutoff, AlphaMode, ClearcoatFactors, ColorInterpretation, EmissionFactors,

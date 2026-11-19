@@ -62,8 +62,8 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
   logical cells, work and storage bounds determine admission; large set numbers do not create
   max-index-sized tables. Indexed spelling and continuity rules are detailed below.
 - Selected FLOAT base NORMAL and TANGENT.xyz use the pinned Khronos Validator's absolute
-  length tolerance `0.00769`, evaluated from decoded F32 components in F64. The equivalent
-  squared interval avoids a square root per sample. This is a compatibility policy, not a
+  Vec3 length tolerance `0.00674`, evaluated from decoded F32 components in F64. Length arithmetic
+  follows that tool's square-root comparison. This is a compatibility policy, not a
   normative glTF epsilon. Invalid directions return `InvalidAccessor`; admitted values
   retain their authored bits. Existing finite-value and TANGENT.w checks precede the length
   check. It runs in the existing sample traversal after sparse replacement. Quantized directions
@@ -182,12 +182,14 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
   require explicit `SourceSemanticLoss` authority before outside channels may be filtered.
   Channel source indices are local to each source clip, retain gaps after filtering and may
   repeat across clips. Canonical channel rows and metadata owners remain globally distinct.
-  Rotation values use Baozi's canonical `abs(norm2 - 1) <= 1e-4` policy, computed in F64 from
-  retained F32 components. This differs from the Khronos validator's length-tolerance policy.
-  The unchanged official SimpleSkin fixture passes the pinned validator but remains an explicit
-  Baozi policy rejection; see the [source and boundary adjudication](../research/2026-11-02-quaternion-compatibility.md).
-  Accepted source bits remain unchanged. Temporary application evaluation can normalize an
-  effective interpolation sample under its documented policy; it does not rewrite stored keys.
+  Rotation source values use the pinned Validator's absolute length tolerance `0.00769`.
+  Static JSON component bounds are checked before F32 narrowing; length uses materialized
+  F32 components in F64, matching the official executable. Binary animation tuples use the
+  same length arithmetic. This adapter-owned source policy is separate from Core's
+  finite nonzero authored-rotation invariant. Accepted source bits remain unchanged. Static TRS
+  and temporary application evaluation derive effective normalized rotations without rewriting
+  keys or cubic derivatives. The earlier [quaternion adjudication](../research/2026-11-02-quaternion-compatibility.md)
+  records the superseded strict global policy and its original SimpleSkin rejection.
 - A core animation channel without `target.node` contributes no runtime channel, duration or
   channel-only resource closure. Its structure, present references and extension mechanisms remain
   checked; later retained channels preserve their original source ordinals. This core ignore rule

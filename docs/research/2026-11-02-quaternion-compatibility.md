@@ -2,6 +2,13 @@
 
 Date: 2026-11-02. This adjudication belongs to U5 of the [pre-release evolution plan](../plans/2026-11-02-0923-refactor-pre-release-evolution-plan.md).
 
+Historical decision, superseded by the
+[19 November authored/effective rotation change](../reviews/2026-11-19-authored-effective-rotation.md).
+The original source arithmetic and Validator observations below remain evidence
+for the former policy. Current source preserves those authored bits, separates
+Core finite/nonzero admission from glTF's length envelope, and passes the
+unchanged SimpleSkin import and detached/converted evaluation workflow.
+
 ## Decision and Caller Consequence
 
 Retain the unchanged SimpleSkin asset as an explicit Baozi numeric-policy rejection.

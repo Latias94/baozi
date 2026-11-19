@@ -1304,8 +1304,17 @@ fn writer_reports_each_sample_part_with_dense_clip_and_local_channel_coordinates
 }
 
 #[test]
-fn rotation_values_require_unit_quaternions_while_derivatives_only_require_finiteness() {
-    let values = [0.0, -0.0, 0.0, 1.0, -0.0, 0.0, -0.0, -1.0];
+fn rotation_values_require_admission_while_derivatives_only_require_finiteness() {
+    let values = [
+        0.0,
+        -0.0,
+        0.0,
+        f32::from_bits(1),
+        -0.0,
+        0.0,
+        -0.0,
+        -f32::MAX,
+    ];
     let clips = [clip(11, 0, 1)];
     let channels = [AnimationChannelAuthoring::new(
         21,
@@ -1333,21 +1342,111 @@ fn rotation_values_require_unit_quaternions_while_derivatives_only_require_finit
     );
     assert_eq!(storage.in_tangents, [f32::MAX; 8]);
     assert_eq!(storage.out_tangents, [0.0; 8]);
-    let invalid = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0];
-    let channels = [channel(
-        21,
-        AnimationTargetAuthoring::NodeRotation(NodeLocalId::new(0)),
-        &[0.0, 1.0],
-        &invalid,
-    )];
-    assert!(matches!(
-        semantic_error(AnimationAuthoringBatch::new(&clips, &channels)),
-        AnimationAuthoringSemanticError::NonUnitQuaternion {
-            clip: 0,
-            channel: 0,
-            sample: 1
+    for bits in [
+        1,
+        0x007f_ffff,
+        f32::MIN_POSITIVE.to_bits(),
+        0x3f7e_0807,
+        0x3f7e_0808,
+        0x3f80_fbfc,
+        0x3f80_fbfd,
+        2.0_f32.to_bits(),
+        f32::MAX.to_bits(),
+    ] {
+        for sign in [1.0, -1.0] {
+            let w = f32::from_bits(bits) * sign;
+            let values = [0.0, 0.0, 0.0, 1.0, -0.0, 0.0, -0.0, w];
+            let channels = [channel(
+                21,
+                AnimationTargetAuthoring::NodeRotation(NodeLocalId::new(0)),
+                &[0.0, 1.0],
+                &values,
+            )];
+            let (storage, _) = build_input(
+                AnimationAuthoringBatch::new(&clips, &channels),
+                &mut Control::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                storage
+                    .values
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>(),
+                values.map(f32::to_bits),
+            );
         }
-    ));
+    }
+    for bits in [
+        0x3f35_02a2,
+        0x3f35_02a3,
+        0x3f35_0744,
+        0x3f35_0745,
+        0x3f35_07c8,
+    ] {
+        for sign in [1.0, -1.0] {
+            let a = f32::from_bits(bits) * sign;
+            let values = [-0.0, 0.0, a, a];
+            let channels = [channel(
+                21,
+                AnimationTargetAuthoring::NodeRotation(NodeLocalId::new(0)),
+                &[0.0],
+                &values,
+            )];
+            let (storage, _) = build_input(
+                AnimationAuthoringBatch::new(&clips, &channels),
+                &mut Control::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                storage
+                    .values
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>(),
+                values.map(f32::to_bits),
+            );
+        }
+    }
+    for zero in [0.0, -0.0] {
+        let values = [0.0, 0.0, 0.0, 1.0, -0.0, 0.0, -0.0, zero];
+        let channels = [channel(
+            21,
+            AnimationTargetAuthoring::NodeRotation(NodeLocalId::new(0)),
+            &[0.0, 1.0],
+            &values,
+        )];
+        assert!(matches!(
+            semantic_error(AnimationAuthoringBatch::new(&clips, &channels)),
+            AnimationAuthoringSemanticError::ZeroLengthQuaternion {
+                clip: 0,
+                channel: 0,
+                sample: 1,
+            }
+        ));
+    }
+    for component in 0..4 {
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut values = [0.0, 0.0, 0.0, 1.0, -0.0, 0.0, -0.0, 0.0];
+            values[4 + component] = invalid;
+            let channels = [channel(
+                21,
+                AnimationTargetAuthoring::NodeRotation(NodeLocalId::new(0)),
+                &[0.0, 1.0],
+                &values,
+            )];
+            assert!(matches!(
+                semantic_error(AnimationAuthoringBatch::new(&clips, &channels)),
+                AnimationAuthoringSemanticError::NonFiniteSample {
+                    clip: 0,
+                    channel: 0,
+                    part: AnimationSamplePart::Values,
+                    sample: 1,
+                    component: actual,
+                } if actual == component
+            ));
+        }
+    }
 }
 
 #[test]

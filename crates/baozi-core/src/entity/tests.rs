@@ -59,35 +59,93 @@ fn authored_transform_rejects_invalid_matrix_and_trs_values() {
     assert_eq!(
         AuthoredTransform::try_trs(
             Vec3::ZERO,
-            Quat::from_xyzw(0.0, 0.0, 0.0, 2.0),
+            Quat::from_xyzw(-0.0, 0.0, -0.0, 0.0),
             Vec3::new(1.0, 1.0, 1.0),
         ),
-        Err(AuthoredTransformError::RotationNotUnit)
+        Err(AuthoredTransformError::ZeroLengthRotation)
     );
+    for lane in 0..4 {
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut tuple = [0.0; 4];
+            tuple[lane] = invalid;
+            assert_eq!(
+                AuthoredTransform::try_trs(
+                    Vec3::ZERO,
+                    Quat::from_xyzw(tuple[0], tuple[1], tuple[2], tuple[3]),
+                    Vec3::new(1.0, 1.0, 1.0),
+                ),
+                Err(AuthoredTransformError::RotationNotFinite),
+            );
+        }
+    }
 }
 
 #[test]
-fn authored_rotations_share_the_numeric_policy_and_preserve_accepted_bits() {
-    for (bits, admitted) in [
-        (0x3f35_02a2, false),
-        (0x3f35_02a3, true),
-        (0x3f35_0744, true),
-        (0x3f35_0745, false),
-        (0x3f35_07c8, false),
+fn authored_rotations_preserve_finite_nonzero_source_bits_and_derive_effective_rotations() {
+    for bits in [
+        1,
+        0x007f_ffff,
+        f32::MIN_POSITIVE.to_bits(),
+        0x3f7e_0807,
+        0x3f7e_0808,
+        0x3f80_fbfc,
+        0x3f80_fbfd,
+        2.0_f32.to_bits(),
+        f32::MAX.to_bits(),
+    ] {
+        for sign in [1.0, -1.0] {
+            let w = f32::from_bits(bits) * sign;
+            let rotation = Quat::from_xyzw(-0.0, 0.0, -0.0, w);
+            let authored =
+                AuthoredTransform::try_trs(Vec3::ZERO, rotation, Vec3::new(1.0, 1.0, 1.0)).unwrap();
+            assert_eq!(authored.local_matrix(), Mat4::IDENTITY);
+            let retained = authored.authored_trs().unwrap().rotation();
+            assert_eq!(
+                [retained.x, retained.y, retained.z, retained.w].map(f32::to_bits),
+                [(-0.0_f32).to_bits(), 0, (-0.0_f32).to_bits(), w.to_bits()],
+            );
+        }
+    }
+    for bits in [
+        0x3f35_02a2,
+        0x3f35_02a3,
+        0x3f35_0744,
+        0x3f35_0745,
+        0x3f35_07c8,
+        1,
+        2.0_f32.to_bits(),
+        f32::MAX.to_bits(),
     ] {
         for sign in [1.0, -1.0] {
             let a = f32::from_bits(bits) * sign;
-            let rotation = Quat::from_xyzw(-0.0, 0.0, a, a);
-            let result = AuthoredTransform::try_trs(Vec3::ZERO, rotation, Vec3::new(1.0, 1.0, 1.0));
-            if admitted {
-                let retained = result.unwrap().authored_trs().unwrap().rotation();
-                assert_eq!(
-                    [retained.x, retained.y, retained.z, retained.w].map(f32::to_bits),
-                    [(-0.0_f32).to_bits(), 0, a.to_bits(), a.to_bits()],
-                );
-            } else {
-                assert_eq!(result, Err(AuthoredTransformError::RotationNotUnit));
+            let authored = AuthoredTransform::try_trs(
+                Vec3::ZERO,
+                Quat::from_xyzw(-0.0, 0.0, a, a),
+                Vec3::new(1.0, 1.0, 1.0),
+            )
+            .unwrap();
+            let before = authored;
+            let expected = [
+                [0.0, 1.0, 0.0, 0.0],
+                [-1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ];
+            for (actual, expected) in authored
+                .local_matrix()
+                .cols
+                .iter()
+                .flatten()
+                .zip(expected.iter().flatten())
+            {
+                assert!((actual - expected).abs() <= 1.0e-6);
             }
+            let retained = authored.authored_trs().unwrap().rotation();
+            assert_eq!(
+                [retained.x, retained.y, retained.z, retained.w].map(f32::to_bits),
+                [(-0.0_f32).to_bits(), 0, a.to_bits(), a.to_bits()],
+            );
+            assert!(authored.has_same_authored_bits(before));
         }
     }
 }

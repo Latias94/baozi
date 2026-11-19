@@ -115,6 +115,9 @@ impl AuthoredTransform {
     }
 
     /// Preserves materialized source TRS components without normalization.
+    ///
+    /// Rotation admission uses [`Quat::is_admissible_rotation`]; derived matrices use
+    /// its temporary unit rotation while authored reads retain the original components.
     pub fn try_trs(
         translation: Vec3,
         rotation: Quat,
@@ -158,7 +161,8 @@ impl AuthoredTransform {
 
     /// Returns the local-to-parent matrix while preserving the authored form.
     ///
-    /// TRS derives `T * R * S` under column-vector multiplication semantics.
+    /// TRS derives `T * R * S` using a temporary unit rotation under column-vector
+    /// multiplication semantics, without changing authored components.
     pub fn local_matrix(self) -> Mat4 {
         match self.representation {
             AuthoredTransformRepresentation::Matrix(matrix) => matrix,
@@ -241,8 +245,8 @@ impl TrsTransform {
         if !rotation.is_finite() {
             return Err(AuthoredTransformError::RotationNotFinite);
         }
-        if !rotation.is_unit() {
-            return Err(AuthoredTransformError::RotationNotUnit);
+        if !rotation.is_admissible_rotation() {
+            return Err(AuthoredTransformError::ZeroLengthRotation);
         }
         if !scale.is_finite() {
             return Err(AuthoredTransformError::ScaleNotFinite);
@@ -258,6 +262,7 @@ impl TrsTransform {
         self.translation
     }
 
+    /// Returns admitted authored XYZW components without normalization.
     pub const fn rotation(self) -> Quat {
         self.rotation
     }
@@ -278,8 +283,8 @@ pub enum AuthoredTransformError {
     TranslationNotFinite,
     #[error("authored rotation contains a non-finite component")]
     RotationNotFinite,
-    #[error("authored rotation is not a unit quaternion")]
-    RotationNotUnit,
+    #[error("authored rotation has zero length")]
+    ZeroLengthRotation,
     #[error("authored scale contains a non-finite component")]
     ScaleNotFinite,
 }

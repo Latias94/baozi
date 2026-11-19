@@ -174,10 +174,8 @@ pub(in crate::canonical_scene::store) enum AnimationAuthoringSemanticError {
         sample: usize,
         component: usize,
     },
-    #[error(
-        "animation clip {clip} channel {channel} rotation sample {sample} is not a unit quaternion"
-    )]
-    NonUnitQuaternion {
+    #[error("animation clip {clip} channel {channel} rotation sample {sample} has zero length")]
+    ZeroLengthQuaternion {
         clip: usize,
         channel: usize,
         sample: usize,

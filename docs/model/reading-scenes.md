@@ -270,6 +270,9 @@ presence without inferring a format from IDs or paths.
 not expose the implementation's synthetic root. Every node has independently iterable ordered
 `children()` and a source-preserving `authored_transform()`. Matrix and TRS forms remain distinct;
 `local_matrix()` derives a matrix when the application needs one.
+TRS reads preserve raw quaternion components. Matrix derivation normalizes a temporary
+effective rotation in F64; nonzero quaternion amplitude does not become scale or shear.
+The same interpretation applies to base-pose world queries and detached animation evaluation.
 
 `scene.relations(RelationsQueryLimits::new(max_work, max_bytes), cancellation)` builds an opt-in
 owned `SceneRelations` index. `relations.parent(node_id)` returns the optional parent ID;

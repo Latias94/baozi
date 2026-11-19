@@ -173,14 +173,18 @@ impl<'s> AnimationChannelRef<'s> {
         self.channel.times()
     }
 
+    /// Returns retained authored scalars. Rotation values are admitted XYZW tuples,
+    /// not normalized effective rotations.
     pub const fn values(self) -> &'s [f32] {
         self.channel.values()
     }
 
+    /// Returns raw cubic derivatives in the clip's declared time domain.
     pub const fn in_tangents(self) -> Option<&'s [f32]> {
         self.channel.in_tangents()
     }
 
+    /// Returns raw cubic derivatives in the clip's declared time domain.
     pub const fn out_tangents(self) -> Option<&'s [f32]> {
         self.channel.out_tangents()
     }

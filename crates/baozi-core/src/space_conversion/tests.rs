@@ -790,49 +790,60 @@ fn assert_matrix_near(actual: Mat4, expected: [[f64; 4]; 4]) {
 
 #[test]
 fn all_48_bases_preserve_trs_variant_negative_zero_scale_and_quaternion_matrix_equivalence() {
-    let rotation = Quat::from_xyzw(0.5, -0.5, 0.5, 0.5);
-    let authored = AuthoredTransform::try_trs(
-        Vec3::new(2.0, -3.0, 5.0),
-        rotation,
-        Vec3::new(-2.0, -0.0, 3.0),
-    )
-    .unwrap();
-    for target in all_bases() {
-        let target = with_units(target, 0.5);
-        let conversion =
-            SpaceConversion::try_new(&scene(TargetSpace::STANDARD), target, None).unwrap();
-        let output = conversion.authored_transform(authored).unwrap();
-        assert_eq!(output.kind(), AuthoredTransformKind::Trs);
-        let converted_rotation = conversion.rotation(rotation).unwrap();
-        assert_eq!(converted_rotation.w.to_bits(), rotation.w.to_bits());
-        let columns = [
-            conversion.direction([1.0, 0.0, 0.0]).unwrap(),
-            conversion.direction([0.0, 1.0, 0.0]).unwrap(),
-            conversion.direction([0.0, 0.0, 1.0]).unwrap(),
-        ];
-        let q = std::array::from_fn(|row| {
-            std::array::from_fn(|column| f64::from(columns[column][row]))
-        });
-        assert_matrix_near(
-            output.local_matrix(),
-            conjugate(authored.local_matrix(), q, 2.0),
-        );
-        assert_matrix_near(
-            Mat4::from_trs(Vec3::ZERO, converted_rotation, Vec3::new(1.0, 1.0, 1.0)),
-            conjugate(
-                Mat4::from_trs(Vec3::ZERO, rotation, Vec3::new(1.0, 1.0, 1.0)),
-                q,
-                1.0,
-            ),
-        );
-        let inverse =
-            SpaceConversion::try_new(&scene(target), TargetSpace::STANDARD, None).unwrap();
-        assert!(
-            inverse
-                .authored_transform(output)
-                .unwrap()
-                .has_same_authored_bits(authored)
-        );
+    for rotation in [
+        Quat::from_xyzw(0.5, -0.5, 0.5, 0.5),
+        Quat::from_xyzw(3.0, -2.0, 1.0, -4.0),
+        Quat::from_xyzw(-0.0, f32::from_bits(1), -f32::from_bits(1), 0.0),
+        Quat::from_xyzw(f32::MAX, -f32::MAX, f32::MAX, -f32::MAX),
+    ] {
+        let authored = AuthoredTransform::try_trs(
+            Vec3::new(2.0, -3.0, 5.0),
+            rotation,
+            Vec3::new(-2.0, -0.0, 3.0),
+        )
+        .unwrap();
+        for target in all_bases() {
+            let target = with_units(target, 0.5);
+            let conversion =
+                SpaceConversion::try_new(&scene(TargetSpace::STANDARD), target, None).unwrap();
+            let output = conversion.authored_transform(authored).unwrap();
+            assert_eq!(output.kind(), AuthoredTransformKind::Trs);
+            let converted_rotation = conversion.rotation(rotation).unwrap();
+            assert!(converted_rotation.is_admissible_rotation());
+            assert_eq!(converted_rotation.w.to_bits(), rotation.w.to_bits());
+            assert_eq!(
+                quat_bits(output.authored_trs().unwrap().rotation()),
+                quat_bits(converted_rotation),
+            );
+            let columns = [
+                conversion.direction([1.0, 0.0, 0.0]).unwrap(),
+                conversion.direction([0.0, 1.0, 0.0]).unwrap(),
+                conversion.direction([0.0, 0.0, 1.0]).unwrap(),
+            ];
+            let q = std::array::from_fn(|row| {
+                std::array::from_fn(|column| f64::from(columns[column][row]))
+            });
+            assert_matrix_near(
+                output.local_matrix(),
+                conjugate(authored.local_matrix(), q, 2.0),
+            );
+            assert_matrix_near(
+                Mat4::from_trs(Vec3::ZERO, converted_rotation, Vec3::new(1.0, 1.0, 1.0)),
+                conjugate(
+                    Mat4::from_trs(Vec3::ZERO, rotation, Vec3::new(1.0, 1.0, 1.0)),
+                    q,
+                    1.0,
+                ),
+            );
+            let inverse =
+                SpaceConversion::try_new(&scene(target), TargetSpace::STANDARD, None).unwrap();
+            assert!(
+                inverse
+                    .authored_transform(output)
+                    .unwrap()
+                    .has_same_authored_bits(authored)
+            );
+        }
     }
 }
 

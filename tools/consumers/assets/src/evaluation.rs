@@ -347,7 +347,10 @@ pub fn evaluate(
             let s = trs.scale();
             LocalPose::Trs {
                 translation: [t.x, t.y, t.z].map(f64::from),
-                rotation: [q.x, q.y, q.z, q.w].map(f64::from),
+                rotation: baozi::normalize_rotation_f64([q.x, q.y, q.z, q.w].map(f64::from))
+                    .ok_or(EvaluationError::InvalidAsset(
+                        "invalid authored base rotation",
+                    ))?,
                 scale: [s.x, s.y, s.z].map(f64::from),
             }
         } else {
@@ -929,20 +932,9 @@ fn compensated_sum(terms: [f64; 4]) -> f64 {
 
 fn normalize_quaternion(value: &mut [f64], channel: usize) -> Result<()> {
     finite(value.iter().copied(), "quaternion normalization")?;
-    let scale = value
-        .iter()
-        .fold(0.0_f64, |scale, value| scale.max(value.abs()));
-    if scale == 0.0 {
-        return Err(EvaluationError::ZeroLengthQuaternion { channel });
-    }
-    let length = value
-        .iter()
-        .map(|value| (value / scale).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    for value in value {
-        *value = (*value / scale) / length;
-    }
+    let normalized = baozi::normalize_rotation_f64(std::array::from_fn(|lane| value[lane]))
+        .ok_or(EvaluationError::ZeroLengthQuaternion { channel })?;
+    value.copy_from_slice(&normalized);
     Ok(())
 }
 

@@ -22,12 +22,12 @@
     "images": "Source image definitions used by selected materials; encoded resources, not decoded pixels.",
     "bounds": "POSITION accessor min/max in base mesh local coordinates, before transforms, skinning and morph application. Floating-point comparisons require tolerance.",
     "mode": "glTF primitive mode; absent mode means TRIANGLES (4).",
-    "expected_outcome": "Inferred from the repository's documented selected profile and source inspection; no importer execution. Rejection fixture counts describe source content only.",
+    "expected_outcome": "Inferred from the selected profile and unchanged source facts, not importer output. Consumer preservation workflows use NormalIntent::Preserve, retaining source normals or their absence; default normal completion is tested separately.",
     "source_metadata": "Selected extras retained as source-owned Bytes with application/json media type. byte_offset and byte_length locate the exact JSON value in the unchanged primary file, using zero-based byte offsets; decoded_json records independently inspected source facts.",
     "animation_samples": "Key ordinals are zero-based. Binary F32 components are decoded directly without normalization; quaternion components use glTF XYZW order. Squared norms are calculated in binary64 from those decoded components.",
     "joint_indices": "JOINTS_0 components index the skin's ordered joints array; they are not source node indices.",
     "matrices": "Source MAT4 values and node matrices are stored in glTF column-major order.",
-    "quaternion_policy": "Baozi requires abs(norm2 - 1) <= 1e-4 for canonical quaternion values. A rejection under this stricter Baozi policy is not a general claim that an official upstream sample is invalid. Source bytes and the tolerance remain unchanged.",
+    "quaternion_policy": "The selected glTF profile checks static JSON component bounds [-1,1] in the source F64 domain before narrowing. Static rotations and binary samples use decoded F32 components widened exactly to F64 for the inclusive envelope abs(length - 1) <= 0.00769. Core authored rotations require finite components and a nonzero tuple. Authored F32 XYZW bits, signs and signed zeros remain unchanged; static and animated effective rotations use temporary F64 normalization, with raw cubic keys and derivatives retained.",
     "external_resources": "Unchanged relative URIs resolved from the primary glTF file's directory."
   },
   "fixtures": [
@@ -80,9 +80,8 @@
     {
       "id": "SimpleSkin",
       "path": "upstream/Models/SimpleSkin/glTF/SimpleSkin.gltf",
-      "expected_outcome": "rejection",
-      "rejection": {"feature": "animation_rotation_quaternion_norm", "source_pointer": "/animations/0/samplers/0/output", "error_code": "gltf.invalid_document", "reason_contains": "non-unit animation rotation", "reason": "Unchanged upstream rotation keys have abs(norm2 - 1) > 1e-4, exceeding Baozi's stricter canonical quaternion policy; this is not a general claim that the official model is invalid.", "norm2_absolute_tolerance": 0.0001},
-      "coverage": ["explicit_policy_rejection", "skinning", "joint_rotation_animation", "linear_interpolation", "inverse_bind_matrices", "multiple_external_buffers"],
+      "expected_outcome": "success",
+      "coverage": ["authored_rotation_bits", "normalized_effective_rotation", "skinning", "joint_rotation_animation", "linear_interpolation", "inverse_bind_matrices", "multiple_external_buffers", "absent_normals_preserved"],
       "selected_scene": 0,
       "counts": {"nodes": 3, "meshes": 1, "primitives": 1, "mesh_instances": 1, "skins": 1, "morph_targets": 0, "animations": 1, "materials": 0, "images": 0},
       "mesh_instances": [{"node": 0, "mesh": 0, "skin": 0}],
@@ -96,7 +95,9 @@
       "rotation_evidence": {
         "animation": 0, "channel": 0, "output_accessor": 6,
         "norm2_min": 0.999698048545838, "norm2_max": 1.0004650354123124,
-        "keys_outside_baozi_tolerance": [1, 2, 3, 4, 7, 8, 9, 10],
+        "keys_outside_historical_squared_norm_tolerance": [1, 2, 3, 4, 7, 8, 9, 10],
+        "historical_squared_norm_tolerance": 0.0001,
+        "all_keys_within_selected_gltf_length_envelope": true,
         "samples": [
           {"key": 1, "time": 0.5, "value": [0.0, 0.0, 0.382999986410141, 0.9240000247955322], "norm2": 1.0004650354123124, "abs_norm2_minus_one": 0.00046503541231235346},
           {"key": 2, "time": 1.0, "value": [0.0, 0.0, 0.7070000171661377, 0.7070000171661377], "norm2": 0.999698048545838, "abs_norm2_minus_one": 0.0003019514541620083}
@@ -112,7 +113,7 @@
         "scope": "Unchanged glTF and all four external buffers; unlimited issues, no suppression or severity override. This is the validator's result, not Baozi admission.",
         "record": "docs/research/2026-11-02-quaternion-compatibility.md"
       },
-      "notes": ["Retained unchanged as a Baozi policy rejection fixture despite passing the pinned official validator. Do not normalize upstream quaternion bytes or broaden the canonical tolerance merely to admit this model."],
+      "notes": ["The 2026-11-19 authored/effective contract supersedes the historical quaternion rejection; the November 2 validator evidence and all upstream bytes remain unchanged.", "Source-preserving consumer workflows explicitly select NormalIntent::Preserve and detached FramePolicy::PositionOnly. Options::default() still rejects implicit Flat completion on this skinned source without normals as ImplicitFlatSkinUnsupported."],
       "source_pointers": ["/scenes/0", "/nodes", "/meshes/0", "/skins/0", "/animations/0", "/accessors/0", "/accessors/1", "/accessors/4", "/accessors/5", "/accessors/6"]
     },
     {
@@ -172,7 +173,7 @@
             },
             {
               "channel": 1, "sampler": 1, "target_node": 4, "target_path": "rotation", "interpolation": "LINEAR", "input_accessor": 5, "output_accessor": 7, "keyframe_count": 50, "output_element_count": 50, "output_type": "VEC4",
-              "norm2_min": 0.9999999153112562, "norm2_max": 1.000000100018059, "max_abs_norm2_minus_one": 1.0001805894610527e-07, "keys_outside_baozi_tolerance": [],
+              "norm2_min": 0.9999999153112562, "norm2_max": 1.000000100018059, "max_abs_norm2_minus_one": 1.0001805894610527e-07, "keys_outside_selected_gltf_length_envelope": [],
               "samples": [
                 {"key": 0, "time": 0.04166661947965622, "value": [-4.6566102085421335e-09, 0.0002899225219152868, 4.162090377207717e-12, -0.9999999403953552]},
                 {"key": 25, "time": 1.0833330154418945, "value": [0.2840130627155304, 0.0002779837523121387, -8.234185952460393e-05, -0.9588203430175781]},
@@ -191,7 +192,7 @@
         }
       ],
       "external_resources": ["RiggedSimple0.bin"],
-      "profile_inspection": {"extras_pointers": [], "extension_payload_pointers": [], "sparse_accessor_pointers": [], "all_animation_times_strictly_increasing": true, "all_animation_values_finite": true, "all_rotation_values_within_baozi_tolerance": true},
+      "profile_inspection": {"extras_pointers": [], "extension_payload_pointers": [], "sparse_accessor_pointers": [], "all_animation_times_strictly_increasing": true, "all_animation_values_finite": true, "all_rotation_values_within_selected_gltf_length_envelope": true},
       "upstream_blobs": [
         {"path": "Models/RiggedSimple/LICENSE.md", "size": 781, "git_blob_sha1": "2a98e37252702a3dd4ddfa0d4e8d4c2e33e4641c"},
         {"path": "Models/RiggedSimple/README.body.md", "size": 56, "git_blob_sha1": "1efdf8c19b4bac9c6ff7cb7d382505418a11fd04"},

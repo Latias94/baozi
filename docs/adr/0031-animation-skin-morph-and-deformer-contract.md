@@ -193,7 +193,7 @@ Current channel payloads are closed and have deterministic per-key cardinality:
 | Target | Sample value | Values per key | Cubic tangent payload |
 | --- | --- | --- | --- |
 | node translation | `Vec3<f32>` | one | finite `Vec3<f32>` in/out derivatives |
-| node rotation | finite unit `Quat<f32>` | one | finite, non-unit `Vec4<f32>` in/out component derivatives |
+| node rotation | finite nonzero authored `Quat<f32>` | one | finite `Vec4<f32>` in/out component derivatives |
 | node scale | `Vec3<f32>` | one | finite `Vec3<f32>` in/out derivatives |
 | mesh-instance morph weights | bounded `Vec<f32>` | logical-mesh morph-target count | equally sized finite `Vec<f32>` in/out derivatives |
 
@@ -207,10 +207,13 @@ light, matrix, and arbitrary property channel variants are not added until a sup
 produce and validate them. Extensibility comes from validated namespaced target/property descriptors
 with explicit owner and payload schema, not producerless concrete enum variants.
 
-Quaternion sample values preserve authored signs, require finite unit rotations within the numeric
-tolerance, and define shortest-path handling as sampling policy rather than silently rewriting keys.
+Quaternion sample values preserve authored signs and amplitudes and require finite, nonzero
+components. Source-format unit-length restrictions belong to the format adapter. Effective
+rotation uses temporary F64 normalization, and shortest-path handling remains sampling policy
+rather than silently rewriting keys.
 Their cubic `Vec4` derivatives are not quaternions and are never normalized. Sample normalization
-outside tolerance requires explicit format recovery and a diagnostic. Cubic-spline channel
+outside an adapter's source envelope requires explicit format recovery and a diagnostic.
+Normalization of an evaluated temporary rotation does not mutate authored values. Cubic-spline channel
 cardinality and tangent interpretation are validated per value type. Duplicate times must
 be rejected or resolved by an explicit format recovery policy with a diagnostic before entering the
 canonical clip.
@@ -269,7 +272,7 @@ This preserves authoring truth while keeping renderer conversion explicit and me
   fails only the candidate scene, while an unskinned instance invents no palette.
 - Dense and sparse morph fixtures produce equivalent expanded deltas without changing defaults.
 - `f64` key times closer than `f32` precision remain distinct, sorted, and source-domain accurate.
-- Cubic rotation samples require unit quaternions while their finite `Vec4` derivatives are accepted
+- Cubic rotation samples require finite nonzero authored quaternions while their finite `Vec4` derivatives are accepted
   without normalization; morph tangent vectors match target count exactly.
 - Invalid joint rows, palette indices, target counts, time domains, interpolation payloads, and
   target IDs fail before a validated scene is published.

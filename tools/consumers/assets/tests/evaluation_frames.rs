@@ -825,10 +825,12 @@ fn pinned_rigged_simple_matches_raw_source_positions_and_normals_at_key_and_midp
 }
 
 #[test]
-fn pinned_morph_cube_matches_raw_source_positions_and_changing_shading_at_key_and_midpoint()
+fn pinned_morph_cube_matches_effective_static_rotation_and_changing_shading_at_key_and_midpoint()
 -> Result<()> {
     // Same upstream pin. POSITION/NORMAL/TANGENT = 2/0/1; target deltas = 3..8;
-    // times/weights = 10/11. Static quaternion widens source F32 without normalization.
+    // times/weights = 10/11. Decode source F32 q=(0,y,z,0) independently: its effective
+    // half-turn is R=2*v*v^T/(v.v)-I for v=(0,y,z), with scale 100. Apply this analytic
+    // matrix to morphed positions and normalized morph normals; retain authored q bits.
     let asset = detached("AnimatedMorphCube")?;
     let before = source_bits(&asset);
     let v2 = corner_vertex(&asset, 0);
@@ -839,25 +841,21 @@ fn pinned_morph_cube_matches_raw_source_positions_and_changing_shading_at_key_an
             2.09999942779541,
             [0.7233077883720398, 0.2766921818256378],
             0.0036940489635702844,
-            [
-                -1.0000000023234414,
-                -0.9999999930525295,
-                -0.36940468089691364,
-            ],
-            [-1.0000002817201947, 0.9999998198406057, -0.9197691214789313],
-            [0.0, 0.20757639232310912, 0.9782188105685368],
+            [-1.0000000707805157, -1.000000039925254, -0.36940472776963],
+            [-1.000000350177288, 0.9999998225867909, -0.9197691187327466],
+            [0.0, 0.2075763617255367, 0.9782188170612898],
         ),
         (
             2.116666078567505,
             [0.709390789270401, 0.2906091958284378],
             0.003430564951432624,
             [
-                -1.0000000023234414,
-                -0.9999999895123886,
-                -0.34305628058501514,
+                -1.0000000707805157,
+                -1.0000000354832455,
+                -0.3430563265558644,
             ],
-            [-1.0000002817201947, 0.999999819661411, -0.9211028238497173],
-            [0.0, 0.21845065776748473, 0.9758479953973126],
+            [-1.000000350177288, 0.9999998223619455, -0.9211028211491833],
+            [0.0, 0.21845062755355213, 0.9758480021609202],
         ),
     ] {
         // Packed vertex 8 is source vertex 10 (first source corner 12). Its authored

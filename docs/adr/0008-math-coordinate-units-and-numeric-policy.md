@@ -36,7 +36,7 @@ Public math semantics are fixed independently from memory layout:
 | vectors | right/left handedness comes from `SceneSpace`, not the vector type |
 | matrices | column vectors; indexed accessors name row and column; a matrix's domain defines its source and destination spaces |
 | authored node transforms | local-to-parent; `p_parent = M_local_to_parent * p_local`; TRS composes as `T * R * S` |
-| quaternion | `(x, y, z, w)` component meaning, finite unit rotation within documented tolerance; named constructors avoid positional ambiguity |
+| quaternion | authored `(x, y, z, w)` components are finite and nonzero; effective rotation normalizes a temporary F64 tuple; adapters own source-format length requirements |
 | angles | radians |
 | normals | inverse-transpose under non-uniform scale |
 | bounds | closed axis-aligned minimum/maximum in the declared owner space |
@@ -95,24 +95,30 @@ Validation rejects signed up/front axes on the same underlying axis. When both a
 the declared handedness must derive one finite orthonormal side axis; a complete-space claim cannot
 retain `Unknown`. Front-face winding remains an explicit independent convention. Reflection checks
 each Tangent attribute's encoding; any unsupported stream rejects the operation atomically.
-Every Baozi
-quaternion field, including future static TRS fields, obeys the same finite-unit rule; normalization
-outside tolerance is an explicit diagnosed recovery, not a constructor side effect.
+Every authored rotation has finite, nonzero quaternion components. Core does not impose a
+source-format unit-length envelope. Adapters own that requirement; glTF uses the pinned
+Validator's absolute length tolerance `0.00769` before authoring. Source components remain
+unchanged. Normalization of a temporary effective rotation is derived interpretation,
+independent of source recovery or storage mutation.
 
 The canonical node base transform preserves one of two authored forms:
 
 - `Matrix`: a finite affine local-to-parent matrix in the convention above; and
-- `Trs`: finite translation, finite unit rotation, and finite scale, with format-defined omitted
+- `Trs`: finite translation, finite nonzero rotation, and finite scale, with format-defined omitted
   components materialized as translation zero, rotation identity, and scale one.
 
-For `Trs`, the canonical local matrix is derived as `T * R * S` under the column-vector convention.
+For `Trs`, the canonical local matrix is derived as `T * R * S` under the column-vector convention,
+using the temporary normalized effective rotation. The public
+`normalize_rotation_f64` operation scales by the largest component before taking the norm;
+subnormal and large finite authored amplitudes therefore retain a defined rotation.
 For a conforming `Matrix`, it is the preserved authored matrix. Neither form is silently rewritten
 into the other: format rules decide whether a source matrix must be decomposable or exclude shear,
 and a conversion from matrix to TRS requires an explicit format contract plus provenance and
 authorized representation loss. A derived matrix view never changes which form the source authored.
 
 `Mat4::from_trs` derives components with F64 intermediates and one final F32 rounding. As an
-unchecked math helper it may produce a nonfinite result for an unrepresentable component. The
+unchecked math helper it produces nonfinite arithmetic for a zero/nonfinite rotation and may
+produce a nonfinite result for an unrepresentable component. The
 read-only `BasePoseWorldTransforms` query checks local derivation and world composition, including
 roots, rather than assuming a valid authored TRS guarantees a representable derived matrix.
 It composes local/world components in F64, without projection at node boundaries, and rejects
@@ -137,7 +143,7 @@ bit-preserved authored matrix. A conforming admission path never clamps, rewrite
 stored authored matrix bits. ADR 0027 rejects the corresponding invalid glTF input instead of
 recovering it.
 
-The unit-quaternion rule applies to rotation sample values, not cubic interpolation derivatives.
+The finite nonzero authored-rotation rule applies to sample values, not cubic interpolation derivatives.
 Rotation cubic tangents are finite `Vec4<f32>` derivatives in authored component order and are not
 normalized or interpreted as rotations. ADR 0031 owns channel cardinality and tangent layout.
 

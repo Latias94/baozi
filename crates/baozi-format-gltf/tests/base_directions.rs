@@ -132,6 +132,7 @@ fn float_base_directions_reject_zero_and_nonunit_dense_and_sparse_values() -> Te
             for xyz in [
                 [0.0, 0.0, 0.0],
                 [0.0, 0.0, 2.0],
+                [0.0, 0.0, 1.007],
                 [0.5, 0.0, 0.0],
                 [f32::MAX, f32::MAX, f32::MAX],
                 [f32::MIN_POSITIVE, 0.0, 0.0],
@@ -183,17 +184,17 @@ fn invalid_directions_in_one_source_read_share_one_completed_prefix() -> TestRes
 
 #[test]
 fn float_direction_tolerance_has_adjacent_f32_controls_on_both_boundaries() -> TestResult<()> {
-    // Independent adjacent F32 witnesses bracket lengths 1 - 0.00769 and 1 + 0.00769.
+    // Independent adjacent F32 witnesses bracket Vec3 lengths 1 - 0.00674 and 1 + 0.00674.
     for accessor in [1, 2] {
         for (bits, accepted) in [
-            (0x3f7e_0807, false),
-            (0x3f7e_0808, true),
-            (0x3f80_fbfc, true),
-            (0x3f80_fbfd, false),
-            (0xbf7e_0807, false),
-            (0xbf7e_0808, true),
-            (0xbf80_fbfc, true),
-            (0xbf80_fbfd, false),
+            (0x3f7e_4649, false),
+            (0x3f7e_464a, true),
+            (0x3f80_dcdb, true),
+            (0x3f80_dcdc, false),
+            (0xbf7e_4649, false),
+            (0xbf7e_464a, true),
+            (0xbf80_dcdb, true),
+            (0xbf80_dcdc, false),
         ] {
             let (document, mut binary) = fixture();
             set_xyz(&mut binary, accessor, 1, [f32::from_bits(bits), 0.0, -0.0]);

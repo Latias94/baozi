@@ -630,12 +630,21 @@ fn numeric_failures_locate_channel_stream_and_key_in_values_and_both_derivative_
 }
 
 #[test]
-fn rotation_samples_are_unit_while_finite_extreme_derivatives_remain_unscaled() {
+fn rotation_samples_are_admitted_while_finite_extreme_derivatives_remain_unscaled() {
     let mut source = one_channel(
         StoredAnimationTarget::NodeRotation(StoredNodeIndex(1)),
         AnimationInterpolation::CubicSpline,
         &[-4.0, f64::from_bits(1)],
-        &[0.0, -0.0, 0.0, 1.0, -0.0, 0.0, -0.0, -1.0],
+        &[
+            0.0,
+            -0.0,
+            0.0,
+            f32::from_bits(1),
+            -0.0,
+            0.0,
+            -0.0,
+            -f32::MAX,
+        ],
         Some(&[f32::MAX, 0.0, -0.0, 2.0, 0.0, -0.0, 0.0, 0.0]),
         Some(&[-f32::MAX, -0.0, 0.0, -3.0, -0.0, 0.0, -0.0, 0.0]),
     );
@@ -649,29 +658,93 @@ fn rotation_samples_are_unit_while_finite_extreme_derivatives_remain_unscaled() 
     let plan = AnimationSpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
     let actual = plan.materialize(&mut Control::default()).unwrap().0;
     for tuple in actual.values.as_chunks::<4>().0 {
-        assert!(Quat::from_xyzw(tuple[0], tuple[1], tuple[2], tuple[3]).is_unit());
+        assert!(Quat::from_xyzw(tuple[0], tuple[1], tuple[2], tuple[3]).is_admissible_rotation());
     }
-    assert_eq!(actual.values[3], 1.0);
-    assert_eq!(actual.values[7], -1.0);
-    assert_eq!(actual.in_tangents[0], f32::MAX);
-    assert_eq!(actual.in_tangents[3], 2.0);
-    assert_eq!(actual.out_tangents[0], -f32::MAX);
-    assert_eq!(actual.out_tangents[3], -3.0);
+    assert_eq!(
+        bits(&actual.values),
+        bits(&[
+            0.0,
+            0.0,
+            -0.0,
+            f32::from_bits(1),
+            -0.0,
+            -0.0,
+            0.0,
+            -f32::MAX
+        ]),
+    );
+    assert_eq!(
+        bits(&actual.in_tangents),
+        bits(&[f32::MAX, -0.0, 0.0, 2.0, 0.0, 0.0, -0.0, 0.0]),
+    );
+    assert_eq!(
+        bits(&actual.out_tangents),
+        bits(&[-f32::MAX, 0.0, -0.0, -3.0, -0.0, -0.0, 0.0, 0.0]),
+    );
 
-    source.values[7] = -2.0;
-    let before = bits(&source.values);
-    assert!(matches!(
-        AnimationSpacePlan::try_new(&source, conversion, &mut Control::default()),
-        Err(AnimationSpacePlanError::Numeric {
-            channel: 0,
-            part: SceneAnimationSamplePart::Values,
-            key: 1,
-            source: NumericConversionError::InvalidAuthoredTransform {
-                source: crate::entity::AuthoredTransformError::RotationNotUnit,
-            },
-        })
-    ));
-    assert_eq!(bits(&source.values), before);
+    for component_bits in [
+        1,
+        0x007f_ffff,
+        f32::MIN_POSITIVE.to_bits(),
+        0x3f7e_0807,
+        0x3f7e_0808,
+        0x3f80_fbfc,
+        0x3f80_fbfd,
+        2.0_f32.to_bits(),
+        f32::MAX.to_bits(),
+    ] {
+        for sign in [1.0, -1.0] {
+            let w = f32::from_bits(component_bits) * sign;
+            source.values[7] = w;
+            let before = bits(&source.values);
+            let plan =
+                AnimationSpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
+            let actual = plan.materialize(&mut Control::default()).unwrap().0;
+            assert_eq!(
+                bits(&actual.values),
+                bits(&[0.0, 0.0, -0.0, f32::from_bits(1), -0.0, -0.0, 0.0, w]),
+            );
+            assert_eq!(bits(&source.values), before);
+        }
+    }
+    for component_bits in [
+        0x3f35_02a2,
+        0x3f35_02a3,
+        0x3f35_0744,
+        0x3f35_0745,
+        0x3f35_07c8,
+    ] {
+        for sign in [1.0, -1.0] {
+            let a = f32::from_bits(component_bits) * sign;
+            source.values[4..8].copy_from_slice(&[-0.0, 0.0, a, a]);
+            let before = bits(&source.values);
+            let plan =
+                AnimationSpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
+            let actual = plan.materialize(&mut Control::default()).unwrap().0;
+            // This reflection has det(Q)Q=diag(1,-1,-1) for quaternion xyz.
+            assert_eq!(
+                bits(&actual.values[4..8]),
+                [-0.0, -0.0, -a, a].map(f32::to_bits),
+            );
+            assert_eq!(bits(&source.values), before);
+        }
+    }
+    for zero in [0.0, -0.0] {
+        source.values[4..8].copy_from_slice(&[-0.0, 0.0, -0.0, zero]);
+        let before = bits(&source.values);
+        assert!(matches!(
+            AnimationSpacePlan::try_new(&source, conversion, &mut Control::default()),
+            Err(AnimationSpacePlanError::Numeric {
+                channel: 0,
+                part: SceneAnimationSamplePart::Values,
+                key: 1,
+                source: NumericConversionError::InvalidAuthoredTransform {
+                    source: crate::entity::AuthoredTransformError::ZeroLengthRotation,
+                },
+            })
+        ));
+        assert_eq!(bits(&source.values), before);
+    }
 }
 
 #[test]

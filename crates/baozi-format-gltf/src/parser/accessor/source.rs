@@ -432,9 +432,9 @@ impl<'bytes, const N: usize> FloatCursor<'bytes, N> {
                     };
                     let (x, y, z) = (f64::from(*x), f64::from(*y), f64::from(*z));
                     let squared_length = (x * x + y * y) + z * z;
-                    let minimum = 1.0 - super::FLOAT_BASE_DIRECTION_LENGTH_TOLERANCE;
-                    let maximum = 1.0 + super::FLOAT_BASE_DIRECTION_LENGTH_TOLERANCE;
-                    if squared_length < minimum * minimum || squared_length > maximum * maximum {
+                    if (squared_length.sqrt() - 1.0).abs()
+                        > super::FLOAT_BASE_DIRECTION_LENGTH_TOLERANCE
+                    {
                         return Err(invalid(reason));
                     }
                 }

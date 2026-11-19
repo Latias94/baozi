@@ -8,7 +8,7 @@ use baozi_import::ParseContext;
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
     AnimationExtrapolation, AnimationInterpolation, AnimationTargetAuthoring, AnimationTimeDomain,
-    AuthoringRange, NodeLocalId, Presence, Quat,
+    AuthoringRange, NodeLocalId, Presence,
 };
 use baozi_import::{
     DiagnosticCode, ImportWorkClass, MeteredString, MeteredVec, SourceScopeEntityKind,
@@ -1027,8 +1027,8 @@ fn read_output_vectors<const N: usize>(
                 return Err(channel_error(contract, part.non_finite_reason()));
             }
             if part == CubicPart::Value && contract.property == AnimationProperty::Rotation {
-                let rotation = Quat::from_xyzw(sample[0], sample[1], sample[2], sample[3]);
-                if !rotation.is_unit() {
+                let rotation = [sample[0], sample[1], sample[2], sample[3]].map(f64::from);
+                if !crate::document::rotation_is_unit(rotation) {
                     return Err(channel_error(
                         contract,
                         "contains a non-unit animation rotation value",

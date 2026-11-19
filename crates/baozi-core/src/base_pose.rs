@@ -596,9 +596,9 @@ fn local_columns(transform: AuthoredTransform) -> [[f64; 4]; 4] {
     let trs = transform
         .authored_trs()
         .expect("authored transform is matrix or TRS");
-    // AuthoredTransform admits only finite F32 components. The fixed degree-three TRS
-    // expression stays below 2^388, and nonzero products stay above F64 underflow.
-    // Hierarchical composition and F64 Position transforms retain their numeric checks.
+    // AuthoredTransform admits finite F32 components and a nonzero rotation.
+    // Temporary normalization keeps local TRS arithmetic within F64 range, including
+    // nonzero products below F32 range. Hierarchy and Position arithmetic remain checked.
     crate::math::trs_columns_f64(trs.translation(), trs.rotation(), trs.scale())
 }
 

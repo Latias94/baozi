@@ -642,9 +642,9 @@ fn write_samples<C: TypedStorageBuildControl>(
                         .get(start..)
                         .ok_or(TypedStorageBuildError::Invariant)?;
                     if !Quat::from_xyzw(components[0], components[1], components[2], value)
-                        .is_unit()
+                        .is_admissible_rotation()
                     {
-                        return Err(AnimationAuthoringSemanticError::NonUnitQuaternion {
+                        return Err(AnimationAuthoringSemanticError::ZeroLengthQuaternion {
                             clip,
                             channel,
                             sample: scalar / 4,

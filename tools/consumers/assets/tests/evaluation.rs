@@ -3,9 +3,9 @@ use std::sync::Arc;
 use baozi::{
     AnimationExtrapolation as Extrapolation, AnimationInterpolation as Interpolation,
     AnimationTimeDomain, AssetPath, AuthoredTransform, Axis, FrontFaceWinding, Handedness,
-    Importer, Mat4, MaterialAssignment, MemoryAssetIo, MorphDeltaSemantic, Quat, SceneSpaceRef,
-    SkinMatrixCorrection, SkinMatrixSpace, SkinMatrixSpaces, TargetSpace, TopologyKind, UvOrigin,
-    Vec3,
+    Importer, Mat4, MaterialAssignment, MemoryAssetIo, MorphDeltaSemantic, Quat,
+    SceneSnapshotLimits, SceneSpaceRef, SkinMatrixCorrection, SkinMatrixSpace, SkinMatrixSpaces,
+    SpatialQueryLimits, TargetSpace, TopologyKind, UvOrigin, Vec3,
     postprocess::{PostProcessControl, SpaceConversionOptions, convert_scene_space},
 };
 use baozi_asset_consumer::{
@@ -247,13 +247,14 @@ fn scale_and_morph_curves_cover_each_interpolation_without_clamping() -> Result<
 fn linear_rotations_slerp_along_the_shortest_arc_without_rewriting_keys() -> Result<()> {
     let mut asset = asset();
     for sign in [1.0, -1.0] {
-        let half = std::f32::consts::FRAC_1_SQRT_2 * sign;
+        // Different admitted endpoint lengths expose normalization of only the blend.
+        let half = 0.707_f32 * sign;
         set_channel(
             &mut asset,
             channel(
                 ChannelTarget::Rotation(0),
                 Interpolation::Linear,
-                &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, half, half],
+                &[0.0, 0.0, 0.0, 0.993, 0.0, 0.0, half, half],
             ),
         );
         let bits: Vec<_> = asset.animations[0].channels[0]
@@ -308,16 +309,16 @@ fn cubic_rotations_normalize_only_the_result_and_preserve_key_signs() -> Result<
     let mut cubic = channel(
         ChannelTarget::Rotation(0),
         Interpolation::CubicSpline,
-        &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0],
     );
     cubic.in_tangents = Some(vec![0.0; 8]);
     cubic.out_tangents = Some(vec![0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     set_channel(&mut asset, cubic);
-    // dt=2 and h10=1/8 give raw q=(0,0,1/2,1). Its normalized rotation sends
-    // X to (3/5,4/5,0). Unit-normalizing the derivative would give a different point.
+    // dt=2 and h10=1/8 give raw q=(0,0,1/2,2), mapping X to (15/17,8/17,0).
+    // Normalizing either authored keys or the derivative would give a different point.
     point(
         at(&asset, 1.0)?.draws[0].world_positions[0],
-        [0.6, 0.8, 0.0],
+        [15.0 / 17.0, 8.0 / 17.0, 0.0],
     );
     assert_eq!(
         asset.animations[0].channels[0]
@@ -332,10 +333,11 @@ fn cubic_rotations_normalize_only_the_result_and_preserve_key_signs() -> Result<
         Some(vec![0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
     point(
         at(&asset, 1.0)?.draws[0].world_positions[0],
-        [2.0 / 3.0, -1.0 / 3.0, 2.0 / 3.0],
+        [8.0 / 9.0, -1.0 / 9.0, 4.0 / 9.0],
     );
     let cubic = &mut asset.animations[0].channels[0];
-    cubic.values[7] = -1.0;
+    assert_eq!(cubic.values, [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0]);
+    cubic.values[7] = -2.0;
     cubic.in_tangents = Some(vec![0.0; 8]);
     cubic.out_tangents = Some(vec![0.0; 8]);
     assert!(matches!(
@@ -388,30 +390,138 @@ fn one_key_and_step_rotations_remain_defined_at_endpoints() -> Result<()> {
 }
 
 #[test]
-fn effective_endpoint_rotation_normalizes_a_tolerated_key_without_rewriting_it() -> Result<()> {
+fn static_default_and_key_rotations_share_effective_geometry_without_rewriting_source() -> Result<()>
+{
     let mut asset = asset();
-    for interpolation in [Interpolation::Step, Interpolation::Linear] {
-        for sign in [1.0, -1.0] {
-            let a = f32::from_bits(0x3f35_0744) * sign;
-            let key = [-0.0_f32, 0.0, a, a];
+    for sign in [1.0, -1.0] {
+        let a = 0.707_f32 * sign;
+        let key = [-0.0_f32, 0.0, a, a];
+        let document = json!({
+            "asset": {"version": "2.0"}, "scene": 0,
+            "scenes": [{"nodes": [0]}], "nodes": [{"rotation": key}]
+        });
+        let importer = Importer::new()?;
+        let report = importer.read_bytes("rotation.gltf", &serde_json::to_vec(&document)?)?;
+        let scene = report.scene();
+        let node = scene.nodes().next().unwrap();
+        let snapshot_limits = SceneSnapshotLimits::try_new(16 * 1024, 128, 100_000)?;
+        let before = scene.capture_snapshot(snapshot_limits)?;
+        let transform = node.authored_transform();
+        let world = scene.base_pose_world_transforms(SpatialQueryLimits::new(100, 4096), None)?;
+        let expected = [
+            [0.0, 1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        for (actual, expected) in transform
+            .local_matrix()
+            .cols
+            .into_iter()
+            .flatten()
+            .map(f64::from)
+            .zip(expected.into_iter().flatten())
+            .chain(
+                world
+                    .node_transform(node.id())?
+                    .into_iter()
+                    .flatten()
+                    .zip(expected.into_iter().flatten()),
+            )
+        {
+            near(actual, expected);
+        }
+        asset.nodes[0].transform = transform;
+        asset.animations.clear();
+        let unanimated = evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?;
+        point(unanimated.draws[0].world_positions[0], [0.0, 1.0, 0.0]);
+        asset.animations.push(Clip {
+            name: None,
+            duration: 2.0,
+            time_domain: AnimationTimeDomain::Seconds,
+            channels: Vec::new(),
+        });
+        point(
+            at(&asset, 1.0)?.draws[0].world_positions[0],
+            [0.0, 1.0, 0.0],
+        );
+        for (target, values) in [
+            (ChannelTarget::Translation(0), [0.0; 6]),
+            (ChannelTarget::Scale(0), [1.0; 6]),
+        ] {
+            set_channel(&mut asset, channel(target, Interpolation::Linear, &values));
+            point(
+                at(&asset, 1.0)?.draws[0].world_positions[0],
+                [0.0, 1.0, 0.0],
+            );
+        }
+        for interpolation in [Interpolation::Step, Interpolation::Linear] {
             let mut single = channel(ChannelTarget::Rotation(0), interpolation, &key);
             single.times = vec![10.0];
             set_channel(&mut asset, single);
-            for time in [0.0, 10.0, 20.0] {
-                point(
-                    at(&asset, time)?.draws[0].world_positions[0],
-                    [0.0, 1.0, 0.0],
-                );
-                assert_eq!(
-                    asset.animations[0].channels[0]
-                        .values
-                        .iter()
-                        .map(|v| v.to_bits())
-                        .collect::<Vec<_>>(),
-                    key.map(f32::to_bits),
-                );
+            for mode in [Extrapolation::Constant, Extrapolation::SourceDefault] {
+                asset.animations[0].channels[0].pre_extrapolation = mode;
+                asset.animations[0].channels[0].post_extrapolation = mode;
+                for time in [0.0, 10.0, 20.0] {
+                    let sampled = at(&asset, time)?;
+                    point(sampled.draws[0].world_positions[0], [0.0, 1.0, 0.0]);
+                    for (actual, expected) in sampled.local_transforms[0]
+                        .into_iter()
+                        .flatten()
+                        .zip(expected.into_iter().flatten())
+                    {
+                        near(actual, expected);
+                    }
+                }
             }
+            assert_eq!(
+                asset.animations[0].channels[0]
+                    .values
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                key.map(f32::to_bits)
+            );
         }
+        let repeated = [key, key].concat();
+        set_channel(
+            &mut asset,
+            channel(ChannelTarget::Rotation(0), Interpolation::Step, &repeated),
+        );
+        point(
+            at(&asset, 1.0)?.draws[0].world_positions[0],
+            [0.0, 1.0, 0.0],
+        );
+        let q = asset.nodes[0].transform.authored_trs().unwrap().rotation();
+        assert_eq!(
+            [q.x, q.y, q.z, q.w].map(f32::to_bits),
+            key.map(f32::to_bits)
+        );
+        assert_eq!(scene.capture_snapshot(snapshot_limits)?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn public_core_authored_rotations_accept_nonunit_and_subnormal_amplitudes() -> Result<()> {
+    let tiny = f32::from_bits(1);
+    for (key, expected) in [
+        ([-0.0, 0.0, 0.0, 2.0], [1.0, 0.0, 0.0]),
+        ([-0.0, 0.0, tiny, tiny], [0.0, 1.0, 0.0]),
+    ] {
+        let mut asset = asset();
+        asset.nodes[0].transform = AuthoredTransform::try_trs(
+            Vec3::ZERO,
+            Quat::from_xyzw(key[0], key[1], key[2], key[3]),
+            Vec3::new(1.0, 1.0, 1.0),
+        )?;
+        let output = evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?;
+        point(output.draws[0].world_positions[0], expected);
+        let q = asset.nodes[0].transform.authored_trs().unwrap().rotation();
+        assert_eq!(
+            [q.x, q.y, q.z, q.w].map(f32::to_bits),
+            key.map(f32::to_bits)
+        );
     }
     Ok(())
 }
@@ -596,13 +706,12 @@ fn world_composition_respects_parent_order_and_nonuniform_trs() -> Result<()> {
     });
     asset.roots = vec![1];
     let sampled = evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?;
-    // Authored F32 quaternion components are preserved, so allow their squared-length error.
-    for (actual, expected) in sampled.draws[0].world_positions[0]
-        .into_iter()
-        .zip([10.0, 4.0, 0.0])
-    {
-        assert!((actual - expected).abs() < 3.0e-7);
-    }
+    point(sampled.draws[0].world_positions[0], [10.0, 4.0, 0.0]);
+    let q = asset.nodes[1].transform.authored_trs().unwrap().rotation();
+    assert_eq!(
+        [q.x, q.y, q.z, q.w].map(f32::to_bits),
+        [0.0, 0.0, half, half].map(f32::to_bits)
+    );
     let mut shear = Mat4::IDENTITY;
     shear.cols[1][0] = 2.0;
     asset.nodes[0].transform = AuthoredTransform::try_matrix(shear)?;

@@ -1253,11 +1253,11 @@ pub(super) fn animation_validation_error(
             sample: *sample,
             component: *component,
         },
-        Source::NonUnitQuaternion {
+        Source::ZeroLengthQuaternion {
             clip,
             channel,
             sample,
-        } => SceneValidationError::NonUnitQuaternion {
+        } => SceneValidationError::ZeroLengthQuaternion {
             clip: *clip,
             channel: *channel,
             sample: *sample,

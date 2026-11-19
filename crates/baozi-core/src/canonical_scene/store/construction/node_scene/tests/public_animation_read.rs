@@ -38,6 +38,20 @@ fn build_animation_scene_with_names(names: [Option<&str>; 4]) -> NodeSceneSucces
         ),
     ];
     let nodes = NodeAuthoringBatch::new(Presence::Present(&roots), &node_rows);
+    let rotations = [
+        -0.0,
+        0.0,
+        f32::from_bits(0x3f35_07c8),
+        f32::from_bits(0x3f35_07c8),
+        f32::from_bits(1),
+        -0.0,
+        0.0,
+        0.0,
+        0.0,
+        -f32::MAX,
+        -0.0,
+        0.0,
+    ];
     let channels = [
         AnimationChannelAuthoring::new(
             3,
@@ -68,7 +82,7 @@ fn build_animation_scene_with_names(names: [Option<&str>; 4]) -> NodeSceneSucces
             AnimationExtrapolation::SourceDefault,
             AnimationExtrapolation::Repeat,
             &[0.0, 30.0, 120.0],
-            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            &rotations,
             Presence::Absent,
             Presence::Absent,
         ),
@@ -250,10 +264,20 @@ fn animation_readers_preserve_names_time_domains_and_exact_payloads_without_allo
         assert_eq!(rotation.value_width(), 4);
         assert_eq!(rotation.key_count(), 3);
         assert_eq!(rotation.key_times(), &[0.0, 30.0, 120.0]);
-        assert_eq!(
-            rotation.values(),
-            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-        );
+        assert!(rotation.values().iter().map(|value| value.to_bits()).eq([
+            0x8000_0000,
+            0,
+            0x3f35_07c8,
+            0x3f35_07c8,
+            1,
+            0x8000_0000,
+            0,
+            0,
+            0,
+            0xff7f_ffff,
+            0x8000_0000,
+            0,
+        ]));
         assert_eq!(rotation.in_tangents(), None);
         assert_eq!(rotation.out_tangents(), None);
         assert_eq!(

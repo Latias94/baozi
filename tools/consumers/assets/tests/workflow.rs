@@ -1,15 +1,18 @@
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 use baozi::{
-    AnimationInterpolation, AssetPath, AttributeSemanticRef, FormatFailureDetailValue,
-    FrontFaceWinding, ImportCause, Importer, MemoryAssetIo, MorphDeltaSemantic, SourceObjectKind,
-    TangentBasisRef, TangentEncodingRef, TargetSpace, UvOrigin,
+    AnimationInterpolation, AssetPath, AttributeSemanticRef, FrontFaceWinding, ImportCause,
+    Importer, MemoryAssetIo, MorphDeltaSemantic, SourceObjectKind, TangentBasisRef,
+    TangentEncodingRef, TargetSpace, UvOrigin,
     postprocess::{
         NormalOptions, PostProcessControl, SpaceConversionOptions, TangentPolicy,
         convert_scene_space,
     },
 };
-use baozi_asset_consumer::{ChannelTarget, NormalIntent, Options, Result, process, process_file};
+use baozi_asset_consumer::{
+    ChannelTarget, NormalIntent, NormalPolicyCause, NormalPolicyFailure, Options, Result, process,
+    process_file,
+};
 use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
 use serde_json::Value;
 
@@ -35,7 +38,10 @@ fn upstream_models_match_source_counts_and_converted_mesh_bounds() -> Result<()>
         let output = process_file(
             &fixtures(),
             fixture["path"].as_str().unwrap(),
-            Options::default(),
+            Options {
+                normal_intent: NormalIntent::Preserve,
+                ..Options::default()
+            },
         )
         .map_err(|e| format!("{name}: {e}"))?;
         let asset = &output.asset;
@@ -98,8 +104,17 @@ fn upstream_models_match_source_counts_and_converted_mesh_bounds() -> Result<()>
                 "{name}: index bounds"
             );
             let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+            let source_has_normals = expected["attributes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|attribute| attribute == "NORMAL");
             for v in &draw.vertices {
-                assert!(v.normal.is_some(), "{name}: normals retained or generated");
+                assert_eq!(
+                    v.normal.is_some(),
+                    source_has_normals,
+                    "{name}: source normals"
+                );
                 let [low, high] = &mut bounds;
                 for ((low, high), value) in low.iter_mut().zip(high).zip(v.position) {
                     *low = low.min(value);
@@ -497,44 +512,67 @@ fn authored_gltf_tangents_reflect_without_claiming_a_construction_algorithm() ->
 }
 
 #[test]
-fn unchanged_upstream_policy_rejections_are_typed() -> Result<()> {
-    let expected: Value = serde_json::from_str(include_str!("../fixtures/expectations.json"))?;
-    for fixture in expected["fixtures"].as_array().unwrap() {
-        if fixture["expected_outcome"] != "rejection" {
-            continue;
-        }
-        let error = process_file(
-            &fixtures(),
-            fixture["path"].as_str().unwrap(),
-            Options::default(),
-        )
-        .unwrap_err();
-        let Some(baozi::Error::Import(failure)) = error.downcast_ref::<baozi::Error>() else {
-            panic!("expected typed import rejection: {error:?}");
-        };
-        let ImportCause::Format(format) = failure.cause() else {
-            panic!("expected format rejection: {failure:?}");
-        };
-        let rejection = &fixture["rejection"];
-        assert_eq!(format.code(), rejection["error_code"].as_str().unwrap());
-        let detail = |key| {
-            format
-                .details()
-                .iter()
-                .find_map(|d| match (d.key(), d.value()) {
-                    (name, FormatFailureDetailValue::String(value)) if name == key => {
-                        Some(value.as_str())
-                    }
-                    _ => None,
-                })
-        };
-        if let Some(subject) = rejection["subject"].as_str() {
-            assert_eq!(detail("subject"), Some(subject));
-        }
-        if let Some(reason) = rejection["reason_contains"].as_str() {
-            assert!(detail("reason").unwrap().contains(reason));
+fn authored_rotation_envelope_rejects_outside_and_preserves_adjacent_control() -> Result<()> {
+    let importer = Importer::new()?;
+    // Adjacent F32 lengths bracket glTF's inclusive lower length limit while
+    // keeping every static source component inside the format's [-1,1] range.
+    for (bits, admitted) in [(0x3f7e_0808, true), (0x3f7e_0807, false)] {
+        let key = [-0.0_f32, 0.0, 0.0, f32::from_bits(bits)];
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"}, "scene": 0,
+            "scenes": [{"nodes": [0]}], "nodes": [{"rotation": key}]
+        });
+        let result = importer.read_bytes("rotation-envelope.gltf", &serde_json::to_vec(&document)?);
+        if admitted {
+            let report = result?;
+            let q = report
+                .scene()
+                .nodes()
+                .next()
+                .unwrap()
+                .authored_transform()
+                .authored_trs()
+                .unwrap()
+                .rotation();
+            assert_eq!(
+                [q.x, q.y, q.z, q.w].map(f32::to_bits),
+                key.map(f32::to_bits)
+            );
+        } else {
+            let baozi::Error::Import(failure) = result.unwrap_err() else {
+                panic!("expected typed import rejection");
+            };
+            let ImportCause::Format(format) = failure.cause() else {
+                panic!("expected format rejection: {failure:?}");
+            };
+            assert_eq!(format.code(), "gltf.invalid_document");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn simple_skin_default_policy_rejects_implicit_flat_completion_after_valid_import() -> Result<()> {
+    let error = process_file(&fixtures(), &model("SimpleSkin"), Options::default()).unwrap_err();
+    let failure = error.downcast::<NormalPolicyFailure>().unwrap();
+    assert!(matches!(
+        failure.cause(),
+        NormalPolicyCause::ImplicitFlatSkinUnsupported {
+            mesh: 0,
+            primitive: 0
+        }
+    ));
+    assert_eq!(failure.report().scene().skin_count(), 1);
+    let channel = failure
+        .report()
+        .scene()
+        .animation_clips()
+        .next()
+        .unwrap()
+        .channels()
+        .next()
+        .unwrap();
+    assert_eq!((channel.key_count(), channel.value_width()), (12, 4));
     Ok(())
 }
 

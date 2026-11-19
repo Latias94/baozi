@@ -14,9 +14,9 @@ pub(super) use source::{FloatAttributeSource, IndexSource};
 
 type SourceResult<T> = std::result::Result<T, GltfFailure>;
 
-// Match the pinned Khronos Validator's length policy, not a glTF-specified epsilon.
+// Match the pinned Khronos Validator's Vec3 policy; quaternion length uses a different tolerance.
 // Quantized directions and signed morph displacements have separate contracts.
-const FLOAT_BASE_DIRECTION_LENGTH_TOLERANCE: f64 = 0.00769;
+const FLOAT_BASE_DIRECTION_LENGTH_TOLERANCE: f64 = 0.00674;
 
 pub(super) fn bind<'bytes>(
     ctx: &mut ParseContext<'_, '_>,

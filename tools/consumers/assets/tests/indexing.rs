@@ -8,7 +8,9 @@ use baozi::{
         triangle_vertices,
     },
 };
-use baozi_asset_consumer::{ApplicationAsset, DrawBuffer, Options, Result, process, process_file};
+use baozi_asset_consumer::{
+    ApplicationAsset, DrawBuffer, NormalIntent, Options, Result, process, process_file,
+};
 use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
 use serde_json::Value;
 
@@ -311,8 +313,8 @@ fn upstream_corners_and_deformations_reconstruct_after_scene_drop() -> Result<()
         let path = fixture["path"].as_str().unwrap();
         let report = importer.read_asset(&io, AssetPath::new(path)?)?;
         let (mut scene, _) = report.into_parts();
-        // All successful upstream fixtures have authored normals, so the workflow preserves
-        // them. Capture the former expanded tuples after the same explicit space conversion.
+        // Preserve source shading fields and their absence. Capture expanded tuples
+        // after the same explicit space conversion as the detached consumer workflow.
         convert_scene_space(
             &mut scene,
             SpaceConversionOptions {
@@ -323,10 +325,30 @@ fn upstream_corners_and_deformations_reconstruct_after_scene_drop() -> Result<()
         )?;
         let expected = expanded_corners(&scene)?;
         drop(scene);
-        let first = process_file(&root, path, Options::default())?.asset;
-        let second = process_file(&root, path, Options::default())?.asset;
+        let options = Options {
+            normal_intent: NormalIntent::Preserve,
+            ..Options::default()
+        };
+        let first = process_file(&root, path, options)?.asset;
+        let second = process_file(&root, path, options)?.asset;
         assert_reconstruction(&first, &expected)?;
         assert_repeat(&first, &second);
+        for (draw, primitive) in first
+            .draws()
+            .iter()
+            .zip(fixture["primitives"].as_array().unwrap())
+        {
+            let source_has_normals = primitive["attributes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|attribute| attribute == "NORMAL");
+            assert!(
+                draw.vertices
+                    .iter()
+                    .all(|vertex| vertex.normal.is_some() == source_has_normals)
+            );
+        }
         if matches!(
             fixture["id"].as_str(),
             Some("BoxTextured" | "BoxInterleaved")

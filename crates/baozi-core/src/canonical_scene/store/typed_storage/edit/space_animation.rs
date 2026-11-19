@@ -304,9 +304,12 @@ fn convert_scalar(
                 values[start + 2],
                 values[start + 3],
             ))?;
-            if part == SceneAnimationSamplePart::Values && scalar % 4 == 3 && !converted.is_unit() {
+            if part == SceneAnimationSamplePart::Values
+                && scalar % 4 == 3
+                && !converted.is_admissible_rotation()
+            {
                 return Err(NumericConversionError::InvalidAuthoredTransform {
-                    source: crate::entity::AuthoredTransformError::RotationNotUnit,
+                    source: crate::entity::AuthoredTransformError::ZeroLengthRotation,
                 });
             }
             Ok([converted.x, converted.y, converted.z, converted.w][scalar % 4])

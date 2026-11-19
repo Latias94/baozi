@@ -157,7 +157,7 @@ pub use identity::{
 pub use identity::{MorphTargetId, SkinId};
 pub use image::{MipmapFilter, SamplerState, TexelFilter, TextureAddressMode};
 pub use local_axes::{LocalAxes, LocalAxesError, LocalAxis};
-pub use math::{Aabb, Color, Mat4, Quat, Vec2, Vec3, Vec4};
+pub use math::{Aabb, Color, Mat4, Quat, Vec2, Vec3, Vec4, normalize_rotation_f64};
 pub use namespaced::{NamespacedName, NamespacedNameError};
 pub use ordered_map::{
     OrderedMap, OrderedMapCapacityPlan, OrderedMapError, OrderedMapIter, PreparedOrderedMapCapacity,

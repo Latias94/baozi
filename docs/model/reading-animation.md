@@ -13,8 +13,12 @@ remain separate optional slices with the same shape. These views borrow the
 validated canonical Scene and allocate no memory. Independent iterators and
 random reads use the row's recorded offsets without traversing preceding rows.
 
-The API exposes authored data for application-side use; it does not evaluate
-animation curves or convert time domains.
+Rotation values retain authored F32 XYZW signs and amplitudes. Core requires finite,
+nonzero tuples; an adapter may additionally impose its source-format unit-length
+contract. Cubic derivatives retain their separate finite component semantics. The
+API exposes authored data for application-side use; it does not evaluate animation
+curves or convert time domains. Use `normalize_rotation_f64` for a temporary
+effective unit rotation without changing these stored values.
 
 ## Application CPU reference
 
@@ -30,6 +34,9 @@ shortest-path normalized slerp. Cubic rotations use component Hermite interpolat
 actual key interval, then normalize the result; quaternion derivatives and individual key signs
 are retained. Time and rate arithmetic uses F64. A sample in seconds requires a known rate for
 frame/tick clips; a sample in the declared domain also supports ticks with an unknown rate.
+Static/default TRS rotations use the same temporary effective normalization as exact/STEP
+samples. Missing clips, missing rotation channels and source-default extrapolation therefore
+do not use a separate raw quaternion matrix formula.
 
 Extrapolation remains explicit: `Constant` clamps to the curve endpoint, whereas `SourceDefault`
 uses the authored TRS component or effective initial morph weights. The glTF profile declares

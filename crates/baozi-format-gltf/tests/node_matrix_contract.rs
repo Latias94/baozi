@@ -46,6 +46,78 @@ fn assert_no_dependencies(resources: &ImportResources) {
     assert_eq!(resources.requests().len(), 0);
 }
 
+#[test]
+fn authored_rotation_compatibility_keeps_source_bits_and_uses_an_effective_unit_matrix()
+-> TestResult<()> {
+    for (bits, admitted) in [
+        (0x3f7e_0807, false),
+        (0x3f7e_0808, true),
+        (0x3f80_fbfc, false),
+        (0x3f80_fbfd, false),
+    ] {
+        for sign in [1.0_f32, -1.0] {
+            let key = [-0.0, 0.0, 0.0, f32::from_bits(bits)].map(|value| value * sign);
+            let properties = format!("\"rotation\": {}", serde_json::to_string(&key)?);
+            for (source, bytes) in encodings(&node_document(&properties, true, false)) {
+                let (result, diagnostics) =
+                    import_assets_result(source, [(source, bytes)], GltfTestOptions::memory())?;
+                assert!(diagnostics.is_empty());
+                if admitted {
+                    let report = result?;
+                    let node = report
+                        .scene()
+                        .nodes()
+                        .find(|node| node.name() == Some("TransformNode"))
+                        .unwrap();
+                    let transform = node.authored_transform();
+                    let q = transform.authored_trs().unwrap().rotation();
+                    assert_eq!(
+                        [q.x, q.y, q.z, q.w].map(f32::to_bits),
+                        key.map(f32::to_bits)
+                    );
+                    assert_eq!(transform.local_matrix(), Mat4::IDENTITY);
+                    assert!(report.loss_evidence().is_empty());
+                    assert_no_dependencies(report.resources());
+                } else {
+                    let failure = expected_error(result)?;
+                    assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn node_rotation_component_bounds_precede_source_narrowing() -> TestResult<()> {
+    for literal in ["1.0076900000000002", "0.9923099999999999", "2", "1e-50"] {
+        let properties = format!("\"rotation\": [0,0,0,{literal}]");
+        assert_invalid_transform(&properties, Some("rotation must be unit length"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn node_rotation_length_matches_validator_materialized_f32_arithmetic() -> TestResult<()> {
+    let properties = "\"rotation\": [0,0,0.5,0.874893786]";
+    for (source, bytes) in encodings(&node_document(properties, true, false)) {
+        let (report, diagnostics) =
+            import_assets(source, [(source, bytes)], GltfTestOptions::memory())?;
+        assert!(diagnostics.is_empty());
+        let node = report
+            .scene()
+            .nodes()
+            .find(|node| node.name() == Some("TransformNode"))
+            .unwrap();
+        let q = node.authored_transform().authored_trs().unwrap().rotation();
+        assert_eq!(
+            [q.x, q.y, q.z, q.w].map(f32::to_bits),
+            [0.0_f32, 0.0, 0.5, 0.874893786_f64 as f32].map(f32::to_bits)
+        );
+    }
+    Ok(())
+}
+
 fn assert_invalid_transform(properties: &str, reason: Option<&str>) -> TestResult<()> {
     for selected in [true, false] {
         for (source, bytes) in encodings(&node_document(properties, selected, true)) {

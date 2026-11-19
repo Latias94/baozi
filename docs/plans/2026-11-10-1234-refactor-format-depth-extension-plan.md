@@ -2698,6 +2698,33 @@ producer, and consumes operation-owned edit selections. A bounded review catches
 and removes two optional-Hint design defects; another catches overvalidation of
 auxiliary triangles in a concave polygon. The repairs preserve first-cause,
 numeric, cancellation and physical-lifetime duties. Implementation handoffs and
-initial9/9 Import checks are not complete qualification. Frozen integrated
-nextest is running; actual budgets, outputs, consumers, packages and fresh
-matched performance remain pending. The original parent goal is active.
+initial9/9 Import checks are not complete qualification. The completed repair
+commit `7ae77d91` subsequently passes workspace3,045/six skips, Assets156/one
+skip, Renderer CPU40, Native39, Scene10,32 doctests, strict workspace/consumer
+lint and fuzz checks. Its4,096-draw workflow fits2,883,584 bytes with1,409,724-byte
+maximum operation peak; evaluation work scales17N/24N in the measured fixtures.
+These are behavior/capacity/work observations, not fresh timing/RSS results.
+
+The [official glTF differential](../reviews/2026-11-19-gltf-validator-assimp-differential.md)
+then compares31 identical inputs with the pinned Validator and Assimp6.0.6.
+Commit `1a5d7b71` raises acceptance from19/26 to22/26 zero-error inputs, retains
+all five true-invalid rejections, corrects camera/image capability classification
+and preserves clip-local source ordinals. Core/glTF1,346, Assets156, direct glTF
+consumer8 and relevant strict checks pass. Assimp accepts some invalid controls
+and crashes on four optional-inverse-bind cases; its acceptance is not a source
+legality oracle.
+
+The remaining SimpleSkin mismatch exposes a shared authored/effective rotation
+responsibility problem. The [complete rotation cut](2026-11-19-authored-effective-rotation-plan.md)
+preserves source bits, removes the global Core unit-length envelope and derives
+normalized effective rotations consistently. glTF retains its own actual
+Validator-compatible source rules. That implementation passes workspace3,057/
+six skips and Assets159/one skip. The final38-input differential accepts26/29
+zero-error inputs, including all eight unchanged official assets, and rejects
+all nine invalid controls. Two new direction negatives expose an earlier Vec4/
+Vec3 tolerance mistake; corrected final-source glTF566, Assets159, strict glTF
+lint and fmt pass. Only explicit camera/image representation capabilities remain
+outside the finite comparison. All ten broad quality steps pass, including32
+doctests, strict workspace/Assets lint and independent consumers. Current-source
+packages, final complete timing/RSS and the original product completion audit
+remain open; the parent goal is active.

@@ -473,6 +473,16 @@ impl<'scope> Decoder<'scope> {
         ctx: &mut ParseContext<'scope, '_>,
         token: Token,
     ) -> DecodeResult<[f32; N]> {
+        Ok(self
+            .fixed_numbers::<N>(ctx, token)?
+            .map(|value| value as f32))
+    }
+
+    fn fixed_numbers<const N: usize>(
+        &mut self,
+        ctx: &mut ParseContext<'scope, '_>,
+        token: Token,
+    ) -> DecodeResult<[f64; N]> {
         self.kind(
             token,
             ValueKind::Array,
@@ -485,7 +495,7 @@ impl<'scope> Decoder<'scope> {
                 Some(Event::End(_)) => break,
                 Some(Event::Value(value)) => {
                     if count < N {
-                        values[count] = self.float(ctx, value)?;
+                        values[count] = self.number(ctx, value)?;
                     } else {
                         self.skip(ctx, value)?;
                     }
@@ -806,7 +816,18 @@ impl<'scope> Decoder<'scope> {
                     trs = true;
                 }
                 Some(Rotation) => {
-                    rotation = d.fixed(ctx, value)?;
+                    let source = d.fixed_numbers::<4>(ctx, value)?;
+                    if source.iter().any(|value| !(-1.0..=1.0).contains(value)) {
+                        return Err(DecodeError::invalid(
+                            "glTF node rotation must be unit length",
+                        ));
+                    }
+                    rotation = source.map(|value| value as f32);
+                    if !super::transforms::rotation_is_unit(rotation.map(f64::from)) {
+                        return Err(DecodeError::invalid(
+                            "glTF node rotation must be unit length",
+                        ));
+                    }
                     trs = true;
                 }
                 Some(Scale) => {

@@ -9,6 +9,7 @@ pub(crate) mod read;
 pub(crate) mod schema;
 mod transforms;
 mod validate;
+pub(crate) use transforms::rotation_is_unit;
 
 use crate::{
     admission::AdmittedSurfaces,

@@ -115,7 +115,7 @@ The next bounded corrections have distinct owners:
   metadata ownership. The glTF adapter supplies the original local ordinal,
   including gaps after omitted channels. A public two-clip regression must
   distinguish repeated source ordinals from distinct canonical owners/origins.
-- FLOAT base directions use the pinned Validator's length tolerance `0.00769`,
+- FLOAT base directions use the pinned Validator's Vec3 length tolerance `0.00674`,
   replacing Baozi's separate squared-length envelope `1e-4`. Keep finite samples,
   exact tangent handedness, raw component bits, sparse replacement and the
   existing work/cancellation boundaries. This is a glTF adapter policy; Core's

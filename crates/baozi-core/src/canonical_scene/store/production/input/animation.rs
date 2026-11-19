@@ -14,6 +14,9 @@ pub enum AnimationTargetAuthoring {
 
 /// One typed channel payload. Target semantics determine `value_width`.
 /// Source indices increase within each clip, retaining gaps. Different clips may reuse them.
+/// Rotation values retain authored XYZW components admitted by
+/// [`crate::Quat::is_admissible_rotation`]. Cubic tangents retain finite raw derivatives
+/// in the clip's declared time domain; neither stream is normalized during authoring.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AnimationChannelAuthoring<'a> {
     source_index: u32,

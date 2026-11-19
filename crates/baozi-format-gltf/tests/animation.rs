@@ -232,16 +232,29 @@ fn non_finite_animation_payload_is_rejected_without_committing_cells() -> TestRe
 
 #[test]
 fn rotation_boundary_keys_are_preserved_or_rejected_by_the_canonical_policy() -> TestResult<()> {
-    for (bits, admitted) in [
-        (0x3f35_02a2, false),
-        (0x3f35_02a3, true),
-        (0x3f35_0744, true),
-        (0x3f35_0745, false),
-        (0x3f35_07c8, false),
-    ] {
+    let diagonal_keys = [
+        0x3f35_02a2,
+        0x3f35_02a3,
+        0x3f35_0744,
+        0x3f35_0745,
+        0x3f35_07c8,
+    ]
+    .into_iter()
+    .map(|bits| {
+        let a = f32::from_bits(bits);
+        ([-0.0_f32, 0.0, a, a], true)
+    });
+    let length_boundary = [
+        (0x3f7e_0807, false),
+        (0x3f7e_0808, true),
+        (0x3f80_fbfc, true),
+        (0x3f80_fbfd, false),
+    ]
+    .into_iter()
+    .map(|(bits, admitted)| ([-0.0, 0.0, 0.0, f32::from_bits(bits)], admitted));
+    for (source_key, admitted) in diagonal_keys.chain(length_boundary) {
         for sign in [1.0, -1.0] {
-            let a = f32::from_bits(bits) * sign;
-            let key = [-0.0_f32, 0.0, a, a];
+            let key = source_key.map(|value| value * sign);
             let mut bin = base_animation_bin();
             for (component, value) in key.into_iter().enumerate() {
                 write_f32(&mut bin, 48 + component * 4, value);

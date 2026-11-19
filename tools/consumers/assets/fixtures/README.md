@@ -13,17 +13,19 @@ The 59 vendored files total 645,140 bytes. All primary files use the ordinary
 | [BoxTextured](upstream/Models/BoxTextured/glTF/BoxTextured.gltf) | Static cube, UVs, external buffer and PNG, material/texture binding | Success |
 | [BoxInterleaved](upstream/Models/BoxInterleaved/glTF/BoxInterleaved.gltf) | POSITION and NORMAL share a buffer view with 24-byte stride and different offsets | Success |
 | [SimpleMeshes](upstream/Models/SimpleMeshes/glTF/SimpleMeshes.gltf) | Two nodes instance one indexed triangle mesh; the second node is translated | Success |
-| [SimpleSkin](upstream/Models/SimpleSkin/glTF/SimpleSkin.gltf) | Two-joint skin, inverse bind matrices, LINEAR joint rotation animation, four external buffers | Reject quaternion values under Baozi policy |
+| [SimpleSkin](upstream/Models/SimpleSkin/glTF/SimpleSkin.gltf) | Two-joint skin, inverse bind matrices, LINEAR joint rotation animation, four external buffers, absent normals | Success with explicit source-preservation intent |
 | [RiggedSimple](upstream/Models/RiggedSimple/glTF/RiggedSimple.gltf) | Two-joint skin, explicit skeleton root, inverse bind matrices, mixed influences, LINEAR joint TRS animation | Success |
 | [AnimatedMorphCube](upstream/Models/AnimatedMorphCube/glTF/AnimatedMorphCube.gltf) | Two morph targets with position/normal/tangent deltas and LINEAR weight animation | Success |
 | [MorphPrimitivesTest](upstream/Models/MorphPrimitivesTest/glTF/MorphPrimitivesTest.gltf) | Two textured primitives, one shared morph slot, default weight 0.5, preserved asset extras | Success |
 | [CesiumMan](upstream/Models/CesiumMan/glTF/CesiumMan.gltf) | Medium textured character, 19-joint skin, 57 LINEAR TRS channels, external buffer and JPEG | Success |
 
-The [selected profile](../../../../docs/formats/gltf.md) expects six small
-successes and one rejection in [expectations.json](expectations.json), plus one
+The [selected profile](../../../../docs/formats/gltf.md) expects seven small
+successes in [expectations.json](expectations.json), plus one
 medium success in [workload-expectations.json](workload-expectations.json).
 These expectations come from source inspection; no Baozi importer was run to
-produce them.
+produce them. Source-preservation workflow and indexing regressions explicitly
+select `NormalIntent::Preserve` and check normal presence or absence against
+each source primitive's attributes. Normal completion has separate coverage.
 
 `MorphPrimitivesTest` preserves `/asset/extras` as source-owned `Bytes` metadata
 under `org.baozi.gltf:asset-extras`, with media type `application/json`. The
@@ -34,14 +36,44 @@ The recorded title, author,
 and literal license value are source facts; upstream attribution and provenance
 remain unchanged.
 
-`SimpleSkin` is retained unchanged as a rejection fixture for Baozi's stricter
-canonical quaternion policy: `abs(norm2 - 1) <= 1e-4`. Direct binary decoding
-finds rotation keys approximately `(0, 0, 0.383, 0.924)` with squared norm
-`1.0004650354123124` and `(0, 0, 0.707, 0.707)` with squared norm
-`0.999698048545838`. Both deviations exceed that tolerance, so the expected
-failure is `gltf.invalid_document` with a non-unit animation rotation reason.
-This documents Baozi's admission policy, not a general claim that the official
-model is invalid. Neither the upstream bytes nor Baozi's tolerance are changed.
+`SimpleSkin` succeeds under the 2026-11-19 authored/effective rotation contract.
+The selected glTF profile checks static JSON component bounds `[-1,1]` in the
+source F64 domain before narrowing. Static rotations and binary samples then
+use decoded F32 components widened exactly to F64 for the inclusive length
+envelope `abs(length - 1) <= 0.00769`. This is a format compatibility policy.
+Core authored rotations require finite
+components and a nonzero tuple, without a global near-unit admission rule.
+Every admitted authored XYZW component, sign and signed zero remains stored;
+static and animated geometry use temporary F64 unit rotations. LINEAR normalizes
+its endpoints and result; CUBICSPLINE retains raw keys and raw component
+derivatives, applies the actual key interval, and normalizes only its result.
+Any finite nonzero interpolant remains usable, including a tiny compensated
+residual; an exactly zero rotation result retains its typed evaluation error.
+
+Direct binary decoding finds SimpleSkin keys approximately `(0, 0, 0.383, 0.924)`
+with squared norm `1.0004650354123124` and `(0, 0, 0.707, 0.707)` with squared norm
+`0.999698048545838`. Both are admitted by the selected glTF length envelope.
+The former squared-norm threshold `1e-4` rejected eight source keys. That
+rejection and the November 2 official Validator observation remain historical
+evidence in [the original study](../../../../docs/research/2026-11-02-quaternion-compatibility.md);
+the later authored/effective contract supersedes the rejection without changing
+the original model, binary buffers or their checksums.
+
+[simple_skin.rs](../tests/simple_skin.rs) checks all 48 rotation component bits,
+ordered joints, actual influence rows and both inverse-bind matrices against the
+unchanged source bytes. It locates packed vertices through source index corners,
+then evaluates after dropping Scene, import evidence, importer and IO. At t=1,
+source vertices 9 and 4 reach `(-1,1.5,0)` and `(-0.25,0.75,0)`; t=0 and t=5.5
+restore identity, while t=0.25 and t=0.5 use independent analytic Z rotations
+from the decoded key. A separate public `process_file` lane checks reflected
+centimeter coordinates and exact transported rotation bits.
+
+The original SimpleSkin has no NORMAL or TANGENT. Its consumer success uses
+`Options { normal_intent: NormalIntent::Preserve, ..Options::default() }` and
+detached `FramePolicy::PositionOnly`. The default source-format normal policy
+still rejects implicit Flat completion on this bound skin with
+`NormalPolicyCause::ImplicitFlatSkinUnsupported`; a dedicated regression keeps
+that capability rejection distinct from valid quaternion import.
 
 `RiggedSimple` provides successful skeletal animation coverage within the
 selected profile. Its five source nodes contain one mesh instance at node 2,

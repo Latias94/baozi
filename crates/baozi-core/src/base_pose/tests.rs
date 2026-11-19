@@ -68,28 +68,36 @@ fn precision_contract_finite_world_positions_outside_f32_range_are_retained() {
 
 #[test]
 fn trs_rotation_negative_and_zero_scales_need_no_inverse() {
-    let authored = AuthoredTransform::try_trs(
-        Vec3::new(5.0, 6.0, 7.0),
-        Quat::from_xyzw(0.5, 0.5, 0.5, 0.5),
-        Vec3::new(-2.0, 3.0, 0.0),
-    )
-    .unwrap();
-    let matrix = local_columns(authored);
-    assert_eq!(
-        matrix,
-        authored
-            .local_matrix()
-            .cols
-            .map(|column| column.map(f64::from))
-    );
-    assert_eq!(
-        transform_point(matrix, [1.0, 2.0, 9.0]).unwrap(),
-        [5.0, 4.0, 13.0]
-    );
-    assert_eq!(
-        transform_point(matrix, [-1.0, -2.0, -9.0]).unwrap(),
-        [5.0, 8.0, 1.0]
-    );
+    for component in [0.5, -2.0, f32::from_bits(1), -f32::MAX] {
+        let rotation = Quat::from_xyzw(component, component, component, component);
+        let authored = AuthoredTransform::try_trs(
+            Vec3::new(5.0, 6.0, 7.0),
+            rotation,
+            Vec3::new(-2.0, 3.0, 0.0),
+        )
+        .unwrap();
+        let matrix = local_columns(authored);
+        assert_eq!(
+            matrix,
+            authored
+                .local_matrix()
+                .cols
+                .map(|column| column.map(f64::from))
+        );
+        assert_eq!(
+            transform_point(matrix, [1.0, 2.0, 9.0]).unwrap(),
+            [5.0, 4.0, 13.0]
+        );
+        assert_eq!(
+            transform_point(matrix, [-1.0, -2.0, -9.0]).unwrap(),
+            [5.0, 8.0, 1.0]
+        );
+        let retained = authored.authored_trs().unwrap().rotation();
+        assert_eq!(
+            [retained.x, retained.y, retained.z, retained.w].map(f32::to_bits),
+            [component; 4].map(f32::to_bits),
+        );
+    }
 }
 
 #[test]
@@ -236,15 +244,20 @@ fn nonfinite_accumulation_rejects_and_exact_cancellation_is_accepted() {
 }
 
 #[test]
-fn accepted_trs_retains_derived_cells_exceeding_f32_range() {
+fn accepted_trs_uses_effective_rotation_at_the_f32_scale_limit() {
     let rotation = Quat::from_xyzw(0.0, 1.00002, 0.0, 0.0);
-    assert!(rotation.is_unit());
+    assert!(rotation.is_admissible_rotation());
     let authored =
         AuthoredTransform::try_trs(Vec3::ZERO, rotation, Vec3::new(f32::MAX, 1.0, 1.0)).unwrap();
     let matrix = local_columns(authored);
-    let y = f64::from(rotation.y);
-    assert_eq!(matrix[0][0], (1.0 - y * (y + y)) * f64::from(f32::MAX));
-    assert!(matrix[0][0] < -f64::from(f32::MAX));
+    assert_eq!(matrix[0][0], -f64::from(f32::MAX));
+    assert_eq!(matrix[1][1], 1.0);
+    assert_eq!(matrix[2][2], -1.0);
+    assert!(authored.local_matrix().is_finite());
+    assert_eq!(
+        authored.authored_trs().unwrap().rotation().y.to_bits(),
+        rotation.y.to_bits(),
+    );
 }
 
 #[test]

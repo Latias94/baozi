@@ -98,13 +98,16 @@ about every Assimp release.
    the original local channel index, including gaps. Two clips with local source
    index one have distinct owners and `(clip, channel)` origins. The old adapter
    manufactured global labels two and four for that regression.
-4. **Direction compatibility.** glTF FLOAT base NORMAL/TANGENT XYZ uses the
-   pinned Validator's absolute-length envelope `0.00769`, instead of Baozi's
-   squared-length envelope `1e-4`. The implementation compares the equivalent
-   squared interval without a sample square root. Source bits, finite checks,
-   exact tangent handedness, sparse replacement, morph displacement semantics
-   and existing work/cancellation boundaries remain intact. This does not
-   change the separate Core quaternion contract.
+4. **Direction compatibility.** The first change replaces Baozi's separate
+   squared-length envelope `1e-4` for FLOAT base NORMAL/TANGENT XYZ, but mistakenly
+   uses the Validator's Vec4 length threshold `0.00769` and a squared-interval
+   comparison. A subsequent official `1.007` direction negative exposes the
+   wrong threshold. The [authored/effective follow-up](2026-11-19-authored-effective-rotation.md)
+   corrects it to the actual Vec3 threshold `0.00674` and the executable's
+   square-root comparison. Source bits, finite checks, exact tangent handedness,
+   sparse replacement, morph displacement semantics and existing work/cancellation
+   boundaries remain intact. These are adapter-owned rules. The original 31-case
+   receipts do not cover the erroneous interval and remain historical.
 
 Published glTF 2.0.1 and the official executable also establish that complete
 four-byte-aligned packed short elements need no redundant explicit stride.

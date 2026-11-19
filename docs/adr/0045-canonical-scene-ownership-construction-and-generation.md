@@ -406,7 +406,9 @@ Actual ranges determine key count and shape-derived width; final relations compa
 the real destination target. Source-bound measurement reads descriptor lengths once and supplies
 the same input to a consuming writer. The writer checks input channel coverage, source order,
 names, duration/rates, finite and strictly increasing times, finite samples, cubic tangent shape,
-and unit rotation samples while creating the real rows and pools. It maps authored node IDs through
+and finite nonzero rotation samples while creating the real rows and pools. Format-specific
+unit-length admission belongs to the adapter; effective normalization belongs to derived rotation
+arithmetic. The writer maps authored node IDs through
 the current node compilation; an invalid producer ID cannot become a default or synthetic target.
 There is no validated animation batch, channel plan, target-width directory, independently pairable
 storage plan, or second scalar/name/layout scan. Domain
