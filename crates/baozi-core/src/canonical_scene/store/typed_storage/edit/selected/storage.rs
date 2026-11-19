@@ -12,14 +12,28 @@ use baozi_operation::{
 
 /// One invocation owns this scratch through construction and central validation of edit evidence.
 /// Rows drop before their reservation; destroy the owner before terminal preparation.
+///
+/// ```compile_fail,E0382
+/// use baozi_core::__scene_integration::integration::{SceneEditTransaction, SceneGeometryPlanStorage};
+/// use baozi_core::SceneValidationLimits;
+/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
+/// fn reuse<O, PP, U, D>(
+///     edit: &mut SceneEditTransaction<'_, O, PP, U, D>,
+///     selection: SceneGeometryPlanStorage<'_, O, D>,
+/// ) where O: OperationOwner, PP: ProgressPhase, U: ProgressUnit,
+///     D: Copy + std::fmt::Debug + Send + Sync + 'static,
+/// {
+///     let _ = edit.build_geometry(selection, SceneValidationLimits::default(), 0);
+///     let _ = edit.build_geometry(selection, SceneValidationLimits::default(), 0);
+/// }
+/// ```
 pub struct SceneGeometryPlanStorage<'input, O: OperationOwner, D: Copy> {
     rows: Vec<SelectionRow<'input>>,
     reservation: RetainedStoreReservation<O, D>,
 }
 
-/// Exclusive selection capability. Retention takes each generated field exactly once;
-/// the same rows keep their source mapping for profile and postflight evidence.
-pub struct SceneGeometryPlanScratch<'borrow, 'input> {
+/// Private construction loan. Only the consuming transaction can lend captured rows.
+pub(in crate::canonical_scene::store) struct SceneGeometryPlanScratch<'borrow, 'input> {
     rows: &'borrow mut [SelectionRow<'input>],
 }
 
@@ -87,7 +101,24 @@ impl<'input, O: OperationOwner, D: Copy> SceneGeometryPlanStorage<'input, O, D> 
         Ok(storage)
     }
 
-    pub fn scratch(&mut self) -> SceneGeometryPlanScratch<'_, 'input> {
+    pub(in crate::canonical_scene::store) fn build_parts(
+        &mut self,
+    ) -> (
+        &RetainedStoreReservation<O, D>,
+        SceneGeometryPlanScratch<'_, 'input>,
+    ) {
+        (
+            &self.reservation,
+            SceneGeometryPlanScratch {
+                rows: self.rows.as_mut_slice(),
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub(in crate::canonical_scene::store) fn scratch(
+        &mut self,
+    ) -> SceneGeometryPlanScratch<'_, 'input> {
         SceneGeometryPlanScratch {
             rows: self.rows.as_mut_slice(),
         }

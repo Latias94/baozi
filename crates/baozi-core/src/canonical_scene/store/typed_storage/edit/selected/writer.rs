@@ -134,6 +134,9 @@ where
     } else {
         None
     };
+    if edit.normals.is_some() || edit.tangents.is_some() {
+        return Err(StoreRuntimeError::ConstructionInvariantUnverified.into());
+    }
     Ok(storage.execution().run_unit(|| PrimitiveFieldChanges {
         row,
         primary,

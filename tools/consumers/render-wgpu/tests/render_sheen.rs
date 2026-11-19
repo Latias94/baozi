@@ -71,9 +71,11 @@ fn bounded_scaling_white_grazing_sheen_is_nonnegative_without_clamping_hdr_radia
     let renderer = common::renderer();
     let mut asset = common::asset(3);
     let normal = [(1.0 - 0.001f64.powi(2)).sqrt(), 0.0, 0.001];
-    for vertex in &mut asset.draws[0].vertices {
+    let mut draws = asset.take_draws();
+    for vertex in &mut draws[0].vertices {
         vertex.normal = Some(normal);
     }
+    asset.replace_draws(draws).unwrap();
     asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     asset.materials[0].factors = MaterialFactors::empty()
         .with_pbr_metallic_roughness(Some(

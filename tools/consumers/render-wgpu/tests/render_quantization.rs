@@ -312,9 +312,9 @@ fn upload_sample(
     sample: &Witness,
 ) -> Result<GpuAsset> {
     let asset = detached(quantized, skinned)?;
-    assert_eq!((asset.draws.len(), asset.instances.len()), (1, 1));
+    assert_eq!((asset.draws().len(), asset.instances.len()), (1, 1));
     assert_eq!(asset.instances[0].skin.is_some(), skinned);
-    let source = &asset.draws[0];
+    let source = &asset.draws()[0];
     assert_eq!(source.vertices.len(), 3);
     let source_uv = if quantized { [-3.0, 5.0] } else { [0.75, 0.25] };
     assert_eq!(source.uv_streams.len(), 2);

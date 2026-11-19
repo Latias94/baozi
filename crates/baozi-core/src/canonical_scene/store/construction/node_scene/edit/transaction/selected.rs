@@ -9,9 +9,9 @@ use crate::canonical_scene::store::typed_storage::edit::selected::{
 };
 
 pub use crate::canonical_scene::store::typed_storage::edit::selected::{
-    GeometryFieldEffects, SceneGeometryPlanScratch, SceneGeometryPlanStorage,
-    SceneGeometryReplacement, SceneTriangleOrigins,
+    GeometryFieldEffects, SceneGeometryPlanStorage, SceneGeometryReplacement, SceneTriangleOrigins,
 };
+pub(in crate::canonical_scene::store) use crate::canonical_scene::store::typed_storage::edit::selected::SceneGeometryPlanScratch;
 
 pub(super) fn plan<
     'a,

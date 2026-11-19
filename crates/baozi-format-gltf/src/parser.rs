@@ -9,9 +9,9 @@ use crate::{
     external_image_role,
 };
 use baozi_import::authoring::{
-    AttributeSemantic, AuthoredTransform, AuthoringRange, CameraLocalId, CameraProjection,
+    AttributeSemantic, AuthoredTransform, AuthoringRange, Axis, CameraLocalId, CameraProjection,
     ExtensionMediaType, GeometryMeshInstanceAuthoring, GeometryTopologyAuthoring, ImageLocalId,
-    InfluenceAuthoring, LogicalMeshLocalId, Mat4, MaterialAssignment, MaterialLocalId,
+    InfluenceAuthoring, LocalAxes, LogicalMeshLocalId, Mat4, MaterialAssignment, MaterialLocalId,
     MipmapFilter, NodeAuthoringNode, NodeLocalId, NodeParent, Presence, Quat,
     ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId, SamplerState, SkinLocalId,
     TexelFilter, TextureAddressMode, TextureAuthoring, TextureLocalId, Vec3,
@@ -3351,15 +3351,21 @@ fn collect_inverse_bind_matrices<'session>(
     let mut matrices = skin
         .inverse_bind_matrices()
         .map(|source| -> Result<_> {
-            accessor::bind(ctx, source, buffers)?
+            let matrices = accessor::bind(ctx, source, buffers)?
                 .matrices()
                 .ok_or_else(|| {
                     GltfFailure::invalid_accessor(
                         Some(source.index()),
                         "invalid inverse bind matrix shape",
                     )
-                    .into()
-                })
+                })?;
+            if matrices.len() < joint_count {
+                return Err(gltf_parse_error(format_args!(
+                    "glTF inverse bind matrix count {} is less than joint count {joint_count}",
+                    matrices.len(),
+                )));
+            }
+            Ok(matrices)
         })
         .transpose()?;
     for start in (0..joint_count).step_by(GEOMETRY_POLL_INTERVAL) {
@@ -3385,14 +3391,7 @@ fn collect_inverse_bind_matrices<'session>(
             collected.try_push_reserved(matrix)?;
         }
     }
-    if matrices
-        .as_mut()
-        .is_some_and(|matrices| matrices.next().is_some())
-    {
-        return Err(gltf_parse_error(
-            "glTF inverse bind matrix reader exceeded the joint count",
-        ));
-    }
+    // glTF permits trailing accessor elements; only the joint-associated prefix is semantic.
     Ok(collected)
 }
 
@@ -3478,12 +3477,12 @@ fn validate_skin_inverse_bind_accessor(
             &[json::accessor::Type::Mat4],
         ),
     )?;
-    if info.count != joint_count {
+    if info.count < joint_count {
         return Err(ContentError::parse(
             ctx.source(),
             None,
             format_args!(
-                "{owner} inverse bind matrix count {} does not match joint count {joint_count}",
+                "{owner} inverse bind matrix count {} is less than joint count {joint_count}",
                 info.count
             ),
         ));
@@ -3540,31 +3539,61 @@ fn build_cameras<'scope>(
                     ymag,
                     znear,
                     zfar,
-                } => CameraProjection::orthographic(
-                    baozi_import::authoring::LocalAxes::STANDARD,
-                    xmag,
-                    ymag,
-                    znear,
-                    zfar,
-                ),
+                } => {
+                    if xmag == 0.0 || ymag == 0.0 || znear < 0.0 || zfar <= znear {
+                        return Err(gltf_parse_error(format_args!(
+                            "glTF camera {ordinal} orthographic projection is invalid"
+                        )));
+                    }
+                    // Magnification signs reflect the image axes, independently of node placement.
+                    let axes = LocalAxes::try_new(
+                        if xmag < 0.0 {
+                            Axis::NegativeX
+                        } else {
+                            Axis::PositiveX
+                        },
+                        if ymag < 0.0 {
+                            Axis::NegativeY
+                        } else {
+                            Axis::PositiveY
+                        },
+                        Axis::NegativeZ,
+                    )
+                    .map_err(|_| GltfFailure::internal("glTF camera axes must be independent"))?;
+                    CameraProjection::orthographic(axes, xmag.abs(), ymag.abs(), znear, zfar)
+                }
                 json::Projection::Perspective {
                     yfov,
                     aspect_ratio,
                     znear,
                     zfar,
-                } => CameraProjection::perspective(
-                    baozi_import::authoring::LocalAxes::STANDARD,
-                    yfov,
-                    aspect_ratio,
-                    znear,
-                    zfar,
-                ),
+                } => {
+                    if yfov <= 0.0
+                        || aspect_ratio.is_some_and(|value| value <= 0.0)
+                        || znear <= 0.0
+                        || zfar.is_some_and(|value| value <= znear)
+                    {
+                        return Err(gltf_parse_error(format_args!(
+                            "glTF camera {ordinal} perspective projection is invalid"
+                        )));
+                    }
+                    CameraProjection::perspective(
+                        LocalAxes::STANDARD,
+                        yfov,
+                        aspect_ratio,
+                        znear,
+                        zfar,
+                    )
+                }
             };
             ctx.poll()?;
             value
         }
-        .map_err(|_| {
-            gltf_parse_error(format_args!("glTF camera {ordinal} projection is invalid"))
+        .map_err(|error| {
+            GltfFailure::unsupported(
+                "camera-projection",
+                format_args!("glTF camera {ordinal}: {error}"),
+            )
         })?;
         let name = match camera.name() {
             Some(name) if name.len() > ctx.limits().max_string_bytes => {

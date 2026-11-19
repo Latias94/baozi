@@ -361,7 +361,7 @@ fn detached_static_controls_keep_decode_leaf_mesh_sharing_and_selected_source_cl
         drop(document);
 
         assert_eq!(
-            (asset.mesh_count, asset.draws.len(), asset.instances.len()),
+            (asset.mesh_count, asset.draws().len(), asset.instances.len()),
             (1, 1, 2)
         );
         assert_eq!(
@@ -395,9 +395,9 @@ fn detached_static_controls_keep_decode_leaf_mesh_sharing_and_selected_source_cl
                 [0.5; 3]
             }
         );
-        assert_eq!(asset.draws[0].indices, [0, 1, 2]);
+        assert_eq!(asset.draws()[0].indices, [0, 1, 2]);
         assert_eq!(
-            asset.draws[0].material,
+            asset.draws()[0].material,
             MaterialAssignment::ImplicitDefault(0)
         );
         let output = evaluate(
@@ -416,7 +416,7 @@ fn detached_static_controls_keep_decode_leaf_mesh_sharing_and_selected_source_cl
         );
         assert_eq!(output.draws[1].world_positions[0], [22.5, 2.0, 6.5]);
         assert_eq!(
-            asset.draws[0].vertices[0].position,
+            asset.draws()[0].vertices[0].position,
             if representation == "physical-float" {
                 [10.5, -1.0, 2.5]
             } else {
@@ -464,14 +464,14 @@ fn shared_quantized_mesh_uses_each_skins_inverse_bind_once_and_keeps_every_influ
             drop(io);
             drop(document);
             assert_eq!(
-                (asset.mesh_count, asset.draws.len(), asset.skins.len()),
+                (asset.mesh_count, asset.draws().len(), asset.skins.len()),
                 (1, 1, 2)
             );
             assert_eq!(
                 (asset.instances[0].skin, asset.instances[1].skin),
                 (Some(0), Some(1))
             );
-            let influences = asset.draws[0]
+            let influences = asset.draws()[0]
                 .influences
                 .as_ref()
                 .ok_or("complete influence rows")?;
@@ -569,8 +569,8 @@ fn retained_morph_streams_are_relative_and_precede_static_or_skin_dequantization
             drop(io);
             drop(document);
             assert_eq!(asset.mesh_morph_weights, [vec![0.25, 0.0]]);
-            assert_eq!(asset.draws[0].morphs.len(), 3);
-            for (stream, semantic) in asset.draws[0].morphs.iter().zip([
+            assert_eq!(asset.draws()[0].morphs.len(), 3);
+            for (stream, semantic) in asset.draws()[0].morphs.iter().zip([
                 MorphDeltaSemantic::Position,
                 MorphDeltaSemantic::Normal,
                 MorphDeltaSemantic::Tangent,
@@ -828,7 +828,7 @@ fn detached_uv_bindings_keep_the_combined_transform_and_override_without_baking_
         drop(importer);
         drop(io);
         drop(document);
-        assert_eq!(asset.draws[0].material, MaterialAssignment::Authored(0));
+        assert_eq!(asset.draws()[0].material, MaterialAssignment::Authored(0));
         assert_eq!(
             (
                 asset.materials[0].bindings.len(),
@@ -839,7 +839,7 @@ fn detached_uv_bindings_keep_the_combined_transform_and_override_without_baking_
             (2, 1, 1, 1)
         );
         assert_eq!(asset.images[0].encoded_bytes, PNG);
-        let draw = &asset.draws[0];
+        let draw = &asset.draws()[0];
         assert_eq!(draw.uv_streams.len(), 2);
         assert_eq!(draw.uv_stream(0).unwrap().values, [[7.0, 11.0]; 3]);
         assert_eq!(

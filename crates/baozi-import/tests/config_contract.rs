@@ -11,7 +11,8 @@ use std::num::NonZeroU32;
 fn common_config_merges_defaults_preset_and_caller_per_field() {
     let defaults = ResourceLimits::default();
     let mut preset_limits = ResourceLimitsOverlay::default();
-    preset_limits.max_tokens = Some(17);
+    preset_limits.max_metadata_entries = Some(17);
+    preset_limits.max_lights = Some(3);
     preset_limits.max_graph_depth = Some(9);
     preset_limits.max_decoded_utf8_bytes = Some(4_096);
     preset_limits.max_line_index_bytes = Some(512);
@@ -26,7 +27,7 @@ fn common_config_merges_defaults_preset_and_caller_per_field() {
         ));
 
     let mut caller_limits = ResourceLimitsOverlay::default();
-    caller_limits.max_tokens = Some(defaults.max_tokens);
+    caller_limits.max_metadata_entries = Some(defaults.max_metadata_entries);
     caller_limits.max_decoded_utf8_bytes = Some(defaults.max_decoded_utf8_bytes);
     let caller = ImportConfigOverlay::default()
         .with_resource_limits(caller_limits)
@@ -37,7 +38,11 @@ fn common_config_merges_defaults_preset_and_caller_per_field() {
 
     let resolved = ImportConfig::resolve(&preset, &caller);
 
-    assert_eq!(resolved.resource_limits().max_tokens, defaults.max_tokens);
+    assert_eq!(
+        resolved.resource_limits().max_metadata_entries,
+        defaults.max_metadata_entries
+    );
+    assert_eq!(resolved.resource_limits().max_lights, 3);
     assert_eq!(resolved.resource_limits().max_graph_depth, 9);
     assert_eq!(
         resolved.resource_limits().max_decoded_utf8_bytes,

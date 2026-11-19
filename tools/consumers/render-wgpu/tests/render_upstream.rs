@@ -137,7 +137,7 @@ fn unchanged_animated_samples_have_source_anchors_and_lit_readback_after_owner_d
         for (sample, (time, position, normal)) in samples.into_iter().enumerate() {
             let uploaded = {
                 let asset = detached(name)?;
-                let source_vertex = usize::try_from(asset.draws[0].indices[corner])?;
+                let source_vertex = usize::try_from(asset.draws()[0].indices[corner])?;
                 let evaluation = evaluate(
                     &asset,
                     Some(0),

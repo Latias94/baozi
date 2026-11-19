@@ -856,6 +856,253 @@ fn precision_contract_public_f64_dense_and_sparse_bounds_preserve_logical_values
     drop(scene);
 }
 
+fn repeated_position_scene(
+    position: GeometryAttributeAuthoring<'_>,
+    transform: AuthoredTransform,
+) -> ValidatedScene {
+    let roots = [NodeLocalId::new(0), NodeLocalId::new(1)];
+    let nodes = [NodeAuthoringNode::new(
+        Presence::Absent,
+        transform,
+        Presence::Absent,
+        Presence::Absent,
+    ); 2];
+    let mut attributes = [position];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 1),
+    )];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let instances =
+        roots.map(|node| GeometryMeshInstanceAuthoring::new(node, LogicalMeshLocalId::new(0)));
+    publish_static_scene(
+        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
+    )
+}
+
+#[test]
+fn sparse_bounds_preserve_logical_limits_without_heap_storage() {
+    for logical_count in [16, 4096, 65_536] {
+        let indices = [logical_count - 1];
+        for position in [
+            GeometryAttributeAuthoring::sparse_f32(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                logical_count,
+                &indices,
+                &[1.0, 2.0, 3.0],
+                &[0.0; 3],
+            ),
+            GeometryAttributeAuthoring::sparse_f64(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                logical_count,
+                &indices,
+                &[1.0, 2.0, 3.0],
+                &[0.0; 3],
+            ),
+        ] {
+            let scene = repeated_position_scene(position, AuthoredTransform::identity_trs());
+            let generation = scene.generation();
+            let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
+            let instance = scene.mesh_instances().next().unwrap();
+            let expected = Some(Aabb {
+                min: [0.0; 3],
+                max: [1.0, 2.0, 3.0],
+            });
+            let work = 3 + u64::from(logical_count);
+            let allocations = allocation_counter::measure(|| {
+                assert_eq!(
+                    table.instance_bounds(instance, SpatialQueryLimits::new(work, 0), None),
+                    Ok(expected)
+                );
+                for maximum in [0, 3, 4, 258, 259, 260, work - 1] {
+                    if maximum < work {
+                        assert_eq!(
+                            table.instance_bounds(
+                                instance,
+                                SpatialQueryLimits::new(maximum, 0),
+                                None,
+                            ),
+                            Err(SpatialQueryError::LimitExceeded {
+                                limit: SpatialQueryLimit::Work,
+                                actual: maximum + 1,
+                                maximum,
+                            })
+                        );
+                    }
+                }
+                assert_eq!(
+                    table.scene_bounds(&scene, SpatialQueryLimits::new(2 * work, 0), None),
+                    Ok(expected)
+                );
+                for maximum in [work + 4, 2 * work - 1] {
+                    assert_eq!(
+                        table.scene_bounds(&scene, SpatialQueryLimits::new(maximum, 0), None),
+                        Err(SpatialQueryError::LimitExceeded {
+                            limit: SpatialQueryLimit::Work,
+                            actual: maximum + 1,
+                            maximum,
+                        })
+                    );
+                }
+            });
+            assert_eq!(allocations.count_total, 0);
+            assert_eq!(allocations.bytes_total, 0);
+            assert_eq!(scene.generation(), generation);
+        }
+    }
+}
+
+#[test]
+fn sparse_bounds_ignore_numeric_defaults_when_empty_or_fully_explicit() {
+    let transform =
+        AuthoredTransform::try_trs(Vec3::ZERO, Quat::IDENTITY, Vec3::new(2.0, 1.0, 1.0)).unwrap();
+    for (logical_count, indices, values, expected) in [
+        (0, &[][..], &[][..], None),
+        (
+            2,
+            &[0, 1][..],
+            &[0.0, 0.0, 0.0, 1.0, 2.0, 3.0][..],
+            Some(Aabb {
+                min: [0.0; 3],
+                max: [2.0, 2.0, 3.0],
+            }),
+        ),
+    ] {
+        let position = GeometryAttributeAuthoring::sparse_f64(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            logical_count,
+            indices,
+            values,
+            &[f64::MAX, 0.0, 0.0],
+        );
+        let scene = repeated_position_scene(position, transform);
+        let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
+        let before = snapshot_digest(&scene);
+        let work = 3 + u64::from(logical_count);
+        let instance = scene.mesh_instances().next().unwrap();
+        assert_eq!(
+            table.instance_bounds(instance, SpatialQueryLimits::new(work, 0), None),
+            Ok(expected)
+        );
+        assert_eq!(
+            table.scene_bounds(&scene, SpatialQueryLimits::new(2 * work, 0), None),
+            Ok(expected)
+        );
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        for limits in [SpatialQueryLimits::new(0, 0), UNLIMITED] {
+            assert_eq!(
+                table.instance_bounds(instance, limits, Some(&cancellation)),
+                Err(SpatialQueryError::Cancelled)
+            );
+            assert_eq!(
+                table.scene_bounds(&scene, limits, Some(&cancellation)),
+                Err(SpatialQueryError::Cancelled)
+            );
+        }
+        assert_eq!(snapshot_digest(&scene), before);
+    }
+}
+
+#[test]
+fn sparse_bounds_keep_source_order_for_numeric_errors_and_logical_admission() {
+    let overflow = [f64::MAX, 0.0, 0.0];
+    let underflow = [0.0, f64::from_bits(1), 0.0];
+    let transform =
+        AuthoredTransform::try_trs(Vec3::ZERO, Quat::IDENTITY, Vec3::new(2.0, 0.5, 1.0)).unwrap();
+    for (indices, values, default, vertex, source) in [
+        (
+            &[1023][..],
+            &underflow[..],
+            &overflow,
+            0,
+            NumericConversionError::NonFiniteOutput,
+        ),
+        (
+            &[0][..],
+            &underflow[..],
+            &overflow,
+            0,
+            NumericConversionError::UnderflowToZero,
+        ),
+        (
+            &[0, 1][..],
+            &[0.0; 6][..],
+            &overflow,
+            2,
+            NumericConversionError::NonFiniteOutput,
+        ),
+        (
+            &[1023][..],
+            &overflow[..],
+            &[0.0; 3],
+            1023,
+            NumericConversionError::NonFiniteOutput,
+        ),
+        (
+            &[0, 1023][..],
+            &[0.0, 0.0, 0.0, underflow[0], underflow[1], underflow[2]][..],
+            &overflow,
+            1,
+            NumericConversionError::NonFiniteOutput,
+        ),
+    ] {
+        let position = GeometryAttributeAuthoring::sparse_f64(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            1024,
+            indices,
+            values,
+            default,
+        );
+        let scene = repeated_position_scene(position, transform);
+        let before = snapshot_digest(&scene);
+        let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
+        let instance = scene.mesh_instances().next().unwrap();
+        let expected = Err(SpatialQueryError::PositionNumeric {
+            instance: instance.id(),
+            primitive: instance.mesh().primitives().next().unwrap().id(),
+            vertex,
+            source,
+        });
+        let work = 4 + u64::from(vertex);
+        assert_eq!(table.instance_bounds(instance, UNLIMITED, None), expected);
+        assert_eq!(table.scene_bounds(&scene, UNLIMITED, None), expected);
+        assert_eq!(
+            table.instance_bounds(instance, SpatialQueryLimits::new(work, 0), None),
+            expected
+        );
+        assert_eq!(
+            table.scene_bounds(&scene, SpatialQueryLimits::new(work, 0), None),
+            expected
+        );
+        let denied = Err(SpatialQueryError::LimitExceeded {
+            limit: SpatialQueryLimit::Work,
+            actual: work,
+            maximum: work - 1,
+        });
+        assert_eq!(
+            table.instance_bounds(instance, SpatialQueryLimits::new(work - 1, 0), None),
+            denied
+        );
+        assert_eq!(
+            table.scene_bounds(&scene, SpatialQueryLimits::new(work - 1, 0), None),
+            denied
+        );
+        assert_eq!(snapshot_digest(&scene), before);
+    }
+}
+
 #[test]
 fn precision_contract_public_f64_positions_use_composed_f64_world_matrices() {
     let roots = [NodeLocalId::new(1)];

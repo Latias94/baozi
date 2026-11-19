@@ -64,7 +64,7 @@ fn sparse_geometry_and_zero_base_morph_survive_owned_application_extraction() ->
     drop(report);
     drop(io);
 
-    let draw = asset.draws.first().ok_or("missing sparse draw")?;
+    let draw = asset.draws().first().ok_or("missing sparse draw")?;
     assert_eq!(draw.topology, TopologyKind::TriangleList);
     assert_eq!(draw.indices, [0, 1, 2]);
     let positions: Vec<_> = draw

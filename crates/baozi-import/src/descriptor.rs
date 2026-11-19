@@ -261,7 +261,6 @@ pub enum TextHardCapDimension {
     RawBytes,
     DecodedUtf8Bytes,
     LineIndexBytes,
-    Tokens,
     CanonicalStringBytes,
 }
 
@@ -271,7 +270,6 @@ pub struct TextHardCaps {
     max_raw_bytes: NonZeroU64,
     max_decoded_utf8_bytes: NonZeroU64,
     max_line_index_bytes: NonZeroU64,
-    max_tokens: NonZeroU64,
     max_canonical_string_bytes: NonZeroU64,
 }
 
@@ -280,7 +278,6 @@ impl TextHardCaps {
         max_raw_bytes: u64,
         max_decoded_utf8_bytes: u64,
         max_line_index_bytes: u64,
-        max_tokens: u64,
         max_canonical_string_bytes: u64,
     ) -> Result<Self, TextProfileError> {
         Ok(Self {
@@ -299,10 +296,6 @@ impl TextHardCaps {
                 max_line_index_bytes,
                 TextHardCapDimension::LineIndexBytes,
             ) {
-                Ok(value) => value,
-                Err(cause) => return Err(cause),
-            },
-            max_tokens: match required_hard_cap(max_tokens, TextHardCapDimension::Tokens) {
                 Ok(value) => value,
                 Err(cause) => return Err(cause),
             },
@@ -326,10 +319,6 @@ impl TextHardCaps {
 
     pub const fn max_line_index_bytes(self) -> u64 {
         self.max_line_index_bytes.get()
-    }
-
-    pub const fn max_tokens(self) -> u64 {
-        self.max_tokens.get()
     }
 
     pub const fn max_canonical_string_bytes(self) -> u64 {
@@ -1506,7 +1495,7 @@ const fn is_canonical_label(value: &str) -> bool {
 mod tests {
     use super::*;
 
-    const STATIC_HARD_CAPS: TextHardCaps = match TextHardCaps::new(1024, 2048, 512, 128, 4096) {
+    const STATIC_HARD_CAPS: TextHardCaps = match TextHardCaps::new(1024, 2048, 512, 4096) {
         Ok(caps) => caps,
         Err(_) => panic!("invalid fixture hard caps"),
     };
@@ -1554,7 +1543,7 @@ mod tests {
     const STATIC_DESCRIPTOR: FormatDescriptor = FormatDescriptor::from_static(&STATIC_DECLARATION);
 
     fn text_hard_caps() -> TextHardCaps {
-        TextHardCaps::new(1024, 2048, 512, 128, 4096).unwrap()
+        TextHardCaps::new(1024, 2048, 512, 4096).unwrap()
     }
 
     fn text_profile_builder() -> TextProfileBuilder {
@@ -1919,23 +1908,19 @@ mod tests {
         for (dimension, result) in [
             (
                 TextHardCapDimension::RawBytes,
-                TextHardCaps::new(0, 1, 1, 1, 1),
+                TextHardCaps::new(0, 1, 1, 1),
             ),
             (
                 TextHardCapDimension::DecodedUtf8Bytes,
-                TextHardCaps::new(1, 0, 1, 1, 1),
+                TextHardCaps::new(1, 0, 1, 1),
             ),
             (
                 TextHardCapDimension::LineIndexBytes,
-                TextHardCaps::new(1, 1, 0, 1, 1),
-            ),
-            (
-                TextHardCapDimension::Tokens,
-                TextHardCaps::new(1, 1, 1, 0, 1),
+                TextHardCaps::new(1, 1, 0, 1),
             ),
             (
                 TextHardCapDimension::CanonicalStringBytes,
-                TextHardCaps::new(1, 1, 1, 1, 0),
+                TextHardCaps::new(1, 1, 1, 0),
             ),
         ] {
             assert_eq!(result, Err(TextProfileError::ZeroHardCap { dimension }));

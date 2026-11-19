@@ -180,6 +180,10 @@ fn captured_selection_keeps_one_request_through_planning_and_evidence() {
                 targets.iter().copied().map(|target| {
                     calls.set(calls.get() + 1);
                     CoreGeometryReplacement {
+                        origins: (target == targets[0]).then_some(SceneTriangleOrigins {
+                            triangles: &[[0, 1, 2], [1, 3, 2]],
+                            face_offsets: &[0, 1, 2],
+                        }),
                         remove_tangents: remove_tangents.get(),
                         ..CoreGeometryReplacement::new(target)
                     }
@@ -199,13 +203,14 @@ fn captured_selection_keeps_one_request_through_planning_and_evidence() {
     }
     let candidate = operation
         .build_geometry(
-            selection.scratch(),
+            selection,
             SceneValidationLimits::default(),
             evidence_dimension,
         )
-        .unwrap();
+        .unwrap()
+        .expect("the selected edit changes geometry");
     assert_eq!(calls.get(), 2);
-    drop(selection);
+
     let scratch_bytes = operation
         .operation
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
@@ -221,7 +226,8 @@ fn captured_selection_keeps_one_request_through_planning_and_evidence() {
     let evidence = completed.evidence.unwrap();
     assert_eq!(evidence.selected_target_count(), 2);
     assert_eq!(evidence.field_effects(), GeometryFieldEffects::default());
-    assert_eq!(evidence.remaps().len(), 0);
+    assert_eq!(evidence.remaps().len(), 1);
+    assert_eq!(evidence.remaps().next().unwrap().input_target(), targets[0]);
     for target in targets {
         assert_eq!(
             evidence.resolve_primitive(&input, target).unwrap().id(),
@@ -229,6 +235,197 @@ fn captured_selection_keeps_one_request_through_planning_and_evidence() {
         );
     }
     assert_eq!(calls.get(), 2);
+}
+
+#[test]
+fn foreign_selection_reservation_rejects_before_building_the_receiving_scene() {
+    let mut input = ValidatedScene::from_node_scene(source(true, false).scene);
+    let mut donor = ValidatedScene::from_node_scene(source(true, false).scene);
+    let generation = input.generation();
+    let donor_generation = donor.generation();
+    let target = input
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
+    let (mut payer, policy, _) =
+        direct_scene_edit_operation(&mut donor, OperationControl::default());
+    let selection = payer
+        .with_action_execution(|_, execution| {
+            SceneGeometryPlanStorage::try_new(
+                execution,
+                policy.scratch_dimension,
+                [CoreGeometryReplacement {
+                    remove_tangents: true,
+                    ..CoreGeometryReplacement::new(target)
+                }]
+                .into_iter(),
+            )
+        })
+        .unwrap();
+    let (mut receiver, _, dimension) =
+        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let result = receiver.build_geometry(selection, SceneValidationLimits::default(), dimension);
+    assert!(matches!(
+        result,
+        Err(SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
+            baozi_operation::LedgerCause::OwnerMismatch
+        )))
+    ));
+    drop(result);
+    let completed = receiver
+        .finish_without_output(Some(0x5343_1201), final_progress())
+        .unwrap();
+    assert!(completed.evidence.is_none());
+    assert_eq!(completed.resources.consumed_work(), 0);
+    let paid = payer.finish_without_output(None, final_progress()).unwrap();
+    assert_eq!(
+        paid.terminal_cause,
+        baozi_operation::StoreTerminalCause::Success
+    );
+    assert_eq!(input.generation(), generation);
+    assert_eq!(donor.generation(), donor_generation);
+    assert!(
+        input
+            .primitive(target)
+            .unwrap()
+            .attribute(
+                crate::AttributeSemanticRef::Tangent,
+                AttributeDomain::Vertex
+            )
+            .is_some()
+    );
+}
+
+#[test]
+fn genuine_noop_consumes_selection_and_keeps_the_original_generation() {
+    for mode in 0..3 {
+        let mut input = ValidatedScene::from_node_scene(source(mode != 2, false).scene);
+        let generation = input.generation();
+        let target = input
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
+        let original_bits = f64_bits(input.as_node_scene().read_geometry());
+        let (mut operation, policy, dimension) =
+            direct_scene_edit_operation(&mut input, OperationControl::default());
+        let selection = operation
+            .with_action_execution(|_, execution| {
+                SceneGeometryPlanStorage::try_new(
+                    execution,
+                    policy.scratch_dimension,
+                    [CoreGeometryReplacement {
+                        remove_tangents: mode == 2,
+                        ..CoreGeometryReplacement::new(target)
+                    }]
+                    .into_iter()
+                    .take(usize::from(mode != 0)),
+                )
+            })
+            .unwrap();
+        assert!(
+            operation
+                .build_geometry(selection, SceneValidationLimits::default(), dimension)
+                .unwrap()
+                .is_none()
+        );
+        let completed = operation
+            .finish_without_output(None, final_progress())
+            .unwrap();
+        assert_eq!(
+            completed.terminal_cause,
+            baozi_operation::StoreTerminalCause::Success
+        );
+        assert!(completed.evidence.is_none());
+        assert_eq!(input.generation(), generation);
+        assert_eq!(
+            f64_bits(input.as_node_scene().read_geometry()),
+            original_bits
+        );
+    }
+}
+
+#[test]
+fn discarded_generated_candidate_leaves_source_intact_and_a_fresh_selection_publishes_once() {
+    let mut input = ValidatedScene::from_node_scene(source(true, false).scene);
+    let generation = input.generation();
+    let target = input
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
+    let original_bits = f64_bits(input.as_node_scene().read_geometry());
+    let (mut operation, policy, dimension) =
+        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let edits = [SceneGeometryReplacement {
+        normals: Some(VectorValues::F64(&[[0.0, 1.0, 0.0]; 3])),
+        remove_tangents: true,
+        ..SceneGeometryReplacement::new(target)
+    }];
+    let selection = operation
+        .with_action_execution(|_, execution| {
+            capture_geometry_fixtures(execution, policy.scratch_dimension, edits.iter().copied())
+        })
+        .unwrap();
+    let discarded = operation
+        .build_geometry(selection, SceneValidationLimits::default(), dimension)
+        .unwrap()
+        .unwrap();
+    drop(discarded);
+    operation
+        .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|source, _| {
+            assert_eq!(source.generation(), generation);
+            assert_eq!(
+                f64_bits(source.as_node_scene().read_geometry()),
+                original_bits
+            );
+            Ok(())
+        })
+        .unwrap();
+    let selection = operation
+        .with_action_execution(|_, execution| {
+            capture_geometry_fixtures(execution, policy.scratch_dimension, edits.iter().copied())
+        })
+        .unwrap();
+    let candidate = operation
+        .build_geometry(selection, SceneValidationLimits::default(), dimension)
+        .unwrap()
+        .unwrap();
+    let completed = operation
+        .complete_geometry(candidate, final_progress())
+        .unwrap();
+    assert_eq!(
+        completed.terminal_cause,
+        baozi_operation::StoreTerminalCause::Success
+    );
+    let evidence = completed.evidence.unwrap();
+    assert_ne!(input.generation(), generation);
+    assert_eq!(
+        evidence.field_effects(),
+        GeometryFieldEffects {
+            normal_writes: 1,
+            normal_replacements: 1,
+            tangent_removals: 1,
+            ..Default::default()
+        }
+    );
+    let primitive = evidence.resolve_primitive(&input, target).unwrap();
+    let crate::AttributeData::DenseF64 { values, .. } =
+        primitive.normals(AttributeDomain::Corner).unwrap().data()
+    else {
+        panic!("the freshly generated normals must be published");
+    };
+    assert_eq!(values, [0.0, 1.0, 0.0].repeat(3));
 }
 
 #[test]
@@ -341,7 +538,7 @@ fn run(
 ) -> Option<SceneGeometrySelectionEvidence> {
     let (mut operation, policy, evidence_dimension) =
         direct_scene_edit_operation(scene, OperationControl::default());
-    let mut mappings = operation
+    let mappings = operation
         .with_action_execution(|_, execution| {
             capture_geometry_fixtures(execution, policy.scratch_dimension, edits.iter().copied())
         })
@@ -365,13 +562,13 @@ fn run(
         })
         .unwrap();
     let candidate = match operation.build_geometry(
-        mappings.scratch(),
+        mappings,
         SceneValidationLimits::default(),
         evidence_dimension,
     ) {
         Ok(candidate) => {
             assert!(expected_rejection.is_none());
-            candidate
+            candidate.expect("the fixture requests an effective edit")
         }
         Err(cause) => {
             match expected_rejection {
@@ -384,7 +581,7 @@ fn run(
                 )),
                 None => panic!("unexpected selected rejection: {cause:?}"),
             }
-            drop(mappings);
+
             drop(secondary);
             drop(rejected);
             drop(
@@ -423,7 +620,7 @@ fn run(
             })
             .unwrap();
     }
-    drop(mappings);
+
     drop(secondary);
     drop(rejected);
     let completion = operation
@@ -507,7 +704,8 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
             .with_output_execution(|execution| {
                 materialize_geometry(source_input, mappings.scratch(), execution)
             })
-            .unwrap();
+            .unwrap()
+            .expect("the lowered selection changes geometry");
         let before_work = operation
             .operation
             .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
@@ -680,13 +878,13 @@ fn earlier_shape_rejection_precedes_a_later_foreign_generation_and_preserves_the
     ];
     let (mut operation, policy, evidence_dimension) =
         direct_scene_edit_operation(&mut input, OperationControl::default());
-    let mut mappings = operation
+    let mappings = operation
         .with_action_execution(|_, execution| {
             capture_geometry_fixtures(execution, policy.scratch_dimension, edits.iter().copied())
         })
         .unwrap();
     let cause = match operation.build_geometry(
-        mappings.scratch(),
+        mappings,
         SceneValidationLimits::default(),
         evidence_dimension,
     ) {
@@ -697,7 +895,7 @@ fn earlier_shape_rejection_precedes_a_later_foreign_generation_and_preserves_the
         cause,
         SceneEditRejection::Runtime(StoreRuntimeError::ConstructionInvariantUnverified)
     ));
-    drop(mappings);
+
     let completed = operation
         .finish_without_output(Some(cause.stable_code()), final_progress())
         .unwrap();
@@ -967,7 +1165,7 @@ fn field_only_edit_accepts_zero_evidence_capacity_and_reports_owned_counts() {
         }];
         let (mut operation, policy, evidence_dimension) =
             direct_scene_edit_operation(&mut input, OperationControl::default());
-        let mut mappings = operation
+        let mappings = operation
             .with_action_execution(|_, execution| {
                 execution.tighten_dimension_policy(
                     evidence_dimension,
@@ -982,13 +1180,14 @@ fn field_only_edit_accepts_zero_evidence_capacity_and_reports_owned_counts() {
             .unwrap();
         let candidate = operation
             .build_geometry(
-                mappings.scratch(),
+                mappings,
                 SceneValidationLimits::default(),
                 evidence_dimension,
             )
-            .unwrap();
+            .unwrap()
+            .expect("the selected edit changes geometry");
         assert!(candidate.evidence.remaps.is_none());
-        drop(mappings);
+
         let finished = operation
             .complete_geometry(candidate, final_progress())
             .unwrap();
@@ -1097,7 +1296,7 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
                 execution.complete_action()
             })
             .unwrap();
-        let mut mappings = operation
+        let mappings = operation
             .with_action_execution(|_, execution| {
                 capture_geometry_fixtures(
                     execution,
@@ -1117,12 +1316,12 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
         assert!(before > 0);
         let result = operation
             .build_geometry(
-                mappings.scratch(),
+                mappings,
                 SceneValidationLimits::default().with_max_work(maximum),
                 evidence_dimension,
             )
             .map(drop);
-        drop(mappings);
+
         let completed = operation
             .finish_without_output(Some(0x5343_1201), final_progress())
             .unwrap();
@@ -1207,7 +1406,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
     }];
     let (mut operation, policy, evidence_dimension) =
         direct_scene_edit_operation(&mut input, OperationControl::default());
-    let mut mappings = operation
+    let mappings = operation
         .with_action_execution(|_, execution| {
             execution.tighten_dimension_policy(
                 evidence_dimension,
@@ -1217,7 +1416,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
         })
         .unwrap();
     let result = operation.build_geometry(
-        mappings.scratch(),
+        mappings,
         SceneValidationLimits::default(),
         evidence_dimension,
     );
@@ -1234,7 +1433,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
             ..
         })) if value == bytes && limit == bytes - 1
     ));
-    drop(mappings);
+
     let completed = operation
         .finish_without_output(Some(cause.stable_code()), final_progress())
         .unwrap();
@@ -1255,7 +1454,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
 
     let (mut sibling, policy, evidence_dimension) =
         direct_scene_edit_operation(&mut input, OperationControl::default());
-    let mut mappings = sibling
+    let mappings = sibling
         .with_action_execution(|_, execution| {
             execution.tighten_dimension_policy(
                 evidence_dimension,
@@ -1266,12 +1465,13 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
         .unwrap();
     let candidate = sibling
         .build_geometry(
-            mappings.scratch(),
+            mappings,
             SceneValidationLimits::default(),
             evidence_dimension,
         )
-        .unwrap();
-    drop(mappings);
+        .unwrap()
+        .expect("the selected edit changes geometry");
+
     let completed = sibling
         .complete_geometry(candidate, final_progress())
         .unwrap();
@@ -1342,7 +1542,7 @@ fn final_cancellation_releases_retained_remaps_and_preserves_the_source() {
             &mut input,
             OperationControl::default().with_cancellation(Stop(Arc::clone(&stop))),
         );
-        let mut mappings = operation
+        let mappings = operation
             .with_action_execution(|_, execution| {
                 capture_geometry_fixtures(
                     execution,
@@ -1353,12 +1553,13 @@ fn final_cancellation_releases_retained_remaps_and_preserves_the_source() {
             .unwrap();
         let candidate = operation
             .build_geometry(
-                mappings.scratch(),
+                mappings,
                 SceneValidationLimits::default(),
                 evidence_dimension,
             )
-            .unwrap();
-        drop(mappings);
+            .unwrap()
+            .expect("the selected edit changes geometry");
+
         let evidence_bytes = operation
             .operation
             .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {

@@ -1,9 +1,16 @@
 mod common;
 use baozi::*;
 use baozi_asset_consumer::{
-    Influences, MorphStream, TangentBasis, TangentConventions, TangentEncoding, UvStream,
+    ApplicationAsset, DrawBuffer, Influences, MorphStream, TangentBasis, TangentConventions,
+    TangentEncoding, UvStream,
 };
 use baozi_render_wgpu::{Control, Error, deformation::evaluated_frames, device::*};
+
+fn edit_draw(asset: &mut ApplicationAsset, edit: impl FnOnce(&mut DrawBuffer)) {
+    let mut draws = asset.take_draws();
+    edit(&mut draws[0]);
+    asset.replace_draws(draws).unwrap();
+}
 
 #[test]
 fn u16_full_domain_and_whole_triangle_splits() {
@@ -24,7 +31,7 @@ fn u16_full_domain_and_whole_triangle_splits() {
             .iter()
             .flat_map(|c| c.indices.iter().map(|&i| c.vertex_sources[i as usize]))
             .collect();
-        assert_eq!(expanded, asset.draws[0].indices);
+        assert_eq!(expanded, asset.draws()[0].indices);
         if vertices == 65_536 {
             let bytes = plan.chunks()[0].index_bytes(IndexWidth::U16).unwrap();
             assert!(bytes.chunks_exact(2).any(|b| b == [255, 255]));
@@ -37,52 +44,56 @@ fn complete_rows_morphs_inactive_uvs_and_no_narrow_weld() {
     let mut asset = common::asset(7);
     asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     asset.materials[0].alpha_mode = AlphaMode::Blend;
-    asset.draws[0].vertices[1].position = asset.draws[0].vertices[0].position;
-    asset.draws[0].vertices[1].position[0] += 1e-9;
-    asset.draws[0].indices = vec![0, 1, 2, 2, 3, 4, 4, 5, 0];
-    for (i, vertex) in asset.draws[0].vertices.iter_mut().enumerate() {
-        vertex.normal = Some([0.0, 0.0, 1.0]);
-        vertex.tangent = Some([1.0, 0.0, 0.0, if i % 2 == 0 { 1.0 } else { -1.0 }]);
-        vertex.color = Some([i as f64 / 8.0, 0.25, 1.5, 0.5]);
-    }
-    asset.draws[0].tangent_conventions = Some(TangentConventions {
-        domain: AttributeDomain::Vertex,
-        basis: TangentBasis::Unknown,
-        encoding: TangentEncoding::SignInW,
-    });
-    asset.draws[0].uv_streams = [0, 1, 3, 7]
-        .into_iter()
-        .map(|set| UvStream {
-            set,
+    edit_draw(&mut asset, |draw| {
+        draw.vertices[1].position = draw.vertices[0].position;
+        draw.vertices[1].position[0] += 1e-9;
+        draw.indices = vec![0, 1, 2, 2, 3, 4, 4, 5, 0];
+        for (i, vertex) in draw.vertices.iter_mut().enumerate() {
+            vertex.normal = Some([0.0, 0.0, 1.0]);
+            vertex.tangent = Some([1.0, 0.0, 0.0, if i % 2 == 0 { 1.0 } else { -1.0 }]);
+            vertex.color = Some([i as f64 / 8.0, 0.25, 1.5, 0.5]);
+        }
+        draw.tangent_conventions = Some(TangentConventions {
             domain: AttributeDomain::Vertex,
-            values: (0..7).map(|i| [(i + set) as f64 / 8.0, -0.0]).collect(),
+            basis: TangentBasis::Unknown,
+            encoding: TangentEncoding::SignInW,
+        });
+        draw.uv_streams = [0, 1, 3, 7]
+            .into_iter()
+            .map(|set| UvStream {
+                set,
+                domain: AttributeDomain::Vertex,
+                values: (0..7).map(|i| [(i + set) as f64 / 8.0, -0.0]).collect(),
+            })
+            .collect();
+        draw.morphs = [
+            MorphDeltaSemantic::Position,
+            MorphDeltaSemantic::Normal,
+            MorphDeltaSemantic::Tangent,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(stream, semantic)| MorphStream {
+            target: 0,
+            semantic,
+            values: (0..7)
+                .map(|i| [i as f32, -0.0, stream as f32 + 0.25])
+                .collect(),
         })
         .collect();
-    asset.draws[0].morphs = [
-        MorphDeltaSemantic::Position,
-        MorphDeltaSemantic::Normal,
-        MorphDeltaSemantic::Tangent,
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(stream, semantic)| MorphStream {
-        target: 0,
-        semantic,
-        values: (0..7)
-            .map(|i| [i as f32, -0.0, stream as f32 + 0.25])
-            .collect(),
-    })
-    .collect();
+    });
     asset.mesh_morph_weights[0] = vec![0.0];
-    asset.draws[0].influences = Some(Influences {
-        offsets: vec![0, 6, 8, 11, 12, 16, 21, 23],
-        joints: vec![
-            3, 1, 3, 0, 2, 1, 4, 4, 2, 0, 2, 5, 1, 6, 1, 0, 7, 3, 7, 2, 0, 8, 8,
-        ],
-        weights: vec![
-            0.5, -0.0, 0.25, 0.0, 1.5, 0.75, 0.125, -0.0, 0.75, 0.0, 0.25, 2.0, -0.0, 0.375, 0.625,
-            0.0, 0.25, -0.0, 0.5, 0.125, 0.0, 0.5, 0.5,
-        ],
+    edit_draw(&mut asset, |draw| {
+        draw.influences = Some(Influences {
+            offsets: vec![0, 6, 8, 11, 12, 16, 21, 23],
+            joints: vec![
+                3, 1, 3, 0, 2, 1, 4, 4, 2, 0, 2, 5, 1, 6, 1, 0, 7, 3, 7, 2, 0, 8, 8,
+            ],
+            weights: vec![
+                0.5, -0.0, 0.25, 0.0, 1.5, 0.75, 0.125, -0.0, 0.75, 0.0, 0.25, 2.0, -0.0, 0.375,
+                0.625, 0.0, 0.25, -0.0, 0.5, 0.125, 0.0, 0.5, 0.5,
+            ],
+        });
     });
     let texture = common::image(&mut asset, &[255; 4], 1, 1);
     asset.materials[0].bindings = vec![
@@ -116,7 +127,7 @@ fn complete_rows_morphs_inactive_uvs_and_no_narrow_weld() {
             .iter()
             .flat_map(|c| c.indices.iter().map(|&i| c.vertex_sources[i as usize]))
             .collect::<Vec<_>>(),
-        asset.draws[0].indices
+        asset.draws()[0].indices
     );
     assert_eq!(
         &plan.chunks()[0].vertices[..4],
@@ -125,7 +136,7 @@ fn complete_rows_morphs_inactive_uvs_and_no_narrow_weld() {
     assert_eq!(&plan.chunks()[0].vertex_sources[..2], &[0, 1]);
     for (chunk, c) in plan.chunks().iter().enumerate() {
         assert_eq!(c.elements, chunk..chunk + 1);
-        assert_eq!(c.material, asset.draws[0].material);
+        assert_eq!(c.material, asset.draws()[0].material);
         assert_eq!(c.uv_sets, vec![0, 1, 3, 7]);
         assert_eq!(c.active_uv_ordinals, [1, 2, u32::MAX, u32::MAX]);
         assert_eq!(
@@ -144,13 +155,13 @@ fn complete_rows_morphs_inactive_uvs_and_no_narrow_weld() {
         let rows = c.influences.as_ref().unwrap();
         assert_eq!(
             c.vertex_sources,
-            asset.draws[0].indices[chunk * 3..chunk * 3 + 3]
+            asset.draws()[0].indices[chunk * 3..chunk * 3 + 3]
         );
-        let source_rows = asset.draws[0].influences.as_ref().unwrap();
+        let source_rows = asset.draws()[0].influences.as_ref().unwrap();
         let mut offset = 0;
         assert_eq!(rows.offsets[0], offset);
         for (local, &source) in c.vertex_sources.iter().enumerate() {
-            let vertex = &asset.draws[0].vertices[source as usize];
+            let vertex = &asset.draws()[0].vertices[source as usize];
             let position = evaluated.draws[0].world_positions[source as usize];
             let tangent = vertex.tangent.unwrap();
             let color = vertex.color.unwrap();
@@ -180,7 +191,7 @@ fn complete_rows_morphs_inactive_uvs_and_no_narrow_weld() {
                     (value as f32).to_bits()
                 );
             }
-            for (set, stream) in asset.draws[0].uv_streams.iter().enumerate() {
+            for (set, stream) in asset.draws()[0].uv_streams.iter().enumerate() {
                 for (lane, value) in stream.values[source as usize].into_iter().enumerate() {
                     let offset = (local * 4 + set) * 8 + lane * 4;
                     assert_eq!(
@@ -233,7 +244,7 @@ fn complete_rows_morphs_inactive_uvs_and_no_narrow_weld() {
                 ][stream]
             );
             assert_eq!(map, c.vertex_sources.as_slice());
-            assert!(std::ptr::eq(morph, &asset.draws[0].morphs[stream]));
+            assert!(std::ptr::eq(morph, &asset.draws()[0].morphs[stream]));
             for &source in map {
                 assert_eq!(
                     morph.values[source as usize].map(f32::to_bits),
@@ -248,7 +259,9 @@ fn complete_rows_morphs_inactive_uvs_and_no_narrow_weld() {
 #[test]
 fn repeated_triangle_splits_charge_source_scans_before_work() {
     let mut asset = common::asset(100_000);
-    asset.draws[0].indices = [0, 1, 2].repeat(1000);
+    edit_draw(&mut asset, |draw| {
+        draw.indices = [0, 1, 2].repeat(1000);
+    });
     let evaluated = common::evaluated(&asset);
     let limits = DeviceLimits {
         max_indices_per_chunk: 3,
@@ -282,9 +295,11 @@ fn repeated_triangle_splits_charge_source_scans_before_work() {
 #[test]
 fn distinct_triangle_splits_have_equivalent_tuples_and_linear_capacity_with_loose_index_caps() {
     let mut asset = common::asset(3000);
-    for (source, vertex) in asset.draws[0].vertices.iter_mut().enumerate() {
-        vertex.color = Some([source as f64 / 4096.0, 0.25, 0.5, 1.0]);
-    }
+    edit_draw(&mut asset, |draw| {
+        for (source, vertex) in draw.vertices.iter_mut().enumerate() {
+            vertex.color = Some([source as f64 / 4096.0, 0.25, 0.5, 1.0]);
+        }
+    });
     let evaluated = common::evaluated(&asset);
     let limits = DeviceLimits {
         max_vertices_per_chunk: 3,
@@ -311,7 +326,7 @@ fn distinct_triangle_splits_have_equivalent_tuples_and_linear_capacity_with_loos
                 .iter()
                 .flat_map(|c| c.indices.iter().map(|&i| c.vertex_sources[i as usize]))
                 .collect::<Vec<_>>(),
-            asset.draws[0].indices
+            asset.draws()[0].indices
         );
         let index_slots: usize = plan.chunks().iter().map(|c| c.indices.capacity()).sum();
         let source_slots: usize = plan
@@ -319,15 +334,15 @@ fn distinct_triangle_splits_have_equivalent_tuples_and_linear_capacity_with_loos
             .iter()
             .map(|c| c.vertex_sources.capacity())
             .sum();
-        assert!(index_slots <= 2 * asset.draws[0].indices.len());
-        assert!(source_slots <= 2 * asset.draws[0].vertices.len());
+        assert!(index_slots <= 2 * asset.draws()[0].indices.len());
+        assert!(source_slots <= 2 * asset.draws()[0].vertices.len());
     }
     assert_eq!(loose.plan_bytes(), tight.plan_bytes());
     for (element, (a, b)) in loose.chunks().iter().zip(tight.chunks()).enumerate() {
         assert_eq!(a.elements, element..element + 1);
         assert_eq!(
             a.vertex_sources,
-            asset.draws[0].indices[element * 3..element * 3 + 3]
+            asset.draws()[0].indices[element * 3..element * 3 + 3]
         );
         assert_eq!(a.indices, [0, 1, 2]);
         assert_eq!(
@@ -370,10 +385,12 @@ fn distinct_triangle_splits_have_equivalent_tuples_and_linear_capacity_with_loos
 #[test]
 fn palette_orientation_and_byte_splits_keep_vertex_and_index_capacities_linear() {
     let mut asset = common::asset(180);
-    asset.draws[0].influences = Some(Influences {
-        offsets: (0..=180).collect(),
-        joints: (0..180).map(|v| (v / 3) % 2).collect(),
-        weights: vec![1.0; 180],
+    edit_draw(&mut asset, |draw| {
+        draw.influences = Some(Influences {
+            offsets: (0..=180).collect(),
+            joints: (0..180).map(|v| (v / 3) % 2).collect(),
+            weights: vec![1.0; 180],
+        });
     });
     let evaluated = common::evaluated(&asset);
     let frames = evaluated_frames(&evaluated).unwrap();
@@ -411,7 +428,7 @@ fn palette_orientation_and_byte_splits_keep_vertex_and_index_capacities_linear()
             assert_eq!(chunk.elements, element..element + 1);
             assert_eq!(
                 chunk.vertex_sources,
-                asset.draws[0].indices[element * 3..element * 3 + 3]
+                asset.draws()[0].indices[element * 3..element * 3 + 3]
             );
             assert_eq!(chunk.indices, [0, 1, 2]);
             assert!(chunk.vertex_sources.capacity() <= 2 * chunk.vertex_sources.len());
@@ -423,10 +440,12 @@ fn palette_orientation_and_byte_splits_keep_vertex_and_index_capacities_linear()
 #[test]
 fn large_palette_rejects_at_growth_after_material_and_chunk_headers_are_admitted() {
     let mut asset = common::asset(3);
-    asset.draws[0].influences = Some(Influences {
-        offsets: vec![0, 4096, 4097, 4098],
-        joints: (0..4096).chain([0, 0]).collect(),
-        weights: vec![0.0; 4098],
+    edit_draw(&mut asset, |draw| {
+        draw.influences = Some(Influences {
+            offsets: vec![0, 4096, 4097, 4098],
+            joints: (0..4096).chain([0, 0]).collect(),
+            weights: vec![0.0; 4098],
+        });
     });
     let evaluated = common::evaluated(&asset);
     let material = baozi_render_wgpu::material::CompiledMaterial::compile(&asset, Some(0)).unwrap();
@@ -467,7 +486,9 @@ fn large_palette_rejects_at_growth_after_material_and_chunk_headers_are_admitted
 #[test]
 fn plan_capacity_counts_headers_material_uv_storage_and_live_draw_scratch() {
     let mut asset = common::asset(1000);
-    asset.draws[0].indices = vec![0, 1, 2];
+    edit_draw(&mut asset, |draw| {
+        draw.indices = vec![0, 1, 2];
+    });
     let evaluated = common::evaluated(&asset);
     let plan = DevicePlan::prepare(
         &asset,
@@ -490,7 +511,7 @@ fn plan_capacity_counts_headers_material_uv_storage_and_live_draw_scratch() {
     // The final resident plan alone cannot admit the simultaneously live 1000-entry lookup.
     let lookup_request = (std::mem::size_of_val(material)
         + material.active_uv_sets.capacity() * 4
-        + asset.draws[0].vertices.len() * std::mem::size_of::<usize>())
+        + asset.draws()[0].vertices.len() * std::mem::size_of::<usize>())
         as u64;
     assert!(
         matches!(DevicePlan::prepare(&asset,&evaluated,&[],DeviceLimits { max_plan_bytes:plan.plan_bytes(),..Default::default() },Control::default()),
@@ -501,10 +522,12 @@ fn plan_capacity_counts_headers_material_uv_storage_and_live_draw_scratch() {
 #[test]
 fn named_failures_are_atomic_and_palette_fallback_is_explicit() {
     let mut asset = common::asset(3);
-    asset.draws[0].influences = Some(Influences {
-        offsets: vec![0, 2, 4, 6],
-        joints: vec![0, 1, 1, 2, 2, 3],
-        weights: vec![0.5; 6],
+    edit_draw(&mut asset, |draw| {
+        draw.influences = Some(Influences {
+            offsets: vec![0, 2, 4, 6],
+            joints: vec![0, 1, 1, 2, 2, 3],
+            weights: vec![0.5; 6],
+        });
     });
     let evaluated = common::evaluated(&asset);
     let limits = DeviceLimits {

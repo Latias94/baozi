@@ -149,8 +149,8 @@ fn flat_normal_seams_reindex_morphs_and_influences_after_scene_drop() -> Result<
     drop(scene);
     drop(document);
 
-    assert_eq!(asset.draws.len(), 1);
-    let draw = &asset.draws[0];
+    assert_eq!(asset.draws().len(), 1);
+    let draw = &asset.draws()[0];
     assert_eq!((draw.vertices.len(), draw.indices.len()), (6, 6));
     assert_eq!(draw.indices, [0, 1, 2, 3, 4, 5]);
     assert_eq!(draw.morphs.len(), 1);
@@ -806,7 +806,7 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
     assert_eq!(
         (
             asset.mesh_count,
-            asset.draws.len(),
+            asset.draws().len(),
             asset.instances.len(),
             asset.skins.len()
         ),
@@ -829,7 +829,7 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
     let color = pbr.base_color();
     assert_eq!([color.r, color.g, color.b, color.a], [0.25, 0.5, 0.75, 1.0]);
     assert_eq!((pbr.metallic(), pbr.roughness()), (0.25, 0.75));
-    assert_eq!(asset.draws[0].material, MaterialAssignment::Authored(0));
+    assert_eq!(asset.draws()[0].material, MaterialAssignment::Authored(0));
     assert_eq!(asset.mesh_morph_weights, [vec![0.5]]);
     let instances = ["first", "second"].map(|name| {
         asset
@@ -856,7 +856,7 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
         [10.0, 0.0, 0.0, 14.0, 0.0, 0.0]
     );
     assert_eq!(asset.animations[0].channels[1].values, [0.25, 0.75]);
-    let draw = &asset.draws[0];
+    let draw = &asset.draws()[0];
     assert_eq!(
         (draw.morphs[0].target, draw.morphs[0].semantic),
         (0, MorphDeltaSemantic::Position)
@@ -913,7 +913,7 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
             cancellation: None,
         },
     )?;
-    let packed_indices = asset.draws[0].indices.clone();
+    let packed_indices = asset.draws()[0].indices.clone();
     let first_node = asset.instances[instances[0]].node;
     drop(asset);
     point(
@@ -1074,7 +1074,11 @@ fn bound_skin_morph_and_flat_normal_seams_evaluate_after_every_source_owner_is_d
     ] {
         let h = |point: [f64; 3]| std::array::from_fn(|lane| point[lane] * scale[lane]);
         assert_eq!(
-            (asset.draws.len(), asset.instances.len(), asset.skins.len()),
+            (
+                asset.draws().len(),
+                asset.instances.len(),
+                asset.skins.len()
+            ),
             (1, 2, 2)
         );
         assert_eq!(asset.mesh_morph_weights, [vec![0.5]]);
@@ -1105,7 +1109,7 @@ fn bound_skin_morph_and_flat_normal_seams_evaluate_after_every_source_owner_is_d
                 );
             }
         }
-        let draw = &asset.draws[0];
+        let draw = &asset.draws()[0];
         assert_eq!(draw.indices, [0, 1, 2, 3, 4, 5]);
         assert_eq!(draw.vertices.len(), 6);
         assert_eq!(draw.morphs.len(), 1);
@@ -1267,7 +1271,7 @@ fn default_source_completion_keeps_the_folded_edge_flat_after_owner_destruction(
     assert!(output.metrics.max_postprocess_peak_live_bytes > 0);
     let asset = output.asset;
     drop(output.import_evidence);
-    let draw = &asset.draws[0];
+    let draw = &asset.draws()[0];
     assert_eq!(
         (draw.vertices.len(), draw.indices.as_slice()),
         (6, &[0, 1, 2, 3, 4, 5][..])
@@ -1321,7 +1325,7 @@ fn explicit_smooth_and_preserve_keep_their_distinct_normal_tasks() -> Result<()>
         },
     )?
     .asset;
-    let draw = &smooth.draws[0];
+    let draw = &smooth.draws()[0];
     assert_eq!(draw.vertices.len(), 4);
     assert_eq!(draw.indices, [0, 1, 2, 1, 3, 2]);
     let shared = f64::from(f32::from_bits(0x3f3504f3));
@@ -1334,7 +1338,7 @@ fn explicit_smooth_and_preserve_keep_their_distinct_normal_tasks() -> Result<()>
     assert_eq!(draw.vertices[3].normal, Some([0.0, 1.0, 0.0]));
     let preserved = run_folded(&io, NormalIntent::Preserve)?.asset;
     assert!(
-        preserved.draws[0]
+        preserved.draws()[0]
             .vertices
             .iter()
             .all(|v| v.normal.is_none())
@@ -1368,7 +1372,7 @@ fn authored_nongeometric_normals_are_preserved_with_their_bits() -> Result<()> {
     )?;
     assert_eq!(output.metrics.selected_geometry_reconstructions, 0);
     assert_eq!(output.metrics.changed_operations, 0);
-    for vertex in &output.asset.draws[0].vertices {
+    for vertex in &output.asset.draws()[0].vertices {
         assert_eq!(
             vertex.normal.unwrap().map(f64::to_bits),
             [1.0_f64, -0.0, 0.0].map(f64::to_bits)
@@ -1554,12 +1558,12 @@ fn implicit_flat_tangent_precedes_morph_and_explicit_removal_is_supported() -> R
     )?;
     assert_eq!(output.metrics.selected_geometry_reconstructions, 1);
     assert!(
-        output.asset.draws[0]
+        output.asset.draws()[0]
             .vertices
             .iter()
             .all(|v| v.normal.is_some() && v.tangent.is_none())
     );
-    assert!(output.asset.draws[0].tangent_conventions.is_none());
+    assert!(output.asset.draws()[0].tangent_conventions.is_none());
     Ok(())
 }
 

@@ -249,7 +249,7 @@ fn direct_obj_output_retains_unknown_space_after_source_destruction() -> Result<
         }
     );
     assert_eq!(asset.mesh_count, 1);
-    assert_eq!(asset.draws.len(), 1);
+    assert_eq!(asset.draws().len(), 1);
     assert!(asset.cameras.is_empty());
     assert!(asset.lights.is_empty());
     Ok(())
@@ -269,7 +269,7 @@ fn camera_only_output_keeps_absent_name_optional_planes_and_shared_definition() 
         None,
     )?;
     assert_eq!(
-        (asset.mesh_count, asset.draws.len(), asset.instances.len()),
+        (asset.mesh_count, asset.draws().len(), asset.instances.len()),
         (0, 0, 0)
     );
     assert!(asset.lights.is_empty());
@@ -299,7 +299,7 @@ fn camera_only_output_keeps_absent_name_optional_planes_and_shared_definition() 
 fn camera_and_light_only_output_owns_selected_definitions_names_and_metadata() -> Result<()> {
     let asset = copy_document(document(), Vec::new(), None)?;
     assert_eq!(
-        (asset.mesh_count, asset.draws.len(), asset.instances.len()),
+        (asset.mesh_count, asset.draws().len(), asset.instances.len()),
         (0, 0, 0)
     );
     assert!(asset.materials.is_empty() && asset.images.is_empty());
@@ -349,7 +349,7 @@ fn geometry_camera_and_light_coexist_and_parent_scale_moves_only_the_placement()
         assert_light_parameters(&asset, 8.0);
         assert_cameras(&asset, 1.0)?;
         assert_eq!(
-            (asset.mesh_count, asset.draws.len(), asset.instances.len()),
+            (asset.mesh_count, asset.draws().len(), asset.instances.len()),
             (1, 1, 2)
         );
         let mixed = node_index(&asset, "mixed");

@@ -756,8 +756,7 @@ fn text_profile_with_lexical(
     control_policy: TextControlPolicy,
 ) -> TextProfile {
     TextProfile::builder(
-        TextHardCaps::new(1024, 1024, 1024, 1024, 1024)
-            .expect("positive text hard caps must be valid"),
+        TextHardCaps::new(1024, 1024, 1024, 1024).expect("positive text hard caps must be valid"),
     )
     .source_encodings([TextSourceEncoding::Utf8])
     .bom_policy(bom_policy)
@@ -1111,7 +1110,7 @@ fn borrowed_lines_keep_utf8_and_source_ranges_across_validation_windows() {
             .into_boxed_slice(),
         );
         let profile =
-            TextProfile::builder(TextHardCaps::new(16_384, 16_384, 1_024, 1_024, 1_024).unwrap())
+            TextProfile::builder(TextHardCaps::new(16_384, 16_384, 1_024, 1_024).unwrap())
                 .source_encodings([TextSourceEncoding::Utf8])
                 .bom_policy(TextBomPolicy::Forbidden)
                 .newlines([TextNewline::Lf, TextNewline::CrLf])
@@ -1819,7 +1818,7 @@ fn record_cursor_work_ignores_binary_suffix_size() {
 
     for bytes in fixtures {
         let profile =
-            TextProfile::builder(TextHardCaps::new(256 * 1024, 1024, 1024, 1024, 1024).unwrap())
+            TextProfile::builder(TextHardCaps::new(256 * 1024, 1024, 1024, 1024).unwrap())
                 .source_encodings([TextSourceEncoding::Utf8])
                 .bom_policy(TextBomPolicy::Forbidden)
                 .newlines([TextNewline::Lf])
@@ -1917,8 +1916,7 @@ fn record_cursor_preserves_crlf_across_the_scan_quantum_boundary() {
     let mut bytes = expected_text.as_bytes().to_vec();
     bytes.extend_from_slice(b"\r\n\xff");
     let profile = TextProfile::builder(
-        TextHardCaps::new(8192, 8192, 8192, 8192, 8192)
-            .expect("positive text hard caps must be valid"),
+        TextHardCaps::new(8192, 8192, 8192, 8192).expect("positive text hard caps must be valid"),
     )
     .source_encodings([TextSourceEncoding::Utf8])
     .bom_policy(TextBomPolicy::Forbidden)

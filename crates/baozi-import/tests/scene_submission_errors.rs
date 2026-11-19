@@ -158,12 +158,12 @@ fn submit_numerical_source(scope: &mut ParseContext<'_, '_>, input: Input) -> Pa
         if owned_first {
             let mut completed = scope.vec("completed-position-before-source-error");
             scope.extend(&mut completed, &values)?;
-            GeometryAttributeAuthoring::owned_f32(
+            scope.geometry_f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
                 3,
-                scope.bind_geometry_f32(completed)?,
-            )
+                completed,
+            )?
         } else {
             GeometryAttributeAuthoring::f32_source(
                 AttributeSemantic::Position,

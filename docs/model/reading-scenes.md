@@ -301,7 +301,7 @@ in skinning or morph animation. Query a placement with
 `world.scene_bounds(scene, limits, cancellation)`. The latter rejects a different Scene generation,
 including an empty Scene from another publication. Recompute the table after a successful edit.
 
-Bounds transform all logical Vertex Position elements for each placement, including unreferenced
+Bounds enclose all logical Vertex Position elements for each placement, including unreferenced
 vertices and sparse defaults. They do not depend on topology or index-stream emptiness. This set
 can be larger than the draw tuples described above. An uninstanced mesh does not contribute to
 Scene bounds. Actual positions are transformed rather than corners of a local box, so rotation
@@ -334,6 +334,16 @@ charges one work unit per node for result initialization and one for evaluation,
 2N work allowance checked before effects. Returned `allocated_bytes()` describes only retained
 matrix backing; the query limit also covers any temporary queue. Bounds-query work counts visited instances, effective morph weights,
 primitives, inspected attributes and logical Position elements.
+Sparse Position arithmetic transforms each explicit row once and the default once if any logical
+row is implicit. Rows are visited in source order, with the default evaluated at the first missing
+ordinal; a numeric error therefore identifies that same first failing logical vertex. Empty and
+fully explicit sparse fields do not evaluate their unused default. Remaining implicit rows retain
+one work unit each, admitted in batches of at most 256 with cancellation checked before every
+batch. An exhausted budget reports its first denied unit before reaching any later explicit row
+or default evaluation. The logical work allowance, first excess value, and zero-byte bounds-query
+contract remain unchanged; only repeated default transformation is removed. For one primitive
+with one Position field, logical counts 16, 4096, and 65536 still require 19, 4099, and 65539 units
+per placement, even when the only explicit row is the final vertex.
 Bounds queries allocate no heap storage and scan only the requested placement unless the caller
 explicitly asks for the complete Scene. Cancellation is polled throughout and before success.
 These derived allocations belong to the query, independently of import/postprocess retained-storage

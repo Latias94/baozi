@@ -5,7 +5,6 @@ use baozi_import::{
     ResourceIdentityStability, ResourceRequestOutcome, SceneSnapshotLimits, ScopeAbortCause,
     SourceObjectKind, SourceObjectLocatorRef, SourceScopeEntityKind,
 };
-use baozi_io::{AssetIo, AssetPath, MemoryAssetIo};
 use baozi_operation::{CancellationOrigin, ControlCause};
 use base64::Engine as _;
 use common::{
@@ -397,9 +396,6 @@ fn resource_closure_work_budget_fails_before_scope_or_dependency_io() -> TestRes
     let document = selected_resource_closure_fixture();
     let primary_bytes = document.len() as u64;
     assert!(!document.is_empty() && document.len() < 16 * 1024);
-    let open_work = MemoryAssetIo::new()
-        .open_work_bound(&AssetPath::new(SOURCE)?)?
-        .get();
     let execute = |options| {
         import_assets_result(
             SOURCE,
@@ -415,12 +411,13 @@ fn resource_closure_work_budget_fails_before_scope_or_dependency_io() -> TestRes
     // complete primary-byte action, so a failure in an earlier open/read is not a valid baseline.
     let mut calibration_options = sidecar_options();
     calibration_options.limits.max_dependency_references = 0;
-    calibration_options.limits.max_work_units = open_work + primary_bytes - 1;
+    // The hash cannot fit alongside the already completed opaque open action.
+    calibration_options.limits.max_work_units = primary_bytes;
     let (calibration, diagnostics) = execute(calibration_options)?;
     assert!(diagnostics.is_empty());
     let calibration = expected_error(calibration)?;
     let work = calibration.resource_usage();
-    assert!(work.attempted_work() >= open_work);
+    assert!(work.consumed_work() > 0);
     assert_eq!(work.attempted_work() - work.consumed_work(), primary_bytes);
     let prefix = work.attempted_work();
     let mut options = sidecar_options();

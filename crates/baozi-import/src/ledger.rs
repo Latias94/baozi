@@ -142,8 +142,6 @@ pub enum ImportDimension {
     SourceScopeRecordCount,
     SourceScopeItemCount,
     WorkUnits,
-    Tokens,
-    Records,
     Meshes,
     Vertices,
     Faces,
@@ -167,7 +165,7 @@ pub enum ImportDimension {
 }
 
 impl ImportDimension {
-    pub(crate) const ALL: [Self; 39] = [
+    pub(crate) const ALL: [Self; 37] = [
         Self::AssetOpen,
         Self::DependencyReference,
         Self::PrimaryBytes,
@@ -185,8 +183,6 @@ impl ImportDimension {
         Self::SourceScopeRecordCount,
         Self::SourceScopeItemCount,
         Self::WorkUnits,
-        Self::Tokens,
-        Self::Records,
         Self::Meshes,
         Self::Vertices,
         Self::Faces,
@@ -260,8 +256,6 @@ impl ImportDimension {
             Self::SourceScopeRecordCount => counter(limits.max_source_scope_records),
             Self::SourceScopeItemCount => counter(limits.max_source_scope_items),
             Self::WorkUnits => counter(limits.max_work_units),
-            Self::Tokens => counter(limits.max_tokens),
-            Self::Records => counter(count(limits.max_records)),
             Self::Meshes => counter(count(limits.max_meshes)),
             Self::Vertices => counter(count(limits.max_vertices)),
             Self::Faces => counter(count(limits.max_faces)),
@@ -359,7 +353,6 @@ pub(crate) fn tighten_selected_format_limits(
     for dimension in [
         ImportDimension::DecodedTextBytes,
         ImportDimension::LineIndexBytes,
-        ImportDimension::Tokens,
         ImportDimension::CanonicalStringBytes,
     ] {
         exec.tighten_dimension_policy(dimension, dimension.policy(limits))?;

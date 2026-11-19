@@ -266,10 +266,11 @@ fn seven_modes_survive_real_preparation_and_owned_deformation_tuples() -> Result
     drop(io);
 
     assert_eq!(
-        (asset.mesh_count, asset.draws.len(), asset.instances.len()),
+        (asset.mesh_count, asset.draws().len(), asset.instances.len()),
         (1, 14, 2)
     );
-    for (index, (draw, (topology, sources))) in asset.draws.iter().zip(expected_draws).enumerate() {
+    for (index, (draw, (topology, sources))) in asset.draws().iter().zip(expected_draws).enumerate()
+    {
         assert_eq!(
             (draw.mesh, draw.primitive, draw.material),
             (0, index, MaterialAssignment::ImplicitDefault(0))
@@ -419,8 +420,8 @@ fn two_point_loops_survive_real_preparation_without_a_surface() -> Result<()> {
     assert_eq!(output.metrics.changed_operations, 0);
     let asset = output.asset;
     drop(io);
-    assert_eq!(asset.draws.len(), 2);
-    for (draw, sources) in asset.draws.iter().zip([[0, 1, 1, 0], [1, 0, 0, 1]]) {
+    assert_eq!(asset.draws().len(), 2);
+    for (draw, sources) in asset.draws().iter().zip([[0, 1, 1, 0], [1, 0, 0, 1]]) {
         assert_eq!(draw.topology, TopologyKind::LineList);
         assert_eq!(draw.indices, [0, 1, 1, 0]);
         assert_eq!(draw.vertices.len(), 2);

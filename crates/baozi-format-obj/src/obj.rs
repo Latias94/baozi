@@ -23,6 +23,7 @@ pub(crate) struct ParsedObj<'session> {
     pub vertex_references: MeteredVec<'session, VertexReference>,
     pub objects: MeteredVec<'session, SourceObject>,
     pub mtllibs: MeteredVec<'session, MeteredString<'session>>,
+    pub material_names: MeteredVec<'session, MeteredString<'session>>,
     state_names: MeteredVec<'session, MeteredString<'session>>,
 }
 
@@ -34,6 +35,15 @@ pub(crate) struct ParsedTexcoord {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct StateNameId(usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MaterialNameId(usize);
+
+impl MaterialNameId {
+    pub(crate) const fn index(self) -> usize {
+        self.0
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct ParsedVertexColor {
@@ -65,7 +75,7 @@ pub(crate) struct PrimitiveRecord {
     pub vertices: Range<usize>,
     pub object: usize,
     pub group: Option<StateNameId>,
-    pub material: Option<StateNameId>,
+    pub material: Option<MaterialNameId>,
     pub smoothing: ObjSmoothing,
     pub channels: RecordChannels,
 }
@@ -126,6 +136,13 @@ impl ParsedObj<'_> {
             .get(id.0)
             .map(MeteredString::as_str)
     }
+
+    pub(crate) fn material_name(&self, id: MaterialNameId) -> Option<&str> {
+        self.material_names
+            .as_slice()
+            .get(id.index())
+            .map(MeteredString::as_str)
+    }
 }
 
 pub(crate) fn parse<'session>(
@@ -143,6 +160,7 @@ pub(crate) fn parse<'session>(
             vertex_references: context.vec("obj-source-vertex-references"),
             objects: context.vec("obj-source-objects"),
             mtllibs: context.vec("obj-material-library-references"),
+            material_names: context.vec("obj-material-names"),
             state_names: context.vec("obj-state-names"),
         },
         object: None,
@@ -162,7 +180,6 @@ pub(crate) fn parse<'session>(
     };
     let mut lines = text.lines();
     while let Some(line) = lines.next(context)? {
-        context.charge(ImportWorkClass::Records, 1)?;
         let line_number = u32::try_from(line.number())
             .map_err(|_| context.resource_limit_exceeded("line-count", u64::from(u32::MAX)))?;
         parser.parse_line(context, recoveries, &line, line_number, &mut tokens)?;
@@ -176,7 +193,7 @@ struct ObjParser<'session> {
     parsed: ParsedObj<'session>,
     object: Option<usize>,
     group: Option<StateNameId>,
-    material: Option<StateNameId>,
+    material: Option<MaterialNameId>,
     smoothing: ObjSmoothing,
     #[cfg(test)]
     face_count: usize,
@@ -261,9 +278,9 @@ impl<'session> ObjParser<'session> {
                 Ok(())
             }
             "usemtl" => {
-                self.material = parse_state_name(
+                self.material = parse_material_name(
                     context,
-                    &mut self.parsed.state_names,
+                    &mut self.parsed.material_names,
                     self.material,
                     trailing_text_after_first_token(raw_line, token_values),
                 )?;
@@ -382,6 +399,46 @@ impl<'session> ObjParser<'session> {
         }
         Ok(())
     }
+}
+
+fn parse_material_name<'session>(
+    context: &mut ParseContext<'session, '_>,
+    names: &mut MeteredVec<'session, MeteredString<'session>>,
+    current: Option<MaterialNameId>,
+    text: Option<&str>,
+) -> ParseResult<Option<MaterialNameId>> {
+    let Some(text) = text.map(str::trim) else {
+        return Ok(None);
+    };
+    parser::enforce_text_value_limit(context, text.len(), "obj-material-name-bytes")?;
+    if let Some(current) = current {
+        let name = names.as_slice().get(current.index()).ok_or_else(|| {
+            context.format_failure(ObjFailure::internal("material-name-id-out-of-range"))
+        })?;
+        if mtl::interruptible_str_eq(context, name.as_str(), text, "obj-material-name-comparison")?
+        {
+            return Ok(Some(current));
+        }
+    }
+    // Reuse the spelling's identity even after an intervening, unused usemtl.
+    for (index, name) in names.as_slice().iter().enumerate() {
+        context.charge(ImportWorkClass::WorkUnits, 1)?;
+        let id = MaterialNameId(index);
+        if Some(id) != current
+            && mtl::interruptible_str_eq(
+                context,
+                name.as_str(),
+                text,
+                "obj-material-name-comparison",
+            )?
+        {
+            return Ok(Some(id));
+        }
+    }
+    let name = parser::owned_string(context, text, "obj-material-name")?;
+    let id = MaterialNameId(names.len());
+    context.push(names, name)?;
+    Ok(Some(id))
 }
 
 fn parse_state_name<'session>(
@@ -515,17 +572,6 @@ fn append_token_batch<'session, 'input>(
         context.poll()?;
         return Err(context.resource_limit_exceeded("token-bytes", maximum as u64));
     }
-    let bytes = tokens
-        .iter()
-        .try_fold(0usize, |total, token| total.checked_add(token.text.len()))
-        .ok_or_else(|| context.allocation_failure("obj-token-bytes"))?;
-    context.charge_batch([
-        (ImportWorkClass::Tokens, tokens.len() as u64),
-        (
-            ImportWorkClass::WorkUnits,
-            usize_amount(context, bytes, "obj-token-bytes")?,
-        ),
-    ])?;
     if tokens.len() > output.capacity() - output.len() {
         context.reserve(output, tokens.len())?;
     }
@@ -721,5 +767,6 @@ mod tests {
 
         assert_send_sync::<VertexReference>();
         assert_send_sync::<StateNameId>();
+        assert_send_sync::<MaterialNameId>();
     }
 }

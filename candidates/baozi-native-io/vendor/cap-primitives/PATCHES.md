@@ -33,8 +33,11 @@ directory. Local changes use the crate's existing license options.
 
 - `src/fs/open_bounds.rs` exports the existing 40/63 expansion limits, the
   existing four Linux fast-path attempts, a new 4096 native-unit manual target
-  limit, and checked `open_work_bound(u64, u64) -> Option<u64>`. The platform
-  constants and Linux loop use these shared values rather than duplicates.
+  limit, and `READ_ONLY_ASSET_OPEN_SUPPORTED`. The flag excludes `racy_asserts`
+  and platform paths outside Linux, Windows and macOS independently of billing.
+  The platform constants and Linux loop use these shared values rather than
+  duplicates. The 2026-11-19 cutover removes the earlier work-pricing formula
+  and its arithmetic tests while preserving these enforced limits.
 - `src/fs/manually/read_link_one.rs` checks target length before the existing
   resolver builds target components. Unix units are bytes; Windows units are
   UTF-16 code units, including unpaired surrogates. Over-limit targets are
@@ -60,8 +63,8 @@ directory. Local changes use the crate's existing license options.
   Baozi repository URL. Its original upstream authors, library name, source and
   license terms remain retained. This identity change does not alter resolver
   behavior or expand target qualification.
-- Unit tests cover checked work envelopes and malformed/exact/excess native
-  reparse records. No new resolver or ambient reopen fallback is introduced.
+- Unit tests cover malformed/exact/excess native reparse records. No new resolver
+  or ambient reopen fallback is introduced.
 - `src/fs/manually/open.rs` drops upstream's unused `std::borrow::Cow` import.
   This is a trivial lint cleanup with no behavior change.
 - `src/fs/read_link.rs` keeps all five upstream Unix link-content test cases but
@@ -70,59 +73,32 @@ directory. Local changes use the crate's existing license options.
   test otherwise cannot compile from the complete registry package. No normal
   dependency, production implementation or tested behavior changes.
 
-## Abstract work envelope
+## Read-only asset admission
 
-The helper applies to the existing normalized relative UTF-8 read-only asset
-open on Linux, Windows and macOS, without `racy_asserts` or custom `O_PATH`.
-The wrapper must supply the actual input length `P` in UTF-8 bytes and count `N`
-of normal components, and use that exact path and the documented options.
-It does not register additional Baozi targets. Other platform paths, notably
-FreeBSD's runtime probe, return `None` rather than reuse this formula.
+`READ_ONLY_ASSET_OPEN_SUPPORTED` is true only for the reviewed Linux, Windows and
+macOS paths without `racy_asserts`. The embedding adapter checks it before opening
+its root capability. The flag retains the earlier platform/build exclusions
+without a numerical pricing query. It does not register additional Baozi targets
+or qualify write/create/custom-`O_PATH` options; exact runtime target gates belong
+to the adapter.
 
-Let `S` be the platform's expansion count, `T = 4096`, `R` the fast-path attempt
-count, `B` the fixed link-read buffer size (4097 bytes on Unix, 16384 on Windows),
-and `E = 3` on Windows or `1` on Unix. Three encoded bytes per UTF-16 unit cover
-WTF-8 conversion; no Windows byte/unit equality is assumed.
-
-```text
-U = P + E * S * T
-C = N + S * (T + 1) + 1
-W = 32 * U + 16 * C + (S + 1) * (B + 16) + R + 16
-```
-
-`C` covers all initial/expanded components and special trailing-dot handling.
-Thirty-two scan/copy passes per encoded unit leave eight for retained input,
-C-string and initial path checks/decomposition, twelve for target record
-validation/conversion, trailing-path checks and worklist construction, and
-twelve for per-component name checks, native-path rebuilding/encoding and owned
-copies. These are abstract payload passes, not counts of machine instructions
-or allocator copies; initial and expanded text use the same conservative weight.
-
-Sixteen actions per component cover dispatch, worklist/parent-handle updates,
-native open, error classification, dot-access checks and handle cleanup. The
-Linux error branch can issue `openat`, initial `statx`, a support-check `statx`,
-then `statat`; Windows can open and inspect a component's handle. These branches
-are finite and fit that allowance. A fixed link buffer is initialized for each
-read; at most `S` reads succeed and one more can fail. Its sixteen extra actions
-cover allocation/conversion setup, validation, Unix read or Windows open/query,
-and cleanup. The final sixteen cover trailing-dot/borrowed-root open and the
-wrapper's same-handle regular-file metadata inspection and result cleanup.
-All formula arithmetic is checked; invalid sizes and overflow return `None`.
+Manual resolution remains bounded by the shared expansion and target limits.
+The host limits repeated opens and acquired bytes. There is no work-envelope
+formula, numerical certification or public backend settlement protocol.
 
 ## Guarantee limits
 
-Each native API invocation is one abstract action, including a Linux fast-path
-open that resolves links inside the OS. Up to four such actions plus a complete
-manual fallback are included. The 4096-unit limit governs targets returned to
-the manual resolver; it is not an OS-wide symlink policy for fast-path opens.
+Linux can make at most four fast-path attempts before its manual fallback.
+The 4096-unit limit governs targets returned to the manual resolver; it is not an
+OS-wide symlink policy for fast-path opens.
 There are no link-buffer growth retries in the patched manual open path. Errors,
 including interruptions or insufficient buffers, are returned without retry.
 
-The envelope does not bound kernel iterations, syscall latency, allocator
-internals, RSS or wall time. It adds no cancellation guarantee inside a syscall.
+These checks do not bound kernel iterations, syscall latency, allocator
+internals, RSS or wall time. They add no cancellation guarantee inside a syscall.
 Existing Unix nonblocking options, Windows parent/root share modes, native
 target gates, containment traversal and final same-handle inspection are retained.
-Other crate operations are not certified by `open_work_bound`; in particular,
-Windows' separate public `read_link_impl` still uses its original upstream
-implementation. Dependency wiring, session admission, actual accounting and
+These limits describe the manual asset-open path; Windows' separate public
+`read_link_impl` still uses its original upstream implementation. Dependency
+wiring, session admission, actual accounting and
 platform qualification belong to the embedding workspace.

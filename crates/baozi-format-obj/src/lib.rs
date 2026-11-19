@@ -93,7 +93,6 @@ pub(crate) const fn obj_text_profile() -> TextProfile {
         512 * 1024 * 1024,
         1024 * 1024 * 1024,
         64 * 1024 * 1024,
-        1_000_000_000,
         64 * 1024 * 1024,
     ) {
         Ok(value) => value,

@@ -119,23 +119,50 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         }
     }
 
-    /// Couples completed F32 geometry to its original ordinary scratch reservation.
-    pub fn bind_geometry_f32(
+    /// Moves completed F32 geometry directly into a session-bound authoring field.
+    /// Its original scratch reservation remains attached until Scene construction adopts it.
+    ///
+    /// ```compile_fail,E0521
+    /// use baozi_import::{ParseContext, authoring::{AttributeDomain, AttributeSemantic, GeometryAttributeAuthoring}};
+    /// fn require_static<T: 'static>(_: T) {}
+    /// fn escape<'session, 'inv: 'session>(ctx: &mut ParseContext<'session, 'inv>) {
+    ///     let values = ctx.vec::<f32>("positions");
+    ///     let field: GeometryAttributeAuthoring<'session> = ctx.geometry_f32(
+    ///         AttributeSemantic::Position, AttributeDomain::Vertex, 3, values,
+    ///     ).unwrap();
+    ///     require_static(field);
+    /// }
+    /// ```
+    pub fn geometry_f32<E>(
         &mut self,
+        semantic: crate::authoring::AttributeSemantic,
+        domain: crate::authoring::AttributeDomain,
+        lanes: u8,
         values: MeteredVec<'session, f32>,
-    ) -> ParseResult<RetainedStorage<Vec<f32>>> {
-        self.bind_geometry_vec(values)
+    ) -> ParseResult<crate::authoring::GeometryAttributeAuthoring<'session, E>> {
+        Ok(crate::authoring::GeometryAttributeAuthoring::owned_f32(
+            semantic,
+            domain,
+            lanes,
+            self.bind_geometry_vec(values)?,
+        ))
     }
 
-    /// Couples completed F32 triples to their original ordinary scratch reservation.
-    pub fn bind_geometry_f32x3(
+    /// Moves completed F32 triples directly into a session-bound authoring field.
+    pub fn geometry_f32x3<E>(
         &mut self,
+        semantic: crate::authoring::AttributeSemantic,
+        domain: crate::authoring::AttributeDomain,
         values: MeteredVec<'session, [f32; 3]>,
-    ) -> ParseResult<RetainedStorage<Vec<[f32; 3]>>> {
-        self.bind_geometry_vec(values)
+    ) -> ParseResult<crate::authoring::GeometryAttributeAuthoring<'session, E>> {
+        Ok(crate::authoring::GeometryAttributeAuthoring::owned_f32x3(
+            semantic,
+            domain,
+            self.bind_geometry_vec(values)?,
+        ))
     }
 
-    fn bind_geometry_vec<T>(
+    pub(super) fn bind_geometry_vec<T>(
         &mut self,
         values: MeteredVec<'session, T>,
     ) -> ParseResult<RetainedStorage<Vec<T>>> {

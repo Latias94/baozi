@@ -341,28 +341,39 @@ fn parse_header<'session, 'source>(
             text,
             AsciiTextSurface::Header,
             |ctx, line, line_offset, line_location| {
-                if line.is_empty() {
+                let mut keyword_end = 0;
+                let Some(keyword_range) = scan_ascii_token_range(ctx, line, &mut keyword_end)?
+                else {
+                    return Ok(false);
+                };
+                let keyword = ascii_token(line, keyword_range)
+                    .map_err(|failure| ctx.format_failure(failure))?;
+                if matches!(keyword, "comment" | "obj_info") {
+                    // Remove one separator and retain the remaining text without tokenizing it.
+                    let value = line[keyword_end..].get(1..).unwrap_or_default();
+                    let (label, entries) = if keyword == "comment" {
+                        ("comment", &mut comments)
+                    } else {
+                        ("obj_info", &mut obj_infos)
+                    };
+                    let value = bounded_string(ctx, value, label)?;
+                    ctx.push(entries, value)?;
                     return Ok(false);
                 }
-                if line == "end_header" {
-                    if let Some(element) = current_element.take() {
-                        ctx.push(&mut elements, element)?;
+                ctx.enforce_resource_limit(
+                    "token-bytes",
+                    usize_amount(ctx, keyword.len(), "ply-token-bytes")?,
+                    usize_amount(ctx, limits.max_token_bytes, "ply-token-byte-limit")?,
+                )?;
+                let tokens = checked_tokens(ctx, &line[keyword_end..])?;
+                match (keyword, tokens.as_slice()) {
+                    ("end_header", []) => {
+                        if let Some(element) = current_element.take() {
+                            ctx.push(&mut elements, element)?;
+                        }
+                        return Ok(true);
                     }
-                    return Ok(true);
-                }
-                if let Some(comment) = line.strip_prefix("comment ") {
-                    let comment = bounded_string(ctx, comment, "comment")?;
-                    ctx.push(&mut comments, comment)?;
-                    return Ok(false);
-                }
-                if let Some(info) = line.strip_prefix("obj_info ") {
-                    let info = bounded_string(ctx, info, "obj_info")?;
-                    ctx.push(&mut obj_infos, info)?;
-                    return Ok(false);
-                }
-                let tokens = checked_tokens(ctx, line)?;
-                match tokens.as_slice() {
-                    ["format", value, version] => {
+                    ("format", [value, version]) => {
                         if format.is_some() {
                             return Err(ply_parse_error(
                                 ctx,
@@ -396,7 +407,7 @@ fn parse_header<'session, 'source>(
                             }
                         });
                     }
-                    ["element", name, count] => {
+                    ("element", [name, count]) => {
                         if let Some(element) = current_element.take() {
                             ctx.push(&mut elements, element)?;
                         }
@@ -446,7 +457,7 @@ fn parse_header<'session, 'source>(
                             source_location: line_location,
                         });
                     }
-                    ["property", "list", count_ty, item_ty, name] => {
+                    ("property", ["list", count_ty, item_ty, name]) => {
                         let Some(element) = current_element.as_mut() else {
                             return Err(ply_parse_error(
                                 ctx,
@@ -463,7 +474,7 @@ fn parse_header<'session, 'source>(
                         };
                         ctx.push(&mut element.properties, property)?;
                     }
-                    ["property", ty, name] => {
+                    ("property", [ty, name]) => {
                         let Some(element) = current_element.as_mut() else {
                             return Err(ply_parse_error(
                                 ctx,
@@ -538,9 +549,6 @@ fn parse_header<'session, 'source>(
     })?;
     if format != PlyFormat::Ascii {
         validate_binary_record_schema(ctx, elements.as_slice())?;
-    }
-    validate_record_budget(ctx, elements.as_slice())?;
-    if format != PlyFormat::Ascii {
         validate_binary_minimum_payload(ctx, bytes, offset, elements.as_slice())?;
     }
 
@@ -634,21 +642,6 @@ fn validate_binary_record_schema(
         }
     }
     Ok(())
-}
-
-fn validate_record_budget(ctx: &mut ParseContext<'_, '_>, elements: &[Element]) -> ParseResult<()> {
-    let limits = ctx.limits();
-    let limit = usize_amount(ctx, limits.max_records, "ply-record-limit")?;
-    let mut declared_records = 0_u64;
-    for (element_index, element) in elements.iter().enumerate() {
-        poll_collection(ctx, element_index)?;
-        let count = usize_amount(ctx, element.count, "ply-record-count")?;
-        let Some(next) = declared_records.checked_add(count) else {
-            return Err(ctx.resource_limit_exceeded("max_records", limit));
-        };
-        declared_records = next;
-    }
-    ctx.enforce_resource_limit("max_records", declared_records, limit)
 }
 
 fn validate_binary_minimum_payload(
@@ -924,8 +917,8 @@ fn charge_rows(
     count: usize,
 ) -> ParseResult<()> {
     let count = usize_amount(ctx, count, "ply-record-batch")?;
+    // Keep the batch checkpoint even when the element has no retained row quantity.
     ctx.charge_batch([
-        (ImportWorkClass::Records, count),
         (
             ImportWorkClass::Vertices,
             if element.name.as_str() == "vertex" {
@@ -1853,8 +1846,7 @@ impl<'line> AsciiRow<'line> {
         if self.token_index == self.token_count {
             self.token_index = 0;
             self.token_count = 0;
-            let mut token_bytes = 0;
-            // Admit a fixed token block once before numeric decoding, with no per-scalar region.
+            // Collect a bounded token block before numeric decoding.
             while self.token_count < ASCII_TOKEN_BATCH {
                 let Some(range) = scan_ascii_token_range(ctx, self.line, &mut self.byte_index)?
                 else {
@@ -1865,7 +1857,6 @@ impl<'line> AsciiRow<'line> {
                     usize_amount(ctx, range.len(), "ply-token-bytes")?,
                     usize_amount(ctx, ctx.limits().max_token_bytes, "ply-token-byte-limit")?,
                 )?;
-                token_bytes += range.len();
                 self.tokens[self.token_count] =
                     ascii_token(self.line, range).map_err(|failure| ctx.format_failure(failure))?;
                 self.token_count += 1;
@@ -1873,13 +1864,7 @@ impl<'line> AsciiRow<'line> {
             if self.token_count == 0 {
                 return Ok(None);
             }
-            ctx.charge_batch([
-                (ImportWorkClass::Tokens, self.token_count as u64),
-                (
-                    ImportWorkClass::WorkUnits,
-                    usize_amount(ctx, token_bytes, "ply-token-bytes")?,
-                ),
-            ])?;
+            ctx.poll()?;
         }
         let token = self.tokens[self.token_index];
         self.token_index += 1;

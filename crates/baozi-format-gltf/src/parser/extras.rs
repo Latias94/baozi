@@ -56,8 +56,8 @@ impl ExtrasPreflight {
             enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
         }?;
         self.entries = {
-            let argument_0 = ctx.limits().max_records;
-            checked_add_with_limit(ctx, "max_records", self.entries, 1, argument_0)
+            let argument_0 = ctx.limits().max_metadata_entries;
+            checked_add_with_limit(ctx, "max_metadata_entries", self.entries, 1, argument_0)
         }?;
         let payload_bytes = usize::try_from(payload.value_range.byte_length)
             .map_err(|_| ctx.allocation_failure("gltf-extras-length"))?;

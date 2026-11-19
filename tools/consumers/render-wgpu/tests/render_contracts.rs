@@ -23,11 +23,13 @@ fn lit_plane(base: Color, metallic: f32) -> ApplicationAsset {
 }
 
 fn constant_uv(asset: &mut ApplicationAsset) {
-    asset.draws[0].uv_streams.push(UvStream {
+    let mut draws = asset.take_draws();
+    draws[0].uv_streams.push(UvStream {
         set: 7,
         domain: AttributeDomain::Vertex,
         values: vec![[0.25, 0.25]; 3],
     });
+    asset.replace_draws(draws).unwrap();
 }
 
 fn directional() -> LightFrame {
@@ -134,7 +136,8 @@ fn covered_hdr_failure_survives_overdraw_and_a_fresh_render_is_clean() {
         a: 1.0,
     };
     let mut asset = lit_plane(black, 1.0);
-    for vertex in &mut asset.draws[0].vertices {
+    let mut draws = asset.take_draws();
+    for vertex in &mut draws[0].vertices {
         vertex.position[0] *= 0.5;
         vertex.position[1] *= 0.5;
     }
@@ -143,13 +146,14 @@ fn covered_hdr_failure_survives_overdraw_and_a_fresh_render_is_clean() {
         .with_emission(EmissionFactors::try_new(Vec3::new(70_000.0, 0.0, 0.0), None).unwrap());
 
     let mut cover = common::asset(3);
-    let mut draw = cover.draws.remove(0);
+    let mut draw = cover.take_draws().remove(0);
     draw.primitive = 1;
     draw.material = MaterialAssignment::Authored(1);
     for vertex in &mut draw.vertices {
         vertex.position[2] = 0.25;
     }
-    asset.draws.push(draw);
+    draws.push(draw);
+    asset.replace_draws(draws).unwrap();
     asset.materials.push(cover.materials.remove(0));
 
     // Both packets are opaque and submitted in source order. The larger, closer
@@ -179,7 +183,9 @@ fn covered_hdr_failure_survives_overdraw_and_a_fresh_render_is_clean() {
 
     // A legal nonzero rear sentinel and cover alone must produce identical whole
     // frames. This witnesses full coverage rather than checking only the center.
-    asset.draws.remove(0);
+    let mut draws = asset.take_draws();
+    draws.remove(0);
+    asset.replace_draws(draws).unwrap();
     let cover_only = render(&renderer, &asset, &[], 16);
     assert_eq!(recovered.linear_rgba, cover_only.linear_rgba);
     assert_eq!(recovered.diagnostics, cover_only.diagnostics);
@@ -334,9 +340,11 @@ fn sampled_sheen_color_and_roughness_match_independent_charlie_literals() {
     };
     let mut asset = lit_plane(black, 1.0);
     constant_uv(&mut asset);
-    for vertex in &mut asset.draws[0].vertices {
+    let mut draws = asset.take_draws();
+    for vertex in &mut draws[0].vertices {
         vertex.normal = Some([3.0f64.sqrt() * 0.5, 0.0, 0.5]);
     }
+    asset.replace_draws(draws).unwrap();
     asset.materials[0].factors = asset.materials[0].factors.with_sheen(Some(
         SheenFactors::try_new(Vec3::new(0.5, 0.75, 0.25), 1.0).unwrap(),
     ));

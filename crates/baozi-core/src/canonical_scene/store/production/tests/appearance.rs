@@ -609,7 +609,11 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
         (empty.with_sheen(Some(sheen)), 7),
         (all, 40),
     ] {
-        for alpha in [AlphaMode::Opaque, AlphaMode::mask(-0.0).unwrap()] {
+        for alpha in [
+            AlphaMode::Opaque,
+            AlphaMode::mask(-0.0).unwrap(),
+            AlphaMode::mask(1.5).unwrap(),
+        ] {
             let cells = cells + u64::from(alpha.mask_cutoff().is_some());
             let materials = [MaterialAuthoring::try_from_semantics(
                 AuthoringRange::new(0, 0),

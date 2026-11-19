@@ -66,13 +66,19 @@ pub enum ShadingModel {
     PbrSpecularGlossiness,
 }
 
-/// A validated alpha-test cutoff in the closed unit interval.
+/// A finite, nonnegative alpha-test threshold. Values above one mask fully opaque alpha.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AlphaCutoff(f32);
 
 impl AlphaCutoff {
     pub fn try_new(value: f32) -> Result<Self, MaterialFactorError> {
-        validate_unit_factor(value, MaterialFactorField::AlphaCutoff)?;
+        let field = MaterialFactorField::AlphaCutoff;
+        if !value.is_finite() {
+            return Err(MaterialFactorError::NonFinite { field });
+        }
+        if value < 0.0 {
+            return Err(MaterialFactorError::Negative { field });
+        }
         Ok(Self(value))
     }
 
@@ -104,7 +110,6 @@ impl AlphaMode {
 
 mod factors;
 
-use factors::validate_unit_factor;
 pub use factors::{
     ClearcoatFactors, EmissionFactors, LegacyMaterialFactors, MaterialFactorError,
     MaterialFactorField, MaterialFactors, PbrMetallicRoughnessFactors,
@@ -940,6 +945,67 @@ mod tests {
 
     const UV_ZERO: u16 = 0;
     const REPLACE: TextureBlendOperation = TextureBlendOperation::Replace;
+
+    #[test]
+    fn alpha_cutoff_preserves_finite_nonnegative_thresholds_without_clamping() {
+        for value in [0.0_f32, -0.0, 0.5, 1.0, 1.5, f32::MAX] {
+            assert_eq!(
+                AlphaCutoff::try_new(value).unwrap().get().to_bits(),
+                value.to_bits()
+            );
+            assert_eq!(
+                AlphaMode::mask(value)
+                    .unwrap()
+                    .mask_cutoff()
+                    .unwrap()
+                    .to_bits(),
+                value.to_bits()
+            );
+        }
+        assert_eq!(
+            AlphaCutoff::try_new(-0.5),
+            Err(MaterialFactorError::Negative {
+                field: MaterialFactorField::AlphaCutoff,
+            })
+        );
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                AlphaCutoff::try_new(value),
+                Err(MaterialFactorError::NonFinite {
+                    field: MaterialFactorField::AlphaCutoff,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn opacity_factors_keep_the_closed_unit_interval() {
+        for opacity in [-0.5, 1.5] {
+            assert_eq!(
+                PbrMetallicRoughnessFactors::try_new(
+                    Color::linear_rgba(1.0, 1.0, 1.0, opacity),
+                    1.0,
+                    1.0,
+                ),
+                Err(MaterialFactorError::OutsideUnitInterval {
+                    field: MaterialFactorField::PbrBaseColor,
+                })
+            );
+            assert_eq!(
+                LegacyMaterialFactors::try_new(
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                    0.0,
+                    opacity,
+                ),
+                Err(MaterialFactorError::OutsideUnitInterval {
+                    field: MaterialFactorField::LegacyOpacity,
+                })
+            );
+        }
+    }
 
     fn binding_semantics<'a>(
         role: TextureRole,

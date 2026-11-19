@@ -9,7 +9,7 @@ mod wide;
 mod runtime_tests;
 
 pub use kernel::TangentIssue;
-pub use options::{ExistingTangents, TangentOptions};
+pub use options::{ExistingTangents, TangentNormalSelection, TangentOptions};
 
 use crate::{PostProcessControl, PostProcessOperation, PostProcessReport, PostProcessRunError};
 use baozi_core::{PrimitiveId, ValidatedScene};

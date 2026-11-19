@@ -30,7 +30,8 @@ fn lit(asset: &mut ApplicationAsset) {
 fn nonunit_complete_rows_upload_evaluator_world_xyz_without_instance_reapplication() {
     let mut asset = common::asset(3);
     lit(&mut asset);
-    for vertex in &mut asset.draws[0].vertices {
+    let mut draws = asset.take_draws();
+    for vertex in &mut draws[0].vertices {
         vertex.position = [1.0, 0.0, 0.0];
     }
     asset.nodes[0].transform = matrix(10.0, 0.0, 0.0);
@@ -57,12 +58,13 @@ fn nonunit_complete_rows_upload_evaluator_world_xyz_without_instance_reapplicati
         matrix_spaces: SkinMatrixSpaces::canonical(),
     });
     asset.instances[0].skin = Some(0);
-    asset.draws[0].influences = Some(Influences {
+    draws[0].influences = Some(Influences {
         offsets: vec![0, 2, 4, 6],
         joints: vec![0, 1, 0, 1, 0, 1],
         weights: vec![0.5, 1.5, 0.5, 1.5, 0.5, 1.5],
     });
-    let before = asset.draws[0]
+    asset.replace_draws(draws).unwrap();
+    let before = asset.draws()[0]
         .influences
         .as_ref()
         .unwrap()
@@ -100,7 +102,7 @@ fn nonunit_complete_rows_upload_evaluator_world_xyz_without_instance_reapplicati
     assert_ne!(f32::from_le_bytes(packed[..4].try_into().unwrap()), 5.0);
     assert_eq!(
         before,
-        asset.draws[0]
+        asset.draws()[0]
             .influences
             .as_ref()
             .unwrap()
@@ -116,15 +118,17 @@ fn static_nonuniform_reflection_uses_only_evaluator_frame_authority() {
     let mut asset = common::asset(6);
     lit(&mut asset);
     let unit = 1.0 / 2.0f64.sqrt();
-    for vertex in &mut asset.draws[0].vertices {
+    let mut draws = asset.take_draws();
+    for vertex in &mut draws[0].vertices {
         vertex.normal = Some([unit, unit, 0.0]);
         vertex.tangent = Some([unit, -unit, 0.0, 1.0]);
     }
-    asset.draws[0].tangent_conventions = Some(TangentConventions {
+    draws[0].tangent_conventions = Some(TangentConventions {
         domain: AttributeDomain::Vertex,
         basis: TangentBasis::Unknown,
         encoding: TangentEncoding::SignInW,
     });
+    asset.replace_draws(draws).unwrap();
     asset.nodes[0].transform = AuthoredTransform::try_matrix(Mat4 {
         cols: [
             [-2.0, 0.0, 0.0, 0.0],
@@ -172,7 +176,7 @@ fn static_nonuniform_reflection_uses_only_evaluator_frame_authority() {
         assert_eq!(chunk.elements, element..element + 1);
         assert_eq!(
             chunk.vertex_sources,
-            asset.draws[0].indices[element * 3..element * 3 + 3]
+            asset.draws()[0].indices[element * 3..element * 3 + 3]
         );
         assert_eq!(chunk.orientation, -1);
         assert_ne!(chunk.field_flags & WORLD_TANGENT, 0);
@@ -207,14 +211,16 @@ fn static_nonuniform_reflection_uses_only_evaluator_frame_authority() {
 fn explicit_normals_only_preserves_unused_parallel_source_tangent_without_world_claim() {
     let mut asset = common::asset(3);
     lit(&mut asset);
-    for vertex in &mut asset.draws[0].vertices {
+    let mut draws = asset.take_draws();
+    for vertex in &mut draws[0].vertices {
         vertex.tangent = Some([0.0, 0.0, 1.0, 1.0]);
     }
-    asset.draws[0].tangent_conventions = Some(TangentConventions {
+    draws[0].tangent_conventions = Some(TangentConventions {
         domain: AttributeDomain::Vertex,
         basis: TangentBasis::Unknown,
         encoding: TangentEncoding::SignInW,
     });
+    asset.replace_draws(draws).unwrap();
     assert!(matches!(
         evaluate(
             &asset,
@@ -256,7 +262,7 @@ fn explicit_normals_only_preserves_unused_parallel_source_tangent_without_world_
     assert_ne!(chunk.field_flags & SOURCE_TANGENT, 0);
     assert_eq!(chunk.field_flags & WORLD_TANGENT, 0);
     for (local, &source) in chunk.vertex_sources.iter().enumerate() {
-        let authored = asset.draws[0].vertices[source as usize].tangent.unwrap();
+        let authored = asset.draws()[0].vertices[source as usize].tangent.unwrap();
         for (lane, value) in authored.into_iter().enumerate() {
             let offset = local * 64 + 32 + lane * 4;
             assert_eq!(
@@ -308,11 +314,13 @@ fn shared_mesh_uses_each_instances_current_skin_and_evaluator_frames() {
         skin: Some(1),
         morph_weights: None,
     });
-    asset.draws[0].influences = Some(Influences {
+    let mut draws = asset.take_draws();
+    draws[0].influences = Some(Influences {
         offsets: vec![0, 1, 2, 3],
         joints: vec![0; 3],
         weights: vec![1.0; 3],
     });
+    asset.replace_draws(draws).unwrap();
     let evaluation = common::evaluated(&asset);
     let frames = evaluated_frames(&evaluation).unwrap();
     let plan = DevicePlan::prepare(
@@ -335,13 +343,15 @@ fn shared_mesh_uses_each_instances_current_skin_and_evaluator_frames() {
                     .unwrap(),
             );
             let expected =
-                asset.draws[0].vertices[source as usize].position[0] + [2.0, 8.0][instance];
+                asset.draws()[0].vertices[source as usize].position[0] + [2.0, 8.0][instance];
             assert_eq!(x, expected as f32);
         }
     }
     drop(plan);
     // Joint 1 exists in skin 1, but not in the first placement's one-joint skin.
-    asset.draws[0].influences.as_mut().unwrap().joints[0] = 1;
+    let mut draws = asset.take_draws();
+    draws[0].influences.as_mut().unwrap().joints[0] = 1;
+    asset.replace_draws(draws).unwrap();
     assert!(matches!(
         DevicePlan::prepare(
             &asset,
@@ -358,23 +368,27 @@ fn shared_mesh_uses_each_instances_current_skin_and_evaluator_frames() {
 fn post_evaluation_joint_edits_reject_positive_and_zero_weight_references() {
     let mut asset = common::asset(4);
     lit(&mut asset);
-    asset.draws[0].indices = vec![0, 1, 2];
+    let mut draws = asset.take_draws();
+    draws[0].indices = vec![0, 1, 2];
     asset.skins.push(Skin {
         joints: vec![0],
         inverse_binds: vec![Mat4::IDENTITY],
         matrix_spaces: SkinMatrixSpaces::canonical(),
     });
     asset.instances[0].skin = Some(0);
-    asset.draws[0].influences = Some(Influences {
+    draws[0].influences = Some(Influences {
         offsets: vec![0, 2, 3, 4, 5],
         joints: vec![0; 5],
         weights: vec![1.0, 0.0, 1.0, 1.0, 1.0],
     });
+    asset.replace_draws(draws).unwrap();
     let evaluation = common::evaluated(&asset);
     let frames = evaluated_frames(&evaluation).unwrap();
     for entry in [0, 1, 4] {
         // Includes the retained, unused fourth vertex.
-        asset.draws[0].influences.as_mut().unwrap().joints[entry] = 1;
+        let mut draws = asset.take_draws();
+        draws[0].influences.as_mut().unwrap().joints[entry] = 1;
+        asset.replace_draws(draws).unwrap();
         assert!(matches!(
             DevicePlan::prepare(
                 &asset,
@@ -385,7 +399,9 @@ fn post_evaluation_joint_edits_reject_positive_and_zero_weight_references() {
             ),
             Err(Error::InvalidAsset("influence joint outside instance skin"))
         ));
-        asset.draws[0].influences.as_mut().unwrap().joints[entry] = 0;
+        let mut draws = asset.take_draws();
+        draws[0].influences.as_mut().unwrap().joints[entry] = 0;
+        asset.replace_draws(draws).unwrap();
     }
     asset.skins[0].joints[0] = asset.nodes.len();
     assert!(matches!(
@@ -413,7 +429,7 @@ fn post_evaluation_joint_edits_reject_positive_and_zero_weight_references() {
 }
 
 #[test]
-fn post_evaluation_removed_rows_reject_current_skinned_placement() {
+fn post_evaluation_removed_rows_use_current_rigid_placement() {
     let mut asset = common::asset(3);
     lit(&mut asset);
     asset.skins.push(Skin {
@@ -422,11 +438,13 @@ fn post_evaluation_removed_rows_reject_current_skinned_placement() {
         matrix_spaces: SkinMatrixSpaces::canonical(),
     });
     asset.instances[0].skin = Some(0);
-    asset.draws[0].influences = Some(Influences {
+    let mut draws = asset.take_draws();
+    draws[0].influences = Some(Influences {
         offsets: vec![0, 1, 2, 3],
         joints: vec![0; 3],
         weights: vec![1.0; 3],
     });
+    asset.replace_draws(draws).unwrap();
     let evaluation = common::evaluated(&asset);
     let frames = evaluated_frames(&evaluation).unwrap();
     let plan = DevicePlan::prepare(
@@ -439,15 +457,35 @@ fn post_evaluation_removed_rows_reject_current_skinned_placement() {
     .unwrap();
     assert!(plan.chunks()[0].influences.is_some());
     drop(plan);
-    asset.draws[0].influences = None;
-    assert!(matches!(
-        DevicePlan::prepare(
-            &asset,
-            &evaluation,
-            &frames,
-            DeviceLimits::default(),
-            Control::default()
-        ),
-        Err(Error::InvalidAsset("skinned draw has no influences"))
-    ));
+    let mut draws = asset.take_draws();
+    draws[0].influences = None;
+    asset.replace_draws(draws).unwrap();
+    let plan = DevicePlan::prepare(
+        &asset,
+        &evaluation,
+        &frames,
+        DeviceLimits::default(),
+        Control::default(),
+    )
+    .unwrap();
+    assert_eq!(plan.chunks().len(), 1);
+    let chunk = &plan.chunks()[0];
+    assert_eq!(chunk.vertex_sources, [0, 1, 2]);
+    assert_eq!(chunk.indices, [0, 1, 2]);
+    assert!(chunk.influences.is_none());
+    assert!(chunk.palette_source_joints.is_empty());
+    assert_eq!(chunk.vertices.len(), 3 * 64);
+    let positions: Vec<[f32; 3]> = chunk
+        .vertices
+        .chunks_exact(64)
+        .map(|row| {
+            std::array::from_fn(|lane| {
+                f32::from_le_bytes(row[lane * 4..lane * 4 + 4].try_into().unwrap())
+            })
+        })
+        .collect();
+    assert_eq!(
+        positions,
+        [[-0.75, -0.75, 0.0], [0.75, -0.75, 0.0], [0.0, 0.75, 0.0]],
+    );
 }

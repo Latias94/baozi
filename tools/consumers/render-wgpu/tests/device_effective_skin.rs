@@ -1,0 +1,383 @@
+use std::sync::atomic::AtomicBool;
+
+use baozi::{
+    AlphaMode, AttributeDomain, AuthoredTransform, Axis, FrontFaceWinding, Handedness, Mat4,
+    MaterialAssignment, MaterialFactors, SceneSpaceRef, ShadingModel, SkinMatrixSpaces,
+    TopologyKind, UvOrigin,
+};
+use baozi_asset_consumer::{
+    ApplicationAsset, DrawBuffer, EvaluatedAsset, EvaluationLimits, EvaluationRequest, FramePolicy,
+    Influences, Instance, Material, Node, Result, SampleTime, Skin, TangentBasis,
+    TangentConventions, TangentEncoding, Vertex, evaluate,
+};
+use baozi_render_wgpu::{
+    Control, Error,
+    deformation::evaluated_frames,
+    device::{Chunk, DeviceLimits, DevicePlan, SOURCE_NORMAL, SOURCE_TANGENT, WORLD_TANGENT},
+};
+
+const TRIANGLE: [[f64; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+
+fn asset(meshes: usize) -> Result<ApplicationAsset> {
+    let mut asset = ApplicationAsset::empty(
+        meshes,
+        SceneSpaceRef {
+            handedness: Handedness::Right,
+            up_axis: Axis::PositiveY,
+            front_axis: Axis::PositiveZ,
+            unit_scale_to_meters: Some(1.0),
+            front_face_winding: FrontFaceWinding::CounterClockwise,
+            uv_origin: UvOrigin::Unknown,
+        },
+    )?;
+    asset.materials.push(Material {
+        name: None,
+        shading_model: ShadingModel::Unlit,
+        alpha_mode: AlphaMode::Opaque,
+        double_sided: false,
+        factors: MaterialFactors::empty(),
+        bindings: Vec::new(),
+    });
+    Ok(asset)
+}
+
+fn node(x: f32, reflect: bool) -> Node {
+    let mut matrix = Mat4::IDENTITY;
+    matrix.cols[0][0] = if reflect { -1.0 } else { 1.0 };
+    matrix.cols[3][0] = x;
+    Node {
+        name: None,
+        transform: AuthoredTransform::try_matrix(matrix).unwrap(),
+        children: Vec::new(),
+        camera: None,
+        light: None,
+    }
+}
+
+fn triangle(mesh: usize, primitive: usize, skinned: bool) -> DrawBuffer {
+    DrawBuffer {
+        mesh,
+        primitive,
+        material: MaterialAssignment::Authored(0),
+        topology: TopologyKind::TriangleList,
+        vertices: TRIANGLE
+            .into_iter()
+            .map(|position| Vertex {
+                position,
+                normal: Some([0.0, 0.0, 1.0]),
+                tangent: Some([1.0, 0.0, 0.0, 1.0]),
+                color: None,
+            })
+            .collect(),
+        uv_streams: Vec::new(),
+        tangent_conventions: Some(TangentConventions {
+            domain: AttributeDomain::Vertex,
+            basis: TangentBasis::Unknown,
+            encoding: TangentEncoding::SignInW,
+        }),
+        indices: vec![0, 1, 2],
+        influences: skinned.then(|| Influences {
+            offsets: vec![0, 2, 4, 6],
+            joints: vec![0, 1, 0, 1, 0, 1],
+            weights: vec![0.5; 6],
+        }),
+        morphs: Vec::new(),
+    }
+}
+
+fn sample(asset: &ApplicationAsset, frames: FramePolicy) -> Result<EvaluatedAsset> {
+    Ok(evaluate(
+        asset,
+        None,
+        SampleTime::Declared(0.0),
+        EvaluationRequest {
+            frames,
+            limits: EvaluationLimits::default(),
+            cancellation: None,
+        },
+    )?)
+}
+
+fn assert_chunk(chunk: &Chunk, positions: [[f64; 3]; 3], tangent: [f32; 4], orientation: i8) {
+    assert_eq!(chunk.elements, 0..1);
+    assert_eq!(chunk.vertex_sources, [0, 1, 2]);
+    assert_eq!(chunk.indices, [0, 1, 2]);
+    assert_eq!(chunk.vertices.len(), 3 * 64);
+    assert_eq!(
+        chunk.field_flags,
+        SOURCE_NORMAL | SOURCE_TANGENT | WORLD_TANGENT
+    );
+    assert_eq!(chunk.orientation, orientation);
+    assert!(chunk.uv_sets.is_empty());
+    assert!(chunk.uv_bytes.is_empty());
+    assert_eq!(chunk.active_uv_ordinals, [u32::MAX; 4]);
+    assert_eq!(chunk.material, MaterialAssignment::Authored(0));
+    assert_eq!(chunk.compiled_material, 0);
+    for (bytes, p) in chunk.vertices.chunks_exact(64).zip(positions) {
+        let row: Vec<_> = bytes
+            .chunks_exact(4)
+            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+            .collect();
+        assert_eq!(
+            row,
+            [
+                p[0] as f32,
+                p[1] as f32,
+                p[2] as f32,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                tangent[0],
+                tangent[1],
+                tangent[2],
+                tangent[3],
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+            ]
+        );
+    }
+}
+
+#[test]
+fn mixed_rigid_and_skinned_device_draws_keep_complete_positions_frames_and_rows() -> Result<()> {
+    let mut asset = asset(1)?;
+    asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
+    asset.nodes = vec![node(5.0, true), node(2.0, false), node(2.0, false)];
+    asset.roots = vec![0, 1, 2];
+    asset.instances = vec![Instance {
+        node: 0,
+        mesh: 0,
+        skin: Some(0),
+        morph_weights: None,
+    }];
+    asset.skins = vec![Skin {
+        joints: vec![1, 2],
+        inverse_binds: vec![Mat4::IDENTITY; 2],
+        matrix_spaces: SkinMatrixSpaces::canonical(),
+    }];
+    // The rigid draw comes first so it cannot inherit a palette constructed by the prior draw.
+    asset.replace_draws(vec![triangle(0, 0, false), triangle(0, 1, true)])?;
+    let frozen = sample(&asset, FramePolicy::FrozenWeight)?;
+    let frames = evaluated_frames(&frozen)?;
+    for policy in [FramePolicy::PositionOnly, FramePolicy::FrozenWeight] {
+        let evaluation = sample(&asset, policy)?;
+        let plan = DevicePlan::prepare(
+            &asset,
+            &evaluation,
+            &frames,
+            DeviceLimits::default(),
+            Control::default(),
+        )?;
+        assert_eq!(plan.chunks().len(), 2);
+        for (ordinal, chunk) in plan.chunks().iter().enumerate() {
+            assert_eq!((chunk.instance, chunk.draw), (0, ordinal));
+        }
+        let rigid = &plan.chunks()[0];
+        assert_chunk(
+            rigid,
+            [[5.0, 0.0, 0.0], [4.0, 0.0, 0.0], [5.0, 1.0, 0.0]],
+            [-1.0, 0.0, 0.0, -1.0],
+            -1,
+        );
+        assert!(rigid.influences.is_none());
+        assert!(rigid.palette_source_joints.is_empty());
+        let skinned = &plan.chunks()[1];
+        assert_chunk(
+            skinned,
+            [[2.0, 0.0, 0.0], [3.0, 0.0, 0.0], [2.0, 1.0, 0.0]],
+            [1.0, 0.0, 0.0, 1.0],
+            1,
+        );
+        assert_eq!(skinned.palette_source_joints, [0, 1]);
+        let rows = skinned.influences.as_ref().unwrap();
+        assert_eq!(rows.offsets, [0, 2, 4, 6]);
+        assert_eq!(rows.joints, [0, 1, 0, 1, 0, 1]);
+        assert_eq!(rows.weights, [0.5; 6]);
+    }
+    let duplicate_frames = [frames[0], frames[1], frames[0]];
+    assert!(matches!(
+        DevicePlan::prepare(
+            &asset,
+            &frozen,
+            &duplicate_frames,
+            DeviceLimits::default(),
+            Control::default()
+        ),
+        Err(Error::InvalidAsset("duplicate explicit frames"))
+    ));
+    let mut draws = asset.take_draws();
+    let rows = draws[1].influences.as_mut().unwrap();
+    rows.joints[1] = 2;
+    rows.weights[1] = 0.0;
+    asset.replace_draws(draws)?;
+    assert!(matches!(
+        DevicePlan::prepare(
+            &asset,
+            &frozen,
+            &frames,
+            DeviceLimits::default(),
+            Control::default()
+        ),
+        Err(Error::InvalidAsset("influence joint outside instance skin"))
+    ));
+    let mut draws = asset.take_draws();
+    draws.pop();
+    asset.replace_draws(draws)?;
+    asset.instances[0].skin = Some(usize::MAX);
+    let rigid = sample(&asset, FramePolicy::FrozenWeight)?;
+    let rigid_frames = evaluated_frames(&rigid)?;
+    DevicePlan::prepare(
+        &asset,
+        &rigid,
+        &rigid_frames,
+        DeviceLimits::default(),
+        Control::default(),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn device_mesh_index_keeps_empty_meshes_repeated_instances_and_draw_ordinals() -> Result<()> {
+    let mut asset = asset(4)?;
+    asset.nodes = (0..5).map(|n| node(10.0 * n as f32, false)).collect();
+    asset.roots = (0..5).collect();
+    asset.instances = [2, 0, 1, 2, 3]
+        .into_iter()
+        .enumerate()
+        .map(|(node, mesh)| Instance {
+            node,
+            mesh,
+            skin: None,
+            morph_weights: None,
+        })
+        .collect();
+    asset.replace_draws(vec![
+        triangle(2, 0, false),
+        triangle(1, 0, false),
+        triangle(2, 1, false),
+    ])?;
+    for (reordered, expected) in [
+        (false, vec![(0, 0), (0, 2), (2, 1), (3, 0), (3, 2)]),
+        (true, vec![(0, 2), (2, 1), (3, 2), (4, 0)]),
+    ] {
+        if reordered {
+            let mut draws = asset.take_draws();
+            draws.reverse();
+            draws[0].mesh = 3;
+            asset.replace_draws(draws)?;
+        }
+        let evaluation = sample(&asset, FramePolicy::FrozenWeight)?;
+        let plan = DevicePlan::prepare(
+            &asset,
+            &evaluation,
+            &[],
+            DeviceLimits::default(),
+            Control::default(),
+        )?;
+        assert_eq!(
+            plan.chunks()
+                .iter()
+                .map(|c| (c.instance, c.draw))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for chunk in plan.chunks() {
+            assert_chunk(
+                chunk,
+                TRIANGLE.map(|p| [p[0] + 10.0 * chunk.instance as f64, p[1], p[2]]),
+                [1.0, 0.0, 0.0, 1.0],
+                1,
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn device_many_mesh_work_and_complete_buffers_scale_linearly() -> Result<()> {
+    let mut previous_work = [0; 2];
+    let mut previous_delta = [None; 2];
+    for count in [16, 32, 64, 128, 256] {
+        let mut asset = asset(count)?;
+        asset.nodes = (0..count).map(|mesh| node(mesh as f32, false)).collect();
+        asset.roots = (0..count).collect();
+        asset.instances = (0..count)
+            .rev()
+            .map(|mesh| Instance {
+                node: mesh,
+                mesh,
+                skin: None,
+                morph_weights: None,
+            })
+            .collect();
+        asset.replace_draws((0..count).map(|mesh| triangle(mesh, 0, false)).collect())?;
+        let evaluation = sample(&asset, FramePolicy::FrozenWeight)?;
+        let mut frames = evaluated_frames(&evaluation)?;
+        frames.reverse();
+        for (path, supplied) in [&[][..], frames.as_slice()].into_iter().enumerate() {
+            let plan = DevicePlan::prepare(
+                &asset,
+                &evaluation,
+                supplied,
+                DeviceLimits::default(),
+                Control::default(),
+            )?;
+            assert_eq!(plan.chunks().len(), count);
+            for (instance, chunk) in plan.chunks().iter().enumerate() {
+                let mesh = count - 1 - instance;
+                assert_eq!((chunk.instance, chunk.draw), (instance, mesh));
+                assert_chunk(
+                    chunk,
+                    TRIANGLE.map(|p| [p[0] + mesh as f64, p[1], p[2]]),
+                    [1.0, 0.0, 0.0, 1.0],
+                    1,
+                );
+            }
+            let work = plan.work();
+            println!(
+                "device_mesh_planning {}",
+                serde_json::json!({
+                    "meshes": count, "explicit_frames": path != 0,
+                    "chunks": plan.chunks().len(), "work_units": work,
+                })
+            );
+            if count > 16 {
+                let delta = work - previous_work[path];
+                if let Some(previous_delta) = previous_delta[path] {
+                    assert_eq!(delta, previous_delta * 2);
+                }
+                previous_delta[path] = Some(delta);
+            }
+            previous_work[path] = work;
+            let limits = DeviceLimits {
+                max_work: work - 1,
+                ..DeviceLimits::default()
+            };
+            assert!(matches!(
+                DevicePlan::prepare(&asset, &evaluation, supplied, limits, Control::default()),
+                Err(Error::Limit {
+                    dimension: "planning work",
+                    ..
+                })
+            ));
+            let cancelled = AtomicBool::new(true);
+            assert!(matches!(
+                DevicePlan::prepare(
+                    &asset,
+                    &evaluation,
+                    supplied,
+                    DeviceLimits::default(),
+                    Control {
+                        cancellation: Some(&cancelled)
+                    }
+                ),
+                Err(Error::Cancelled)
+            ));
+        }
+    }
+    Ok(())
+}

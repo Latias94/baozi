@@ -82,16 +82,14 @@ fn geometry_binding_moves_original_scalar_and_triple_backings_into_the_published
                         )
                         .unwrap();
                     let pointer = values.as_slice().as_ptr().cast::<f32>();
-                    let capacity = values.capacity();
-                    let storage = context.bind_geometry_f32x3(values).unwrap();
-                    assert_eq!(storage.as_ref().capacity(), capacity);
-                    assert_eq!(storage.as_ref().as_ptr().cast::<f32>(), pointer);
                     (
-                        GeometryAttributeAuthoring::owned_f32x3(
-                            AttributeSemantic::Position,
-                            AttributeDomain::Vertex,
-                            storage,
-                        ),
+                        context
+                            .geometry_f32x3(
+                                AttributeSemantic::Position,
+                                AttributeDomain::Vertex,
+                                values,
+                            )
+                            .unwrap(),
                         pointer,
                     )
                 } else {
@@ -105,17 +103,15 @@ fn geometry_binding_moves_original_scalar_and_triple_backings_into_the_published
                         .extend(&mut values, &[-0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
                         .unwrap();
                     let pointer = values.as_slice().as_ptr();
-                    let capacity = values.capacity();
-                    let storage = context.bind_geometry_f32(values).unwrap();
-                    assert_eq!(storage.as_ref().capacity(), capacity);
-                    assert_eq!(storage.as_ref().as_ptr(), pointer);
                     (
-                        GeometryAttributeAuthoring::owned_f32(
-                            AttributeSemantic::Position,
-                            AttributeDomain::Vertex,
-                            3,
-                            storage,
-                        ),
+                        context
+                            .geometry_f32(
+                                AttributeSemantic::Position,
+                                AttributeDomain::Vertex,
+                                3,
+                                values,
+                            )
+                            .unwrap(),
                         pointer,
                     )
                 };
@@ -195,11 +191,11 @@ fn geometry_binding_preserves_reserved_empty_capacity_and_needs_no_token_for_tru
     testing::with_context(&mut owner, |context| {
         bind_fixture_primary(context);
         let empty = context.vec::<f32>("empty-position-scalars");
-        let storage = context.bind_geometry_f32(empty).unwrap();
+        let storage = context.bind_geometry_vec(empty).unwrap();
         assert_eq!(storage.as_ref().capacity(), 0);
         drop(storage);
         let empty = context.vec::<[f32; 3]>("empty-position-triples");
-        let storage = context.bind_geometry_f32x3(empty).unwrap();
+        let storage = context.bind_geometry_vec(empty).unwrap();
         assert_eq!(storage.as_ref().capacity(), 0);
         drop(storage);
 
@@ -214,7 +210,7 @@ fn geometry_binding_preserves_reserved_empty_capacity_and_needs_no_token_for_tru
             .with_root_execution(|exec| exec.dimension_state(ImportDimension::ScratchBytes))
             .unwrap()
             .live_bytes();
-        let storage = context.bind_geometry_f32x3(values).unwrap();
+        let storage = context.bind_geometry_vec(values).unwrap();
         assert!(storage.as_ref().is_empty());
         assert_eq!(storage.as_ref().capacity(), capacity);
         assert_eq!(storage.as_ref().as_ptr(), pointer);
@@ -241,7 +237,7 @@ fn geometry_binding_preserves_reserved_empty_capacity_and_needs_no_token_for_tru
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
                 3,
-                context.bind_geometry_f32(empty).unwrap(),
+                context.bind_geometry_vec(empty).unwrap(),
             )];
         let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
         let primitives = [GeometryPrimitiveAuthoring::new(
@@ -285,14 +281,31 @@ fn geometry_binding_preserves_reserved_empty_capacity_and_needs_no_token_for_tru
 fn geometry_binding_checks_the_issuer_even_for_unallocated_empty_input() {
     with_sessions(|sender, receiver| {
         let values = sender.vec::<f32>("foreign-empty-geometry");
-        assert!(receiver.bind_geometry_f32(values).is_err());
+        assert!(
+            receiver
+                .geometry_f32::<std::convert::Infallible>(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    3,
+                    values
+                )
+                .is_err()
+        );
         assert_receiver_stopped(receiver, "parse-storage-foreign-session");
         sender.poll().unwrap();
     });
     with_sessions(|sender, receiver| {
         let mut values = sender.vec("foreign-geometry-triples");
         sender.push(&mut values, [1.0_f32, 2.0, 3.0]).unwrap();
-        assert!(receiver.bind_geometry_f32x3(values).is_err());
+        assert!(
+            receiver
+                .geometry_f32x3::<std::convert::Infallible>(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    values
+                )
+                .is_err()
+        );
         assert_receiver_stopped(receiver, "parse-storage-foreign-session");
         sender.poll().unwrap();
     });
@@ -310,7 +323,16 @@ fn geometry_binding_checks_the_storage_class_even_for_unallocated_empty_input() 
                 ))
             })
             .unwrap();
-        assert!(context.bind_geometry_f32(values).is_err());
+        assert!(
+            context
+                .geometry_f32::<std::convert::Infallible>(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    3,
+                    values
+                )
+                .is_err()
+        );
         assert_receiver_stopped(context, "geometry-storage-class-invalid");
     });
 }
@@ -321,7 +343,16 @@ fn geometry_binding_rejects_reentry_and_preserves_the_first_terminal_cause() {
     testing::with_context(&mut owner, |context| {
         let values = context.vec::<f32>("reentrant-geometry");
         context.callback_active.set(true);
-        assert!(context.bind_geometry_f32(values).is_err());
+        assert!(
+            context
+                .geometry_f32::<std::convert::Infallible>(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    3,
+                    values
+                )
+                .is_err()
+        );
         context.callback_active.set(false);
         assert_receiver_stopped(context, "parse-capability-reentered");
     });
@@ -330,7 +361,15 @@ fn geometry_binding_rejects_reentry_and_preserves_the_first_terminal_cause() {
         let values = context.vec::<[f32; 3]>("terminal-geometry");
         drop(context.allocation_failure("original-geometry-failure"));
         context.callback_active.set(true);
-        assert!(context.bind_geometry_f32x3(values).is_err());
+        assert!(
+            context
+                .geometry_f32x3::<std::convert::Infallible>(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    values
+                )
+                .is_err()
+        );
         context.callback_active.set(false);
         assert!(matches!(
             context.terminal.borrow().as_ref(),
@@ -354,7 +393,16 @@ fn geometry_binding_observes_cancellation_before_transferring_the_token() {
         let mut values = context.vec("cancelled-geometry");
         context.push(&mut values, 1.0_f32).unwrap();
         cancellation.cancel();
-        assert!(context.bind_geometry_f32(values).is_err());
+        assert!(
+            context
+                .geometry_f32::<std::convert::Infallible>(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    3,
+                    values
+                )
+                .is_err()
+        );
         assert!(matches!(
             context.terminal.borrow().as_ref(),
             Some(ScopeAbortCause::Control(

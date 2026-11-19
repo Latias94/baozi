@@ -17,13 +17,132 @@ use baozi_postprocess::{
     ExistingNormals, GeometryFieldEffects, NormalMode, NormalOptions, PostProcessCause,
     PostProcessControl, PostProcessOperation, PostProcessRunError, TangentIssue, TangentOptions,
     TangentPolicy, TrianglePreparationOptions, generate_normals, generate_tangents, list_vertices,
-    prepare_triangles,
+    prepare_scene_triangles, prepare_triangles,
 };
 
 #[derive(Clone, Copy)]
 enum MultipleFields {
     Normals,
     Tangents,
+}
+
+#[test]
+fn mixed_corner_and_face_normals_feed_one_atomic_whole_scene_tangent_pass() {
+    let bytes = b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n\
+        vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nvn 0 0 1\n\
+        f 1/1/1 2/2/1 3/3/1\nf 1/1 3/3 4/4\n";
+    for combined in [false, true] {
+        let (mut scene, import) = common::import_obj(bytes).into_parts();
+        let tangent = TangentOptions::unique_normal(0, AttributeDomain::Corner);
+        let normals = prepare_scene_triangles(
+            &mut scene,
+            TrianglePreparationOptions {
+                normals: Some(NormalOptions {
+                    mode: NormalMode::Flat,
+                    existing: ExistingNormals::Preserve,
+                }),
+                tangents: if combined {
+                    TangentPolicy::Generate(tangent)
+                } else {
+                    TangentPolicy::Preserve
+                },
+                ..Default::default()
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap();
+        assert!(!import.matches_scene(&scene));
+        assert!(normals.matches_scene(&scene));
+        assert_eq!(common::geometry(&normals).field_effects().normal_writes, 1);
+        if !combined {
+            let generation = scene.generation();
+            for domain in [
+                AttributeDomain::Vertex,
+                AttributeDomain::Corner,
+                AttributeDomain::Face,
+            ] {
+                let failure = prepare_scene_triangles(
+                    &mut scene,
+                    TrianglePreparationOptions {
+                        tangents: TangentPolicy::Generate(TangentOptions::new(
+                            domain,
+                            0,
+                            AttributeDomain::Corner,
+                        )),
+                        ..Default::default()
+                    },
+                    PostProcessControl::default(),
+                )
+                .unwrap_err();
+                assert!(matches!(
+                    failure,
+                    PostProcessRunError::Rejected {
+                        cause: PostProcessCause::NormalField,
+                        ..
+                    }
+                ));
+                assert_eq!(scene.generation(), generation);
+                assert!(normals.matches_scene(&scene));
+            }
+            let report = prepare_scene_triangles(
+                &mut scene,
+                TrianglePreparationOptions {
+                    tangents: TangentPolicy::Generate(tangent),
+                    ..Default::default()
+                },
+                PostProcessControl::default(),
+            )
+            .unwrap();
+            assert_ne!(scene.generation(), generation);
+            assert!(report.matches_scene(&scene));
+            assert_eq!(
+                common::geometry(&report).field_effects(),
+                GeometryFieldEffects {
+                    tangent_writes: 2,
+                    ..Default::default()
+                }
+            );
+            assert_eq!(common::geometry(&report).selected_target_count(), 2);
+        } else {
+            assert_eq!(common::geometry(&normals).field_effects().tangent_writes, 2);
+        }
+        let primitives: Vec<_> = scene.meshes().flat_map(|mesh| mesh.primitives()).collect();
+        assert_eq!(primitives.len(), 2);
+        for (primitive, domain) in primitives
+            .iter()
+            .zip([AttributeDomain::Corner, AttributeDomain::Face])
+        {
+            assert_eq!(
+                primitive
+                    .attributes()
+                    .filter(|a| a.semantic() == AttributeSemanticRef::Normal)
+                    .count(),
+                1
+            );
+            let normal = primitive.normals(domain).unwrap();
+            let sampled = list_vertices(*primitive)
+                .unwrap()
+                .attribute(AttributeSemanticRef::Normal, domain)
+                .unwrap();
+            let AttributeData::DenseF32 { lanes: 3, values } = normal.data() else {
+                panic!("both authored and generated normals remain F32");
+            };
+            assert_eq!(values, [0.0, 0.0, 1.0].repeat(normal.len()));
+            let tangent = primitive
+                .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
+                .unwrap();
+            let AttributeData::DenseF32 { lanes: 4, values } = tangent.data() else {
+                panic!("both paths must produce F32 Corner tangents");
+            };
+            assert_eq!(values, [1.0, 0.0, 0.0, 1.0].repeat(3));
+            for corner in 0..3 {
+                assert_eq!(
+                    sampled.element(corner),
+                    Some(baozi_core::AttributeElement::F32(&[0.0, 0.0, 1.0]))
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -283,7 +402,7 @@ impl Format for DomainImporter {
             MultipleFields::Normals => (AttributeSemantic::Normal, 3, normal.as_slice()),
             MultipleFields::Tangents => (AttributeSemantic::Tangent, 4, tangent.as_slice()),
         };
-        let mut attributes = [
+        let mut attributes = vec![
             GeometryAttributeAuthoring::f32(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -306,11 +425,20 @@ impl Format for DomainImporter {
                 Presence::Absent,
             ),
         ];
+        if matches!(self.0, MultipleFields::Normals) {
+            attributes.push(GeometryAttributeAuthoring::f32(
+                AttributeSemantic::Texcoord(0),
+                AttributeDomain::Vertex,
+                2,
+                &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+                Presence::Absent,
+            ));
+        }
         let primitives = [GeometryPrimitiveAuthoring::new(
             GeometryTopologyAuthoring::TriangleList,
             Presence::Absent,
             baozi_core::MaterialAssignment::Unspecified,
-            AuthoringRange::new(0, 3),
+            AuthoringRange::new(0, attributes.len() as u32),
         )];
         let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
         context.submit(
@@ -321,6 +449,90 @@ impl Format for DomainImporter {
                 &[],
             ),
         )
+    }
+}
+
+fn import_domains(fields: MultipleFields) -> baozi_import::ImportReport {
+    let mut registry = RegistryBuilder::new();
+    registry.register(DomainImporter(fields)).unwrap();
+    let registry = registry.freeze(RegistryBuildLimits::default()).unwrap();
+    let request = ImportRequest::new().with_caller_layer(ImportRequestLayer::new(
+        ImportConfigOverlay::default().with_format_selection(FormatSelection::Forced(
+            FormatId::new("org.baozi.multidomain").unwrap(),
+        )),
+    ));
+    registry
+        .plan(&request, OptionCompileLimits::default())
+        .unwrap()
+        .read_bytes(
+            AssetPath::new("domain.fixture").unwrap(),
+            b"input",
+            ImportOperationControl::default(),
+        )
+        .expect("both domains are valid canonical input")
+}
+
+#[test]
+fn unique_normal_selection_rejects_ambiguity_and_explicit_domains_remain_usable() {
+    for domain in [AttributeDomain::Vertex, AttributeDomain::Corner] {
+        let (mut scene, import) = import_domains(MultipleFields::Normals).into_parts();
+        let target = scene
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
+        let generation = scene.generation();
+        let failure = prepare_scene_triangles(
+            &mut scene,
+            TrianglePreparationOptions {
+                tangents: TangentPolicy::Generate(TangentOptions::unique_normal(
+                    0,
+                    AttributeDomain::Vertex,
+                )),
+                ..Default::default()
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(failure, PostProcessRunError::Rejected {
+            cause: PostProcessCause::AmbiguousNormalField { primitive, count: 2 }, ..
+        } if primitive == target));
+        assert_eq!(scene.generation(), generation);
+        assert!(import.matches_scene(&scene));
+        let report = prepare_scene_triangles(
+            &mut scene,
+            TrianglePreparationOptions {
+                tangents: TangentPolicy::Generate(TangentOptions::new(
+                    domain,
+                    0,
+                    AttributeDomain::Vertex,
+                )),
+                ..Default::default()
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap();
+        let primitive = common::geometry(&report)
+            .resolve_primitive(&scene, target)
+            .unwrap();
+        assert_eq!(
+            primitive
+                .attributes()
+                .filter(|a| a.semantic() == AttributeSemanticRef::Normal)
+                .count(),
+            2
+        );
+        let AttributeData::DenseF32 { values, .. } = primitive
+            .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
+            .unwrap()
+            .data()
+        else {
+            panic!("explicit Normal domains must generate tangents");
+        };
+        assert_eq!(values, [1.0, 0.0, 0.0, 1.0].repeat(3));
     }
 }
 
@@ -381,25 +593,7 @@ fn tangent_stage_rejection_retains_the_requested_normal_operation() {
 #[test]
 fn valid_multiple_attribute_domains_fail_with_a_capability_error_before_replacement() {
     for fields in [MultipleFields::Normals, MultipleFields::Tangents] {
-        let mut registry = RegistryBuilder::new();
-        registry.register(DomainImporter(fields)).unwrap();
-        let registry = registry.freeze(RegistryBuildLimits::default()).unwrap();
-        let request = ImportRequest::new().with_caller_layer(ImportRequestLayer::new(
-            ImportConfigOverlay::default().with_format_selection(FormatSelection::Forced(
-                FormatId::new("org.baozi.multidomain").unwrap(),
-            )),
-        ));
-        let request = registry
-            .plan(&request, OptionCompileLimits::default())
-            .unwrap();
-        let (mut scene, evidence) = request
-            .read_bytes(
-                AssetPath::new("domain.fixture").unwrap(),
-                b"input",
-                ImportOperationControl::default(),
-            )
-            .expect("both domains are valid canonical input")
-            .into_parts();
+        let (mut scene, evidence) = import_domains(fields).into_parts();
         let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
         let target = primitive.id();
         let semantic = match fields {

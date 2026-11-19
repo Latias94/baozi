@@ -11,9 +11,9 @@ Dependencies require origin-qualified resolver authority. Registering a format
 does not establish Baozi maturity or authorize filesystem or network access.
 
 Scene submission exclusively borrows attribute rows. Completed F32 scalar or
-triple buffers can move through `bind_geometry_f32`/`bind_geometry_f32x3` and
-the corresponding owned attribute constructors with their original allocation
-and capacity charge. Ordinary slices and `GeometryValueSource` readers retain
+triple buffers move directly through `geometry_f32`/`geometry_f32x3` into
+session-bound attribute rows with their original allocation and capacity charge.
+There is no intermediate unbranded storage owner. Ordinary slices and `GeometryValueSource` readers retain
 their checked borrowed paths. Reached owned fields are consumed; unvisited
 fields remain in the caller's rows on error and must drop with parser scratch
 before the format returns. Construct a fresh exclusive batch to reuse borrowed
@@ -48,6 +48,11 @@ or dependency acquisition counts, remain independent and are not summed as execu
 Parser `charge` and `charge_batch` admit attempted work only; host-owned IO and Core actions record
 completion at their own boundaries. Counts depend on actual admissions, including randomized cache
 probes; they are observations of an invocation rather than stable per-file costs.
+Linear parsing is admitted at actual source/record windows, without independently adjustable
+total token/record quotas or a duplicate per-word byte debit. Individual line/token length
+guards remain. `max_metadata_entries` bounds retained metadata and selected extras before
+dependency IO; `max_lights` bounds selected light definitions. These output limits do not
+count source lines or JSON containers.
 Scalar callback hosts do not expose an escaping work permit. `max_live_bytes` bounds simultaneously
 live import-owned input, scratch, Scene output and evidence during one invocation. Actual capacity
 is admitted before allocation and checked against that envelope. Unused reservations roll back

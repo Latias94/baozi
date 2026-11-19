@@ -86,7 +86,8 @@ pub use open_ambient::open_ambient;
 #[cfg(windows)]
 pub(crate) use open_bounds::LINK_READ_BUFFER_BYTES;
 pub use open_bounds::{
-    open_work_bound, MAX_OPENAT2_ATTEMPTS, MAX_SYMLINK_EXPANSIONS, MAX_SYMLINK_TARGET_UNITS,
+    MAX_OPENAT2_ATTEMPTS, MAX_SYMLINK_EXPANSIONS, MAX_SYMLINK_TARGET_UNITS,
+    READ_ONLY_ASSET_OPEN_SUPPORTED,
 };
 pub use open_dir::*;
 pub use open_options::*;

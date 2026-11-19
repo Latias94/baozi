@@ -38,8 +38,10 @@ For 0 < V < C, uniform indexed Smooth generation accumulates face contributions 
 state, preserving source-width arithmetic and finalizing only after all faces. Shared inputs with
 unused vertices retain Corner output through their actual indices. Temporary storage and work
 follow those real passes; there is no face cache or Corner sort in this route.
-Points and lines retain all authored fields, including
-normals and tangents. It collects no target IDs and uses no selection staging or target lookups.
+Points and lines retain all authored fields, including normals and tangents. Discovery uses no
+target lookups or collected selection. Once a change is found, preparation keeps compact target
+IDs for selection evidence and stores payload rows only for primitives that change. Remap backing
+exists only for topology lowering.
 `prepare_triangles` accepts an explicit primitive ID selection and rejects selected points and
 lines. It resolves handles in caller order, reports the first lookup failure before duplicate or
 topology errors, and executes valid selections in canonical Scene order.
@@ -242,8 +244,13 @@ Its cause distinguishes limits, startup and completion. Inspect `control_cause()
 observed control details and `preparation_resources()` for any completed discovery prefix.
 The complete error can outlive the caller's Scene.
 
-Tangent generation explicitly selects the Normal domain and Texcoord set/domain, preserving
-authored Tangents by default. Combined preparation samples generated Face normals by output
+Tangent generation selects a Normal policy and an explicit Texcoord set/domain, preserving
+authored Tangents by default. `TangentOptions::new(domain, uv_set, uv_domain)` selects one Normal
+domain across the operation. `TangentOptions::unique_normal(uv_set, uv_domain)` instead selects
+the sole supported Normal stream per primitive, allowing one whole-Scene tangent pass after
+preparation preserves authored Corner normals and generates missing Face normals. Multiple eligible
+streams return `PostProcessCause::AmbiguousNormalField` with the primitive and stream count;
+an explicit domain resolves that ambiguity. Combined preparation samples generated Face normals by output
 triangle, while authored Face normals follow the original polygon mapping during lowering.
 Later tangent-only calls select the stored field's actual domain through `TangentOptions`.
 The allocation-free Triangle UV Derivative v1 kernel generates
@@ -251,6 +258,9 @@ Corner F32x4 or F64x4 according to dependency and replaced-field widths, with `S
 without cross-face welding or averaging and without a MikkTSpace
 compatibility claim. Tangent conventions belong to each attribute; reflection checks every
 stream's encoding. Generation rejects degenerate frames and authored morph deltas on the target.
+Corner failures during topology lowering return `PostProcessCause::TangentCorner` with the source
+primitive, source Corner, output Corner, and the original kernel issue. Kernel Corner ordinals
+refer to the expanded triangle list.
 
 The allocation-free `triangle_vertices` reader exposes one complete application tuple
 per draw Corner after those operations. Vertex, Corner, and Face fields, influences,

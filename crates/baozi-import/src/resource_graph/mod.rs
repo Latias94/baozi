@@ -140,6 +140,12 @@ enum TargetAdmission {
     New {
         depth: u64,
     },
+    CachedUnavailable,
+}
+
+enum KnownTarget {
+    Available(usize),
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -577,11 +583,17 @@ impl ResourceGraph {
                 limit: self.max_depth as u64,
             });
         }
-        if let Some(target) = self.find_node(exec, identity, primary)? {
-            let depth_updates = self.plan_existing_target(exec, target, pending.source, depth)?;
-            pending.target = Some(TargetAdmission::Existing {
-                index: target,
-                depth_updates,
+        if let Some(target) = self.find_target(exec, identity, primary)? {
+            pending.target = Some(match target {
+                KnownTarget::Available(target) => {
+                    let depth_updates =
+                        self.plan_existing_target(exec, target, pending.source, depth)?;
+                    TargetAdmission::Existing {
+                        index: target,
+                        depth_updates,
+                    }
+                }
+                KnownTarget::Unavailable => TargetAdmission::CachedUnavailable,
             });
             return Ok(());
         }
@@ -624,6 +636,7 @@ impl ResourceGraph {
         }
         let byte_length = u64::try_from(bytes.len()).map_err(|_| ResourceGraphError::Overflow)?;
         let (target, new_node, depth_updates) = match target_admission {
+            TargetAdmission::CachedUnavailable => return Err(ResourceGraphError::IdentityMismatch),
             TargetAdmission::Existing {
                 index,
                 depth_updates,
@@ -937,12 +950,12 @@ impl ResourceGraph {
         }
     }
 
-    fn find_node(
+    fn find_target(
         &self,
         exec: &mut ImportRootExecution<'_, '_>,
         identity: &DependencyIdentity,
         primary: Option<(&AuthorityDomain, &AssetPath)>,
-    ) -> Result<Option<usize>, ResourceGraphError> {
+    ) -> Result<Option<KnownTarget>, ResourceGraphError> {
         if let Some(primary_index) = self.primary {
             self.nodes
                 .get(primary_index)
@@ -953,7 +966,7 @@ impl ResourceGraph {
             if primary.is_some_and(|(authority, source)| {
                 identity.authority() == authority && identity.path() == source
             }) {
-                return Ok(Some(primary_index));
+                return Ok(Some(KnownTarget::Available(primary_index)));
             }
         }
         let Some(cache_index) = self
@@ -964,14 +977,32 @@ impl ResourceGraph {
             return Ok(None);
         };
         if self.cache.available_identity(cache_index).is_none() {
-            return Ok(None);
+            return Ok(self
+                .cache
+                .failed(cache_index)
+                .map(|_| KnownTarget::Unavailable));
         }
         Ok(self
             .cache_to_node
             .get(cache_index)
             .copied()
             .flatten()
-            .filter(|index| self.nodes.get(*index).is_some()))
+            .filter(|index| self.nodes.get(*index).is_some())
+            .map(KnownTarget::Available))
+    }
+
+    #[cfg(test)]
+    fn find_node(
+        &self,
+        exec: &mut ImportRootExecution<'_, '_>,
+        identity: &DependencyIdentity,
+        primary: Option<(&AuthorityDomain, &AssetPath)>,
+    ) -> Result<Option<usize>, ResourceGraphError> {
+        self.find_target(exec, identity, primary)
+            .map(|target| match target {
+                Some(KnownTarget::Available(index)) => Some(index),
+                Some(KnownTarget::Unavailable) | None => None,
+            })
     }
 
     fn require_node_capacity(&self, additional: usize) -> Result<(), ResourceGraphError> {

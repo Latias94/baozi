@@ -1,6 +1,6 @@
 mod common;
 
-use baozi_core::{SourceObjectKind, SourceObjectLocatorRef, TextureRole};
+use baozi_core::{SourceObjectKind, SourceObjectLocatorRef, TextureRole, Vec3};
 use baozi_import::{ResourceKind, ResourceLimits};
 use common::{TestResult, import_assets};
 
@@ -75,13 +75,12 @@ fn materials_and_bindings_retain_declaring_mtl_and_exact_statements() -> TestRes
 }
 
 #[test]
-fn last_material_definition_drops_all_old_roles_and_keeps_the_new_origin() -> TestResult<()> {
+fn local_material_redefinition_drops_old_roles_and_keeps_new_origin() -> TestResult<()> {
     let report = import_assets(
         "model.obj",
         [
-            ("model.obj", b"mtllib old/paint.mtl new/paint.mtl\nusemtl paint\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".as_slice()),
-            ("old/paint.mtl", b"newmtl paint\nmap_Kd missing.png\nmap_Ks missing.png\nmap_d missing.png\nbump -bm -2 missing.png\n".as_slice()),
-            ("new/paint.mtl", b"# replacement\nnewmtl paint\nmap_Ks ../textures/shared.png\n".as_slice()),
+            ("model.obj", b"mtllib materials/paint.mtl\nusemtl paint\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".as_slice()),
+            ("materials/paint.mtl", b"newmtl paint\nmap_Kd missing.png\nmap_Ks missing.png\nmap_d missing.png\nbump -bm -2 missing.png\n# replacement\nnewmtl paint\nmap_Ks ../textures/shared.png\n".as_slice()),
             ("textures/shared.png", b"new-specular".as_slice()),
         ],
         ResourceLimits::default(),
@@ -103,12 +102,12 @@ fn last_material_definition_drops_all_old_roles_and_keeps_the_new_origin() -> Te
     let source = scene
         .source_origin(material.metadata_owner())?
         .expect("replacement must retain its declaring MTL");
-    assert_eq!(source.resource().identity(), "new/paint.mtl");
+    assert_eq!(source.resource().identity(), "materials/paint.mtl");
     assert_eq!(
         source.locator(),
         SourceObjectLocatorRef::Indexed {
             kind: SourceObjectKind::Material,
-            index: 2
+            index: 7
         }
     );
     assert_eq!(report.diagnostics().len(), 1);
@@ -116,6 +115,225 @@ fn last_material_definition_drops_all_old_roles_and_keeps_the_new_origin() -> Te
         report.diagnostics()[0].code().as_str(),
         "obj.mtl_duplicate_material"
     );
+    let binding = material.bindings().next().unwrap();
+    let source = scene.source_origin(binding.metadata_owner())?.unwrap();
+    assert_eq!(source.resource().identity(), "materials/paint.mtl");
+    assert_eq!(
+        source.locator(),
+        SourceObjectLocatorRef::Indexed {
+            kind: SourceObjectKind::Statement,
+            index: 8,
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn local_redefinitions_are_resolved_before_library_search() -> TestResult<()> {
+    let first = b"newmtl paint\nKd 0.5 0 0\nmap_d discarded.png\nnewmtl paint\nKd 1 0 0\nmap_Kd image.png\n";
+    let second = b"newmtl paint\nKd 0 0 0.5\nnewmtl paint\nKd 0 0 1\nmap_Ks image.png\n";
+    for (libraries, selected, diffuse, role, line, image) in [
+        (
+            "first/paint.mtl second/paint.mtl",
+            "first/paint.mtl",
+            Vec3::new(1.0, 0.0, 0.0),
+            TextureRole::Diffuse,
+            4,
+            b"first-image".as_slice(),
+        ),
+        (
+            "second/paint.mtl first/paint.mtl",
+            "second/paint.mtl",
+            Vec3::new(0.0, 0.0, 1.0),
+            TextureRole::Specular,
+            3,
+            b"second-image".as_slice(),
+        ),
+    ] {
+        let obj = format!("mtllib {libraries}\nusemtl paint\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+        let report = import_assets(
+            "model.obj",
+            [
+                ("model.obj", obj.as_bytes()),
+                ("first/paint.mtl", first.as_slice()),
+                ("second/paint.mtl", second.as_slice()),
+                ("first/image.png", b"first-image".as_slice()),
+                ("second/image.png", b"second-image".as_slice()),
+            ],
+            ResourceLimits::default(),
+        )?;
+        assert!(report.optional_dependency_evidence().is_empty());
+        assert_eq!(report.diagnostics().len(), 2);
+        assert!(
+            report
+                .diagnostics()
+                .iter()
+                .all(|diagnostic| { diagnostic.code().as_str() == "obj.mtl_duplicate_material" })
+        );
+        let material = report.scene().materials().next().unwrap();
+        assert_eq!(material.factors().legacy().unwrap().diffuse(), diffuse);
+        assert_eq!(material.binding_count(), 1);
+        assert_eq!(material.alpha_mode(), baozi_core::AlphaMode::Opaque);
+        let source = report
+            .scene()
+            .source_origin(material.metadata_owner())?
+            .unwrap();
+        assert_eq!(source.resource().identity(), selected);
+        assert_eq!(
+            source.locator(),
+            SourceObjectLocatorRef::Indexed {
+                kind: SourceObjectKind::Material,
+                index: line,
+            }
+        );
+        let binding = material.bindings().next().unwrap();
+        assert_eq!(binding.role(), role);
+        assert_eq!(binding.texture().image().encoded_bytes(), image);
+        let source = report
+            .scene()
+            .source_origin(binding.metadata_owner())?
+            .unwrap();
+        assert_eq!(source.resource().identity(), selected);
+        assert_eq!(
+            source.locator(),
+            SourceObjectLocatorRef::Indexed {
+                kind: SourceObjectKind::Statement,
+                index: line + 2,
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn listed_library_search_selects_the_first_match_and_its_texture_origin() -> TestResult<()> {
+    let first = b"# first library\nnewmtl paint\nKd 1 0 0\nmap_Kd image.png\n";
+    let second = b"newmtl paint\nKd 0 0 1\nmap_Kd image.png\n";
+    let no_match = b"newmtl other\nmap_d never-acquired.png\n";
+    for (libraries, first_bytes, selected, diffuse, material_line, map_line, image) in [
+        (
+            "mtllib first/paint.mtl second/paint.mtl",
+            first.as_slice(),
+            "first/paint.mtl",
+            Vec3::new(1.0, 0.0, 0.0),
+            2,
+            4,
+            b"first-image".as_slice(),
+        ),
+        (
+            "mtllib second/paint.mtl first/paint.mtl",
+            first.as_slice(),
+            "second/paint.mtl",
+            Vec3::new(0.0, 0.0, 1.0),
+            1,
+            3,
+            b"second-image".as_slice(),
+        ),
+        (
+            "mtllib first/paint.mtl second/paint.mtl",
+            no_match.as_slice(),
+            "second/paint.mtl",
+            Vec3::new(0.0, 0.0, 1.0),
+            1,
+            3,
+            b"second-image".as_slice(),
+        ),
+        (
+            "mtllib first/paint.mtl\nmtllib second/paint.mtl",
+            first.as_slice(),
+            "first/paint.mtl",
+            Vec3::new(1.0, 0.0, 0.0),
+            2,
+            4,
+            b"first-image".as_slice(),
+        ),
+    ] {
+        let obj = format!("{libraries}\nusemtl paint\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+        let report = import_assets(
+            "model.obj",
+            [
+                ("model.obj", obj.as_bytes()),
+                ("first/paint.mtl", first_bytes),
+                ("second/paint.mtl", second.as_slice()),
+                ("first/image.png", b"first-image".as_slice()),
+                ("second/image.png", b"second-image".as_slice()),
+            ],
+            ResourceLimits::default(),
+        )?;
+        let scene = report.scene();
+        assert!(report.diagnostics().is_empty(), "{libraries}");
+        assert!(report.optional_dependency_evidence().is_empty());
+        assert_eq!(scene.material_count(), 1);
+        assert_eq!(scene.image_count(), 1);
+        assert_eq!(report.resources().acquired().len(), 4);
+        let material = scene.materials().next().unwrap();
+        assert_eq!(material.factors().legacy().unwrap().diffuse(), diffuse);
+        let source = scene.source_origin(material.metadata_owner())?.unwrap();
+        assert_eq!(source.resource().identity(), selected);
+        assert_eq!(
+            source.locator(),
+            SourceObjectLocatorRef::Indexed {
+                kind: SourceObjectKind::Material,
+                index: material_line,
+            }
+        );
+        assert_eq!(material.binding_count(), 1);
+        let binding = material.bindings().next().unwrap();
+        assert_eq!(binding.role(), TextureRole::Diffuse);
+        assert_eq!(binding.texture().image().encoded_bytes(), image);
+        let source = scene.source_origin(binding.metadata_owner())?.unwrap();
+        assert_eq!(source.resource().identity(), selected);
+        assert_eq!(
+            source.locator(),
+            SourceObjectLocatorRef::Indexed {
+                kind: SourceObjectKind::Statement,
+                index: map_line,
+            }
+        );
+        assert_eq!(
+            scene.source_origin(binding.texture().metadata_owner())?,
+            Some(source)
+        );
+        assert_eq!(
+            scene.source_origin(binding.texture().sampler().metadata_owner())?,
+            Some(source)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_missing_materials_have_one_placeholder_and_diagnostic_per_name() -> TestResult<()> {
+    let mut obj = String::from("v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl unused\n");
+    for _ in 0..8 {
+        obj.push_str("usemtl missing_red\nf 1 2 3\nusemtl missing_blue\nf 1 2 3\n");
+    }
+    let report = common::import_bytes("missing.obj", obj.as_bytes())?;
+    assert_eq!(report.scene().material_count(), 2);
+    assert_eq!(report.scene().primitive_count(), 16);
+    assert_eq!(report.diagnostics().len(), 2);
+    assert!(
+        report
+            .diagnostics()
+            .iter()
+            .all(|diagnostic| diagnostic.code().as_str() == "obj.material_missing")
+    );
+    assert_eq!(
+        report
+            .scene()
+            .materials()
+            .map(|material| material.name())
+            .collect::<Vec<_>>(),
+        [Some("missing_red"), Some("missing_blue")]
+    );
+    for material in report.scene().materials() {
+        assert!(
+            report
+                .scene()
+                .source_origin(material.metadata_owner())?
+                .is_none()
+        );
+    }
     Ok(())
 }
 

@@ -1160,7 +1160,7 @@ mod tests {
         };
 
         TextProfile::builder(
-            TextHardCaps::new(1024, 1024, 1024, 1024, 1024)
+            TextHardCaps::new(1024, 1024, 1024, 1024)
                 .expect("static packed-failure text hard caps must be valid"),
         )
         .source_encodings([TextSourceEncoding::Utf8])

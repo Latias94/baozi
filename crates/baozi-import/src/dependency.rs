@@ -17,6 +17,7 @@ use std::hash::{BuildHasher, Hash};
 use std::marker::PhantomData;
 use std::mem::size_of;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub const MAX_DEPENDENCY_ROLE_ID_BYTES: usize = 64;
 
@@ -679,6 +680,7 @@ impl<'scope> DependencySnapshot<'scope> {
 
 pub(crate) struct SharedDependencySnapshot {
     bytes: AssetSnapshot,
+    authoring_resource: AtomicU32,
     _sharing_reservation: ImportStoreReservation,
 }
 
@@ -692,12 +694,25 @@ impl SharedDependencySnapshot {
     pub(crate) fn new(bytes: AssetSnapshot, sharing_reservation: ImportStoreReservation) -> Self {
         Self {
             bytes,
+            authoring_resource: AtomicU32::new(0),
             _sharing_reservation: sharing_reservation,
         }
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
         self.bytes.bytes()
+    }
+
+    pub(crate) fn authoring_resource(&self) -> Option<u32> {
+        match self.authoring_resource.load(Ordering::Relaxed) {
+            0 => None,
+            id => Some(id),
+        }
+    }
+
+    pub(crate) fn register_authoring_resource(&self, id: u32) {
+        // This snapshot is created by one session and registration checks that session first.
+        self.authoring_resource.store(id, Ordering::Relaxed);
     }
 }
 

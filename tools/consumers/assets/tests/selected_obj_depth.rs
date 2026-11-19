@@ -398,11 +398,11 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
 
     // Only application buffers survive; no Scene, importer, IO, or report backs these reads.
     assert_eq!(asset.mesh_count, 2);
-    assert_eq!(asset.draws.len(), 4);
+    assert_eq!(asset.draws().len(), 4);
     assert_eq!(asset.instances.len(), 2);
     assert_eq!(
         asset
-            .draws
+            .draws()
             .iter()
             .map(|draw| (draw.mesh, draw.primitive, draw.topology))
             .collect::<Vec<_>>(),
@@ -415,7 +415,7 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
     );
     assert_eq!(
         asset
-            .draws
+            .draws()
             .iter()
             .map(|draw| {
                 let MaterialAssignment::Authored(material) = draw.material else {
@@ -439,26 +439,26 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
         .map(|&origin| QUAD_NORMALS[origin as usize])
         .collect::<Vec<_>>();
     assert_draw(
-        &asset.draws[0],
+        &asset.draws()[0],
         &quad_positions,
         &quad_uvs,
         Some(&quad_normals),
     )?;
-    assert_eq!(asset.draws[0].vertices.len(), 4);
+    assert_eq!(asset.draws()[0].vertices.len(), 4);
     assert_draw(
-        &asset.draws[1],
+        &asset.draws()[1],
         &TRIANGLE_POSITIONS,
         &TRIANGLE_UVS,
         Some(&[[0.0, 0.0, 1.0]; 3]),
     )?;
     assert_draw(
-        &asset.draws[2],
+        &asset.draws()[2],
         &[QUAD_POSITIONS[0], QUAD_POSITIONS[1]],
         &[[-0.0, 0.5], [0.75, 0.625]],
         None,
     )?;
     assert_draw(
-        &asset.draws[3],
+        &asset.draws()[3],
         &[[0.0, 0.0, 2.0], [1.0, 0.0, 2.0], [0.0, 1.0, 2.0]],
         &[[0.125, 1.0], [0.25, 0.375], [0.75, 0.625]],
         None,

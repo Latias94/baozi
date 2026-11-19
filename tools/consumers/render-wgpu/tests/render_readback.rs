@@ -292,18 +292,20 @@ fn analytic_mr_coat_sheen_emission_and_stable_alpha_order() {
         0.004,
     );
     let mut alpha = common::asset(9);
-    alpha.draws[0].vertices[0..3]
+    let mut draws = alpha.take_draws();
+    draws[0].vertices[0..3]
         .iter_mut()
         .for_each(|v| v.color = Some([0.0, 0.0, 1.0, 1.0]));
-    alpha.draws[0].vertices[3..6]
+    draws[0].vertices[3..6]
         .iter_mut()
         .for_each(|v| v.color = Some([1.0, 0.0, 0.0, 0.5]));
-    alpha.draws[0].vertices[6..9]
+    draws[0].vertices[6..9]
         .iter_mut()
         .for_each(|v| v.color = Some([0.0, 1.0, 0.0, 0.25]));
-    for v in &mut alpha.draws[0].vertices[3..] {
+    for v in &mut draws[0].vertices[3..] {
         v.position[2] = 0.1;
     }
+    alpha.replace_draws(draws).unwrap();
     alpha.materials[0].alpha_mode = AlphaMode::Blend;
     alpha.materials[0].factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
         PbrMetallicRoughnessFactors::try_new(Color::WHITE, 0.0, 1.0).unwrap(),
@@ -328,9 +330,11 @@ fn analytic_mr_coat_sheen_emission_and_stable_alpha_order() {
 fn literal_charlie_and_coat_over_sheen_without_production_cpu_oracle() {
     let renderer = renderer();
     let mut asset = common::asset(3);
-    for vertex in &mut asset.draws[0].vertices {
+    let mut draws = asset.take_draws();
+    for vertex in &mut draws[0].vertices {
         vertex.normal = Some([3.0f64.sqrt() * 0.5, 0.0, 0.5]);
     }
+    asset.replace_draws(draws).unwrap();
     asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     asset.materials[0].factors = MaterialFactors::empty()
         .with_pbr_metallic_roughness(Some(
@@ -411,7 +415,7 @@ fn public_import_camera_directional_light_and_shared_mesh_instances() {
         ApplicationAsset::from_scene(report.scene()).unwrap()
     };
     assert_eq!(asset.instances.len(), 2);
-    assert_eq!(asset.draws.len(), 1);
+    assert_eq!(asset.draws().len(), 1);
     let evaluation = evaluate(
         &asset,
         None,

@@ -1,7 +1,8 @@
 # Native Filesystem Bound-Handle Admission
 
 **Current source boundary:** the standalone candidate uses the explicit local bounded-link patch
-described in [Bounded Open Work Cutover](#bounded-open-work-cutover-2026-10-31). Runtime schema 5
+described in [Bounded Open Work Cutover](#bounded-open-work-cutover-2026-10-31), with billing retired
+as recorded in [Runtime Open Accounting](#runtime-open-accounting-2026-11-19). Runtime schema 5
 and repository-delta schema 4 distinguish that modified source from its upstream archive provenance.
 Release registration remains empty. Earlier dated sections retain their original dependency states.
 
@@ -212,9 +213,8 @@ Linux acceptance:
 - root is an open directory capability
 - absolute and escaping references fail
 - in-root relative symlinks may work; absolute, magic, and escaping links fail
-- required before native qualification: charge a conservative resolution-work bound before the
-  backend call because the
-  exact count of the backend's bounded internal retries is not observable
+- limit attempted backend opens, including failures, and observe each invocation as one action;
+  enforce finite link/target/retry limits in the backend independently of parser work
 - the final capability-relative open uses `O_RDONLY | O_NONBLOCK`; the returned handle is checked
   as a regular file and read directly
 - a FIFO, socket, device, or directory returns a typed failure by deadline even when no FIFO writer
@@ -331,7 +331,7 @@ Baozi's public facade:
 | Area | Required cases |
 | --- | --- |
 | Lexical | empty, `.`, `..`, escape, absolute, repeated separators, NUL/control, overlong path |
-| Linux | in-root and escaping symlinks, absolute symlink, `/proc/self/fd` magic link, directory swap, final-file swap, exact retry/work limit |
+| Linux | in-root and escaping symlinks, absolute symlink, `/proc/self/fd` magic link, directory swap, final-file swap, exact retry and attempted-open limits |
 | Windows | drive/UNC/device/NT namespaces, ADS, reserved names with extensions/case/trailing aliases, case and 8.3 alias two-state oracle, symlink, junction, mount-point/unknown reparse, reparse swap, final-file swap |
 | macOS | in-root/escaping symlink, multi-link chain, directory rename/swap, final-file swap, search-permission failure |
 | Future FreeBSD candidate | FreeBSD 13 incompatible `..` behavior, FreeBSD 14+ runtime `O_RESOLVE_BENEATH` acceptance, forced capability-walk fallback, symlink escape, directory/final-file swap before any runtime-candidate proposal |
@@ -426,14 +426,14 @@ was admitted after open and did not supply that guarantee. Inspection of the pin
 also found a link-read allocation-growth loop without an explicit target/retry limit; the initial
 4096-byte logical request did not bound expanded link targets.
 
-`AssetIo` now requires a pure `open_work_bound` with a positive conservative billing weight.
-The query performs no IO or authority lookup, and its bound must survive mutable-namespace
-changes before the next open. Import admits the weight using the existing observed-work owner
-before either backend entry. Returned success and returned errors complete the weight; panic
-leaves attempted work only. Bound failure is a terminal extension failure. Global work rejection
-cannot become an optional-input omission, and subsequent graph accounting preserves the original
-control, ledger or extension cause. Cache hits reuse their snapshot/failure without another
-bound query or physical open. Direct bytes do not enter open planning.
+That cutover required a pure `AssetIo::open_work_bound` with a positive conservative billing weight.
+The query performed no IO or authority lookup, and its bound had to survive mutable-namespace
+changes before the next open. At that revision Import admitted the weight using the existing
+observed-work owner before backend entry, completed it on returned success or error, and left
+it attempted on panic. Bound failure was terminal. This historical billing policy was retired
+on 2026-11-19; the resolver fixes below remain. Global work rejection still cannot become an
+optional-input omission. Cache hits reuse their snapshot/failure without another physical open,
+and direct bytes do not enter open planning.
 
 The candidate uses the explicit local
 [`cap-primitives` patch](../../candidates/baozi-native-io/vendor/cap-primitives/PATCHES.md).
@@ -449,16 +449,37 @@ Windows. Unix performs one raw read into a 4097-byte sentinel buffer. Windows pe
 same-parent relative reparse open and one fixed-buffer query, validating lengths, tags, flags,
 alignment and ranges with byte slices before decoding. No ambient pathname reopen or new
 resolver is introduced. Existing 40/63 expansion caps and the four Linux fast-path attempts are
-shared constants used by the checked work envelope. The envelope includes all fast attempts and
-complete manual fallback, target scanning/copying, component actions, fixed buffers, helper
-actions, and final same-handle inspection.
+shared constants. The initial work formula priced all fast attempts and complete manual fallback,
+target scanning/copying, component actions, fixed buffers, helper actions and final same-handle
+inspection; deleting that formula does not remove any enforcing check.
 
-These are conservative billed units. A native API call is one action; kernel iterations,
-allocator internals, syscall duration, RSS and wall time are outside this guarantee. The target
+Those were conservative billed units. Kernel iterations, allocator internals, syscall duration,
+RSS and wall time were outside that guarantee and remain outside the call-count contract. The target
 length policy governs manual targets returned to userspace, not OS-internal fast-path link
 resolution. The earlier fallback evidence remains scoped to its original binary. Current-source
 tests, actual syscall traces and remaining platform limits must qualify the new cutover
 independently before promotion.
+
+## Runtime Open Accounting (2026-11-19)
+
+The mandatory backend pricing query, its error type and the native formula are removed without
+compatibility aliases. Import observes one backend invocation as one action, completed on normal
+`Ok` or `Err` and attempted only on panic. This is a call count, not internal resolver work.
+Attempted-open limits include failures; path, byte and cancellation controls remain in place.
+Reader ownership and authority/path identity checks retain their existing ordering.
+
+The native backend retains the 40/63 expansion caps, 4096-unit manual targets, fixed link-read
+buffers and four Linux fast-path attempts. `READ_ONLY_ASSET_OPEN_SUPPORTED` in the existing limits
+module rejects `racy_asserts` and platform paths outside Linux, Windows and macOS. The adapter
+checks it before root filesystem access, returning `RootCapability` / `CapabilityUnavailable`;
+the exact runtime target compile gate is unchanged. Removing pricing does not widen admission.
+
+The removed capability is cost-sensitive cumulative opaque-work admission through the parser's
+`max_work_units`. Finite open counts and native limits give a coarser total bound, and work
+totals change for both native and memory IO. No consumer requirement justifies a separate opaque
+budget or actual-work settlement protocol here. The native process regression uses facade OBJ
+defaults with a real MTL and 23 PNG files, a memory control and repeated image roles that must
+reuse the same 25 acquisitions. Adding the regression does not itself qualify a runtime target.
 
 ## Residual Risks
 
@@ -480,8 +501,9 @@ passes **35/35** in the ordinary environment and each forced `ENOSYS`/`EPERM`/pe
 state. Actual syscall traces show exactly one/one/four `openat2` attempts respectively and one
 successful manual fixture `openat`, followed by the same-handle byte assertion. Evidence belongs
 to `target/review/h-open-work-linux-bdd7c800c463-ddigqztn/` (`exact-retries-*` and
-`candidate-fallback-*`). That trace supplies exact branch evidence; the separate bound API and
-fixed helper limits supply conservative pre-open billing. Actual Apple ARM64 qualification at
+`candidate-fallback-*`). That trace supplies exact branch evidence. At that revision the separate
+bound API priced the fixed helper limits; current admission retains the limits without that price.
+Actual Apple ARM64 qualification at
 `55324fa` passes runtime **20/20**, backend **18/18**, and repository **38/38** with no fixture skips,
 including real search-permission denial. Its portable workspace, doctests, and both twelve-case
 package profiles also pass. Release registration remains empty; Windows repository capture still

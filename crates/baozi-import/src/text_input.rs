@@ -1802,7 +1802,7 @@ mod tests {
     }
 
     fn profile(bom_policy: TextBomPolicy, lexical_mode: TextLexicalMode) -> TextProfile {
-        TextProfile::builder(TextHardCaps::new(65_536, 65_536, 65_536, 65_536, 65_536).unwrap())
+        TextProfile::builder(TextHardCaps::new(65_536, 65_536, 65_536, 65_536).unwrap())
             .source_encodings([TextSourceEncoding::Utf8])
             .bom_policy(bom_policy)
             .newlines([TextNewline::Lf, TextNewline::CrLf, TextNewline::Cr])

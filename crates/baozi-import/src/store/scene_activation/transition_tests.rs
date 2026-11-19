@@ -25,21 +25,21 @@ fn a_late_terminal_cancellation_preserves_the_already_selected_ledger_failure() 
                 .with_root_execution(|execution| {
                     execution
                         .tighten_dimension_policy(
-                            crate::ImportDimension::Records,
+                            crate::ImportDimension::Faces,
                             baozi_operation::DimensionPolicy::counter(0, 0),
                         )
                         .unwrap();
                     assert!(matches!(
-                        execution.charge_attempted(crate::ImportDimension::Records, 1),
+                        execution.charge_attempted(crate::ImportDimension::Faces, 1),
                         Err(ImportStoreHostError::Ledger(
                             baozi_operation::LedgerCause::LimitExceeded {
-                                dimension: crate::ImportDimension::Records,
+                                dimension: crate::ImportDimension::Faces,
                                 ..
                             }
                         ))
                     ));
-                    let records = execution.dimension_state(crate::ImportDimension::Records)?;
-                    assert_eq!((records.attempted(), records.consumed()), (1, 0));
+                    let faces = execution.dimension_state(crate::ImportDimension::Faces)?;
+                    assert_eq!((faces.attempted(), faces.consumed()), (1, 0));
                     Ok::<_, ImportStoreHostError>(())
                 })
                 .unwrap();

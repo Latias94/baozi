@@ -158,7 +158,7 @@ fn assert_owned_projection(asset: &ApplicationAsset, scene_index: usize) -> Resu
     let shared_name = format!("{branch}-shared");
     let private_name = format!("{branch}-only");
     assert_eq!(
-        (asset.mesh_count, asset.draws.len(), asset.instances.len()),
+        (asset.mesh_count, asset.draws().len(), asset.instances.len()),
         (2, 2, 2)
     );
     assert_eq!(
@@ -187,7 +187,7 @@ fn assert_owned_projection(asset: &ApplicationAsset, scene_index: usize) -> Resu
         [[10.0, 0.0, 0.0], [-4.0, 2.0, 0.0]][scene_index]
     );
     for (dense, source_mesh) in [0, scene_index + 1].into_iter().enumerate() {
-        let draw = &asset.draws[dense];
+        let draw = &asset.draws()[dense];
         assert_eq!(
             (draw.mesh, draw.primitive, draw.material),
             (dense, 0, baozi::MaterialAssignment::Authored(dense))

@@ -318,7 +318,7 @@ pub fn evaluate(
             "mesh default-weight table length",
         ));
     }
-    for draw in &asset.draws {
+    for draw in asset.draws() {
         budget.work(1)?;
         if draw.mesh >= asset.mesh_count {
             return Err(EvaluationError::InvalidAsset("draw mesh is out of range"));
@@ -327,11 +327,14 @@ pub fn evaluate(
     // Reserve the outer output once; never grow it implicitly during instance expansion.
     for instance in &asset.instances {
         budget.work(1)?;
-        for draw in &asset.draws {
+        let mesh_draws = asset
+            .mesh_draws(instance.mesh)
+            .ok_or(EvaluationError::InvalidAsset(
+                "instance mesh is out of range",
+            ))?;
+        for (_, draw) in mesh_draws {
             budget.work(1)?;
-            if draw.mesh == instance.mesh {
-                budget.output_draw(draw.vertices.len())?;
-            }
+            budget.output_draw(draw.vertices.len())?;
         }
     }
     let mut draws = budget.reserved(budget.accounting.output_draws, Storage::Output)?;
@@ -410,59 +413,68 @@ pub fn evaluate(
     for (instance_index, instance) in asset.instances.iter().enumerate() {
         budget.work(1)?;
         let world = world_transforms[instance.node];
-        let skin = instance
-            .skin
-            .map(|skin_index| {
-                let skin = asset
-                    .skins
-                    .get(skin_index)
-                    .ok_or(EvaluationError::InvalidAsset(
-                        "instance skin is out of range",
-                    ))?;
-                if skin.matrix_spaces.correction().is_some() {
-                    return Err(EvaluationError::UnsupportedSkinCorrection { skin: skin_index });
-                }
-                if skin.matrix_spaces != SkinMatrixSpaces::canonical() {
-                    return Err(EvaluationError::UnsupportedSkinSpaces { skin: skin_index });
-                }
-                if skin.joints.len() != skin.inverse_binds.len() {
-                    return Err(EvaluationError::InvalidAsset(
-                        "skin palette/bind length mismatch",
-                    ));
-                }
-                budget.check(
-                    skin.joints.len(),
-                    request.limits.max_palette_matrices,
-                    EvaluationLimit::PaletteMatrices,
-                )?;
-                budget.work(1)?;
-                let inverse = inverse_affine(world, instance_index)?;
-                let mut palette = budget.reserved(skin.joints.len(), Storage::Scratch)?;
-                for (&joint, bind) in skin.joints.iter().zip(&skin.inverse_binds) {
-                    budget.work(1)?;
-                    let joint_world = *world_transforms
-                        .get(joint)
-                        .ok_or(EvaluationError::InvalidAsset("skin joint is out of range"))?;
-                    if !bind.is_finite() || !bind.is_affine() {
-                        return Err(EvaluationError::InvalidAsset("invalid inverse bind matrix"));
-                    }
-                    let matrix = multiply(joint_world, bind.cols.map(|col| col.map(f64::from)));
-                    finite(matrix.into_iter().flatten(), "skin palette composition")?;
-                    palette.push(matrix);
-                }
-                Ok((inverse, palette))
-            })
-            .transpose()?;
-        for (draw_index, draw) in asset.draws.iter().enumerate() {
+        let mut instance_skin = None;
+        let mesh_draws = asset
+            .mesh_draws(instance.mesh)
+            .ok_or(EvaluationError::InvalidAsset(
+                "instance mesh is out of range",
+            ))?;
+        for (draw_index, draw) in mesh_draws {
             budget.work(1)?;
-            if draw.mesh != instance.mesh {
-                continue;
-            }
+            let skin = if let Some(skin_index) = draw.effective_skin(instance) {
+                if instance_skin.is_none() {
+                    let skin = asset
+                        .skins
+                        .get(skin_index)
+                        .ok_or(EvaluationError::InvalidAsset(
+                            "instance skin is out of range",
+                        ))?;
+                    if skin.matrix_spaces.correction().is_some() {
+                        return Err(EvaluationError::UnsupportedSkinCorrection {
+                            skin: skin_index,
+                        });
+                    }
+                    if skin.matrix_spaces != SkinMatrixSpaces::canonical() {
+                        return Err(EvaluationError::UnsupportedSkinSpaces { skin: skin_index });
+                    }
+                    if skin.joints.len() != skin.inverse_binds.len() {
+                        return Err(EvaluationError::InvalidAsset(
+                            "skin palette/bind length mismatch",
+                        ));
+                    }
+                    budget.check(
+                        skin.joints.len(),
+                        request.limits.max_palette_matrices,
+                        EvaluationLimit::PaletteMatrices,
+                    )?;
+                    budget.work(1)?;
+                    let inverse = inverse_affine(world, instance_index)?;
+                    let mut palette = budget.reserved(skin.joints.len(), Storage::Scratch)?;
+                    for (&joint, bind) in skin.joints.iter().zip(&skin.inverse_binds) {
+                        budget.work(1)?;
+                        let joint_world = *world_transforms
+                            .get(joint)
+                            .ok_or(EvaluationError::InvalidAsset("skin joint is out of range"))?;
+                        if !bind.is_finite() || !bind.is_affine() {
+                            return Err(EvaluationError::InvalidAsset(
+                                "invalid inverse bind matrix",
+                            ));
+                        }
+                        let matrix = multiply(joint_world, bind.cols.map(|col| col.map(f64::from)));
+                        finite(matrix.into_iter().flatten(), "skin palette composition")?;
+                        palette.push(matrix);
+                    }
+                    instance_skin = Some((inverse, palette));
+                }
+                instance_skin.as_ref()
+            } else {
+                None
+            };
             let weights = &morph_weights[instance_index];
             validate_deformation(
                 draw,
                 weights.len(),
-                skin.as_ref().map(|(_, palette)| palette.len()),
+                skin.map(|(_, palette)| palette.len()),
                 &mut budget,
             )?;
             let frames = request.frames != FramePolicy::PositionOnly;
@@ -513,31 +525,27 @@ pub fn evaluate(
                 finite(position, "morph evaluation")?;
                 let point = [position[0], position[1], position[2], 1.0];
                 let mut linear = if skin.is_some() { [[0.0; 4]; 4] } else { world };
-                let (local, world_point) = if let Some((inverse, palette)) = &skin {
+                let (local, world_point) = if let Some((inverse, palette)) = skin {
                     let rows = draw
                         .influences
                         .as_ref()
                         .ok_or(EvaluationError::InvalidAsset(
                             "skinned draw has no influences",
                         ))?;
-                    let mut blended = [0.0; 4];
                     let range = rows.offsets[vertex_index]..rows.offsets[vertex_index + 1];
                     for influence in range {
                         budget.work(1)?;
                         let joint = usize::try_from(rows.joints[influence])
                             .map_err(|_| EvaluationError::InvalidAsset("joint index overflow"))?;
-                        let transformed = transform(palette[joint], point);
-                        for (value, component) in blended.iter_mut().zip(transformed) {
-                            *value += f64::from(rows.weights[influence]) * component;
-                        }
-                        if frames {
-                            for (out, column) in linear[..3].iter_mut().zip(&palette[joint][..3]) {
-                                for (out, component) in out[..3].iter_mut().zip(&column[..3]) {
-                                    *out += f64::from(rows.weights[influence]) * component;
-                                }
+                        for (out, column) in linear.iter_mut().zip(&palette[joint]) {
+                            for (out, component) in out.iter_mut().zip(column) {
+                                *out += f64::from(rows.weights[influence]) * component;
                             }
                         }
                     }
+                    // Blend before applying the point so cancelling large translations cannot
+                    // erase its local coordinates. The fourth row retains the authored weight sum.
+                    let blended = transform(linear, point);
                     // Retain weighted W through inverse(M). Replacing it with one would
                     // silently change the meaning of influence rows whose sum is not one.
                     (transform(*inverse, blended), blended)
@@ -878,10 +886,17 @@ fn sample_channel(
                 budget.work(1)?;
                 // Tangents are raw component derivatives in declared time units, including
                 // quaternion derivatives. Never normalize or sign-adjust cubic inputs.
-                *out = h00 * f64::from(channel.values[a + lane])
-                    + h10 * interval * f64::from(outgoing[a + lane])
-                    + h01 * f64::from(channel.values[b + lane])
-                    + h11 * interval * f64::from(incoming[b + lane]);
+                let terms = [
+                    h00 * f64::from(channel.values[a + lane]),
+                    h10 * interval * f64::from(outgoing[a + lane]),
+                    h01 * f64::from(channel.values[b + lane]),
+                    h11 * interval * f64::from(incoming[b + lane]),
+                ];
+                *out = if matches!(channel.target, ChannelTarget::Rotation(_)) {
+                    compensated_sum(terms)
+                } else {
+                    terms.into_iter().sum()
+                };
             }
         }
     }
@@ -893,6 +908,23 @@ fn sample_channel(
         normalize_quaternion(output, index)?;
     }
     Ok(())
+}
+
+fn compensated_sum(terms: [f64; 4]) -> f64 {
+    let mut sum = 0.0_f64;
+    let mut residual = 0.0_f64;
+    for term in terms {
+        let next = sum + term;
+        residual += if sum.abs() >= term.abs() {
+            (sum - next) + term
+        } else {
+            (term - next) + sum
+        };
+        sum = next;
+    }
+    // A tiny cubic quaternion can still define a rotation. Retain its residual without
+    // introducing a length tolerance that would accept an exactly zero interpolant.
+    sum + residual
 }
 
 fn normalize_quaternion(value: &mut [f64], channel: usize) -> Result<()> {

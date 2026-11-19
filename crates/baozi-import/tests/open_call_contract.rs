@@ -1,27 +1,25 @@
 mod support;
 
 use std::io::Cursor;
-use std::num::NonZeroU64;
 use std::sync::Mutex;
 
 use baozi_core::FormatId;
 use baozi_import::{
     CompiledOptions, DependencyRequirement, DependencyRoleId, DetectionOutcome, DetectionResult,
-    DetectionScope, Format, FormatDescriptor, FormatEncoding, ImportCause, ImportDimension,
-    ImportFailure, ImportOperationControl, ImportPlan, ImportReport, ImportRequest,
-    NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext, ParseResult, Probe,
-    ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope, RegistryBuilder,
-    ScopeAbortCause, TrustedExtensionBoundary,
+    DetectionScope, Format, FormatDescriptor, FormatEncoding, ImportCause, ImportConfigOverlay,
+    ImportDimension, ImportFailure, ImportOperationControl, ImportPlan, ImportReport,
+    ImportRequest, NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext,
+    ParseResult, Probe, ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope,
+    RegistryBuilder, ResourceLimitsOverlay, ScopeAbortCause, TrustedExtensionBoundary,
 };
 use baozi_io::{
-    AssetIo, AssetLength, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetOpenWorkError,
-    AssetPath, AuthorityDomain, OpenedAsset,
+    AssetIo, AssetLength, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetPath,
+    AuthorityDomain, OpenedAsset,
 };
 use baozi_operation::{CancellationToken, ControlCause, CounterClass, LedgerCause};
 
 const PRIMARY: &str = "primary.open-work";
 const DEPENDENCY: &str = "sidecar.bin";
-const DEFAULT_WEIGHT: u64 = 17;
 
 struct TestImporter {
     dependency: bool,
@@ -71,7 +69,7 @@ impl Format for TestImporter {
     ) -> ParseResult<()> {
         if self.dependency {
             let role = DependencyRoleId::new("test.sidecar").unwrap();
-            // Both references authorize; the physical cache must query/open only once.
+            // Both references authorize; the physical cache must open only once.
             for _ in 0..2 {
                 let dependency = support::required_root_dependency(context, &role, DEPENDENCY)?;
                 assert_eq!(dependency.bytes(), b"payload");
@@ -83,9 +81,6 @@ impl Format for TestImporter {
 
 enum Behavior {
     Return,
-    BoundError(AssetOpenWorkError),
-    BoundPanic,
-    CancelDuringBound(CancellationToken),
     OpenError,
     OpenPanic,
     WrongIdentity,
@@ -94,17 +89,15 @@ enum Behavior {
 struct TestIo {
     domain: AuthorityDomain,
     selected_path: &'static str,
-    weight: u64,
     behavior: Behavior,
     calls: Mutex<Vec<(&'static str, String)>>,
 }
 
 impl TestIo {
-    fn new(dependency: bool, weight: u64, behavior: Behavior) -> Self {
+    fn new(dependency: bool, behavior: Behavior) -> Self {
         Self {
             domain: AuthorityDomain::new(),
             selected_path: if dependency { DEPENDENCY } else { PRIMARY },
-            weight,
             behavior,
             calls: Mutex::new(Vec::new()),
         }
@@ -123,21 +116,6 @@ impl TestIo {
 impl AssetIo for TestIo {
     fn authority_domain(&self) -> AuthorityDomain {
         self.domain.clone()
-    }
-
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        self.calls.lock().unwrap().push(("bound", path.to_string()));
-        if path.as_str() == self.selected_path {
-            match &self.behavior {
-                Behavior::BoundError(cause) => return Err(*cause),
-                Behavior::BoundPanic => panic!("bound query panic"),
-                Behavior::CancelDuringBound(cancellation) => cancellation.cancel(),
-                _ => {}
-            }
-            Ok(NonZeroU64::new(self.weight).unwrap())
-        } else {
-            Ok(NonZeroU64::new(DEFAULT_WEIGHT).unwrap())
-        }
     }
 
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
@@ -166,12 +144,21 @@ impl AssetIo for TestIo {
 }
 
 fn request(dependency: bool) -> ImportPlan {
+    request_with_limits(dependency, ResourceLimitsOverlay::default())
+}
+
+fn request_with_limits(dependency: bool, limits: ResourceLimitsOverlay) -> ImportPlan {
     let mut registry = RegistryBuilder::new();
     registry.register(TestImporter { dependency }).unwrap();
     registry
         .freeze(RegistryBuildLimits::default())
         .unwrap()
-        .plan(&ImportRequest::new(), OptionCompileLimits::default())
+        .plan(
+            &ImportRequest::new().with_caller_layer(baozi_import::ImportRequestLayer::new(
+                ImportConfigOverlay::default().with_resource_limits(limits),
+            )),
+            OptionCompileLimits::default(),
+        )
         .unwrap()
 }
 
@@ -207,56 +194,52 @@ fn extension_code(failure: &ImportFailure) -> &'static str {
 }
 
 #[test]
-fn primary_and_dependency_open_weights_complete_and_cache_hits_do_not_repeat_them() {
+fn primary_and_dependency_cache_hits_do_not_repeat_backend_calls() {
     for dependency in [false, true] {
-        let first = TestIo::new(dependency, DEFAULT_WEIGHT, Behavior::Return);
-        let second = TestIo::new(dependency, DEFAULT_WEIGHT + 13, Behavior::Return);
-        let first_report = run(dependency, &first, ImportOperationControl::default()).unwrap();
-        let second_report = run(dependency, &second, ImportOperationControl::default()).unwrap();
-        let first_work = first_report.resource_usage();
-        let second_work = second_report.resource_usage();
-        assert_eq!(
-            second_work.attempted_work() - first_work.attempted_work(),
-            13
-        );
-        assert_eq!(second_work.consumed_work() - first_work.consumed_work(), 13);
-        for io in [&first, &second] {
-            assert_eq!(io.calls_for("bound", io.selected_path), 1);
-            assert_eq!(io.calls_for("open", io.selected_path), 1);
-        }
+        let io = TestIo::new(dependency, Behavior::Return);
+        let report = run(dependency, &io, ImportOperationControl::default()).unwrap();
+        assert_eq!(io.calls_for("open", PRIMARY), 1);
+        assert_eq!(io.calls_for("open", DEPENDENCY), usize::from(dependency));
+        assert!(report.resource_usage().consumed_work() > 0);
     }
 }
 
 #[test]
-fn open_work_is_admitted_before_either_backend_entry() {
+fn open_attempt_limit_is_admitted_before_either_backend_entry() {
     for dependency in [false, true] {
-        let io = TestIo::new(dependency, 1_000_000_000, Behavior::Return);
-        let failure = run(dependency, &io, ImportOperationControl::default()).unwrap_err();
-        assert_eq!(io.calls_for("bound", io.selected_path), 1);
+        let io = TestIo::new(dependency, Behavior::Return);
+        let mut limits = ResourceLimitsOverlay::default();
+        limits.max_open_assets = Some(u64::from(dependency));
+        let failure = request_with_limits(dependency, limits)
+            .read_asset(
+                &io,
+                AssetPath::new(PRIMARY).unwrap(),
+                ImportOperationControl::default(),
+            )
+            .unwrap_err()
+            .into_operation_failure()
+            .unwrap();
         assert_eq!(io.calls_for("open", io.selected_path), 0);
         let ImportCause::Scope(abort) = failure.cause() else {
-            panic!("expected work admission failure");
+            panic!("expected open-attempt admission failure");
         };
         assert!(matches!(
             abort.cause(),
             ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
                 class: CounterClass::Attempted,
-                dimension: ImportDimension::WorkUnits,
+                dimension: ImportDimension::AssetOpen,
                 ..
             })
         ));
         assert_eq!(io.calls_for("open", PRIMARY), usize::from(dependency));
-        let work = failure.resource_usage();
-        assert!(work.attempted_work() >= 1_000_000_000);
-        assert!(work.consumed_work() < 1_000_000_000);
     }
 }
 
 #[test]
 fn normal_open_errors_complete_work_and_panics_leave_only_attempted_work() {
     for dependency in [false, true] {
-        let returned = TestIo::new(dependency, 701, Behavior::OpenError);
-        let panicked = TestIo::new(dependency, 701, Behavior::OpenPanic);
+        let returned = TestIo::new(dependency, Behavior::OpenError);
+        let panicked = TestIo::new(dependency, Behavior::OpenPanic);
         let returned = run(dependency, &returned, ImportOperationControl::default()).unwrap_err();
         let panicked = run(dependency, &panicked, ImportOperationControl::default()).unwrap_err();
         let ImportCause::Scope(abort) = returned.cause() else {
@@ -277,68 +260,37 @@ fn normal_open_errors_complete_work_and_panics_leave_only_attempted_work() {
             if completed {
                 assert_eq!(work.attempted_work(), work.consumed_work());
             } else {
-                assert_eq!(work.attempted_work() - work.consumed_work(), 701);
+                assert_eq!(work.attempted_work() - work.consumed_work(), 1);
             }
         }
     }
 }
 
 #[test]
-fn bound_failures_are_terminal_and_never_enter_open() {
-    for dependency in [false, true] {
-        for (behavior, suffix) in [
-            (
-                Behavior::BoundError(AssetOpenWorkError::Unbounded),
-                "unbounded",
-            ),
-            (
-                Behavior::BoundError(AssetOpenWorkError::Overflow),
-                "overflow",
-            ),
-            (Behavior::BoundPanic, "panicked"),
-        ] {
-            let io = TestIo::new(dependency, DEFAULT_WEIGHT, behavior);
-            let failure = run(dependency, &io, ImportOperationControl::default()).unwrap_err();
-            let prefix = if dependency { "asset" } else { "primary" };
-            assert_eq!(
-                extension_code(&failure),
-                format!("{prefix}-open-work-{suffix}")
-            );
-            assert_eq!(io.calls_for("open", io.selected_path), 0);
-        }
-    }
+fn cancellation_before_entry_precedes_open() {
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+    let io = TestIo::new(false, Behavior::Return);
+    let failure = run(
+        false,
+        &io,
+        ImportOperationControl::default().with_cancellation(cancellation),
+    )
+    .unwrap_err();
+    let ImportCause::Scope(abort) = failure.cause() else {
+        panic!("expected cancellation");
+    };
+    assert!(matches!(
+        abort.cause(),
+        ScopeAbortCause::Control(ControlCause::Cancelled { .. })
+    ));
+    assert_eq!(io.calls_for("open", io.selected_path), 0);
 }
 
 #[test]
-fn cancellation_raised_during_bound_query_precedes_open() {
+fn returned_object_identity_is_checked_after_completing_the_open_call() {
     for dependency in [false, true] {
-        let cancellation = CancellationToken::new();
-        let io = TestIo::new(
-            dependency,
-            DEFAULT_WEIGHT,
-            Behavior::CancelDuringBound(cancellation.clone()),
-        );
-        let failure = run(
-            dependency,
-            &io,
-            ImportOperationControl::default().with_cancellation(cancellation),
-        )
-        .unwrap_err();
-        let ImportCause::Scope(abort) = failure.cause() else {
-            panic!("expected cancellation");
-        };
-        assert!(matches!(
-            abort.cause(),
-            ScopeAbortCause::Control(ControlCause::Cancelled { .. })
-        ));
-        assert_eq!(io.calls_for("open", io.selected_path), 0);
-    }
-}
-
-#[test]
-fn returned_object_identity_is_checked_after_completing_opaque_open_work() {
-    for dependency in [false, true] {
-        let io = TestIo::new(dependency, 701, Behavior::WrongIdentity);
+        let io = TestIo::new(dependency, Behavior::WrongIdentity);
         let failure = run(dependency, &io, ImportOperationControl::default()).unwrap_err();
         assert_eq!(
             extension_code(&failure),

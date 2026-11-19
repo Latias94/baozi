@@ -25,10 +25,9 @@ pub use super::super::construction::node_scene::edit::SceneEditCompileError;
 pub use super::super::construction::node_scene::edit::transaction::{
     GeometryFieldEffects, SceneEditDirectCompletion, SceneEditGenerationRejection,
     SceneEditLimitUnit, SceneEditRejection, SceneEditTarget, SceneEditTransaction,
-    SceneGeometryEditCandidate, SceneGeometryPlanScratch, SceneGeometryPlanStorage,
-    SceneGeometryReplacement, SceneGeometrySelectionEvidence, SceneGeometryTopologyEvidence,
-    SceneSpaceConversionEvidence, SceneSpaceConversionIssue, SceneSpaceEditCandidate,
-    SceneTriangleOrigins,
+    SceneGeometryEditCandidate, SceneGeometryPlanStorage, SceneGeometryReplacement,
+    SceneGeometrySelectionEvidence, SceneGeometryTopologyEvidence, SceneSpaceConversionEvidence,
+    SceneSpaceConversionIssue, SceneSpaceEditCandidate, SceneTriangleOrigins,
 };
 pub use super::super::construction::node_scene::{
     SceneBuiltTables, SceneCandidate, SceneCommonFunctions, SceneCommonInput,

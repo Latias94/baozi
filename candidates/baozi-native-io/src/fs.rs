@@ -1,13 +1,12 @@
 use baozi_io::{
     AssetIo, AssetLength, AssetObjectKind, AssetOpenError, AssetOpenErrorKind, AssetOpenStage,
-    AssetOpenWorkError, AssetPath, AuthorityDomain, OpenedAsset,
+    AssetPath, AuthorityDomain, OpenedAsset,
 };
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
 #[cfg(unix)]
 use cap_std::fs::{FileTypeExt, OpenOptionsExt};
 use std::fmt;
-use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -20,6 +19,12 @@ pub struct NativeDirectoryCapability {
 impl NativeDirectoryCapability {
     /// Opens a trusted host directory before any hostile asset reference is processed.
     pub fn open_ambient(root: impl AsRef<Path>) -> Result<Self, AssetOpenError> {
+        if !cap_primitives::fs::READ_ONLY_ASSET_OPEN_SUPPORTED {
+            return Err(AssetOpenError::new(
+                AssetOpenStage::RootCapability,
+                AssetOpenErrorKind::CapabilityUnavailable,
+            ));
+        }
         let directory = Dir::open_ambient_dir(root, ambient_authority())
             .map_err(|error| AssetOpenError::from_io(AssetOpenStage::RootCapability, error))?;
         let metadata = directory
@@ -71,19 +76,6 @@ impl FileSystemAssetIo {
 impl AssetIo for FileSystemAssetIo {
     fn authority_domain(&self) -> AuthorityDomain {
         self.capability.domain.clone()
-    }
-
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        let bytes = u64::try_from(path.as_str().len()).map_err(|_| AssetOpenWorkError::Overflow)?;
-        // AssetPath already excludes empty, rooted, dot and parent components. This pure
-        // calculation never asks the filesystem which components or links currently exist.
-        let components = u64::try_from(path.as_str().bytes().filter(|byte| *byte == b'/').count())
-            .ok()
-            .and_then(|separators| separators.checked_add(1))
-            .ok_or(AssetOpenWorkError::Overflow)?;
-        cap_primitives::fs::open_work_bound(bytes, components)
-            .and_then(NonZeroU64::new)
-            .ok_or(AssetOpenWorkError::Unbounded)
     }
 
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
@@ -365,30 +357,143 @@ mod tests {
     }
 
     #[test]
-    fn open_work_bound_does_not_observe_namespace_mutations() {
-        let root = TempRoot::new("work-bound");
+    fn cloned_capabilities_observe_namespace_changes() {
+        let root = TempRoot::new("namespace-changes");
         let io = FileSystemAssetIo::from_capability(
             NativeDirectoryCapability::open_ambient(root.path()).expect("open capability"),
         );
         let path = AssetPath::new("nested/asset.bin").expect("valid path");
-        let bound = io
-            .open_work_bound(&path)
-            .expect("native open has an envelope");
-        assert!(bound.get() > path.as_str().len() as u64);
-        assert_eq!(io.clone().open_work_bound(&path), Ok(bound));
+        let observer = io.clone();
         assert!(io.open(&path).is_err());
 
-        fs::create_dir(root.path().join("nested")).expect("create parent after query");
+        fs::create_dir(root.path().join("nested"))
+            .expect("create parent after capability acquisition");
         fs::write(root.path().join("nested/asset.bin"), b"payload").expect("create asset");
-        assert_eq!(io.open_work_bound(&path), Ok(bound));
-        assert_eq!(
-            read_all(io.open(&path).expect("quoted path opens")),
-            b"payload"
-        );
+        let opened = observer.open(&path).expect("new path opens through clone");
+        assert!(opened.matches_identity(&io.authority_domain(), &path));
+        assert_eq!(read_all(opened), b"payload");
         fs::remove_file(root.path().join("nested/asset.bin")).expect("remove asset");
         fs::create_dir(root.path().join("nested/asset.bin")).expect("replace with directory");
-        assert_eq!(io.open_work_bound(&path), Ok(bound));
-        assert!(io.open(&path).is_err());
+        assert!(observer.open(&path).is_err());
+    }
+
+    #[test]
+    fn facade_reads_twenty_three_native_pngs_under_default_limits() {
+        use baozi::{Importer, MemoryAssetIo};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const CHILD_ENV: &str = "BAOZI_NATIVE_OBJ_23_TEXTURES_CHILD";
+        const TEST_NAME: &str =
+            "fs::tests::facade_reads_twenty_three_native_pngs_under_default_limits";
+        const COMPLETED: &str = "native OBJ: 23 PNGs, 25 opens, shared-role cache verified";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let output = std::process::Command::new(
+                std::env::current_exe().expect("native test executable"),
+            )
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .env(CHILD_ENV, "1")
+            .output()
+            .expect("run the native OBJ regression in a fresh process");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains(COMPLETED),
+                "native OBJ child failed or did not execute the case: {}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        // One opaque red pixel, with complete PNG chunks and checksums.
+        const PNG: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99,
+            0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+
+        struct CountingIo<'a> {
+            inner: &'a dyn AssetIo,
+            opens: AtomicUsize,
+        }
+
+        impl AssetIo for CountingIo<'_> {
+            fn authority_domain(&self) -> AuthorityDomain {
+                self.inner.authority_domain()
+            }
+
+            fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
+                self.opens.fetch_add(1, Ordering::Relaxed);
+                self.inner.open(path)
+            }
+        }
+
+        let root = TempRoot::new("obj-23-textures");
+        let memory = MemoryAssetIo::new();
+        fs::create_dir(root.path().join("textures")).expect("create texture directory");
+        let mut obj =
+            String::from("mtllib palette.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\n");
+        let mut mtl = String::new();
+        for index in 0..23 {
+            obj.push_str(&format!("usemtl material-{index}\nf 1/1 2/2 3/3\n"));
+            mtl.push_str(&format!(
+                "newmtl material-{index}\nKd 1 0 0\nmap_Kd textures/{index}.png\nmap_Ks textures/{index}.png\n"
+            ));
+            let path = format!("textures/{index}.png");
+            fs::write(root.path().join(&path), PNG).expect("write a real PNG texture");
+            memory
+                .try_insert(AssetPath::new(path).unwrap(), Arc::from(PNG))
+                .expect("insert memory control texture");
+        }
+        for (path, bytes) in [
+            ("model.obj", obj.as_bytes()),
+            ("palette.mtl", mtl.as_bytes()),
+        ] {
+            fs::write(root.path().join(path), bytes).expect("write native model or library");
+            memory
+                .try_insert(AssetPath::new(path).unwrap(), Arc::from(bytes))
+                .expect("insert memory control model or library");
+        }
+
+        let native = FileSystemAssetIo::from_capability(
+            NativeDirectoryCapability::open_ambient(root.path()).expect("open native asset root"),
+        );
+        let importer = Importer::new().expect("freeze the facade's built-in OBJ registry");
+        for backend in [&native as &dyn AssetIo, &memory as &dyn AssetIo] {
+            let counted = CountingIo {
+                inner: backend,
+                opens: AtomicUsize::new(0),
+            };
+            let report = importer
+                .read_asset(&counted, AssetPath::new("model.obj").unwrap())
+                .expect("23 native PNGs and the memory control fit default import limits");
+            assert_eq!(report.format().id().as_str(), "org.baozi.obj");
+            assert!(report.diagnostics().is_empty());
+            assert!(report.loss_evidence().is_empty());
+            assert!(report.optional_dependency_evidence().is_empty());
+            let scene = report.scene();
+            assert_eq!(scene.mesh_count(), 1);
+            assert_eq!(scene.primitive_count(), 23);
+            assert_eq!(scene.material_count(), 23);
+            assert_eq!(scene.material_binding_count(), 46);
+            assert_eq!(scene.image_count(), 23);
+            for mesh in scene.meshes() {
+                for primitive in mesh.primitives() {
+                    assert_eq!(primitive.vertex_count(), 3);
+                    assert_eq!(primitive.face_count(), 1);
+                }
+            }
+            for image in scene.images() {
+                assert_eq!(image.encoded_bytes(), PNG);
+            }
+            assert_eq!(
+                counted.opens.load(Ordering::Relaxed),
+                25,
+                "primary + library + 23 images; repeated roles reuse acquired image snapshots"
+            );
+        }
+        println!("{COMPLETED}");
     }
 
     #[test]
@@ -977,7 +1082,6 @@ mod tests {
                 read_all(io.open(&AssetPath::new("ordinary.bin").unwrap()).unwrap()),
                 b"inside bytes"
             );
-            assert!(io.open_work_bound(&path).is_ok());
             assert!(
                 io.open(&path).is_err(),
                 "volume GUID mount escaped the retained root"

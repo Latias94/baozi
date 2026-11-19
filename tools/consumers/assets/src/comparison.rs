@@ -94,6 +94,7 @@ impl Default for Options {
 #[derive(Debug)]
 pub struct Draw {
     pub topology: TopologyKind,
+    /// Authored position width; endpoint eligibility checks every selected source field.
     pub source_scalar_bytes: usize,
     pub positions: Vec<[f64; 3]>,
     pub normals: Option<Vec<[f64; 3]>>,
@@ -207,11 +208,8 @@ fn measure_inner(
     let (mut scene, evidence) = report.into_parts();
     let import_work = evidence.resource_usage().consumed_work();
     *phase = "observe";
-    let scalar_bytes = if options.stage == Stage::Pipeline {
-        None
-    } else {
-        Some(source_width(&scene)?)
-    };
+    // Freeze the selected authored lane before preparation can add generated fields.
+    let scalar_bytes = source_width(&scene, options.fields)?;
     let mut prepare_ns = 0;
     if options.stage != Stage::Import {
         *phase = "prepare";
@@ -234,18 +232,13 @@ fn measure_inner(
         None
     };
     *phase = "observe";
-    let (observation, output_bytes, stage_ns, scalar_bytes) = if options.stage == Stage::Pipeline {
+    let (observation, output_bytes, stage_ns) = if options.stage == Stage::Pipeline {
         drop((scene, evidence, request, importer, io));
         let stage_ns = pipeline_started.elapsed().as_nanos();
         let output = output
             .as_ref()
             .ok_or("pipeline must retain selected output")?;
-        (
-            observe_output(output)?,
-            Some(output.bytes()),
-            stage_ns,
-            uniform_width(output.draws.iter().map(|draw| Ok(draw.source_scalar_bytes)))?,
-        )
+        (observe_output(output)?, Some(output.bytes()), stage_ns)
     } else {
         let observation = if let Some(output) = &output {
             observe_output(output)?
@@ -260,12 +253,7 @@ fn measure_inner(
             Stage::Extract => extract_ns,
             Stage::Pipeline => unreachable!("handled above"),
         };
-        (
-            observation,
-            bytes,
-            stage_ns,
-            scalar_bytes.ok_or("missing source scalar observation")?,
-        )
+        (observation, bytes, stage_ns)
     };
     // Keep the preloaded source alive through exactly the same endpoints as the C++ worker.
     std::hint::black_box(&preload);
@@ -324,24 +312,26 @@ pub fn failure(error: &(dyn std::error::Error + 'static), options: Options) -> V
         "stage_ns": null, "observation": null, "output": null, "failure_stage": phase, "diagnostic": error.to_string()})
 }
 
-fn source_width(scene: &ValidatedScene) -> Result<usize> {
+fn source_width(scene: &ValidatedScene, fields: Fields) -> Result<usize> {
     uniform_width(
         scene
             .meshes()
             .flat_map(|mesh| mesh.primitives())
-            .map(position_width),
+            .map(|primitive| {
+                let reader = DrawReader::new(primitive, fields)?;
+                reader.check_fields(true)?;
+                uniform_width(
+                    std::iter::once(reader.source_data()?)
+                        .chain(
+                            [reader.normal.as_ref(), reader.uv.as_ref()]
+                                .into_iter()
+                                .flatten()
+                                .map(|attribute| attribute.data()),
+                        )
+                        .map(DrawReader::source_scalar_bytes),
+                )
+            }),
     )
-}
-
-fn position_width(primitive: PrimitiveRef<'_>) -> Result<usize> {
-    let position = primitive
-        .attribute(AttributeSemanticRef::Position, AttributeDomain::Vertex)
-        .ok_or(Unsupported("missing vertex positions"))?;
-    match position.data() {
-        AttributeData::DenseF32 { .. } | AttributeData::SparseF32 { .. } => Ok(4),
-        AttributeData::DenseF64 { .. } | AttributeData::SparseF64 { .. } => Ok(8),
-        _ => Err(Unsupported("nonfloating positions").into()),
-    }
 }
 
 fn uniform_width(widths: impl IntoIterator<Item = Result<usize>>) -> Result<usize> {
@@ -445,7 +435,7 @@ impl<'scene> DrawReader<'scene> {
         match data {
             AttributeData::DenseF32 { .. } | AttributeData::SparseF32 { .. } => Ok(4),
             AttributeData::DenseF64 { .. } | AttributeData::SparseF64 { .. } => Ok(8),
-            _ => Err(Unsupported("nonfloating positions").into()),
+            _ => Err(Unsupported("selected source field has nonfloating scalars").into()),
         }
     }
 
@@ -1161,6 +1151,29 @@ mod reader_adoption_tests {
         for (actual, expected) in actual.iter().zip(expected) {
             assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
         }
+    }
+
+    #[test]
+    fn source_width_checks_selected_dense_sparse_and_default_fields() -> Result<()> {
+        for fixture in [
+            StreamFixture::Dense,
+            StreamFixture::Sparse,
+            StreamFixture::Defaults,
+        ] {
+            let scene = stream_scene(fixture)?;
+            assert_eq!(source_width(&scene, Fields::Position)?, 8);
+            for fields in [Fields::PositionNormal, Fields::PositionNormalUv0] {
+                if matches!(fixture, StreamFixture::Dense) {
+                    assert_eq!(source_width(&scene, fields)?, 8);
+                } else {
+                    assert_eq!(
+                        source_width(&scene, fields).unwrap_err().to_string(),
+                        "mixed source widths need a distinct comparison lane",
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

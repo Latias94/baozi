@@ -1075,6 +1075,62 @@ fn tangent_w_accepts_only_the_two_normalized_signs() -> TestResult<()> {
 }
 
 #[test]
+fn aligned_packed_short_vertex_elements_do_not_require_an_explicit_stride() -> TestResult<()> {
+    for case in [
+        BASE_CASES[10],
+        BASE_CASES[11],
+        BASE_CASES[14],
+        BASE_CASES[15],
+        BASE_CASES[17],
+    ] {
+        assert_eq!(case.3.len(), case.6);
+        let (mut document, binary) = fixture(case, false);
+        document["bufferViews"][4]
+            .as_object_mut()
+            .unwrap()
+            .remove("byteStride");
+        let (report, diagnostics) = import_assets(
+            SOURCE,
+            [(SOURCE, serde_json::to_vec(&document)?), (BINARY, binary)],
+            sidecar_options(),
+        )?;
+        assert!(diagnostics.is_empty());
+        let primitive = report
+            .scene()
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap();
+        let semantic = if case.0 == "TANGENT" {
+            AttributeSemanticRef::Tangent
+        } else {
+            AttributeSemanticRef::Texcoord(0)
+        };
+        let attribute = primitive
+            .attribute(semantic, AttributeDomain::Vertex)
+            .unwrap();
+        for vertex in 0..3 {
+            let Some(AttributeElement::F32(value)) = attribute.element(vertex) else {
+                panic!("F32 vertex tuple");
+            };
+            assert_eq!(
+                value
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>(),
+                case.5
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn short_component_stride_alignment_and_ranges_are_checked_before_io() -> TestResult<()> {
     for (stride, accessor_offset, view_offset, view_length) in [
         (None, 0, 144, 96),

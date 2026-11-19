@@ -697,14 +697,11 @@ fn binary_geometry_budget_denial_precedes_all_numerical_source_reads() {
     vertices.max_vertices = 3 * batch;
     let mut attributes = ResourceLimits::default();
     attributes.max_total_vertex_attribute_cells = 4 * batch;
-    let mut records = ResourceLimits::default();
-    records.max_records = batch;
 
     for (dimension, limit, next_row, limits) in [
         (ImportDimension::Faces, batch, 1, faces),
         (ImportDimension::Vertices, 3 * batch, 3, vertices),
         (ImportDimension::AttributeCells, 4 * batch, 4, attributes),
-        (ImportDimension::Records, batch, 1, records),
     ] {
         let plan = import_plan_with_limits(limits);
         let source = AssetPath::new("binary-budget-prefix.stl").unwrap();

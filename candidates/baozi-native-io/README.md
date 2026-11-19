@@ -9,10 +9,11 @@ for public `Importer::read_asset` integration tests.
 Native filesystem support remains `CandidateUnregistered`, with no
 release-registered targets. Moving the implementation does not qualify a target
 or change its dependency admission status.
-Import sessions admit the adapter's positive `open_work_bound` through `WorkUnits` before
-primary and fresh dependency opens. This is a conservative billing envelope for path processing,
-bounded manual link expansion and backend retry actions; it does not measure exact syscalls,
-kernel iterations, RSS or wall time. Platform qualification remains separate.
+Import sessions limit attempted opens, logical paths and acquired bytes, and
+observe each backend invocation as one work action. The adapter enforces finite
+manual link expansion, target lengths and retry counts independently. Internal
+resolution work is not priced through the parser budget. Platform qualification
+remains separate.
 
 ## Runtime targets
 
@@ -31,8 +32,9 @@ The native dependency baseline uses `baozi-cap-std`, `baozi-cap-primitives` and
 optional `baozi-cap-fs-ext`, each at `0.1.0`, with `rustix` at `1.1.4`. These are
 Baozi-maintained packages from upstream 4.0.3. Their ordinary path-plus-exact-version
 edges retain one backend identity without any consumer-root `[patch]` section.
-The primitives package supplies fixed-buffer manual link reads and the checked
-work envelope; the upper packages retain their upstream production Rust source.
+The primitives package supplies fixed-buffer manual link reads, resolver limits
+and an explicit read-only asset admission flag; the upper packages retain their
+upstream production Rust source.
 Each package's `PATCHES.md` preserves its original archive provenance and changes
 ([primitives](vendor/cap-primitives/PATCHES.md),
 [standard library](vendor/cap-std/PATCHES.md),
@@ -55,7 +57,6 @@ use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
 let capability = NativeDirectoryCapability::open_ambient("assets")?;
 let io = FileSystemAssetIo::from_capability(capability);
 let path = AssetPath::new("models/mesh.obj")?;
-let work_bound = io.open_work_bound(&path)?;
 let mut opened = io.open(&path)?;
 let mut buffer = [0_u8; 1024];
 let bytes_read = opened.read_chunk(&mut buffer)?;
@@ -64,22 +65,25 @@ let bytes_read = opened.read_chunk(&mut buffer)?;
 
 Applications can pass this adapter and a logical `AssetPath` to
 `baozi::Importer::read_asset`. Request options and import policy remain owned by
-the caller and import layer. Import performs work admission automatically; a
-direct trait caller owns admission of its declared `work_bound`.
+the caller and import layer. Import admits one observed action per backend call;
+direct trait callers own their open-count, byte and cancellation policies.
 
 The manual resolver permits at most 40 successful link expansions on Linux and
 macOS or 63 on Windows. Each returned target is limited to 4096 Unix bytes or
 Windows UTF-16 units before component expansion. Unix uses a single 4097-byte
 sentinel buffer read; Windows opens the reparse object relative to its retained
 parent and validates one fixed-buffer response. Native Linux fast-path link
-resolution remains an OS action; its four attempts and a complete manual
-fallback are included in the work envelope. These are adapter limits, not
-system-wide link policies.
-The complete worst-case envelope is billed for every normal open return, even
-when a short fast path succeeds. It therefore consumes substantially more of
-`max_work_units` than memory IO, and a dependency-heavy native import can reach
-that caller-owned limit before `max_open_assets`. Size the work budget for the
-declared bounds; unused hypothetical backend steps are not measured or refunded.
+resolution remains an OS action, with at most four attempts before the manual
+fallback. These are adapter limits, not system-wide link policies or guarantees
+about kernel iterations, syscall latency, RSS or wall time. `max_open_assets`
+caps repeated attempts, including failed opens; it provides a coarser cumulative
+bound than the retired backend pricing formula.
+
+Before opening the root, `NativeDirectoryCapability::open_ambient` checks the
+primitives package's `READ_ONLY_ASSET_OPEN_SUPPORTED` flag. A backend built with
+`racy_asserts`, or an unreviewed platform path, returns
+`RootCapability` / `CapabilityUnavailable` before filesystem access. The exact
+runtime target gates above remain in force.
 
 The native directory owner keeps its handle private. Clones share the retained
 directory and authority identity; repository capture uses that same owner.
@@ -115,7 +119,9 @@ other platforms' behavior. Preserve negative-target compile checks separately
 from FreeBSD dependency auditing.
 
 Tests retain the existing race, same-handle, held-child, symlink, nonblocking,
-reparse, and repository controls. Windows tests require Python, actual junction
+reparse, and repository controls. A process regression imports an OBJ, MTL and
+23 real PNG files through facade defaults, compares the memory control, and
+requires 25 opens despite repeated image roles. Windows tests require Python, actual junction
 and unknown-tag reparse fixtures, and permission to create file symlinks. The
 Python fixtures are embedded from `src/fs/tests/windows_reparse.py` and
 `windows_volume.py`; fixture failures are test failures, not skips. The volume

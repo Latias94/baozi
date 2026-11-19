@@ -1,8 +1,9 @@
 mod common;
 
+use baozi_core::{SceneValidationDomain, SceneValidationError, SceneValidationLimit};
 use baozi_import::{
-    MetadataOwnerRef, MetadataValueRef, SourceObjectKind, SourceObjectLocatorRef,
-    StructuralSourceObjectLocator, ValidatedScene,
+    ImportCause, MetadataOwnerRef, MetadataValueRef, ScopeAbortCause, SourceObjectKind,
+    SourceObjectLocatorRef, StructuralSourceObjectLocator, ValidatedScene,
 };
 use common::{
     GltfTestOptions, TestResult, expected_error, glb_with_json, import_assets,
@@ -330,6 +331,131 @@ fn shared_animation_sampler_and_channel_target_keep_source_ownership() -> TestRe
 }
 
 #[test]
+fn metadata_entry_limits_follow_actual_selected_output() -> TestResult<()> {
+    for (json, count) in [
+        (
+            r#"{"asset":{"version":"2.0"},"vendor":[{},[],{"a":0,"a":1}]}"#,
+            0,
+        ),
+        (
+            r#"{"asset":{"version":"2.0","extras":null},"extras":{}}"#,
+            2,
+        ),
+        (
+            r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[]},{"nodes":[0],"extras":0}],"nodes":[{"extras":true}]}"#,
+            0,
+        ),
+    ] {
+        for is_glb in [false, true] {
+            let bytes = if is_glb {
+                glb_with_json(json.as_bytes())
+            } else {
+                json.as_bytes().to_vec()
+            };
+            let mut options = GltfTestOptions::memory();
+            options.limits.max_metadata_entries = count;
+            let (report, diagnostics) = import_assets(
+                "metadata-count.gltf",
+                [("metadata-count.gltf", bytes.clone())],
+                options.clone(),
+            )?;
+            assert!(diagnostics.is_empty());
+            assert!(report.loss_evidence().is_empty());
+            assert_eq!(report.scene().metadata_count(), count);
+            assert!(report.resources().requests().next().is_none());
+
+            if count == 0 {
+                continue;
+            }
+            for limit in [0, count - 1] {
+                options.limits.max_metadata_entries = limit;
+                let (result, diagnostics) = import_assets_result(
+                    "metadata-count.gltf",
+                    [("metadata-count.gltf", bytes.clone())],
+                    options.clone(),
+                )?;
+                assert!(diagnostics.is_empty());
+                let failure = expected_error(result)?;
+                assert!(matches!(failure.cause(), ImportCause::Scope(abort)
+                    if matches!(abort.cause(), ScopeAbortCause::ResourceLimit {
+                        resource: "max_metadata_entries", limit: actual,
+                    } if *actual == limit as u64)));
+                assert!(failure.scene_validation_error().is_none());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn metadata_entry_limit_includes_source_names_in_the_complete_batch() -> TestResult<()> {
+    let json = br#"{
+        "asset":{"version":"2.0"},
+        "nodes":[{"camera":0},{"camera":1}],
+        "cameras":[
+            {"type":"perspective","name":"First","perspective":{"yfov":1,"znear":0.1}},
+            {"type":"perspective","name":"Second","perspective":{"yfov":1,"znear":0.1}}
+        ]
+    }"#;
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_metadata_entries = 2;
+    let (report, diagnostics) = import_assets(
+        "source-name-count.gltf",
+        [("source-name-count.gltf", json.to_vec())],
+        options.clone(),
+    )?;
+    assert!(diagnostics.is_empty());
+    assert_eq!(report.scene().metadata_count(), 2);
+    assert!(report.scene().metadata_entries().all(|entry| {
+        entry.key() == "org.baozi.gltf:source-name"
+            && matches!(entry.value(), MetadataValueRef::String("First" | "Second"))
+    }));
+    for limit in [0, 1] {
+        options.limits.max_metadata_entries = limit;
+        let (result, diagnostics) = import_assets_result(
+            "source-name-count.gltf",
+            [("source-name-count.gltf", json.to_vec())],
+            options.clone(),
+        )?;
+        assert!(diagnostics.is_empty());
+        let failure = expected_error(result)?;
+        assert_eq!(
+            failure.scene_validation_error(),
+            Some(&SceneValidationError::LimitExceeded {
+                domain: SceneValidationDomain::Scene,
+                limit: SceneValidationLimit::MetadataEntries,
+                actual: 2,
+                maximum: limit as u64,
+            })
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn selected_extras_entry_limit_fails_before_any_dependency_reference() -> TestResult<()> {
+    let mut document: serde_json::Value = serde_json::from_slice(&common::triangle_gltf())?;
+    document["asset"]["extras"] = serde_json::json!(null);
+    document["extras"] = serde_json::json!({});
+    let bytes = serde_json::to_vec(&document)?;
+    for limit in [0, 1] {
+        let mut options = GltfTestOptions::memory();
+        options.limits.max_metadata_entries = limit;
+        let (result, diagnostics) =
+            import_assets_result("mapping.gltf", [("mapping.gltf", bytes.clone())], options)?;
+        assert!(diagnostics.is_empty());
+        let failure = expected_error(result)?;
+        assert!(matches!(failure.cause(), ImportCause::Scope(abort)
+            if matches!(abort.cause(), ScopeAbortCause::ResourceLimit {
+                resource: "max_metadata_entries", limit: actual,
+            } if *actual == limit as u64)));
+        assert!(failure.source_scope_record().is_none());
+        assert!(failure.scene_validation_error().is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn metadata_bytes_admit_the_exact_boundary_and_reject_one_byte_over() -> TestResult<()> {
     // This limit also caps other canonical strings. Let the byte payload dominate the
     // identity and operation strings so the exact boundary isolates metadata admission.
@@ -355,14 +481,24 @@ fn metadata_bytes_admit_the_exact_boundary_and_reject_one_byte_over() -> TestRes
 fn oversized_selected_extras_fail_before_any_dependency_reference() -> TestResult<()> {
     let mut document: serde_json::Value = serde_json::from_slice(&common::triangle_gltf())?;
     document["asset"]["extras"] = serde_json::json!({"large":"x".repeat(1024)});
-    let mut options = GltfTestOptions::memory();
-    options.limits.max_canonical_string_bytes = 512;
-    let (result, _) = import_assets_result(
-        "mapping.gltf",
-        [("mapping.gltf", serde_json::to_vec(&document)?)],
-        options,
-    )?;
-    let error = expected_error(result)?;
-    common::assert_resource_limit(&error, "max_canonical_string_bytes");
+    for resource in ["max_string_bytes", "max_canonical_string_bytes"] {
+        let mut options = GltfTestOptions::memory();
+        match resource {
+            "max_string_bytes" => {
+                options.limits.max_string_bytes = "org.baozi.gltf:asset-extras".len() - 1;
+            }
+            "max_canonical_string_bytes" => options.limits.max_canonical_string_bytes = 512,
+            _ => unreachable!(),
+        }
+        let (result, diagnostics) = import_assets_result(
+            "mapping.gltf",
+            [("mapping.gltf", serde_json::to_vec(&document)?)],
+            options,
+        )?;
+        assert!(diagnostics.is_empty());
+        let error = expected_error(result)?;
+        common::assert_resource_limit(&error, resource);
+        assert!(error.source_scope_record().is_none());
+    }
     Ok(())
 }

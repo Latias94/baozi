@@ -7,6 +7,7 @@ use super::{NormalOrientation, Selection, TangentPolicy, TrianglePreparationOpti
 use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
 use crate::{
     ExistingNormals, ExistingTangents, NormalMode, PostProcessCause, SceneEditCompileError,
+    TangentNormalSelection,
 };
 use baozi_core::__scene_integration::integration::{
     SceneGeometryReplacement, SceneTriangleOrigins,
@@ -36,6 +37,7 @@ pub(super) struct BoundPrimitive<'scene> {
 pub(super) struct SpatialBindings<'scene> {
     positions: Option<AttributeRef<'scene>>,
     selected_normal: Option<AttributeRef<'scene>>,
+    selected_normal_count: usize,
     normal_count: usize,
     tangent_count: usize,
     normal_wide: bool,
@@ -56,9 +58,23 @@ impl<'scene> SpatialBindings<'scene> {
             AttributeSemanticRef::Normal => {
                 self.normal_count += 1;
                 self.normal_wide |= is_wide(attribute);
-                if matches!(options.tangents, TangentPolicy::Generate(t) if t.normal_domain == attribute.domain())
-                {
-                    self.selected_normal = Some(attribute);
+                if let TangentPolicy::Generate(t) = options.tangents {
+                    let selected = match t.normal_selection {
+                        TangentNormalSelection::Domain(domain) => domain == attribute.domain(),
+                        TangentNormalSelection::UniquePerPrimitive => {
+                            matches!(
+                                attribute.domain(),
+                                AttributeDomain::Vertex
+                                    | AttributeDomain::Corner
+                                    | AttributeDomain::Face
+                            ) && attribute.lanes() == 3
+                                && floating(attribute)
+                        }
+                    };
+                    if selected {
+                        self.selected_normal_count += 1;
+                        self.selected_normal = Some(attribute);
+                    }
                 }
             }
             AttributeSemanticRef::Tangent => {
@@ -96,6 +112,30 @@ pub(super) struct PreparedPrimitive {
     pub uv_domain: AttributeDomain,
 }
 
+/// Selected targets stay compact; only changed primitives retain payloads and remap backing.
+pub(super) struct PreparedSelection {
+    pub changed: ScratchVec<PreparedPrimitive>,
+    pub targets: ScratchVec<PrimitiveId>,
+}
+
+impl PreparedSelection {
+    pub(super) fn replacements(
+        &mut self,
+    ) -> impl ExactSizeIterator<Item = SceneGeometryReplacement<'_>> {
+        let mut changed = self.changed.values_mut().iter_mut().peekable();
+        self.targets.values().iter().map(move |&target| {
+            if changed.peek().is_some_and(|row| row.target == target) {
+                changed
+                    .next()
+                    .expect("checked changed target")
+                    .take_replacement()
+            } else {
+                SceneGeometryReplacement::new(target)
+            }
+        })
+    }
+}
+
 impl PreparedPrimitive {
     pub(super) fn take_replacement(&mut self) -> SceneGeometryReplacement<'_> {
         SceneGeometryReplacement {
@@ -112,19 +152,6 @@ impl PreparedPrimitive {
             uv_domain: self.uv_domain,
         }
     }
-
-    fn unchanged(target: PrimitiveId) -> Self {
-        Self {
-            target,
-            origins: None,
-            normals: None,
-            tangents: None,
-            remove_tangents: false,
-            normal_domain: AttributeDomain::Corner,
-            uv_set: 0,
-            uv_domain: AttributeDomain::Vertex,
-        }
-    }
 }
 
 pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
@@ -133,7 +160,7 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
     selection: Selection<'_>,
     options: TrianglePreparationOptions,
     operation: &mut ActiveRuntime<'_>,
-) -> Result<ScratchVec<PreparedPrimitive>, PostProcessCause> {
+) -> Result<PreparedSelection, PostProcessCause> {
     let super::lean::Discovery {
         first,
         mut selected,
@@ -141,7 +168,7 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
     } = discovery;
     // This is the first storage admission: the host-covered Vec keeps its original backing.
     selected.adopt(operation)?;
-    let mut output: Option<ScratchVec<PreparedPrimitive>> = None;
+    let mut output: Option<PreparedSelection> = None;
     let mut first = Some(first);
     loop {
         let BoundPrimitive {
@@ -173,11 +200,7 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
                 && options.tangents == TangentPolicy::Preserve
         {
             if let Some(output) = &mut output {
-                run_unit(operation, || {
-                    output
-                        .values_mut()
-                        .push(PreparedPrimitive::unchanged(target))
-                })?;
+                run_unit(operation, || output.targets.values_mut().push(target))?;
             }
             continue;
         }
@@ -195,17 +218,14 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
         // Only actual replacements require Position and dependency qualification.
         if topology == TopologyKind::TriangleList && !spatial.changes(options) {
             if let Some(output) = &mut output {
-                run_unit(operation, || {
-                    output
-                        .values_mut()
-                        .push(PreparedPrimitive::unchanged(target))
-                })?;
+                run_unit(operation, || output.targets.values_mut().push(target))?;
             }
             continue;
         }
         let SpatialBindings {
             positions,
             selected_normal,
+            selected_normal_count,
             normal_count,
             tangent_count,
             normal_wide,
@@ -367,11 +387,17 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
             normals.orient(reverse, operation)?;
         }
         let normal_domain = normals.as_ref().map_or_else(
-            || tangent_options.map_or(AttributeDomain::Corner, |t| t.normal_domain),
+            || selected_normal.map_or(AttributeDomain::Corner, |normal| normal.domain()),
             |normals| normals.domain(),
         );
         let tangents = if generate_tangent {
             let t = tangent_options.expect("requested tangents");
+            if normals.is_none() && selected_normal_count > 1 {
+                return Err(PostProcessCause::AmbiguousNormalField {
+                    primitive: target,
+                    count: selected_normal_count,
+                });
+            }
             if !matches!(
                 t.uv_domain,
                 AttributeDomain::Vertex | AttributeDomain::Corner
@@ -405,7 +431,10 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
                 tangent_wide,
                 operation,
             )?;
-            Some(crate::tangents::input::generate(source, operation)?)
+            Some(
+                crate::tangents::input::generate(source, operation)
+                    .map_err(|cause| tangent_source_error(cause, target, origins.as_ref()))?,
+            )
         } else {
             None
         };
@@ -425,21 +454,25 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
             empty => {
                 #[cfg(test)]
                 super::cleanup_tests::before_prepared_output(operation, &prepared, &selected)?;
-                let mut output = ScratchVec::new(operation, selected.len())?;
+                let mut output = PreparedSelection {
+                    changed: ScratchVec::new(operation, 0)?,
+                    targets: ScratchVec::new(operation, selected.len())?,
+                };
                 let mut previous = selected.prefix(first_index);
                 while let Some(target) = previous.next(operation)? {
-                    run_unit(operation, || {
-                        output
-                            .values_mut()
-                            .push(PreparedPrimitive::unchanged(target))
-                    })?;
+                    run_unit(operation, || output.targets.values_mut().push(target))?;
                     #[cfg(test)]
-                    super::cleanup_tests::prepared_prefix_ready(operation, &prepared, &output)?;
+                    super::cleanup_tests::prepared_prefix_ready(
+                        operation,
+                        &prepared,
+                        &output.targets,
+                    )?;
                 }
                 empty.insert(output)
             }
         };
-        run_unit(operation, || output.values_mut().push(prepared))?;
+        output.changed.push(operation, prepared)?;
+        run_unit(operation, || output.targets.values_mut().push(target))?;
     }
     Ok(output.expect("discovery retained the first actual replacement"))
 }
@@ -453,6 +486,35 @@ fn floating(a: AttributeRef<'_>) -> bool {
             | AttributeData::SparseF64 { .. }
     )
 }
+
+fn tangent_source_error(
+    cause: PostProcessCause,
+    primitive: PrimitiveId,
+    origins: Option<&crate::triangulate::input::Origins>,
+) -> PostProcessCause {
+    let (origins, issue) = match (origins, cause) {
+        (Some(origins), PostProcessCause::Tangent(issue)) => (origins, issue),
+        (_, cause) => return cause,
+    };
+    let output_corner = match &issue {
+        crate::TangentIssue::ZeroNormal { corner }
+        | crate::TangentIssue::DegenerateFrame { corner }
+        | crate::TangentIssue::NonFiniteInput { corner }
+        | crate::TangentIssue::InvalidOutput { corner }
+        | crate::TangentIssue::Numerical { corner, .. } => *corner,
+        _ => return PostProcessCause::Tangent(issue),
+    };
+    match origins.triangles.values().get(output_corner / 3) {
+        Some(triangle) => PostProcessCause::TangentCorner {
+            primitive,
+            source_corner: triangle[output_corner % 3] as usize,
+            output_corner,
+            issue,
+        },
+        None => PostProcessCause::Tangent(issue),
+    }
+}
+
 fn is_wide(a: AttributeRef<'_>) -> bool {
     matches!(
         a.data(),

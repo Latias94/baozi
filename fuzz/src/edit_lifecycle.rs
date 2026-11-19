@@ -479,13 +479,13 @@ fn import_limits() -> ResourceLimits {
     limits.max_work_units = 1_000_000;
     limits.max_decoded_utf8_bytes = MAX_ASSET_BYTES as u64;
     limits.max_line_index_bytes = 64 * 1024;
-    limits.max_tokens = 8_192;
     limits.max_path_length = 256;
     limits.max_string_bytes = 256;
     limits.max_canonical_string_bytes = 8 * 1024;
     limits.max_line_bytes = 1024;
     limits.max_token_bytes = 256;
-    limits.max_records = 1024;
+    limits.max_metadata_entries = 1024;
+    limits.max_lights = 1024;
     limits.max_meshes = 4;
     limits.max_primitives = 8;
     limits.max_vertices = 128;

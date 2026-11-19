@@ -71,8 +71,8 @@ fn textured_box_generated_tangents_survive_reflection_and_scene_destruction() ->
     assert!(effects.reverses_triangle_winding());
     let asset = ApplicationAsset::from_scene(&scene)?;
     drop(scene);
-    assert_eq!(asset.draws.len(), 1);
-    let draw = &asset.draws[0];
+    assert_eq!(asset.draws().len(), 1);
+    let draw = &asset.draws()[0];
     assert_eq!(draw.vertices.len(), 24);
     assert_eq!(draw.indices.len(), before.len());
     for (corner, &index) in draw.indices.iter().enumerate() {

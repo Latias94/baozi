@@ -479,7 +479,7 @@ fn import_plan_freezes_config_sorted_overrides_and_registry_contents() {
 
     let defaults = ResourceLimits::default();
     let mut preset_limits = ResourceLimitsOverlay::default();
-    preset_limits.max_tokens = Some(7);
+    preset_limits.max_metadata_entries = Some(7);
     let preset = ImportRequestLayer::new(
         ImportConfigOverlay::default()
             .with_resource_limits(preset_limits)
@@ -492,7 +492,7 @@ fn import_plan_freezes_config_sorted_overrides_and_registry_contents() {
     .unwrap();
 
     let mut caller_limits = ResourceLimitsOverlay::default();
-    caller_limits.max_tokens = Some(defaults.max_tokens);
+    caller_limits.max_metadata_entries = Some(defaults.max_metadata_entries);
     let caller = ImportRequestLayer::new(
         ImportConfigOverlay::default()
             .with_resource_limits(caller_limits)
@@ -511,8 +511,8 @@ fn import_plan_freezes_config_sorted_overrides_and_registry_contents() {
 
     assert_eq!(compiled.config(), &request.resolved_config());
     assert_eq!(
-        compiled.config().resource_limits().max_tokens,
-        defaults.max_tokens
+        compiled.config().resource_limits().max_metadata_entries,
+        defaults.max_metadata_entries
     );
     assert_eq!(
         compiled

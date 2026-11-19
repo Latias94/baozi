@@ -6,9 +6,10 @@ use baozi_import::{
     ResourceLimits,
 };
 use common::{
-    TestResult, ascii_triangle, assert_resource_limit, expected_error, expected_ply_failure,
-    expected_report, import_bytes_result, import_bytes_result_with_loss_policy, ply_string_detail,
-    ply_unsigned_detail, scene_snapshot, snapshot_line, snapshot_line_containing,
+    TestResult, ascii_triangle, assert_resource_limit, assert_scope_resource_limit, expected_error,
+    expected_ply_failure, expected_report, import_bytes_result,
+    import_bytes_result_with_loss_policy, ply_string_detail, ply_unsigned_detail, scene_snapshot,
+    snapshot_line, snapshot_line_containing,
 };
 
 fn memory_limits() -> ResourceLimits {
@@ -554,31 +555,56 @@ end_header
 
 #[test]
 fn binary_unknown_element_without_properties_is_rejected_before_rows() -> TestResult<()> {
-    let mut bytes = b"ply
-format binary_little_endian 1.0
-element metadata 4294967295
-element vertex 1
-property float x
-property float y
-property float z
-end_header
-"
-    .to_vec();
-    for value in [0.0f32, 0.0, 0.0] {
-        bytes.extend_from_slice(&value.to_le_bytes());
+    for encoding in ["binary_little_endian", "binary_big_endian"] {
+        for count in [1_u32, u32::MAX] {
+            let mut bytes = format!(
+                "ply\nformat {encoding} 1.0\nelement metadata {count}\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n"
+            )
+            .into_bytes();
+            bytes.extend_from_slice(&[0; 12]);
+            let result = import_bytes_result("zero-width-records.ply", &bytes, memory_limits())?;
+            let error = expected_error(result)?;
+
+            assert!(error.diagnostics().is_empty());
+            let envelope = expected_ply_failure(&error, PlyFailureCode::InvalidSchema);
+            assert_eq!(
+                ply_string_detail(envelope, "context"),
+                Some("zero-width-binary-element")
+            );
+            assert_eq!(envelope.details().len(), 2);
+        }
     }
+    Ok(())
+}
 
-    let result = import_bytes_result("zero-width-records.ply", &bytes, memory_limits())?;
-    let error = expected_error(result)?;
-    let diagnostics = error.diagnostics();
+#[test]
+fn binary_zero_count_element_without_properties_preserves_following_payload() -> TestResult<()> {
+    for encoding in ["binary_little_endian", "binary_big_endian"] {
+        let mut bytes = format!(
+            "ply\nformat {encoding} 1.0\nelement metadata 0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n"
+        )
+        .into_bytes();
+        for value in [1.0_f32, 2.0, 3.0] {
+            bytes.extend_from_slice(&if encoding == "binary_big_endian" {
+                value.to_be_bytes()
+            } else {
+                value.to_le_bytes()
+            });
+        }
+        let report = expected_report(import_bytes_result(
+            "binary-zero-count-element.ply",
+            &bytes,
+            memory_limits(),
+        )?)?;
+        assert!(report.diagnostics().is_empty());
+        assert!(report.loss_evidence().is_empty());
+        let snapshot = scene_snapshot(&report)?;
 
-    assert!(diagnostics.is_empty());
-    let envelope = expected_ply_failure(&error, PlyFailureCode::InvalidSchema);
-    assert_eq!(
-        ply_string_detail(envelope, "context"),
-        Some("zero-width-binary-element")
-    );
-    assert_eq!(envelope.details().len(), 2);
+        assert!(
+            snapshot_line(&snapshot, "attribute[0]")
+                .contains("values(present,total=3)=[0x3f800000,0x40000000,0x40400000]")
+        );
+    }
     Ok(())
 }
 
@@ -610,39 +636,52 @@ end_header
 }
 
 #[test]
-fn aggregate_binary_record_limit_is_checked_before_body_iteration() -> TestResult<()> {
-    let mut bytes = b"ply
-format binary_little_endian 1.0
-element metadata 2
-property uchar first
-element metadata_extra 1
-property uchar second
-element vertex 1
-property float x
-property float y
-property float z
-end_header
-"
-    .to_vec();
-    bytes.extend_from_slice(&[1, 2, 3]);
-    for value in [0.0f32, 0.0, 0.0] {
-        bytes.extend_from_slice(&value.to_le_bytes());
+fn binary_element_payload_size_overflow_is_rejected_before_rows() -> TestResult<()> {
+    for encoding in ["binary_little_endian", "binary_big_endian"] {
+        let bytes = format!(
+            "ply\nformat {encoding} 1.0\nelement metadata {}\nproperty ushort value\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n",
+            usize::MAX / 2 + 1
+        );
+        let result = import_bytes_result(
+            "binary-element-size-overflow.ply",
+            bytes.as_bytes(),
+            memory_limits(),
+        )?;
+        let error = expected_error(result)?;
+
+        assert!(error.diagnostics().is_empty());
+        assert_scope_resource_limit(&error, "ply-binary-payload-bytes", bytes.len() as u64);
     }
-    let mut limits = memory_limits();
-    limits.max_records = 3;
-
-    let result = import_bytes_result("record-limit.ply", &bytes, limits)?;
-    let error = expected_error(result)?;
-    let diagnostics = error.diagnostics();
-
-    assert!(diagnostics.is_empty());
-    assert_resource_limit(&error, "max_records");
     Ok(())
 }
 
 #[test]
-fn aggregate_ascii_record_limit_is_checked_before_body_iteration() -> TestResult<()> {
-    let bytes = b"ply
+fn large_binary_element_counts_are_bounded_by_minimum_payload() -> TestResult<()> {
+    for encoding in ["binary_little_endian", "binary_big_endian"] {
+        let bytes = format!(
+            "ply\nformat {encoding} 1.0\nelement metadata {}\nproperty uchar value\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n",
+            usize::MAX / 2
+        );
+        let result = import_bytes_result(
+            "binary-missing-element-payload.ply",
+            bytes.as_bytes(),
+            memory_limits(),
+        )?;
+        let error = expected_error(result)?;
+
+        assert!(error.diagnostics().is_empty());
+        let envelope = expected_ply_failure(&error, PlyFailureCode::TruncatedPayload);
+        assert_eq!(
+            ply_unsigned_detail(envelope, "byte_offset"),
+            Some(bytes.len() as u64)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn ascii_zero_property_rows_require_one_physical_record_each() -> TestResult<()> {
+    const HEADER: &str = "ply
 format ascii 1.0
 element metadata 2
 element vertex 1
@@ -651,20 +690,39 @@ property float y
 property float z
 end_header
 ";
-    let mut limits = memory_limits();
-    limits.max_records = 2;
+    for available_rows in 0..2 {
+        let bytes = format!("{HEADER}{}", "\n".repeat(available_rows));
+        let result = import_bytes_result_with_loss_policy(
+            "ascii-missing-zero-property-row.ply",
+            bytes.as_bytes(),
+            memory_limits(),
+            LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss),
+        )?;
+        let error = expected_error(result)?;
 
-    let result = import_bytes_result("ascii-record-limit.ply", bytes, limits)?;
-    let error = expected_error(result)?;
-    let diagnostics = error.diagnostics();
-
-    assert!(diagnostics.is_empty());
-    assert_resource_limit(&error, "max_records");
+        let envelope = expected_ply_failure(&error, PlyFailureCode::TruncatedPayload);
+        assert_eq!(
+            ply_string_detail(envelope, "context"),
+            Some("ascii-element-row")
+        );
+        assert_eq!(
+            ply_unsigned_detail(envelope, "byte_offset"),
+            Some(bytes.len() as u64)
+        );
+        assert_eq!(
+            error
+                .diagnostics()
+                .iter()
+                .filter(|diagnostic| diagnostic_has_code(diagnostic, "ply.element_ignored"))
+                .count(),
+            1
+        );
+    }
     Ok(())
 }
 
 #[test]
-fn exact_ascii_record_budget_allows_zero_property_rows_and_advances_lines() -> TestResult<()> {
+fn ascii_zero_property_rows_advance_physical_lines() -> TestResult<()> {
     let bytes = b"ply
 format ascii 1.0
 element metadata 2
@@ -677,13 +735,10 @@ end_header
 
 1 2 3
 ";
-    let mut limits = memory_limits();
-    limits.max_records = 3;
-
     let scene = import_bytes_result_with_loss_policy(
-        "ascii-record-exact.ply",
+        "ascii-zero-property-rows.ply",
         bytes,
-        limits,
+        memory_limits(),
         LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss),
     )?;
     let report = expected_report(scene)?;
@@ -714,7 +769,7 @@ end_header
 }
 
 #[test]
-fn exact_binary_record_budget_is_allowed() -> TestResult<()> {
+fn binary_unknown_element_rows_advance_payload_before_vertices() -> TestResult<()> {
     let mut bytes = b"ply
 format binary_little_endian 1.0
 element metadata 1
@@ -730,13 +785,10 @@ end_header
     for value in [1.0f32, 2.0, 3.0] {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
-    let mut limits = memory_limits();
-    limits.max_records = 2;
-
     let scene = import_bytes_result_with_loss_policy(
-        "binary-record-exact.ply",
+        "binary-unknown-element-rows.ply",
         &bytes,
-        limits,
+        memory_limits(),
         LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss),
     )?;
     let report = expected_report(scene)?;
@@ -759,17 +811,35 @@ end_header
 }
 
 #[test]
-fn declared_record_sum_overflow_is_rejected_before_payload_processing() -> TestResult<()> {
+fn ascii_large_declared_counts_reach_actual_payload_truncation() -> TestResult<()> {
     let bytes = format!(
-        "ply\nformat ascii 1.0\nelement metadata {}\nproperty uchar value\nelement metadata_extra 1\nproperty uchar value\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n",
+        "ply\nformat ascii 1.0\nelement metadata {}\nproperty uchar value\nelement metadata_extra 1\nproperty uchar value\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n7\n",
         usize::MAX
     );
-    let mut limits = memory_limits();
-    limits.max_records = usize::MAX;
-
-    let result = import_bytes_result("record-overflow.ply", bytes.as_bytes(), limits)?;
+    let result = import_bytes_result_with_loss_policy(
+        "ascii-large-declared-counts.ply",
+        bytes.as_bytes(),
+        memory_limits(),
+        LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss),
+    )?;
     let error = expected_error(result)?;
-    assert_resource_limit(&error, "max_records");
+    let envelope = expected_ply_failure(&error, PlyFailureCode::TruncatedPayload);
+    assert_eq!(
+        ply_string_detail(envelope, "context"),
+        Some("ascii-element-row")
+    );
+    assert_eq!(
+        ply_unsigned_detail(envelope, "byte_offset"),
+        Some(bytes.len() as u64)
+    );
+    assert_eq!(
+        error
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic_has_code(diagnostic, "ply.element_ignored"))
+            .count(),
+        1
+    );
     Ok(())
 }
 

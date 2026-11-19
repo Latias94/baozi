@@ -14,11 +14,10 @@ use baozi_import::{
     TextProfile, TextSourceEncoding,
 };
 use baozi_io::{
-    AssetIo, AssetLength, AssetOpenError, AssetOpenWorkError, AssetPath, AssetReadError,
-    AssetReader, AuthorityDomain, OpenedAsset,
+    AssetIo, AssetLength, AssetOpenError, AssetPath, AssetReadError, AssetReader, AuthorityDomain,
+    OpenedAsset,
 };
 use baozi_operation::CounterClass;
-use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -122,16 +121,10 @@ fn descriptor(encoding: FormatEncoding, profile: Option<TextProfile>) -> FormatD
     builder.build().expect("test descriptor must be valid")
 }
 
-fn text_profile(hard_caps: [u64; 5], allow_recovery: bool) -> TextProfile {
+fn text_profile(hard_caps: [u64; 4], allow_recovery: bool) -> TextProfile {
     let builder = TextProfile::builder(
-        TextHardCaps::new(
-            hard_caps[0],
-            hard_caps[1],
-            hard_caps[2],
-            hard_caps[3],
-            hard_caps[4],
-        )
-        .expect("positive text hard caps must be valid"),
+        TextHardCaps::new(hard_caps[0], hard_caps[1], hard_caps[2], hard_caps[3])
+            .expect("positive text hard caps must be valid"),
     )
     .source_encodings([TextSourceEncoding::Utf8])
     .bom_policy(TextBomPolicy::Forbidden)
@@ -276,7 +269,7 @@ fn binary_descriptor_cannot_record_text_recovery() {
 
 #[test]
 fn reject_only_text_profile_cannot_record_replacement_recovery() {
-    let profile = text_profile([1024, 1024, 1024, 1024, 1024], false);
+    let profile = text_profile([1024, 1024, 1024, 1024], false);
     let (importer, parse_calls, _) = ContractImporter::new(
         descriptor(FormatEncoding::Text, Some(profile)),
         ParserBehavior::Recover,
@@ -314,7 +307,7 @@ fn declared_replacement_recovery_still_requires_both_common_policies() {
             ImportLossDisposition::RejectedByLossPolicy,
         ),
     ] {
-        let profile = text_profile([1024, 1024, 1024, 1024, 1024], true);
+        let profile = text_profile([1024, 1024, 1024, 1024], true);
         let (importer, parse_calls, _) = ContractImporter::new(
             descriptor(FormatEncoding::Text, Some(profile)),
             ParserBehavior::Recover,
@@ -364,30 +357,28 @@ fn declared_replacement_recovery_still_requires_both_common_policies() {
     }
 }
 
-fn limits_with_text_caps(caps: [u64; 5]) -> ResourceLimits {
+fn limits_with_text_caps(caps: [u64; 4]) -> ResourceLimits {
     let mut limits = ResourceLimits::default();
     limits.max_primary_asset_bytes = caps[0];
     limits.max_decoded_utf8_bytes = caps[1];
     limits.max_line_index_bytes = caps[2];
-    limits.max_tokens = caps[3];
-    limits.max_canonical_string_bytes = caps[4] as usize;
+    limits.max_canonical_string_bytes = caps[3] as usize;
     limits
 }
 
-fn assert_text_limits(limits: &ResourceLimits, expected: [u64; 5]) {
+fn assert_text_limits(limits: &ResourceLimits, expected: [u64; 4]) {
     assert_eq!(limits.max_primary_asset_bytes, expected[0]);
     assert_eq!(limits.max_decoded_utf8_bytes, expected[1]);
     assert_eq!(limits.max_line_index_bytes, expected[2]);
-    assert_eq!(limits.max_tokens, expected[3]);
-    assert_eq!(limits.max_canonical_string_bytes, expected[4] as usize);
+    assert_eq!(limits.max_canonical_string_bytes, expected[3] as usize);
 }
 
 #[test]
 fn selected_text_profile_freezes_per_dimension_minima_without_raising_request_limits() {
-    let profile_caps = [64, 80, 96, 112, 128];
+    let profile_caps = [64, 80, 96, 128];
     for (request_caps, expected_caps) in [
-        ([128, 40, 192, 56, 256], [64, 40, 96, 56, 128]),
-        ([32, 40, 48, 56, 60], [32, 40, 48, 56, 60]),
+        ([128, 40, 192, 256], [64, 40, 96, 128]),
+        ([32, 40, 48, 60], [32, 40, 48, 60]),
     ] {
         let profile = text_profile(profile_caps, false);
         let (importer, parse_calls, captured_limits) = ContractImporter::new(
@@ -425,7 +416,7 @@ fn selected_text_profile_freezes_per_dimension_minima_without_raising_request_li
 
 #[test]
 fn primary_bytes_over_text_profile_raw_cap_fail_before_parser_entry() {
-    let profile = text_profile([5, 64, 64, 64, 64], false);
+    let profile = text_profile([5, 64, 64, 64], false);
     let (importer, parse_calls, _) = ContractImporter::new(
         descriptor(FormatEncoding::Text, Some(profile)),
         ParserBehavior::Succeed,
@@ -497,11 +488,6 @@ impl AssetIo for BackendCappedIo {
         self.domain.clone()
     }
 
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        // One identity comparison, one path clone, and fixed shared-reader/cap setup.
-        Ok(NonZeroU64::new(2 * path.as_str().len() as u64 + 16).expect("bounded fixture work"))
-    }
-
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
         assert_eq!(path, &self.source);
         let opened = if self.shared {
@@ -538,7 +524,7 @@ fn successful_primary_bind_freezes_backend_hard_cap_into_parse_scope_limits() {
         assert!(PROFILE_RAW_CAP < REQUEST_RAW_CAP);
     }
 
-    let profile = text_profile([PROFILE_RAW_CAP, 1024, 1024, 1024, 1024], false);
+    let profile = text_profile([PROFILE_RAW_CAP, 1024, 1024, 1024], false);
     let (importer, parse_calls, captured_limits) = ContractImporter::new(
         descriptor(FormatEncoding::Text, Some(profile)),
         ParserBehavior::Succeed,
@@ -588,7 +574,7 @@ fn successful_primary_bind_freezes_backend_hard_cap_into_parse_scope_limits() {
 
 #[test]
 fn lower_backend_hard_cap_wins_on_primary_open_before_read_or_parse() {
-    let profile = text_profile([64, 64, 64, 64, 64], false);
+    let profile = text_profile([64, 64, 64, 64], false);
     let (importer, parse_calls, _) = ContractImporter::new(
         descriptor(FormatEncoding::Text, Some(profile)),
         ParserBehavior::Succeed,
@@ -649,7 +635,7 @@ fn selected_raw_cap_uses_verified_bytes_instead_of_unused_read_allowance() {
             (None, false),
             (Some(AssetLength::Exact(byte_count)), true),
         ] {
-            let profile = text_profile([PROFILE_CAP, 4096, 4096, 4096, 4096], false);
+            let profile = text_profile([PROFILE_CAP, 4096, 4096, 4096], false);
             let (importer, parse_calls, captured_limits) = ContractImporter::new(
                 descriptor(FormatEncoding::Text, Some(profile)),
                 ParserBehavior::Succeed,

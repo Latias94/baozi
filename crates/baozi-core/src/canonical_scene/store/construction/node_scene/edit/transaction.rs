@@ -8,9 +8,9 @@ mod space;
 mod tangents_tests;
 
 pub use publication::*;
+pub(in crate::canonical_scene::store) use selected::SceneGeometryPlanScratch;
 pub use selected::{
-    GeometryFieldEffects, SceneGeometryPlanScratch, SceneGeometryPlanStorage,
-    SceneGeometryReplacement, SceneTriangleOrigins,
+    GeometryFieldEffects, SceneGeometryPlanStorage, SceneGeometryReplacement, SceneTriangleOrigins,
 };
 use space::ResolvedSceneSpaceConversion;
 pub use space::SceneSpaceConversionIssue;
@@ -299,21 +299,24 @@ where
             .with_action_execution(|execution| body(input, execution))
     }
 
-    /// Builds owned tables and evidence from a short borrow of the prepared selection.
-    pub fn build_geometry<'build, 'input: 'build>(
-        &'build mut self,
-        scratch: SceneGeometryPlanScratch<'build, 'input>,
+    /// Consumes the selection and verifies its actual reservation belongs to this operation.
+    /// A selection with no effective changes returns `None`, retaining the source generation.
+    pub fn build_geometry(
+        &mut self,
+        mut selection: SceneGeometryPlanStorage<'_, O, D>,
         limits: SceneValidationLimits,
         evidence_dimension: usize,
-    ) -> Result<SceneGeometryEditCandidate, SceneEditRejection<D>>
-    where
-        'scene: 'build,
-    {
-        let input: &'build ValidatedScene = self.input;
+    ) -> Result<Option<SceneGeometryEditCandidate>, SceneEditRejection<D>> {
+        let input = &*self.input;
+        let (reservation, scratch) = selection.build_parts();
         let built = self.operation.with_output_execution(|semantic| {
+            semantic.validate_live_owner(reservation)?;
             semantic.tighten_remaining_work(limits.max_work())?;
             materialize_geometry(input, scratch, semantic)
         })?;
+        let Some(built) = built else {
+            return Ok(None);
+        };
         let remaps = if built.plan.remap_counts().0 == 0 {
             None
         } else {
@@ -321,7 +324,7 @@ where
                 evidence::build_selection_remaps(execution, &built.plan, evidence_dimension)
             })?)
         };
-        Ok(SceneGeometryEditCandidate {
+        Ok(Some(SceneGeometryEditCandidate {
             changes: built.changes,
             origin: built.origin,
             evidence: evidence::SelectionEvidenceDraft {
@@ -329,7 +332,7 @@ where
                 facts: built.facts,
                 remaps,
             },
-        })
+        }))
     }
 
     /// Resolves and builds against the stored Scene; an identity request retains every owner.
@@ -384,7 +387,7 @@ fn materialize_geometry<'build, 'input: 'build, O, PP, U, D>(
     input: &'build ValidatedScene,
     scratch: SceneGeometryPlanScratch<'build, 'input>,
     semantic: &mut StoreOutputExecution<'_, O, PP, U, D>,
-) -> Result<BuiltGeometryEdit<'build, 'input>, SceneEditRejection<D>>
+) -> Result<Option<BuiltGeometryEdit<'build, 'input>>, SceneEditRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -392,6 +395,9 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let mut pending = selected::plan(input, scratch, semantic)?;
+    if pending.geometry.reconstructed_primitive_count() == 0 {
+        return Ok(None);
+    }
     let before_retention = semantic.consumed_work()?;
     let changes = semantic.with_output_storage(|storage| {
         super::graph::construct_selected_edit(storage, &mut pending)
@@ -405,13 +411,13 @@ where
         reconstruction_work_items,
     )
     .ok_or_else(SceneEditRejection::construction_invariant)?;
-    Ok(BuiltGeometryEdit {
+    Ok(Some(BuiltGeometryEdit {
         changes,
         origin: semantic.origin(),
         facts,
         plan,
         source_generation: input.generation(),
-    })
+    }))
 }
 
 impl<D> From<StoreWorkError<D>> for SceneEditRejection<D> {

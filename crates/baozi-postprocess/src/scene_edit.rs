@@ -92,13 +92,12 @@ type EditResult<E> = Result<EditTerminal<E>, EditFailure>;
 )]
 pub(crate) fn build_changed(
     transaction: &mut DirectEditTransaction<'_>,
-    mut data: PreparedEdit<'_>,
-) -> Result<SceneGeometryEditCandidate, SceneEditRejection<PostProcessDimension>> {
+    data: PreparedEdit<'_>,
+) -> Result<Option<SceneGeometryEditCandidate>, SceneEditRejection<PostProcessDimension>> {
     #[cfg(test)]
     cleanup_tests::record(Event::BuildStarted);
     let dimension = PostProcessDimension::OutcomeEvidence as usize;
-    let candidate = transaction.build_geometry(data.selection.scratch(), data.limits, dimension);
-    drop(data);
+    let candidate = transaction.build_geometry(data.selection, data.limits, dimension);
     #[cfg(test)]
     cleanup_tests::record(Event::PreparedEditDropped);
     candidate
@@ -596,7 +595,7 @@ mod error_tests {
         ));
         let mut invocation_error = None;
         let result = finish_changed(
-            candidate,
+            candidate.map(|candidate| candidate.expect("the topology edit changes geometry")),
             transaction,
             &mut invocation_error,
             |transaction, candidate| transaction.complete_geometry(candidate, final_progress()),

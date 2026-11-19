@@ -19,9 +19,9 @@ use baozi_import::{
     TextLexicalMode, TextNewline, TextProfile, TextSourceEncoding, TrustedExtensionBoundary,
 };
 use baozi_io::{
-    AssetIo, AssetLength, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetOpenWorkError,
-    AssetPath, AssetReadContractViolation, AssetReadError, AssetReadErrorKind, AssetReader,
-    AuthorityDomain, ImmutableMemoryAssetIo, MemoryAssetIo, OpenedAsset,
+    AssetIo, AssetLength, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetPath,
+    AssetReadContractViolation, AssetReadError, AssetReadErrorKind, AssetReader, AuthorityDomain,
+    ImmutableMemoryAssetIo, MemoryAssetIo, OpenedAsset,
 };
 use baozi_operation::{
     CancellationOrigin, CancellationToken, ControlCause, LedgerCause, ProgressDecision,
@@ -32,7 +32,6 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::io::Cursor;
-use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -290,7 +289,6 @@ struct OpaquePanickingImporter {
 #[derive(Debug, Clone, Copy)]
 enum OpaqueAssetIoPanicBoundary {
     Authority,
-    WorkBound,
     Open,
     Read,
 }
@@ -339,16 +337,6 @@ impl AssetIo for OpaquePanickingAssetIo {
             });
         }
         self.domain.clone()
-    }
-
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        if matches!(self.boundary, OpaqueAssetIoPanicBoundary::WorkBound) {
-            std::panic::panic_any(PanickingDropPayload {
-                drops: Arc::clone(&self.payload_drops),
-            });
-        }
-        // One identity comparison/clone and fixed reader construction on a returning open.
-        Ok(NonZeroU64::new(2 * path.as_str().len() as u64 + 16).expect("bounded fixture work"))
     }
 
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
@@ -1289,11 +1277,6 @@ impl AssetIo for SequencedIo {
         self.domain.clone()
     }
 
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        // Keys and version tables are frozen before shared use; selecting a version is constant work.
-        fixture_table_open_work_bound(path, self.assets.len())
-    }
-
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
         let index = self.opens.fetch_add(1, Ordering::AcqRel);
         let versions = self.assets.get(path).ok_or_else(|| {
@@ -1362,11 +1345,6 @@ impl AssetIo for PartialDependencyReadIo {
         self.domain.clone()
     }
 
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        // Two path comparisons, one clone, and fixed counters/reader setup for either version.
-        Ok(NonZeroU64::new(3 * path.as_str().len() as u64 + 16).expect("bounded fixture work"))
-    }
-
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
         self.opens.fetch_add(1, Ordering::AcqRel);
         if path == &self.primary {
@@ -1428,11 +1406,6 @@ impl AssetIo for ContractViolatingDependencyIo {
         self.domain.clone()
     }
 
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        // Two path comparisons, one clone, and fixed counter/reader setup, even for the bad reader.
-        Ok(NonZeroU64::new(3 * path.as_str().len() as u64 + 16).expect("bounded fixture work"))
-    }
-
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
         self.opens.fetch_add(1, Ordering::AcqRel);
         if path == &self.primary {
@@ -1482,11 +1455,6 @@ impl AssetIo for SingleAuthorityQueryIo {
         self.domain.clone()
     }
 
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        // The frozen key count bounds lookup without querying authority or preparing a reader.
-        fixture_table_open_work_bound(path, self.assets.len())
-    }
-
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
         self.opens.fetch_add(1, Ordering::AcqRel);
         let bytes = self.assets.get(path).cloned().ok_or_else(|| {
@@ -1499,23 +1467,6 @@ impl AssetIo for SingleAuthorityQueryIo {
             Some(AssetLength::Exact(bytes.len() as u64)),
         ))
     }
-}
-
-fn fixture_table_open_work_bound(
-    path: &AssetPath,
-    entries: usize,
-) -> Result<NonZeroU64, AssetOpenWorkError> {
-    // Conservatively visit every frozen key once, then clone the requested path. Eight
-    // fixed units cover the counter, version selection, Arc clones, and reader construction.
-    let comparisons_and_clone = u64::try_from(entries)
-        .ok()
-        .and_then(|count| count.checked_add(1))
-        .ok_or(AssetOpenWorkError::Overflow)?;
-    (path.as_str().len() as u64 + 1)
-        .checked_mul(comparisons_and_clone)
-        .and_then(|weight| weight.checked_add(8))
-        .and_then(NonZeroU64::new)
-        .ok_or(AssetOpenWorkError::Overflow)
 }
 
 struct RecordingReader {
@@ -1572,11 +1523,6 @@ impl VariableLengthIo {
 impl AssetIo for VariableLengthIo {
     fn authority_domain(&self) -> AuthorityDomain {
         self.domain.clone()
-    }
-
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        // One path comparison/clone and fixed shared-reader setup, independent of payload length.
-        Ok(NonZeroU64::new(2 * path.as_str().len() as u64 + 16).expect("bounded fixture work"))
     }
 
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
@@ -2443,7 +2389,9 @@ fn optional_failure_is_cached_once_but_retains_each_logical_reference() {
         DependencyRequirement::Optional,
         DependencyBehavior::OptionalTwice,
     );
-    let request = lossy_request_for(importer);
+    let mut limits = ResourceLimits::default();
+    limits.max_resource_graph_nodes = 2;
+    let request = lossy_request_for_with_limits(importer, limits);
     let io = SequencedIo::new(source.clone(), [Arc::from(&b"primary"[..])]);
 
     let report = read_asset(&request, &io, source, ImportOperationControl::default()).unwrap();
@@ -3451,7 +3399,6 @@ fn structured_diagnostic_text_profile() -> TextProfile {
             512 * 1024 * 1024,
             512 * 1024 * 1024,
             64 * 1024 * 1024,
-            1_000_000_000,
             64 * 1024 * 1024,
         )
         .expect("static structured-diagnostic text hard caps must be valid"),
@@ -3942,10 +3889,6 @@ fn asset_io_panics_do_not_run_untrusted_payload_destructors() {
         (
             OpaqueAssetIoPanicBoundary::Authority,
             "primary-authority-panicked",
-        ),
-        (
-            OpaqueAssetIoPanicBoundary::WorkBound,
-            "primary-open-work-panicked",
         ),
         (OpaqueAssetIoPanicBoundary::Open, "primary-open-panicked"),
         (OpaqueAssetIoPanicBoundary::Read, "asset-read-panicked"),

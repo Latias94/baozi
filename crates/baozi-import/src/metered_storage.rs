@@ -3,7 +3,9 @@ use crate::error::ScopeAbortCause;
 use crate::scope::ImportStorageClass;
 use crate::store::ImportStoreReservation;
 use baozi_core::OrderedMap;
-use baozi_operation::{CapacityPlan, CapacityPlanError, ReplacementCapacityPlan};
+use baozi_operation::{
+    CapacityPlan, CapacityPlanError, GrowableCapacityPlan, ReplacementCapacityPlan,
+};
 use std::cell::RefCell;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
@@ -459,6 +461,69 @@ impl<T> Drop for AccountedVec<T> {
     }
 }
 
+impl AccountedVec<u8> {
+    /// Grows one unique acquisition allocation. A failed acquisition consumes the whole owner;
+    /// no cache row or reusable source buffer needs a separately allocated replacement.
+    pub(crate) fn grow_snapshot(
+        mut self,
+        required: usize,
+        exec: &mut crate::store::ImportRootExecution<'_, '_>,
+        dimension: crate::ImportDimension,
+    ) -> Result<Self, ScopeAbortCause> {
+        const RESOURCE: &str = "asset-snapshot";
+        if required <= self.values.capacity() {
+            return Ok(self);
+        }
+        let plan = GrowableCapacityPlan::for_type::<u8>(
+            self.values.len(),
+            self.values.capacity(),
+            required,
+        )
+        .map_err(|cause| capacity_plan_cause(RESOURCE, cause))?;
+        let envelope = plan.envelope_capacity() as u64;
+        exec.poll()
+            .map_err(|cause| cause.into_scope_abort_cause())?;
+        match &mut self.capacity {
+            Some(reservation) => exec
+                .resize(reservation, envelope)
+                .map_err(|cause| cause.into_scope_abort_cause())?,
+            None => {
+                self.capacity = Some(
+                    exec.reserve(dimension, envelope)
+                        .map_err(|cause| cause.into_scope_abort_cause())?,
+                )
+            }
+        }
+        if fail_next_allocation() {
+            return Err(ScopeAbortCause::Allocation { resource: RESOURCE });
+        }
+        self.values
+            .try_reserve_exact(plan.allocator_additional())
+            .map_err(|_| ScopeAbortCause::Allocation { resource: RESOURCE })?;
+        if fail_next_qualification() {
+            return Err(capacity_plan_cause(
+                RESOURCE,
+                CapacityPlanError::CapacityEnvelopeViolated {
+                    policy_revision: baozi_operation::CAPACITY_POLICY_REVISION,
+                    desired_capacity: plan.desired_capacity(),
+                    envelope_capacity: plan.envelope_capacity(),
+                    actual_capacity: self.values.capacity(),
+                },
+            ));
+        }
+        plan.finish(self.values.len(), self.values.capacity())
+            .map_err(|cause| capacity_plan_cause(RESOURCE, cause))?;
+        exec.resize(
+            self.capacity
+                .as_mut()
+                .expect("snapshot capacity is admitted"),
+            self.values.capacity() as u64,
+        )
+        .map_err(|cause| cause.into_scope_abort_cause())?;
+        Ok(self)
+    }
+}
+
 impl<T> AccountedVecCandidate<'_, T> {
     /// Atomically replaces the owner without allocator or ledger entry.
     pub(crate) fn commit(mut self) {
@@ -651,6 +716,79 @@ mod tests {
         body(&mut store);
         let after = ImportDimension::ALL.map(|dimension| store.live_bytes(dimension));
         assert_eq!(after, baseline);
+    }
+
+    #[test]
+    fn unique_snapshot_growth_discards_its_owner_on_allocation_or_capacity_failure() {
+        for qualification in [false, true] {
+            with_store_body(|store| {
+                store
+                    .owner
+                    .with_root_execution(|exec| {
+                        let baseline = exec
+                            .dimension_state(ImportDimension::PrimaryBytes)?
+                            .live_bytes();
+                        let mut bytes = AccountedVec::new()
+                            .grow_snapshot(64, exec, ImportDimension::PrimaryBytes)
+                            .unwrap();
+                        bytes.try_extend_from_slice_reserved(&[7; 64]).unwrap();
+                        if qualification {
+                            FAIL_NEXT_QUALIFICATION.with(|fault| fault.set(true));
+                        } else {
+                            FAIL_NEXT_ALLOCATION.with(|fault| fault.set(true));
+                        }
+                        let failure = bytes
+                            .grow_snapshot(128, exec, ImportDimension::PrimaryBytes)
+                            .unwrap_err();
+                        assert!(matches!(
+                            failure,
+                            ScopeAbortCause::Allocation {
+                                resource: "asset-snapshot"
+                            } | ScopeAbortCause::CapacityEnvelope {
+                                resource: "asset-snapshot",
+                                ..
+                            }
+                        ));
+                        assert_eq!(
+                            exec.dimension_state(ImportDimension::PrimaryBytes)?
+                                .live_bytes(),
+                            baseline
+                        );
+                        Ok::<_, ImportStoreHostError>(())
+                    })
+                    .unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn empty_hinted_stream_never_attempts_a_speculative_payload_allocation() {
+        with_store_body(|store| {
+            store
+                .owner
+                .with_root_execution(|exec| {
+                    let opened = baozi_io::OpenedAsset::new(
+                        baozi_io::AuthorityDomain::new(),
+                        baozi_io::AssetPath::new("empty.bin").unwrap(),
+                        std::io::Cursor::new(Vec::<u8>::new()),
+                        Some(baozi_io::AssetLength::Hint(1024 * 1024)),
+                    );
+                    FAIL_NEXT_ALLOCATION.with(|fault| fault.set(true));
+                    let snapshot = crate::scope::read_opened_asset(
+                        exec,
+                        crate::asset_open::OpenedAssetOwner::new(opened),
+                        crate::ImportProgressPhase::AcquirePrimary,
+                        ImportDimension::PrimaryBytes,
+                        2 * 1024 * 1024,
+                        2 * 1024 * 1024,
+                    )
+                    .unwrap();
+                    assert_eq!(snapshot.capacity_bytes(), 0);
+                    assert!(FAIL_NEXT_ALLOCATION.with(|fault| fault.replace(false)));
+                    Ok::<_, ImportStoreHostError>(())
+                })
+                .unwrap();
+        });
     }
 
     struct DropProbe<'a> {

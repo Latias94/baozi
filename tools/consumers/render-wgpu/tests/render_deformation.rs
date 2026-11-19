@@ -32,11 +32,12 @@ fn morph_lit_and_normal_map_readback_uses_evaluated_world_frame() {
     asset.mesh_morph_weights[0] = vec![0.0];
     let normal = 1.0 / 2.0f32.sqrt();
     // Position deltas are z=y, so weight one yields plane z=y and N=(0,-1,1)/sqrt(2).
-    asset.draws[0].morphs = vec![
+    let mut draws = asset.take_draws();
+    draws[0].morphs = vec![
         MorphStream {
             target: 0,
             semantic: MorphDeltaSemantic::Position,
-            values: asset.draws[0]
+            values: draws[0]
                 .vertices
                 .iter()
                 .map(|v| [0.0, 0.0, v.position[1] as f32])
@@ -48,11 +49,12 @@ fn morph_lit_and_normal_map_readback_uses_evaluated_world_frame() {
             values: vec![[0.0, -normal, normal - 1.0]; 3],
         },
     ];
-    asset.draws[0].uv_streams = vec![UvStream {
+    draws[0].uv_streams = vec![UvStream {
         set: 1,
         domain: AttributeDomain::Vertex,
         values: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
     }];
+    asset.replace_draws(draws).unwrap();
     let texture = common::image(&mut asset, &[128, 128, 255, 255], 1, 1);
     asset.materials[0].bindings.push(common::binding(
         TextureRole::Normal,
@@ -99,7 +101,7 @@ fn morph_lit_and_normal_map_readback_uses_evaluated_world_frame() {
                 assert!((actual - expected).abs() < 1e-12);
             }
         }
-        for (source, world) in asset.draws[0]
+        for (source, world) in asset.draws()[0]
             .vertices
             .iter()
             .zip(&evaluation.draws[0].world_positions)

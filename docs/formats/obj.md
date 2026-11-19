@@ -18,7 +18,7 @@
 | --- | --- | --- | --- |
 | Geometry | Supported | Imports ordered `p`, `l`, and `f` geometry, RGB/RGBA vertex colors, independent Corner-domain UV/normal indices, and negative indices without duplicating shared positions. | `geometry.rs`, `mixed_primitives.rs`, `vertex_colors.rs` |
 | Hierarchy and transforms | Partial | Each populated source object owns one logical mesh, node, and placement. Ordered primitive partitions retain material/topology/channel changes; groups remain descriptive metadata. OBJ has no general transform stack. | `object_identity.rs`, `mixed_primitives.rs` |
-| Materials | Partial | Loads `newmtl`, `Kd`, `d`, `Tr`, `Ke`, `Ns`, `Ni`, `illum`, and typed legacy RGB `Ka`/`Ks`; retains source metadata and replaces duplicate materials as complete definitions. | `materials.rs`, `mtl_semantics.rs` |
+| Materials | Partial | Loads `newmtl`, `Kd`, `d`, `Tr`, `Ke`, `Ns`, `Ni`, `illum`, and typed legacy RGB `Ka`/`Ks`; searches libraries in listed order and replaces duplicate definitions within one library as complete definitions. | `materials.rs`, `mtl_semantics.rs`, `material_sources.rs` |
 | Textures and sidecars | Partial | Resolves `mtllib` and the finite `map_Kd`, `map_Ks`, `map_d`, `bump`/`map_bump` set through the declaring MTL origin; retains role, UV transform, sampler, and scalar height strength. Bindings can share one encoded image without pixel decoding. | `texture_roles.rs`, `material_sources.rs`, `materials.rs`, `mtl_semantics.rs` |
 | Cameras and lights | Unsupported | OBJ/MTL support does not expose camera or light data. | not applicable |
 | Animation | Unsupported | OBJ has no animation model in this importer slice. | not applicable |
@@ -28,7 +28,7 @@
 | Compression or containers | Unsupported | Raw `.obj` and sidecar `.mtl` assets only; archives are outside this crate. | not applicable |
 | Coordinate and unit metadata | ParsedLossy | OBJ is imported as-authored. Baozi does not infer units, axis conventions, or winding changes in raw import. | docs/model conventions |
 | Malformed input diagnostics | Supported | Structural geometry and strict text failures are fatal. Declared format warnings and explicitly authorized optional-dependency unavailability produce bounded diagnostics. | `malformed.rs`, `limits.rs`, `text_recovery.rs` |
-| Resource limits | Supported | Enforces primary and dependency bytes, decoded/index/token/string bytes, vertices, faces, meshes, diagnostics, recovery attempts, and loss-evidence caps. | `limits.rs`, `text_recovery.rs` |
+| Resource limits | Supported | Enforces primary and dependency bytes, decoded/index/canonical-string bytes, individual line/token/string lengths, source work, actual output quantities, storage, diagnostics, recovery attempts, and loss-evidence caps. | `limits.rs`, `text_recovery.rs` |
 
 Status values: `Supported`, `Partial`, `ParsedLossy`, `IgnoredWithDiagnostic`, `Unsupported`, `Unknown`.
 
@@ -52,7 +52,8 @@ Status values: `Supported`, `Partial`, `ParsedLossy`, `IgnoredWithDiagnostic`, `
 - Attribute projection: positions are compacted per primitive by source position index, while UV and normal source tables are projected in element-corner order as Corner-domain attributes. UV or normal seams remain distinguishable without duplicating shared positions. Complete elements with different optional-channel presence or UV width start separate ordered partitions and need no loss permission. Missing and present values within the same element remain a partial-channel boundary: the sparse attribute representation supplies defaults rather than preserving absent corner values, so retaining the rest of that element requires explicit loss authorization for its incomplete channel.
 - Final UV and Normal attributes contain dense Corner values, independent of whether source tuples are shared or repeated. The importer reads those values from their original parsed pools through bounded borrowed sources; it does not build another segment-local value table or retain that temporary source in the final Scene. Position identity still follows source position indices, including distinct coincident positions. Authored F32 bits, signed zero and the segment's UV width are preserved.
 - Partial attribute loss: `LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss)` permits omitting each incomplete UV or normal channel while retaining positions, topology, and any complete channel. Each omitted channel records `SourceSemanticLoss` evidence with disposition `Applied` and its own code, `obj.partial_texcoord_channel` or `obj.partial_normal_channel`. Without authorization, the first incomplete channel records `RejectedByLossPolicy` evidence and terminates import. Diagnostics identify the affected channel at `/segments/{index}/attributes/texcoord` or `/segments/{index}/attributes/normal`; the typed loss subject is the source mesh. These are source-semantic omissions, independent of text recovery and conformance policy.
-- Object identity and partitions: every `o` declaration creates a new source object ordinal, including repeated display names. Each object with geometry produces one logical mesh, node, and placement. Empty declarations produce no empty mesh and do not renumber later source objects. Adjacent records combine only when object, topology, material, and channel state agree; a red→blue→red material sequence remains three ordered primitives. Without an `o`, the first geometry record creates an implicit object. Mesh metadata retains `obj:object` when named and `obj:ordinal`; logical-mesh and primitive direct origins identify that source object.
+- Object identity and partitions: every `o` declaration creates a new source object ordinal, including repeated display names. Each object with geometry produces one logical mesh, node, and placement. Empty declarations produce no empty mesh and do not renumber later source objects. Adjacent records combine only when object, topology, effective material, and channel state agree. Material identity follows the exact `usemtl` spelling across the whole OBJ. A red→blue→red sequence with geometry in every run remains three ordered primitives; an intervening blue→red change with no blue geometry adds no boundary or smoothing seam. Without an `o`, the first geometry record creates an implicit object. Mesh metadata retains `obj:object` when named and `obj:ordinal`; logical-mesh and primitive direct origins identify that source object.
+- Material binding work: canonical materials follow their first actual geometry use, independently of declaration order or unused `usemtl` statements. Each used spelling is resolved once; an undefined spelling produces one placeholder and one `obj.material_missing` warning. A dense lookup indexed by stable material identity replaces per-record binding rows and name sorting. Binding discovery scans geometry once and initializes one lookup slot per distinct spelling. Name interning compares only distinct material spellings when a `usemtl` changes; for a fixed set of names and bounded name lengths, this work grows linearly with source statements and geometry records.
 - Groups: `g` does not create a mesh, node, or primitive partition. Overlapping memberships retain their source text in primitive metadata runs: `obj:group0_names`, `obj:group0_start`, and `obj:group0_count`, then subsequent numbered runs. Start/count refer to elements within that primitive; an empty `g` clears membership. Files with no group statements do not gain invented group metadata.
 - Point/line handling: point-only, line-only, and mixed objects import directly without semantic-loss permission. Point records require at least one valid position index. Line records require at least two valid position or position/texture-coordinate references. Each polyline becomes its own adjacent edge pairs: `l 1 2 3` yields `(1, 2)` and `(2, 3)`. Separate line statements never gain a connecting edge. Positive and negative references resolve against the source tables at that statement. Missing vertices, zero/out-of-range indices, malformed integers, point texture suffixes, empty line texture suffixes, and normal-index suffixes remain format errors. Other line/free-form dialects remain outside this bounded profile. A file with no retained primitive records fails with `obj.empty_geometry`.
 
@@ -125,7 +126,7 @@ OBJ/MTL keywords, numeric fields, smoothing values, point/line/face references, 
 | `Ni`, `illum` | namespaced `obj:ni` / `obj:illum` metadata |
 | `map_Kd` | encoded image/texture dependency plus a typed `TextureRole::Diffuse` binding, UV transform and sampler; exact option/path text in `obj:map_kd` metadata |
 | `map_Ks` | `TextureRole::Specular` RGB color binding; exact option/path text in `obj:map_ks` metadata |
-| `map_d` | `TextureRole::Opacity` scalar data binding; exact option/path text in `obj:map_d` metadata |
+| `map_d` | `TextureRole::Opacity` scalar data binding; a retained binding sets blend mode even when the final dissolve is 1; exact option/path text in `obj:map_d` metadata |
 | `bump`, `map_bump` | One `TextureRole::Height` scalar data slot, with finite signed `-bm` strength; exact option/path text in `obj:bump` or `obj:map_bump` metadata |
 
 `Ka` and `Ks` accept one to three finite RGB components. Omitted green/blue components use red,
@@ -136,10 +137,17 @@ explicit `SourceSemanticLoss` permission. Authorized omission retains the source
 zero for the omitted ambient/specular factor. Nonnumeric, nonfinite, missing or extra RGB operands
 are terminal format failures. Spectral and CIEXYZ color forms are outside this RGB profile.
 
-Every `newmtl` begins a fresh definition with its own defaults. When names repeat within a sidecar
-or across `mtllib` sidecars, the last complete definition wins, with
-`obj.mtl_duplicate_material`. Fields, textures, sampler state and metadata from an earlier
-definition are not merged into the replacement. Missing ambient/specular factors default to zero.
+`mtllib` libraries are searched in their listed order, continuing that order across statements.
+The first available library containing the requested name supplies its complete definition;
+a library without that name does not stop the search. Equal names in later libraries are search
+alternatives and produce no redefinition warning. Material factors, metadata, direct origins and
+texture references all come from the selected library.
+
+Every `newmtl` begins a fresh definition with its own defaults. When a name repeats within one
+sidecar, the last complete definition in that sidecar wins, with `obj.mtl_duplicate_material`.
+This local replacement is applied before library precedence. Fields, textures, sampler state and
+metadata from an earlier definition are not merged into the replacement. Missing ambient/specular
+factors default to zero.
 
 Each material owns at most one effective binding per admitted role. The last admitted map
 statement for that role replaces the entire earlier map, including path, transform, sampler,
@@ -147,6 +155,13 @@ strength, source key, source text, and direct statement origin. `bump` and `map_
 same Height slot. Surviving bindings follow their effective statements' source order; replacing
 an earlier role moves it after intervening bindings. Discarded maps are not acquired. Syntax and
 recognized semantic omissions are still checked as each source statement is parsed.
+
+The effective alpha mode is selected after texture acquisition and binding construction.
+The final dissolve below one or a retained Opacity binding selects `AlphaMode::Blend`.
+With dissolve one and no retained Opacity binding, the mode is `AlphaMode::Opaque`.
+An unavailable opacity image omitted with explicit optional-dependency authority does not create
+a binding or select blending by itself. The importer does not inspect image pixels to choose this
+mode. Diffuse, Specular and Height bindings alone do not select blending.
 
 This profile uses the following explicit channel defaults without inspecting image pixels:
 
@@ -165,7 +180,7 @@ than every MTL channel-selection dialect. In particular, `-imfchan` is not inter
 the unknown-option warning and one-operand handling described below.
 
 All image references use the single optional `material-texture` dependency role. Resolution starts
-from the declaring MTL snapshot, including when material names are replaced by a later sidecar.
+from the selected definition's declaring MTL snapshot, including after a local redefinition.
 The host registers each acquired resource once; bindings with the same returned resource identity
 share one encoded image, while each usage retains its own role, sampler, transform, and statement.
 Repeated references share the session's cached snapshot/open. Equal raw relative paths in different
@@ -283,6 +298,13 @@ Once an MTL snapshot is available, it is parsed under the same text, resource, a
 ## Security Notes
 
 - Resource limits: primary asset bytes, sidecar bytes, line length, token length, string length, vertices, faces, meshes, and diagnostics are bounded by `ResourceLimits`.
+- Source work: OBJ and MTL token scanners admit actual source-byte windows through
+  `WorkUnits`, with checkpoints bounded to 4 KiB. `max_token_bytes` and `max_line_bytes`
+  remain individual length predicates; overlong words fail before token storage or numeric
+  interpretation. Token storage retains its existing metered allocation and lifetime controls.
+  There is no aggregate token or source-record quota, and token byte lengths are not charged
+  again as duplicate scan work. Numeric grammar, finite-value checks, precision, sidecar
+  policy, canonical output limits, and first-cause error handling remain in force.
 - Path constraints: sidecars and textures resolve through `AssetIo` and `AssetPath`; the format crate does not call filesystem APIs directly.
 - Dependency policy: passing `baozi_import::DenyDependencies` to `Importer::read_asset_with_resolver` rejects every MTL dependency before backend IO. The importer may preserve the OBJ geometry and report diagnosed optional unavailability only when the prepared request uses `LossPolicy::preserve_or_fail().allow(ImportLossKind::OptionalDependencyUnavailable)`; otherwise the denial is terminal. `read_bytes` applies the same resolver policy implicitly.
 - Cancellation: operation cancellation is always terminal and is never converted into optional MTL unavailability. UTF-8/line scans poll in bounded byte chunks, and material/mesh comparison work polls in bounded work chunks.
@@ -292,7 +314,15 @@ Once an MTL snapshot is available, it is parsed under the same text, resource, a
 
 ## Compatibility Notes
 
+- Lexical totals: `ResourceLimits.max_tokens` / `max_records`,
+  `ImportWorkClass::{Tokens, Records, TokenBytes}`, and `ImportDimension::{Tokens, Records}`
+  are retired without aliases. The OBJ text profile uses the four-argument `TextHardCaps::new`
+  order: raw bytes, decoded UTF-8 bytes, line-index bytes, canonical-string bytes. Source-count
+  acceptance and reported work totals change; exact earlier per-word poll counts and work
+  totals are not compatibility guarantees. Bounded cancellation and actual resource controls
+  remain supported.
 - Assimp comparison: Baozi uses Assimp only as a behavior checklist for common OBJ/MTL edge cases such as separate indices, negative indices, optional MTL files, and material changes.
+- Material libraries: listed-order lookup replaces the earlier global last-definition choice across sidecars. Local `newmtl` redefinition still replaces the entire definition. Cross-library name collisions no longer emit `obj.mtl_duplicate_material`; local redefinitions retain that diagnostic. Stable material identity removes primitive boundaries caused solely by unused material switches, and binding work no longer includes a per-face name sort.
 - Clean-room boundary: no Assimp source code, comments, macros, fixture files, or test assets are copied into Baozi.
 - Known Baozi deviations: Baozi validates scenes before returning them, exposes Baozi-owned diagnostics, preserves polygons during raw import, and keeps triangulation in the post-process pipeline.
 
@@ -307,7 +337,7 @@ Once an MTL snapshot is available, it is parsed under the same text, resource, a
 | Fixture | Purpose | License | Snapshot |
 | --- | --- | --- | --- |
 | hand-authored in tests | triangles, quads, N-gons, separate indices, materials, sidecars, malformed input, limits | Baozi project license | direct assertions and `SceneSnapshot` support |
-| `mixed_primitives.rs`, `vertex_colors.rs`, `object_identity.rs` | ordered mixed topology, independent line statements, complete-element channel partitions, RGB/RGBA presence, repeated object names, group ranges, and source ordinals | Baozi project license; independently authored fixture bytes | borrowed typed Scene assertions |
-| `texture_roles.rs`, `material_sources.rs` | four typed MTL roles, signed Height strength, map/material replacement, shared images and physical opens, declaring MTL paths and direct statement origin | Baozi project license; independently authored fixture bytes | borrowed typed Scene, IO-count, and report-evidence assertions |
+| `mixed_primitives.rs`, `vertex_colors.rs`, `object_identity.rs` | ordered mixed topology, independent line statements, complete-element channel partitions, RGB/RGBA presence, repeated object names, group ranges, source ordinals, unused material switches with generated smooth normals, and material-binding work growth | Baozi project license; independently authored fixture bytes | borrowed typed Scene, generated per-corner normal, and operation-work assertions |
+| `texture_roles.rs`, `material_sources.rs` | four typed MTL roles, effective opacity blend mode, signed Height strength, local material replacement, listed-order library search, shared images and physical opens, declaring MTL paths and direct statement origin | Baozi project license; independently authored fixture bytes | borrowed typed Scene, IO-count, and report-evidence assertions |
 | `mtl_semantics.rs`, `geometry_loss.rs` | typed UV transforms, sampler/factor defaults, named UV sampling profile, finite zero/extreme transform components, full-definition replacement, and each recognized omission/conformance branch | Baozi project license; independently authored fixture bytes | borrowed typed Scene assertions and bounded report evidence |
 | `fuzz/corpus/obj_import/*` | seed inputs for sanitizer fuzzing | Baozi project license | fuzz target corpus |

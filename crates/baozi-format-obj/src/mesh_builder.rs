@@ -3,7 +3,8 @@ use crate::mtl::{
     ParsedTexture,
 };
 use crate::obj::{
-    ParsedObj, ParsedTexcoord, PrimitiveKind, PrimitiveRecord, StateNameId, VertexReference,
+    MaterialNameId, ParsedObj, ParsedTexcoord, PrimitiveKind, PrimitiveRecord, StateNameId,
+    VertexReference,
 };
 use crate::parser::usize_amount;
 use crate::{FORMAT_ID, ObjFailure, material_texture_role};
@@ -35,7 +36,7 @@ mod dense_tests;
 struct SegmentKey {
     object: usize,
     kind: PrimitiveKind,
-    material: Option<StateNameId>,
+    material: Option<MaterialNameId>,
     texcoord: CornerChannelState,
     normal: CornerChannelState,
     texcoord_lanes: u8,
@@ -857,7 +858,7 @@ pub(crate) fn scene_from_parsed<'session>(
                 flush_segment(
                     context,
                     &mut segments,
-                    &projection.bindings,
+                    projection.bindings.as_slice(),
                     &parsed,
                     segment,
                 )?;
@@ -884,7 +885,7 @@ pub(crate) fn scene_from_parsed<'session>(
         flush_segment(
             context,
             &mut segments,
-            &projection.bindings,
+            projection.bindings.as_slice(),
             &parsed,
             segment,
         )?;
@@ -895,7 +896,7 @@ pub(crate) fn scene_from_parsed<'session>(
 fn flush_segment<'session>(
     context: &mut ParseContext<'session, '_>,
     segments: &mut MeteredVec<'session, BuiltSegment<'session>>,
-    material_bindings: &MaterialBindings<'session, '_>,
+    material_bindings: &[Option<MaterialLocalId>],
     parsed: &ParsedObj<'_>,
     segment: SegmentBuilder<'session>,
 ) -> ParseResult<()> {
@@ -906,12 +907,17 @@ fn flush_segment<'session>(
         segment.key.normal.is_partial(),
     )?;
     let material = if let Some(id) = segment.key.material {
-        let name = state_name(context, parsed, id)?;
-        Some(material_bindings.find(context, name)?.ok_or_else(|| {
-            context.format_failure(ObjFailure::internal(
-                "segment-material-missing-from-prepared-bindings",
-            ))
-        })?)
+        Some(
+            material_bindings
+                .get(id.index())
+                .copied()
+                .flatten()
+                .ok_or_else(|| {
+                    context.format_failure(ObjFailure::internal(
+                        "segment-material-missing-from-prepared-bindings",
+                    ))
+                })?,
+        )
     } else {
         None
     };
@@ -920,36 +926,9 @@ fn flush_segment<'session>(
     context.push(segments, built)
 }
 
-#[derive(Clone, Copy)]
-struct MaterialBinding<'parsed> {
-    name: &'parsed str,
-    first_use: usize,
-    id: Option<MaterialLocalId>,
-}
-
-struct MaterialBindings<'session, 'parsed> {
-    values: MeteredVec<'session, MaterialBinding<'parsed>>,
-}
-
-impl MaterialBindings<'_, '_> {
-    fn find(
-        &self,
-        context: &mut ParseContext<'_, '_>,
-        name: &str,
-    ) -> ParseResult<Option<MaterialLocalId>> {
-        let index = mtl::interruptible_binary_search_by(
-            context,
-            self.values.as_slice(),
-            |work, binding| mtl::compare_str(work, binding.name, name),
-        )?;
-        Ok(index.and_then(|index| self.values.as_slice()[index].id))
-    }
-}
-
 struct BuiltMaterial<'input, 'session> {
     name: &'input str,
     shading_model: CanonicalShadingModel,
-    alpha_mode: AlphaMode,
     factors: MaterialFactors,
     definition: Option<&'input ParsedMaterial<'session>>,
     textures: MeteredVec<'session, BuiltTexture<'input, 'session>>,
@@ -961,7 +940,7 @@ struct BuiltTexture<'input, 'session> {
 }
 
 struct MaterialProjection<'session, 'input> {
-    bindings: MaterialBindings<'session, 'input>,
+    bindings: MeteredVec<'session, Option<MaterialLocalId>>,
     materials: MeteredVec<'session, BuiltMaterial<'input, 'session>>,
 }
 
@@ -971,71 +950,44 @@ fn prepare_material_bindings<'session, 'input>(
     parsed: &'input ParsedObj<'session>,
 ) -> ParseResult<MaterialProjection<'session, 'input>> {
     let faces = parsed.primitives.as_slice();
-    let mut values = context.vec("obj-material-bindings");
+    let mut bindings = context.vec("obj-material-bindings");
+    context.reserve(&mut bindings, parsed.material_names.len())?;
+    mtl::for_work_chunks(
+        context,
+        parsed.material_names.len(),
+        "obj-material-binding-init-work",
+        |context, range| context.resize(&mut bindings, range.end, None),
+    )?;
+    let mut materials = context.vec("obj-complete-batch-materials");
     mtl::for_work_chunks(
         context,
         faces.len(),
         "obj-material-binding-scan-work",
         |work, range| {
-            for first_use in range {
-                if let Some(id) = faces[first_use].material {
-                    let name = parsed.state_name(id).ok_or_else(|| {
-                        work.format_failure(ObjFailure::internal(
-                            "segment-state-name-id-out-of-range",
-                        ))
+            for index in range {
+                if let Some(id) = faces[index].material {
+                    let binding = bindings.as_mut_slice().get_mut(id.index()).ok_or_else(|| {
+                        work.format_failure(ObjFailure::internal("material-name-id-out-of-range"))
                     })?;
-                    work.push(
-                        &mut values,
-                        MaterialBinding {
-                            name,
-                            first_use,
-                            id: None,
-                        },
-                    )?;
+                    if binding.is_none() {
+                        let name = parsed.material_name(id).ok_or_else(|| {
+                            work.format_failure(ObjFailure::internal(
+                                "material-name-id-out-of-range",
+                            ))
+                        })?;
+                        let material = build_material(work, library, name)?;
+                        let local = canonical_u32(work, materials.len(), "obj-material-local-id")?;
+                        work.push(&mut materials, material)?;
+                        *binding = Some(MaterialLocalId::new(local));
+                    }
                 }
             }
             Ok(())
         },
     )?;
 
-    mtl::interruptible_sort_by(
-        context,
-        &mut values,
-        |work, left, right| match mtl::compare_str(work, left.name, right.name)? {
-            std::cmp::Ordering::Equal => {
-                mtl::compare(work, || left.first_use.cmp(&right.first_use))
-            }
-            ordering => Ok(ordering),
-        },
-    )?;
-    mtl::interruptible_dedup_by(context, &mut values, |work, previous, current| {
-        Ok(mtl::compare_str(work, previous.name, current.name)? == std::cmp::Ordering::Equal)
-    })?;
-    mtl::interruptible_sort_by(context, &mut values, |work, left, right| {
-        mtl::compare(work, || left.first_use.cmp(&right.first_use))
-    })?;
-    let mut materials = context.vec("obj-complete-batch-materials");
-    context.reserve(&mut materials, values.len())?;
-    mtl::for_work_chunks(
-        context,
-        values.len(),
-        "obj-material-binding-build-work",
-        |context, range| {
-            for index in range {
-                let name = values.as_slice()[index].name;
-                let material = build_material(context, library, name)?;
-                let id = canonical_u32(context, materials.len(), "obj-material-local-id")?;
-                materials.try_push_reserved(material)?;
-                values.as_mut_slice()[index].id = Some(MaterialLocalId::new(id));
-            }
-            Ok(())
-        },
-    )?;
-    mtl::interruptible_sort_by(context, &mut values, |work, left, right| {
-        mtl::compare_str(work, left.name, right.name)
-    })?;
     Ok(MaterialProjection {
-        bindings: MaterialBindings { values },
+        bindings,
         materials,
     })
 }
@@ -1144,11 +1096,6 @@ fn material_from_factors<'input, 'session>(
         base_color.a,
     )
     .map_err(|_| context.format_failure(ObjFailure::internal("invalid-material-factors")))?;
-    let alpha_mode = if legacy.opacity() < 1.0 {
-        AlphaMode::Blend
-    } else {
-        AlphaMode::Opaque
-    };
     let emission = baozi_import::authoring::EmissionFactors::try_new(
         Vec3::new(emissive.r, emissive.g, emissive.b),
         None,
@@ -1160,7 +1107,6 @@ fn material_from_factors<'input, 'session>(
     Ok(BuiltMaterial {
         name,
         shading_model: CanonicalShadingModel::Phong,
-        alpha_mode,
         factors,
         definition,
         textures: context.vec("obj-material-textures"),
@@ -1284,12 +1230,12 @@ fn submit_complete_batch<'session>(
                     );
                     #[cfg(test)]
                     dense_tests::owned_positions(positions.as_slice());
-                    attributes.try_push_reserved(GeometryAttributeAuthoring::owned_f32(
+                    attributes.try_push_reserved(context.geometry_f32(
                         AttributeSemantic::Position,
                         AttributeDomain::Vertex,
                         3,
-                        context.bind_geometry_f32(positions)?,
-                    ))?;
+                        positions,
+                    )?)?;
                     // Every provisional row is filled below before the batch is submitted.
                     for _ in 1..segment.attribute_stream_count {
                         attributes.try_push_reserved(GeometryAttributeAuthoring::f32(
@@ -1594,10 +1540,24 @@ fn submit_complete_batch<'session>(
                         material.textures.len(),
                         "obj-material-binding-count",
                     )?;
+                    let alpha_mode = if material
+                        .factors
+                        .legacy()
+                        .is_some_and(|legacy| legacy.opacity() < 1.0)
+                        || material
+                            .textures
+                            .as_slice()
+                            .iter()
+                            .any(|texture| texture.parsed.kind == mtl::MapKind::Opacity)
+                    {
+                        AlphaMode::Blend
+                    } else {
+                        AlphaMode::Opaque
+                    };
                     let authored = MaterialAuthoring::try_from_parts(
                         AuthoringRange::new(binding_offset, binding_count),
                         material.shading_model,
-                        material.alpha_mode,
+                        alpha_mode,
                         false,
                         material.factors,
                     )
@@ -1940,7 +1900,9 @@ fn append_segment_metadata<'session, 'input>(
         "obj-metadata-primitive-owner",
     )?);
     if let Some(material) = segment.key.material {
-        let name = state_name(context, parsed, material)?;
+        let name = parsed.material_name(material).ok_or_else(|| {
+            context.format_failure(ObjFailure::internal("material-name-id-out-of-range"))
+        })?;
         push_metadata(
             context,
             output,

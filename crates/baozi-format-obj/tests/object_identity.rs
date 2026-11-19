@@ -1,8 +1,15 @@
 mod common;
 
-use baozi_core::{MetadataOwnerRef, MetadataValueRef, SourceObjectKind, SourceObjectLocatorRef};
+use baozi_core::{
+    AttributeData, AttributeDomain, AttributeSemanticRef, MetadataOwnerRef, MetadataValueRef,
+    SourceObjectKind, SourceObjectLocatorRef,
+};
 use baozi_import::ResourceLimits;
+use baozi_postprocess::{
+    NormalOptions, PostProcessControl, TrianglePreparationOptions, prepare_scene_triangles,
+};
 use common::{TestResult, import_assets, import_bytes};
+use std::fmt::Write as _;
 
 #[test]
 fn repeated_object_names_remain_distinct_source_objects() -> TestResult<()> {
@@ -25,7 +32,7 @@ fn repeated_object_names_remain_distinct_source_objects() -> TestResult<()> {
 
 #[test]
 fn red_blue_red_stays_ordered_under_one_logical_mesh() -> TestResult<()> {
-    let obj = b"mtllib palette.mtl\no shape\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\np 1\nusemtl blue\nl 1 2\nusemtl red\nf 1 2 3\n";
+    let obj = b"mtllib palette.mtl\no shape\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl unused\nusemtl blue\nusemtl red\np 1\nusemtl blue\nl 1 2\nusemtl red\nf 1 2 3\n";
     let report = import_assets(
         "materials.obj",
         [
@@ -39,6 +46,15 @@ fn red_blue_red_stays_ordered_under_one_logical_mesh() -> TestResult<()> {
     )?;
     assert_eq!(report.scene().mesh_count(), 1);
     assert_eq!(report.scene().material_count(), 2);
+    assert!(report.diagnostics().is_empty());
+    assert_eq!(
+        report
+            .scene()
+            .materials()
+            .map(|material| material.name())
+            .collect::<Vec<_>>(),
+        [Some("red"), Some("blue")]
+    );
     let mesh = report.scene().meshes().next().unwrap();
     assert_eq!(
         mesh.primitives()
@@ -97,6 +113,171 @@ fn alternating_materials_do_not_merge_nonadjacent_surface_partitions() -> TestRe
         mesh.primitives()
             .all(|primitive| primitive.face_count() == 1)
     );
+    let materials = mesh
+        .primitives()
+        .map(|primitive| primitive.authored_material().unwrap().id())
+        .collect::<Vec<_>>();
+    assert_eq!(materials[0], materials[2]);
+    assert_ne!(materials[0], materials[1]);
+    Ok(())
+}
+
+fn tetrahedron_corner_normals(
+    unused_material_changes: bool,
+    position_stride: usize,
+) -> TestResult<Vec<[f32; 3]>> {
+    let mut obj = String::from("mtllib palette.mtl\no tetrahedron\n");
+    for (index, position) in ["0 0 0", "1 0 0", "0 1 0", "0 0 1"].iter().enumerate() {
+        if index != 0 {
+            for _ in 1..position_stride {
+                obj.push_str("v 7 7 7\n");
+            }
+        }
+        writeln!(obj, "v {position}")?;
+    }
+    obj.push_str("s 1\nusemtl red\n");
+    for (face, vertices) in [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+        .into_iter()
+        .enumerate()
+    {
+        if face != 0 && unused_material_changes {
+            obj.push_str("usemtl blue\nusemtl red\n");
+        }
+        let [a, b, c] = vertices.map(|index| index * position_stride + 1);
+        writeln!(obj, "f {a} {b} {c}")?;
+    }
+    let report = import_assets(
+        "tetrahedron.obj",
+        [
+            ("tetrahedron.obj", obj.as_bytes()),
+            (
+                "palette.mtl",
+                b"newmtl red\nKd 1 0 0\nnewmtl blue\nKd 0 0 1\n".as_slice(),
+            ),
+        ],
+        ResourceLimits::default(),
+    )?;
+    assert!(report.diagnostics().is_empty());
+    assert_eq!(report.scene().mesh_count(), 1);
+    assert_eq!(report.scene().primitive_count(), 1);
+    assert_eq!(report.scene().material_count(), 1);
+    let (mut scene, _) = report.into_parts();
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    assert_eq!(primitive.vertex_count(), 4);
+    assert_eq!(primitive.face_count(), 4);
+    assert_eq!(primitive.corner_count(), 12);
+    assert_eq!(primitive.authored_material().unwrap().name(), Some("red"));
+    assert_eq!(
+        primitive
+            .attribute(AttributeSemanticRef::SmoothingGroup, AttributeDomain::Face)
+            .unwrap()
+            .data(),
+        AttributeData::DenseU32 {
+            lanes: 1,
+            values: &[1, 1, 1, 1],
+        }
+    );
+    prepare_scene_triangles(
+        &mut scene,
+        TrianglePreparationOptions {
+            normals: Some(NormalOptions::default()),
+            ..Default::default()
+        },
+        PostProcessControl::default(),
+    )?;
+    assert_eq!(scene.primitive_count(), 1);
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    let AttributeData::DenseF32 { lanes: 3, values } = primitive
+        .normals(AttributeDomain::Vertex)
+        .expect("smooth normals retain shared vertex identities")
+        .data()
+    else {
+        panic!("generated smooth normals must contain F32 triples");
+    };
+    Ok(primitive
+        .indices()
+        .unwrap()
+        .iter()
+        .map(|&vertex| {
+            let start = vertex as usize * 3;
+            [values[start], values[start + 1], values[start + 2]]
+        })
+        .collect())
+}
+
+#[test]
+fn unused_material_switches_preserve_partition_and_smooth_normals() -> TestResult<()> {
+    let origin = [-1.0 / 3.0_f32.sqrt(); 3];
+    let expected = [origin, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    // Four positions exercise dense staging; 25 declarations exercise source-sparse staging.
+    for stride in [1, 8] {
+        let control = tetrahedron_corner_normals(false, stride)?;
+        let variant = tetrahedron_corner_normals(true, stride)?;
+        assert_eq!(control, variant);
+        assert_eq!(variant.len(), 12);
+        for (corner, source) in [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3].into_iter().enumerate() {
+            for (actual, expected) in variant[corner].into_iter().zip(expected[source]) {
+                assert!(
+                    (actual - expected).abs() < 2.0e-6,
+                    "stride={stride}, corner={corner}: {actual} != {expected}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn fixed_material_count_adds_no_per_face_name_sorting_work() -> TestResult<()> {
+    let measure = |faces: usize, assigned: bool| -> TestResult<u64> {
+        let mut obj = String::from("mtllib palette.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\n");
+        if assigned {
+            obj.push_str("usemtl painted_steel_01\n");
+        }
+        for _ in 0..faces {
+            obj.push_str("f 1 2 3\n");
+        }
+        let report = import_assets(
+            "binding-work.obj",
+            [
+                ("binding-work.obj", obj.as_bytes()),
+                (
+                    "palette.mtl",
+                    b"newmtl painted_steel_01\nKd 1 0 0\n".as_slice(),
+                ),
+            ],
+            ResourceLimits::default(),
+        )?;
+        assert!(report.diagnostics().is_empty());
+        assert_eq!(report.scene().primitive_count(), 1);
+        assert_eq!(report.scene().material_count(), usize::from(assigned));
+        assert_eq!(
+            report
+                .scene()
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap()
+                .face_count(),
+            faces as u32
+        );
+        Ok(report.resource_usage().attempted_work())
+    };
+    let overhead = |faces| -> TestResult<u64> {
+        Ok(measure(faces, true)?
+            .checked_sub(measure(faces, false)?)
+            .expect("material construction adds work"))
+    };
+    let small = overhead(128)?;
+    for faces in [512, 2_048] {
+        let larger = overhead(faces)?;
+        assert!(
+            larger <= small + 1_024,
+            "material-only work grew with faces: 128={small}, {faces}={larger}"
+        );
+    }
     Ok(())
 }
 

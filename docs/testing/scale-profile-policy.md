@@ -18,9 +18,9 @@ input's heap-sort upper bound: `2m * (floor(log2(m)) + 1)` comparisons, rounded 
 allows the actual position-normalization sort without a timing tolerance or a quadratic scan.
 Observed resource, vertex and topology work counters remain required.
 
-The deterministic test checks affine primary-byte, record, token, and face counters, the expected
-scene shape and index count, and the invocation's observed work. Consumed work must not exceed
-attempted work. Declared peak-live memory must fit the reviewed affine
+The deterministic test checks the expected Scene shape, face and index counts, and the
+invocation's observed work. Source traversal has no independent lexical token/record quota.
+Consumed work must not exceed attempted work. Declared peak-live memory must fit the reviewed affine
 envelope owned by the Rust fixture:
 
 ```text

@@ -1,5 +1,6 @@
 mod common;
 
+use baozi_core::Mat4;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
     ImportTerminalCause, ImportTerminalFailureClass, SceneValidationError, SourceObjectKind,
@@ -266,7 +267,8 @@ fn joint_index_outside_skin_palette_is_invalid_scene() -> TestResult<()> {
 }
 
 #[test]
-fn inverse_bind_matrix_count_mismatch_is_parse_error_before_reader() -> TestResult<()> {
+fn inverse_bind_matrix_count_below_joint_count_is_rejected_before_dependency_io() -> TestResult<()>
+{
     let gltf = String::from_utf8(skinned_triangle_gltf())
         .expect("fixture is valid utf-8")
         .replace(
@@ -280,7 +282,7 @@ fn inverse_bind_matrix_count_mismatch_is_parse_error_before_reader() -> TestResu
             ("models/skin.gltf", gltf),
             ("models/skin.bin", skinned_triangle_bin()),
         ],
-        sidecar_options(),
+        common::GltfTestOptions::memory(),
     )?;
     let error = expected_error(result)?;
 
@@ -289,6 +291,94 @@ fn inverse_bind_matrix_count_mismatch_is_parse_error_before_reader() -> TestResu
         &error,
         GltfFailureCode::InvalidDocument,
         Some("inverse bind matrix count"),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn inverse_bind_matrices_accept_exact_or_extra_counts_and_retain_only_joint_rows() -> TestResult<()>
+{
+    let mut expected = [Mat4::IDENTITY; 2];
+    expected[0].cols[3][0] = 2.0;
+    expected[1].cols[3][1] = -3.0;
+    for extra in [false, true] {
+        let mut document: serde_json::Value = serde_json::from_slice(&skinned_triangle_gltf())?;
+        let mut bytes = skinned_triangle_bin();
+        bytes.truncate(116);
+        for matrix in expected {
+            bytes.extend(
+                matrix
+                    .cols
+                    .iter()
+                    .flatten()
+                    .flat_map(|value| value.to_le_bytes()),
+            );
+        }
+        if extra {
+            let mut trailing = Mat4::IDENTITY;
+            trailing.cols[3][2] = 99.0;
+            bytes.extend(
+                trailing
+                    .cols
+                    .iter()
+                    .flatten()
+                    .flat_map(|value| value.to_le_bytes()),
+            );
+            document["accessors"][4]["count"] = serde_json::json!(3);
+        }
+        document["buffers"][0]["byteLength"] = serde_json::json!(bytes.len());
+        document["bufferViews"][4]["byteLength"] = serde_json::json!(bytes.len() - 116);
+        let (report, diagnostics) = import_assets(
+            "models/skin.gltf",
+            [
+                ("models/skin.gltf", serde_json::to_vec(&document)?),
+                ("models/skin.bin", bytes),
+            ],
+            sidecar_options(),
+        )?;
+        assert!(diagnostics.is_empty());
+        let skin = report.scene().skins().next().expect("selected skin");
+        assert_eq!(skin.joint_count(), 2);
+        assert_eq!(skin.inverse_bind_matrices().collect::<Vec<_>>(), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn extra_inverse_bind_rows_still_require_a_complete_accessor_source_range() -> TestResult<()> {
+    let mut document: serde_json::Value = serde_json::from_slice(&skinned_triangle_gltf())?;
+    document["accessors"][4]["count"] = serde_json::json!(3);
+    let (result, diagnostics) = import_assets_result(
+        "models/skin.gltf",
+        [("models/skin.gltf", serde_json::to_vec(&document)?)],
+        common::GltfTestOptions::memory(),
+    )?;
+    let error = expected_error(result)?;
+    assert!(diagnostics.is_empty());
+    assert_gltf_failure(&error, GltfFailureCode::InvalidAccessor, None)?;
+    Ok(())
+}
+
+#[test]
+fn extra_inverse_bind_rows_do_not_allow_truncated_buffer_bytes() -> TestResult<()> {
+    let mut document: serde_json::Value = serde_json::from_slice(&skinned_triangle_gltf())?;
+    document["accessors"][4]["count"] = serde_json::json!(3);
+    document["bufferViews"][4]["byteLength"] = serde_json::json!(192);
+    document["buffers"][0]["byteLength"] = serde_json::json!(308);
+    let (result, diagnostics) = import_assets_result(
+        "models/skin.gltf",
+        [
+            ("models/skin.gltf", serde_json::to_vec(&document)?),
+            ("models/skin.bin", skinned_triangle_bin()),
+        ],
+        sidecar_options(),
+    )?;
+    let error = expected_error(result)?;
+    assert!(diagnostics.is_empty());
+    assert_gltf_failure(
+        &error,
+        GltfFailureCode::InvalidDocument,
+        Some("declares 308 bytes"),
     )?;
     Ok(())
 }

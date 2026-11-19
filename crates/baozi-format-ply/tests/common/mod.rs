@@ -328,7 +328,6 @@ pub fn assert_resource_limit(failure: &ImportFailure, expected_resource: &'stati
     let expected_dimension = match expected_resource {
         "max_vertices" => ImportDimension::Vertices,
         "max_primitives" => ImportDimension::Primitives,
-        "max_records" => ImportDimension::Records,
         "max_total_topology_cells" => ImportDimension::TopologyCells,
         "max_vertex_attribute_streams_per_mesh" => ImportDimension::AttributeStreams,
         "max_total_vertex_attribute_cells" => ImportDimension::AttributeCells,

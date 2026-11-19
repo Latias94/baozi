@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fmt, num::NonZeroU32};
+use std::{collections::HashMap, fmt, num::NonZeroU32, ops::Range};
 
 use baozi::{
     Aabb, AnimationExtrapolation, AnimationInterpolation, AnimationTarget, AnimationTimeDomain,
@@ -266,6 +266,11 @@ pub struct DrawBuffer {
 }
 
 impl DrawBuffer {
+    /// Skin attributes affect this draw only when its placement also binds a skin.
+    pub fn effective_skin(&self, instance: &Instance) -> Option<usize> {
+        self.influences.as_ref().and(instance.skin)
+    }
+
     /// Looks up exactly the requested set, without substituting another UV stream.
     pub fn uv_stream(&self, set: u32) -> Option<&UvStream> {
         self.uv_streams
@@ -439,7 +444,9 @@ pub struct ApplicationAsset {
     pub nodes: Vec<Node>,
     pub cameras: Vec<Camera>,
     pub lights: Vec<Light>,
-    pub draws: Vec<DrawBuffer>,
+    draws: Vec<DrawBuffer>,
+    mesh_draw_ranges: Vec<Range<usize>>,
+    mesh_draw_indices: Vec<usize>,
     pub instances: Vec<Instance>,
     pub skins: Vec<Skin>,
     pub animations: Vec<Clip>,
@@ -452,6 +459,74 @@ pub struct ApplicationAsset {
 }
 
 impl ApplicationAsset {
+    /// Creates an empty detached asset with one default-weight entry per mesh.
+    pub fn empty(mesh_count: usize, space: SceneSpaceRef) -> Result<Self> {
+        let mut mesh_morph_weights = Vec::new();
+        mesh_morph_weights.try_reserve_exact(mesh_count)?;
+        mesh_morph_weights.resize_with(mesh_count, Vec::new);
+        let (mesh_draw_ranges, mesh_draw_indices) = index_draws(mesh_count, &[])?;
+        Ok(Self {
+            mesh_count,
+            mesh_morph_weights,
+            roots: Vec::new(),
+            nodes: Vec::new(),
+            cameras: Vec::new(),
+            lights: Vec::new(),
+            draws: Vec::new(),
+            mesh_draw_ranges,
+            mesh_draw_indices,
+            instances: Vec::new(),
+            skins: Vec::new(),
+            animations: Vec::new(),
+            materials: Vec::new(),
+            textures: Vec::new(),
+            samplers: Vec::new(),
+            images: Vec::new(),
+            space,
+            source_json_metadata: Vec::new(),
+        })
+    }
+
+    /// Original draw order and ordinals. Membership changes use [`Self::replace_draws`].
+    pub fn draws(&self) -> &[DrawBuffer] {
+        &self.draws
+    }
+
+    /// Replaces all draw rows atomically and rebuilds their mesh membership in linear work.
+    /// Draws need not be grouped by mesh; each mesh retains the original draw ordinals.
+    pub fn replace_draws(&mut self, draws: Vec<DrawBuffer>) -> Result<()> {
+        let (ranges, indices) = index_draws(self.mesh_count, &draws)?;
+        self.draws = draws;
+        self.mesh_draw_ranges = ranges;
+        self.mesh_draw_indices = indices;
+        Ok(())
+    }
+
+    /// Transfers the draw rows for editing, leaving every mesh with an empty draw range.
+    /// Return edited rows through [`Self::replace_draws`] before evaluating them.
+    pub fn take_draws(&mut self) -> Vec<DrawBuffer> {
+        self.mesh_draw_ranges.fill(0..0);
+        self.mesh_draw_indices.clear();
+        std::mem::take(&mut self.draws)
+    }
+
+    /// Visits only this mesh's draws, preserving their ordinals in [`Self::draws`].
+    /// A mesh outside the asset's indexed mesh table returns `None`.
+    pub fn mesh_draws(
+        &self,
+        mesh: usize,
+    ) -> Option<impl ExactSizeIterator<Item = (usize, &DrawBuffer)>> {
+        if self.mesh_draw_ranges.len() != self.mesh_count {
+            return None;
+        }
+        let range = self.mesh_draw_ranges.get(mesh)?.clone();
+        Some(
+            self.mesh_draw_indices[range]
+                .iter()
+                .map(|&draw| (draw, &self.draws[draw])),
+        )
+    }
+
     /// Copies this application's selected layout as Points, LineList, or TriangleList draws.
     /// Strips, fans, and loops expand without changing the Scene; polygons need triangulation.
     /// All output owns its data. Unsupported topology or ambiguous field domains return an error.
@@ -852,6 +927,7 @@ impl ApplicationAsset {
                 payload: copy_slice(payload)?,
             });
         }
+        let (mesh_draw_ranges, mesh_draw_indices) = index_draws(scene.mesh_count(), &draws)?;
         Ok(Self {
             mesh_count: scene.mesh_count(),
             mesh_morph_weights,
@@ -869,6 +945,8 @@ impl ApplicationAsset {
             space: scene.space(),
             source_json_metadata,
             draws,
+            mesh_draw_ranges,
+            mesh_draw_indices,
         })
     }
 
@@ -891,6 +969,33 @@ impl ApplicationAsset {
         }
         Some(result)
     }
+}
+
+fn index_draws(mesh_count: usize, draws: &[DrawBuffer]) -> Result<(Vec<Range<usize>>, Vec<usize>)> {
+    let mut ranges = Vec::new();
+    ranges.try_reserve_exact(mesh_count)?;
+    ranges.resize(mesh_count, 0..0);
+    for draw in draws {
+        let range = ranges
+            .get_mut(draw.mesh)
+            .ok_or("draw mesh is out of range")?;
+        range.end += 1;
+    }
+    let mut offset = 0;
+    for range in &mut ranges {
+        let count = range.end;
+        *range = offset..offset;
+        offset += count;
+    }
+    let mut indices = Vec::new();
+    indices.try_reserve_exact(draws.len())?;
+    indices.resize(draws.len(), 0);
+    for (ordinal, draw) in draws.iter().enumerate() {
+        let range = &mut ranges[draw.mesh];
+        indices[range.end] = ordinal;
+        range.end += 1;
+    }
+    Ok((ranges, indices))
 }
 
 fn dense_indices<I: Eq + std::hash::Hash>(

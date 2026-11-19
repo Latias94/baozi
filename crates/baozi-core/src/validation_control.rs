@@ -8,6 +8,7 @@ pub struct SceneValidationLimits {
     max_references: u64,
     max_payload_cells: u64,
     max_work: u64,
+    max_lights: u64,
     max_metadata_entries: u64,
     max_metadata_bytes: u64,
     max_metadata_key_bytes: usize,
@@ -53,6 +54,12 @@ impl SceneValidationLimits {
     /// A stricter existing operation limit remains in force on the original executor.
     pub const fn with_max_work(mut self, value: u64) -> Self {
         self.max_work = value;
+        self
+    }
+
+    /// Bounds canonical light definitions, independently of their source format.
+    pub const fn with_max_lights(mut self, value: u64) -> Self {
+        self.max_lights = value;
         self
     }
 
@@ -119,6 +126,10 @@ impl SceneValidationLimits {
         self.max_work
     }
 
+    pub const fn max_lights(self) -> u64 {
+        self.max_lights
+    }
+
     pub const fn max_metadata_entries(self) -> u64 {
         self.max_metadata_entries
     }
@@ -158,6 +169,7 @@ impl Default for SceneValidationLimits {
             max_references: 8_000_000,
             max_payload_cells: 100_000_000,
             max_work: 1_000_000_000,
+            max_lights: 1_000_000,
             max_metadata_entries: 1_000_000,
             max_metadata_bytes: 64 * 1024 * 1024,
             max_metadata_key_bytes: 256,

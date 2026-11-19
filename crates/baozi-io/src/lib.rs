@@ -17,9 +17,7 @@ pub use error::{
 pub use immutable_memory::ImmutableMemoryAssetIo;
 pub use memory::MemoryAssetIo;
 pub use path::AssetPath;
-pub use resource::{
-    AssetIo, AssetLength, AssetOpenWorkError, AssetReader, AuthorityDomain, OpenedAsset,
-};
+pub use resource::{AssetIo, AssetLength, AssetReader, AuthorityDomain, OpenedAsset};
 /// Registered normalization, resolution and public identity schemas used by import.
 #[doc(hidden)]
 pub mod __semantic_identity {

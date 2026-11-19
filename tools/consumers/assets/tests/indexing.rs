@@ -163,8 +163,8 @@ fn owned_corner(draw: &DrawBuffer, index: usize) -> CornerBits {
 }
 
 fn assert_reconstruction(asset: &ApplicationAsset, expected: &[Vec<CornerBits>]) -> Result<()> {
-    assert_eq!(asset.draws.len(), expected.len());
-    for (draw, corners) in asset.draws.iter().zip(expected) {
+    assert_eq!(asset.draws().len(), expected.len());
+    for (draw, corners) in asset.draws().iter().zip(expected) {
         assert_eq!(draw.indices.len(), corners.len());
         if let Some(rows) = &draw.influences {
             assert_eq!(rows.offsets.len(), draw.vertices.len() + 1);
@@ -194,8 +194,8 @@ fn assert_reconstruction(asset: &ApplicationAsset, expected: &[Vec<CornerBits>])
 
 fn assert_repeat(first: &ApplicationAsset, second: &ApplicationAsset) {
     assert_eq!(first.mesh_count, second.mesh_count);
-    assert_eq!(first.draws.len(), second.draws.len());
-    for (first, second) in first.draws.iter().zip(&second.draws) {
+    assert_eq!(first.draws().len(), second.draws().len());
+    for (first, second) in first.draws().iter().zip(second.draws()) {
         assert_eq!(
             (first.mesh, first.primitive, first.material),
             (second.mesh, second.primitive, second.material)
@@ -236,7 +236,7 @@ fn process_obj(source: &str) -> Result<ApplicationAsset> {
 fn quad_uses_four_vertices_and_six_indices_in_first_encounter_order() -> Result<()> {
     // Authored normals are preserved, so an unselected Face smoothing group is not a seam.
     let asset = process_obj(&format!("{QUAD}s 2\nf 1/1/1 3/3/1 4/4/1\n"))?;
-    let draw = &asset.draws[0];
+    let draw = &asset.draws()[0];
     assert_eq!(draw.vertices.len(), 4);
     assert_eq!(draw.indices, [0, 1, 2, 0, 2, 3]);
     Ok(())
@@ -251,7 +251,7 @@ fn corner_uv_normal_and_signed_zero_seams_split_only_the_necessary_sources() -> 
         ("f 1/5/1 3/3/2 4/4/1\n", [0, 1, 2, 3, 4, 5]),
     ] {
         let asset = process_obj(&format!("{QUAD}{face}"))?;
-        let draw = &asset.draws[0];
+        let draw = &asset.draws()[0];
         assert_eq!(draw.indices, indices, "{face}");
         let vertex_count = if indices[4] == 2 { 5 } else { 6 };
         assert_eq!(draw.vertices.len(), vertex_count, "{face}");
@@ -272,7 +272,7 @@ fn corner_uv_normal_and_signed_zero_seams_split_only_the_necessary_sources() -> 
 #[test]
 fn coincident_positions_keep_distinct_source_vertex_identities() -> Result<()> {
     let asset = process_obj(&format!("{QUAD}f 5/1/1 3/3/1 4/4/1\n"))?;
-    let draw = &asset.draws[0];
+    let draw = &asset.draws()[0];
     assert_eq!(draw.vertices.len(), 5);
     assert_eq!(draw.indices, [0, 1, 2, 3, 2, 4]);
     assert_eq!(owned_corner(draw, 0), owned_corner(draw, 3));
@@ -284,15 +284,15 @@ fn identical_triangles_in_separate_draws_keep_independent_indices() -> Result<()
     let source = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\n\
         o first\nf 1//1 2//1 3//1\no second\nf 1//1 2//1 3//1\n";
     let asset = process_obj(source)?;
-    assert_eq!(asset.draws.len(), 2);
-    for draw in &asset.draws {
+    assert_eq!(asset.draws().len(), 2);
+    for draw in asset.draws() {
         assert_eq!(draw.vertices.len(), 3);
         assert_eq!(draw.indices, [0, 1, 2]);
     }
     for index in 0..3 {
         assert_eq!(
-            owned_corner(&asset.draws[0], index),
-            owned_corner(&asset.draws[1], index)
+            owned_corner(&asset.draws()[0], index),
+            owned_corner(&asset.draws()[1], index)
         );
     }
     Ok(())
@@ -331,7 +331,7 @@ fn upstream_corners_and_deformations_reconstruct_after_scene_drop() -> Result<()
             fixture["id"].as_str(),
             Some("BoxTextured" | "BoxInterleaved")
         ) {
-            let draw = &first.draws[0];
+            let draw = &first.draws()[0];
             // Independent source accessor counts, also recorded in expectations.json.
             assert_eq!((draw.vertices.len(), draw.indices.len()), (24, 36));
         }
@@ -592,8 +592,8 @@ mod color_domains {
             (ColorCase::FaceRgba, [0, 1, 2, 3, 4, 5], [A, A, A, B, B, B]),
         ] {
             let asset = detached(case)?;
-            assert_eq!(asset.draws.len(), 1);
-            let draw = &asset.draws[0];
+            assert_eq!(asset.draws().len(), 1);
+            let draw = &asset.draws()[0];
             assert_eq!(draw.indices, indices);
             assert_eq!(
                 draw.vertices.len(),

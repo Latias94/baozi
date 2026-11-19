@@ -63,24 +63,30 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         dependency: &DependencySnapshot<'session>,
     ) -> ParseResult<ResourceIdentityLocalId> {
         let snapshot = dependency.shared_snapshot();
-        for (index, resource) in resources.as_slice().iter().enumerate() {
-            if index % 256 == 0 {
-                self.poll()?;
-            }
-            if Arc::ptr_eq(snapshot, &resource.snapshot) {
-                return resource_id(self, index + 1);
-            }
+        if let Some(id) = snapshot.authoring_resource() {
+            return Ok(ResourceIdentityLocalId::new(id));
         }
         let ordinal = resources.len().checked_add(1).ok_or_else(|| {
             self.resource_limit_exceeded("scene-resource-count", u64::from(u32::MAX))
         })?;
         let id = resource_id(self, ordinal)?;
         let path = dependency.identity().path().as_str();
-        let collision = path == self.primary.source().as_str()
-            || resources
-                .as_slice()
-                .iter()
-                .any(|resource| resource.identity.value.as_str() == path);
+        let mut collision = path == self.primary.source().as_str();
+        if !collision {
+            for resource in resources.as_slice() {
+                let other = resource.identity.value.as_str();
+                let work = if other.len() == path.len() {
+                    path.len() + 1
+                } else {
+                    1
+                };
+                self.charge(ImportWorkClass::WorkUnits, work as u64)?;
+                if other == path {
+                    collision = true;
+                    break;
+                }
+            }
+        }
         let identity = resource_identity(self, (!collision).then_some(path), ordinal)?;
         self.push(
             resources,
@@ -89,6 +95,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
                 snapshot: Arc::clone(snapshot),
             },
         )?;
+        snapshot.register_authoring_resource(ordinal as u32);
         Ok(id)
     }
 

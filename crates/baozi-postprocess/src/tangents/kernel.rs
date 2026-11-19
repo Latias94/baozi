@@ -9,8 +9,9 @@ const OUTPUT_EPSILON: f64 = 8.0 * f32::EPSILON as f64;
 
 /// Why a triangle cannot supply a finite, consistently oriented tangent frame.
 ///
-/// Corner locations refer to the original global Corner domain, before the private
-/// ordering used for determinant evaluation.
+/// Corner locations refer to the supplied triangle-list Corner domain, before the private
+/// ordering used for determinant evaluation. Lowering reports source correspondence through
+/// [`crate::PostProcessCause::TangentCorner`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TangentIssue {

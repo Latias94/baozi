@@ -1,16 +1,16 @@
 use baozi::{
-    AssetIo, AssetOpenError, AssetOpenErrorKind, AssetOpenWorkError, AssetPath, AttributeData,
-    AttributeDomain, AuthorityDomain, CancellationToken, DetectionFailure, Error,
-    FormatFailureDetailValue, ImportCause, ImportConfigOverlay, ImportFailure, ImportLossKind,
-    ImportOperationControl, ImportPhase, ImportPlan, ImportProgressPhase, ImportProgressUnit,
-    ImportReport, ImportRequest, ImportRequestLayer, Importer, LossPolicy, MemoryAssetIo,
-    OpenedAsset, OptionCompileLimits, ProgressDecision, ProgressEvent, RequestError,
-    SceneValidationError, ScopeAbortCause, TextureRole,
+    AssetIo, AssetOpenError, AssetOpenErrorKind, AssetPath, AttributeData, AttributeDomain,
+    AuthorityDomain, CancellationToken, DetectionFailure, Error, FormatFailureDetailValue,
+    ImportCause, ImportConfigOverlay, ImportFailure, ImportLossKind, ImportOperationControl,
+    ImportPhase, ImportPlan, ImportProgressPhase, ImportProgressUnit, ImportReport, ImportRequest,
+    ImportRequestLayer, Importer, LossPolicy, MemoryAssetIo, OpenedAsset, OptionCompileLimits,
+    ProgressDecision, ProgressEvent, RequestError, SceneValidationError, ScopeAbortCause,
+    TextureRole,
 };
 use baozi_external_format_fixture::{
     ExternalFormat, FORMAT_ID, format_id, option_schema, vertex_cap,
 };
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
 const MODEL: &[u8] = include_bytes!("../fixtures/external-format/fixtures/model.bxscene");
@@ -73,13 +73,6 @@ impl CountingIo {
 impl AssetIo for CountingIo {
     fn authority_domain(&self) -> AuthorityDomain {
         self.memory.authority_domain()
-    }
-
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        self.memory
-            .open_work_bound(path)?
-            .checked_add(path.as_str().len() as u64 + 1)
-            .ok_or(AssetOpenWorkError::Overflow)
     }
 
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {

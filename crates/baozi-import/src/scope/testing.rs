@@ -18,7 +18,7 @@ impl crate::Format for FixtureFormat {
         )
         .encoding(crate::FormatEncoding::Binary)
         .text_profile(
-            TextProfile::builder(TextHardCaps::new(1024, 1024, 1024, 1024, 1024).unwrap())
+            TextProfile::builder(TextHardCaps::new(1024, 1024, 1024, 1024).unwrap())
                 .source_encodings([TextSourceEncoding::Utf8])
                 .bom_policy(TextBomPolicy::Forbidden)
                 .newlines([TextNewline::Lf])

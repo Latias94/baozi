@@ -129,10 +129,7 @@ impl<'session> AsciiParser<'session> {
         let mut lines = input.lines();
         while let Some(line) = lines.next(context)? {
             let line_bytes = usize_amount(context, line.text().len(), "stl-line-bytes")?;
-            context.charge_batch([
-                (ImportWorkClass::Records, 1),
-                (ImportWorkClass::LineBytes, line_bytes),
-            ])?;
+            context.charge(ImportWorkClass::LineBytes, line_bytes)?;
             let line_number = u32::try_from(line.number())
                 .map_err(|_| context.allocation_failure("stl-line-number"))?;
             self.parse_line(context, &line, line_number, &mut token_buffer)?;
@@ -614,11 +611,14 @@ fn push_token<'session>(
     end: usize,
 ) -> ParseResult<()> {
     let text = &line[start..end];
-    let token_bytes = usize_amount(context, text.len(), "stl-token-bytes")?;
-    context.charge_batch([
-        (ImportWorkClass::Tokens, 1),
-        (ImportWorkClass::TokenBytes, token_bytes),
-    ])?;
+    let limit = context.limits().max_token_bytes;
+    if text.len() > limit {
+        context.poll()?;
+        return Err(context.resource_limit_exceeded(
+            "token-bytes",
+            usize_amount(context, limit, "stl-token-byte-limit")?,
+        ));
+    }
     let column = u32::try_from(start)
         .ok()
         .and_then(|value| value.checked_add(1))

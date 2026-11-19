@@ -37,10 +37,12 @@ fn document() -> Value {
 #[test]
 fn root_inventory_is_selected_by_attachments_and_shared_definitions_keep_source_ordinals()
 -> TestResult<()> {
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_lights = 2;
     let (report, diagnostics) = import_assets(
         SOURCE,
         [(SOURCE, serde_json::to_vec(&document())?)],
-        GltfTestOptions::memory(),
+        options,
     )?;
     assert!(diagnostics.is_empty());
     let scene = report.scene();
@@ -81,11 +83,9 @@ fn root_inventory_is_selected_by_attachments_and_shared_definitions_keep_source_
 fn empty_selected_scene_does_not_interpret_or_orphan_declared_lights() -> TestResult<()> {
     let mut json = document();
     json["scene"] = json!(1);
-    let (report, _) = import_assets(
-        SOURCE,
-        [(SOURCE, serde_json::to_vec(&json)?)],
-        GltfTestOptions::memory(),
-    )?;
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_lights = 0;
+    let (report, _) = import_assets(SOURCE, [(SOURCE, serde_json::to_vec(&json)?)], options)?;
     assert_eq!(report.scene().lights().count(), 0);
     assert_eq!(
         report
@@ -161,6 +161,34 @@ fn selected_unsupported_sites_and_bad_references_fail_before_dependency_io_under
             }
             assert!(failure.loss_evidence().is_empty());
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn selected_light_limit_rejects_zero_and_one_below_before_dependency_io() -> TestResult<()> {
+    let mut json: Value = serde_json::from_slice(&triangle_gltf())?;
+    json["extensionsUsed"] = json!(["KHR_lights_punctual"]);
+    json["extensions"] = json!({"KHR_lights_punctual":{"lights":[
+        {"type":"point"}, {"type":"directional"}, {"type":"future"}
+    ]}});
+    for index in 0..2 {
+        json["nodes"][index]["extensions"] = json!({"KHR_lights_punctual":{"light":index}});
+    }
+    let bytes = serde_json::to_vec(&json)?;
+    for limit in [0, 1] {
+        let mut options = GltfTestOptions::memory();
+        options.limits.max_lights = limit;
+        let (result, diagnostics) =
+            import_assets_result(SOURCE, [(SOURCE, bytes.clone())], options)?;
+        assert!(diagnostics.is_empty());
+        let failure = expected_error(result)?;
+        assert!(matches!(failure.cause(), ImportCause::Scope(abort)
+            if matches!(abort.cause(), ScopeAbortCause::ResourceLimit {
+                resource: "max_lights", limit: actual,
+            } if *actual == limit as u64)));
+        assert!(failure.source_scope_record().is_none());
+        assert!(failure.scene_validation_error().is_none());
     }
     Ok(())
 }
@@ -422,16 +450,19 @@ fn light_inventory_limits_and_cancellation_release_temporary_storage() -> TestRe
             "{failure:?}"
         );
     }
-    for limit in ["records", "work", "storage"] {
+    for limit in ["lights", "work", "storage"] {
         let mut options = GltfTestOptions::memory();
         match limit {
-            "records" => options.limits.max_records = 8,
+            "lights" => options.limits.max_lights = 8,
             "work" => options.limits.max_work_units = 32,
             "storage" => options.limits.max_live_bytes = 32 * 1024,
             _ => unreachable!(),
         }
         let (result, _) = import_assets_result(SOURCE, [(SOURCE, bytes.clone())], options)?;
         let failure = expected_error(result)?;
+        if limit == "lights" {
+            common::assert_resource_limit(&failure, "max_lights");
+        }
         assert!(
             matches!(failure.cause(), ImportCause::Scope(_)),
             "{limit}: {failure:?}"

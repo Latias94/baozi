@@ -235,6 +235,29 @@ impl<T> ScratchVec<T> {
             .expect("a live scratch owner has storage")
     }
 
+    /// Grows only actual payload rows, admitting both allocations during a bounded move.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn push(
+        &mut self,
+        operation: &mut ActiveRuntime<'_>,
+        value: T,
+    ) -> Result<(), StoreRuntimeError<PostProcessDimension>> {
+        if self.values().len() == self.values().capacity() {
+            let count = self
+                .values()
+                .len()
+                .checked_add(1)
+                .and_then(usize::checked_next_power_of_two)
+                .ok_or(StoreRuntimeError::AccountingOverflow)?;
+            let mut replacement = Self::new(operation, count)?;
+            for row in self.values_mut().drain(..) {
+                run_unit(operation, || replacement.values_mut().push(row))?;
+            }
+            *self = replacement;
+        }
+        run_unit(operation, || self.values_mut().push(value))
+    }
+
     pub(crate) fn into_storage(mut self) -> RetainedStorage<Vec<T>> {
         let values = self
             .values

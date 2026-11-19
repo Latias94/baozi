@@ -46,6 +46,8 @@ struct Fixture {
     zero_faces: bool,
     mixed: bool,
     owner_metadata: bool,
+    point_prefix: bool,
+    bad_last_normal: bool,
 }
 impl Fixture {
     fn lists(count: usize) -> Self {
@@ -62,6 +64,8 @@ impl Fixture {
             zero_faces: false,
             mixed: false,
             owner_metadata: false,
+            point_prefix: false,
+            bad_last_normal: false,
         }
     }
 }
@@ -125,7 +129,9 @@ impl Format for Importer {
         let mut primitives = Vec::new();
         let bad_uvs = [0.0_f64; 8];
         for i in 0..f.count {
-            let source_topology = if f.mixed {
+            let source_topology = if f.point_prefix && i + 1 < f.count {
+                TopologyKind::Points
+            } else if f.mixed {
                 match i % 6 {
                     0 => TopologyKind::Points,
                     1 => TopologyKind::LineList,
@@ -141,7 +147,7 @@ impl Format for Importer {
             };
             let corners: usize = if f.zero_faces {
                 0
-            } else if source_topology == TopologyKind::TriangleList {
+            } else if f.point_prefix || source_topology == TopologyKind::TriangleList {
                 3
             } else {
                 4
@@ -158,19 +164,31 @@ impl Format for Importer {
                 }
             };
             let first = attributes.len();
-            attributes.push(GeometryAttributeAuthoring::f64(
-                AttributeSemantic::Position,
-                AttributeDomain::Vertex,
-                3,
-                &POSITIONS[..corners * 3],
-            ));
-            if matches!(
-                source_topology,
-                TopologyKind::Points
-                    | TopologyKind::LineList
-                    | TopologyKind::LineStrip
-                    | TopologyKind::LineLoop
-            ) {
+            attributes.push(if f.point_prefix {
+                GeometryAttributeAuthoring::f32(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    3,
+                    &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                    Presence::Absent,
+                )
+            } else {
+                GeometryAttributeAuthoring::f64(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    3,
+                    &POSITIONS[..corners * 3],
+                )
+            });
+            if !f.point_prefix
+                && matches!(
+                    source_topology,
+                    TopologyKind::Points
+                        | TopologyKind::LineList
+                        | TopologyKind::LineStrip
+                        | TopologyKind::LineLoop
+                )
+            {
                 attributes.push(GeometryAttributeAuthoring::f64(
                     AttributeSemantic::Normal,
                     AttributeDomain::Vertex,
@@ -184,16 +202,26 @@ impl Format for Importer {
                     &authored_tangents[..corners * 4],
                 ));
             }
-            attributes.push(GeometryAttributeAuthoring::f64(
-                AttributeSemantic::Texcoord(0),
-                AttributeDomain::Vertex,
-                2,
-                if f.late_bad_uv && i + 1 == f.count {
-                    &bad_uvs[..corners * 2]
-                } else {
-                    &UVS[..corners * 2]
-                },
-            ));
+            if f.bad_last_normal {
+                attributes.push(GeometryAttributeAuthoring::f64(
+                    AttributeSemantic::Normal,
+                    AttributeDomain::Corner,
+                    3,
+                    &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0],
+                ));
+            }
+            if !f.point_prefix {
+                attributes.push(GeometryAttributeAuthoring::f64(
+                    AttributeSemantic::Texcoord(0),
+                    AttributeDomain::Vertex,
+                    2,
+                    if f.late_bad_uv && i + 1 == f.count {
+                        &bad_uvs[..corners * 2]
+                    } else {
+                        &UVS[..corners * 2]
+                    },
+                ));
+            }
             if f.custom {
                 attributes.push(GeometryAttributeAuthoring::sparse_f64(
                     AttributeSemantic::Custom(CustomAttributeSemantic::new("test:corner").unwrap()),
@@ -316,6 +344,133 @@ fn recipe() -> TrianglePreparationOptions {
             AttributeDomain::Vertex,
         )),
         ..Default::default()
+    }
+}
+
+#[test]
+fn one_changed_triangle_after_4095_points_fits_the_fixed_storage_budget() {
+    let fixture = Fixture {
+        point_prefix: true,
+        indexed: false,
+        custom: false,
+        ..Fixture::lists(4096)
+    };
+    let (mut scene, import) = import(fixture).into_parts();
+    let ids = targets(&scene);
+    let generation = scene.generation();
+    let options = TrianglePreparationOptions {
+        normals: Some(NormalOptions {
+            mode: NormalMode::Flat,
+            existing: ExistingNormals::Preserve,
+        }),
+        budgets: PostProcessBudgets {
+            storage_bytes: 2_883_584,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let report = prepare_scene_triangles(&mut scene, options, PostProcessControl::default())
+        .expect("compact unchanged records must admit one field write within the fixed budget");
+    assert_ne!(scene.generation(), generation);
+    assert!(!import.matches_scene(&scene));
+    assert!(report.matches_scene(&scene));
+    assert!(report.resources().peak_staging_bytes() <= 2_883_584);
+    let effects = common::geometry(&report);
+    assert_eq!(effects.selected_target_count(), 4096);
+    assert_eq!(effects.reconstructed_primitive_count(), 1);
+    assert_eq!(effects.geometry_reconstruction_count(), 1);
+    assert_eq!(effects.remaps().len(), 0);
+    assert_eq!(
+        effects.field_effects(),
+        GeometryFieldEffects {
+            normal_writes: 1,
+            ..Default::default()
+        }
+    );
+    for ((ordinal, input), actual) in ids
+        .iter()
+        .enumerate()
+        .zip(scene.meshes().flat_map(|mesh| mesh.primitives()))
+    {
+        let primitive = effects.resolve_primitive(&scene, *input).unwrap();
+        assert_eq!(primitive.id(), actual.id());
+        assert_eq!(
+            primitive.topology(),
+            if ordinal < 4095 {
+                TopologyKind::Points
+            } else {
+                TopologyKind::TriangleList
+            }
+        );
+        let AttributeData::DenseF32 { values, .. } = primitive.positions().unwrap().data() else {
+            panic!("the original F32 positions must be retained");
+        };
+        assert_eq!(values, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        if ordinal < 4095 {
+            assert_eq!(primitive.attributes().count(), 1);
+        } else {
+            let normal = primitive.normals(AttributeDomain::Face).unwrap();
+            assert!(
+                scene
+                    .source_origin(normal.metadata_owner())
+                    .unwrap()
+                    .is_none()
+            );
+            let AttributeData::DenseF32 { lanes: 3, values } = normal.data() else {
+                panic!("one Face normal must retain F32 precision");
+            };
+            assert_eq!(values, &[0.0, 0.0, 1.0]);
+        }
+    }
+    let generated = scene.generation();
+    let unchanged =
+        prepare_scene_triangles(&mut scene, options, PostProcessControl::default()).unwrap();
+    assert_eq!(
+        unchanged.disposition(),
+        baozi_postprocess::PostProcessRunDisposition::Unchanged
+    );
+    assert_eq!(scene.generation(), generated);
+    assert_eq!(unchanged.resources().peak_staging_bytes(), 0);
+}
+
+#[test]
+fn lowered_tangent_errors_identify_the_source_corner_on_a_fan_and_an_odd_strip_triangle() {
+    for topology in [TopologyKind::TriangleFan, TopologyKind::TriangleStrip] {
+        let (mut scene, import) = import(Fixture {
+            topology,
+            indexed: false,
+            custom: false,
+            bad_last_normal: true,
+            ..Fixture::lists(1)
+        })
+        .into_parts();
+        let target = targets(&scene)[0];
+        let generation = scene.generation();
+        let original = field_bits(&scene);
+        let failure = prepare_scene_triangles(
+            &mut scene,
+            TrianglePreparationOptions {
+                tangents: TangentPolicy::Generate(TangentOptions::new(
+                    AttributeDomain::Corner,
+                    0,
+                    AttributeDomain::Vertex,
+                )),
+                ..Default::default()
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(failure, PostProcessRunError::Rejected {
+            cause: PostProcessCause::TangentCorner {
+                primitive,
+                source_corner: 3,
+                output_corner: 4,
+                issue: baozi_postprocess::TangentIssue::Numerical { corner: 4, .. },
+            }, ..
+        } if primitive == target));
+        assert_eq!(scene.generation(), generation);
+        assert!(import.matches_scene(&scene));
+        assert_eq!(field_bits(&scene), original);
     }
 }
 

@@ -34,7 +34,10 @@
   source domain. The controlled namespace is `ply`; the source-local name retains its exact case
   and punctuation. `ply:Temperature`, `ply:temperature`, and `ply:sample.ID` are distinct keys;
   there is no lowercasing or sanitization.
-- Comments and `obj_info` lines preserved as mesh metadata.
+- Comments and `obj_info` lines preserved as mesh metadata. Header records dispatch on their first
+  ASCII token; a space or horizontal tab may separate a comment keyword from its text. After that
+  first separator the text is retained unchanged, including internal and trailing whitespace, and
+  is governed by string limits rather than tokenized as header arguments.
 - Resource-limit checks for primary and decoded UTF-8 bytes, header line/token/string sizes, numeric
   literals, vertex count, attribute stream/cell counts, face count, list lengths, mesh count,
   diagnostics, loss evidence, and cooperative cancellation checkpoints. The historically named
@@ -187,17 +190,21 @@ attributes, and no material interpretation is inferred from a custom scalar name
   `max_line_bytes`; `ConformedTextInput` qualifies the selected record and lends its unchanged source
   through the shared fallible line cursor. LF, CRLF, and horizontal tab are admitted; BOM, bare CR, non-ASCII, invalid UTF-8,
   and other forbidden controls fail at their first raw input byte.
-- Header parsing stops immediately after the exact `end_header` record range. Its exclusive raw end
-  becomes `data_start`, so a binary payload beginning with LF, CR, space, NUL, or a high byte remains
-  byte-for-byte owned by the binary cursor. ASCII parsing continues the same text cursor only for the
-  declared records; trailing bytes retain the format's existing ignored-tail policy.
+- `end_header` admits trailing spaces or horizontal tabs, with no additional token. Header parsing
+  stops immediately after that physical record, including only its LF or CRLF terminator. Its
+  exclusive raw end becomes `data_start`, so a binary payload beginning with horizontal tab, LF, CR,
+  space, NUL, or a high byte remains byte-for-byte owned by the binary cursor. This boundary applies
+  to both binary byte orders. ASCII parsing continues the same text cursor only for the declared
+  records; trailing bytes retain the format's existing ignored-tail policy.
 - Accepted ASCII records borrow the original source without decoded-record storage or line indexes.
   Logical decoded length remains bounded even when `DecodedTextBytes` and `LineIndexBytes` have
   zero peak storage. Boundary scanning polls in4096-byte blocks; the final safe checked line conversion
   has before/after checkpoints and the configured maximum line length.
 - Token boundary discovery is one forward byte pass over each conformed line. It polls independently
-  every 4096 bytes and admits fixed blocks of at most 64 tokens before numeric decoding. The body
-  uses a fixed token-reference array without an unmetered split/count prepass.
+  every 4096 bytes and collects blocks of at most 64 token references, with a control checkpoint
+  before numeric decoding. Each token must fit `max_token_bytes` before its reference is stored.
+  The body uses a fixed token-reference array without an unmetered split/count prepass, aggregate
+  token quota, or duplicate token-byte work admission.
 - ASCII scalar literals and header element counts have a format-owned maximum of 4096 bytes. A
   4096-byte literal reaches the typed numeric parser; a 4097-byte literal is rejected before that
   parser is entered. Numeric syntax is locale-independent and uses a dot decimal separator.
@@ -212,24 +219,49 @@ attributes, and no material interpretation is inferred from a custom scalar name
 The profile, decoded-surface, numeric-boundary, global-offset, packed-evidence, and teardown contracts
 are covered by `crates/baozi-format-ply/tests/text_profile.rs` and the import session contract tests.
 
+## Declared Counts and Payload Bounds
+
+- Element counts have no aggregate record quota or sum-only overflow check. Real Vertex and Face
+  quantities, attribute streams/cells, topology, metadata, and storage retain their output limits.
+- Binary schemas reject every positive-count element with no properties before body iteration. A
+  zero-count element may have no properties and consumes no payload. Checked per-element sizes and
+  the combined minimum payload still include each scalar width and every list-count width, so
+  impossible byte sizes or short declared payloads fail before decoding or omission diagnostics.
+- ASCII parsing consumes one physical source record for every declared row, including rows of
+  zero-property elements. Missing rows fail at the actual raw EOF offset. A large unknown-element
+  declaration therefore reaches a bounded payload-truncation failure when source records run out.
+
+These bounds and retained loss diagnostics are covered by
+`crates/baozi-format-ply/tests/malformed.rs`, including both binary byte orders, checked element-size
+overflow, missing binary payload, zero-width schemas, and physical ASCII row progress.
+
 ## Cancellation and Collection Checkpoints
 
 - Shared record-boundary discovery polls at an at-most-4096-byte boundary. An ASCII line overrun
   exposes only the bounded prefix through `max_line_bytes + 1`. Tokenization and format-owned string
   copies retain their own at-most-4096-byte checkpoints.
-- ASCII rows are admitted individually. Binary rows are admitted in batches bounded by their
-  declared property count. Header/property and scene-construction collections, long topology lists,
-  and Corner UV lists check control in blocks of at most 256 items.
-- Parser source processing and construction use one mutable `ParseContext`. Work admission precedes
-  input-driven growth or bounded decode/write batches; reserved vector writes do not create a new
-  execution region for each scalar.
-- Parser batch charges record attempted work without claiming the unobserved parser body completed.
+- ASCII rows admit actual Vertex or Face output quantities individually. Binary rows admit those
+  quantities in batches bounded by their declared property count. Every existing row-batch control
+  checkpoint remains, including unknown-element batches with no output quantity. Header/property
+  and scene-construction collections, long topology lists, and Corner UV lists check control in
+  blocks of at most 256 items. No per-record work debit replaces the retired record quota.
+- Parser source processing and construction use one mutable `ParseContext`. Source text scanning,
+  string copies, list processing, and canonical construction retain their existing work admission.
+  Ordinary binary scalar decoding relies on bounded input cursor progress, admitted payload bytes,
+  output/storage limits, and row/property/list checkpoints; it has no per-scalar WorkUnits debit.
+- Work-bearing parser batch charges record attempted work without claiming the unobserved parser
+  body completed.
   Host IO, canonical writes, and publication retain their own actual consumption/commit evidence.
   An admitted batch may therefore remain attempted when cancellation, allocation, token, or numeric
   processing fails; it cannot publish a partial Scene.
 
 Long-string copy cancellation is covered by `crates/baozi-format-ply/tests/limits.rs`; collection,
 profile, and failed-record accounting are exercised by the format integration suites.
+
+Retiring aggregate lexical quotas changes source-count acceptance and attempted-work totals.
+Individual line/token lengths, the 4096-byte numeric boundary, real output quantities, source
+progress, storage, and bounded cancellation remain enforced; historical micro work totals and
+per-word poll counts are not compatibility guarantees.
 
 ## Known Non-Support
 

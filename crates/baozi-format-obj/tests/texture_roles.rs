@@ -1,8 +1,8 @@
 mod common;
 
 use baozi_core::{
-    ColorInterpretation, FormatId, MetadataValueRef, ShadingModel, TextureChannelSwizzle,
-    TextureRole, Vec2, Vec3,
+    AlphaMode, ColorInterpretation, FormatId, MetadataValueRef, ShadingModel,
+    TextureChannelSwizzle, TextureRole, Vec2, Vec3,
 };
 use baozi_format_obj::{FORMAT_ID, ObjFailureCode, ObjImporter};
 use baozi_import::{
@@ -10,12 +10,8 @@ use baozi_import::{
     ImportOperationControl, ImportRequest, ImportRequestLayer, LossPolicy, OptionCompileLimits,
     RegistryBuildLimits, RegistryBuilder, ResourceLimits,
 };
-use baozi_io::{
-    AssetIo, AssetOpenError, AssetOpenWorkError, AssetPath, AuthorityDomain, MemoryAssetIo,
-    OpenedAsset,
-};
+use baozi_io::{AssetIo, AssetOpenError, AssetPath, AuthorityDomain, MemoryAssetIo, OpenedAsset};
 use common::{TestResult, expected_failure, expected_success, import_assets_result_with_policies};
-use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -56,6 +52,8 @@ fn four_roles_share_one_encoded_image_and_keep_binding_interpretation() -> TestR
     assert_eq!(scene.material_binding_count(), 4);
     let material = scene.materials().next().unwrap();
     assert_eq!(material.shading_model(), ShadingModel::Phong);
+    assert_eq!(material.factors().legacy().unwrap().opacity(), 1.0);
+    assert_eq!(material.alpha_mode(), AlphaMode::Blend);
     assert_eq!(
         material.factors().legacy().unwrap().specular(),
         Vec3::new(0.2, 0.4, 0.6)
@@ -99,6 +97,38 @@ fn four_roles_share_one_encoded_image_and_keep_binding_interpretation() -> TestR
         assert_eq!(binding.source_key(), Some(key));
         assert_eq!(binding.strength().get(), strength);
         assert_eq!(binding.texture().image().id(), image.id());
+    }
+    Ok(())
+}
+
+#[test]
+fn effective_opacity_binding_blends_even_when_the_final_dissolve_is_one() -> TestResult<()> {
+    for statements in [
+        "map_d ../textures/shared.png",
+        "d 1\nmap_d ../textures/shared.png",
+        "map_d ../textures/shared.png\nd 1",
+        "d 0.25\nmap_d ../textures/shared.png\nTr 0",
+        "map_d missing.png\nmap_d ../textures/shared.png\nd 1",
+    ] {
+        let report = expected_success(import_maps(statements, LossPolicy::preserve_or_fail())?);
+        let material = report.scene().materials().next().unwrap();
+        assert!(report.diagnostics().is_empty(), "{statements}");
+        assert_eq!(material.factors().legacy().unwrap().opacity(), 1.0);
+        assert_eq!(material.alpha_mode(), AlphaMode::Blend, "{statements}");
+        assert_eq!(material.binding_count(), 1);
+        assert_eq!(
+            material.bindings().next().unwrap().role(),
+            TextureRole::Opacity
+        );
+    }
+    for keyword in ["map_Kd", "map_Ks", "bump"] {
+        let report = expected_success(import_maps(
+            &format!("{keyword} ../textures/shared.png\nd 1"),
+            LossPolicy::preserve_or_fail(),
+        )?);
+        let material = report.scene().materials().next().unwrap();
+        assert_eq!(material.binding_count(), 1);
+        assert_eq!(material.alpha_mode(), AlphaMode::Opaque, "{keyword}");
     }
     Ok(())
 }
@@ -187,6 +217,10 @@ fn missing_images_need_loss_authority_for_each_new_role() -> TestResult<()> {
         )?);
         assert_eq!(report.scene().image_count(), 0);
         assert_eq!(report.scene().material_binding_count(), 0);
+        assert_eq!(
+            report.scene().materials().next().unwrap().alpha_mode(),
+            AlphaMode::Opaque
+        );
         assert_eq!(report.optional_dependency_evidence().len(), 1);
         assert_eq!(
             report.optional_dependency_evidence()[0]
@@ -256,12 +290,6 @@ struct CountingIo {
 impl AssetIo for CountingIo {
     fn authority_domain(&self) -> AuthorityDomain {
         self.inner.authority_domain()
-    }
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        self.inner
-            .open_work_bound(path)?
-            .checked_add(1)
-            .ok_or(AssetOpenWorkError::Overflow)
     }
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
         if path.as_str() == "textures/shared.png" {

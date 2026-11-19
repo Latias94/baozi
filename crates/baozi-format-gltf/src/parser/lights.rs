@@ -28,8 +28,8 @@ pub(super) fn prepare<'scope>(
     }
     let count = selected_count(ctx, selected)?;
     {
-        let argument_0 = ctx.limits().max_records;
-        enforce_usize_limit(ctx, "max_records", count, argument_0)
+        let argument_0 = ctx.limits().max_lights;
+        enforce_usize_limit(ctx, "max_lights", count, argument_0)
     }?;
     let mut storage = LightStorage {
         authored: try_vec_capacity(ctx, count, "gltf-authoring-lights")?,

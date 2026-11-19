@@ -1035,13 +1035,6 @@ mod tests {
             self.domain.clone()
         }
 
-        fn open_work_bound(
-            &self,
-            _path: &AssetPath,
-        ) -> Result<std::num::NonZeroU64, baozi_io::AssetOpenWorkError> {
-            panic!("initialization failure must precede backend work planning")
-        }
-
         fn open(&self, _path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
             self.open_calls.fetch_add(1, Ordering::SeqCst);
             Err(AssetOpenError::new(

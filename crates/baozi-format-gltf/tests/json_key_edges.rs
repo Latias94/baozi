@@ -2,8 +2,8 @@ mod common;
 
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    FormatFailureDetailValue, ImportCause, ImportDimension, ImportFailure, ImportResources,
-    ImportTerminalCause, LedgerCause, MetadataValueRef, ScopeAbortCause,
+    FormatFailureDetailValue, ImportCause, ImportFailure, ImportResources, ImportTerminalCause,
+    MetadataValueRef, ScopeAbortCause,
 };
 use baozi_operation::{CancellationOrigin, ControlCause};
 use common::{
@@ -476,22 +476,6 @@ fn wide_opaque_keys_preserve_metadata_without_key_scratch_and_cancel_inside_the_
     }
 
     let document = wide_document(128);
-    let mut options = GltfTestOptions::memory();
-    // Primary byte admission remains ample; the independently counted syntax cannot fit.
-    options.limits.max_tokens = 4 * 128 + 41;
-    let (result, diagnostics) = import_assets_result(
-        "wide-keys.gltf",
-        [("wide-keys.gltf", document.clone())],
-        options,
-    )?;
-    assert!(diagnostics.is_empty());
-    let failure = expected_error(result)?;
-    assert!(matches!(failure.cause(), ImportCause::Scope(abort)
-    if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-        dimension: ImportDimension::Tokens, limit: 553, ..
-    }))));
-    assert_unpublished_failure(&failure);
-
     assert!(document.len() > 4096);
     assert!(total_polls > 1);
     let mut options = GltfTestOptions::memory();

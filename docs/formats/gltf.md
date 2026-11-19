@@ -116,6 +116,10 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
   scenes are declared. Multiple declared scenes without a default require an explicit
   `GltfSceneSelection::SceneIndex`; no declaration-order fallback is applied.
 - Skins with joint node references, optional skeleton root, and optional inverse bind matrices.
+  An inverse-bind accessor must contain at least as many matrices as the skin has joints. The
+  importer retains only that joint-associated prefix; extra trailing matrices do not create
+  joints or canonical matrix rows. Accessor schema and complete source ranges remain checked.
+  The retained prefix must contain finite affine matrices; an absent accessor supplies identities.
 - VEC3 POSITION/NORMAL/TANGENT morph deltas in the FLOAT or quantization encodings above, with equal target width across morph-bearing
   primitives, zero deltas for empty targets or primitives without targets, zero mesh defaults when
   weights are absent, and complete node weight overrides. Delta streams require the corresponding
@@ -130,6 +134,9 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
   and nested schema sites, retained as exact `application/json` bytes under source-object metadata
   owners. Source objects without a canonical entity keep their own identity and metadata.
 - PBR metallic-roughness material factors.
+- Alpha masks retain their finite, nonnegative `alphaCutoff` without an upper bound or clamping.
+  With the inclusive `alpha >= alphaCutoff` coverage rule, alpha one passes cutoff one and fails
+  cutoff `1.5`. Base-color alpha and other opacity factors remain in the closed unit interval.
 - Typed `KHR_materials_emissive_strength`: raw emission RGB and independently authored strength
   survive reads, snapshots, conversion and owned application output. An absent extension retains
   `None`; an empty object retains explicit default strength one. Effective emission is derived in
@@ -307,14 +314,36 @@ no semantic-loss record. This replaces the earlier misleading `gltf.extension_ig
 See the [pinned Khronos unlit contract](https://github.com/KhronosGroup/glTF/blob/59ecbdba704206bb656965ab4e202881806066f1/extensions/2.0/Khronos/KHR_materials_unlit/README.md)
 and [extension schema](https://github.com/KhronosGroup/glTF/blob/59ecbdba704206bb656965ab4e202881806066f1/extensions/2.0/Khronos/KHR_materials_unlit/schema/material.KHR_materials_unlit.schema.json).
 
+### Camera projection capability
+
+Selected orthographic cameras accept finite, nonzero `xmag` and `ymag`, including negative values.
+Canonical magnitudes stay positive; each source sign is preserved in the corresponding intrinsic
+`LocalAxes` direction. A negative `xmag` reverses right, a negative `ymag` reverses up, and forward
+remains -Z. Node placement stays authored separately. The effective view/projection therefore
+retains the source image reflection, including when both magnifications are negative.
+
+The glTF schema requires positive perspective `yfov` and only recommends a value below pi. The
+canonical perspective projection supports `(0, pi)`. A selected, otherwise valid camera with
+`yfov >= pi`, such as `3.25`, returns `gltf.unsupported_feature` with the typed failure subject
+`camera-projection`. Zero orthographic magnification, nonpositive perspective `yfov` or aspect
+ratio, and invalid clipping ranges remain `gltf.invalid_document`. Omitted camera payloads retain
+the existing source-scope omission behavior.
+
+These distinctions follow the [pinned Khronos camera contract](https://github.com/KhronosGroup/glTF/blob/59ecbdba704206bb656965ab4e202881806066f1/specification/2.0/Specification.adoc#cameras).
+Signed image axes use the existing reflection-capable intrinsic frame in
+[ADR 0040](../adr/0040-camera-and-light-canonical-semantics.md).
+
 ### Punctual lights and spatial consumption
 
 Root `extensions.KHR_lights_punctual.lights` is a definition inventory. Only attachments on
 selected nodes select definitions; several nodes may share one light, and a node can also carry
 a camera and geometry. Declaration/root-array safety is checked globally, while omitted light
 payloads are not interpreted. Selected light preparation precedes dependency IO and uses one
-checked `LightDefinition` construction per definition. Public node readers hide the internal
-synthetic projection root, as for other glTF scenes.
+checked `LightDefinition` construction per definition. `max_lights` bounds the number of selected
+definitions, counting a shared definition once regardless of its node attachments; omitted
+definitions do not consume this limit. Exceeding it fails before dependency IO with the named
+`max_lights` resource reason. Public node readers hide the internal synthetic projection root,
+as for other glTF scenes.
 
 Directional intensity is illuminance in lux; point/spot intensity is luminous intensity in candela.
 glTF linear-sRGB color times intensity is converted through the existing canonical unit-luminance
@@ -361,8 +390,9 @@ Repeated indices and degenerate elements remain present; import does not perform
 ### Sparse accessor validation and direct sources
 
 The shared accessor preflight checks the base and both sparse layouts before dependency I/O.
-Short-component base vertex streams require explicit four-byte-multiple `byteStride`;
-distinct vertex accessors sharing one view also require a stride. The stride must cover an
+Packed base vertex elements must occupy a multiple of four bytes; aligned short-component
+tuples can omit `byteStride`, following the published glTF 2.0.1 alignment rule and Validator.
+Distinct vertex accessors sharing one view require an explicit stride. The stride must cover an
 element and cannot exceed the view length. Each accessor's view-relative offset is four-byte
 aligned; view and accessor offsets independently retain component alignment. These vertex
 requirements do not pad tightly packed sparse replacement values or non-vertex streams.
@@ -500,7 +530,7 @@ These rules follow the [Khronos skinned mesh attribute contract](https://github.
 This preflight uses document admission because JSON is a document grammar rather than a
 line-record grammar.
 The common `ConformedTextInput` handles forward text records and replacement recovery; it does not
-enforce JSON duplicate-key, nesting, token, object, array, string, number, GLB chunk, or padding limits.
+enforce JSON duplicate-key semantics, nesting and scalar-length limits, or GLB chunk and padding rules.
 The importer uses one borrowed, bounded JSON/GLB admission path that preserves
 container-relative raw ranges and exposes the validated BIN chunk separately. Reader events build
 typed declarations directly; the private document retains their borrowed source strings and ranges,
@@ -511,6 +541,12 @@ without a global structural index or an extra GLB BIN copy.
   Unknown and extras descendants are grammar-checked opaque values: their keys are not collected,
   classified or sorted for uniqueness. Raw extras retain repeated names exactly. This profile does
   not implement last-wins replacement of interpreted fields and their source/payload contributions.
+- JSON has no aggregate token, object, or array count quota. Source consumption admits work in
+  at-most-4096-byte windows before scanning; decoded-key comparisons admit their own bounded work
+  before comparing. The iterative reader retains its nesting-depth limit of 256 and enforces
+  `max_token_bytes` on individual raw string contents, numbers and literals. Typed numeric decoding
+  keeps its finite and precision checks. Removing lexical totals changes source-shape acceptance
+  and attempted work totals; it does not publish a Scene or weaken actual storage admission.
 - Plain `.gltf` counts the complete JSON document against `max_decoded_utf8_bytes`. GLB counts only
   its JSON chunk; the 12-byte container header, chunk header, and BIN chunks are excluded from the
   decoded-text surface.
@@ -636,10 +672,12 @@ attribute is deleted. See [metadata readers](../model/reading-scenes.md#metadata
 for lifetimes and ownership.
 
 Before dependency IO, the selected extras lower-bound preflight checks entry count against
-`max_records`, each key against `max_string_bytes`, and summed key, MIME, and payload bytes against
-`max_canonical_string_bytes`. Core separately admits the complete metadata batch, including other
-source properties, with those existing limits; there is no additional metadata quota or duplicate
-output commitment. Descriptors and retained payload storage remain metered and centrally validated.
+`max_metadata_entries`, each key against `max_string_bytes`, and summed key, MIME, and payload
+bytes against `max_canonical_string_bytes`. The entry-count failure retains the named
+`max_metadata_entries` resource reason. Core separately admits the complete metadata batch,
+including other source properties, with the same entry and byte limits and its original typed
+validation errors. `max_metadata_entries` and `max_lights` each default to 100,000,000 and constrain
+actual selected output. Descriptors and retained payload storage remain metered and centrally validated.
 
 ## Version Metadata and Resource URIs
 

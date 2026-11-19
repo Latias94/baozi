@@ -19,9 +19,15 @@ pub(crate) fn detect(
     if binary.is_some() {
         return Ok(DetectionOutcome::Match(ReadConfidence::Certain));
     }
+    // An incomplete probe may stop between CR and LF; formal parsing checks the full pair.
+    let text_bytes = if probe.is_complete() {
+        probe.bytes()
+    } else {
+        probe.bytes().strip_suffix(b"\r").unwrap_or(probe.bytes())
+    };
     let profile = crate::text_profile();
     if scope
-        .check_text_input_conformance(&profile, probe.bytes(), TextDecodingMode::RejectInvalid)?
+        .check_text_input_conformance(&profile, text_bytes, TextDecodingMode::RejectInvalid)?
         .is_ok()
     {
         let starts_with_solid = account_detection_work(scope, probe.bytes().len(), || {

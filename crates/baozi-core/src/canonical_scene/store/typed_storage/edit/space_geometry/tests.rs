@@ -13,6 +13,8 @@ use crate::canonical_scene::store::typed_storage::{
 use crate::scene_space::{Axis, FrontFaceWinding, Handedness, SceneSpace};
 use crate::space_conversion::TargetSpace;
 
+mod rounded;
+
 #[derive(Default)]
 struct Control {
     completed: u64,

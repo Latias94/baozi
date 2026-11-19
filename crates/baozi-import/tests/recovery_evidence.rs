@@ -97,14 +97,8 @@ impl Format for RecoveryImporter {
 
 fn recovery_text_profile() -> TextProfile {
     TextProfile::builder(
-        TextHardCaps::new(
-            1024 * 1024,
-            1024 * 1024,
-            1024 * 1024,
-            1024 * 1024,
-            1024 * 1024,
-        )
-        .expect("valid recovery fixture hard caps"),
+        TextHardCaps::new(1024 * 1024, 1024 * 1024, 1024 * 1024, 1024 * 1024)
+            .expect("valid recovery fixture hard caps"),
     )
     .source_encodings([TextSourceEncoding::Utf8])
     .bom_policy(TextBomPolicy::Forbidden)

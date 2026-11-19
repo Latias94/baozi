@@ -6,7 +6,9 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use baozi_core::{AttributeData, SceneSnapshot, SceneSnapshotLimits};
+use baozi_core::{
+    AttributeData, Color, LightDefinition, LightKind, LocalAxes, SceneSnapshot, SceneSnapshotLimits,
+};
 use baozi_import::authoring::{
     AlphaMode, AnimationAuthoringBatch, AppearanceAuthoringBatch, AttributeDomain,
     AttributeSemantic, AuthoredTransform, AuthoringRange, ColorInterpretation, ContentDigest,
@@ -60,6 +62,7 @@ enum Input {
     PrimarySource,
     FineProfile,
     InvalidSourceOrigin,
+    Lights(usize),
     ExplicitResourceImage {
         resource: u32,
         snapshot_bytes: Option<&'static [u8]>,
@@ -99,6 +102,28 @@ impl Format for CustomImporter {
     }
 
     fn parse(&self, _options: &Self::Options, scope: &mut ParseContext<'_, '_>) -> ParseResult<()> {
+        if let Input::Lights(count) = self.input {
+            let lights = [LightDefinition::try_from_scaled_linear_srgb(
+                LightKind::point(None).unwrap(),
+                LocalAxes::STANDARD,
+                Color::WHITE,
+                1.0,
+            )
+            .unwrap(); 2];
+            let roots = [NodeLocalId::new(0), NodeLocalId::new(1)];
+            let nodes = [0, 1].map(|index| {
+                NodeAuthoringNode::new(
+                    Presence::Absent,
+                    AuthoredTransform::identity_trs(),
+                    Presence::Absent,
+                    Presence::Present(baozi_import::authoring::LightLocalId::new(index)),
+                )
+            });
+            return scope.submit(
+                StaticSceneBuilder::new(Presence::Present(&roots[..count]), &nodes[..count])
+                    .with_spatial_definitions(&[], &lights[..count]),
+            );
+        }
         if matches!(self.input, Input::EmptyPresent | Input::EmptyAbsent) {
             let roots = if matches!(self.input, Input::EmptyPresent) {
                 Presence::Present(&[][..])
@@ -1024,4 +1049,31 @@ fn static_submission_uses_the_existing_scene_limits() {
             maximum: 2,
         })
     );
+}
+
+#[test]
+fn independent_format_obeys_the_global_light_limit() {
+    for count in [0, 1, 2] {
+        let mut limits = ResourceLimitsOverlay::default();
+        limits.max_lights = Some(count);
+        let report = import_with(Input::Lights(count), PATH, SOURCE, limits.clone()).unwrap();
+        assert_eq!(report.scene().light_count(), count);
+        if count != 0 {
+            limits.max_lights = Some(count - 1);
+            let failure = import_with(Input::Lights(count), PATH, SOURCE, limits)
+                .unwrap_err()
+                .into_operation_failure()
+                .unwrap();
+            assert_eq!(
+                failure.scene_validation_error(),
+                Some(&SceneValidationError::LimitExceeded {
+                    domain: SceneValidationDomain::Scene,
+                    limit: SceneValidationLimit::Lights,
+                    actual: count as u64,
+                    maximum: (count - 1) as u64,
+                })
+            );
+            assert_eq!(failure.cause().owner(), CauseOwner::Core);
+        }
+    }
 }

@@ -56,14 +56,28 @@ fn node(matrix: Mat4) -> Node {
 }
 
 fn asset() -> ApplicationAsset {
-    ApplicationAsset {
-        mesh_count: 1,
-        mesh_morph_weights: vec![Vec::new()],
-        roots: vec![0],
-        nodes: vec![node(Mat4::IDENTITY)],
-        cameras: Vec::new(),
-        lights: Vec::new(),
-        draws: vec![DrawBuffer {
+    let mut asset = ApplicationAsset::empty(
+        1,
+        SceneSpaceRef {
+            handedness: Handedness::Right,
+            up_axis: Axis::PositiveY,
+            front_axis: Axis::PositiveZ,
+            unit_scale_to_meters: Some(1.0),
+            front_face_winding: FrontFaceWinding::CounterClockwise,
+            uv_origin: UvOrigin::UpperLeft,
+        },
+    )
+    .unwrap();
+    asset.roots = vec![0];
+    asset.nodes = vec![node(Mat4::IDENTITY)];
+    asset.instances = vec![Instance {
+        node: 0,
+        mesh: 0,
+        skin: None,
+        morph_weights: None,
+    }];
+    asset
+        .replace_draws(vec![DrawBuffer {
             mesh: 0,
             primitive: 0,
             material: MaterialAssignment::Unspecified,
@@ -83,29 +97,15 @@ fn asset() -> ApplicationAsset {
                 basis: TangentBasis::Unknown,
                 encoding: TangentEncoding::SignInW,
             }),
-        }],
-        instances: vec![Instance {
-            node: 0,
-            mesh: 0,
-            skin: None,
-            morph_weights: None,
-        }],
-        skins: Vec::new(),
-        animations: Vec::new(),
-        materials: Vec::new(),
-        images: Vec::new(),
-        textures: Vec::new(),
-        samplers: Vec::new(),
-        space: SceneSpaceRef {
-            handedness: Handedness::Right,
-            up_axis: Axis::PositiveY,
-            front_axis: Axis::PositiveZ,
-            unit_scale_to_meters: Some(1.0),
-            front_face_winding: FrontFaceWinding::CounterClockwise,
-            uv_origin: UvOrigin::UpperLeft,
-        },
-        source_json_metadata: Vec::new(),
-    }
+        }])
+        .unwrap();
+    asset
+}
+
+fn edit_draw(asset: &mut ApplicationAsset, edit: impl FnOnce(&mut DrawBuffer)) {
+    let mut draws = asset.take_draws();
+    edit(&mut draws[0]);
+    asset.replace_draws(draws).unwrap();
 }
 
 fn sampled(asset: &ApplicationAsset, frames: FramePolicy) -> Result<EvaluatedAsset> {
@@ -156,7 +156,9 @@ fn nonuniform_scale_and_reflection_use_inverse_transpose_and_authored_handedness
     for reflection in [1.0_f32, -1.0] {
         asset.nodes[0] = node(matrix([2.0 * reflection, 3.0, 4.0], [0.0; 3]));
         for handedness in [1.0, -1.0] {
-            asset.draws[0].vertices[0].tangent.as_mut().unwrap()[3] = handedness;
+            edit_draw(&mut asset, |draw| {
+                draw.vertices[0].tangent.as_mut().unwrap()[3] = handedness;
+            });
             let output = sampled(&asset, FramePolicy::FrozenWeight)?;
             let r = f64::from(reflection);
             vector(output.draws[0].world_positions[0], [2.0 * r, 6.0, 12.0]);
@@ -184,23 +186,31 @@ fn one_joint_morph(weight: f32) -> ApplicationAsset {
         inverse_binds: vec![matrix([1.0; 3], [-1.0, 0.0, 0.0])],
         matrix_spaces: SkinMatrixSpaces::canonical(),
     });
-    asset.draws[0].influences = Some(Influences {
-        offsets: vec![0, 1],
-        joints: vec![0],
-        weights: vec![weight],
+    edit_draw(&mut asset, |draw| {
+        draw.influences = Some(Influences {
+            offsets: vec![0, 1],
+            joints: vec![0],
+            weights: vec![weight],
+        });
     });
     asset.mesh_morph_weights[0] = vec![0.5];
-    asset.draws[0].vertices[0].normal = Some([1.0, 0.0, 0.0]);
-    asset.draws[0].vertices[0].tangent = Some([0.0, -1.0, 0.0, 1.0]);
+    edit_draw(&mut asset, |draw| {
+        draw.vertices[0].normal = Some([1.0, 0.0, 0.0]);
+    });
+    edit_draw(&mut asset, |draw| {
+        draw.vertices[0].tangent = Some([0.0, -1.0, 0.0, 1.0]);
+    });
     for (semantic, delta) in [
         (MorphDeltaSemantic::Position, [2.0, 0.0, 0.0]),
         (MorphDeltaSemantic::Normal, [0.0, 2.0, 0.0]),
         (MorphDeltaSemantic::Tangent, [2.0, 0.0, 2.0]),
     ] {
-        asset.draws[0].morphs.push(MorphStream {
-            target: 0,
-            semantic,
-            values: vec![delta],
+        edit_draw(&mut asset, |draw| {
+            draw.morphs.push(MorphStream {
+                target: 0,
+                semantic,
+                values: vec![delta],
+            });
         });
     }
     asset
@@ -246,10 +256,12 @@ fn frame_blending_keeps_every_influence_in_its_original_row() -> Result<()> {
         inverse_binds: vec![Mat4::IDENTITY; 2],
         matrix_spaces: SkinMatrixSpaces::canonical(),
     });
-    asset.draws[0].influences = Some(Influences {
-        offsets: vec![0, 6],
-        joints: vec![0, 1, 0, 1, 0, 1],
-        weights: vec![0.25, 0.25, 0.25, 0.25, 0.25, 0.75],
+    edit_draw(&mut asset, |draw| {
+        draw.influences = Some(Influences {
+            offsets: vec![0, 6],
+            joints: vec![0, 1, 0, 1, 0, 1],
+            weights: vec![0.25, 0.25, 0.25, 0.25, 0.25, 0.75],
+        });
     });
     let output = sampled(&asset, FramePolicy::FrozenWeight)?;
     vector(output.draws[0].world_positions[0], [27.75, 9.0, 6.0]);
@@ -275,20 +287,21 @@ fn frame_failures_are_named_and_position_only_does_not_claim_shading() -> Result
         FrameFailure::SingularLinearMap,
     ] {
         let mut asset = asset();
-        match reason {
-            FrameFailure::DegenerateNormal => asset.draws[0].vertices[0].normal = Some([0.0; 3]),
-            FrameFailure::DegenerateTangent => {
-                asset.draws[0].vertices[0].tangent = Some([1.0, 1.0, 0.0, 1.0])
-            }
-            FrameFailure::MissingNormal => asset.draws[0].vertices[0].normal = None,
-            FrameFailure::UnsupportedTangentEncoding => asset.draws[0].tangent_conventions = None,
-            FrameFailure::InvalidHandedness => {
-                asset.draws[0].vertices[0].tangent.as_mut().unwrap()[3] = 0.0
-            }
-            FrameFailure::SingularLinearMap => {
-                asset.nodes[0] = node(matrix([1.0, 1.0e-20, 1.0], [0.0; 3]))
-            }
-            _ => unreachable!(),
+        if reason == FrameFailure::SingularLinearMap {
+            asset.nodes[0] = node(matrix([1.0, 1.0e-20, 1.0], [0.0; 3]));
+        } else {
+            edit_draw(&mut asset, |draw| match reason {
+                FrameFailure::DegenerateNormal => draw.vertices[0].normal = Some([0.0; 3]),
+                FrameFailure::DegenerateTangent => {
+                    draw.vertices[0].tangent = Some([1.0, 1.0, 0.0, 1.0])
+                }
+                FrameFailure::MissingNormal => draw.vertices[0].normal = None,
+                FrameFailure::UnsupportedTangentEncoding => draw.tangent_conventions = None,
+                FrameFailure::InvalidHandedness => {
+                    draw.vertices[0].tangent.as_mut().unwrap()[3] = 0.0
+                }
+                _ => unreachable!(),
+            });
         }
         frame_failure(&asset, reason);
         let output = sampled(&asset, FramePolicy::PositionOnly)?;
@@ -297,8 +310,12 @@ fn frame_failures_are_named_and_position_only_does_not_claim_shading() -> Result
         assert!(output.draws[0].world_orientations.is_none());
     }
     let mut asset = asset();
-    asset.draws[0].vertices[0].normal = None;
-    asset.draws[0].vertices[0].tangent = None;
+    edit_draw(&mut asset, |draw| {
+        draw.vertices[0].normal = None;
+    });
+    edit_draw(&mut asset, |draw| {
+        draw.vertices[0].tangent = None;
+    });
     let output = sampled(&asset, FramePolicy::FrozenWeight)?;
     assert!(output.draws[0].world_normals.is_none());
     assert!(output.draws[0].world_tangents.is_none());
@@ -313,16 +330,20 @@ fn empty_zero_or_cancelling_skin_rows_have_no_successful_lit_frame() -> Result<(
         sampled(&asset, FramePolicy::PositionOnly)?.draws[0].world_positions[0],
         [0.0; 3],
     );
-    asset.draws[0].influences = Some(Influences {
-        offsets: vec![0, 0],
-        joints: Vec::new(),
-        weights: Vec::new(),
+    edit_draw(&mut asset, |draw| {
+        draw.influences = Some(Influences {
+            offsets: vec![0, 0],
+            joints: Vec::new(),
+            weights: Vec::new(),
+        });
     });
     frame_failure(&asset, FrameFailure::SingularLinearMap);
-    asset.draws[0].influences = Some(Influences {
-        offsets: vec![0, 2],
-        joints: vec![0, 0],
-        weights: vec![1.0, -1.0],
+    edit_draw(&mut asset, |draw| {
+        draw.influences = Some(Influences {
+            offsets: vec![0, 2],
+            joints: vec![0, 0],
+            weights: vec![1.0, -1.0],
+        });
     });
     frame_failure(&asset, FrameFailure::SingularLinearMap);
     Ok(())
@@ -331,18 +352,21 @@ fn empty_zero_or_cancelling_skin_rows_have_no_successful_lit_frame() -> Result<(
 #[test]
 fn active_position_morphs_require_explicit_normal_delta_coverage() -> Result<()> {
     let mut asset = one_joint_morph(1.0);
-    asset.draws[0]
-        .morphs
-        .retain(|stream| stream.semantic != MorphDeltaSemantic::Normal);
+    edit_draw(&mut asset, |draw| {
+        draw.morphs
+            .retain(|stream| stream.semantic != MorphDeltaSemantic::Normal);
+    });
     frame_failure(&asset, FrameFailure::MissingMorphShadingDeltas);
     sampled(&asset, FramePolicy::PositionOnly)?;
     asset.mesh_morph_weights[0][0] = 0.0;
     sampled(&asset, FramePolicy::FrozenWeight)?;
     asset.mesh_morph_weights[0][0] = 0.5;
-    asset.draws[0].morphs.push(MorphStream {
-        target: 0,
-        semantic: MorphDeltaSemantic::Normal,
-        values: vec![[0.0; 3]],
+    edit_draw(&mut asset, |draw| {
+        draw.morphs.push(MorphStream {
+            target: 0,
+            semantic: MorphDeltaSemantic::Normal,
+            values: vec![[0.0; 3]],
+        });
     });
     sampled(&asset, FramePolicy::FrozenWeight)?;
     Ok(())
@@ -365,12 +389,13 @@ fn derivative_profile_rejects_nonzero_tangent_morphs_without_changing_the_positi
             ..
         })
     ));
-    asset.draws[0]
-        .morphs
-        .iter_mut()
-        .find(|stream| stream.semantic == MorphDeltaSemantic::Tangent)
-        .unwrap()
-        .values[0] = [0.0; 3];
+    edit_draw(&mut asset, |draw| {
+        draw.morphs
+            .iter_mut()
+            .find(|stream| stream.semantic == MorphDeltaSemantic::Tangent)
+            .unwrap()
+            .values[0] = [0.0; 3];
+    });
     let derivative = sampled(&asset, FramePolicy::TriangleUvDerivative)?;
     assert!(derivative.draws[0].world_tangents.is_none());
     assert_eq!(
@@ -378,12 +403,13 @@ fn derivative_profile_rejects_nonzero_tangent_morphs_without_changing_the_positi
         derivative.draws[0].world_positions
     );
     asset.mesh_morph_weights[0][0] = 0.0;
-    asset.draws[0]
-        .morphs
-        .iter_mut()
-        .find(|stream| stream.semantic == MorphDeltaSemantic::Tangent)
-        .unwrap()
-        .values[0] = [2.0, 0.0, 0.0];
+    edit_draw(&mut asset, |draw| {
+        draw.morphs
+            .iter_mut()
+            .find(|stream| stream.semantic == MorphDeltaSemantic::Tangent)
+            .unwrap()
+            .values[0] = [2.0, 0.0, 0.0];
+    });
     sampled(&asset, FramePolicy::TriangleUvDerivative)?;
     Ok(())
 }
@@ -393,13 +419,16 @@ fn normal_only_requests_do_not_certify_unused_authored_tangents() -> Result<()> 
     let mut asset = one_joint_morph(1.0);
     let full = sampled(&asset, FramePolicy::FrozenWeight)?;
     // A=diag(2,3,4), morphed n=(1,1,0): A*(9,4,0) is parallel to A^-T*n.
-    asset.draws[0].vertices[0].tangent = Some([9.0, 4.0, 0.0, 1.0]);
-    asset.draws[0]
-        .morphs
-        .iter_mut()
-        .find(|stream| stream.semantic == MorphDeltaSemantic::Tangent)
-        .unwrap()
-        .values[0] = [0.0; 3];
+    edit_draw(&mut asset, |draw| {
+        draw.vertices[0].tangent = Some([9.0, 4.0, 0.0, 1.0]);
+    });
+    edit_draw(&mut asset, |draw| {
+        draw.morphs
+            .iter_mut()
+            .find(|stream| stream.semantic == MorphDeltaSemantic::Tangent)
+            .unwrap()
+            .values[0] = [0.0; 3];
+    });
     frame_failure(&asset, FrameFailure::DegenerateTangent);
     let before = source_bits(&asset);
     for policy in [
@@ -417,7 +446,9 @@ fn normal_only_requests_do_not_certify_unused_authored_tangents() -> Result<()> 
             full.draws[0].world_orientations
         );
         assert!(output.draws[0].world_tangents.is_none());
-        asset.draws[0].vertices[0].normal = Some([0.0, -1.0, 0.0]);
+        edit_draw(&mut asset, |draw| {
+            draw.vertices[0].normal = Some([0.0, -1.0, 0.0]);
+        });
         assert!(matches!(
             evaluate(&asset, None, SampleTime::Declared(0.0), request(policy)),
             Err(EvaluationError::Frame {
@@ -425,7 +456,9 @@ fn normal_only_requests_do_not_certify_unused_authored_tangents() -> Result<()> 
                 ..
             })
         ));
-        asset.draws[0].vertices[0].normal = Some([1.0, 0.0, 0.0]);
+        edit_draw(&mut asset, |draw| {
+            draw.vertices[0].normal = Some([1.0, 0.0, 0.0]);
+        });
     }
     assert_eq!(before, source_bits(&asset));
     Ok(())
@@ -442,15 +475,16 @@ fn mixed_orientation_is_rejected_within_each_element_but_not_between_points() ->
         inverse_binds: vec![Mat4::IDENTITY; 2],
         matrix_spaces: SkinMatrixSpaces::canonical(),
     });
-    let draw = &mut asset.draws[0];
-    draw.vertices = vec![draw.vertices[0].clone(); 3];
-    draw.indices = vec![0, 1, 2];
-    draw.influences = Some(Influences {
-        offsets: vec![0, 1, 2, 3],
-        joints: vec![0, 1, 0],
-        weights: vec![1.0; 3],
+    edit_draw(&mut asset, |draw| {
+        draw.vertices = vec![draw.vertices[0].clone(); 3];
+        draw.indices = vec![0, 1, 2];
+        draw.influences = Some(Influences {
+            offsets: vec![0, 1, 2, 3],
+            joints: vec![0, 1, 0],
+            weights: vec![1.0; 3],
+        });
+        draw.topology = TopologyKind::TriangleList;
     });
-    draw.topology = TopologyKind::TriangleList;
     assert!(matches!(
         evaluate(
             &asset,
@@ -465,7 +499,9 @@ fn mixed_orientation_is_rejected_within_each_element_but_not_between_points() ->
         })
     ));
     sampled(&asset, FramePolicy::PositionOnly)?;
-    asset.draws[0].topology = TopologyKind::Points;
+    edit_draw(&mut asset, |draw| {
+        draw.topology = TopologyKind::Points;
+    });
     let output = sampled(&asset, FramePolicy::FrozenWeight)?;
     assert_eq!(
         output.draws[0].world_orientations.as_deref(),
@@ -691,7 +727,7 @@ fn source_bits(asset: &ApplicationAsset) -> Vec<u64> {
             );
         }
     }
-    for draw in &asset.draws {
+    for draw in asset.draws() {
         for vertex in &draw.vertices {
             bits.extend(vertex.position.map(f64::to_bits));
             bits.extend(vertex.normal.into_iter().flatten().map(f64::to_bits));
@@ -726,7 +762,7 @@ fn source_bits(asset: &ApplicationAsset) -> Vec<u64> {
 
 fn corner_vertex(asset: &ApplicationAsset, corner: usize) -> usize {
     // Source index-corners survive extraction; a packed vertex ordinal is not a source ID.
-    usize::try_from(asset.draws[0].indices[corner]).unwrap()
+    usize::try_from(asset.draws()[0].indices[corner]).unwrap()
 }
 
 #[test]
@@ -830,14 +866,14 @@ fn pinned_morph_cube_matches_raw_source_positions_and_changing_shading_at_key_an
         let degenerate = corner_vertex(&asset, 12);
         assert_eq!(degenerate, 8);
         vector(
-            asset.draws[0].vertices[degenerate].normal.unwrap(),
+            asset.draws()[0].vertices[degenerate].normal.unwrap(),
             [-1.0, 0.0, -0.0],
         );
         vector(
-            asset.draws[0].vertices[degenerate].tangent.unwrap(),
+            asset.draws()[0].vertices[degenerate].tangent.unwrap(),
             [1.0, 0.0, -0.0, 1.0],
         );
-        for stream in &asset.draws[0].morphs {
+        for stream in &asset.draws()[0].morphs {
             if stream.semantic == MorphDeltaSemantic::Tangent {
                 assert!(stream.values[degenerate].iter().all(|value| *value == 0.0));
             }

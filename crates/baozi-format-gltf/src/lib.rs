@@ -82,7 +82,6 @@ const fn text_profile() -> TextProfile {
         512 * 1024 * 1024,
         512 * 1024 * 1024,
         64 * 1024 * 1024,
-        1_000_000_000,
         64 * 1024 * 1024,
     ) {
         Ok(value) => value,
@@ -218,14 +217,12 @@ mod tests {
                 hard_caps.max_raw_bytes(),
                 hard_caps.max_decoded_utf8_bytes(),
                 hard_caps.max_line_index_bytes(),
-                hard_caps.max_tokens(),
                 hard_caps.max_canonical_string_bytes(),
             ),
             (
                 512 * 1024 * 1024,
                 512 * 1024 * 1024,
                 64 * 1024 * 1024,
-                1_000_000_000,
                 64 * 1024 * 1024,
             )
         );

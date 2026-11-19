@@ -625,9 +625,9 @@ fn validate_base_layout(
             );
         }
         Some(stride) => stride as u64,
-        None if check.contract.allow_stride && !component_size.is_multiple_of(4) => {
+        None if check.contract.allow_stride && !element_size.is_multiple_of(4) => {
             return Err(
-                invalid("short-component vertex accessors require explicit byteStride").into(),
+                invalid("packed vertex accessor element size must be a multiple of four").into(),
             );
         }
         None => element_size,

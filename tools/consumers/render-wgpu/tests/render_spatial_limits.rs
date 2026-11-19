@@ -189,9 +189,11 @@ fn physical_range_fraction_survives_a_subnormal_reciprocal_denominator() {
 fn perspective_view_normalizes_a_component_scaled_world_delta() {
     let renderer = common::renderer();
     let mut asset = gray_plane();
-    for vertex in &mut asset.draws[0].vertices {
+    let mut draws = asset.take_draws();
+    for vertex in &mut draws[0].vertices {
         vertex.position = vertex.position.map(|v| v * 1e20);
     }
+    asset.replace_draws(draws).unwrap();
     asset.materials[0].factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
         PbrMetallicRoughnessFactors::try_new(Color::WHITE, 1.0, 1.0).unwrap(),
     ));

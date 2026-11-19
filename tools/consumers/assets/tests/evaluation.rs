@@ -54,14 +54,28 @@ fn node(x: f32) -> Node {
 }
 
 fn asset() -> ApplicationAsset {
-    ApplicationAsset {
-        mesh_count: 1,
-        mesh_morph_weights: vec![Vec::new()],
-        roots: vec![0],
-        nodes: vec![node(0.0)],
-        cameras: Vec::new(),
-        lights: Vec::new(),
-        draws: vec![DrawBuffer {
+    let mut asset = ApplicationAsset::empty(
+        1,
+        SceneSpaceRef {
+            handedness: Handedness::Unknown,
+            up_axis: Axis::Unknown,
+            front_axis: Axis::Unknown,
+            unit_scale_to_meters: None,
+            front_face_winding: FrontFaceWinding::Unknown,
+            uv_origin: UvOrigin::Unknown,
+        },
+    )
+    .unwrap();
+    asset.roots = vec![0];
+    asset.nodes = vec![node(0.0)];
+    asset.instances = vec![Instance {
+        node: 0,
+        mesh: 0,
+        skin: None,
+        morph_weights: None,
+    }];
+    asset
+        .replace_draws(vec![DrawBuffer {
             mesh: 0,
             primitive: 0,
             material: MaterialAssignment::Unspecified,
@@ -77,29 +91,15 @@ fn asset() -> ApplicationAsset {
             morphs: Vec::new(),
             uv_streams: Vec::new(),
             tangent_conventions: None,
-        }],
-        instances: vec![Instance {
-            node: 0,
-            mesh: 0,
-            skin: None,
-            morph_weights: None,
-        }],
-        skins: Vec::new(),
-        animations: Vec::new(),
-        materials: Vec::new(),
-        images: Vec::new(),
-        textures: Vec::new(),
-        samplers: Vec::new(),
-        space: SceneSpaceRef {
-            handedness: Handedness::Unknown,
-            up_axis: Axis::Unknown,
-            front_axis: Axis::Unknown,
-            unit_scale_to_meters: None,
-            front_face_winding: FrontFaceWinding::Unknown,
-            uv_origin: UvOrigin::Unknown,
-        },
-        source_json_metadata: Vec::new(),
-    }
+        }])
+        .unwrap();
+    asset
+}
+
+fn edit_draw(asset: &mut ApplicationAsset, edit: impl FnOnce(&mut DrawBuffer)) {
+    let mut draws = asset.take_draws();
+    edit(&mut draws[0]);
+    asset.replace_draws(draws).unwrap();
 }
 
 fn channel(target: ChannelTarget, interpolation: Interpolation, values: &[f32]) -> Channel {
@@ -149,10 +149,12 @@ fn at(asset: &ApplicationAsset, time: f64) -> Result<EvaluatedAsset> {
 
 fn add_morph(asset: &mut ApplicationAsset, default: f32) {
     asset.mesh_morph_weights[0] = vec![default];
-    asset.draws[0].morphs.push(MorphStream {
-        target: 0,
-        semantic: MorphDeltaSemantic::Position,
-        values: vec![[2.0, 0.0, 0.0]],
+    edit_draw(asset, |draw| {
+        draw.morphs.push(MorphStream {
+            target: 0,
+            semantic: MorphDeltaSemantic::Position,
+            values: vec![[2.0, 0.0, 0.0]],
+        });
     });
 }
 
@@ -160,7 +162,9 @@ fn add_morph(asset: &mut ApplicationAsset, default: f32) {
 fn unanimated_owned_positions_keep_f64_values() -> Result<()> {
     let mut asset = asset();
     let position = [16_777_217.0, -0.0, f64::from_bits(1)];
-    asset.draws[0].vertices[0].position = position;
+    edit_draw(&mut asset, |draw| {
+        draw.vertices[0].position = position;
+    });
     let sampled = evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?;
     assert_eq!(
         sampled.draws[0].positions[0].map(f64::to_bits),
@@ -559,10 +563,12 @@ fn morph_precedence_is_per_instance_and_source_default_is_immutable() -> Result<
     );
     asset.mesh_morph_weights[0] = vec![1.5, -0.5];
     asset.instances[1].morph_weights = None;
-    asset.draws[0].morphs.push(MorphStream {
-        target: 1,
-        semantic: MorphDeltaSemantic::Position,
-        values: vec![[4.0, 0.0, 0.0]],
+    edit_draw(&mut asset, |draw| {
+        draw.morphs.push(MorphStream {
+            target: 1,
+            semantic: MorphDeltaSemantic::Position,
+            values: vec![[4.0, 0.0, 0.0]],
+        });
     });
     point(
         evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?.draws[0].positions
@@ -651,10 +657,12 @@ fn skinned_asset() -> ApplicationAsset {
             matrix_spaces: SkinMatrixSpaces::canonical(),
         });
     }
-    asset.draws[0].influences = Some(Influences {
-        offsets: vec![0, 2],
-        joints: vec![0, 1],
-        weights: vec![0.25, 0.75],
+    edit_draw(&mut asset, |draw| {
+        draw.influences = Some(Influences {
+            offsets: vec![0, 2],
+            joints: vec![0, 1],
+            weights: vec![0.25, 0.75],
+        });
     });
     asset
 }
@@ -677,16 +685,20 @@ fn two_joint_positions_morph_before_skin_with_each_instances_palette() -> Result
 #[test]
 fn skinning_retains_all_influences_and_unnormalized_homogeneous_weights() -> Result<()> {
     let mut asset = skinned_asset();
-    asset.draws[0].influences.as_mut().unwrap().weights = vec![0.5, 1.5];
+    edit_draw(&mut asset, |draw| {
+        draw.influences.as_mut().unwrap().weights = vec![0.5, 1.5];
+    });
     let sampled = evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?;
     point(sampled.draws[0].positions[0], [7.0, 0.0, 0.0]);
     point(sampled.draws[0].world_positions[0], [27.0, 0.0, 0.0]);
     point(sampled.draws[1].positions[0], [7.0, 0.0, 0.0]);
     point(sampled.draws[1].world_positions[0], [47.0, 0.0, 0.0]);
-    asset.draws[0].influences = Some(Influences {
-        offsets: vec![0, 6],
-        joints: vec![0, 1, 0, 1, 0, 1],
-        weights: vec![0.125, 0.125, 0.125, 0.125, 0.125, 0.375],
+    edit_draw(&mut asset, |draw| {
+        draw.influences = Some(Influences {
+            offsets: vec![0, 6],
+            joints: vec![0, 1, 0, 1, 0, 1],
+            weights: vec![0.125, 0.125, 0.125, 0.125, 0.125, 0.375],
+        });
     });
     point(
         evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?.draws[0].positions
@@ -731,10 +743,12 @@ fn matrix_skin_asset(matrix: Mat4) -> Result<ApplicationAsset> {
         inverse_binds: vec![Mat4::IDENTITY],
         matrix_spaces: SkinMatrixSpaces::canonical(),
     });
-    asset.draws[0].influences = Some(Influences {
-        offsets: vec![0, 1],
-        joints: vec![0],
-        weights: vec![1.0],
+    edit_draw(&mut asset, |draw| {
+        draw.influences = Some(Influences {
+            offsets: vec![0, 1],
+            joints: vec![0],
+            weights: vec![1.0],
+        });
     });
     Ok(asset)
 }
@@ -810,7 +824,9 @@ fn general_affine_translation_cancellation_uses_the_full_vector_scale() -> Resul
             ],
         };
         let mut asset = matrix_skin_asset(matrix)?;
-        asset.draws[0].vertices[0].position = [f64::from(scale), 0.0, 0.0];
+        edit_draw(&mut asset, |draw| {
+            draw.vertices[0].position = [f64::from(scale), 0.0, 0.0];
+        });
         let sampled = evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?;
         point(
             sampled.draws[0].positions[0],
@@ -838,8 +854,9 @@ fn small_and_large_uniform_scales_and_affine_shear_remain_invertible() -> Result
                 ],
             };
             let mut asset = matrix_skin_asset(matrix)?;
-            asset.draws[0].vertices[0].position =
-                [17.0, 2.0, 3.0].map(|value| value * f64::from(scale));
+            edit_draw(&mut asset, |draw| {
+                draw.vertices[0].position = [17.0, 2.0, 3.0].map(|value| value * f64::from(scale));
+            });
             let sampled = evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?;
             drop(asset);
             // After removing translation, (13,4,-3) is sent through inverse(S).
@@ -885,7 +902,9 @@ fn hierarchical_uniform_scales_remain_invertible_beyond_f32_range() -> Result<()
         }
         asset.roots[0] = child;
         let scale = 2.0_f64.powi(exponent * 6);
-        asset.draws[0].vertices[0].position = [1.0, -2.0, 3.0].map(|value| value * scale);
+        edit_draw(&mut asset, |draw| {
+            draw.vertices[0].position = [1.0, -2.0, 3.0].map(|value| value * scale);
+        });
         let sampled = evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?;
         point(sampled.draws[0].positions[0], [1.0, -2.0, 3.0]);
         point(
@@ -923,7 +942,9 @@ fn malformed_owned_tables_fail_without_partial_output_or_panics() -> Result<()> 
         Err(EvaluationError::InvalidHierarchy)
     ));
     let mut skinned = skinned_asset();
-    skinned.draws[0].influences.as_mut().unwrap().joints[0] = 99;
+    edit_draw(&mut skinned, |draw| {
+        draw.influences.as_mut().unwrap().joints[0] = 99;
+    });
     assert!(matches!(
         evaluate(
             &skinned,
@@ -1113,7 +1134,7 @@ fn public_import_copy_drop_preserves_animation_skin_and_weight_contracts() -> Re
             assert_eq!(channel.post_extrapolation, Extrapolation::Constant);
         }
     }
-    assert_eq!(source.draws[0].morphs[0].values[1], [0.0; 3]);
+    assert_eq!(source.draws()[0].morphs[0].values[1], [0.0; 3]);
     let sampled = evaluate(
         &source,
         Some(0),

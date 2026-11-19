@@ -3,7 +3,6 @@
     reason = "resource handoff tests retain complete terminal failure evidence"
 )]
 
-use std::num::NonZeroU64;
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicUsize, Ordering},
@@ -32,8 +31,8 @@ use baozi_import::{
     RegistryBuilder, ResourceLimitsOverlay, ScopeAbortCause,
 };
 use baozi_io::{
-    AssetIo, AssetOpenError, AssetOpenWorkError, AssetPath, AuthorityDomain,
-    ImmutableMemoryAssetIo, MemoryAssetIo, OpenedAsset,
+    AssetIo, AssetOpenError, AssetPath, AuthorityDomain, ImmutableMemoryAssetIo, MemoryAssetIo,
+    OpenedAsset,
 };
 use baozi_operation::{
     CancellationToken, ControlCause, CounterClass, LedgerCause, ProgressDecision, ProgressEvent,
@@ -110,13 +109,6 @@ struct LoggedIo {
 impl AssetIo for LoggedIo {
     fn authority_domain(&self) -> AuthorityDomain {
         self.inner.authority_domain()
-    }
-
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        self.inner
-            .open_work_bound(path)?
-            .checked_add(path.as_str().len() as u64 + 8)
-            .ok_or(AssetOpenWorkError::Overflow)
     }
 
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {

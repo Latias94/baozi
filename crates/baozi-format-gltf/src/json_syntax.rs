@@ -46,32 +46,6 @@ pub(crate) enum Event {
     End(Token),
 }
 
-fn publish_ledger_limit<T>(
-    ctx: &mut ParseContext<'_, '_>,
-    class: ImportWorkClass,
-    attempted: u64,
-) -> ParseResult<T> {
-    ctx.charge(class, attempted)?;
-    Err(ctx.format_failure(GltfFailure::internal(
-        "JSON scanner predicted a limit that the session accepted",
-    )))
-}
-
-#[derive(Clone, Copy)]
-struct JsonStats {
-    tokens: u64,
-    containers: u64,
-}
-
-impl JsonStats {
-    const fn new() -> Self {
-        Self {
-            tokens: 0,
-            containers: 0,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 struct JsonKey {
     raw_start: usize,
@@ -361,8 +335,6 @@ pub(crate) struct Reader<'scope, 'bytes> {
     frames: MeteredVec<'scope, JsonFrame>,
     keys: MeteredVec<'scope, JsonKey>,
     pending: Option<Event>,
-    published: bool,
-    stats: JsonStats,
 }
 
 impl<'scope, 'bytes> Reader<'scope, 'bytes> {
@@ -389,8 +361,6 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
             frames: ctx.vec("gltf-json-frame-stack"),
             keys: ctx.vec("gltf-json-object-keys"),
             pending: None,
-            published: false,
-            stats: JsonStats::new(),
         })
     }
 
@@ -422,15 +392,8 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
                 return Ok(Some(event));
             }
             if self.root_end.is_some() {
-                if !self.published {
-                    self.scan_trailing(ctx)?;
-                    self.flush(ctx)?;
-                    ctx.charge_batch([
-                        (ImportWorkClass::Tokens, self.stats.tokens),
-                        (ImportWorkClass::Records, self.stats.containers),
-                    ])?;
-                    self.published = true;
-                }
+                self.scan_trailing(ctx)?;
+                self.flush(ctx)?;
                 return Ok(None);
             }
             self.skip_whitespace(ctx)?;
@@ -483,7 +446,6 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
             }
             FrameState::ArrayCommaOrEnd => match self.peek() {
                 Some(b',') => {
-                    self.count_token(ctx)?;
                     self.consume(1, ctx)?;
                     self.set_frame_state(FrameState::ArrayValue, ctx)
                 }
@@ -546,7 +508,6 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
             }
             FrameState::ObjectColon => match self.peek() {
                 Some(b':') => {
-                    self.count_token(ctx)?;
                     self.consume(1, ctx)?;
                     self.set_frame_state(FrameState::ObjectValue, ctx)
                 }
@@ -579,7 +540,6 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
             }
             FrameState::ObjectCommaOrEnd => match self.peek() {
                 Some(b',') => {
-                    self.count_token(ctx)?;
                     self.consume(1, ctx)?;
                     self.set_frame_state(FrameState::ObjectKey, ctx)
                 }
@@ -681,17 +641,6 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
             MAX_JSON_NESTING_DEPTH,
             ctx,
         )?;
-        self.count_token(ctx)?;
-
-        let containers =
-            self.increment_counter(self.stats.containers, "gltf-json-containers", ctx)?;
-        let record_limit = to_u64(ctx.limits().max_records);
-        if containers > record_limit {
-            self.flush(ctx)?;
-            return publish_ledger_limit(ctx, ImportWorkClass::Records, containers);
-        }
-        self.stats.containers = containers;
-
         ctx.poll()?;
         ctx.push(
             &mut self.frames,
@@ -731,7 +680,6 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
                 "glTF JSON container close state is inconsistent",
             )));
         }
-        self.count_token(ctx)?;
         self.consume(1, ctx)?;
         let Some(closed) = self.frames.pop() else {
             let byte_offset = self.absolute_offset(self.cursor, ctx)?;
@@ -750,7 +698,6 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
                     self.raw_base,
                     &mut self.keys,
                     closed.key_start,
-                    self.stats,
                 )?;
             }
             self.keys.truncate(closed.key_start);
@@ -772,7 +719,6 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
     }
 
     fn scan_string(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<ScannedString> {
-        self.count_token(ctx)?;
         let raw_start = self.cursor;
         self.consume(1, ctx)?;
         let content_start = self.cursor;
@@ -917,7 +863,6 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
     }
 
     fn scan_number(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
-        self.count_token(ctx)?;
         let start = self.cursor;
 
         if self.peek() == Some(b'-') {
@@ -1011,7 +956,6 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
         literal: &[u8],
         ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
-        self.count_token(ctx)?;
         let start = self.cursor;
         for expected in literal {
             let attempted = self
@@ -1082,32 +1026,6 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
             self.consume(1, ctx)?;
         }
         Ok(())
-    }
-
-    fn count_token(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
-        let attempted = self
-            .stats
-            .tokens
-            .checked_add(1)
-            .ok_or_else(|| ctx.allocation_failure("gltf-json-token-count"))?;
-        if attempted > ctx.limits().max_tokens {
-            self.flush(ctx)?;
-            return publish_ledger_limit(ctx, ImportWorkClass::Tokens, attempted);
-        }
-        self.stats.tokens = attempted;
-        Ok(())
-    }
-
-    fn increment_counter(
-        &self,
-        current: u64,
-        resource: &'static str,
-        ctx: &mut ParseContext<'scope, '_>,
-    ) -> ScanResult<u64> {
-        let attempted = current
-            .checked_add(1)
-            .ok_or_else(|| ctx.allocation_failure(resource))?;
-        Ok(attempted)
     }
 
     fn consume_string_bytes(
@@ -1471,7 +1389,6 @@ fn validate_duplicate_keys(
     raw_base: u64,
     keys: &mut MeteredVec<'_, JsonKey>,
     start: usize,
-    stats: JsonStats,
 ) -> ParseResult<()> {
     let end = keys.len();
     if end - start < 2 {
@@ -1521,11 +1438,6 @@ fn validate_duplicate_keys(
             .checked_sub(duplicate.raw_start)
             .map(to_u64)
             .ok_or_else(|| ctx.allocation_failure("gltf-json-key-range"))?;
-        // Rejection during scanning precedes admit's publication of syntax counters.
-        ctx.charge_batch([
-            (ImportWorkClass::Tokens, stats.tokens),
-            (ImportWorkClass::Records, stats.containers),
-        ])?;
         return Err(ctx.format_failure(GltfFailure::invalid_json(
             "json-object-key",
             byte_offset,

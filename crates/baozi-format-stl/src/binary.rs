@@ -160,10 +160,6 @@ pub(crate) fn parse<'input>(
                 ImportWorkClass::AttributeCells,
                 usize_amount(context, vertices + faces, "stl-binary-attribute-cells")?,
             ),
-            (
-                ImportWorkClass::Records,
-                usize_amount(context, faces, "stl-binary-records")?,
-            ),
         ])?;
         for record in batch {
             let has_color = u16::from_le_bytes([record[48], record[49]]) & 0x8000 != 0;

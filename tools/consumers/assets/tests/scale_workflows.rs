@@ -108,9 +108,9 @@ fn assert_released(output: &Output, changed: usize, reconstructions: u32) {
 
 fn assert_grid(asset: &ApplicationAsset, size: usize) {
     assert_eq!(asset.mesh_count, 1);
-    assert_eq!(asset.draws.len(), 1);
+    assert_eq!(asset.draws().len(), 1);
     assert_eq!(asset.vertex_count(), (size + 1).pow(2));
-    let draw = &asset.draws[0];
+    let draw = &asset.draws()[0];
     assert_eq!(draw.indices.len(), 6 * size * size);
     assert!(draw.influences.is_none());
     assert!(draw.morphs.is_empty());
@@ -160,7 +160,7 @@ fn assert_shared_primitives(asset: &ApplicationAsset, primitives: usize, image: 
     );
     assert!(asset.skins.is_empty());
     assert!(asset.animations.is_empty());
-    assert_eq!(asset.draws.len(), primitives);
+    assert_eq!(asset.draws().len(), primitives);
     assert_eq!(asset.vertex_count(), 4 * primitives);
     assert_eq!(asset.images.len(), 1);
     assert_eq!(asset.images[0].encoded_bytes, image);
@@ -189,7 +189,7 @@ fn assert_shared_primitives(asset: &ApplicationAsset, primitives: usize, image: 
         [0.0, 100.0, 0.0],
     ];
     let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-    for (primitive, draw) in asset.draws.iter().enumerate() {
+    for (primitive, draw) in asset.draws().iter().enumerate() {
         assert_eq!(
             (draw.mesh, draw.primitive, draw.material),
             (
@@ -460,7 +460,7 @@ fn cesium_man_binds_keys_influences_and_image_survive_scene_drop() -> Result<()>
     for (key, actual) in [
         ("nodes", asset.nodes.len()),
         ("meshes", asset.mesh_count),
-        ("primitives", asset.draws.len()),
+        ("primitives", asset.draws().len()),
         ("mesh_instances", asset.instances.len()),
         ("skins", asset.skins.len()),
         ("animations", asset.animations.len()),
@@ -529,7 +529,7 @@ fn cesium_man_binds_keys_influences_and_image_survive_scene_drop() -> Result<()>
     );
     assert_eq!(asset.instances[0].mesh, count(&instance["mesh"]));
     assert_eq!(asset.instances[0].skin, Some(count(&instance["skin"])));
-    let draw = &asset.draws[0];
+    let draw = &asset.draws()[0];
     assert_eq!(
         (draw.mesh, draw.primitive, draw.material),
         (0, 0, baozi::MaterialAssignment::Authored(0))

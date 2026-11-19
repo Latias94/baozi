@@ -2671,3 +2671,33 @@ unisolated inline/transport/drop work prevents treating that as the complete cos
 No further implementation is selected from that allocation count. Current-source
 qualification is complete, while U9's original timing requirement and the parent
 goal remain active. The remaining first-call cause still needs causal evidence.
+
+## 19 November: source work and independent refactor follow-up
+
+The subsequent [source-work cut](2026-11-19-source-work-admission-plan.md)
+retires lexical token/record totals while retaining actual source progress,
+length, storage, output and control duties. Its pre-follow-up candidate passes
+2995 workspace tests and30 doctests. Reversed paired controls show stable
+improvements in OBJ16384 Import and Grid128 Pipeline, plus both separately
+declared ASCII STL Import cases. ASCII16384 changes from8734.896/8637.667 to
+7252.9165/7218.5205 us, against same-round Assimp2260.750/2245.104 us. These
+measurements predate the following repairs and do not replace full qualification.
+
+The user then supplies an independent review through42ee80f and the source-work
+tree. Its [repair plan](2026-11-19-refactor-follow-up-plan.md) takes priority
+before package/timing qualification. Keep Face normals and geometry allocation
+adoption. Close the mixed-domain tangent, unchanged-selection scratch and stream
+budget regressions, together with the named model, numeric, resource and renderer
+findings. Source-only workers implement disjoint owners; main owns serial
+Rust1.95 verification. The independent user drafts remain unmodified and excluded
+from staging.
+
+The current integrated tree intentionally removes mandatory backend open-work
+pricing, uses consuming unique stream growth, enforces the light cap for every
+producer, and consumes operation-owned edit selections. A bounded review catches
+and removes two optional-Hint design defects; another catches overvalidation of
+auxiliary triangles in a concave polygon. The repairs preserve first-cause,
+numeric, cancellation and physical-lifetime duties. Implementation handoffs and
+initial9/9 Import checks are not complete qualification. Frozen integrated
+nextest is running; actual budgets, outputs, consumers, packages and fresh
+matched performance remain pending. The original parent goal is active.

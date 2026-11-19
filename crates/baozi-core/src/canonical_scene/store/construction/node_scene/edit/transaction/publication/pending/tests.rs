@@ -126,7 +126,7 @@ fn build_targets(
         normals: Some(VectorValues::F64(&normals)),
         ..SceneGeometryReplacement::new(target)
     });
-    let mut rows = operation
+    let rows = operation
         .with_action_execution(|_, execution| {
             capture_geometry_fixtures(
                 execution,
@@ -137,11 +137,12 @@ fn build_targets(
         .unwrap();
     operation
         .build_geometry(
-            rows.scratch(),
+            rows,
             crate::SceneValidationLimits::default(),
             evidence_dimension,
         )
         .unwrap()
+        .expect("the selected edit changes geometry")
 }
 
 #[test]

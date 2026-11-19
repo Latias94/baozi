@@ -287,13 +287,13 @@ fn assert_owned_asset(
     assert_eq!(
         (
             asset.mesh_count,
-            asset.draws.len(),
+            asset.draws().len(),
             asset.instances.len(),
             asset.skins.len()
         ),
         (1, 1, 2, 2)
     );
-    let draw = &asset.draws[0];
+    let draw = &asset.draws()[0];
     assert_eq!(
         (draw.mesh, draw.primitive, draw.material),
         (0, 0, MaterialAssignment::ImplicitDefault(0))

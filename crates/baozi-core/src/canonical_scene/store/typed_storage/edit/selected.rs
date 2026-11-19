@@ -4,7 +4,8 @@
 pub(super) mod tests;
 
 mod storage;
-pub use storage::{SceneGeometryPlanScratch, SceneGeometryPlanStorage};
+pub(in crate::canonical_scene::store) use storage::SceneGeometryPlanScratch;
+pub use storage::SceneGeometryPlanStorage;
 
 mod writer;
 use writer::retain_fields;
@@ -175,9 +176,6 @@ impl<'a, 'input: 'a> GeometrySelectionPlan<'a, 'input> {
         control: &mut C,
     ) -> Result<Self, GeometrySelectionPlanError<C::Error>> {
         let rows = scratch.into_rows();
-        if rows.is_empty() {
-            return Err(GeometrySelectionPlanError::InvalidTarget);
-        }
         let mut previous = None;
         let mut remap_count = 0_usize;
         let mut corner_count = 0_usize;

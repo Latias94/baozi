@@ -157,7 +157,7 @@ pub(super) fn before_prepared_output<
         .unwrap();
         trace.live_capacity_bytes = payload_capacity_bytes;
         trace.output_reservation_bytes =
-            CapacityPlan::for_type::<input::PreparedPrimitive>(0, 0, selected.len())
+            CapacityPlan::for_type::<PrimitiveId>(0, 0, selected.len())
                 .unwrap()
                 .envelope_delta_bytes()
                 .unwrap();
@@ -180,7 +180,7 @@ pub(super) fn before_prepared_output<
 pub(super) fn prepared_prefix_ready(
     operation: &mut ActiveRuntime<'_>,
     prepared: &input::PreparedPrimitive,
-    output: &ScratchVec<input::PreparedPrimitive>,
+    output: &ScratchVec<PrimitiveId>,
 ) -> Result<(), StoreRuntimeError<PostProcessDimension>> {
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace.as_mut().filter(|trace| trace.frontier.is_some()) else {
@@ -189,12 +189,6 @@ pub(super) fn prepared_prefix_ready(
         let prefix = output.values();
         trace.events.push(Event::PreparedPrefixReady(prefix.len()));
         assert_eq!(trace.pending_target, Some(prepared.target));
-        for previous in prefix {
-            assert!(previous.origins.is_none());
-            assert!(previous.normals.is_none());
-            assert!(previous.tangents.is_none());
-            assert!(!previous.remove_tangents);
-        }
         if trace.frontier == Some(Frontier::BackfillAppend) {
             assert_eq!(prefix.len(), 1, "deny the second physical backfill append");
             trace.buffers.push(Buffer {
@@ -202,9 +196,7 @@ pub(super) fn prepared_prefix_ready(
                 address: prefix.as_ptr() as usize,
                 len: prefix.len(),
             });
-            trace
-                .prefix_targets
-                .extend(prefix.iter().map(|row| row.target));
+            trace.prefix_targets.extend(prefix.iter().copied());
             let before = operation.work_counters(PostProcessDimension::Work as usize)?;
             trace.work_before = Some(before);
             operation
@@ -221,7 +213,7 @@ pub(super) fn prepared_prefix_ready(
     })
 }
 
-pub(super) fn preparation_returned(prepared: Option<&ScratchVec<input::PreparedPrimitive>>) {
+pub(super) fn preparation_returned(prepared: Option<&input::PreparedSelection>) {
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace.as_mut().filter(|trace| trace.frontier.is_some()) else {
             return;
@@ -231,12 +223,12 @@ pub(super) fn preparation_returned(prepared: Option<&ScratchVec<input::PreparedP
             Some(output) => {
                 trace.buffers.push(Buffer {
                     name: "prepared",
-                    address: output.values().as_ptr() as usize,
-                    len: output.values().len(),
+                    address: output.targets.values().as_ptr() as usize,
+                    len: output.targets.values().len(),
                 });
                 trace
                     .prefix_targets
-                    .extend(output.values().iter().map(|row| row.target));
+                    .extend(output.targets.values().iter().copied());
                 true
             }
         };
@@ -244,7 +236,7 @@ pub(super) fn preparation_returned(prepared: Option<&ScratchVec<input::PreparedP
     });
 }
 
-pub(super) fn capture_starting(prepared: &ScratchVec<input::PreparedPrimitive>) {
+pub(super) fn capture_starting(prepared: &input::PreparedSelection) {
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace else { return };
         // Earlier preparation temporaries may have reused the same allocator addresses.
@@ -252,10 +244,10 @@ pub(super) fn capture_starting(prepared: &ScratchVec<input::PreparedPrimitive>) 
         trace.events.clear();
         trace.buffers.push(Buffer {
             name: "prepared",
-            address: prepared.values().as_ptr() as usize,
-            len: prepared.values().len(),
+            address: prepared.changed.values().as_ptr() as usize,
+            len: prepared.changed.values().len(),
         });
-        for primitive in prepared.values() {
+        for primitive in prepared.changed.values() {
             if let Some(origins) = &primitive.origins {
                 trace.buffers.push(Buffer {
                     name: "triangles",

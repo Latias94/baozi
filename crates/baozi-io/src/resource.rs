@@ -5,7 +5,6 @@ use crate::{
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
-use std::num::NonZeroU64;
 use std::panic::RefUnwindSafe;
 use std::sync::Arc;
 
@@ -313,17 +312,6 @@ impl fmt::Debug for OpenedAsset {
     }
 }
 
-/// Failure to declare a finite conservative billing weight for an asset open.
-#[derive(Debug, thiserror::Error, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AssetOpenWorkError {
-    /// Stable backend configuration cannot bound the next open.
-    #[error("asset open work cannot be bounded")]
-    Unbounded,
-    /// The conservative weight cannot be represented by a nonzero `u64`.
-    #[error("asset open work bound overflows u64")]
-    Overflow,
-}
-
 /// Reusable authority for opening logical asset identities.
 ///
 /// `authority_domain` must return the same process-local identity for the
@@ -335,26 +323,12 @@ pub enum AssetOpenWorkError {
 /// Baozi may catch an unwind from a shared call and later use the capability in
 /// another import session. A hostile implementation still requires process
 /// isolation; this trait is not a sandbox boundary.
+///
+/// Implementations must bound their own path resolution and reader construction.
+/// Import limits open attempts and acquired bytes, and observes each backend call
+/// as one action; it does not measure or price the backend's internal work.
 pub trait AssetIo: Send + Sync + RefUnwindSafe {
     fn authority_domain(&self) -> AuthorityDomain;
-
-    /// Declares a positive conservative billed work weight for the next [`Self::open`].
-    ///
-    /// The calculation must be pure and bounded, using only `path` and stable backend
-    /// configuration. It must not perform IO, metadata queries, readlink operations,
-    /// authority lookups, or reader preparation. The weight must remain valid for the
-    /// next open of this path even if a mutable namespace changes after this query.
-    ///
-    /// Work units conservatively bill path bytes copied, byte pairs compared,
-    /// comparison/control actions, and native-resolution actions, including bounded
-    /// reader construction. These are declared billing weights, not measured actual
-    /// steps. A normally returned `Ok` or `Err` from `open` completes the full weight;
-    /// an open that unwinds completes zero. The weight promises neither OS wall time
-    /// nor RSS bounds, and is not an exact syscall count.
-    ///
-    /// Backends unable to make this promise must return [`AssetOpenWorkError::Unbounded`];
-    /// arithmetic overflow must return [`AssetOpenWorkError::Overflow`].
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError>;
 
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError>;
 }
@@ -375,10 +349,6 @@ mod tests {
                 self.0.authority_domain()
             }
 
-            fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-                self.0.open_work_bound(path)
-            }
-
             fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
                 self.0.open(path)
             }
@@ -393,7 +363,6 @@ mod tests {
         let borrowed = BorrowedIo(&backend);
         let io: &dyn AssetIo = &borrowed;
         assert_eq!(io.authority_domain(), backend.authority_domain());
-        assert_eq!(io.open_work_bound(&path), backend.open_work_bound(&path));
         let mut opened = io.open(&path).unwrap();
         assert_eq!(opened.authority_domain(), &backend.authority_domain());
         let mut bytes = [0; 6];

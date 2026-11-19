@@ -1,11 +1,12 @@
 mod common;
 
 use baozi_format_ply::PlyFailureCode;
-use baozi_import::{FormatFailureEvidence, ResourceLimits};
+use baozi_import::{FormatFailureEvidence, MetadataValueRef, ResourceLimits};
 use common::{
-    TestResult, assert_requested_terminal_failure, assert_scope_resource_limit, binary_triangle,
-    expected_error, expected_ply_failure, expected_report, import_bytes_forced_result,
-    ply_string_detail, ply_unsigned_detail, scene_snapshot, snapshot_line,
+    TestResult, ascii_triangle, assert_requested_terminal_failure, assert_scope_resource_limit,
+    binary_triangle, expected_error, expected_ply_failure, expected_report,
+    import_bytes_forced_result, import_bytes_result, ply_string_detail, ply_unsigned_detail,
+    scene_snapshot, snapshot_line,
 };
 use std::error::Error;
 
@@ -290,6 +291,89 @@ fn lf_crlf_and_horizontal_tab_remain_valid_ascii_syntax() -> TestResult<()> {
 }
 
 #[test]
+fn header_comments_and_end_marker_follow_tokens_in_all_encodings() -> TestResult<()> {
+    let comment = format!("scan  01  {}  ", "x".repeat(64));
+    let info = "capture  02  ";
+    for (encoding, triangle) in [
+        ("ascii", ascii_triangle().to_vec()),
+        ("le", binary_triangle(true)),
+        ("be", binary_triangle(false)),
+    ] {
+        let marker = b"end_header\n";
+        let data_start = triangle
+            .windows(marker.len())
+            .position(|window| window == marker)
+            .map(|offset| offset + marker.len())
+            .expect("triangle fixture has an end_header record");
+        let original_header =
+            std::str::from_utf8(&triangle[..data_start]).expect("triangle fixture header is ASCII");
+        for (label, separator, padding) in [
+            ("tab-comment", "\t", ""),
+            ("space-end", " ", " "),
+            ("tab-comment-and-padded-end", "\t", " \t "),
+        ] {
+            let header = original_header
+                .replacen(
+                    "element vertex",
+                    &format!(
+                        "comment{separator}{comment}\nobj_info{separator}{info}\nelement vertex"
+                    ),
+                    1,
+                )
+                .replace("end_header\n", &format!("end_header{padding}\n"));
+            for (newline_label, newline) in [("lf", "\n"), ("crlf", "\r\n")] {
+                let mut bytes = header.replace('\n', newline).into_bytes();
+                bytes.extend_from_slice(&triangle[data_start..]);
+                let source = format!("header-{encoding}-{label}-{newline_label}.ply");
+                let mut limits = ResourceLimits::default();
+                limits.max_token_bytes = 24;
+                let report = expected_report(import_bytes_result(&source, &bytes, limits)?)?;
+                let snapshot = scene_snapshot(&report)?;
+                assert!(report.diagnostics().is_empty());
+                assert_eq!(
+                    report.resources().primary().byte_length(),
+                    bytes.len() as u64
+                );
+                assert_eq!(snapshot.primitive_count(), 1);
+                assert!(
+                    snapshot_line(&snapshot, "primitive[0]")
+                        .contains("topology=triangle_list vertices=3 corners=3 faces=1")
+                );
+                assert!(snapshot_line(&snapshot, "attribute[0]").contains(
+                    "values(present,total=9)=[0x00000000,0x00000000,0x00000000,0x3f800000,0x00000000,0x00000000,0x00000000,0x3f800000,0x00000000]"
+                ));
+                let scene = report.scene();
+                assert!(scene.metadata_entries().any(|entry| {
+                    entry.key().starts_with("ply:comment_")
+                        && entry.value() == MetadataValueRef::String(comment.as_str())
+                }));
+                assert!(scene.metadata_entries().any(|entry| {
+                    entry.key().starts_with("ply:obj_info_")
+                        && entry.value() == MetadataValueRef::String(info)
+                }));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn end_header_requires_a_complete_keyword_and_no_trailing_token() -> TestResult<()> {
+    for end_marker in ["end_header_extra", "end_header extra"] {
+        let bytes = format!(
+            "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\n{end_marker}\n0 0 0\n"
+        );
+        let failure = expected_error(import_bytes_forced_result(
+            "invalid-end-header.ply",
+            bytes.as_bytes(),
+            ResourceLimits::default(),
+        )?)?;
+        expected_ply_failure(&failure, PlyFailureCode::InvalidHeader);
+    }
+    Ok(())
+}
+
+#[test]
 fn binary_body_bytes_are_not_scanned_as_ascii_text() -> TestResult<()> {
     let bytes = binary_triangle(true);
     let marker = b"end_header\n";
@@ -312,28 +396,35 @@ fn binary_body_bytes_are_not_scanned_as_ascii_text() -> TestResult<()> {
 
 #[test]
 fn binary_payload_boundaries_preserve_first_bytes_and_text_storage() -> TestResult<()> {
-    const LF_HEADER: &[u8] = b"ply\nformat binary_little_endian 1.0\nelement vertex 1\nproperty uchar x\nproperty uchar y\nproperty uchar z\nend_header\n";
-    const CRLF_HEADER: &[u8] = b"ply\r\nformat binary_little_endian 1.0\r\nelement vertex 1\r\nproperty uchar x\r\nproperty uchar y\r\nproperty uchar z\r\nend_header\r\n";
-
-    for (newline, header) in [("lf", LF_HEADER), ("crlf", CRLF_HEADER)] {
-        for marker in [b'\n', b'\r', b' ', 0x00, 0xff] {
-            let mut bytes = header.to_vec();
-            bytes.extend_from_slice(&[marker, 0, 0]);
-            if marker == 0xff {
-                bytes.extend(std::iter::repeat_n(0xff, SCAN_CHUNK_BYTES * 2));
-                bytes.extend_from_slice(b"\r\0\xef\xbb\xbf");
+    for encoding in ["binary_little_endian", "binary_big_endian"] {
+        for (newline_label, newline) in [("lf", "\n"), ("crlf", "\r\n")] {
+            for (end_label, end_marker) in [("plain", "end_header"), ("padded", "end_header \t")] {
+                let header = format!(
+                    "ply\nformat {encoding} 1.0\nelement vertex 1\nproperty uchar x\nproperty uchar y\nproperty uchar z\n{end_marker}\n"
+                )
+                .replace('\n', newline);
+                for marker in [b'\t', b'\n', b'\r', b' ', 0x00, 0xff] {
+                    let mut bytes = header.as_bytes().to_vec();
+                    bytes.extend_from_slice(&[marker, 0, 0]);
+                    if marker == 0xff {
+                        bytes.extend(std::iter::repeat_n(0xff, SCAN_CHUNK_BYTES * 2));
+                        bytes.extend_from_slice(b"\r\0\xef\xbb\xbf");
+                    }
+                    let source =
+                        format!("{encoding}-{newline_label}-{end_label}-first-{marker:02x}.ply");
+                    let mut limits = ResourceLimits::default();
+                    limits.max_decoded_utf8_bytes = header.len() as u64;
+                    limits.max_line_index_bytes = 0;
+                    let report =
+                        expected_report(import_bytes_forced_result(&source, &bytes, limits)?)?;
+                    let snapshot = scene_snapshot(&report)?;
+                    let expected_position = format!(
+                        "values(present,total=3)=[0x{:08x},0x00000000,0x00000000]",
+                        f32::from(marker).to_bits()
+                    );
+                    assert!(snapshot_line(&snapshot, "attribute[0]").contains(&expected_position));
+                }
             }
-            let source = format!("binary-{newline}-first-{marker:02x}.ply");
-            let mut limits = ResourceLimits::default();
-            limits.max_decoded_utf8_bytes = header.len() as u64;
-            limits.max_line_index_bytes = 0;
-            let report = expected_report(import_bytes_forced_result(&source, &bytes, limits)?)?;
-            let snapshot = scene_snapshot(&report)?;
-            let expected_position = format!(
-                "values(present,total=3)=[0x{:08x},0x00000000,0x00000000]",
-                f32::from(marker).to_bits()
-            );
-            assert!(snapshot_line(&snapshot, "attribute[0]").contains(&expected_position));
         }
     }
     Ok(())
@@ -510,6 +601,48 @@ fn ascii_numeric_parsing_uses_dot_syntax_and_rejects_decimal_commas() -> TestRes
     )?)?;
     let envelope = expected_ply_failure(&failure, PlyFailureCode::InvalidScalar);
     assert_eq!(ply_string_detail(envelope, "context"), Some("float"));
+    Ok(())
+}
+
+#[test]
+fn token_byte_limits_precede_header_count_and_body_scalar_decoding() -> TestResult<()> {
+    const TOKEN_BYTES: usize = 16;
+    let exact = "0".repeat(TOKEN_BYTES - 1);
+    let oversized = "x".repeat(TOKEN_BYTES + 1);
+    for (source, accepted, rejected) in [
+        (
+            "header-token-length.ply",
+            format!(
+                "ply\nformat ascii 1.0\nelement vertex {exact}1\nproperty float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n"
+            ),
+            format!(
+                "ply\nformat ascii 1.0\nelement vertex {oversized}\nproperty float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n"
+            ),
+        ),
+        (
+            "body-token-length.ply",
+            format!(
+                "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n{exact}0 0 0\n"
+            ),
+            format!(
+                "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n{oversized} 0 0\n"
+            ),
+        ),
+    ] {
+        let mut limits = ResourceLimits::default();
+        limits.max_token_bytes = TOKEN_BYTES;
+        let _report = expected_report(import_bytes_forced_result(
+            source,
+            accepted.as_bytes(),
+            limits.clone(),
+        )?)?;
+        let failure = expected_error(import_bytes_forced_result(
+            source,
+            rejected.as_bytes(),
+            limits,
+        )?)?;
+        assert_scope_resource_limit(&failure, "token-bytes", TOKEN_BYTES as u64);
+    }
     Ok(())
 }
 

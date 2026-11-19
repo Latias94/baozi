@@ -193,7 +193,7 @@ fn shared_instance_world_bounds_and_transforms_survive_scene_destruction() -> Re
         .instance_bounds(second, limits(), None)?;
     let asset = ApplicationAsset::from_scene(&scene)?;
     // The draw layout copies referenced vertices only; the spatial query includes all four.
-    assert!(asset.draws.iter().all(|draw| draw.vertices.len() == 3));
+    assert!(asset.draws().iter().all(|draw| draw.vertices.len() == 3));
     drop(scene);
 
     assert_eq!(snapshot.world_transforms.generation(), generation);
@@ -324,8 +324,8 @@ fn ply_double_positions_and_world_bounds_survive_application_copy_and_scene_drop
     drop(scene);
     drop(evidence);
 
-    assert_eq!(asset.draws.len(), 1);
-    let vertices = &asset.draws[0].vertices;
+    assert_eq!(asset.draws().len(), 1);
+    let vertices = &asset.draws()[0].vertices;
     assert_eq!(vertices.len(), 2);
     let expected = [
         [16_777_216.0, -0.0, f64::from_bits(1)],
@@ -407,7 +407,7 @@ fn deformed_upstream_assets_keep_buffer_extraction_and_reject_base_vertex_bounds
                 .flatten()
                 .all(|value| value.is_finite())
         );
-        assert!(!asset.draws.is_empty());
+        assert!(!asset.draws().is_empty());
         if model == "RiggedSimple" {
             assert!(
                 asset
@@ -417,7 +417,7 @@ fn deformed_upstream_assets_keep_buffer_extraction_and_reject_base_vertex_bounds
             );
             assert!(!asset.animations.is_empty());
         } else {
-            assert!(asset.draws.iter().any(|draw| !draw.morphs.is_empty()));
+            assert!(asset.draws().iter().any(|draw| !draw.morphs.is_empty()));
         }
     }
     Ok(())
@@ -455,7 +455,7 @@ fn animated_zero_weight_base_pose_can_be_queried_without_sampling() -> Result<()
     );
     let bounds = snapshot.scene_bounds.ok_or("missing base-pose bounds")?;
     assert!(bounds.min.into_iter().chain(bounds.max).all(f64::is_finite));
-    assert!(!asset.draws[0].morphs.is_empty());
+    assert!(!asset.draws()[0].morphs.is_empty());
     Ok(())
 }
 

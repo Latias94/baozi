@@ -1,8 +1,8 @@
 mod common;
 
 use baozi_import::{
-    ImportCause, ImportDimension, ImportFailure, ImportOperationControl, ImportProgressPhase,
-    ImportProgressUnit, LedgerCause, ResourceLimits, ScopeAbortCause,
+    ImportCause, ImportFailure, ImportOperationControl, ImportProgressPhase, ImportProgressUnit,
+    ResourceLimits, ScopeAbortCause,
 };
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, ControlCause, ProgressDecision, ProgressEvent,
@@ -87,39 +87,6 @@ fn assert_resource_limit(failure: &ImportFailure, resource: &'static str, limit:
     assert_eq!(*actual_limit, limit);
 }
 
-fn assert_ledger_limit(failure: &ImportFailure, dimension: ImportDimension, limit: u64) {
-    let ImportCause::Scope(abort) = failure.cause() else {
-        panic!(
-            "expected scope-owned ledger failure, got {:?}",
-            failure.cause()
-        );
-    };
-    let ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-        dimension: actual_dimension,
-        limit: actual_limit,
-        ..
-    }) = abort.cause()
-    else {
-        panic!("expected ledger limit failure, got {:?}", abort.cause());
-    };
-    assert_eq!(*actual_dimension, dimension);
-    assert_eq!(*actual_limit, limit);
-}
-
-fn limit_value(failure: &ImportFailure, expected_dimension: ImportDimension) -> u64 {
-    let ImportCause::Scope(abort) = failure.cause() else {
-        panic!("expected a scope limit: {failure:?}");
-    };
-    let ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-        dimension, value, ..
-    }) = abort.cause()
-    else {
-        panic!("expected a detailed ledger limit: {failure:?}");
-    };
-    assert_eq!(*dimension, expected_dimension);
-    *value
-}
-
 fn cancelled_failure(source: &str, bytes: &[u8], cancel_on: usize) -> ImportFailure {
     let (control, polls) = controlled_import(Some(cancel_on));
     let failure = import_bytes_forced_with_limits_and_control(
@@ -156,14 +123,14 @@ fn ascii_decoded_length_budget_is_exact_without_line_index_storage() {
 }
 
 #[test]
-fn ascii_text_qualification_checks_the_complete_source_before_records() {
+fn ascii_text_qualification_checks_the_complete_source_before_solid_admission() {
     let mut document = ascii_triangle("whole-source").into_bytes();
     let invalid_offset = document.len() as u64;
     document.push(u8::MAX);
     let mut limits = ResourceLimits::default();
-    limits.max_records = 0;
+    limits.max_solids = 0;
     let failure = import_bytes_forced_with_limits("whole-source.stl", &document, limits)
-        .expect_err("invalid UTF-8 in the suffix must win before the first record");
+        .expect_err("invalid UTF-8 in the suffix must win before the first solid admission");
     let envelope = common::expected_stl_failure(&failure);
     assert_eq!(envelope.code(), "stl.invalid_utf8");
     assert_eq!(
@@ -206,7 +173,6 @@ fn multiword_solid_names_keep_full_string_and_per_word_token_limits() {
     let mut limits = ResourceLimits::default();
     limits.max_string_bytes = name.len();
     limits.max_token_bytes = "endsolid".len();
-    limits.max_tokens = document.split_ascii_whitespace().count() as u64;
 
     let _report =
         import_bytes_forced_with_limits("name-limits.stl", document.as_bytes(), limits.clone())
@@ -219,30 +185,14 @@ fn multiword_solid_names_keep_full_string_and_per_word_token_limits() {
             .expect_err("the full multiword name must fit the string budget before copying");
     assert_resource_limit(&failure, "string-bytes", name.len() as u64 - 1);
 
-    let mut below_tokens = limits.clone();
-    below_tokens.max_tokens -= 1;
-    let failure = import_bytes_forced_with_limits(
-        "name-token-count-limit.stl",
-        document.as_bytes(),
-        below_tokens,
-    )
-    .expect_err("every word of the closing solid name must still admit a token");
-    assert_ledger_limit(&failure, ImportDimension::Tokens, limits.max_tokens - 1);
-    assert_eq!(
-        limit_value(&failure, ImportDimension::Tokens),
-        limits.max_tokens
-    );
-
     let oversized_end = document.replace(
         &format!("endsolid {name}"),
         &format!("endsolid {name} oversized"),
     );
-    let mut end_limits = limits;
-    end_limits.max_tokens += 1;
     let failure = import_bytes_forced_with_limits(
         "end-name-token-limit.stl",
         oversized_end.as_bytes(),
-        end_limits,
+        limits,
     )
     .expect_err("closing names must enforce each token's byte limit before name comparison");
     assert_resource_limit(&failure, "token-bytes", "endsolid".len() as u64);

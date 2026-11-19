@@ -7,16 +7,15 @@
 
 // Public boundary assurance only: Validate follows parsing; it is not a parser-loop probe.
 use baozi::{
-    AssetIo, AssetLength, AssetOpenError, AssetOpenWorkError, AssetPath, AssetReadError,
-    AssetReader, AttributeData, AttributeDomain, AttributeSemanticRef, AuthorityDomain,
-    CancellationOrigin, CancellationToken, CauseOwner, ControlCause, ImportCause, ImportFailure,
-    ImportOperationControl, ImportPhase, ImportPlan, ImportProgressPhase, ImportProgressUnit,
-    ImportReport, ImportResourceUsage, ImportRunError, ImportTerminalCause,
-    ImportTerminalFailureClass, Importer, OpenedAsset, ProgressDecision, ProgressDeliveryLimits,
-    ProgressEvent, ScopeAbortCause, TopologyKind, ValidatedScene,
+    AssetIo, AssetLength, AssetOpenError, AssetPath, AssetReadError, AssetReader, AttributeData,
+    AttributeDomain, AttributeSemanticRef, AuthorityDomain, CancellationOrigin, CancellationToken,
+    CauseOwner, ControlCause, ImportCause, ImportFailure, ImportOperationControl, ImportPhase,
+    ImportPlan, ImportProgressPhase, ImportProgressUnit, ImportReport, ImportResourceUsage,
+    ImportRunError, ImportTerminalCause, ImportTerminalFailureClass, Importer, OpenedAsset,
+    ProgressDecision, ProgressDeliveryLimits, ProgressEvent, ScopeAbortCause, TopologyKind,
+    ValidatedScene,
 };
 use std::collections::BTreeMap;
-use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -301,7 +300,6 @@ fn gltf_fixture(binary: bool) -> Fixture {
 
 #[derive(Default)]
 struct IoCounts {
-    bounds: AtomicUsize,
     opens: AtomicUsize,
     reads: AtomicUsize,
     bytes: AtomicUsize,
@@ -330,9 +328,8 @@ struct CountedAssetIo {
     domain: AuthorityDomain,
     primary: CountedAsset,
     sidecar: Option<CountedAsset>,
-    cancel_primary_bound: Option<CancellationToken>,
     cancel_primary_open: Option<CancellationToken>,
-    cancel_sidecar_bound: Option<CancellationToken>,
+    cancel_sidecar_open: Option<CancellationToken>,
 }
 
 impl CountedAssetIo {
@@ -344,9 +341,8 @@ impl CountedAssetIo {
                 .sidecar
                 .as_ref()
                 .map(|(path, bytes)| CountedAsset::new(path, bytes)),
-            cancel_primary_bound: None,
             cancel_primary_open: None,
-            cancel_sidecar_bound: None,
+            cancel_sidecar_open: None,
         }
     }
 
@@ -364,32 +360,9 @@ impl CountedAssetIo {
     }
 }
 
-fn open_weight(path: &AssetPath) -> NonZeroU64 {
-    // Two path comparisons, a path clone, and fixed Arc/counter/reader setup; no payload copy.
-    NonZeroU64::new(4 * path.as_str().len() as u64 + 64).unwrap()
-}
-
 impl AssetIo for CountedAssetIo {
     fn authority_domain(&self) -> AuthorityDomain {
         self.domain.clone()
-    }
-
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        self.asset(path)
-            .counts
-            .bounds
-            .fetch_add(1, Ordering::Relaxed);
-        if path == &self.primary.path
-            && let Some(token) = &self.cancel_primary_bound
-        {
-            token.cancel();
-        }
-        if path != &self.primary.path
-            && let Some(token) = &self.cancel_sidecar_bound
-        {
-            token.cancel();
-        }
-        Ok(open_weight(path))
     }
 
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
@@ -407,6 +380,11 @@ impl AssetIo for CountedAssetIo {
         );
         if path == &self.primary.path
             && let Some(token) = &self.cancel_primary_open
+        {
+            token.cancel();
+        }
+        if path != &self.primary.path
+            && let Some(token) = &self.cancel_sidecar_open
         {
             token.cancel();
         }
@@ -443,7 +421,6 @@ impl Drop for CountedReader {
 fn assert_no_io(io: &CountedAssetIo, label: &str) {
     for asset in std::iter::once(&io.primary).chain(io.sidecar.iter()) {
         for counter in [
-            &asset.counts.bounds,
             &asset.counts.opens,
             &asset.counts.reads,
             &asset.counts.bytes,
@@ -749,12 +726,6 @@ fn real_formats_report_monotone_progress_and_detached_output() {
         assert_work_prefixes(report.resource_usage(), expected.label);
         for asset in std::iter::once(&io.primary).chain(io.sidecar.iter()) {
             assert_eq!(
-                asset.counts.bounds.load(Ordering::Relaxed),
-                1,
-                "{}",
-                expected.label
-            );
-            assert_eq!(
                 asset.counts.opens.load(Ordering::Relaxed),
                 1,
                 "{}",
@@ -865,27 +836,6 @@ fn open_return_cancellation_precedes_snapshot_allocation_and_read() {
     for fixture in fixtures() {
         let plan = Importer::new().unwrap().default_plan().unwrap();
         let retained = successful_import(&plan, &fixture);
-        // Isolate opaque-open work from shared bootstrap and protected failure work.
-        let before_token = CancellationToken::new();
-        let mut before_io = CountedAssetIo::new(&fixture);
-        before_io.cancel_primary_bound = Some(before_token.clone());
-        let before_open = assert_control_failure(
-            plan.read_asset(
-                &before_io,
-                fixture.source.clone(),
-                ImportOperationControl::default().with_cancellation(before_token),
-            )
-            .expect_err("cancellation from the bound query must prevent opaque open"),
-            ControlCause::Cancelled {
-                origin: CancellationOrigin::Signal,
-            },
-            ImportPhase::SessionCreated,
-            &fixture,
-        );
-        assert_eq!(before_io.primary.counts.bounds.load(Ordering::Relaxed), 1);
-        assert_eq!(before_io.primary.counts.opens.load(Ordering::Relaxed), 0);
-        assert_eq!(before_io.primary.counts.reads.load(Ordering::Relaxed), 0);
-        assert_eq!(before_io.primary.counts.drops.load(Ordering::Relaxed), 0);
         let token = CancellationToken::new();
         let mut io = CountedAssetIo::new(&fixture);
         io.cancel_primary_open = Some(token.clone());
@@ -906,20 +856,12 @@ fn open_return_cancellation_precedes_snapshot_allocation_and_read() {
         );
         assert!(token.is_cancelled());
         let counts = &io.primary.counts;
-        assert_eq!(counts.bounds.load(Ordering::Relaxed), 1);
         assert_eq!(counts.opens.load(Ordering::Relaxed), 1);
         assert_eq!(counts.reads.load(Ordering::Relaxed), 0);
         assert_eq!(counts.bytes.load(Ordering::Relaxed), 0);
         assert_eq!(counts.drops.load(Ordering::Relaxed), 1);
         let work = failure.resource_usage();
-        let before_work = before_open.resource_usage();
-        let bound = open_weight(&fixture.source).get();
-        assert_eq!(work.attempted_work(), before_work.attempted_work() + bound);
-        assert_eq!(
-            work.consumed_work(),
-            before_work.consumed_work() + bound,
-            "the returned opaque open completed"
-        );
+        assert_eq!(work.attempted_work(), work.consumed_work());
         assert_plan_reusable(&plan, &fixture, &retained);
     }
 }
@@ -1117,9 +1059,103 @@ fn unknown_primary_lengths_do_not_invent_progress_totals() {
     }
 }
 
+#[cfg(feature = "format-gltf")]
+#[test]
+fn accurate_streaming_hint_imports_a_one_mib_glb_with_the_exact_length_budget() {
+    use baozi::{
+        ImportConfigOverlay, ImportRequest, ImportRequestLayer, OptionCompileLimits,
+        ResourceLimitsOverlay,
+    };
+
+    let mut json = br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"buffers":[{"byteLength":BIN_LENGTH}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]}"#.to_vec();
+    // The decimal BIN length has seven digits, so substituting it leaves JSON size stable.
+    let placeholder = b"BIN_LENGTH";
+    let offset = json
+        .windows(placeholder.len())
+        .position(|part| part == placeholder)
+        .unwrap();
+    json.splice(offset..offset + placeholder.len(), *b"0000000");
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let bin_length = 1024 * 1024 - 28 - json.len();
+    json[offset..offset + 7].copy_from_slice(bin_length.to_string().as_bytes());
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"glTF");
+    bytes.extend_from_slice(&2_u32.to_le_bytes());
+    bytes.extend_from_slice(&(1024_u32 * 1024).to_le_bytes());
+    bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(b"JSON");
+    bytes.extend_from_slice(&json);
+    bytes.extend_from_slice(&(bin_length as u32).to_le_bytes());
+    bytes.extend_from_slice(b"BIN\0");
+    for value in TRIANGLE.into_iter().flatten() {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes.resize(1024 * 1024, 0);
+    let fixture = Fixture {
+        expected: ExpectedGeometry {
+            label: "hinted GLB",
+            format: "org.baozi.gltf",
+            positions: 3,
+            indexed: false,
+            normals: false,
+        },
+        source: AssetPath::new("models/hinted.glb").unwrap(),
+        bytes: bytes.into(),
+        sidecar: None,
+    };
+    let mut limits = ResourceLimitsOverlay::default();
+    limits.max_live_bytes = Some(1_310_720);
+    let request = ImportRequest::from_layers(
+        ImportRequestLayer::default(),
+        ImportRequestLayer::new(ImportConfigOverlay::default().with_resource_limits(limits)),
+    );
+    let plan = Importer::new()
+        .unwrap()
+        .plan(&request, OptionCompileLimits::default())
+        .unwrap();
+    for length in [
+        Some(AssetLength::Exact(1024 * 1024)),
+        Some(AssetLength::Hint(1024 * 1024)),
+        None,
+    ] {
+        let mut io = CountedAssetIo::new(&fixture);
+        io.primary.length = length;
+        let report = plan
+            .read_asset(
+                &io,
+                fixture.source.clone(),
+                ImportOperationControl::default(),
+            )
+            .unwrap();
+        assert_eq!(report.scene().mesh_count(), 1);
+        let primitive = report
+            .scene()
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap();
+        assert_eq!(primitive.face_count(), 1);
+        assert_eq!(primitive.vertex_count(), 3);
+        let AttributeData::DenseF32 { lanes: 3, values } = primitive.positions().unwrap().data()
+        else {
+            panic!("streaming acquisition must preserve F32 positions");
+        };
+        assert_eq!(values, TRIANGLE.as_flattened());
+        println!(
+            "streaming_glb_budget length={length:?} peak_live_bytes={}",
+            report.resource_usage().peak_live_bytes()
+        );
+        assert!(report.resource_usage().peak_live_bytes() < 1_310_720);
+    }
+}
+
 #[cfg(any(feature = "format-obj", feature = "format-gltf"))]
 #[test]
-fn sidecar_bound_cancellation_precedes_open_and_preserves_real_parser_work() {
+fn sidecar_open_cancellation_precedes_read_and_preserves_real_parser_work() {
     let mut rows = Vec::new();
     #[cfg(feature = "format-obj")]
     rows.push(obj_fixture(true));
@@ -1130,14 +1166,14 @@ fn sidecar_bound_cancellation_precedes_open_and_preserves_real_parser_work() {
         let retained = successful_import(&plan, &fixture);
         let mut io = CountedAssetIo::new(&fixture);
         let token = CancellationToken::new();
-        io.cancel_sidecar_bound = Some(token.clone());
+        io.cancel_sidecar_open = Some(token.clone());
         let error = plan
             .read_asset(
                 &io,
                 fixture.source.clone(),
                 ImportOperationControl::default().with_cancellation(token.clone()),
             )
-            .expect_err("sidecar bound cancellation must precede sidecar open");
+            .expect_err("sidecar open cancellation must precede payload reads");
         let failure = assert_control_failure(
             error,
             ControlCause::Cancelled {
@@ -1147,7 +1183,6 @@ fn sidecar_bound_cancellation_precedes_open_and_preserves_real_parser_work() {
             &fixture,
         );
         assert!(token.is_cancelled());
-        assert_eq!(io.primary.counts.bounds.load(Ordering::Relaxed), 1);
         assert_eq!(io.primary.counts.opens.load(Ordering::Relaxed), 1);
         assert!(io.primary.counts.reads.load(Ordering::Relaxed) > 0);
         assert_eq!(
@@ -1156,11 +1191,10 @@ fn sidecar_bound_cancellation_precedes_open_and_preserves_real_parser_work() {
         );
         assert_eq!(io.primary.counts.drops.load(Ordering::Relaxed), 1);
         let counts = &io.sidecar.as_ref().unwrap().counts;
-        assert_eq!(counts.bounds.load(Ordering::Relaxed), 1);
-        assert_eq!(counts.opens.load(Ordering::Relaxed), 0);
+        assert_eq!(counts.opens.load(Ordering::Relaxed), 1);
         assert_eq!(counts.reads.load(Ordering::Relaxed), 0);
         assert_eq!(counts.bytes.load(Ordering::Relaxed), 0);
-        assert_eq!(counts.drops.load(Ordering::Relaxed), 0);
+        assert_eq!(counts.drops.load(Ordering::Relaxed), 1);
         assert!(failure.resource_usage().attempted_work() > 0);
         assert_plan_reusable(&plan, &fixture, &retained);
     }

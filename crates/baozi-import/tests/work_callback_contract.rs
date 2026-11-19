@@ -150,8 +150,7 @@ impl Format for WorkImporter {
                 let mut decoded = context.vec("direct-decoded");
                 for chunk in source[..6].as_chunks::<2>().0 {
                     context.charge_batch([
-                        (ImportWorkClass::Records, 1),
-                        (ImportWorkClass::Tokens, chunk.len() as u64),
+                        (ImportWorkClass::AttributeCells, chunk.len() as u64),
                         (ImportWorkClass::WorkUnits, chunk.len() as u64),
                     ])?;
                     context.extend(&mut decoded, chunk)?;
@@ -160,20 +159,24 @@ impl Format for WorkImporter {
                 assert_eq!(decoded.as_slice(), b"fixtur");
             }
             Case::Zero => {
-                context
-                    .charge_batch([(ImportWorkClass::Tokens, 0), (ImportWorkClass::Records, 0)])?;
+                context.charge_batch([
+                    (ImportWorkClass::AttributeCells, 0),
+                    (ImportWorkClass::WorkUnits, 0),
+                ])?;
             }
             Case::AtomicDenial | Case::ItemDenial => {
                 let result = if self.case == Case::AtomicDenial {
-                    context
-                        .charge_batch([(ImportWorkClass::Records, 1), (ImportWorkClass::Tokens, 2)])
+                    context.charge_batch([
+                        (ImportWorkClass::AttributeCells, 2),
+                        (ImportWorkClass::WorkUnits, 2),
+                    ])
                 } else {
                     context.charge_batch([
                         (
                             ImportWorkClass::LineBytes,
                             context.limits().max_line_bytes as u64 + 1,
                         ),
-                        (ImportWorkClass::Tokens, 1),
+                        (ImportWorkClass::AttributeCells, 1),
                     ])
                 };
                 if result.is_ok() {
@@ -181,16 +184,16 @@ impl Format for WorkImporter {
                     panic!("denied batch reached input-driven work");
                 }
                 // Swallowing a failed admission cannot make any later service or submit succeed.
-                assert!(context.charge(ImportWorkClass::Tokens, 0).is_err());
+                assert!(context.charge(ImportWorkClass::WorkUnits, 0).is_err());
                 assert!(context.poll().is_err());
                 assert!(support::submit_minimal_scene(context).is_err());
                 return Ok(());
             }
             Case::CancelBetweenBatches => {
-                context.charge(ImportWorkClass::Tokens, 1)?;
+                context.charge(ImportWorkClass::WorkUnits, 1)?;
                 self.observation.writes.fetch_add(1, Ordering::SeqCst);
                 self.token.cancel();
-                assert!(context.charge(ImportWorkClass::Tokens, 1).is_err());
+                assert!(context.charge(ImportWorkClass::WorkUnits, 1).is_err());
                 assert!(context.poll().is_err());
                 assert!(support::submit_minimal_scene(context).is_err());
                 return Ok(());
@@ -203,7 +206,7 @@ impl Format for WorkImporter {
                     Some(2),
                 )?;
                 for completed in 1..=2 {
-                    context.charge(ImportWorkClass::Tokens, 1)?;
+                    context.charge(ImportWorkClass::WorkUnits, 1)?;
                     self.observation.writes.fetch_add(1, Ordering::SeqCst);
                     let result = context.report_progress(
                         ImportProgressPhase::Decode,
@@ -213,7 +216,7 @@ impl Format for WorkImporter {
                     );
                     if self.case != Case::Progress && completed == 1 {
                         assert!(result.is_err());
-                        assert!(context.charge(ImportWorkClass::Tokens, 1).is_err());
+                        assert!(context.charge(ImportWorkClass::WorkUnits, 1).is_err());
                         assert!(context.backend_allowance(1).is_err());
                         let mut values = context.vec::<u8>("late-storage");
                         assert!(context.reserve(&mut values, 1).is_err());
@@ -224,7 +227,7 @@ impl Format for WorkImporter {
                 }
             }
             Case::SemanticError => {
-                context.charge(ImportWorkClass::Tokens, 1)?;
+                context.charge(ImportWorkClass::WorkUnits, 1)?;
                 self.observation.writes.fetch_add(1, Ordering::SeqCst);
                 return Err(context.resource_limit_exceeded("direct-semantic", 41));
             }
@@ -236,13 +239,9 @@ impl Format for WorkImporter {
             | Case::CodeAndDropPanic
             | Case::FormatCancel => {
                 if self.case == Case::SyntaxError {
-                    context.charge_batch([
-                        (ImportWorkClass::Records, 2),
-                        (ImportWorkClass::Tokens, 6),
-                        (ImportWorkClass::WorkUnits, 6),
-                    ])?;
+                    context.charge(ImportWorkClass::WorkUnits, 6)?;
                 } else {
-                    context.charge(ImportWorkClass::Tokens, 1)?;
+                    context.charge(ImportWorkClass::WorkUnits, 1)?;
                 }
                 self.observation.writes.fetch_add(1, Ordering::SeqCst);
                 return Err(context.format_failure(Producer {
@@ -253,7 +252,7 @@ impl Format for WorkImporter {
                 }));
             }
             Case::Panic | Case::PanicCancel => {
-                context.charge(ImportWorkClass::Tokens, 1)?;
+                context.charge(ImportWorkClass::WorkUnits, 1)?;
                 self.observation.writes.fetch_add(1, Ordering::SeqCst);
                 if self.case == Case::PanicCancel {
                     self.token.cancel();
@@ -366,8 +365,7 @@ fn assert_released(observation: &Observation) {
 #[test]
 fn bounded_batches_use_direct_storage_and_publish_owned_output() {
     let mut limits = ResourceLimits::default();
-    limits.max_tokens = 6;
-    limits.max_records = 3;
+    limits.max_total_vertex_attribute_cells = 6;
     let (report, observation) = run(Case::Batches, limits);
     let report = report.unwrap();
     assert_eq!(observation.writes.load(Ordering::SeqCst), 3);
@@ -387,8 +385,7 @@ fn bounded_batches_use_direct_storage_and_publish_owned_output() {
 #[test]
 fn zero_batch_charges_do_not_invent_source_elements() {
     let mut limits = ResourceLimits::default();
-    limits.max_tokens = 0;
-    limits.max_records = 0;
+    limits.max_total_vertex_attribute_cells = 0;
     let (report, observation) = run(Case::Zero, limits);
     let report = report.unwrap();
     assert_eq!(observation.writes.load(Ordering::SeqCst), 0);
@@ -399,30 +396,27 @@ fn zero_batch_charges_do_not_invent_source_elements() {
 #[test]
 fn exact_batch_budget_succeeds_and_one_less_stops_before_the_next_write() {
     let mut limits = ResourceLimits::default();
-    limits.max_tokens = 6;
+    limits.max_total_vertex_attribute_cells = 6;
     let (report, observation) = run(Case::Batches, limits.clone());
-    report.expect("six tokens admit all three bounded source batches");
+    report.expect("six scalar cells admit all three bounded source batches");
     assert_eq!(observation.writes.load(Ordering::SeqCst), 3);
     assert_eq!(observation.submitted.load(Ordering::SeqCst), 1);
 
-    limits.max_tokens = 5;
+    limits.max_total_vertex_attribute_cells = 5;
     let (failure, observation) = run(Case::Batches, limits);
-    let failure = failure.expect_err("the third batch exceeds the attempted token limit");
+    let failure = failure.expect_err("the third batch exceeds the attempted scalar-cell limit");
     assert_eq!(observation.writes.load(Ordering::SeqCst), 2);
     assert_eq!(observation.submitted.load(Ordering::SeqCst), 0);
     assert!(matches!(failure.cause(), ImportCause::Scope(abort)
     if matches!(abort.cause(), ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
-        dimension: ImportDimension::Tokens, value: 6, limit: 5, ..
+        dimension: ImportDimension::AttributeCells, value: 6, limit: 5, ..
     }))));
     assert_released(&observation);
 }
 
 #[test]
 fn syntax_failure_inside_an_admitted_batch_does_not_claim_body_completion() {
-    let mut limits = ResourceLimits::default();
-    limits.max_tokens = 6;
-    limits.max_records = 2;
-    let (failure, observation) = run(Case::SyntaxError, limits);
+    let (failure, observation) = run(Case::SyntaxError, ResourceLimits::default());
     let failure = failure.unwrap_err();
     assert_eq!(observation.writes.load(Ordering::SeqCst), 1);
     assert_eq!(observation.submitted.load(Ordering::SeqCst), 0);
@@ -442,7 +436,7 @@ fn syntax_failure_inside_an_admitted_batch_does_not_claim_body_completion() {
 fn admission_rejects_before_source_work_and_swallowed_failures_stay_terminal() {
     for case in [Case::AtomicDenial, Case::ItemDenial] {
         let mut limits = ResourceLimits::default();
-        limits.max_tokens = 1;
+        limits.max_total_vertex_attribute_cells = 1;
         let (failure, observation) = run(case, limits);
         let failure = failure.unwrap_err();
         assert_eq!(observation.writes.load(Ordering::SeqCst), 0);
@@ -459,7 +453,7 @@ fn admission_rejects_before_source_work_and_swallowed_failures_stay_terminal() {
                     if matches!(
                         abort.cause(),
                         ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
-                            dimension: ImportDimension::Tokens,
+                            dimension: ImportDimension::AttributeCells,
                             value: 2,
                             limit: 1,
                             ..

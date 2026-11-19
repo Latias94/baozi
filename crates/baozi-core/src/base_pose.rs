@@ -23,7 +23,10 @@ const IDENTITY: [[f64; 4]; 4] = [
 /// World-table work counts two units per source node: one to initialize its output slot and one
 /// to evaluate and write its world matrix and enqueue its node index. Bounds-query work counts
 /// visited instances, effective morph weights, primitives, inspected attribute descriptors, and
-/// transformed logical Position elements. Each unit includes its fixed-size F64 arithmetic.
+/// logical Position elements. Point transformations use fixed-size F64 arithmetic.
+/// Sparse bounds transform explicit rows and, at its first omitted ordinal, the default once.
+/// Repeated implicit rows keep their logical work charges in batches of at most 256, with a
+/// cancellation check before each batch; no repeated point arithmetic or heap storage is needed.
 /// World-table bytes bound the combined actual capacities of the owned F64 transform table and
 /// temporary `usize` traversal queue, excluding their inline owners. Bounds queries allocate no heap
 /// storage or dense copies of sparse attributes. A single-node result owns its matrix inline and
@@ -181,8 +184,10 @@ impl BasePoseWorldTransforms {
     /// Instance morph overrides take precedence over mesh defaults. Clips may be present; only
     /// authored base transforms are used. There is no animation-time parameter.
     ///
-    /// Traversal is linear in this instance's weights, primitives, attribute descriptors and
-    /// logical Position count; it neither scans other instances nor allocates heap storage.
+    /// Dense point arithmetic is linear in logical Position count. Sparse arithmetic is linear
+    /// in explicit rows, plus one default when any row is implicit. Logical work admission still
+    /// visits implicit runs in batches of at most 256.
+    /// The query neither scans other instances nor allocates heap storage.
     pub fn instance_bounds(
         &self,
         instance: MeshInstanceRef<'_>,
@@ -274,13 +279,12 @@ impl BasePoseWorldTransforms {
                 // Central validation permits missing Position only for zero vertices.
                 continue;
             };
-            let mut include = |vertex: usize, position: [f64; 3]| {
-                query.step()?;
+            let mut include = |vertex: u32, position: [f64; 3]| {
                 let point = transform_point(world, position).map_err(|source| {
                     SpatialQueryError::PositionNumeric {
                         instance: id,
                         primitive: primitive.id(),
-                        vertex: vertex as u32,
+                        vertex,
                         source,
                     }
                 })?;
@@ -290,15 +294,17 @@ impl BasePoseWorldTransforms {
             match positions.data() {
                 AttributeData::DenseF32 { values, .. } => {
                     for (vertex, position) in values.as_chunks::<3>().0.iter().enumerate() {
+                        query.step()?;
                         include(
-                            vertex,
+                            vertex as u32,
                             [position[0], position[1], position[2]].map(f64::from),
                         )?;
                     }
                 }
                 AttributeData::DenseF64 { values, .. } => {
                     for (vertex, position) in values.as_chunks::<3>().0.iter().enumerate() {
-                        include(vertex, [position[0], position[1], position[2]])?;
+                        query.step()?;
+                        include(vertex as u32, [position[0], position[1], position[2]])?;
                     }
                 }
                 AttributeData::SparseF32 {
@@ -308,20 +314,14 @@ impl BasePoseWorldTransforms {
                     default,
                     ..
                 } => {
-                    let mut explicit = 0;
-                    for vertex in 0..logical_count {
-                        let position = if indices.get(explicit) == Some(&vertex) {
-                            let start = explicit * 3;
-                            explicit += 1;
-                            &values[start..start + 3]
-                        } else {
-                            default
-                        };
-                        include(
-                            vertex as usize,
-                            [position[0], position[1], position[2]].map(f64::from),
-                        )?;
-                    }
+                    include_sparse_positions(
+                        logical_count,
+                        indices,
+                        values,
+                        default,
+                        query,
+                        &mut include,
+                    )?;
                 }
                 AttributeData::SparseF64 {
                     logical_count,
@@ -330,23 +330,67 @@ impl BasePoseWorldTransforms {
                     default,
                     ..
                 } => {
-                    let mut explicit = 0;
-                    for vertex in 0..logical_count {
-                        let position = if indices.get(explicit) == Some(&vertex) {
-                            let start = explicit * 3;
-                            explicit += 1;
-                            &values[start..start + 3]
-                        } else {
-                            default
-                        };
-                        include(vertex as usize, [position[0], position[1], position[2]])?;
-                    }
+                    include_sparse_positions(
+                        logical_count,
+                        indices,
+                        values,
+                        default,
+                        query,
+                        &mut include,
+                    )?;
                 }
                 _ => unreachable!("validated Position has F32x3 or F64x3 storage"),
             }
         }
         Ok(bounds)
     }
+}
+
+fn include_sparse_positions<T: Copy + Into<f64>>(
+    logical_count: u32,
+    indices: &[u32],
+    values: &[T],
+    default: &[T],
+    query: &mut Query<'_>,
+    mut include: impl FnMut(u32, [f64; 3]) -> Result<(), SpatialQueryError>,
+) -> Result<(), SpatialQueryError> {
+    let mut next_vertex = 0;
+    let mut default_seen = false;
+    // The terminal ordinal includes a trailing implicit run without reading another value.
+    for (explicit, vertex) in indices
+        .iter()
+        .copied()
+        .chain(std::iter::once(logical_count))
+        .enumerate()
+    {
+        if next_vertex < vertex {
+            if !default_seen {
+                query.step()?;
+                include(
+                    next_vertex,
+                    [default[0].into(), default[1].into(), default[2].into()],
+                )?;
+                default_seen = true;
+                next_vertex += 1;
+            }
+            query.advance(vertex - next_vertex)?;
+        }
+        if explicit == indices.len() {
+            break;
+        }
+        query.step()?;
+        let start = explicit * 3;
+        include(
+            vertex,
+            [
+                values[start].into(),
+                values[start + 1].into(),
+                values[start + 2].into(),
+            ],
+        )?;
+        next_vertex = vertex + 1;
+    }
+    Ok(())
 }
 
 impl ValidatedScene {
@@ -485,6 +529,30 @@ impl<'a> Query<'a> {
         check_limit(SpatialQueryLimit::Work, self.work, self.limits.max_work)
     }
 
+    fn advance(&mut self, mut count: u32) -> Result<(), SpatialQueryError> {
+        while count != 0 {
+            self.poll()?;
+            let batch = count.min(256);
+            let remaining = self.limits.max_work - self.work;
+            if u64::from(batch) > remaining {
+                // Report the same first denied logical unit as repeated step() calls.
+                let actual = self
+                    .limits
+                    .max_work
+                    .checked_add(1)
+                    .ok_or(SpatialQueryError::SizeOverflow)?;
+                return Err(SpatialQueryError::LimitExceeded {
+                    limit: SpatialQueryLimit::Work,
+                    actual,
+                    maximum: self.limits.max_work,
+                });
+            }
+            self.work += u64::from(batch);
+            count -= batch;
+        }
+        Ok(())
+    }
+
     fn bytes(&self, bytes: u64) -> Result<(), SpatialQueryError> {
         self.poll()?;
         check_limit(SpatialQueryLimit::Bytes, bytes, self.limits.max_bytes)
@@ -583,3 +651,79 @@ fn include_point(bounds: &mut Option<Aabb>, point: [f64; 3]) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sparse_bounds_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_sparse_defaults_are_transformed_once_in_source_order() {
+        for logical_count in [16, 4096, 65_536] {
+            let mut query =
+                Query::new(SpatialQueryLimits::new(u64::from(logical_count), 0), None).unwrap();
+            let mut visited = Vec::new();
+            include_sparse_positions(
+                logical_count,
+                &[logical_count - 1],
+                &[1.0_f32, 2.0, 3.0],
+                &[0.0; 3],
+                &mut query,
+                |vertex, position| {
+                    visited.push((vertex, transform_point(IDENTITY, position).unwrap()));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                visited,
+                [(0, [0.0; 3]), (logical_count - 1, [1.0, 2.0, 3.0])]
+            );
+            assert_eq!(query.work, u64::from(logical_count));
+        }
+    }
+
+    #[test]
+    fn cancellation_after_first_default_precedes_implicit_work_limit() {
+        for max_work in [1, u64::MAX] {
+            let cancellation = CancellationToken::new();
+            let mut query =
+                Query::new(SpatialQueryLimits::new(max_work, 0), Some(&cancellation)).unwrap();
+            let mut visits = 0;
+            let result = include_sparse_positions(
+                65_536,
+                &[65_535],
+                &[1.0_f64, 2.0, 3.0],
+                &[0.0; 3],
+                &mut query,
+                |vertex, _| {
+                    assert_eq!(vertex, 0);
+                    visits += 1;
+                    cancellation.cancel();
+                    Ok(())
+                },
+            );
+            assert_eq!(result, Err(SpatialQueryError::Cancelled));
+            assert_eq!(visits, 1);
+            assert_eq!(query.work, 1);
+        }
+    }
+
+    #[test]
+    fn implicit_admission_keeps_first_limit_error_ahead_of_work_overflow() {
+        for (maximum, expected) in [
+            (
+                u64::MAX - 2,
+                SpatialQueryError::LimitExceeded {
+                    limit: SpatialQueryLimit::Work,
+                    actual: u64::MAX - 1,
+                    maximum: u64::MAX - 2,
+                },
+            ),
+            (u64::MAX, SpatialQueryError::SizeOverflow),
+        ] {
+            let mut query = Query::new(SpatialQueryLimits::new(maximum, 0), None).unwrap();
+            query.work = u64::MAX - 4;
+            assert_eq!(query.advance(10), Err(expected));
+        }
+    }
+}

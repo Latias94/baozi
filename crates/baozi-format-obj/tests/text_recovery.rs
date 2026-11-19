@@ -863,8 +863,8 @@ fn valid_utf8_keeps_logical_text_limits_in_both_decoding_modes() -> TestResult<(
 }
 
 #[test]
-fn effective_text_limits_gate_decoding_replacement_metadata_tokens_and_canonical_values()
--> TestResult<()> {
+fn effective_text_limits_gate_decoding_replacement_metadata_and_canonical_values() -> TestResult<()>
+{
     let bytes = recovered_obj(&[0xff], b"");
 
     let mut decoded_limit = ResourceLimits::default();
@@ -910,25 +910,6 @@ fn effective_text_limits_gate_decoding_replacement_metadata_tokens_and_canonical
                     value,
                     limit: 1,
                 }) if *value > 1
-            )
-    ));
-
-    let mut token_limit = ResourceLimits::default();
-    token_limit.max_tokens = 3;
-    let token_failure = expected_failure(import_bytes_result(
-        "token-effective-limit.obj",
-        GEOMETRY,
-        token_limit,
-    )?);
-    assert!(matches!(
-        token_failure.cause(),
-        ImportCause::Scope(abort)
-            if matches!(
-                abort.cause(),
-                ScopeAbortCause::Ledger(baozi_operation::LedgerCause::LimitExceeded {
-                    dimension: ImportDimension::Tokens,
-                    ..
-                })
             )
     ));
 

@@ -1,5 +1,6 @@
 use baozi_core::{
-    AttributeSemanticKind, MorphDeltaSemantic, SceneLookupError, SourceSpaceError, TopologyKind,
+    AttributeSemanticKind, MorphDeltaSemantic, PrimitiveId, SceneLookupError, SourceSpaceError,
+    TopologyKind,
 };
 use baozi_operation::{ControlCause, StorePreparationFailureClass, StoreRuntimeError};
 use thiserror::Error;
@@ -28,6 +29,13 @@ pub enum PostProcessCause {
     SmoothingGroups,
     #[error("the selected NORMAL domain is absent or unsupported")]
     NormalField,
+    #[error(
+        "primitive {primitive:?} has {count} eligible NORMAL streams; select a domain explicitly"
+    )]
+    AmbiguousNormalField {
+        primitive: PrimitiveId,
+        count: usize,
+    },
     #[error("the selected TEXCOORD set/domain is absent or unsupported")]
     UvField,
     #[error("tangent generation does not support the selected domains")]
@@ -49,6 +57,15 @@ pub enum PostProcessCause {
     Normal(NormalIssue),
     #[error("tangent generation failed: {0:?}")]
     Tangent(TangentIssue),
+    #[error(
+        "tangent generation failed for {primitive:?} at source corner {source_corner} (output corner {output_corner}): {issue:?}"
+    )]
+    TangentCorner {
+        primitive: PrimitiveId,
+        source_corner: usize,
+        output_corner: usize,
+        issue: TangentIssue,
+    },
     #[error("the geometry edit size exceeds its representable range")]
     SizeOverflow,
     #[error("operation control stopped the edit: {0}")]

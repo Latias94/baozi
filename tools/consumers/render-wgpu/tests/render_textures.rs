@@ -79,12 +79,14 @@ fn white(asset: &mut ApplicationAsset) {
     ));
 }
 fn uv(asset: &mut ApplicationAsset, set: u32, values: Vec<[f64; 2]>) {
-    asset.draws[0].uv_streams.push(UvStream {
+    let mut draws = asset.take_draws();
+    draws[0].uv_streams.push(UvStream {
         set,
         domain: AttributeDomain::Vertex,
         values,
     });
-    asset.draws[0].uv_streams.sort_by_key(|s| s.set);
+    draws[0].uv_streams.sort_by_key(|s| s.set);
+    asset.replace_draws(draws).unwrap();
 }
 fn light(outgoing: [f64; 3]) -> LightFrame {
     LightFrame {
@@ -151,10 +153,12 @@ fn uv1_transform_swizzle_strength_alpha_and_actual_jpeg_upload() {
         )
         .unwrap(),
     ));
-    asset.draws[0]
+    let mut draws = asset.take_draws();
+    draws[0]
         .vertices
         .iter_mut()
         .for_each(|v| v.color = Some([1.0, 1.0, 1.0, 0.8]));
+    asset.replace_draws(draws).unwrap();
     region(
         &render(&renderer, &asset, &[], false),
         [0.025, 0.025, 0.025, 1.0],
@@ -182,10 +186,9 @@ fn uv1_transform_swizzle_strength_alpha_and_actual_jpeg_upload() {
     asset.materials[0].alpha_mode = AlphaMode::Opaque;
     white(&mut asset);
     asset.materials[0].bindings[0].strength = TextureStrength::try_new(1.0).unwrap();
-    asset.draws[0]
-        .vertices
-        .iter_mut()
-        .for_each(|v| v.color = None);
+    let mut draws = asset.take_draws();
+    draws[0].vertices.iter_mut().for_each(|v| v.color = None);
+    asset.replace_draws(draws).unwrap();
     region(
         &render(&renderer, &asset, &[], false),
         [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0],
@@ -254,12 +257,65 @@ fn shared_image_color_data_and_distinct_sampler_state_reach_gpu() {
     asset.images[0].encoded_bytes = common::png(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]);
     asset.materials[0].shading_model = ShadingModel::Unlit;
     asset.materials[0].bindings.truncate(1);
-    asset.draws[0].uv_streams[0].values.fill([0.5, 0.5]);
+    let mut draws = asset.take_draws();
+    draws[0].uv_streams[0].values.fill([0.5, 0.5]);
+    asset.replace_draws(draws).unwrap();
     let nearest = render(&renderer, &asset, &[], false);
     asset.materials[0].bindings[0].texture = second;
     let linear = render(&renderer, &asset, &[], false);
     assert!(center(&nearest)[2] > 0.9);
     assert!((center(&linear)[0] - 0.5).abs() < 0.01 && (center(&linear)[2] - 0.5).abs() < 0.01);
+}
+
+#[test]
+#[ignore = "requires explicit named adapter; missing adapter fails"]
+fn no_mipmap_sampling_preserves_distinct_min_and_mag_filters() {
+    let renderer = common::renderer();
+    for (minifying, expected) in [
+        (true, [1.0, 0.0, 0.0, 1.0]),
+        (false, [0.75, 0.0, 0.25, 1.0]),
+    ] {
+        let mut asset = common::asset(3);
+        white(&mut asset);
+        // With the 64x64 orthographic camera, pixel (31,31) is at
+        // world (-1/64,1/64). Both cases sample UV (3/8,1/2) there.
+        let values = asset.draws()[0]
+            .vertices
+            .iter()
+            .map(|vertex| {
+                if minifying {
+                    // Two texels/pixel: each pixel advances one full U repeat,
+                    // keeping the entire asserted region at the same red texel.
+                    [0.375 + 32.0 * (vertex.position[0] + 1.0 / 64.0), 0.5]
+                } else {
+                    // 1/32 texel/pixel along V: nonzero magnification derivatives
+                    // leave U fixed, and the one-row texture keeps the same mix.
+                    [0.375, 0.5 + vertex.position[1] - 1.0 / 64.0]
+                }
+            })
+            .collect();
+        uv(&mut asset, 0, values);
+        let texture = common::image(&mut asset, &[255, 0, 0, 255, 0, 0, 255, 255], 2, 1);
+        let sampler = asset.textures[texture].sampler;
+        asset.samplers[sampler].state = SamplerState::new(
+            TexelFilter::Nearest,
+            TexelFilter::Linear,
+            MipmapFilter::None,
+            TextureAddressMode::Repeat,
+            TextureAddressMode::Repeat,
+            TextureAddressMode::Repeat,
+        );
+        asset.materials[0].bindings.push(common::binding(
+            TextureRole::BaseColor,
+            texture,
+            0,
+            TextureChannelSwizzle::RGBA,
+            ColorInterpretation::LinearColor,
+        ));
+        let frame = render(&renderer, &asset, &[], false);
+        region(&frame, expected, 0.002);
+        assert!(frame.diagnostics.iter().all(|&code| code == 0));
+    }
 }
 
 #[test]
@@ -405,14 +461,16 @@ fn mirrored_base_and_independent_coat_normal_frames_split_stably() {
     let changed_coat = render(&renderer, &asset, &[light([0.0, 0.0, -1.0])], false);
     assert!(center(&changed_coat)[0] > center(&independent)[0] * 5.0);
     // Add a mirrored triangle to force a real stable whole-triangle packet boundary.
-    let old = asset.draws[0].vertices.clone();
-    asset.draws[0].vertices.extend(old);
-    asset.draws[0].indices.extend([3, 4, 5]);
-    for stream in &mut asset.draws[0].uv_streams {
+    let mut draws = asset.take_draws();
+    let old = draws[0].vertices.clone();
+    draws[0].vertices.extend(old);
+    draws[0].indices.extend([3, 4, 5]);
+    for stream in &mut draws[0].uv_streams {
         let mut values = stream.values.clone();
         values.iter_mut().for_each(|uv| uv[0] = -uv[0]);
         stream.values.extend(values);
     }
+    asset.replace_draws(draws).unwrap();
     let unsplit = render(&renderer, &asset, &[light([0.0, 0.0, -1.0])], false);
     let split = render(&renderer, &asset, &[light([0.0, 0.0, -1.0])], true);
     assert_eq!(split.linear_rgba, unsplit.linear_rgba);
@@ -473,25 +531,31 @@ fn mask_equality_opaque_backface_and_instance_reflection() {
     let renderer = common::renderer();
     let mut asset = common::asset(3);
     white(&mut asset);
-    for v in &mut asset.draws[0].vertices {
+    let mut draws = asset.take_draws();
+    for v in &mut draws[0].vertices {
         v.color = Some([1.0, 0.0, 0.0, 0.375]);
     }
+    asset.replace_draws(draws).unwrap();
     asset.materials[0].alpha_mode = AlphaMode::mask(0.375).unwrap();
     region(
         &render(&renderer, &asset, &[], false),
         [1.0, 0.0, 0.0, 1.0],
         0.002,
     );
-    for v in &mut asset.draws[0].vertices {
+    let mut draws = asset.take_draws();
+    for v in &mut draws[0].vertices {
         v.color.as_mut().unwrap()[3] = 0.374;
     }
+    asset.replace_draws(draws).unwrap();
     region(
         &render(&renderer, &asset, &[], false),
         [0.0, 0.0, 0.0, 1.0],
         0.002,
     );
     asset.materials[0].alpha_mode = AlphaMode::Opaque;
-    asset.draws[0].indices = vec![0, 2, 1];
+    let mut draws = asset.take_draws();
+    draws[0].indices = vec![0, 2, 1];
+    asset.replace_draws(draws).unwrap();
     region(
         &render(&renderer, &asset, &[], false),
         [0.0, 0.0, 0.0, 1.0],
@@ -504,7 +568,9 @@ fn mask_equality_opaque_backface_and_instance_reflection() {
         0.002,
     );
     asset.materials[0].double_sided = false;
-    asset.draws[0].indices = vec![0, 1, 2];
+    let mut draws = asset.take_draws();
+    draws[0].indices = vec![0, 1, 2];
+    asset.replace_draws(draws).unwrap();
     asset.nodes[0].transform = AuthoredTransform::try_matrix(Mat4 {
         cols: [
             [-1.0, 0.0, 0.0, 0.0],
@@ -564,5 +630,5 @@ fn zero_transmission_and_thickness_keep_retained_images_and_uvs_inactive_on_gpu(
     region(&frame, [0.15597184, 0.15597184, 0.15597184, 1.0], 0.002);
     assert!(frame.diagnostics.iter().all(|&code| code == 0));
     assert_eq!(asset.materials[0].factors, original);
-    assert!(asset.draws[0].uv_streams.is_empty());
+    assert!(asset.draws()[0].uv_streams.is_empty());
 }

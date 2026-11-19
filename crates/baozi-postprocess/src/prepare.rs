@@ -58,9 +58,10 @@ pub fn prepare_triangles(
 
 /// Prepare every surface primitive atomically in canonical Scene mesh/primitive order.
 /// Points and lines retain their topology and all authored fields, including normals and tangents.
-/// No target IDs are collected or resolved. Surfaces use the same policies and single transaction
-/// as [`prepare_triangles`]. A changed report summarizes field writes and lends remaps for
-/// topology lowering. Empty and non-surface Scenes finish unchanged.
+/// Discovery borrows primitives directly without target lookups. Changed preparation retains
+/// compact target IDs for evidence, with payload rows only for actual changes. Surfaces use the
+/// same policies and single transaction as [`prepare_triangles`]. A changed report summarizes
+/// field writes and lends remaps for topology lowering. Empty and non-surface Scenes finish unchanged.
 /// The topology summary also finishes list-only Scenes unchanged when normals are not requested
 /// and tangents are preserved. These unchanged requests perform no discovery actions or allocation,
 /// while retaining initial and final control checks.
@@ -211,7 +212,7 @@ fn prepare_unbound<'scene, I: Iterator<Item = baozi_core::PrimitiveRef<'scene>> 
 
 type OwnedPreparation = (
     crate::operation::runtime::DirectEditOperation,
-    Result<crate::operation::runtime::ScratchVec<input::PreparedPrimitive>, PostProcessCause>,
+    Result<input::PreparedSelection, PostProcessCause>,
 );
 
 #[inline(never)]
@@ -250,10 +251,7 @@ fn run_prepared(
 fn execute_prepared(
     source: &mut ValidatedScene,
     operation: crate::operation::runtime::DirectEditOperation,
-    prepared: Result<
-        crate::operation::runtime::ScratchVec<input::PreparedPrimitive>,
-        PostProcessCause,
-    >,
+    prepared: Result<input::PreparedSelection, PostProcessCause>,
     options: TrianglePreparationOptions,
     invocation_error: &mut Option<crate::operation::runtime::EditInvocationError>,
 ) -> Result<EditTerminal<SceneGeometrySelectionEvidence>, EditFailure> {
@@ -272,10 +270,7 @@ fn execute_prepared(
             baozi_core::__scene_integration::integration::SceneGeometryPlanStorage::try_new(
                 runtime,
                 PostProcessDimension::ScratchBytes as usize,
-                prepared
-                    .values_mut()
-                    .iter_mut()
-                    .map(input::PreparedPrimitive::take_replacement),
+                prepared.replacements(),
             )
         });
         match selection {
@@ -299,6 +294,11 @@ fn execute_prepared(
         }
     };
     drop(prepared);
+    let candidate = match candidate {
+        Ok(Some(candidate)) => Ok(candidate),
+        Ok(None) => return finish_no_output(transaction, None, invocation_error),
+        Err(cause) => Err(cause),
+    };
     finish_changed(
         candidate,
         transaction,

@@ -37,7 +37,10 @@ Status values: `Supported`, `Partial`, `ParsedLossy`, `IgnoredWithDiagnostic`, `
 - Raw import behavior: binary STL is detected by exact `84 + 50 * facet_count` length; the detector
   recognizes an ASCII candidate only when its probe conforms to the STL text profile and has a
   leading `solid` token after ASCII whitespace. The profile forbids a UTF-8 BOM. Binary detection
-  wins when a binary header starts with `solid`.
+  wins when a binary header starts with `solid`. A trailing CR in an incomplete probe is deferred
+  because it may start a CRLF pair; the complete parser still rejects a bare CR. Probes ending on
+  either byte of CRLF retain the same ASCII candidate and geometry as forced STL selection when
+  the leading `solid` token is already available.
 - Default coordinate behavior: coordinates are imported unchanged.
 - Unit handling: STL is unitless; Baozi does not infer meters, millimeters, or inches.
 - UV origin handling: STL has no UV data.
@@ -87,6 +90,11 @@ components retain their source magnitude and signed-zero bits; import does not n
 recompute them. The optional composed binary RGBA channel is also stored once per Face.
 `triangle_vertices` and `list_vertices` sample these Face fields for each draw corner while
 preserving the source Vertex, Corner, and Face identities.
+
+Completed ASCII position and normal arrays move through `ParseContext::geometry_f32x3` into
+session-bound authoring fields, respectively in the Vertex and Face domains. The original
+allocation and its reservation remain coupled until Scene construction adopts the storage;
+the adapter does not expose an intermediate storage value without the session lifetime.
 
 Normal generation is an explicit postprocess operation. `NormalOptions::default()` uses
 `ExistingNormals::Preserve` and keeps the imported Face normals. Requesting normal generation with
@@ -167,9 +175,12 @@ another complete solid block is accepted, so trailing garbage fails.
   by `max_decoded_utf8_bytes`, while its unchanged source bytes remain borrowed. No decoded `String`
   or full line directory is acquired. Line limits count content bytes only, so neither LF nor the
   CRLF terminator reduces the admitted content budget.
-- Solid-name words on both opening and closing lines remain individually tokenized and charged
-  against token count and per-token byte limits. The complete trimmed opening name is admitted
-  against the string-byte limit before copying; closing-name comparison borrows the decoded text.
+- Each ASCII line admits its content-byte work through `LineBytes` before tokenization and parsing.
+  Words on both opening and closing solid-name lines remain individually tokenized. Each word must
+  fit `max_token_bytes` before its token span is stored or its value is parsed. There is no aggregate
+  token or record quota, and words do not add a second byte-work charge. The complete trimmed
+  opening name is admitted against the string-byte limit before copying; closing-name comparison
+  borrows the decoded text.
 - Binary STL has no decoded text surface or line index and consumes zero corresponding attempted,
   consumed, or live evidence, including when the binary header begins with `solid`.
 - A document with exactly one non-empty mesh submits fixed local authoring and source-profile
@@ -183,22 +194,27 @@ another complete solid block is accepted, so trailing garbage fails.
 - ASCII qualification and forward boundary scanning poll control for every at-most4-KiB block.
   Checked UTF-8 conversion of an individual returned line has before/after checkpoints and the
   configured line-length bound. Owned solid-name copies use UTF-8-boundary-safe4-KiB chunks.
-  Matching solid names are compared in at-most4-KiB chunks with control checks.
+  The existing token-span directory is reused across lines, and token boundary discovery retains
+  independent 4-KiB control checkpoints. Matching solid names are compared in at-most4-KiB chunks
+  with control checks.
 - Binary record metadata admits batches of at most 256 facets before scanning color flags, with
-  control checks between batches. Position, Face normal and optional Face color values are decoded
+  50 bytes of work per facet and the actual Face, Vertex, and attribute-cell quantities. Control
+  checks remain between batches. Position, Face normal and optional Face color values are decoded
   from the original records through the shared bounded geometry-source interface directly into
   retained fields. There are no decoded binary numeric transport arrays. Optional colors declare
   their complete logical field before reading values; composition runs within the bounded source
   callbacks rather than a separate parser pass.
-- Parser `ParseContext::charge` admissions increase `attempted` work and enforce the input caps.
+- Parser `ParseContext::charge` admissions increase `attempted` work and enforce source-work and
+  output limits; individual token lengths use a direct byte-length predicate.
   They do not report an unobserved parser body as physically `consumed`; host IO and canonical
   operations retain their own observed consumption. Cancellation bounds are checked against actual
   writes in `crates/baozi-format-stl/src/control_tests.rs`.
 
-Exact logical decoded-length admission without duplicate storage, one-byte-under rejection, binary-zero accounting, CRLF
-content limits, multiword name string/token limits, distant profile failure cancellation, long
-solid-name copying and comparison, facet admission, and Face color-field declaration are covered
-by `crates/baozi-format-stl/tests/limits.rs`. Name preservation in node/mesh snapshots, mismatches,
+Exact logical decoded-length admission without duplicate storage, one-byte-under rejection,
+binary-zero accounting, CRLF content limits, multiword name string and per-word length limits,
+distant profile failure cancellation, long solid-name copying and comparison, facet admission,
+and Face color-field declaration are covered by `crates/baozi-format-stl/tests/limits.rs`.
+Name preservation in node/mesh snapshots, mismatches,
 unnamed solids, comments, trailing garbage, and EOF behavior are covered by
 `crates/baozi-format-stl/tests/ascii.rs`.
 
@@ -225,6 +241,10 @@ unnamed solids, comments, trailing garbage, and EOF behavior are covered by
 
 ## Compatibility Notes
 
+- Aggregate token and record limits have been retired. Source-count acceptance and attempted-work
+  totals therefore change; exact historical work totals and per-word poll counts are not preserved.
+  Source-byte work, individual lengths, geometry output quantities, storage, and bounded cancellation
+  remain enforced.
 - Assimp comparison: Baozi follows the important behavior lesson that binary STL can have a header
   beginning with `solid`, so exact binary length detection must win over ASCII-prefix detection.
 - Known tolerated differences: Baozi emits Baozi-owned diagnostics and scene IR rather than Assimp

@@ -10,12 +10,11 @@ use baozi_import::{
     RegistryBuildScope, RegistryBuilder, ScopeAbortCause,
 };
 use baozi_io::{
-    AssetIo, AssetOpenError, AssetOpenErrorKind, AssetOpenWorkError, AssetPath, AuthorityDomain,
+    AssetIo, AssetOpenError, AssetOpenErrorKind, AssetPath, AuthorityDomain,
     ImmutableMemoryAssetIo, OpenedAsset, PathError,
 };
 use std::collections::LinkedList;
 use std::error::Error;
-use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
 const SOURCE: &str = "models/asset.context";
@@ -121,15 +120,6 @@ impl LoggedIo {
 impl AssetIo for LoggedIo {
     fn authority_domain(&self) -> AuthorityDomain {
         self.inner.authority_domain()
-    }
-
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        // A linked log keeps append work independent of earlier opens. Bill its path clone
-        // and fixed lock/node setup without inspecting or changing the log here.
-        self.inner
-            .open_work_bound(path)?
-            .checked_add(path.as_str().len() as u64 + 8)
-            .ok_or(AssetOpenWorkError::Overflow)
     }
 
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {

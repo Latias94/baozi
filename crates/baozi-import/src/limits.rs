@@ -21,16 +21,19 @@ pub struct ResourceLimits {
     pub max_live_bytes: u64,
     /// Combined work admitted for detection, parser decoding/traversal, resource/cache
     /// traversal and host-observed IO/Core actions. Semantic quantities have separate limits.
+    /// Backend open contributes one observed call, without pricing its internal resolution.
     pub max_work_units: u64,
     pub max_decoded_utf8_bytes: u64,
     pub max_line_index_bytes: u64,
-    pub max_tokens: u64,
     pub max_path_length: usize,
     pub max_string_bytes: usize,
     pub max_canonical_string_bytes: usize,
     pub max_line_bytes: usize,
     pub max_token_bytes: usize,
-    pub max_records: usize,
+    /// Maximum retained metadata entries, including selected source extras.
+    pub max_metadata_entries: usize,
+    /// Maximum selected light definitions.
+    pub max_lights: usize,
     pub max_meshes: usize,
     pub max_primitives: usize,
     pub max_vertices: usize,
@@ -77,13 +80,13 @@ impl Default for ResourceLimits {
             max_work_units: 200_000_000,
             max_decoded_utf8_bytes: 1024 * 1024 * 1024,
             max_line_index_bytes: 64 * 1024 * 1024,
-            max_tokens: 1_000_000_000,
             max_path_length: 4096,
             max_string_bytes: 16 * 1024 * 1024,
             max_canonical_string_bytes: 64 * 1024 * 1024,
             max_line_bytes: 1024 * 1024,
             max_token_bytes: 1024 * 1024,
-            max_records: 100_000_000,
+            max_metadata_entries: 100_000_000,
+            max_lights: 100_000_000,
             max_meshes: 1_000_000,
             max_primitives: 16_000_000,
             max_vertices: 50_000_000,
@@ -164,13 +167,13 @@ define_resource_limits_overlay! {
     max_work_units: u64,
     max_decoded_utf8_bytes: u64,
     max_line_index_bytes: u64,
-    max_tokens: u64,
     max_path_length: usize,
     max_string_bytes: usize,
     max_canonical_string_bytes: usize,
     max_line_bytes: usize,
     max_token_bytes: usize,
-    max_records: usize,
+    max_metadata_entries: usize,
+    max_lights: usize,
     max_meshes: usize,
     max_primitives: usize,
     max_vertices: usize,
@@ -233,7 +236,6 @@ impl ResourceLimits {
             effective.max_line_index_bytes = effective
                 .max_line_index_bytes
                 .min(hard_caps.max_line_index_bytes());
-            effective.max_tokens = effective.max_tokens.min(hard_caps.max_tokens());
             effective.max_canonical_string_bytes = effective
                 .max_canonical_string_bytes
                 .min(usize::try_from(hard_caps.max_canonical_string_bytes()).unwrap_or(usize::MAX));

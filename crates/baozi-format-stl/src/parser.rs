@@ -73,16 +73,16 @@ impl<'input> MeshInput<'input> {
         Ok(Self {
             source_ordinal: *source_ordinal,
             name: name.as_ref().map(MeteredString::as_str),
-            positions: GeometryAttributeAuthoring::owned_f32x3(
+            positions: context.geometry_f32x3(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
-                context.bind_geometry_f32x3(positions)?,
-            ),
-            normals: GeometryAttributeAuthoring::owned_f32x3(
+                positions,
+            )?,
+            normals: context.geometry_f32x3(
                 AttributeSemantic::Normal,
                 AttributeDomain::Face,
-                context.bind_geometry_f32x3(normals)?,
-            ),
+                normals,
+            )?,
             colors: None,
         })
     }

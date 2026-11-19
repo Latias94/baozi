@@ -1,7 +1,6 @@
 mod support;
 
 use std::io::Cursor;
-use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,15 +17,14 @@ use baozi_import::{
     ScopeAbortCause, TrustedExtensionBoundary,
 };
 use baozi_io::{
-    AssetIo, AssetLength, AssetOpenError, AssetOpenWorkError, AssetPath, AssetReadError,
-    AssetReadErrorKind, AssetReader, AuthorityDomain, OpenedAsset,
+    AssetIo, AssetLength, AssetOpenError, AssetPath, AssetReadError, AssetReadErrorKind,
+    AssetReader, AuthorityDomain, OpenedAsset,
 };
 use baozi_operation::{CancellationToken, ControlCause, CounterClass, LedgerCause};
 
 const PRIMARY: &str = "primary.reader-drop";
 const DEPENDENCY: &str = "sidecar.bin";
 const PAYLOAD: &[u8] = b"payload";
-const OPEN_WORK: u64 = 101;
 
 #[derive(Debug, Clone, Copy)]
 enum Lane {
@@ -242,11 +240,6 @@ impl TestIo {
 impl AssetIo for TestIo {
     fn authority_domain(&self) -> AuthorityDomain {
         self.domain.clone()
-    }
-
-    fn open_work_bound(&self, _path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        // Covers the bounded fixture path clone, identity setup and reader construction.
-        Ok(NonZeroU64::new(OPEN_WORK).unwrap())
     }
 
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
@@ -468,7 +461,7 @@ fn reader_drop_preserves_cancellation_after_open_before_any_read() {
             ScopeAbortCause::Control(ControlCause::Cancelled { .. })
         ));
         let work = failure.resource_usage();
-        assert!(work.consumed_work() >= OPEN_WORK);
+        assert!(work.consumed_work() > 0);
         assert_eq!(work.attempted_work(), work.consumed_work());
         assert_healthy_retry(&retry, lane);
     }

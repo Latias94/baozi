@@ -5,20 +5,19 @@ reads, and mutable and immutable memory-backed implementations. Applications
 normally use the [baozi facade](https://github.com/Latias94/baozi/blob/main/crates/baozi/README.md); custom `AssetIo` implementations
 use the experimental extension contract.
 
-Every `AssetIo` implementation must declare `open_work_bound` explicitly. It returns
-a nonzero conservative billed weight calculated only from the path and stable
-configuration, without IO, authority queries, or reader preparation. Its units
-cover path bytes copied, byte pairs compared, comparison/control actions, and
-native-resolution actions. A returned `Ok` or `Err` from `open` completes the full
-weight; an unwind completes zero. This contract does not promise OS wall time,
-RSS, or an exact syscall count. Return `AssetOpenWorkError::Unbounded` when a
-finite bound cannot be promised, or `Overflow` when its calculation overflows.
+`AssetIo` supplies a stable authority identity and opens matching logical paths.
+Implementations must bound their own path resolution and reader construction.
+Import limits attempted opens, including failures, and acquired bytes, with
+cancellation checks before calls and before snapshot byte admission or reader
+entry. Each backend invocation is one observed work action: a normal `Ok` or
+`Err` completes it, while panic leaves it attempted only. This count does not
+measure internal backend steps or promise syscall latency, RSS or wall time.
 
-The weight must survive namespace changes before the next open. `MemoryAssetIo`
-therefore covers every possible table size without inspecting the mutable index;
-`ImmutableMemoryAssetIo` uses its frozen entry count for a tighter bound. Both
-include path cloning and conservative binary-search byte comparisons. Wrappers
-must include their own work in addition to the delegated weight.
+There is no backend pricing query or weighted opaque-open budget. Native
+implementations retain their actual path, link-target and retry limits;
+`max_work_units` does not supply a cost-sensitive cumulative ceiling on those
+internal operations. `MemoryAssetIo` clones share namespace insertions and
+replacements while already opened payloads retain their original bytes.
 
 `ImmutableMemoryAssetIo` freezes a unique normalized path table and shares its
 payloads across clones. Construction does not hash the namespace. Import records

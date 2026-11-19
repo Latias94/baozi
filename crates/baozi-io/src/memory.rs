@@ -1,8 +1,7 @@
 use crate::{
-    AssetIo, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetOpenWorkError, AssetPath,
-    AuthorityDomain, MemoryAssetInsertError, OpenedAsset,
+    AssetIo, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetPath, AuthorityDomain,
+    MemoryAssetInsertError, OpenedAsset,
 };
-use std::num::NonZeroU64;
 use std::sync::{Arc, RwLock};
 
 type MemoryAssetEntry = (AssetPath, Arc<[u8]>);
@@ -66,11 +65,6 @@ impl AssetIo for MemoryAssetIo {
         self.domain.clone()
     }
 
-    fn open_work_bound(&self, path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        // Cover every possible future table size without locking or observing the namespace.
-        memory_open_work_bound(path, usize::BITS + 1)
-    }
-
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
         let retained_path = path.try_clone().map_err(|_| {
             AssetOpenError::new(AssetOpenStage::Open, AssetOpenErrorKind::CapacityExceeded)
@@ -91,24 +85,6 @@ impl AssetIo for MemoryAssetIo {
     }
 }
 
-pub(crate) fn memory_open_work_bound(
-    path: &AssetPath,
-    comparisons: u32,
-) -> Result<NonZeroU64, AssetOpenWorkError> {
-    // One path clone and at most `comparisons` lexicographic comparisons. Each comparison
-    // bills at most path.len() byte pairs plus one length/control action, regardless of
-    // the candidate's length. Eight fixed units cover lock/Arc/reader setup actions.
-    let path_actions = u64::try_from(path.as_str().len())
-        .ok()
-        .and_then(|bytes| bytes.checked_add(1))
-        .ok_or(AssetOpenWorkError::Overflow)?;
-    path_actions
-        .checked_mul(u64::from(comparisons) + 1)
-        .and_then(|weight| weight.checked_add(8))
-        .and_then(NonZeroU64::new)
-        .ok_or(AssetOpenWorkError::Overflow)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,43 +103,32 @@ mod tests {
     }
 
     #[test]
-    fn open_work_bound_is_positive_for_present_missing_and_maximum_length_paths() {
+    fn opens_present_and_maximum_length_paths_and_rejects_missing_assets() {
         let io = MemoryAssetIo::new();
         let present = AssetPath::new("present.bin").expect("valid path");
         let missing = AssetPath::new("missing.bin").expect("valid path");
         let longest = AssetPath::new("x".repeat(AssetPath::MAX_BYTES)).expect("valid long path");
-        io.try_insert(present.clone(), Arc::from(&b"payload"[..]))
-            .expect("asset inserted");
-
-        for path in [&present, &missing, &longest] {
-            let weight = io.open_work_bound(path).expect("memory open is bounded");
-            assert!(weight.get() >= path.as_str().len() as u64);
-            assert_eq!(io.clone().open_work_bound(path), Ok(weight));
+        let observer = io.clone();
+        for path in [&present, &longest] {
+            io.try_insert(path.clone(), Arc::from(&b"payload"[..]))
+                .expect("asset inserted");
+            let opened = observer.open(path).expect("shared asset opens");
+            assert!(opened.matches_identity(&io.authority_domain(), path));
+            assert_eq!(read_all(opened), b"payload");
         }
-        assert!(io.open_work_bound(&longest).unwrap() > io.open_work_bound(&present).unwrap());
-        assert_eq!(
-            read_all(io.open(&present).expect("present asset")),
-            b"payload"
-        );
         assert_eq!(
             io.open(&missing)
-                .expect_err("query does not add assets")
+                .expect_err("missing asset is not inserted by opening")
                 .kind(),
             AssetOpenErrorKind::NotFound
         );
     }
 
     #[test]
-    fn open_work_bound_survives_insertion_from_another_shared_handle() {
+    fn opens_observe_insertion_and_replacement_from_shared_handles() {
         let io = MemoryAssetIo::new();
         let path = AssetPath::new("shared/prefix/target.bin").expect("valid path");
         let missing = AssetPath::new("shared/prefix/missing.bin").expect("valid path");
-        let weight = io
-            .open_work_bound(&path)
-            .expect("empty namespace is bounded");
-        let missing_weight = io
-            .open_work_bound(&missing)
-            .expect("missing path is bounded");
         assert_eq!(
             io.open(&path).expect_err("not inserted yet").kind(),
             AssetOpenErrorKind::NotFound
@@ -187,12 +152,9 @@ mod tests {
         .join()
         .expect("insertion thread completes");
 
-        assert_eq!(io.open_work_bound(&path), Ok(weight));
-        assert_eq!(io.open_work_bound(&missing), Ok(missing_weight));
-        let opened = io.open(&path).expect("previously quoted open succeeds");
+        let opened = io.open(&path).expect("inserted asset opens");
         io.try_insert(path.clone(), Arc::from(&b"replacement"[..]))
             .expect("target replaced");
-        assert_eq!(io.open_work_bound(&path), Ok(weight));
         assert_eq!(read_all(opened), b"inserted later");
         assert_eq!(read_all(io.open(&path).unwrap()), b"replacement");
         assert_eq!(

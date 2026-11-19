@@ -267,10 +267,12 @@ standalone `baozi-native-io-candidate` workspace, with an exact direct `rustix` 
 `cap_std::fs::OpenOptionsExt`; it does not use a numeric flag, a documentation-hidden dependency
 API, or an additional filesystem extension crate. The detailed blocking review is recorded in
 [`native-filesystem-bound-handle-admission.md`](../research/native-filesystem-bound-handle-admission.md).
-The native candidate also directly calls the public work-envelope helper in its explicit local
+The native candidate also checks the read-only asset admission flag in its explicit local
 `baozi-cap-primitives` 0.1.0 package (aliased as `cap-primitives`, based on upstream 4.0.3).
-That dependency retains the upstream source and licenses, adds bounded
-link reads, and isolates the Windows synchronous reparse-query FFI and checked byte parsing in
+The flag rejects `racy_asserts` and unreviewed platform paths before root filesystem access;
+the candidate's exact runtime target gate remains independent. That dependency retains the
+upstream source and licenses, adds bounded link reads, and isolates the Windows synchronous
+reparse-query FFI and checked byte parsing in
 the existing low-level crate. Baozi's own adapter and portable crates continue to forbid unsafe
 code. The patch is part of the security review surface; its original archive checksum is upstream
 provenance, not the modified source identity. `baozi-cap-std` and optional `baozi-cap-fs-ext`
@@ -280,6 +282,13 @@ version. Independent consumers require no root patch; Cargo archives normalize t
 to the distinct maintained registry identities. Each package retains its own `PATCHES.md`,
 upstream authors, original archive provenance and complete license choices. Distribution
 preparation does not register a native target or authorize publication.
+
+Each primary or fresh dependency backend invocation is one observed work action, not a price for
+internal path resolution. Normal `Ok`/`Err` returns complete that action; unwind leaves it attempted
+only. Open-attempt limits include failures, and path, byte, cancellation and native resolver limits
+remain independent. There is no backend weight query or cost-sensitive cumulative opaque-work
+ceiling through `max_work_units`; opened-reader ownership and identity checks remain unchanged.
+
 The adapter's conformance gate must machine-lock the reviewed registry releases/checksums,
 unique maintained package paths/versions/provenance, features, and complete target-specific resolved
 dependency closure before the adapter can claim conformance. A path-resolution, open-flag, special-file, unsafe-scope,
@@ -644,16 +653,19 @@ contract. Reconsider only after a measured blocker and a separate unsafe/depende
   `cap-fs-ext`, or a pathname reopen.
 - On Windows, validate regular-file type on the handle returned by the relative native open and
   reject directories, devices, pipes, and unresolved reparse objects without reopening by name.
-- Charge path-component work and the admitted backend's conservative retry allowance before opening.
-- Require a pure positive `AssetIo::open_work_bound` for the exact backend/path, and admit that
-  conservative billing weight through the existing `WorkUnits` permit before primary and fresh
-  dependency opens. Normal `Ok`/`Err` returns complete the weight; unwind does not. Bound errors
-  are terminal extension failures. Cache hits and direct-byte primaries do not query or open again.
+- Admit one observed `WorkUnits` action before each primary or fresh dependency backend open.
+  Normal `Ok`/`Err` returns complete it; unwind does not. Retain attempted-open limits, including
+  failures, and reader ownership, panic containment, identity and cancellation ordering. Cache hits
+  and direct-byte primaries do not open again. Do not price internal backend resolution or add a
+  numerical bound query; work exhaustion remains terminal even for optional dependencies.
+- Check the maintained backend's read-only asset admission flag before opening a root capability.
+  Reject `racy_asserts` and unreviewed platform paths with `RootCapability` /
+  `CapabilityUnavailable`, independently of the exact runtime target compile gate.
 - Bound manual link target reads before expansion. The standalone candidate's explicit local
   `baozi-cap-primitives` 0.1.0 maintained backend uses fixed buffers, at most 40/63 expansions, and 4096 Unix-byte or
   Windows-UTF-16-unit targets. Include all four Linux fast attempts plus manual fallback. Record
   patched source identity separately from upstream archive provenance; no RSS, syscall-latency,
-  kernel-iteration or exact-syscall-count claim follows from the billing envelope.
+  kernel-iteration or exact-syscall-count claim follows from those limits or the observed call count.
 - Add deterministic path, non-regular-file deadline, and concurrent replacement tests from the
   admission record.
 - Keep `cap-std` and direct `rustix` inside the unpublished standalone candidate workspace;

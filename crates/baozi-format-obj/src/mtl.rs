@@ -132,12 +132,11 @@ pub(crate) fn interruptible_str_eq(
 pub(crate) struct MaterialLibrary<'session> {
     materials: MeteredVec<'session, ParsedMaterial<'session>>,
     origins: MeteredVec<'session, MaterialOrigin<'session>>,
-    next_order: usize,
 }
 
 pub(crate) struct ParsedMaterial<'session> {
     pub name: MeteredString<'session>,
-    order: usize,
+    origin: usize,
     pub base_color: Color,
     pub ambient: Vec3,
     pub specular: Vec3,
@@ -266,12 +265,12 @@ impl<'session> ParsedMaterial<'session> {
     fn new(
         context: &mut ParseContext<'session, '_>,
         name: MeteredString<'session>,
-        order: usize,
+        origin: usize,
         source: MaterialSource,
     ) -> Self {
         Self {
             name,
-            order,
+            origin,
             base_color: Color::WHITE,
             ambient: Vec3::ZERO,
             specular: Vec3::ZERO,
@@ -302,7 +301,6 @@ pub(crate) fn load_libraries<'session>(
     let mut library = MaterialLibrary {
         materials: context.vec("obj-mtl-materials"),
         origins: context.vec("obj-mtl-resource-origins"),
-        next_order: 0,
     };
     context.reserve(&mut library.origins, mtllibs.len())?;
     let origin_root = context.root_origin();
@@ -386,7 +384,6 @@ fn parse_mtl<'session>(
     while let Some(decoded_line) = lines.next(context)? {
         let line_number = u32::try_from(decoded_line.number())
             .map_err(|_| context.resource_limit_exceeded("line-count", u64::from(u32::MAX)))?;
-        context.charge(ImportWorkClass::Records, 1)?;
         let raw_line = decoded_line.text();
         tokenize_mtl(context, &decoded_line, &mut tokens)?;
         let keyword = tokens.first().map(|token| token.text);
@@ -429,16 +426,11 @@ fn parse_mtl<'session>(
                         format_args!("MTL material name exceeded max_string_bytes"),
                     )?;
                 } else {
-                    let order = library.next_order;
-                    library.next_order = library
-                        .next_order
-                        .checked_add(1)
-                        .ok_or_else(|| context.allocation_failure("obj-mtl-material-order"))?;
                     let name = owned_string(context, name, "obj-mtl-material-name")?;
                     current = Some(ParsedMaterial::new(
                         context,
                         name,
-                        order,
+                        origin,
                         MaterialSource {
                             resource,
                             line: line_number,
@@ -646,7 +638,11 @@ fn finalize_materials(
         context,
         &mut library.materials,
         |work, left, right| match compare_str(work, left.name.as_str(), right.name.as_str())? {
-            Ordering::Equal => compare(work, || right.order.cmp(&left.order)),
+            Ordering::Equal => compare(work, || {
+                left.origin
+                    .cmp(&right.origin)
+                    .then_with(|| right.source.line.cmp(&left.source.line))
+            }),
             ordering => Ok(ordering),
         },
     )?;
@@ -654,20 +650,32 @@ fn finalize_materials(
         context,
         &mut library.materials,
         |work, previous, current| {
-            let duplicate = compare_str(work, previous.name.as_str(), current.name.as_str())?
-                == Ordering::Equal;
+            let duplicate = compare(work, || previous.origin == current.origin)?
+                && compare_str(work, previous.name.as_str(), current.name.as_str())?
+                    == Ordering::Equal;
             if duplicate {
                 push_warning(
                     work,
                     None,
                     "obj.mtl_duplicate_material",
                     format_args!(
-                        "MTL material '{}' was redefined; using the last definition",
+                        "MTL material '{}' was redefined within one library; using the last definition",
                         previous.name.as_str()
                     ),
                 )?;
             }
             Ok(duplicate)
+        },
+    )?;
+    // Library precedence is a search order, independent of redefinition within each file.
+    interruptible_dedup_by(
+        context,
+        &mut library.materials,
+        |work, previous, current| {
+            Ok(
+                compare_str(work, previous.name.as_str(), current.name.as_str())?
+                    == Ordering::Equal,
+            )
         },
     )
 }
@@ -716,13 +724,11 @@ fn tokenize_mtl<'session, 'input>(
         decoded_line,
         "obj-mtl-token-scan-work",
         |context, start, end| {
-            context.charge_batch([
-                (ImportWorkClass::Tokens, 1),
-                (
-                    ImportWorkClass::TokenBytes,
-                    usize_amount(context, end - start, "obj-mtl-token-bytes")?,
-                ),
-            ])?;
+            let maximum = context.limits().max_token_bytes;
+            if end - start > maximum {
+                context.poll()?;
+                return Err(context.resource_limit_exceeded("token-bytes", maximum as u64));
+            }
             let column = start
                 .checked_add(1)
                 .and_then(|column| u32::try_from(column).ok())

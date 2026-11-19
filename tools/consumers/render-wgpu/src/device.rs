@@ -347,12 +347,12 @@ impl<'a> DevicePlan<'a> {
     pub fn source_draw(&self, chunk: usize) -> Option<&'a DrawBuffer> {
         self.chunks
             .get(chunk)
-            .and_then(|c| self.asset.draws.get(c.draw))
+            .and_then(|c| self.asset.draws().get(c.draw))
     }
     pub fn source_morph(&self, chunk: usize, stream: usize) -> Option<(&'a MorphStream, &[u32])> {
         let c = self.chunks.get(chunk)?;
         Some((
-            self.asset.draws.get(c.draw)?.morphs.get(stream)?,
+            self.asset.draws().get(c.draw)?.morphs.get(stream)?,
             &c.vertex_sources,
         ))
     }
@@ -363,7 +363,7 @@ impl<'a> DevicePlan<'a> {
     ) -> Option<(&'a [u32], &'a [f32])> {
         let c = self.chunks.get(chunk)?;
         let vertex = *c.vertex_sources.get(local)? as usize;
-        let rows = self.asset.draws.get(c.draw)?.influences.as_ref()?;
+        let rows = self.asset.draws().get(c.draw)?.influences.as_ref()?;
         let range = *rows.offsets.get(vertex)?..*rows.offsets.get(vertex + 1)?;
         Some((rows.joints.get(range.clone())?, rows.weights.get(range)?))
     }
@@ -398,22 +398,69 @@ impl<'a> DevicePlan<'a> {
             work: 0,
         };
         // Validate each source table once, independent of the number of chunks or placements.
-        for (draw, source) in asset.draws.iter().enumerate() {
+        for (draw, source) in asset.draws().iter().enumerate() {
             planning.charge(1)?;
             validate_draw(source, draw, asset.mesh_count, &mut planning)?;
         }
-        for f in frames {
+        // Explicit frames may arrive in any order. Resolve them once to the same dense
+        // instance/draw order as evaluation, instead of searching all frames for every draw.
+        let mut instance_frame_offsets = Vec::<usize>::new();
+        let mut draw_mesh_ordinals = Vec::<usize>::new();
+        let mut frame_indices = Vec::<Option<usize>>::new();
+        if !frames.is_empty() {
+            planning.reserve(&mut instance_frame_offsets, asset.instances.len())?;
+            let mut count = 0usize;
+            for placement in &asset.instances {
+                planning.charge(1)?;
+                instance_frame_offsets.push(count);
+                let len = asset
+                    .mesh_draws(placement.mesh)
+                    .ok_or(Error::InvalidAsset("instance mesh index"))?
+                    .len();
+                count = count
+                    .checked_add(len)
+                    .ok_or(Error::InvalidLimit("frame count"))?;
+            }
+            planning.reserve(&mut frame_indices, count)?;
+            while frame_indices.len() < count {
+                let next = frame_indices.len() + 256.min(count - frame_indices.len());
+                planning.charge((next - frame_indices.len()) as u64)?;
+                frame_indices.resize(next, None);
+            }
+            planning.reserve(&mut draw_mesh_ordinals, asset.draws().len())?;
+            while draw_mesh_ordinals.len() < asset.draws().len() {
+                let next = draw_mesh_ordinals.len()
+                    + 256.min(asset.draws().len() - draw_mesh_ordinals.len());
+                planning.charge((next - draw_mesh_ordinals.len()) as u64)?;
+                draw_mesh_ordinals.resize(next, 0);
+            }
+            for mesh in 0..asset.mesh_count {
+                planning.charge(1)?;
+                let draws = asset
+                    .mesh_draws(mesh)
+                    .ok_or(Error::InvalidAsset("mesh draw index"))?;
+                for (ordinal, (draw, _)) in draws.enumerate() {
+                    planning.charge(1)?;
+                    draw_mesh_ordinals[draw] = ordinal;
+                }
+            }
+        }
+        for (frame_index, f) in frames.iter().enumerate() {
             planning.charge(1)?;
             let placement = asset
                 .instances
                 .get(f.instance)
                 .ok_or(Error::InvalidAsset("explicit frame instance"))?;
             let source = asset
-                .draws
+                .draws()
                 .get(f.draw)
                 .ok_or(Error::InvalidAsset("explicit frame draw"))?;
             if source.mesh != placement.mesh {
                 return Err(Error::InvalidAsset("explicit frame placement"));
+            }
+            let slot = instance_frame_offsets[f.instance] + draw_mesh_ordinals[f.draw];
+            if frame_indices[slot].replace(frame_index).is_some() {
+                return Err(Error::InvalidAsset("duplicate explicit frames"));
             }
         }
         let mut expected = 0usize;
@@ -425,36 +472,38 @@ impl<'a> DevicePlan<'a> {
             if placement.mesh >= asset.mesh_count || placement.node >= asset.nodes.len() {
                 return Err(Error::InvalidAsset("instance reference"));
             }
-            let skin = placement
-                .skin
-                .map(|skin| {
-                    asset
-                        .skins
-                        .get(skin)
-                        .ok_or(Error::InvalidAsset("skin index"))
-                })
-                .transpose()?;
-            if let Some(skin) = skin {
-                cap(
-                    "full CPU joint matrices",
-                    skin.joints.len() as u64,
-                    u64::from(limits.max_cpu_joints),
-                )?;
-                if skin.inverse_binds.len() != skin.joints.len() {
-                    return Err(Error::InvalidAsset("skin inverse-bind correspondence"));
-                }
-                for &node in &skin.joints {
-                    planning.charge(1)?;
-                    if node >= asset.nodes.len() {
-                        return Err(Error::InvalidAsset("skin joint node"));
-                    }
-                }
-            }
-            for (draw, source) in asset.draws.iter().enumerate() {
+            let mut validated_skin = None;
+            let mesh_draws = asset
+                .mesh_draws(placement.mesh)
+                .ok_or(Error::InvalidAsset("instance mesh index"))?;
+            for (draw, source) in mesh_draws {
                 planning.charge(1)?;
-                if source.mesh != placement.mesh {
-                    continue;
-                }
+                let skin = if let Some(skin_index) = source.effective_skin(placement) {
+                    if validated_skin.is_none() {
+                        let skin = asset
+                            .skins
+                            .get(skin_index)
+                            .ok_or(Error::InvalidAsset("skin index"))?;
+                        cap(
+                            "full CPU joint matrices",
+                            skin.joints.len() as u64,
+                            u64::from(limits.max_cpu_joints),
+                        )?;
+                        if skin.inverse_binds.len() != skin.joints.len() {
+                            return Err(Error::InvalidAsset("skin inverse-bind correspondence"));
+                        }
+                        for &node in &skin.joints {
+                            planning.charge(1)?;
+                            if node >= asset.nodes.len() {
+                                return Err(Error::InvalidAsset("skin joint node"));
+                            }
+                        }
+                        validated_skin = Some(skin);
+                    }
+                    validated_skin
+                } else {
+                    None
+                };
                 let evaluated = evaluation
                     .draws
                     .get(expected)
@@ -547,8 +596,18 @@ impl<'a> DevicePlan<'a> {
                         }
                     }
                 }
-                let world_frames =
-                    frames_for_draw(source, evaluated, frames, !material.unlit, &mut planning)?;
+                let draw_frames = frame_indices
+                    .get(expected - 1)
+                    .copied()
+                    .flatten()
+                    .map_or(&[][..], |frame| &frames[frame..frame + 1]);
+                let world_frames = frames_for_draw(
+                    source,
+                    evaluated,
+                    draw_frames,
+                    !material.unlit,
+                    &mut planning,
+                )?;
                 let flags = source.vertices.first().map_or(0, vertex_flags)
                     | if world_frames.has_tangents() {
                         WORLD_TANGENT
@@ -902,6 +961,19 @@ impl<'a> DevicePlan<'a> {
             output_vertices,
             mul(source_vertices, u64::from(limits.max_expansion))?,
         )?;
+        planning.release(mul(
+            instance_frame_offsets.capacity() as u64,
+            size_of::<usize>() as u64,
+        )?);
+        planning.release(mul(
+            draw_mesh_ordinals.capacity() as u64,
+            size_of::<usize>() as u64,
+        )?);
+        planning.release(mul(
+            frame_indices.capacity() as u64,
+            size_of::<Option<usize>>() as u64,
+        )?);
+        drop((instance_frame_offsets, draw_mesh_ordinals, frame_indices));
         planning.charge(0)?;
         out.plan_bytes = planning.live_bytes;
         out.work = planning.work;

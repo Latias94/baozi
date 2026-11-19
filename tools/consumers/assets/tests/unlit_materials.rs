@@ -225,7 +225,7 @@ fn optional_and_required_unlit_survive_conversion_and_source_owner_destruction()
             }
             let asset = ApplicationAsset::from_scene(&scene)?;
             assert_eq!(asset.source_json_metadata, before.source_json_metadata);
-            assert_ne!(asset.draws[0].vertices, before.draws[0].vertices);
+            assert_ne!(asset.draws()[0].vertices, before.draws()[0].vertices);
             drop(conversion);
             drop(evidence);
             drop(scene);
@@ -234,15 +234,19 @@ fn optional_and_required_unlit_survive_conversion_and_source_owner_destruction()
             asset
         };
         assert_eq!(
-            (asset.draws.len(), asset.materials.len(), asset.images.len()),
+            (
+                asset.draws().len(),
+                asset.materials.len(),
+                asset.images.len()
+            ),
             (4, 4, 5)
         );
         for (index, material) in asset.materials.iter().enumerate() {
             assert_eq!(
-                asset.draws[index].material,
+                asset.draws()[index].material,
                 MaterialAssignment::Authored(index)
             );
-            let draw = &asset.draws[index];
+            let draw = &asset.draws()[index];
             assert_eq!(
                 draw.uv_streams
                     .iter()
@@ -381,7 +385,7 @@ fn unlit_base_factor_and_plain_texture_keep_default_material_state() -> Result<(
         assert_eq!((pbr.metallic(), pbr.roughness()), (1.0, 1.0));
         assert_eq!(asset.images.len(), usize::from(textured));
         assert_eq!(material.bindings.len(), usize::from(textured));
-        for (vertex, expected) in asset.draws[0].vertices.iter().zip(COLORS.chunks_exact(4)) {
+        for (vertex, expected) in asset.draws()[0].vertices.iter().zip(COLORS.chunks_exact(4)) {
             let expected: [f32; 4] = expected.try_into()?;
             assert_eq!(vertex.color, textured.then(|| expected.map(f64::from)));
         }
@@ -561,7 +565,7 @@ fn real_workflow_intent_preserves_unlit_absence_or_completes_static_flat_fields(
         assert!(asset.materials[2].double_sided);
         assert_eq!(asset.materials[3].alpha_mode, AlphaMode::Blend);
         assert_eq!(asset.images.len(), BINDINGS.len());
-        for draw in &asset.draws {
+        for draw in asset.draws() {
             assert_eq!(draw.uv_streams.len(), 2);
             for vertex in &draw.vertices {
                 assert_eq!(

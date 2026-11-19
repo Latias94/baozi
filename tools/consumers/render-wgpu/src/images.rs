@@ -623,7 +623,10 @@ pub fn sampler_descriptor(state: SamplerState) -> Result<wgpu::SamplerDescriptor
         }
     }
     let (mipmap_filter, lod_max_clamp) = match state.mipmap() {
-        MipmapFilter::None => (wgpu::MipmapFilterMode::Nearest, 0.0),
+        // Vulkan uses mag_filter for every sample when max LOD is zero.
+        // A positive clamp below 0.5 preserves min_filter and selects only level zero.
+        // https://docs.vulkan.org/refpages/latest/refpages/source/VkSamplerCreateInfo.html
+        MipmapFilter::None => (wgpu::MipmapFilterMode::Nearest, 0.25),
         MipmapFilter::Nearest => (wgpu::MipmapFilterMode::Nearest, 32.0),
         MipmapFilter::Linear => (wgpu::MipmapFilterMode::Linear, 32.0),
         _ => return Err(Error::UnsupportedSampler),

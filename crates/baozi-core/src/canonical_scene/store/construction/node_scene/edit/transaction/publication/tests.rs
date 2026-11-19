@@ -68,7 +68,7 @@ fn build_geometry(
         normals: Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3])),
         ..SceneGeometryReplacement::new(target)
     }];
-    let mut rows = operation
+    let rows = operation
         .with_action_execution(|_, execution| {
             capture_geometry_fixtures(
                 execution,
@@ -78,12 +78,9 @@ fn build_geometry(
         })
         .unwrap();
     operation
-        .build_geometry(
-            rows.scratch(),
-            SceneValidationLimits::default(),
-            evidence_dimension,
-        )
+        .build_geometry(rows, SceneValidationLimits::default(), evidence_dimension)
         .unwrap()
+        .expect("the selected edit changes geometry")
 }
 
 fn assert_original_source(input: &ValidatedScene, generation: SceneGenerationId) {

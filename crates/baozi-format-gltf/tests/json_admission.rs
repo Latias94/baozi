@@ -621,66 +621,6 @@ fn glb_bin_bytes_do_not_expand_document_storage() -> TestResult<()> {
 }
 
 #[test]
-fn json_token_and_container_limits_bound_the_actual_reader() -> TestResult<()> {
-    let minimal = minimal_gltf();
-
-    let mut token_options = GltfTestOptions::memory();
-    token_options.limits.max_tokens = 8;
-    let (result, diagnostics) = import_assets_result(
-        "token-limit.gltf",
-        [("token-limit.gltf", minimal.clone())],
-        token_options,
-    )?;
-    let token_failure = expected_error(result)?;
-    assert!(diagnostics.is_empty());
-    assert_ledger_limit(&token_failure, ImportDimension::Tokens, 8);
-
-    assert!(matches!(token_failure.cause(), ImportCause::Scope(abort)
-    if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-        dimension: ImportDimension::Tokens, value: 9, limit: 8, ..
-    }))));
-
-    let mut container_options = GltfTestOptions::memory();
-    container_options.limits.max_records = 1;
-    let (result, diagnostics) = import_assets_result(
-        "object-limit.gltf",
-        [("object-limit.gltf", minimal.clone())],
-        container_options,
-    )?;
-    let object_failure = expected_error(result)?;
-    assert!(diagnostics.is_empty());
-    assert_ledger_limit(&object_failure, ImportDimension::Records, 1);
-
-    assert!(matches!(object_failure.cause(), ImportCause::Scope(abort)
-    if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-        dimension: ImportDimension::Records, value: 2, limit: 1, ..
-    }))));
-
-    let mut array_options = GltfTestOptions::memory();
-    array_options.limits.max_records = 1;
-    let (result, diagnostics) = import_assets_result(
-        "array-limit.gltf",
-        [("array-limit.gltf", br#"{"vendor":[]}"#.to_vec())],
-        array_options,
-    )?;
-    let array_failure = expected_error(result)?;
-    assert!(diagnostics.is_empty());
-    assert_ledger_limit(&array_failure, ImportDimension::Records, 1);
-
-    let mut exact_options = GltfTestOptions::memory();
-    exact_options.limits.max_tokens = 9;
-    exact_options.limits.max_records = 2;
-    let (_report, diagnostics) = import_assets(
-        "exact-syntax-limits.gltf",
-        [("exact-syntax-limits.gltf", minimal)],
-        exact_options,
-    )?;
-    assert!(diagnostics.is_empty());
-
-    Ok(())
-}
-
-#[test]
 fn json_string_number_and_nesting_limits_bound_opaque_values() -> TestResult<()> {
     for (source, document, resource) in [
         (

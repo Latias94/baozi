@@ -53,7 +53,9 @@ pub use normals::{ExistingNormals, NormalIssue, NormalMode, NormalOptions, gener
 pub use space::{
     SpaceConversionIssue, SpaceConversionOptions, SpaceConversionReport, convert_scene_space,
 };
-pub use tangents::{ExistingTangents, TangentIssue, TangentOptions, generate_tangents};
+pub use tangents::{
+    ExistingTangents, TangentIssue, TangentNormalSelection, TangentOptions, generate_tangents,
+};
 pub use vertices::{
     ListAttribute, ListVertex, ListVertices, VertexAttribute, VertexLayoutError, list_vertices,
     triangle_vertices,

@@ -313,7 +313,7 @@ pub(super) fn try_publish_selected_edit(
 
     let (mut operation, policy, evidence_dimension) =
         direct_scene_edit_operation(input, OperationControl::default());
-    let mut mappings = operation
+    let mappings = operation
         .with_action_execution(|_, execution| {
             capture_geometry_fixtures(
                 execution,
@@ -323,17 +323,17 @@ pub(super) fn try_publish_selected_edit(
         })
         .unwrap();
     let result = operation.build_geometry(
-        mappings.scratch(),
+        mappings,
         SceneValidationLimits::default(),
         evidence_dimension,
     );
-    drop(mappings);
     match result {
-        Ok(candidate) => Ok(finish_edit(
+        Ok(Some(candidate)) => Ok(finish_edit(
             operation
                 .complete_geometry(candidate, final_progress())
                 .unwrap(),
         )),
+        Ok(None) => panic!("the publication fixture requires an effective edit"),
         Err(cause) => {
             drop(
                 operation

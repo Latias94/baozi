@@ -527,7 +527,10 @@ fn independent_sampler_fields_and_named_border_rejection() {
     let descriptor = sampler_descriptor(state).unwrap();
     assert_eq!(descriptor.min_filter, wgpu::FilterMode::Nearest);
     assert_eq!(descriptor.mag_filter, wgpu::FilterMode::Linear);
-    assert_eq!(descriptor.lod_max_clamp, 0.0);
+    assert_eq!(descriptor.mipmap_filter, wgpu::MipmapFilterMode::Nearest);
+    assert_eq!(descriptor.lod_min_clamp, 0.0);
+    // Preserve a positive minification LOD while nearest mip selection stays at zero.
+    assert!(descriptor.lod_max_clamp > 0.0 && descriptor.lod_max_clamp < 0.5);
     assert_eq!(descriptor.address_mode_u, wgpu::AddressMode::MirrorRepeat);
     assert_eq!(descriptor.address_mode_v, wgpu::AddressMode::ClampToEdge);
     assert!(

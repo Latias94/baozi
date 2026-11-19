@@ -135,6 +135,12 @@ pub enum NumericConversionError {
     #[error("spatial conversion rounded a nonzero component to zero")]
     UnderflowToZero,
 
+    /// Zero-based source primitive and face whose nondegenerate geometry loses orientation.
+    #[error(
+        "rounded F32 positions cannot retain primitive {primitive} face {face} orientation; retain F64 positions or choose different target units"
+    )]
+    RoundedFaceOrientation { primitive: usize, face: usize },
+
     #[error("converted authored transform is invalid: {source}")]
     InvalidAuthoredTransform {
         #[source]
@@ -332,6 +338,74 @@ impl SpaceConversion {
             *component = self.length(*component)?;
         }
         Ok(output)
+    }
+
+    /// Computes a source triangle and its actual rounded F32 destination before corner remapping.
+    /// Q is exact and a positive unit scale cannot change orientation. Applying Q to the source
+    /// accounts for intentional reflection without treating the later winding reversal as damage.
+    pub(crate) fn triangle_areas(
+        &self,
+        source: [[f32; 3]; 3],
+        rounded: [[f32; 3]; 3],
+    ) -> ([f64; 3], [f64; 3]) {
+        fn area(points: [[f64; 3]; 3]) -> [f64; 3] {
+            std::array::from_fn(|axis| {
+                let x = (axis + 1) % 3;
+                let y = (axis + 2) % 3;
+                // Products of two F32 components are exact in F64. Keep their six-term sum
+                // as a fixed expansion: subtracting widely separated coordinates first could
+                // lose the source area and incorrectly classify a collapsing face as degenerate.
+                let terms = [
+                    points[0][x] * points[1][y],
+                    points[1][x] * points[2][y],
+                    points[2][x] * points[0][y],
+                    -points[0][x] * points[2][y],
+                    -points[1][x] * points[0][y],
+                    -points[2][x] * points[1][y],
+                ];
+                let mut expansion = [0.0; 6];
+                let mut len = 0;
+                for mut term in terms {
+                    let mut written = 0;
+                    for index in 0..len {
+                        let value = expansion[index];
+                        let sum = term + value;
+                        let virtual_value = sum - term;
+                        let residual = (term - (sum - virtual_value)) + (value - virtual_value);
+                        if residual != 0.0 {
+                            expansion[written] = residual;
+                            written += 1;
+                        }
+                        term = sum;
+                    }
+                    expansion[written] = term;
+                    len = written + 1;
+                }
+                expansion[..len].iter().sum()
+            })
+        }
+        let expected = area(source.map(|point| {
+            std::array::from_fn(|axis| {
+                f64::from(signed(point[self.source_axes[axis]], self.negative[axis]))
+            })
+        }));
+        let actual = area(rounded.map(|point| point.map(f64::from)));
+        (expected, actual)
+    }
+
+    pub(crate) fn retains_area_orientation(expected: [f64; 3], actual: [f64; 3]) -> bool {
+        // Conversion accepts authored degeneracy; it does not generate a surface normal for it.
+        if expected == [0.0; 3] {
+            return true;
+        }
+        // F64 covers the differences, areas and area products of every finite F32 input without
+        // overflow or underflow. A nonpositive alignment includes both collapse and reversal.
+        expected
+            .into_iter()
+            .zip(actual)
+            .map(|(a, b)| a * b)
+            .sum::<f64>()
+            > 0.0
     }
 
     /// Scales one Scene-unit distance without changing its coordinate axis or zero sign.

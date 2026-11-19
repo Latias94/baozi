@@ -33,6 +33,7 @@ pub enum SceneValidationDomain {
 #[non_exhaustive]
 pub enum SceneValidationLimit {
     Nodes,
+    Lights,
     Entities,
     Edges,
     Depth,
@@ -1478,6 +1479,7 @@ pub(super) fn input_validation_error(
             domain: SceneValidationDomain::Scene,
             limit: match *limit {
                 "nodes" => SceneValidationLimit::Nodes,
+                "lights" => SceneValidationLimit::Lights,
                 "entity lower bound" => SceneValidationLimit::Entities,
                 "metadata entries" => SceneValidationLimit::MetadataEntries,
                 _ => return None,

@@ -30,6 +30,11 @@ pub(in crate::canonical_scene::store) fn validate_scene_input_envelope<E>(
         limits.max_entities(),
     )?;
     require_envelope_limit(
+        "lights",
+        usize_to_u64(shape.lights, "light count")?,
+        limits.max_lights(),
+    )?;
+    require_envelope_limit(
         "metadata entries",
         usize_to_u64(shape.metadata_entries, "metadata entry count")?,
         limits.max_metadata_entries(),

@@ -129,23 +129,23 @@ fn mtl_opacity_redefinitions_in_one_library_replace_the_whole_material() -> Test
 }
 
 #[test]
-fn mtl_opacity_redefinitions_across_libraries_replace_the_whole_material() -> TestResult<()> {
+fn mtl_opacity_library_search_keeps_the_first_match_as_a_complete_definition() -> TestResult<()> {
     let obj = b"mtllib first.mtl second.mtl\nusemtl paint\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
-    let first = b"newmtl paint\nKd 1 0 0\nKa 0.25\nKs 0.5\nTr 0.75\nmap_Kd old.png\nmap_Ks old.png\nmap_d old.png\nmap_bump old.png\n";
+    let second = b"newmtl paint\nKd 1 0 0\nKa 0.25\nKs 0.5\nTr 0.75\nmap_Kd old.png\nmap_Ks old.png\nmap_d old.png\nmap_bump old.png\n";
 
-    for (last_definition, opacity, alpha_mode) in [
+    for (first_definition, opacity, alpha_mode) in [
         ("", 1.0, AlphaMode::Opaque),
         ("d 0.5\nTr 0", 1.0, AlphaMode::Opaque),
         ("Tr 0.5\nd 1", 1.0, AlphaMode::Opaque),
         ("Tr 0\nd 0.75", 0.75, AlphaMode::Blend),
     ] {
-        let second = format!("newmtl paint\n{last_definition}\n");
+        let first = format!("newmtl paint\n{first_definition}\n");
         let report = import_assets(
             "model.obj",
             [
                 ("model.obj", obj.as_slice()),
-                ("first.mtl", first.as_slice()),
-                ("second.mtl", second.as_bytes()),
+                ("first.mtl", first.as_bytes()),
+                ("second.mtl", second.as_slice()),
             ],
             sidecar_limits(),
         )?;
@@ -157,11 +157,8 @@ fn mtl_opacity_redefinitions_across_libraries_replace_the_whole_material() -> Te
         assert_eq!(legacy.specular(), baozi_core::Vec3::ZERO);
         assert_eq!(material.binding_count(), 0);
         assert_eq!(report.scene().texture_count(), 0);
-        assert_eq!(report.diagnostics().len(), 1);
-        assert_eq!(
-            report.diagnostics()[0].code().as_str(),
-            "obj.mtl_duplicate_material"
-        );
+        assert!(report.diagnostics().is_empty());
+        assert!(report.optional_dependency_evidence().is_empty());
     }
     Ok(())
 }
@@ -277,7 +274,7 @@ fn loads_multiple_mtllib_tokens_from_one_statement() -> TestResult<()> {
 }
 
 #[test]
-fn duplicate_materials_across_libraries_keep_the_last_definition() -> TestResult<()> {
+fn duplicate_names_across_libraries_keep_the_first_matching_definition() -> TestResult<()> {
     let obj = b"mtllib first.mtl second.mtl\nusemtl shared\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
     let first =
         b"newmtl shared\nKd 1 0 0\nKa 0.25\nKs 0.5\nmap_Kd -o 0.25 -s 2 -clamp on first.png\n";
@@ -289,25 +286,22 @@ fn duplicate_materials_across_libraries_keep_the_last_definition() -> TestResult
             ("model.obj", obj.as_slice()),
             ("first.mtl", first.as_slice()),
             ("second.mtl", second.as_slice()),
+            ("first.png", TEXTURE_BYTES),
         ],
         sidecar_limits(),
     )?;
     let snapshot = scene_snapshot(&report)?;
 
-    assert_eq!(report.diagnostics().len(), 1);
-    assert_eq!(
-        report.diagnostics()[0].code().as_str(),
-        "obj.mtl_duplicate_material"
-    );
+    assert!(report.diagnostics().is_empty());
     assert_eq!(snapshot.material_count(), 1);
-    assert_eq!(material_factor_bits(&snapshot, 0, 20), 0.0_f32.to_bits());
-    assert_eq!(material_factor_bits(&snapshot, 0, 21), 1.0_f32.to_bits());
+    assert_eq!(material_factor_bits(&snapshot, 0, 20), 1.0_f32.to_bits());
+    assert_eq!(material_factor_bits(&snapshot, 0, 21), 0.0_f32.to_bits());
     let material = report.scene().materials().next().unwrap();
     let legacy = material.factors().legacy().unwrap();
-    assert_eq!(legacy.ambient(), baozi_core::Vec3::ZERO);
-    assert_eq!(legacy.specular(), baozi_core::Vec3::ZERO);
-    assert_eq!(material.binding_count(), 0);
-    assert_eq!(report.scene().texture_count(), 0);
+    assert_eq!(legacy.ambient(), baozi_core::Vec3::new(0.25, 0.25, 0.25));
+    assert_eq!(legacy.specular(), baozi_core::Vec3::new(0.5, 0.5, 0.5));
+    assert_eq!(material.binding_count(), 1);
+    assert_eq!(report.scene().texture_count(), 1);
     Ok(())
 }
 

@@ -124,9 +124,6 @@ pub enum ImportWorkClass {
     WorkUnits,
     DataUriBytes,
     LineBytes,
-    TokenBytes,
-    Tokens,
-    Records,
     Meshes,
     Vertices,
     Faces,
@@ -153,12 +150,6 @@ impl ImportWorkClass {
                 ImportDimension::WorkUnits,
                 Some(("line-bytes", count(limits.max_line_bytes))),
             ),
-            Self::TokenBytes => (
-                ImportDimension::WorkUnits,
-                Some(("token-bytes", count(limits.max_token_bytes))),
-            ),
-            Self::Tokens => (ImportDimension::Tokens, None),
-            Self::Records => (ImportDimension::Records, None),
             Self::Meshes => (ImportDimension::Meshes, None),
             Self::Vertices => (ImportDimension::Vertices, None),
             Self::Faces => (ImportDimension::Faces, None),
@@ -3674,10 +3665,8 @@ fn read_asset_snapshot(
             });
         }
         if bytes.capacity().saturating_sub(bytes.len()) < count {
-            bytes.try_reserve(count, "asset-snapshot", |capacity_bytes| {
-                exec.reserve(dimension, capacity_bytes)
-                    .map_err(|cause| cause.into_scope_abort_cause())
-            })?;
+            let required = bytes.len() + count;
+            bytes = bytes.grow_snapshot(required, exec, dimension)?;
         }
         bytes
             .try_extend_from_slice_reserved(&chunk[..count])
@@ -4034,7 +4023,7 @@ mod tests {
             |store| {
                 testing::with_context(&mut store.owner, |context| {
                     let mut values = context.vec("direct-values");
-                    context.charge(ImportWorkClass::Records, 2).unwrap();
+                    context.charge(ImportWorkClass::WorkUnits, 2).unwrap();
                     context.push(&mut values, 3_u32).unwrap();
                     context.push(&mut values, 5).unwrap();
                     let capacity = values.capacity();
@@ -4358,18 +4347,14 @@ mod tests {
                                     .store
                                     .dimension_state(ImportDimension::WorkUnits)
                                     .unwrap();
-                                // Admit the two cache probes, real open bound and shared retention;
+                                // Admit the two cache probes, open call and shared retention;
                                 // the next cache completion probe must still be refused.
-                                let open_work = io
-                                    .open_work_bound(authorized.identity().path())
-                                    .unwrap()
-                                    .get();
                                 let acquisition_work = if available && !acquisition_denied {
                                     1
                                 } else {
                                     0
                                 };
-                                let limit = before.consumed() + 2 + open_work + acquisition_work;
+                                let limit = before.consumed() + 3 + acquisition_work;
                                 scope
                                     .store
                                     .tighten_dimension_policy(
@@ -4733,6 +4718,91 @@ mod tests {
                 assert_eq!(current_live_bytes(host), baseline);
             });
         }
+    }
+
+    #[test]
+    fn streaming_hints_keep_observed_capacity_within_the_acquisition_budget() {
+        for (payload_len, hint, expected_capacity) in [
+            (1024 * 1024, 1024 * 1024, 1024 * 1024),
+            (32, 2 * 1024 * 1024, 32),
+            (32, 1024 * 1024, 32),
+            (96 * 1024, 64 * 1024, 128 * 1024),
+        ] {
+            let limits = ResourceLimits {
+                max_live_bytes: 1_310_720,
+                ..ResourceLimits::default()
+            };
+            with_store_root_body(limits.clone(), ImportOperationControl::default(), |host| {
+                let baseline = current_live_bytes(host);
+                let payload = vec![0x5a; payload_len];
+                let opened = OpenedAsset::new(
+                    AuthorityDomain::new(),
+                    AssetPath::new("hinted.bin").unwrap(),
+                    Cursor::new(payload.clone()),
+                    Some(AssetLength::Hint(hint)),
+                );
+                let snapshot = read_opened_asset(
+                    host,
+                    OpenedAssetOwner::new(opened),
+                    ImportProgressPhase::AcquirePrimary,
+                    ImportDimension::PrimaryBytes,
+                    limits.max_primary_asset_bytes,
+                    limits.max_total_asset_bytes,
+                )
+                .expect("an allocation hint must not reject an affordable observed stream");
+                assert_eq!(&*snapshot, payload.as_slice());
+                assert_eq!(snapshot.capacity(), expected_capacity);
+                assert_eq!(
+                    current_live_bytes(host),
+                    baseline + expected_capacity as u64
+                );
+                // An affordable overestimate must not retain capacity needed by parsing.
+                let parser = host
+                    .reserve(ImportDimension::ScratchBytes, 192 * 1024)
+                    .unwrap();
+                drop(parser);
+                drop(snapshot);
+                assert_eq!(current_live_bytes(host), baseline);
+            });
+        }
+    }
+
+    #[test]
+    fn stale_hint_cannot_occupy_the_remaining_acquisition_budget() {
+        let limits = ResourceLimits {
+            max_live_bytes: 1_310_720,
+            ..ResourceLimits::default()
+        };
+        with_store_root_body(limits.clone(), ImportOperationControl::default(), |host| {
+            let baseline = current_live_bytes(host);
+            let occupied = host
+                .reserve(
+                    ImportDimension::ScratchBytes,
+                    limits.max_live_bytes - baseline - 1024 * 1024,
+                )
+                .unwrap();
+            let opened = OpenedAsset::new(
+                AuthorityDomain::new(),
+                AssetPath::new("stale.bin").unwrap(),
+                Cursor::new(vec![0x5a; 32]),
+                Some(AssetLength::Hint(1024 * 1024)),
+            );
+            let snapshot = read_opened_asset(
+                host,
+                OpenedAssetOwner::new(opened),
+                ImportProgressPhase::AcquirePrimary,
+                ImportDimension::PrimaryBytes,
+                limits.max_primary_asset_bytes,
+                limits.max_total_asset_bytes,
+            )
+            .unwrap();
+            assert_eq!(snapshot.capacity_bytes(), 32);
+            let parser = host
+                .reserve(ImportDimension::ScratchBytes, 192 * 1024)
+                .unwrap();
+            drop((parser, snapshot, occupied));
+            assert_eq!(current_live_bytes(host), baseline);
+        });
     }
 
     #[test]

@@ -190,7 +190,7 @@ unwind-pending paths, without an unused incomplete-success state or dead complet
 
 `charge` and `charge_batch` admit bounded parser work **before** the parser processes it. They
 increase attempted counters and enforce each configured dimension. Explicit parser work,
-decoding bytes (including bounded LineBytes/TokenBytes) and source-graph traversal use WorkUnits.
+decoding/source windows (including bounded LineBytes) and source-graph traversal use WorkUnits.
 Detector callbacks and observed cache/resource traversal use that same original work row.
 The former DetectionWork, DecodeWork, GraphWork and ResourceGraphWork variants and independent
 limits are retired. One general allowance covers their combined real admissions; it is not the
@@ -201,6 +201,15 @@ precedes input-driven growth or work. Physical reads, canonical construction
 and other host-observed actions keep their attempted/completed accounting.
 A batch is bounded by actual source bytes or semantic elements, with a cancellation checkpoint
 before the next batch. A format must not request an unbounded batch to evade control latency.
+
+There is no independent lexical token or source-record quota. Actual source progress owns
+linear parser admission; token discovery does not add a second per-word byte-work debit.
+Individual token/line lengths still bound numeric inputs and record storage. JSON key comparisons
+retain their own work admission because they revisit bytes. Binary payload loops retain checked
+payload progress and bounded polls; the work observation is the sum of real admissions, not a
+promise of one debit for every scalar instruction. `max_metadata_entries` and `max_lights` name
+the real output policies formerly coupled to source record count. Metadata admission before
+dependency IO remains separate from the complete Core metadata check.
 
 `MeteredVec`, `MeteredString`, `MeteredOrderedMap` and `MeteredDecodedText` own payload and capacity
 reservations together. Identity uses the session issuer and terminal latch; containers retain no
@@ -297,16 +306,23 @@ are evidence of failure, never reusable credit. Each read call separately admits
 normal return, including EOF or a returned read error, completes that action, while panic leaves
 only the earlier completed call prefix. Cooperative cancellation is checked before the next call.
 
-Opaque asset open is a separately weighted action. `AssetIo::open_work_bound` declares a positive
-conservative billing weight for the exact backend/path without IO or authority lookup. The owner
-admits that weight before calling open and completes it on a normal `Ok` or `Err` return; unwind
-completes none of it. Consumed `WorkUnits` here records the completed declared weight, not measured
-backend iterations or syscalls. Native weights must cover the bounded path/link/retry implementation;
-they do not certify RSS or wall time. The distinct `AssetOpen` counter completes only after a
-returned object passes authority/path checks, so a returned open error consumes billed work but no
-successful open. Cache hits and direct primary bytes perform no new open action. Bound errors and
-global work rejection are terminal and cannot become optional-input omission. Snapshot byte counts
-continue to consume only actually observed/copied bytes.
+Opaque asset open admits one observed `WorkUnits` action before backend entry and completes it
+on a normal `Ok` or `Err` return; unwind completes none of it. This counts backend invocations,
+not measured internal iterations or syscalls. There is no backend pricing query or numerical
+work-envelope certification. Backends retain their own finite path/link/retry limits; Import
+independently limits open attempts, including failed opens, logical paths and acquired bytes.
+The distinct `AssetOpen` counter completes only after a returned object passes authority/path
+checks, so a returned open error completes the call action but no successful open. Cache hits
+and direct primary bytes perform no new open action. Global work rejection remains terminal
+and cannot become optional-input omission. Reader ownership, panic containment, cancellation
+checkpoints and original typed-error precedence remain intact. Snapshot byte counts continue
+to consume only actually observed/copied bytes.
+
+The 2026-11-19 cutover deliberately removes cost-sensitive cumulative opaque-work admission
+through `max_work_units`; call-count and backend bounds provide a coarser total limit. Work
+totals are no longer comparable to earlier backend-priced totals, including memory lookups.
+This does not measure backend internals or certify RSS, syscall latency or wall time, and no
+separate opaque budget or settlement protocol replaces the retired query.
 
 Once payload credit reaches a resource/backend or aggregate byte limit, one nonempty one-byte probe
 may validate EOF. A zero result succeeds; a positive result causes a typed limit failure and is never

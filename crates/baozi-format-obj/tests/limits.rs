@@ -107,9 +107,7 @@ fn first_cancelled_work_prefix_at_least(
 
 fn first_limit_after_cancellation(
     total_polls: usize,
-    dimension: ImportDimension,
-    expected_value: u64,
-    expected_limit: u64,
+    assert_limit: impl Fn(&baozi_import::ImportFailure),
     mut run_cancelled: impl FnMut(usize) -> TestResult<baozi_import::ImportFailure>,
 ) -> TestResult<usize> {
     let mut low = 1usize;
@@ -117,23 +115,24 @@ fn first_limit_after_cancellation(
         .checked_add(1)
         .expect("fixture poll count fits usize");
     let sentinel = run_cancelled(high)?;
-    assert_ledger_limit_values(&sentinel, dimension, expected_value, expected_limit);
+    assert_limit(&sentinel);
     while low < high {
         let middle = low + (high - low) / 2;
         let failure = run_cancelled(middle)?;
         if matches!(
             failure.cause(),
-            ImportCause::Scope(abort) if matches!(abort.cause(), ScopeAbortCause::Ledger(_))
+            ImportCause::Scope(abort)
+                if matches!(abort.cause(), ScopeAbortCause::Control(ControlCause::Cancelled { .. }))
         ) {
-            assert_ledger_limit_values(&failure, dimension, expected_value, expected_limit);
-            high = middle;
-        } else {
             assert_cancelled(&failure);
             low = middle + 1;
+        } else {
+            assert_limit(&failure);
+            high = middle;
         }
     }
     let sentinel = run_cancelled(low)?;
-    assert_ledger_limit_values(&sentinel, dimension, expected_value, expected_limit);
+    assert_limit(&sentinel);
     assert!(low > 1);
     let cancelled = run_cancelled(low - 1)?;
     assert_cancelled(&cancelled);
@@ -384,19 +383,21 @@ fn primary_qualification_and_line_boundary_scans_poll_in_byte_chunks() -> TestRe
         .len()
         .checked_add(line_bytes)
         .expect("small fixture scan work fits usize") as u64;
-    let mut limits = ResourceLimits::default();
-    limits.max_records = 0;
     let (control, polls) = controlled_import(None);
 
     let failure = expected_failure(import_assets_result_with_control(
         "long-comment.obj",
         [("long-comment.obj", document.as_bytes())],
-        limits,
+        ResourceLimits::default(),
         false,
         control,
     )?);
 
-    assert_ledger_limit(&failure, ImportDimension::Records);
+    assert!(matches!(
+        failure.cause(),
+        ImportCause::Format(envelope)
+            if envelope.code() == baozi_format_obj::ObjFailureCode::EmptyGeometry.as_str()
+    ));
     // Qualification and boundary scanning are chunked. The separate checked UTF-8
     // conversion is atomic within the configured maximum line length.
     assert!(
@@ -414,14 +415,11 @@ fn primary_ascii_decode_adds_only_chunk_bounded_polls() -> TestResult<()> {
     long_document.push_str(&"x".repeat(SCAN_CHUNK_BYTES * 8 - 1));
     let extra_chunks = long_document.len().div_ceil(SCAN_CHUNK_BYTES)
         - short_document.len().div_ceil(SCAN_CHUNK_BYTES);
-    let mut limits = ResourceLimits::default();
-    limits.max_records = 0;
-
     let (short_control, short_polls) = controlled_import(None);
     let short_failure = expected_failure(import_assets_result_with_control(
         "short-ascii.obj",
         [("short-ascii.obj", short_document.as_bytes())],
-        limits.clone(),
+        ResourceLimits::default(),
         false,
         short_control,
     )?);
@@ -429,13 +427,18 @@ fn primary_ascii_decode_adds_only_chunk_bounded_polls() -> TestResult<()> {
     let long_failure = expected_failure(import_assets_result_with_control(
         "long-ascii.obj",
         [("long-ascii.obj", long_document.as_bytes())],
-        limits.clone(),
+        ResourceLimits::default(),
         false,
         long_control,
     )?);
 
-    assert_ledger_limit(&short_failure, ImportDimension::Records);
-    assert_ledger_limit(&long_failure, ImportDimension::Records);
+    for failure in [&short_failure, &long_failure] {
+        assert!(matches!(
+            failure.cause(),
+            ImportCause::Format(envelope)
+                if envelope.code() == baozi_format_obj::ObjFailureCode::EmptyGeometry.as_str()
+        ));
+    }
     let short_poll_count = short_polls.load(Ordering::SeqCst);
     let actual_extra_polls = long_polls.load(Ordering::SeqCst) - short_poll_count;
     assert!(
@@ -454,7 +457,7 @@ fn primary_ascii_decode_adds_only_chunk_bounded_polls() -> TestResult<()> {
     let cancelled = expected_failure(import_assets_result_with_control(
         "cancelled-long-ascii.obj",
         [("cancelled-long-ascii.obj", long_document.as_bytes())],
-        limits,
+        ResourceLimits::default(),
         false,
         cancel_control,
     )?);
@@ -463,7 +466,7 @@ fn primary_ascii_decode_adds_only_chunk_bounded_polls() -> TestResult<()> {
 }
 
 #[test]
-fn cross_boundary_text_cancellation_precedes_record_admission() -> TestResult<()> {
+fn cross_boundary_text_cancellation_precedes_decoded_byte_rejection() -> TestResult<()> {
     let mut prefix = String::from("#\u{e9}\u{1f642}");
     prefix.push_str(&"#".repeat(SCAN_CHUNK_BYTES - 1 - prefix.len()));
     assert_eq!(prefix.len(), SCAN_CHUNK_BYTES - 1);
@@ -475,13 +478,14 @@ fn cross_boundary_text_cancellation_precedes_record_admission() -> TestResult<()
     let mut replacement = prefix.as_bytes().to_vec();
     replacement.extend_from_slice(&[0xe2, 0x82, b'A']);
 
-    for (label, document, replace_invalid_utf8) in [
+    for (label, mut document, replace_invalid_utf8) in [
         ("utf8", utf8, false),
         ("crlf", crlf, false),
         ("replacement", replacement, true),
     ] {
+        document.extend_from_slice(b"\nv 0 0 0\n");
         let mut limits = ResourceLimits::default();
-        limits.max_records = 0;
+        limits.max_vertices = 0;
         let (calibration_control, calibration_polls) = controlled_import(None);
         let calibration = expected_failure(import_atomic_frontier_document(
             document.as_slice(),
@@ -489,28 +493,30 @@ fn cross_boundary_text_cancellation_precedes_record_admission() -> TestResult<()
             replace_invalid_utf8,
             calibration_control,
         )?);
-        assert_ledger_limit(&calibration, ImportDimension::Records);
+        assert_ledger_limit_values(&calibration, ImportDimension::Vertices, 1, 0);
         let total_polls = calibration_polls.load(Ordering::SeqCst);
         assert!(total_polls > 0);
 
-        // Keep the real UTF-8/CRLF/replacement boundary and cancellation before the first
-        // record. Independent per-decode byte ceilings are no longer an available policy.
-        let record_poll = first_limit_after_cancellation(
+        // Each crossing unit exceeds the decoded-byte cap only after the shared prefix.
+        // Locate that real text boundary before parsing can retain any source record.
+        let mut text_limits = limits.clone();
+        text_limits.max_decoded_utf8_bytes = prefix.len() as u64;
+        let boundary_poll = first_limit_after_cancellation(
             total_polls,
-            ImportDimension::Records,
-            1,
-            0,
+            |failure| {
+                assert_scope_limit(failure, "obj-decoded-utf8-bytes", prefix.len() as u64);
+            },
             |cancel_on| {
                 let (control, _) = controlled_import(Some(cancel_on));
                 Ok(expected_failure(import_atomic_frontier_document(
                     document.as_slice(),
-                    limits.clone(),
+                    text_limits.clone(),
                     replace_invalid_utf8,
                     control,
                 )?))
             },
         )?;
-        let cancel_on = record_poll - 1;
+        let cancel_on = boundary_poll - 1;
         let (control, polls) = controlled_import(Some(cancel_on));
         let failure = expected_failure(import_atomic_frontier_document(
             document.as_slice(),
@@ -550,55 +556,58 @@ fn mtl_qualification_and_line_boundary_scans_charge_byte_chunks() -> TestResult<
     long_mtl.push_str(&"x".repeat(SCAN_CHUNK_BYTES - 2));
     long_mtl.push('\u{e9}');
     long_mtl.push_str(&"x".repeat(SCAN_CHUNK_BYTES * 8 - long_mtl.len()));
-    let mut limits = ResourceLimits::default();
-    limits.max_records = 6;
 
     let (short_control, short_polls) = controlled_import(None);
-    let short_failure = expected_failure(import_assets_result_with_control(
+    let short_report = expected_success(import_assets_result_with_control(
         "model.obj",
         [
             ("model.obj", obj.as_slice()),
             ("materials.mtl", short_mtl.as_bytes()),
         ],
-        limits.clone(),
+        ResourceLimits::default(),
         true,
         short_control,
     )?);
     let (long_control, long_polls) = controlled_import(None);
-    let long_failure = expected_failure(import_assets_result_with_control(
+    let long_report = expected_success(import_assets_result_with_control(
         "model.obj",
         [
             ("model.obj", obj.as_slice()),
             ("materials.mtl", long_mtl.as_bytes()),
         ],
-        limits.clone(),
+        ResourceLimits::default(),
         true,
         long_control,
     )?);
 
-    assert_ledger_limit(&short_failure, ImportDimension::Records);
-    assert_ledger_limit(&long_failure, ImportDimension::Records);
+    for report in [&short_report, &long_report] {
+        assert_eq!(report.scene().mesh_count(), 1);
+        assert_eq!(report.diagnostics().len(), 1);
+        assert_eq!(
+            report.diagnostics()[0].code().as_str(),
+            "obj.material_missing"
+        );
+    }
     let extra_scan_chunks =
         long_mtl.len().div_ceil(SCAN_CHUNK_BYTES) - short_mtl.len().div_ceil(SCAN_CHUNK_BYTES);
     assert!(
         long_polls.load(Ordering::SeqCst) - short_polls.load(Ordering::SeqCst)
             >= extra_scan_chunks * 2
     );
+    assert!(
+        long_report.resource_usage().attempted_work()
+            - short_report.resource_usage().attempted_work()
+            >= 2 * (long_mtl.len() - short_mtl.len()) as u64
+    );
     Ok(())
 }
 
 #[test]
 fn reused_obj_scan_keeps_comment_cancellation_and_later_record_first_cause() -> TestResult<()> {
-    let document = format!(
-        "{}o held\nv 0 0 0\n{}#{}\ng skipped",
-        " ".repeat(8_192),
-        " ".repeat(4_096),
-        "x".repeat(4_096),
-    );
-    assert_eq!(document.len(), 16_410);
+    let comment = format!("{}#{}", " ".repeat(4_096), "x".repeat(4_096));
+    let document = format!("{}o held\nv 0 0 0\n{comment}\nv 1 0 0", " ".repeat(8_192));
+    assert_eq!(document.len(), 16_408);
     let mut limits = ResourceLimits::default();
-    limits.max_records = 3;
-    limits.max_tokens = 6;
     limits.max_vertices = 1;
     let (control, polls) = controlled_import(None);
     let calibration = expected_failure(import_assets_result_with_control(
@@ -608,22 +617,32 @@ fn reused_obj_scan_keeps_comment_cancellation_and_later_record_first_cause() -> 
         false,
         control,
     )?);
-    assert_ledger_limit_values(&calibration, ImportDimension::Records, 4, 3);
+    assert_ledger_limit_values(&calibration, ImportDimension::Vertices, 2, 1);
     let total_polls = polls.load(Ordering::SeqCst);
-    let mut sentinel_limits = limits.clone();
-    sentinel_limits.max_records = 2;
-    // The third record is the comment; its quantity cap anchors the next parser poll.
-    let boundary_poll =
-        first_limit_after_cancellation(total_polls, ImportDimension::Records, 3, 2, |cancel_on| {
+    // Equal source bytes keep qualification and line scanning unchanged. The sentinel's
+    // vertex denial follows its first token window; the original is still scanning the
+    // whitespace before the comment at that point.
+    const SENTINEL_PREFIX: &str = "v 1 0 0 #";
+    let sentinel_record = format!(
+        "{SENTINEL_PREFIX}{}",
+        "x".repeat(comment.len() - SENTINEL_PREFIX.len())
+    );
+    let sentinel_document = document.replacen(comment.as_str(), &sentinel_record, 1);
+    assert_eq!(sentinel_document.len(), document.len());
+    let boundary_poll = first_limit_after_cancellation(
+        total_polls,
+        |failure| assert_ledger_limit_values(failure, ImportDimension::Vertices, 2, 1),
+        |cancel_on| {
             let (control, _) = controlled_import(Some(cancel_on));
             Ok(expected_failure(import_assets_result_with_control(
                 "reused-comment.obj",
-                [("reused-comment.obj", document.as_bytes())],
-                sentinel_limits.clone(),
+                [("reused-comment.obj", sentinel_document.as_bytes())],
+                limits.clone(),
                 false,
                 control,
             )?))
-        })?;
+        },
+    )?;
     let (control, cancelled_polls) = controlled_import(Some(boundary_poll));
     let cancelled = expected_failure(import_assets_result_with_control(
         "reused-comment.obj",
@@ -635,6 +654,8 @@ fn reused_obj_scan_keeps_comment_cancellation_and_later_record_first_cause() -> 
     assert_cancelled(&cancelled);
     assert!(boundary_poll < total_polls);
     assert_eq!(cancelled_polls.load(Ordering::SeqCst), boundary_poll);
+    assert!(cancelled.diagnostics().is_empty());
+    assert!(cancelled.loss_evidence().is_empty());
     let (control, _) = controlled_import(Some(total_polls));
     let late = expected_failure(import_assets_result_with_control(
         "reused-comment.obj",
@@ -643,7 +664,7 @@ fn reused_obj_scan_keeps_comment_cancellation_and_later_record_first_cause() -> 
         false,
         control,
     )?);
-    assert_ledger_limit_values(&late, ImportDimension::Records, 4, 3);
+    assert_ledger_limit_values(&late, ImportDimension::Vertices, 2, 1);
     assert!(matches!(
         late.terminal_control_cause(),
         None | Some(ControlCause::Cancelled {
@@ -654,31 +675,35 @@ fn reused_obj_scan_keeps_comment_cancellation_and_later_record_first_cause() -> 
 }
 
 #[test]
-fn reused_obj_scan_finishes_later_record_chunks_before_token_rejection() -> TestResult<()> {
+fn reused_obj_scan_finishes_later_record_chunks_before_vertex_rejection() -> TestResult<()> {
     let padding = " ".repeat(8_192);
     let document = format!("{padding}o held\nv 0 0 0\n{padding}v 1 0 0\nv 0 1 0\nf 1 2 3");
     assert_eq!(document.len(), 16_422);
     let mut limits = ResourceLimits::default();
-    limits.max_tokens = 7;
     limits.max_vertices = 1;
     let failure = expected_failure(import_bytes_result(
-        "reused-token.obj",
+        "reused-vertex.obj",
         document.as_bytes(),
         limits,
     )?);
-    assert_ledger_limit_values(&failure, ImportDimension::Tokens, 10, 7);
-    // Text scanning reaches the third record, but its whole token batch is rejected before
-    // token storage or vertex processing. Attempted parser work does not claim completion.
+    assert_ledger_limit_values(&failure, ImportDimension::Vertices, 2, 1);
+    // Source scanning reaches the third record, but the next source vertex is denied
+    // before numeric interpretation or position storage.
+    assert!(failure.resource_usage().attempted_work() >= document.len() as u64);
+    assert!(failure.resource_usage().attempted_work() >= failure.resource_usage().consumed_work());
     Ok(())
 }
 
 #[test]
-fn reused_mtl_scan_preserves_later_token_rejection_prefix_and_releases_storage() -> TestResult<()> {
+fn reused_mtl_scan_preserves_later_token_length_rejection_and_releases_storage() -> TestResult<()> {
     let obj = b"mtllib palette.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
-    let mtl = format!("newmtl {}\nKd 0.25 0.5 1\nnewmtl b", "a".repeat(4_100));
-    assert_eq!(mtl.len(), 4_130);
+    let mtl = format!(
+        "newmtl {}\nKd 0.25 0.5 1\nnewmtl {}",
+        "a".repeat(4_100),
+        "b".repeat(4_101),
+    );
     let mut limits = ResourceLimits::default();
-    limits.max_tokens = 25;
+    limits.max_token_bytes = 4_100;
     let failure = expected_failure(import_assets_result(
         "reused-mtl.obj",
         [
@@ -688,7 +713,14 @@ fn reused_mtl_scan_preserves_later_token_rejection_prefix_and_releases_storage()
         limits,
         false,
     )?);
-    assert_ledger_limit_values(&failure, ImportDimension::Tokens, 26, 25);
+    assert_scope_limit(&failure, "token-bytes", 4_100);
+    assert!(failure.diagnostics().is_empty());
+    assert!(failure.loss_evidence().is_empty());
+    assert!(failure.resource_usage().peak_staging_bytes() >= 4_100);
+    assert_eq!(
+        failure.last_completed().phase(),
+        baozi_import::ImportPhase::SelectionCompleted
+    );
     Ok(())
 }
 
@@ -711,7 +743,7 @@ fn mtl_rejects_later_token_bytes_before_numeric_interpretation() -> TestResult<(
     )?);
 
     assert_scope_limit(&failure, "token-bytes", 12);
-    // Token admission rejects the oversized token before numeric interpretation. The earlier
+    // The token-length predicate rejects before numeric interpretation. The earlier
     // invalid number must not emit a warning or skip this byte limit.
     assert!(failure.diagnostics().is_empty());
     Ok(())
@@ -816,20 +848,11 @@ v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
         let failure = expected_failure(run(excess)?);
         assert_live_limit(&failure, exact_peak - 1);
 
-        let expected_tokens = if material_document { 283 } else { 275 };
-        let mut exact_tokens = ResourceLimits::default();
-        exact_tokens.max_tokens = expected_tokens;
-        let report = expected_success(run(exact_tokens)?);
-        assert_eq!(report.scene().mesh_count(), 1);
-        let mut token_limit = ResourceLimits::default();
-        token_limit.max_tokens = expected_tokens - 1;
-        let failure = expected_failure(run(token_limit)?);
-        assert_ledger_limit_values(
-            &failure,
-            ImportDimension::Tokens,
-            expected_tokens,
-            expected_tokens - 1,
-        );
+        // A real output denial follows source recovery in both the primary and sidecar.
+        let mut mesh_limit = ResourceLimits::default();
+        mesh_limit.max_meshes = 0;
+        let failure = expected_failure(run(mesh_limit)?);
+        assert_ledger_limit_values(&failure, ImportDimension::Meshes, 1, 0);
         assert_eq!(failure.loss_evidence().len(), 1);
         let range = failure.loss_evidence()[0].raw_range().unwrap();
         assert_eq!(
@@ -919,7 +942,6 @@ fn owned_string_chunks_obey_admission_and_cancellation_before_the_next_record() 
         let document = format!("o {name}\nv 0 0 0\n");
         let name_bytes = u64::try_from(name.len())?;
         let mut limits = ResourceLimits::default();
-        limits.max_records = 1;
         limits.max_vertices = 0;
         limits.max_string_bytes = name.len();
         let (control, polls) = controlled_import(None);
@@ -930,7 +952,7 @@ fn owned_string_chunks_obey_admission_and_cancellation_before_the_next_record() 
             false,
             control,
         )?);
-        assert_ledger_limit_values(&calibration, ImportDimension::Records, 2, 1);
+        assert_ledger_limit_values(&calibration, ImportDimension::Vertices, 1, 0);
         let mut before_copy_limits = limits.clone();
         before_copy_limits.max_string_bytes -= 1;
         let before_copy = expected_failure(import_bytes_result(
@@ -956,9 +978,14 @@ fn owned_string_chunks_obey_admission_and_cancellation_before_the_next_record() 
         sentinel_limits.max_work_units = completed_copy_work - 1;
         let last_chunk_poll = first_limit_after_cancellation(
             polls.load(Ordering::SeqCst),
-            ImportDimension::WorkUnits,
-            completed_copy_work,
-            completed_copy_work - 1,
+            |failure| {
+                assert_ledger_limit_values(
+                    failure,
+                    ImportDimension::WorkUnits,
+                    completed_copy_work,
+                    completed_copy_work - 1,
+                );
+            },
             |cancel_on| {
                 let (control, _) = controlled_import(Some(cancel_on));
                 Ok(expected_failure(import_assets_result_with_control(
@@ -1039,7 +1066,8 @@ fn owned_string_chunks_obey_admission_and_cancellation_before_the_next_record() 
 fn material_sort_cancellation_is_bounded_by_comparison_chunks() -> TestResult<()> {
     const MATERIAL_COUNT: usize = 512;
     let obj = b"mtllib materials.mtl\nusemtl material-0000\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
-    let mtl = reverse_material_library(MATERIAL_COUNT);
+    let mut mtl = reverse_material_library(MATERIAL_COUNT);
+    mtl.push_str("newmtl material-extra\n");
     let assets = || {
         [
             ("model.obj", obj.as_slice()),
@@ -1071,17 +1099,13 @@ fn material_sort_cancellation_is_bounded_by_comparison_chunks() -> TestResult<()
         assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
         Ok(failure)
     };
-    let parsed_tokens = (std::str::from_utf8(obj)?.split_ascii_whitespace().count()
-        + mtl.split_ascii_whitespace().count()) as u64;
     let mut token_limit = ResourceLimits::default();
-    token_limit.max_tokens = parsed_tokens - 1;
-    // Rejection of the final MTL token batch locates the last record before sorting.
-    // The remaining name copy and material flush do not admit comparison work.
+    token_limit.max_token_bytes = "material-0000".len();
+    // Only the final name exceeds this individual length cap. Its rejection locates the
+    // last record before sorting without relying on a source-token total.
     let parsed_poll = first_limit_after_cancellation(
         total_polls,
-        ImportDimension::Tokens,
-        parsed_tokens,
-        parsed_tokens - 1,
+        |failure| assert_scope_limit(failure, "token-bytes", "material-0000".len() as u64),
         |cancel_on| {
             let (control, _) = controlled_import(Some(cancel_on));
             Ok(expected_failure(import_assets_result_with_control(
@@ -1145,9 +1169,14 @@ fn corner_projection_cancellation_releases_all_import_storage() -> TestResult<()
     vertex_limit.max_vertices = POSITION_COUNT * 2 - 1;
     let cancel_on = first_limit_after_cancellation(
         total_polls,
-        ImportDimension::Vertices,
-        target_vertices,
-        target_vertices - 1,
+        |failure| {
+            assert_ledger_limit_values(
+                failure,
+                ImportDimension::Vertices,
+                target_vertices,
+                target_vertices - 1,
+            );
+        },
         |cancel_on| {
             let (control, _) = controlled_import(Some(cancel_on));
             Ok(expected_failure(import_assets_result_with_control(
@@ -1300,9 +1329,14 @@ fn smoothing_backfill_cancellation_is_bounded_by_cell_chunks() -> TestResult<()>
     // The attribute-cell rejection occurs before allocating or filling the backfill buffer.
     let backfill_poll = first_limit_after_cancellation(
         total_polls,
-        ImportDimension::AttributeCells,
-        (PRIOR_FACE_COUNT + 1) as u64,
-        PRIOR_FACE_COUNT as u64,
+        |failure| {
+            assert_ledger_limit_values(
+                failure,
+                ImportDimension::AttributeCells,
+                (PRIOR_FACE_COUNT + 1) as u64,
+                PRIOR_FACE_COUNT as u64,
+            );
+        },
         |cancel_on| {
             let (control, _) = controlled_import(Some(cancel_on));
             Ok(expected_failure(import_assets_result_with_control(

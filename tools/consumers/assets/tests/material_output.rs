@@ -329,7 +329,7 @@ fn layered_materials_keep_all_bindings_and_authored_presence_after_conversion_an
                     expected
                 );
             }
-            let tangent = asset.draws[0].vertices[0]
+            let tangent = asset.draws()[0].vertices[0]
                 .tangent
                 .ok_or("missing tangent")?;
             assert_eq!(tangent[3], if convert { 1.0 } else { -1.0 });
@@ -370,7 +370,7 @@ fn complete_material_uv_and_sampling_closure_survives_all_source_owners() -> Res
     assert_eq!(asset.space.uv_origin, UvOrigin::UpperLeft);
     assert_eq!(
         (
-            asset.draws.len(),
+            asset.draws().len(),
             asset.materials.len(),
             asset.textures.len(),
             asset.samplers.len(),
@@ -463,7 +463,7 @@ fn complete_material_uv_and_sampling_closure_survives_all_source_owners() -> Res
             "emissiveTexture",
         ),
     ];
-    for (index, (draw, material)) in asset.draws.iter().zip(&asset.materials).enumerate() {
+    for (index, (draw, material)) in asset.draws().iter().zip(&asset.materials).enumerate() {
         assert_eq!(draw.material, MaterialAssignment::Authored(index));
         assert_eq!(
             material.name.as_deref(),
@@ -588,8 +588,8 @@ fn implicit_and_authored_defaults_keep_distinct_assignments_after_copy_and_drop(
         copy_document(&document, &payload)?
     };
     assert_eq!(asset.materials.len(), 2);
-    let implicit = asset.draws[0].material;
-    let authored = asset.draws[1].material;
+    let implicit = asset.draws()[0].material;
+    let authored = asset.draws()[1].material;
     assert!(matches!(implicit, MaterialAssignment::ImplicitDefault(_)));
     assert!(matches!(authored, MaterialAssignment::Authored(_)));
     assert_eq!(implicit.authored(), None);
@@ -648,7 +648,7 @@ fn bindings_on_uv1_retain_both_sets_without_substituting_uv0() -> Result<()> {
     // when every effective material binding selects UV1.
     let (document, payload) = document();
     let asset = copy_document(&document, &payload)?;
-    for draw in &asset.draws {
+    for draw in asset.draws() {
         assert_eq!(draw.uv_streams.len(), 2);
         assert_eq!(
             draw.uv_stream(0).unwrap().values[0].map(f64::to_bits),
@@ -749,10 +749,12 @@ fn public_ply_copy_preserves_f64_uv_lanes_and_signed_zero() -> Result<()> {
         drop(io);
         asset
     };
-    assert_eq!(asset.draws[0].material, MaterialAssignment::Unspecified);
-    assert_eq!(asset.draws[0].material.authored(), None);
-    assert_eq!(asset.draws[0].material.effective(), None);
-    let uv = asset.draws[0].uv_stream(0).ok_or("missing F64 UV stream")?;
+    assert_eq!(asset.draws()[0].material, MaterialAssignment::Unspecified);
+    assert_eq!(asset.draws()[0].material.authored(), None);
+    assert_eq!(asset.draws()[0].material.effective(), None);
+    let uv = asset.draws()[0]
+        .uv_stream(0)
+        .ok_or("missing F64 UV stream")?;
     for (actual, expected) in uv.values.iter().zip([
         [16_777_217.0_f64, -0.0],
         [16_777_218.0, 1.0e-200],
@@ -832,7 +834,7 @@ fn source_format_keeps_real_uv1_normal_map_fields_without_inventing_mikk_tangent
             .find(|b| b.role == TextureRole::Normal)
             .unwrap();
         assert_eq!(binding.uv_set, 1);
-        let draw = &asset.draws[0];
+        let draw = &asset.draws()[0];
         assert_eq!(draw.vertices.len(), 4);
         assert_eq!(
             draw.uv_stream(1).unwrap().values[0],

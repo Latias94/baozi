@@ -1,4 +1,3 @@
-use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -13,8 +12,8 @@ use baozi_import::{
     ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause,
 };
 use baozi_io::{
-    AssetIo, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetOpenWorkError, AssetPath,
-    AuthorityDomain, OpenedAsset,
+    AssetIo, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetPath, AuthorityDomain,
+    OpenedAsset,
 };
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, CancellationToken, ControlCause, CounterClass,
@@ -116,16 +115,16 @@ struct OpenFailureIo {
     domain: AuthorityDomain,
     checks: Arc<AtomicUsize>,
     frontier: Mutex<Vec<(&'static str, usize)>>,
-    cancel_after_bound: Option<CancellationToken>,
+    cancel_during_open: Option<CancellationToken>,
 }
 
 impl OpenFailureIo {
-    fn new(checks: &Arc<AtomicUsize>, cancel_after_bound: Option<CancellationToken>) -> Self {
+    fn new(checks: &Arc<AtomicUsize>, cancel_during_open: Option<CancellationToken>) -> Self {
         Self {
             domain: AuthorityDomain::new(),
             checks: Arc::clone(checks),
             frontier: Mutex::new(Vec::new()),
-            cancel_after_bound,
+            cancel_during_open,
         }
     }
 
@@ -143,16 +142,11 @@ impl AssetIo for OpenFailureIo {
         self.domain.clone()
     }
 
-    fn open_work_bound(&self, _path: &AssetPath) -> Result<NonZeroU64, AssetOpenWorkError> {
-        self.record("bound");
-        if let Some(cancellation) = &self.cancel_after_bound {
-            cancellation.cancel();
-        }
-        Ok(NonZeroU64::new(17).expect("nonzero bounded open work"))
-    }
-
     fn open(&self, _path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
         self.record("open");
+        if let Some(cancellation) = &self.cancel_during_open {
+            cancellation.cancel();
+        }
         Err(AssetOpenError::new(
             AssetOpenStage::Open,
             AssetOpenErrorKind::NotFound,
@@ -255,18 +249,16 @@ fn ordinary_root_entry_preserves_io_poll_frontier_and_returned_error_work() {
     assert_eq!(cause.stage(), AssetOpenStage::Open);
     assert_eq!(cause.kind(), AssetOpenErrorKind::NotFound);
     let frontier = io.frontier.lock().expect("IO frontier lock");
-    assert_eq!(frontier.len(), 3);
+    assert_eq!(frontier.len(), 2);
     assert_eq!(frontier[0].0, "authority");
-    assert_eq!(frontier[1].0, "bound");
-    assert_eq!(frontier[2].0, "open");
+    assert_eq!(frontier[1].0, "open");
     assert!(frontier[0].1 > 0);
     assert!(frontier[1].1 > frontier[0].1);
-    assert!(frontier[2].1 > frontier[1].1);
     assert_stopped_before_parser(&failure, &parse_calls);
 }
 
 #[test]
-fn cancellation_after_boundary_preserves_open_attempt_before_observed_poll() {
+fn cancellation_during_open_preserves_returned_action_before_observed_poll() {
     let parse_calls = Arc::new(AtomicUsize::new(0));
     let request = plan(&parse_calls, ResourceLimits::default());
     let checks = Arc::new(AtomicUsize::new(0));
@@ -298,7 +290,7 @@ fn cancellation_after_boundary_preserves_open_attempt_before_observed_poll() {
     let frontier = io.frontier.lock().expect("IO frontier lock");
     assert_eq!(frontier.len(), 2);
     assert_eq!(frontier[0].0, "authority");
-    assert_eq!(frontier[1].0, "bound");
+    assert_eq!(frontier[1].0, "open");
     assert!(frontier[1].1 > frontier[0].1);
     assert!(checks.load(Ordering::SeqCst) > frontier[1].1);
     assert_stopped_before_parser(&failure, &parse_calls);

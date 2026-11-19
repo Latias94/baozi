@@ -41,7 +41,7 @@ fn upstream_models_match_source_counts_and_converted_mesh_bounds() -> Result<()>
         let asset = &output.asset;
         let counts = &fixture["counts"];
         let implicit_materials: BTreeSet<_> = asset
-            .draws
+            .draws()
             .iter()
             .filter_map(|draw| {
                 if let baozi::MaterialAssignment::ImplicitDefault(index) = draw.material {
@@ -58,7 +58,7 @@ fn upstream_models_match_source_counts_and_converted_mesh_bounds() -> Result<()>
         for (key, actual) in [
             ("nodes", asset.nodes.len()),
             ("meshes", asset.mesh_count),
-            ("primitives", asset.draws.len()),
+            ("primitives", asset.draws().len()),
             ("mesh_instances", asset.instances.len()),
             ("skins", asset.skins.len()),
             ("animations", asset.animations.len()),
@@ -77,7 +77,7 @@ fn upstream_models_match_source_counts_and_converted_mesh_bounds() -> Result<()>
         }
         assert!(output.import_evidence.loss_evidence().is_empty(), "{name}");
         for (draw, expected) in asset
-            .draws
+            .draws()
             .iter()
             .zip(fixture["primitives"].as_array().unwrap())
         {
@@ -144,10 +144,10 @@ fn texture_bytes_material_binding_uvs_and_reflected_winding_survive_scene_drop()
     assert_eq!(asset.textures[binding.texture].image, 0);
     assert_eq!(binding.uv_set, 0);
     let uv_set = u32::from(binding.uv_set);
-    let uvs = asset.draws[0]
+    let uvs = asset.draws()[0]
         .uv_stream(uv_set)
         .ok_or("missing bound UV set")?;
-    assert_eq!(uvs.values.len(), asset.draws[0].vertices.len());
+    assert_eq!(uvs.values.len(), asset.draws()[0].vertices.len());
     let standard = process_file(
         &fixtures(),
         &model("BoxTextured"),
@@ -156,8 +156,8 @@ fn texture_bytes_material_binding_uvs_and_reflected_winding_survive_scene_drop()
             ..Options::default()
         },
     )?;
-    let before = &standard.asset.draws[0];
-    let after = &asset.draws[0];
+    let before = &standard.asset.draws()[0];
+    let after = &asset.draws()[0];
     let before_uvs = &before
         .uv_stream(uv_set)
         .ok_or("missing source UV set")?
@@ -230,12 +230,12 @@ fn skeletal_animation_keeps_all_influences_joint_bindings_and_keys() -> Result<(
         asset.nodes[asset.instances[0].node].name.as_deref(),
         Some("Cylinder")
     );
-    let row = asset.draws[0]
+    let row = asset.draws()[0]
         .influences
         .as_ref()
         .ok_or("missing influences")?;
-    assert_eq!(asset.draws[0].vertices.len(), 160);
-    assert_eq!(asset.draws[0].indices.len(), 564);
+    assert_eq!(asset.draws()[0].vertices.len(), 160);
+    assert_eq!(asset.draws()[0].indices.len(), 564);
     assert_eq!(row.offsets.len(), 161);
     assert_eq!(row.joints.len(), 640);
     assert_eq!(row.weights.len(), 640);
@@ -339,7 +339,7 @@ fn skeletal_animation_keeps_all_influences_joint_bindings_and_keys() -> Result<(
 fn morph_streams_and_weight_animation_remain_app_owned() -> Result<()> {
     let output = process_file(&fixtures(), &model("AnimatedMorphCube"), Options::default())?;
     let asset = output.asset;
-    let draw = &asset.draws[0];
+    let draw = &asset.draws()[0];
     assert_eq!((draw.vertices.len(), draw.indices.len()), (24, 36));
     assert!(draw.vertices.iter().all(|v| v.tangent.is_some()));
     assert_eq!(draw.morphs.len(), 6);
@@ -403,16 +403,16 @@ fn unchanged_morph_primitives_keep_source_json_after_edits_and_scene_drop() -> R
         // process_file has destroyed every Scene before returning these owned values.
         let asset = output.asset;
         assert_eq!(asset.vertex_count(), 30);
-        assert_eq!(asset.draws.len(), 2);
-        assert_eq!(asset.draws[0].vertices.len(), 21);
-        assert_eq!(asset.draws[0].indices.len(), 72);
-        assert_eq!(asset.draws[1].vertices.len(), 9);
-        assert_eq!(asset.draws[1].indices.len(), 24);
+        assert_eq!(asset.draws().len(), 2);
+        assert_eq!(asset.draws()[0].vertices.len(), 21);
+        assert_eq!(asset.draws()[0].indices.len(), 72);
+        assert_eq!(asset.draws()[1].vertices.len(), 9);
+        assert_eq!(asset.draws()[1].indices.len(), 24);
         assert_eq!(asset.materials.len(), 2);
-        assert_ne!(asset.draws[0].material, asset.draws[1].material);
+        assert_ne!(asset.draws()[0].material, asset.draws()[1].material);
         assert_eq!(asset.mesh_morph_weights[asset.instances[0].mesh], [0.5]);
         assert!(asset.instances[0].morph_weights.is_none());
-        for draw in &asset.draws {
+        for draw in asset.draws() {
             let delta = draw
                 .morphs
                 .iter()
@@ -555,12 +555,12 @@ fn polygon_selection_uses_one_geometry_publication_before_space_conversion() -> 
             ..Options::default()
         },
     )?;
-    assert_eq!(output.asset.draws.len(), 2);
+    assert_eq!(output.asset.draws().len(), 2);
     assert_eq!(output.asset.vertex_count(), 8);
     assert!(
         output
             .asset
-            .draws
+            .draws()
             .iter()
             .all(|d| d.vertices.len() == 4 && d.indices.len() == 6)
     );
@@ -608,7 +608,7 @@ fn missing_normals_follow_the_declared_source_and_target_fronts() -> Result<()> 
                     ..Options::default()
                 },
             )?;
-            let draw = &output.asset.draws[0];
+            let draw = &output.asset.draws()[0];
             assert!(
                 draw.vertices
                     .iter()
@@ -671,10 +671,10 @@ fn unknown_missing_normal_rule_is_recoverable_and_requires_a_named_intent() -> R
             },
         )?
         .asset;
-        assert_eq!(asset.draws[0].indices, [0, 1, 2]);
-        assert_eq!(asset.draws[0].vertices.len(), 3);
+        assert_eq!(asset.draws()[0].indices, [0, 1, 2]);
+        assert_eq!(asset.draws()[0].vertices.len(), 3);
         assert!(
-            asset.draws[0]
+            asset.draws()[0]
                 .vertices
                 .iter()
                 .all(|v| v.normal.is_some() == (normal_intent != NormalIntent::Preserve))

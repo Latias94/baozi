@@ -53,7 +53,7 @@ impl Drop for TempRoot {
     }
 }
 
-fn assert_triangle(report: &ImportReport) {
+fn assert_triangle(report: &ImportReport, expected_indices: Option<&[u32]>) {
     let scene = report.scene();
     assert_eq!(scene.mesh_count(), 1);
     assert_eq!(scene.primitive_count(), 1);
@@ -62,7 +62,7 @@ fn assert_triangle(report: &ImportReport) {
     assert_eq!(primitive.topology(), TopologyKind::TriangleList);
     assert_eq!(primitive.vertex_count(), 3);
     assert_eq!(primitive.face_count(), 1);
-    assert_eq!(primitive.indices(), Some([0, 1, 2].as_slice()));
+    assert_eq!(primitive.indices(), expected_indices);
     let AttributeData::DenseF32 { lanes: 3, values } =
         primitive.positions().expect("native positions").data()
     else {
@@ -85,7 +85,7 @@ fn facade_reads_stl_through_native_asset_io() {
 
     assert_eq!(report.source(), &source);
     assert_eq!(report.format().id().as_str(), "org.baozi.stl");
-    assert_triangle(&report);
+    assert_triangle(&report, None);
     assert!(report.diagnostics().is_empty());
 }
 
@@ -103,7 +103,7 @@ fn facade_reads_obj_through_native_asset_io() {
 
     assert_eq!(report.source(), &source);
     assert_eq!(report.format().id().as_str(), "org.baozi.obj");
-    assert_triangle(&report);
+    assert_triangle(&report, Some([0, 1, 2].as_slice()));
     assert!(report.diagnostics().is_empty());
 }
 
@@ -143,7 +143,7 @@ fn facade_reads_obj_sidecars_relative_to_their_native_owner() {
     assert_eq!(report.source(), &source);
     assert_eq!(report.format().id().as_str(), "org.baozi.obj");
     assert!(report.diagnostics().is_empty());
-    assert_triangle(&report);
+    assert_triangle(&report, Some([0, 1, 2].as_slice()));
     let scene = report.scene();
     assert_eq!(scene.material_count(), 1);
     assert_eq!(scene.image_count(), 1);

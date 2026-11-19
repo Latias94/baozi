@@ -8,7 +8,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use baozi_io::{AssetIo, AssetOpenWorkError, AssetPath, OpenedAsset};
+use baozi_io::{AssetIo, AssetPath, OpenedAsset};
 
 use crate::error::{ScopeAbortCause, TrustedExtensionBoundary};
 use crate::format::discard_untrusted_panic_payload;
@@ -37,26 +37,10 @@ pub(crate) enum AssetOpenContext {
 }
 
 impl AssetOpenContext {
-    const fn bound_panic_code(self) -> &'static str {
-        match self {
-            Self::Primary => "primary-open-work-panicked",
-            Self::Dependency => "asset-open-work-panicked",
-        }
-    }
-
     const fn open_panic_code(self) -> &'static str {
         match self {
             Self::Primary => "primary-open-panicked",
             Self::Dependency => "asset-open-panicked",
-        }
-    }
-
-    const fn bound_error_code(self, cause: AssetOpenWorkError) -> &'static str {
-        match (self, cause) {
-            (Self::Primary, AssetOpenWorkError::Unbounded) => "primary-open-work-unbounded",
-            (Self::Primary, AssetOpenWorkError::Overflow) => "primary-open-work-overflow",
-            (Self::Dependency, AssetOpenWorkError::Unbounded) => "asset-open-work-unbounded",
-            (Self::Dependency, AssetOpenWorkError::Overflow) => "asset-open-work-overflow",
         }
     }
 }
@@ -115,26 +99,17 @@ impl Drop for OpenedAssetOwner {
 }
 
 /// The caller owns identity checking and the separate attempted/successful-open counters.
-/// Only a cache miss enters this function. The bound and open use the same borrowed backend/path;
-/// no admission authority, lifetime token, or completion callback escapes into the backend.
+/// Only a cache miss enters this function. One action observes the backend call; it does not
+/// price its internal path resolution. Open count, authority, path and byte limits remain separate.
 pub(crate) fn open_asset(
     exec: &mut ImportRootExecution<'_, '_>,
     io: &dyn AssetIo,
     path: &AssetPath,
     context: AssetOpenContext,
 ) -> Result<OpenedAssetOwner, ScopeAbortCause> {
-    let bound = catch_unwind(AssertUnwindSafe(|| io.open_work_bound(path)))
-        .map_err(|payload| {
-            discard_untrusted_panic_payload(payload);
-            extension_failure(context.bound_panic_code())
-        })?
-        .map_err(|cause| extension_failure(context.bound_error_code(cause)))?
-        .get();
-
-    // Admission polls control again after the pure bound query, before any opaque backend IO.
     let group = [ImportDimension::WorkUnits];
     let opened = exec
-        .run_fallible_action(group, [bound], || {
+        .run_fallible_action(group, [1], || {
             // Install cleanup ownership before work completion or any later fallible check.
             let opened = catch_unwind(AssertUnwindSafe(|| {
                 io.open(path).map(OpenedAssetOwner::new)

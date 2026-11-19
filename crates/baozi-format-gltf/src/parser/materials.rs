@@ -545,7 +545,7 @@ fn map_alpha_mode(
     match material.alpha_mode {
         crate::document::AlphaMode::Opaque => Ok(AlphaMode::Opaque),
         crate::document::AlphaMode::Mask => AlphaMode::mask(material.alpha_cutoff.unwrap_or(0.5))
-            .map_err(|_| gltf_parse_error("glTF alpha cutoff is outside canonical bounds")),
+            .map_err(|_| gltf_parse_error("glTF alpha cutoff must be finite and nonnegative")),
         crate::document::AlphaMode::Blend => Ok(AlphaMode::Blend),
     }
 }

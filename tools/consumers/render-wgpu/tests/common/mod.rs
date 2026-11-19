@@ -19,20 +19,28 @@ pub fn asset(vertices: usize) -> ApplicationAsset {
     while indices.len() % 3 != 0 {
         indices.push(0);
     }
-    ApplicationAsset {
-        mesh_count: 1,
-        mesh_morph_weights: vec![vec![]],
-        roots: vec![0],
-        nodes: vec![Node {
-            name: None,
-            transform: AuthoredTransform::identity_trs(),
-            children: vec![],
-            camera: None,
-            light: None,
-        }],
-        cameras: vec![],
-        lights: vec![],
-        draws: vec![DrawBuffer {
+    let mut asset = ApplicationAsset::empty(
+        1,
+        SceneSpaceRef {
+            handedness: Handedness::Right,
+            up_axis: Axis::PositiveY,
+            front_axis: Axis::NegativeZ,
+            unit_scale_to_meters: Some(1.0),
+            front_face_winding: FrontFaceWinding::CounterClockwise,
+            uv_origin: UvOrigin::UpperLeft,
+        },
+    )
+    .unwrap();
+    asset.roots = vec![0];
+    asset.nodes = vec![Node {
+        name: None,
+        transform: AuthoredTransform::identity_trs(),
+        children: vec![],
+        camera: None,
+        light: None,
+    }];
+    asset
+        .replace_draws(vec![DrawBuffer {
             mesh: 0,
             primitive: 0,
             material: MaterialAssignment::Authored(0),
@@ -43,48 +51,35 @@ pub fn asset(vertices: usize) -> ApplicationAsset {
             tangent_conventions: None,
             influences: None,
             morphs: vec![],
-        }],
-        instances: vec![Instance {
-            node: 0,
-            mesh: 0,
-            skin: None,
-            morph_weights: None,
-        }],
-        skins: vec![],
-        animations: vec![],
-        materials: vec![Material {
-            name: None,
-            shading_model: ShadingModel::Unlit,
-            alpha_mode: AlphaMode::Opaque,
-            double_sided: false,
-            factors: MaterialFactors::empty().with_pbr_metallic_roughness(Some(
-                PbrMetallicRoughnessFactors::try_new(
-                    Color {
-                        r: 0.25,
-                        g: 0.5,
-                        b: 0.75,
-                        a: 1.0,
-                    },
-                    0.0,
-                    1.0,
-                )
-                .unwrap(),
-            )),
-            bindings: vec![],
-        }],
-        textures: vec![],
-        samplers: vec![],
-        images: vec![],
-        space: SceneSpaceRef {
-            handedness: Handedness::Right,
-            up_axis: Axis::PositiveY,
-            front_axis: Axis::NegativeZ,
-            unit_scale_to_meters: Some(1.0),
-            front_face_winding: FrontFaceWinding::CounterClockwise,
-            uv_origin: UvOrigin::UpperLeft,
-        },
-        source_json_metadata: vec![],
-    }
+        }])
+        .unwrap();
+    asset.instances = vec![Instance {
+        node: 0,
+        mesh: 0,
+        skin: None,
+        morph_weights: None,
+    }];
+    asset.materials = vec![Material {
+        name: None,
+        shading_model: ShadingModel::Unlit,
+        alpha_mode: AlphaMode::Opaque,
+        double_sided: false,
+        factors: MaterialFactors::empty().with_pbr_metallic_roughness(Some(
+            PbrMetallicRoughnessFactors::try_new(
+                Color {
+                    r: 0.25,
+                    g: 0.5,
+                    b: 0.75,
+                    a: 1.0,
+                },
+                0.0,
+                1.0,
+            )
+            .unwrap(),
+        )),
+        bindings: vec![],
+    }];
+    asset
 }
 pub fn evaluated(asset: &ApplicationAsset) -> EvaluatedAsset {
     evaluate(
