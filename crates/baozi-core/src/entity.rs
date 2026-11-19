@@ -293,26 +293,26 @@ pub enum AuthoredTransformError {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PerspectiveProjection {
     axes: crate::LocalAxes,
-    vertical_fov_radians: f32,
-    aspect_ratio: Option<f32>,
-    near: f32,
-    far: Option<f32>,
+    vertical_fov_radians: f64,
+    aspect_ratio: Option<f64>,
+    near: f64,
+    far: Option<f64>,
 }
 
 impl PerspectiveProjection {
     pub const fn axes(self) -> crate::LocalAxes {
         self.axes
     }
-    pub const fn vertical_fov_radians(self) -> f32 {
+    pub const fn vertical_fov_radians(self) -> f64 {
         self.vertical_fov_radians
     }
-    pub const fn aspect_ratio(self) -> Option<f32> {
+    pub const fn aspect_ratio(self) -> Option<f64> {
         self.aspect_ratio
     }
-    pub const fn near(self) -> f32 {
+    pub const fn near(self) -> f64 {
         self.near
     }
-    pub const fn far(self) -> Option<f32> {
+    pub const fn far(self) -> Option<f64> {
         self.far
     }
 }
@@ -321,31 +321,31 @@ impl PerspectiveProjection {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrthographicProjection {
     axes: crate::LocalAxes,
-    horizontal_magnification: f32,
-    vertical_magnification: f32,
-    near: f32,
-    far: f32,
+    horizontal_magnification: f64,
+    vertical_magnification: f64,
+    near: f64,
+    far: f64,
 }
 
 impl OrthographicProjection {
     pub const fn axes(self) -> crate::LocalAxes {
         self.axes
     }
-    pub const fn horizontal_magnification(self) -> f32 {
+    pub const fn horizontal_magnification(self) -> f64 {
         self.horizontal_magnification
     }
-    pub const fn vertical_magnification(self) -> f32 {
+    pub const fn vertical_magnification(self) -> f64 {
         self.vertical_magnification
     }
-    pub const fn near(self) -> f32 {
+    pub const fn near(self) -> f64 {
         self.near
     }
-    pub const fn far(self) -> f32 {
+    pub const fn far(self) -> f64 {
         self.far
     }
 }
 
-/// One complete projection value. Match its variant to read parameters together with their frame.
+/// One complete F64 projection value. Match its variant to read parameters and their frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CameraProjection {
     Perspective(PerspectiveProjection),
@@ -355,21 +355,21 @@ pub enum CameraProjection {
 impl CameraProjection {
     pub fn perspective(
         axes: crate::LocalAxes,
-        vertical_fov_radians: f32,
-        aspect_ratio: Option<f32>,
-        near: f32,
-        far: Option<f32>,
+        vertical_fov_radians: f64,
+        aspect_ratio: Option<f64>,
+        near: f64,
+        far: Option<f64>,
     ) -> Result<Self, CameraProjectionError> {
-        if !vertical_fov_radians.is_finite()
-            || vertical_fov_radians <= 0.0
-            || vertical_fov_radians >= std::f32::consts::PI
-        {
+        if !vertical_fov_radians.is_finite() || vertical_fov_radians <= 0.0 {
             return Err(CameraProjectionError::VerticalFieldOfView);
         }
         if aspect_ratio.is_some_and(|value| !value.is_finite() || value <= 0.0) {
             return Err(CameraProjectionError::AspectRatio);
         }
         validate_perspective_depth_range(near, far)?;
+        if vertical_fov_radians >= std::f64::consts::PI {
+            return Err(CameraProjectionError::VerticalFieldOfViewTooWide);
+        }
         Ok(Self::Perspective(PerspectiveProjection {
             axes,
             vertical_fov_radians,
@@ -381,10 +381,10 @@ impl CameraProjection {
 
     pub fn orthographic(
         axes: crate::LocalAxes,
-        horizontal_magnification: f32,
-        vertical_magnification: f32,
-        near: f32,
-        far: f32,
+        horizontal_magnification: f64,
+        vertical_magnification: f64,
+        near: f64,
+        far: f64,
     ) -> Result<Self, CameraProjectionError> {
         if !horizontal_magnification.is_finite() || horizontal_magnification <= 0.0 {
             return Err(CameraProjectionError::HorizontalMagnification);
@@ -397,7 +397,7 @@ impl CameraProjection {
             axes,
             horizontal_magnification,
             vertical_magnification,
-            near: canonical_positive_zero(near),
+            near: if near == 0.0 { 0.0 } else { near },
             far,
         }))
     }
@@ -411,8 +411,8 @@ impl CameraProjection {
 }
 
 fn validate_perspective_depth_range(
-    near: f32,
-    far: Option<f32>,
+    near: f64,
+    far: Option<f64>,
 ) -> Result<(), CameraProjectionError> {
     if !near.is_finite() || near <= 0.0 {
         return Err(CameraProjectionError::NearPlane);
@@ -423,7 +423,7 @@ fn validate_perspective_depth_range(
     Ok(())
 }
 
-fn validate_orthographic_depth_range(near: f32, far: f32) -> Result<(), CameraProjectionError> {
+fn validate_orthographic_depth_range(near: f64, far: f64) -> Result<(), CameraProjectionError> {
     if !near.is_finite() || near < 0.0 {
         return Err(CameraProjectionError::NearPlane);
     }
@@ -436,8 +436,10 @@ fn validate_orthographic_depth_range(near: f32, far: f32) -> Result<(), CameraPr
 /// Why camera projection parameters were rejected.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum CameraProjectionError {
-    #[error("camera vertical field of view must be finite and in (0, pi)")]
+    #[error("camera vertical field of view must be finite and positive")]
     VerticalFieldOfView,
+    #[error("camera vertical field of view must be less than pi for perspective projection")]
+    VerticalFieldOfViewTooWide,
     #[error("camera aspect ratio must be finite and positive when present")]
     AspectRatio,
     #[error("camera horizontal magnification must be finite and positive")]

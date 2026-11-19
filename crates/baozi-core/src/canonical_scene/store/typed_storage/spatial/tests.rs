@@ -86,14 +86,14 @@ fn storage() -> SpatialStorage {
     SpatialStorage {
         space: SceneSpace::STANDARD_TARGET,
         cameras: vec![
-            CameraProjection::perspective(LocalAxes::STANDARD, 1.0, None, f32::from_bits(1), None)
+            CameraProjection::perspective(LocalAxes::STANDARD, 1.0, None, f64::from_bits(1), None)
                 .unwrap(),
             CameraProjection::orthographic(
                 LocalAxes::STANDARD,
-                f32::from_bits(1),
-                f32::MAX,
+                f64::from_bits(1),
+                f64::MAX,
                 -0.0,
-                f32::MAX,
+                f64::MAX,
             )
             .unwrap(),
         ],
@@ -172,9 +172,9 @@ fn measured_definitions_have_no_placement_input_or_scratch_and_keep_exact_work()
     assert_eq!(projection.horizontal_magnification().to_bits(), 1);
     assert_eq!(
         projection.vertical_magnification().to_bits(),
-        f32::MAX.to_bits()
+        f64::MAX.to_bits()
     );
-    assert_eq!(projection.far().to_bits(), f32::MAX.to_bits());
+    assert_eq!(projection.far().to_bits(), f64::MAX.to_bits());
     assert_eq!(actual.lights[1].kind().range().unwrap().to_bits(), 1);
     assert_eq!(actual.lights[1].emission().intensity().to_bits(), 1);
     assert_eq!(

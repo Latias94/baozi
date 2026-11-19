@@ -207,7 +207,7 @@ fn assert_light_parameters(asset: &ApplicationAsset, range: f32) {
     }
 }
 
-fn assert_cameras(asset: &ApplicationAsset, scale: f32) -> Result<()> {
+fn assert_cameras(asset: &ApplicationAsset, scale: f64) -> Result<()> {
     let CameraProjection::Perspective(perspective) = asset.cameras[0].projection else {
         return Err("expected perspective camera".into());
     };
@@ -220,7 +220,7 @@ fn assert_cameras(asset: &ApplicationAsset, scale: f32) -> Result<()> {
     };
     assert_eq!(orthographic.horizontal_magnification(), 2.0 * scale);
     assert_eq!(orthographic.vertical_magnification(), 3.0 * scale);
-    assert_eq!(orthographic.near().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(orthographic.near().to_bits(), 0.0_f64.to_bits());
     assert_eq!(orthographic.far(), 32.0 * scale);
     Ok(())
 }

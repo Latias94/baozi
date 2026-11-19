@@ -28,10 +28,10 @@ pub fn verify(expected: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(projection.axes(), baozi::LocalAxes::STANDARD);
     assert_eq!(
         projection.vertical_fov_radians().to_bits(),
-        1.0_f32.to_bits()
+        1.0_f64.to_bits()
     );
     assert_eq!(projection.aspect_ratio(), None);
-    assert_eq!(projection.near().to_bits(), 0.1_f32.to_bits());
+    assert_eq!(projection.near().to_bits(), 0.1_f64.to_bits());
     assert_eq!(projection.far(), None);
     assert_eq!(
         baozi::LightKind::directional().category(),

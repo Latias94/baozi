@@ -114,31 +114,38 @@ pub fn camera(
     let mut p = [[0.0; 4]; 4];
     match projection {
         CameraProjection::Perspective(v) => {
-            let near = f64::from(v.near());
-            let f = 1.0 / (f64::from(v.vertical_fov_radians()) * 0.5).tan();
+            let near = v.near();
+            let f = 1.0 / (v.vertical_fov_radians() * 0.5).tan();
             let aspect = v
                 .aspect_ratio()
-                .map(f64::from)
                 .unwrap_or(f64::from(width) / f64::from(height));
             p[0][0] = f / aspect;
+            if p[0][0] == 0.0 {
+                return Err(Error::InvalidAsset(
+                    "perspective horizontal scale underflow",
+                ));
+            }
             p[1][1] = f;
             p[2][3] = -1.0;
             if let Some(far) = v.far() {
-                let far = f64::from(far);
-                p[2][2] = far / (near - far);
-                p[3][2] = far * near / (near - far);
+                let depth_scale = far / (near - far);
+                p[2][2] = depth_scale;
+                p[3][2] = near * depth_scale;
             } else {
                 p[2][2] = -1.0;
                 p[3][2] = -near;
             }
         }
         CameraProjection::Orthographic(v) => {
-            let near = f64::from(v.near());
-            let far = f64::from(v.far());
-            p[0][0] = 1.0 / f64::from(v.horizontal_magnification());
-            p[1][1] = 1.0 / f64::from(v.vertical_magnification());
-            p[2][2] = 1.0 / (near - far);
-            p[3][2] = near / (near - far);
+            let near = v.near();
+            let depth_span = near - v.far();
+            p[0][0] = 1.0 / v.horizontal_magnification();
+            p[1][1] = 1.0 / v.vertical_magnification();
+            p[2][2] = 1.0 / depth_span;
+            p[3][2] = near / depth_span;
+            if near > 0.0 && p[3][2] == 0.0 {
+                return Err(Error::InvalidAsset("orthographic depth offset underflow"));
+            }
             p[3][3] = 1.0;
         }
     }

@@ -504,18 +504,23 @@ impl SpaceConversion {
         round_component(f64::from(value) * self.unit_ratio, value != 0.0)
     }
 
+    /// Scales one Scene-unit distance at the retained F64 width.
+    pub(crate) fn length_f64(&self, value: f64) -> Result<f64, NumericConversionError> {
+        let scaled = value * self.unit_ratio;
+        if !scaled.is_finite() {
+            return Err(NumericConversionError::NonFiniteOutput);
+        }
+        if value != 0.0 && scaled == 0.0 {
+            return Err(NumericConversionError::UnderflowToZero);
+        }
+        Ok(scaled)
+    }
+
     /// Applies sQ at the retained F64 width, without projecting through F32.
     pub(crate) fn point_f64(&self, value: [f64; 3]) -> Result<[f64; 3], NumericConversionError> {
         let mut output = self.direction_f64(value)?;
         for component in &mut output {
-            let scaled = *component * self.unit_ratio;
-            if !scaled.is_finite() {
-                return Err(NumericConversionError::NonFiniteOutput);
-            }
-            if *component != 0.0 && scaled == 0.0 {
-                return Err(NumericConversionError::UnderflowToZero);
-            }
-            *component = scaled;
+            *component = self.length_f64(*component)?;
         }
         Ok(output)
     }

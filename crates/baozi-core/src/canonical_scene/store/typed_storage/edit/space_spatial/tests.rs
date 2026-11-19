@@ -132,8 +132,8 @@ fn fixture() -> SpatialStorage {
         cameras: vec![
             CameraProjection::perspective(
                 LocalAxes::STANDARD,
-                f32::from_bits(0x3f90_0001),
-                Some(f32::from_bits(0x3fe0_0001)),
+                f64::from_bits(0x3ff2_0000_0000_0001),
+                Some(f64::from_bits(0x3ffc_0000_0000_0001)),
                 0.125,
                 Some(128.0),
             )
@@ -190,8 +190,14 @@ fn reflection_permutation_and_units_convert_complete_definitions_in_source_order
         panic!("perspective source row");
     };
     assert_eq!(first.axes(), reflected_standard_axes());
-    assert_eq!(first.vertical_fov_radians().to_bits(), 0x3f90_0001);
-    assert_eq!(first.aspect_ratio().map(f32::to_bits), Some(0x3fe0_0001));
+    assert_eq!(
+        first.vertical_fov_radians().to_bits(),
+        0x3ff2_0000_0000_0001
+    );
+    assert_eq!(
+        first.aspect_ratio().map(f64::to_bits),
+        Some(0x3ffc_0000_0000_0001)
+    );
     assert_eq!((first.near(), first.far()), (0.25, Some(256.0)));
     let CameraProjection::Perspective(second) = actual.cameras[1] else {
         panic!("unbounded perspective source row");
@@ -297,11 +303,11 @@ fn all_48_intrinsic_frames_round_trip_reflections_without_rebuilding_a_missing_a
 
 #[test]
 fn optional_camera_fields_and_unscaled_angles_keep_their_exact_bits() {
-    for aspect in [None, Some(f32::MAX)] {
+    for aspect in [None, Some(f64::MAX)] {
         for far in [None, Some(4.0)] {
             let source = CameraProjection::perspective(
                 LocalAxes::STANDARD,
-                f32::from_bits(1),
+                f64::from_bits(1),
                 aspect,
                 1.0,
                 far,
@@ -313,8 +319,8 @@ fn optional_camera_fields_and_unscaled_angles_keep_their_exact_bits() {
             };
             assert_eq!(actual.vertical_fov_radians().to_bits(), 1);
             assert_eq!(
-                actual.aspect_ratio().map(f32::to_bits),
-                aspect.map(f32::to_bits)
+                actual.aspect_ratio().map(f64::to_bits),
+                aspect.map(f64::to_bits)
             );
             assert_eq!(actual.near(), 2.0);
             assert_eq!(actual.far(), far.map(|far| far * 2.0));
@@ -324,7 +330,7 @@ fn optional_camera_fields_and_unscaled_angles_keep_their_exact_bits() {
 
 #[test]
 fn camera_numeric_failures_identify_the_row_and_precede_materialization() {
-    let tiny = f32::from_bits(1);
+    let tiny = f64::from_bits(1);
     for (camera, conversion, expected) in [
         (
             CameraProjection::perspective(LocalAxes::STANDARD, 1.0, None, tiny, None).unwrap(),
@@ -332,12 +338,12 @@ fn camera_numeric_failures_identify_the_row_and_precede_materialization() {
             NumericConversionError::UnderflowToZero,
         ),
         (
-            CameraProjection::perspective(LocalAxes::STANDARD, 1.0, None, f32::MAX, None).unwrap(),
+            CameraProjection::perspective(LocalAxes::STANDARD, 1.0, None, f64::MAX, None).unwrap(),
             units(0.5),
             NumericConversionError::NonFiniteOutput,
         ),
         (
-            CameraProjection::perspective(LocalAxes::STANDARD, 1.0, None, 1.0, Some(f32::MAX))
+            CameraProjection::perspective(LocalAxes::STANDARD, 1.0, None, 1.0, Some(f64::MAX))
                 .unwrap(),
             units(0.5),
             NumericConversionError::NonFiniteOutput,
@@ -363,17 +369,17 @@ fn camera_numeric_failures_identify_the_row_and_precede_materialization() {
             NumericConversionError::UnderflowToZero,
         ),
         (
-            CameraProjection::orthographic(LocalAxes::STANDARD, f32::MAX, 1.0, 0.0, 4.0).unwrap(),
+            CameraProjection::orthographic(LocalAxes::STANDARD, f64::MAX, 1.0, 0.0, 4.0).unwrap(),
             units(0.5),
             NumericConversionError::NonFiniteOutput,
         ),
         (
-            CameraProjection::orthographic(LocalAxes::STANDARD, 1.0, f32::MAX, 0.0, 4.0).unwrap(),
+            CameraProjection::orthographic(LocalAxes::STANDARD, 1.0, f64::MAX, 0.0, 4.0).unwrap(),
             units(0.5),
             NumericConversionError::NonFiniteOutput,
         ),
         (
-            CameraProjection::orthographic(LocalAxes::STANDARD, 1.0, 1.0, 0.0, f32::MAX).unwrap(),
+            CameraProjection::orthographic(LocalAxes::STANDARD, 1.0, 1.0, 0.0, f64::MAX).unwrap(),
             units(0.5),
             NumericConversionError::NonFiniteOutput,
         ),
@@ -393,10 +399,10 @@ fn camera_numeric_failures_identify_the_row_and_precede_materialization() {
 }
 
 #[test]
-fn nonzero_planes_that_round_to_the_same_f32_are_rejected_as_projection_errors() {
-    // Halving adjacent values at the normal/subnormal boundary rounds both to 0x00400000.
-    let near = f32::MIN_POSITIVE;
-    let far = f32::from_bits(near.to_bits() + 1);
+fn nonzero_planes_that_round_to_the_same_f64_are_rejected_as_projection_errors() {
+    // Halving adjacent values at the normal/subnormal boundary yields the same nonzero depth.
+    let near = f64::MIN_POSITIVE;
+    let far = f64::from_bits(near.to_bits() + 1);
     for camera in [
         CameraProjection::perspective(LocalAxes::STANDARD, 1.0, None, near, Some(far)).unwrap(),
         CameraProjection::orthographic(LocalAxes::STANDARD, 1.0, 2.0, near, far).unwrap(),
@@ -418,7 +424,7 @@ fn nonzero_planes_that_round_to_the_same_f32_are_rejected_as_projection_errors()
     let CameraProjection::Perspective(actual) = actual.cameras[0] else {
         panic!("unbounded projection");
     };
-    assert_eq!(actual.near().to_bits(), 0x0040_0000);
+    assert_eq!(actual.near().to_bits(), 0x0008_0000_0000_0000);
     assert_eq!(actual.far(), None);
 }
 
@@ -427,10 +433,10 @@ fn orthographic_zero_near_and_representable_subnormal_extents_remain_valid() {
     let source = just_camera(
         CameraProjection::orthographic(
             LocalAxes::STANDARD,
-            f32::from_bits(2),
-            f32::from_bits(4),
+            f64::from_bits(2),
+            f64::from_bits(4),
             -0.0,
-            f32::from_bits(6),
+            f64::from_bits(6),
         )
         .unwrap(),
     );

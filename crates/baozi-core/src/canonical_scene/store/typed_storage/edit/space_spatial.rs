@@ -52,8 +52,7 @@ pub(in crate::canonical_scene::store) struct SpatialSpacePlan<'a> {
 }
 
 impl<'a> SpatialSpacePlan<'a> {
-    /// Check every converted source row before retained admission, including projection
-    /// constraints after the final f32 rounding.
+    /// Check converted source rows and the scaled camera depth order before retained admission.
     pub(in crate::canonical_scene::store) fn try_new<C: TypedStorageBuildControl>(
         source: &'a SpatialStorage,
         conversion: SpaceConversion,
@@ -179,7 +178,7 @@ fn convert_camera(
         .ok_or(CameraConversionError::Invariant)?;
     let length = |value| {
         conversion
-            .length(value)
+            .length_f64(value)
             .map_err(CameraConversionError::Numeric)
     };
     match source {

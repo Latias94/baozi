@@ -152,6 +152,14 @@ fn authored_rotations_preserve_finite_nonzero_source_bits_and_derive_effective_r
 
 #[test]
 fn camera_projection_rejects_invalid_frusta() {
+    let pi = std::f64::consts::PI;
+    assert!(
+        CameraProjection::perspective(LocalAxes::STANDARD, pi.next_down(), None, 0.1, None).is_ok()
+    );
+    assert_eq!(
+        CameraProjection::perspective(LocalAxes::STANDARD, pi, None, 0.1, None),
+        Err(CameraProjectionError::VerticalFieldOfViewTooWide)
+    );
     assert_eq!(
         CameraProjection::perspective(LocalAxes::STANDARD, 0.0, None, 0.1, None),
         Err(CameraProjectionError::VerticalFieldOfView)
@@ -170,7 +178,7 @@ fn camera_projection_rejects_invalid_frusta() {
     );
     assert!(CameraProjection::orthographic(LocalAxes::STANDARD, 1.0, 1.0, 0.0, 1.0).is_ok());
     assert_eq!(
-        CameraProjection::orthographic(LocalAxes::STANDARD, 1.0, 1.0, -f32::MIN_POSITIVE, 1.0),
+        CameraProjection::orthographic(LocalAxes::STANDARD, 1.0, 1.0, -f64::MIN_POSITIVE, 1.0),
         Err(CameraProjectionError::NearPlane)
     );
 }

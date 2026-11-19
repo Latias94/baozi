@@ -119,7 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             CameraInput::Explicit {
                 projection: CameraProjection::perspective(
                     LocalAxes::STANDARD,
-                    std::f32::consts::FRAC_PI_2,
+                    std::f64::consts::FRAC_PI_2,
                     None,
                     0.01,
                     None,

@@ -192,7 +192,7 @@ fn perspective_view_normalizes_a_component_scaled_world_delta() {
     let camera = CameraInput::Explicit {
         projection: CameraProjection::perspective(
             LocalAxes::STANDARD,
-            std::f32::consts::FRAC_PI_2,
+            std::f64::consts::FRAC_PI_2,
             Some(1.0),
             1e19,
             Some(2e20),

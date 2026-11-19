@@ -10,11 +10,12 @@ use crate::{
 };
 use baozi_import::authoring::{
     AttributeSemantic, AuthoredTransform, AuthoringRange, Axis, CameraLocalId, CameraProjection,
-    ExtensionMediaType, GeometryMeshInstanceAuthoring, GeometryTopologyAuthoring, ImageLocalId,
-    InfluenceAuthoring, LocalAxes, LogicalMeshLocalId, Mat4, MaterialAssignment, MaterialLocalId,
-    MipmapFilter, NodeAuthoringNode, NodeLocalId, NodeParent, Presence, Quat,
-    ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId, SamplerState, SkinLocalId,
-    TexelFilter, TextureAddressMode, TextureAuthoring, TextureLocalId, Vec3,
+    CameraProjectionError, ExtensionMediaType, GeometryMeshInstanceAuthoring,
+    GeometryTopologyAuthoring, ImageLocalId, InfluenceAuthoring, LocalAxes, LogicalMeshLocalId,
+    Mat4, MaterialAssignment, MaterialLocalId, MipmapFilter, NodeAuthoringNode, NodeLocalId,
+    NodeParent, Presence, Quat, ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId,
+    SamplerState, SkinLocalId, TexelFilter, TextureAddressMode, TextureAuthoring, TextureLocalId,
+    Vec3,
 };
 use baozi_import::{
     DiagnosticCode, DiagnosticSeverity, ImportWorkClass, MeteredString, MeteredVec, ParseContext,
@@ -3539,81 +3540,50 @@ fn build_cameras<'scope>(
         {
             continue;
         }
-        let projection = {
-            ctx.poll()?;
-            let value = match camera.projection() {
-                json::Projection::Orthographic {
-                    xmag,
-                    ymag,
-                    znear,
-                    zfar,
-                } => {
-                    if xmag == 0.0 || ymag == 0.0 || znear < 0.0 || zfar <= znear {
-                        return Err(gltf_parse_error(format_args!(
-                            "glTF camera {ordinal} orthographic projection is invalid"
-                        )));
-                    }
-                    let near = znear as f32;
-                    if znear > 0.0 && near == 0.0 {
-                        return Err(GltfFailure::unsupported(
-                            "camera-projection",
-                            format_args!(
-                                "glTF camera {ordinal}: positive orthographic znear rounds to zero in F32"
-                            ),
-                        )
-                        .into());
-                    }
-                    // Magnification signs reflect the image axes, independently of node placement.
-                    let axes = LocalAxes::try_new(
-                        if xmag < 0.0 {
-                            Axis::NegativeX
-                        } else {
-                            Axis::PositiveX
-                        },
-                        if ymag < 0.0 {
-                            Axis::NegativeY
-                        } else {
-                            Axis::PositiveY
-                        },
-                        Axis::NegativeZ,
-                    )
-                    .map_err(|_| GltfFailure::internal("glTF camera axes must be independent"))?;
-                    CameraProjection::orthographic(
-                        axes,
-                        xmag.abs() as f32,
-                        ymag.abs() as f32,
-                        near,
-                        zfar as f32,
-                    )
-                }
-                json::Projection::Perspective {
-                    yfov,
-                    aspect_ratio,
-                    znear,
-                    zfar,
-                } => {
-                    if yfov <= 0.0
-                        || aspect_ratio.is_some_and(|value| value <= 0.0)
-                        || znear <= 0.0
-                        || zfar.is_some_and(|value| value <= znear)
-                    {
-                        return Err(gltf_parse_error(format_args!(
-                            "glTF camera {ordinal} perspective projection is invalid"
-                        )));
-                    }
-                    CameraProjection::perspective(
-                        LocalAxes::STANDARD,
-                        yfov as f32,
-                        aspect_ratio.map(|value| value as f32),
-                        znear as f32,
-                        zfar.map(|value| value as f32),
-                    )
-                }
-            };
-            ctx.poll()?;
-            value
+        ctx.poll()?;
+        let projection = match camera.projection() {
+            json::Projection::Orthographic {
+                xmag,
+                ymag,
+                znear,
+                zfar,
+            } => {
+                // Magnification signs reflect the image axes, independently of node placement.
+                let axes = LocalAxes::try_new(
+                    if xmag < 0.0 {
+                        Axis::NegativeX
+                    } else {
+                        Axis::PositiveX
+                    },
+                    if ymag < 0.0 {
+                        Axis::NegativeY
+                    } else {
+                        Axis::PositiveY
+                    },
+                    Axis::NegativeZ,
+                )
+                .map_err(|_| GltfFailure::internal("glTF camera axes must be independent"))?;
+                CameraProjection::orthographic(axes, xmag.abs(), ymag.abs(), znear, zfar)
+            }
+            json::Projection::Perspective {
+                yfov,
+                aspect_ratio,
+                znear,
+                zfar,
+            } => {
+                CameraProjection::perspective(LocalAxes::STANDARD, yfov, aspect_ratio, znear, zfar)
+            }
+        };
+        if let Err(error) = projection
+            && error != CameraProjectionError::VerticalFieldOfViewTooWide
+        {
+            return Err(gltf_parse_error(format_args!(
+                "glTF camera {ordinal}: {error}"
+            )));
         }
-        .map_err(|error| {
+        // Invalid source parameters take precedence over this poll. Capability failures observe it.
+        ctx.poll()?;
+        let projection = projection.map_err(|error| {
             GltfFailure::unsupported(
                 "camera-projection",
                 format_args!("glTF camera {ordinal}: {error}"),

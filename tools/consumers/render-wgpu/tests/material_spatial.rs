@@ -3,7 +3,7 @@ use baozi::*;
 use baozi_asset_consumer::{Binding, Image, Sampler, Texture};
 use baozi_render_wgpu::{
     Control, Error,
-    device::{DeviceLimits, DevicePlan},
+    device::{DeviceLimits, DevicePlan, ScalarError},
     material::*,
     spatial::*,
 };
@@ -110,7 +110,7 @@ fn independent_numeric_brdf_emission_and_spatial_vectors() {
         CameraInput::Explicit {
             projection: CameraProjection::perspective(
                 LocalAxes::STANDARD,
-                std::f32::consts::FRAC_PI_2,
+                std::f64::consts::FRAC_PI_2,
                 Some(1.0),
                 1.0,
                 Some(10.0),
@@ -129,6 +129,68 @@ fn independent_numeric_brdf_emission_and_spatial_vectors() {
         camera_for_test(&asset, &evaluation, world),
         Err(Error::NonRigidSpatialPose { .. })
     ));
+}
+
+#[test]
+fn camera_projection_uses_the_f64_range_until_uniform_upload() {
+    let asset = common::asset(3);
+    let evaluation = common::evaluated(&asset);
+    let frame_for = |projection| {
+        camera(
+            &asset,
+            &evaluation,
+            CameraInput::Explicit {
+                projection,
+                world: IDENTITY,
+            },
+            64,
+            64,
+        )
+    };
+    let far = 1e308;
+    let projection =
+        CameraProjection::perspective(LocalAxes::STANDARD, 1.0, None, 10.0, Some(far)).unwrap();
+    let frame = frame_for(projection).unwrap();
+    assert_eq!(frame.view_projection[3][2], -10.0);
+    let near_clip = project(frame.view_projection, [0.0, 0.0, -10.0, 1.0]);
+    let far_clip = project(frame.view_projection, [0.0, 0.0, -far, 1.0]);
+    assert_eq!(near_clip, [0.0, 0.0, 0.0, 10.0]);
+    assert_eq!(far_clip, [0.0, 0.0, far, far]);
+
+    let projection =
+        CameraProjection::orthographic(LocalAxes::STANDARD, 1.0, 1.0, 1e-50, 10.0).unwrap();
+    let frame = frame_for(projection).unwrap();
+    assert!(matches!(
+        uniform_scalar(frame.view_projection[3][2], 14),
+        Err(Error::Scalar {
+            kind: ScalarError::Underflow,
+            ..
+        })
+    ));
+
+    for (projection, reason) in [
+        (
+            CameraProjection::perspective(
+                LocalAxes::STANDARD,
+                std::f64::consts::PI.next_down(),
+                Some(f64::MAX),
+                1.0,
+                None,
+            )
+            .unwrap(),
+            "perspective horizontal scale underflow",
+        ),
+        (
+            CameraProjection::orthographic(LocalAxes::STANDARD, 1.0, 1.0, f64::from_bits(1), 10.0)
+                .unwrap(),
+            "orthographic depth offset underflow",
+        ),
+    ] {
+        assert!(matches!(
+            frame_for(projection),
+            Err(Error::InvalidAsset(actual)) if actual == reason
+        ));
+    }
 }
 
 fn camera_for_test(

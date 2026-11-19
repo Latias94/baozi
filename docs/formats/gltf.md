@@ -126,11 +126,9 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
   weights are absent, and complete node weight overrides. Delta streams require the corresponding
   base semantic. Cardinality, finite values, ordered POSITION bounds, and morph-cell admission are
   checked before canonical publication; unsupported morph semantics are rejected explicitly.
-- Perspective and orthographic camera projection data.
-  Source declarations retain F64 through source-domain checks. A valid projection whose
-  positive values or distinct planes collapse in the current canonical F32 representation
-  returns `UnsupportedFeature` with subject `camera-projection`. Orthographic `znear` admits
-  authored zero and positive values that narrow to a positive F32 subnormal.
+- Perspective and orthographic camera projection data. The canonical projection retains the
+  decoded F64 parameters. Orthographic `znear` accepts positive values and canonicalizes
+  an authored zero to positive zero.
   [Khronos orthographic camera schema](https://github.com/KhronosGroup/glTF/blob/8e798b02d254cea97659a333cfcb20875b62bdd4/specification/2.0/schema/camera.orthographic.schema.json)
 - Typed `KHR_lights_punctual` directional, point and spot definitions, selected by node
   attachments. Shared definitions retain their source ordinals, names, exact extras and direct declaration
@@ -350,8 +348,8 @@ The glTF schema requires positive perspective `yfov` and only recommends a value
 canonical perspective projection supports `(0, pi)`. A selected, otherwise valid camera with
 `yfov >= pi`, such as `3.25`, returns `gltf.unsupported_feature` with the typed failure subject
 `camera-projection`. Zero orthographic magnification, nonpositive perspective `yfov` or aspect
-ratio, and invalid clipping ranges remain `gltf.invalid_document`. Omitted camera payloads retain
-the existing source-scope omission behavior.
+ratio, and invalid clipping ranges return `gltf.invalid_document` even when the FOV is too wide.
+Omitted cameras stay in source-scope evidence.
 
 These distinctions follow the [pinned Khronos camera contract](https://github.com/KhronosGroup/glTF/blob/59ecbdba704206bb656965ab4e202881806066f1/specification/2.0/Specification.adoc#cameras).
 Signed image axes use the existing reflection-capable intrinsic frame in

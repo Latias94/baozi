@@ -113,7 +113,7 @@ pub(super) fn write_spatial(
                 );
                 transcript.tagged_u8(TAG_PROJECTION, CAMERA_PERSPECTIVE)?;
                 preview.geometry_field_word(render, "projection", "perspective");
-                write_f32(
+                write_f64(
                     TAG_PRIMARY,
                     primary,
                     transcript,
@@ -122,7 +122,7 @@ pub(super) fn write_spatial(
                     render,
                     "vertical_fov",
                 )?;
-                write_optional_f32(
+                write_optional_f64(
                     TAG_SECONDARY,
                     secondary,
                     transcript,
@@ -131,7 +131,7 @@ pub(super) fn write_spatial(
                     render,
                     "aspect_ratio",
                 )?;
-                write_f32(
+                write_f64(
                     TAG_NEAR,
                     near,
                     transcript,
@@ -140,7 +140,7 @@ pub(super) fn write_spatial(
                     render,
                     "near_plane",
                 )?;
-                write_optional_f32(TAG_FAR, far, transcript, preview, work, render, "far_plane")?;
+                write_optional_f64(TAG_FAR, far, transcript, preview, work, render, "far_plane")?;
             }
             CameraProjection::Orthographic(parameters) => {
                 let (primary, secondary, near, far) = (
@@ -151,7 +151,7 @@ pub(super) fn write_spatial(
                 );
                 transcript.tagged_u8(TAG_PROJECTION, CAMERA_ORTHOGRAPHIC)?;
                 preview.geometry_field_word(render, "projection", "orthographic");
-                write_f32(
+                write_f64(
                     TAG_PRIMARY,
                     primary,
                     transcript,
@@ -160,7 +160,7 @@ pub(super) fn write_spatial(
                     render,
                     "horizontal_half_extent",
                 )?;
-                write_optional_f32(
+                write_optional_f64(
                     TAG_SECONDARY,
                     Some(secondary),
                     transcript,
@@ -169,7 +169,7 @@ pub(super) fn write_spatial(
                     render,
                     "vertical_half_extent",
                 )?;
-                write_f32(
+                write_f64(
                     TAG_NEAR,
                     near,
                     transcript,
@@ -178,7 +178,7 @@ pub(super) fn write_spatial(
                     render,
                     "near_plane",
                 )?;
-                write_optional_f32(
+                write_optional_f64(
                     TAG_FAR,
                     Some(far),
                     transcript,
@@ -368,7 +368,7 @@ fn write_scene_space(
     preview.push_str(axis_name(scene_space.front_axis()));
     preview.push_str(" unit_scale_to_meters_bits=");
     match scene_space.unit_scale_to_meters() {
-        Some(value) => push_hex_u64(preview, value.to_bits()),
+        Some(value) => preview.push_hex_u64(value.to_bits()),
         None => preview.push_str("absent"),
     }
     preview.push_str(" front_face_winding=");
@@ -376,6 +376,52 @@ fn write_scene_space(
     preview.push_str(" uv_origin=");
     preview.push_str(uv_origin_name(scene_space.uv_origin()));
     preview.push_str("\n");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_f64(
+    tag: u8,
+    value: f64,
+    transcript: &mut CanonicalDigestEncoder,
+    preview: &mut PreviewSink,
+    work: &mut SnapshotWorkMeter<'_>,
+    render: bool,
+    name: &'static str,
+) -> Result<(), NodeSceneSnapshotError> {
+    work.observe()?;
+    transcript.write_tag(tag)?;
+    transcript.tagged_u64(TAG_F64_BITS, value.to_bits())?;
+    preview.geometry_field_f64_bits(render, name, value);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_optional_f64(
+    tag: u8,
+    value: Option<f64>,
+    transcript: &mut CanonicalDigestEncoder,
+    preview: &mut PreviewSink,
+    work: &mut SnapshotWorkMeter<'_>,
+    render: bool,
+    name: &'static str,
+) -> Result<(), NodeSceneSnapshotError> {
+    work.observe()?;
+    transcript.write_tag(tag)?;
+    transcript.tagged_u8(
+        TAG_PRESENCE,
+        if value.is_some() {
+            PRESENCE_PRESENT
+        } else {
+            PRESENCE_ABSENT
+        },
+    )?;
+    if let Some(value) = value {
+        transcript.tagged_u64(TAG_F64_BITS, value.to_bits())?;
+        preview.geometry_field_f64_bits(render, name, value);
+    } else {
+        preview.geometry_field_word(render, name, "absent");
+    }
     Ok(())
 }
 
@@ -430,16 +476,6 @@ fn preview_f32_bits(preview: &mut PreviewSink, render: bool, name: &'static str,
         preview.geometry_field_word(true, name, "");
         preview.push_hex_u32(bits);
     }
-}
-
-fn push_hex_u64(preview: &mut PreviewSink, value: u64) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut bytes = *b"0x0000000000000000";
-    for index in 0..16 {
-        let shift = 60 - index * 4;
-        bytes[index + 2] = HEX[((value >> shift) & 0x0f) as usize];
-    }
-    preview.push_str(std::str::from_utf8(&bytes).unwrap_or(""));
 }
 
 const fn handedness_name(value: Handedness) -> &'static str {

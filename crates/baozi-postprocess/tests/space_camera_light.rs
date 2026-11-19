@@ -73,25 +73,25 @@ fn reflected_axes() -> LocalAxes {
 }
 
 fn cameras(fixture: Fixture) -> [CameraProjection; 2] {
-    let tiny = f32::from_bits(1);
-    let next_normal = f32::from_bits(f32::MIN_POSITIVE.to_bits() + 1);
+    let tiny = f64::from_bits(1);
+    let next_normal = f64::from_bits(f64::MIN_POSITIVE.to_bits() + 1);
     let (near, far) = match fixture {
-        Fixture::PerspectiveOverflow => (0.125, f32::MAX),
+        Fixture::PerspectiveOverflow => (0.125, f64::MAX),
         Fixture::PerspectiveUnderflow => (tiny, 64.0),
-        Fixture::PerspectiveCollapsed => (f32::MIN_POSITIVE, next_normal),
+        Fixture::PerspectiveCollapsed => (f64::MIN_POSITIVE, next_normal),
         _ => (0.125, 64.0),
     };
     let (horizontal, near_ortho, far_ortho) = match fixture {
-        Fixture::OrthographicOverflow => (f32::MAX, 0.0, 32.0),
+        Fixture::OrthographicOverflow => (f64::MAX, 0.0, 32.0),
         Fixture::OrthographicUnderflow => (tiny, 0.0, 32.0),
-        Fixture::OrthographicCollapsed => (2.0, f32::MIN_POSITIVE, next_normal),
+        Fixture::OrthographicCollapsed => (2.0, f64::MIN_POSITIVE, next_normal),
         _ => (2.0, 0.0, 32.0),
     };
     [
         CameraProjection::perspective(
             LocalAxes::STANDARD,
-            f32::from_bits(0x3f80_0001),
-            Some(f32::from_bits(0x3fc0_0001)),
+            f64::from_bits(0x3ff0_0000_0000_0001),
+            Some(f64::from_bits(0x3ff8_0000_0000_0001)),
             near,
             Some(far),
         )
@@ -352,33 +352,35 @@ fn assert_camera_bits(actual: CameraProjection, expected: CameraProjection) {
     assert_eq!(actual.axes(), expected.axes());
     match (actual, expected) {
         (CameraProjection::Perspective(actual), CameraProjection::Perspective(expected)) => {
-            assert_bits(
-                &[actual.vertical_fov_radians(), actual.near()],
-                &[expected.vertical_fov_radians(), expected.near()],
+            assert_eq!(
+                [actual.vertical_fov_radians(), actual.near()].map(f64::to_bits),
+                [expected.vertical_fov_radians(), expected.near()].map(f64::to_bits),
             );
             assert_eq!(
-                actual.aspect_ratio().map(f32::to_bits),
-                expected.aspect_ratio().map(f32::to_bits)
+                actual.aspect_ratio().map(f64::to_bits),
+                expected.aspect_ratio().map(f64::to_bits)
             );
             assert_eq!(
-                actual.far().map(f32::to_bits),
-                expected.far().map(f32::to_bits)
+                actual.far().map(f64::to_bits),
+                expected.far().map(f64::to_bits)
             );
         }
         (CameraProjection::Orthographic(actual), CameraProjection::Orthographic(expected)) => {
-            assert_bits(
-                &[
+            assert_eq!(
+                [
                     actual.horizontal_magnification(),
                     actual.vertical_magnification(),
                     actual.near(),
                     actual.far(),
-                ],
-                &[
+                ]
+                .map(f64::to_bits),
+                [
                     expected.horizontal_magnification(),
                     expected.vertical_magnification(),
                     expected.near(),
                     expected.far(),
-                ],
+                ]
+                .map(f64::to_bits),
             );
         }
         _ => panic!("projection variant changed"),
@@ -564,8 +566,8 @@ fn assert_converted(scene: &ValidatedScene) {
     let expected_cameras = [
         CameraProjection::perspective(
             standard,
-            f32::from_bits(0x3f80_0001),
-            Some(f32::from_bits(0x3fc0_0001)),
+            f64::from_bits(0x3ff0_0000_0000_0001),
+            Some(f64::from_bits(0x3ff8_0000_0000_0001)),
             0.25,
             Some(128.0),
         )

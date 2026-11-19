@@ -81,18 +81,18 @@ const KNOWN_MATRIX_CHILD_DIGEST: [u8; 32] = [
     0xe9, 0x34, 0x26, 0xd2, 0xec, 0x71, 0x72, 0x07, 0x22, 0x67, 0xcf, 0xfc, 0xf7, 0xc0, 0xcc, 0xe6,
 ];
 const KNOWN_SPATIAL_DIGEST: [u8; 32] = [
-    0x7d, 0xd0, 0xe0, 0x2c, 0xea, 0xf1, 0x78, 0xfe, 0x7a, 0x9a, 0xa5, 0x44, 0x2f, 0x14, 0x36, 0xee,
-    0x24, 0xbf, 0x04, 0x37, 0x4e, 0x92, 0x15, 0xb1, 0xb3, 0x9c, 0x18, 0x4f, 0x32, 0x11, 0xe5, 0x9b,
+    0x1d, 0xcc, 0xd9, 0xc2, 0xfa, 0xa7, 0xb4, 0xfd, 0x4d, 0xdd, 0x6a, 0x51, 0x17, 0x76, 0x77, 0x08,
+    0x75, 0x40, 0x86, 0x3c, 0x34, 0xd5, 0x7d, 0xb4, 0x0b, 0x46, 0x59, 0xf0, 0x60, 0x0f, 0x09, 0x10,
 ];
 const KNOWN_SPATIAL_TRANSCRIPT_PREFIX_HEX: &str = concat!(
     "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740201000000030600000000",
     "000000736861323536a60c01a7a802a904aa05ab0c01c67b14ae47e17a843fac01ad02b30c01b40d0000000000000000c801",
-    "c903ca06b500b6c70000803fb70c01c70000c03fb8c7cdcccc3db90c01c70000c8420b0100000000000000ba0c01bb0d0000",
-    "000000000000c801c903ca06bc02bd0c01c700004842be0c01c70000803ebf0c01c70000403fc0c70000803fc1c70000803f",
-    "c2c70000803fc3c7000020410b0100000000000000040c01080d00000000000000000b0100000000000000050c01060d0000",
-    "0000000000000a020e000000000e000000000e000000000e000000000e000000000e000000000e0000803f0e0000803f0e00",
-    "00803f0e0000803f0b0a00000000000000da0c00c40c010d0000000000000000c50c010d0000000000000000070c010b0000",
-    "0000000000000b0100000000000000",
+    "c903ca06b500b6c6000000000000f03fb70c01c6000000000000f83fb8c69a9999999999b93fb90c01c60000000000005940",
+    "0b0100000000000000ba0c01bb0d0000000000000000c801c903ca06bc02bd0c01c700004842be0c01c70000803ebf0c01c7",
+    "0000403fc0c70000803fc1c70000803fc2c70000803fc3c7000020410b0100000000000000040c01080d0000000000000000",
+    "0b0100000000000000050c01060d00000000000000000a020e000000000e000000000e000000000e000000000e000000000e",
+    "000000000e0000803f0e0000803f0e0000803f0e0000803f0b0a00000000000000da0c00c40c010d0000000000000000c50c",
+    "010d0000000000000000070c010b00000000000000000b0100000000000000",
 );
 const KNOWN_MATRIX_CHILD_TRANSCRIPT_PREFIX_HEX: &str = concat!(
     "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740201000000030600000000",
@@ -2251,7 +2251,7 @@ fn spatial_known_vector_pins_scene_space_cameras_lights_and_attachments() {
             EMPTY_PROFILE_METADATA_TRANSCRIPT_HEX,
         ],
     );
-    assert_eq!(snapshot.totals.transcript_bytes, 743);
+    assert_eq!(snapshot.totals.transcript_bytes, 759);
     assert_eq!(snapshot.totals.work_units, 82);
     assert_eq!(snapshot.totals.camera_count, 1);
     assert_eq!(snapshot.totals.light_count, 1);
@@ -2264,8 +2264,9 @@ fn spatial_known_vector_pins_scene_space_cameras_lights_and_attachments() {
     )));
     assert!(snapshot.preview.text.contains(concat!(
         "camera[0] right_axis=positive_x up_axis=positive_y forward_axis=negative_z ",
-        "projection=perspective vertical_fov=0x3f800000 ",
-        "aspect_ratio=0x3fc00000 near_plane=0x3dcccccd far_plane=0x42c80000",
+        "projection=perspective vertical_fov=0x3ff0000000000000 ",
+        "aspect_ratio=0x3ff8000000000000 near_plane=0x3fb999999999999a ",
+        "far_plane=0x4059000000000000",
     )));
     assert!(snapshot.preview.text.contains(concat!(
         "light[0] right_axis=positive_x up_axis=positive_y forward_axis=negative_z ",
@@ -2510,6 +2511,8 @@ fn camera_and_light_field_mutation_vectors_are_digest_visible() {
             .expect("camera-axis mutation keeps projection parameters unchanged");
         assert_digest_mutation(label, camera_baseline_digest, camera_digest(projection));
     }
+    let adjacent_far = 100.0_f64.next_up();
+    assert_eq!(adjacent_far as f32, 100.0);
     let camera_mutations = [
         (
             "camera projection kind",
@@ -2538,8 +2541,14 @@ fn camera_and_light_field_mutation_vectors_are_digest_visible() {
         ),
         (
             "camera far-plane bits",
-            CameraProjection::perspective(LocalAxes::STANDARD, 1.0, Some(1.5), 0.1, Some(101.0))
-                .expect("far-plane bits mutation"),
+            CameraProjection::perspective(
+                LocalAxes::STANDARD,
+                1.0,
+                Some(1.5),
+                0.1,
+                Some(adjacent_far),
+            )
+            .expect("far-plane bits mutation"),
         ),
         (
             "camera far-plane presence",
@@ -2581,7 +2590,7 @@ fn camera_and_light_field_mutation_vectors_are_digest_visible() {
         ),
         (
             "orthographic camera far plane",
-            CameraProjection::orthographic(LocalAxes::STANDARD, 2.0, 3.0, 0.0, 101.0)
+            CameraProjection::orthographic(LocalAxes::STANDARD, 2.0, 3.0, 0.0, adjacent_far)
                 .expect("orthographic far-plane mutation"),
         ),
     ] {
@@ -2604,9 +2613,9 @@ fn camera_and_light_field_mutation_vectors_are_digest_visible() {
         capture_spatial_scene(&roots, &nodes, &scene_space, &cameras, &lights);
     assert!(orthographic_snapshot.preview.text.contains(concat!(
         "camera[0] right_axis=positive_x up_axis=positive_y forward_axis=negative_z ",
-        "projection=orthographic horizontal_half_extent=0x40000000 ",
-        "vertical_half_extent=0x40400000 near_plane=0x00000000 ",
-        "far_plane=0x42c80000",
+        "projection=orthographic horizontal_half_extent=0x4000000000000000 ",
+        "vertical_half_extent=0x4008000000000000 near_plane=0x0000000000000000 ",
+        "far_plane=0x4059000000000000",
     )));
 
     let light_digest = |kind, emission| {

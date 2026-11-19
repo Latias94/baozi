@@ -90,8 +90,12 @@ Canonical v1 supports only perspective and orthographic projections:
   positive aspect ratio, positive near distance, and optional far distance greater than near; an
   absent far distance means an unbounded far plane, not a default value;
 - orthographic stores positive centered horizontal and vertical half-extents in Scene units plus a
-  finite nonnegative near distance and finite far distance greater than near; and
-- every numeric value is finite and follows ADR 0008's `f32` policy.
+  finite nonnegative near distance and finite far distance greater than near. An authored zero near
+  distance is stored as positive zero.
+
+Projection parameters are finite `f64` values. Scene unit conversion scales lengths at that width
+and checks the resulting depth order. Snapshot v1 records the exact F64 bits and optional field
+presence. The renderer constructs its projection in F64 and applies F32 limits at uniform upload.
 
 Perspective FOV is the full vertical aperture and aspect is `viewport_width / viewport_height`. A
 source full horizontal FOV converts only with known positive aspect by

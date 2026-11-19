@@ -55,6 +55,7 @@ Numeric storage is deliberate:
 | derived base-pose world matrices and bounds | `f64` arrays | one query/result family; no per-node F32 projection |
 | animation key time and clip duration | `f64` | preserve authored time domain; do not silently resample |
 | animation TRS samples, morph weights, and morph deltas | `f32` | retain renderer-independent values while keeping source time in `f64` |
+| camera projection parameters | `f64` | retain finite values under ADR 0040 and narrow at device upload |
 | source unit scale and timing rates | `f64` | finite and positive when known |
 | metadata numeric value | typed `i64`, `u64`, or `f64` | no string coercion |
 
