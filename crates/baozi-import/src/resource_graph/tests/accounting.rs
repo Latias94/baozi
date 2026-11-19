@@ -56,10 +56,11 @@ fn provisional_observations_keeps_paths_and_tables_live_after_the_graph_is_destr
                 },
             )
             .unwrap();
+        let acquired_backing = graph.acquired.as_ptr();
         let identity_backing: Vec<_> = graph
-            .nodes
+            .acquired
             .iter()
-            .map(|node| node.observation.identity.value().as_str().as_ptr())
+            .map(|resource| resource.identity.value().as_str().as_ptr())
             .collect();
         let reference_backing: Vec<_> = graph
             .relations
@@ -93,7 +94,8 @@ fn provisional_observations_keeps_paths_and_tables_live_after_the_graph_is_destr
         };
         let unavailable_backing = identity.value().as_str().as_ptr();
         graph.seal(exec).unwrap();
-        assert!(graph.nodes.is_empty());
+        assert!(graph.acquired.is_empty());
+        assert_eq!(graph.adjacency.capacity_bytes(), 0);
         assert!(graph.relations.is_empty());
         let observations = graph.take_resources().unwrap();
         let together = exec
@@ -107,6 +109,7 @@ fn provisional_observations_keeps_paths_and_tables_live_after_the_graph_is_destr
             .live_bytes();
         assert!(retained - baseline >= source.as_str().len() as u64);
         assert!(retained < together);
+        assert_eq!(observations.acquired().as_ptr(), acquired_backing);
         assert_eq!(observations.acquired()[0].identity().value(), &source);
         for (resource, backing) in observations.acquired().iter().zip(identity_backing) {
             assert_eq!(
@@ -155,107 +158,77 @@ fn provisional_observations_keeps_paths_and_tables_live_after_the_graph_is_destr
 
 #[test]
 fn denied_output_capacity_does_not_consume_observation_payloads() {
-    for deny_requests in [false, true] {
-        let limits = ResourceLimits::default();
-        with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
-            let authority = AuthorityDomain::new();
-            let primary_path = AssetPath::new("primary.bin").unwrap();
-            let primary_binding = Some((&authority, &primary_path));
-            let mut graph = ResourceGraph::new(&limits);
-            graph
-                .bind_primary(exec, &primary_path, b"primary".len())
-                .unwrap();
-            let role = DependencyRoleId::new("test.resource").unwrap();
-            let identity = dependency_identity(&authority, "dependency.bin");
-            add_available(
-                &mut graph,
-                exec,
-                primary_binding,
-                0,
-                &role,
-                &identity,
-                b"dependency",
-            );
-            let primary_backing = graph.nodes[0]
-                .observation
-                .identity
-                .value()
-                .as_str()
-                .as_ptr();
-            let spelling_backing = graph.relations[0]
+    let limits = ResourceLimits::default();
+    with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
+        let authority = AuthorityDomain::new();
+        let primary_path = AssetPath::new("primary.bin").unwrap();
+        let primary_binding = Some((&authority, &primary_path));
+        let mut graph = ResourceGraph::new(&limits);
+        graph
+            .bind_primary(exec, &primary_path, b"primary".len())
+            .unwrap();
+        let role = DependencyRoleId::new("test.resource").unwrap();
+        let identity = dependency_identity(&authority, "dependency.bin");
+        add_available(
+            &mut graph,
+            exec,
+            primary_binding,
+            0,
+            &role,
+            &identity,
+            b"dependency",
+        );
+        let acquired_backing = graph.acquired.as_ptr();
+        let adjacency_backing = graph.adjacency.as_ptr();
+        let spelling_backing = graph.relations[0]
+            .observation
+            .authored_reference
+            .spelling()
+            .unwrap()
+            .as_ptr();
+        let baseline = exec
+            .dimension_state(ImportDimension::ScratchBytes)
+            .unwrap()
+            .live_bytes();
+        exec.tighten_dimension_policy(
+            ImportDimension::ScratchBytes,
+            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, baseline),
+        )
+        .unwrap();
+        let request_bytes = std::mem::size_of::<RequestRecord>() as u64;
+        assert!(matches!(
+            graph.seal(exec),
+            Err(ResourceGraphError::Scope(ScopeAbortCause::Ledger(
+                baozi_operation::LedgerCause::LimitExceeded {
+                    class: baozi_operation::CounterClass::Live,
+                    dimension: ImportDimension::ScratchBytes,
+                    value,
+                    limit,
+                }
+            ))) if value == baseline + request_bytes && limit == baseline
+        ));
+        assert_eq!(graph.acquired.len(), 2);
+        assert_eq!(graph.acquired.as_ptr(), acquired_backing);
+        assert_eq!(graph.adjacency.len(), 2);
+        assert_eq!(graph.adjacency.as_ptr(), adjacency_backing);
+        assert_eq!(graph.relations.len(), 1);
+        assert_eq!(
+            graph.relations[0]
                 .observation
                 .authored_reference
                 .spelling()
                 .unwrap()
-                .as_ptr();
-            let baseline = exec
-                .dimension_state(ImportDimension::ScratchBytes)
+                .as_ptr(),
+            spelling_backing
+        );
+        assert!(graph.sealed_resources.is_none());
+        assert_eq!(
+            exec.dimension_state(ImportDimension::ScratchBytes)
                 .unwrap()
-                .live_bytes();
-            let output_headroom = if deny_requests {
-                let acquired = resource_output_vec::<ImportResource>(
-                    exec,
-                    graph.nodes.len(),
-                    "resource-observations",
-                )
-                .unwrap();
-                let admitted = exec
-                    .dimension_state(ImportDimension::ScratchBytes)
-                    .unwrap()
-                    .live_bytes()
-                    - baseline;
-                assert!(admitted > 0);
-                drop(acquired);
-                admitted
-            } else {
-                0
-            };
-            let limit = baseline + output_headroom;
-            exec.tighten_dimension_policy(
-                ImportDimension::ScratchBytes,
-                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, limit),
-            )
-            .unwrap();
-            assert!(matches!(
-                graph.seal(exec),
-                Err(ResourceGraphError::Scope(ScopeAbortCause::Ledger(
-                    baozi_operation::LedgerCause::LimitExceeded {
-                        dimension: ImportDimension::ScratchBytes,
-                        value,
-                        limit: actual_limit,
-                        ..
-                    }
-                ))) if value > limit && actual_limit == limit
-            ));
-            assert_eq!(graph.nodes.len(), 2);
-            assert_eq!(graph.relations.len(), 1);
-            assert_eq!(
-                graph.nodes[0]
-                    .observation
-                    .identity
-                    .value()
-                    .as_str()
-                    .as_ptr(),
-                primary_backing
-            );
-            assert_eq!(
-                graph.relations[0]
-                    .observation
-                    .authored_reference
-                    .spelling()
-                    .unwrap()
-                    .as_ptr(),
-                spelling_backing
-            );
-            assert!(graph.sealed_resources.is_none());
-            assert_eq!(
-                exec.dimension_state(ImportDimension::ScratchBytes)
-                    .unwrap()
-                    .live_bytes(),
-                baseline
-            );
-        });
-    }
+                .live_bytes(),
+            baseline
+        );
+    });
 }
 
 #[test]
@@ -289,12 +262,7 @@ fn incomplete_request_does_not_consume_observation_payloads() {
                 "pending.bin",
             )
             .unwrap();
-        let primary_backing = graph.nodes[0]
-            .observation
-            .identity
-            .value()
-            .as_str()
-            .as_ptr();
+        let primary_backing = graph.acquired[0].identity.value().as_str().as_ptr();
         let spelling_backing = graph.relations[0]
             .observation
             .authored_reference
@@ -309,15 +277,10 @@ fn incomplete_request_does_not_consume_observation_payloads() {
             graph.seal(exec),
             Err(ResourceGraphError::IncompleteRelation)
         ));
-        assert_eq!(graph.nodes.len(), 2);
+        assert_eq!(graph.acquired.len(), 2);
         assert_eq!(graph.relations.len(), 1);
         assert_eq!(
-            graph.nodes[0]
-                .observation
-                .identity
-                .value()
-                .as_str()
-                .as_ptr(),
+            graph.acquired[0].identity.value().as_str().as_ptr(),
             primary_backing
         );
         assert_eq!(
@@ -399,18 +362,18 @@ fn public_identity_capacity_stays_charged_until_its_owner_drops() {
         let path = AssetPath::new("models/primary.asset").unwrap();
         let mut graph = ResourceGraph::new(&limits);
         graph.bind_primary(exec, &path, b"primary".len()).unwrap();
-        let node = &graph.nodes[0];
-        assert_eq!(node.observation.identity.value(), &path);
-        let path_bytes = node.observation._identity_storage.bytes();
+        let resource = &graph.acquired[0];
+        assert_eq!(resource.identity.value(), &path);
+        let path_bytes = resource._identity_storage.bytes();
         assert_eq!(
             path_bytes,
-            node.observation.identity.value().capacity_bytes() as u64
+            resource.identity.value().capacity_bytes() as u64
         );
         assert_eq!(
             exec.dimension_state(ImportDimension::ScratchBytes)
                 .unwrap()
                 .live_bytes(),
-            baseline + graph.nodes.capacity_bytes() + path_bytes
+            baseline + graph.acquired.capacity_bytes() + path_bytes
         );
         drop(graph);
         assert_eq!(
@@ -546,7 +509,7 @@ fn borrowed_primary_does_not_bypass_target_node_admission() {
         ));
         assert!(pending.target.is_none());
         assert_eq!(graph.source_for_primary().unwrap(), 0);
-        assert_eq!(graph.nodes.len(), 1);
+        assert_eq!(graph.acquired.len(), 1);
         assert_eq!(graph.relation_count, 0);
         let nodes = exec
             .dimension_state(ImportDimension::ResourceGraphNodes)

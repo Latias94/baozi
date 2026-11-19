@@ -46,7 +46,7 @@ fn graph_lookup_uses_the_detector_and_parser_work_allowance() {
             let work = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
             assert_eq!(work.attempted(), 5);
             assert_eq!(work.consumed(), if maximum == 5 { 3 } else { 2 });
-            assert_eq!((graph.nodes.len(), graph.relation_count), (1, 0));
+            assert_eq!((graph.acquired.len(), graph.relation_count), (1, 0));
         });
     }
 }
@@ -92,7 +92,7 @@ fn unique_resources_and_repeated_leaf_references_use_bounded_graph_work() {
                 }
             }
             let warm_work = graph_work(exec) - before_warm;
-            assert_eq!(graph.nodes.len(), 1);
+            assert_eq!(graph.acquired.len(), 1);
             assert_eq!(graph.relation_count, 0);
             assert!(warm_work >= 8 + 2 * count);
             // Independent finite budgets for a half-full randomized index. Geometric growth needs
@@ -210,9 +210,9 @@ fn unique_resources_and_repeated_leaf_references_use_bounded_graph_work() {
             assert_eq!(nodes.consumed(), count + 1);
             assert_eq!(relations.attempted(), 2 * count);
             assert_eq!(relations.consumed(), 2 * count);
-            assert_eq!(graph.nodes.len(), leaf_count + 1);
+            assert_eq!(graph.acquired.len(), leaf_count + 1);
             assert_eq!(graph.relations.len(), 2 * leaf_count);
-            assert_eq!(graph.nodes.iter().map(|node| node.depth).max(), Some(1));
+            assert_eq!(graph.adjacency.iter().map(|node| node.depth).max(), Some(1));
 
             graph.seal(exec).unwrap();
             let observations = graph.take_resources().unwrap();
@@ -597,7 +597,7 @@ fn acquisition_lookup_preserves_graph_work_denial_as_a_scope_ledger_failure() {
         let work = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
         assert_eq!(work.attempted(), before + 1);
         assert_eq!(work.consumed(), before);
-        assert_eq!(graph.nodes.len(), 0);
+        assert_eq!(graph.acquired.len(), 0);
         assert_eq!(graph.relation_count, 0);
         drop(snapshot);
         drop(graph);

@@ -10,7 +10,7 @@ fn work(exec: &ImportRootExecution<'_, '_>) -> u64 {
 
 fn committed(graph: &ResourceGraph) -> (Vec<u64>, usize, u64) {
     (
-        graph.nodes.iter().map(|node| node.depth).collect(),
+        graph.adjacency.iter().map(|node| node.depth).collect(),
         graph.relations.len(),
         graph.relation_count,
     )
@@ -26,7 +26,7 @@ fn already_deeper_target_needs_no_scratch_or_descendant_traversal() {
             .find_node(exec, &target, primary_binding)
             .unwrap()
             .unwrap();
-        assert!(graph.nodes[target].outgoing_count > 0);
+        assert!(graph.adjacency[target].outgoing_count > 0);
         let before = committed(&graph);
         let start = work(exec);
         let before_allocation = exec.dimension_state(ImportDimension::ScratchBytes).unwrap();
@@ -110,7 +110,7 @@ fn converging_paths_merge_longest_depth_and_rejected_cycles_change_no_committed_
                 t
             );
             for (index, depth) in expected {
-                assert_eq!(graph.nodes[index].depth, depth);
+                assert_eq!(graph.adjacency[index].depth, depth);
             }
             let before = committed(&graph);
             assert!(matches!(
@@ -154,7 +154,7 @@ fn converging_paths_merge_longest_depth_and_rejected_cycles_change_no_committed_
                 ),
                 t
             );
-            assert_eq!(graph.nodes[tail].depth, 6);
+            assert_eq!(graph.adjacency[tail].depth, 6);
             graph.seal(exec).unwrap();
             drop(graph.take_resources().unwrap());
             drop(graph);
@@ -293,9 +293,9 @@ fn rejected_relation_completion_commits_no_new_node_cache_binding_or_links() {
         ));
         assert_eq!(committed(&graph), before);
         assert!(graph.cache_to_node.get(cache).is_none_or(Option::is_none));
-        assert_eq!(graph.nodes[0].first_outgoing, None);
-        assert_eq!(graph.nodes[0].last_outgoing, None);
-        assert_eq!(graph.nodes[0].outgoing_count, 0);
+        assert_eq!(graph.adjacency[0].first_outgoing, None);
+        assert_eq!(graph.adjacency[0].last_outgoing, None);
+        assert_eq!(graph.adjacency[0].outgoing_count, 0);
         drop(snapshot);
         drop(graph);
     });

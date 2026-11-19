@@ -74,9 +74,8 @@ impl ResourceGraphError {
     }
 }
 
-#[derive(Debug)]
-struct GraphNode {
-    observation: ImportResource,
+#[derive(Debug, Default)]
+struct NodeAdjacency {
     first_outgoing: Option<usize>,
     last_outgoing: Option<usize>,
     outgoing_count: usize,
@@ -236,7 +235,9 @@ pub(crate) struct ResourceGraph {
     max_nodes: usize,
     max_relations: usize,
     max_depth: usize,
-    nodes: AccountedVec<GraphNode>,
+    acquired: AccountedVec<ImportResource>,
+    // Once a request begins, each acquired resource has a matching adjacency row.
+    adjacency: AccountedVec<NodeAdjacency>,
     relations: AccountedVec<GraphRelation>,
     cache_to_node: AccountedVec<Option<usize>>,
     primary: Option<usize>,
@@ -253,7 +254,8 @@ impl ResourceGraph {
             max_nodes: limits.max_resource_graph_nodes,
             max_relations: limits.max_resource_graph_relations,
             max_depth: limits.max_resource_graph_depth,
-            nodes: AccountedVec::new(),
+            acquired: AccountedVec::new(),
+            adjacency: AccountedVec::new(),
             relations: AccountedVec::new(),
             cache_to_node: AccountedVec::new(),
             primary: None,
@@ -461,9 +463,9 @@ impl ResourceGraph {
         }
         self.require_node_capacity(1)?;
         charge_attempted(exec, ImportDimension::ResourceGraphNodes, 1)?;
-        self.nodes
+        self.acquired
             .try_reserve(1, "resource-graph-nodes", |bytes| {
-                reserve_graph_storage(exec, bytes)
+                reserve_observation_storage(exec, bytes)
             })
             .map_err(ResourceGraphError::Scope)?;
         let public_identity = resource_identity(
@@ -472,24 +474,16 @@ impl ResourceGraph {
             ResourceSessionOpaqueReason::UnregisteredCallerIdentity,
             "resource-graph-primary-public-identity",
         )?;
-        let node = GraphNode {
-            observation: ImportResource {
-                kind: ResourceKind::Primary,
-                identity: public_identity.0,
-                byte_length: u64::try_from(byte_length)
-                    .map_err(|_| ResourceGraphError::Overflow)?,
-                _identity_storage: public_identity.1,
-            },
-            first_outgoing: None,
-            last_outgoing: None,
-            outgoing_count: 0,
-            depth: 0,
-            depth_visit: depth::DepthVisit::default(),
+        let resource = ImportResource {
+            kind: ResourceKind::Primary,
+            identity: public_identity.0,
+            byte_length: u64::try_from(byte_length).map_err(|_| ResourceGraphError::Overflow)?,
+            _identity_storage: public_identity.1,
         };
         exec.poll()
             .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
         charge_consumed(exec, ImportDimension::ResourceGraphNodes, 1)?;
-        self.nodes.push_reserved_infallible(node);
+        self.acquired.push_reserved_infallible(resource);
         self.primary = Some(0);
         Ok(())
     }
@@ -502,7 +496,7 @@ impl ResourceGraph {
         self.cache_to_node
             .get(cache_index)
             .and_then(|entry| *entry)
-            .filter(|index| self.nodes.get(*index).is_some())
+            .filter(|index| self.acquired.get(*index).is_some())
             .ok_or(ResourceGraphError::DanglingNode)
     }
 
@@ -517,7 +511,7 @@ impl ResourceGraph {
         if self.sealed_resources.is_some() {
             return Err(ResourceGraphError::AlreadySealed);
         }
-        self.nodes
+        self.acquired
             .get(source)
             .ok_or(ResourceGraphError::DanglingNode)?;
         let next = self
@@ -533,11 +527,24 @@ impl ResourceGraph {
         }
         charge_attempted(exec, ImportDimension::ResourceGraphRelations, 1)?;
         charge_graph_work(exec, 1)?;
-        self.relations
-            .try_reserve(1, "resource-graph-relations", |bytes| {
+        let relations = self
+            .relations
+            .prepare_replacement(1, "resource-graph-relations", |bytes| {
                 reserve_graph_storage(exec, bytes)
             })
             .map_err(ResourceGraphError::Scope)?;
+        if self.adjacency.is_empty() {
+            self.adjacency
+                .try_reserve(1, "resource-graph-adjacency", |bytes| {
+                    reserve_graph_storage(exec, bytes)
+                })
+                .map_err(ResourceGraphError::Scope)?;
+            self.adjacency
+                .push_reserved_infallible(NodeAdjacency::default());
+        }
+        if let Some(relations) = relations {
+            relations.commit();
+        }
         let authored_reference = ResourceReferenceDetail {
             spelling: None,
             byte_length: raw_reference.len(),
@@ -570,7 +577,7 @@ impl ResourceGraph {
         }
         pending.prepared_revision = self.relation_count;
         let source_depth = self
-            .nodes
+            .adjacency
             .get(pending.source)
             .map(|node| node.depth)
             .ok_or(ResourceGraphError::DanglingNode)?;
@@ -599,11 +606,20 @@ impl ResourceGraph {
         }
         self.require_node_capacity(1)?;
         charge_attempted(exec, ImportDimension::ResourceGraphNodes, 1)?;
-        self.nodes
-            .try_reserve(1, "resource-graph-nodes", |bytes| {
+        let acquired = self
+            .acquired
+            .prepare_replacement(1, "resource-graph-nodes", |bytes| {
+                reserve_observation_storage(exec, bytes)
+            })
+            .map_err(ResourceGraphError::Scope)?;
+        self.adjacency
+            .try_reserve(1, "resource-graph-adjacency", |bytes| {
                 reserve_graph_storage(exec, bytes)
             })
             .map_err(ResourceGraphError::Scope)?;
+        if let Some(acquired) = acquired {
+            acquired.commit();
+        }
         pending.target = Some(TargetAdmission::New { depth });
         Ok(())
     }
@@ -641,8 +657,8 @@ impl ResourceGraph {
                 index,
                 depth_updates,
             } => {
-                let node = self
-                    .nodes
+                let resource = self
+                    .acquired
                     .get(index)
                     .ok_or(ResourceGraphError::DanglingNode)?;
                 let target_matches = if self.primary == Some(index) {
@@ -652,13 +668,13 @@ impl ResourceGraph {
                 } else {
                     self.cache_to_node.get(cache_index).copied().flatten() == Some(index)
                 };
-                if !target_matches || node.observation.byte_length != byte_length {
+                if !target_matches || resource.byte_length != byte_length {
                     return Err(ResourceGraphError::IdentityMismatch);
                 }
                 (index, None, depth_updates)
             }
             TargetAdmission::New { depth } => {
-                if !self.nodes.has_slots(1) {
+                if !self.acquired.has_slots(1) || !self.adjacency.has_slots(1) {
                     return Err(ResourceGraphError::Allocation {
                         resource: "resource-graph-node-slot",
                     });
@@ -669,20 +685,17 @@ impl ResourceGraph {
                     identity.stable_schema,
                     "resource-graph-node-public-identity",
                 )?;
-                let node = GraphNode {
-                    observation: ImportResource {
-                        kind: ResourceKind::Dependency,
-                        identity: public_identity.0,
-                        byte_length,
-                        _identity_storage: public_identity.1,
-                    },
-                    first_outgoing: None,
-                    last_outgoing: None,
-                    outgoing_count: 0,
-                    depth,
-                    depth_visit: depth::DepthVisit::default(),
+                let resource = ImportResource {
+                    kind: ResourceKind::Dependency,
+                    identity: public_identity.0,
+                    byte_length,
+                    _identity_storage: public_identity.1,
                 };
-                (self.nodes.len(), Some(node), AccountedVec::new())
+                (
+                    self.acquired.len(),
+                    Some((resource, depth)),
+                    AccountedVec::new(),
+                )
             }
         };
         self.prepare_cache_binding(exec, cache_index, target)?;
@@ -695,7 +708,7 @@ impl ResourceGraph {
         let relation = self.prepare_relation(&pending)?;
         for update in &*depth_updates {
             charge_graph_work(exec, 1)?;
-            self.nodes
+            self.adjacency
                 .get(update.index)
                 .ok_or(ResourceGraphError::DanglingNode)?;
         }
@@ -712,8 +725,12 @@ impl ResourceGraph {
 
         // All allocation, validation, and fallible operation accounting precede this commit.
         // No observer or control callback can see a partially linked edge/depth update.
-        if let Some(node) = new_node {
-            self.nodes.push_reserved_infallible(node);
+        if let Some((resource, depth)) = new_node {
+            self.acquired.push_reserved_infallible(resource);
+            self.adjacency.push_reserved_infallible(NodeAdjacency {
+                depth,
+                ..Default::default()
+            });
         }
         self.cache_to_node[cache_index] = Some(target);
         self.commit_relation(
@@ -726,7 +743,7 @@ impl ResourceGraph {
             relation,
         );
         for update in &*depth_updates {
-            let node = &mut self.nodes[update.index];
+            let node = &mut self.adjacency[update.index];
             node.depth = node.depth.max(update.depth);
         }
         Ok(())
@@ -797,26 +814,29 @@ impl ResourceGraph {
             return Err(ResourceGraphError::IncompleteRelation);
         }
         let primary = self.primary.ok_or(ResourceGraphError::MissingPrimary)?;
-        self.nodes
+        self.acquired
             .get(primary)
             .ok_or(ResourceGraphError::MissingPrimary)?;
-        let mut acquired = resource_output_vec(exec, self.nodes.len(), "resource-observations")?;
-        let mut requests =
-            resource_output_vec::<RequestRecord>(exec, self.relations.len(), "resource-requests")?;
+        let mut requests = AccountedVec::new();
+        requests
+            .try_reserve_capacity(self.relations.len(), "resource-requests", |bytes| {
+                reserve_observation_storage(exec, bytes)
+            })
+            .map_err(ResourceGraphError::Scope)?;
         exec.poll()
             .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
 
-        // Private commits already establish indices, endpoints and counts.
-        // All fallible admission and control precede ownership transfer.
-        // IntoIter holds each private arena's backing reservation until its rows are consumed.
-        for node in self.nodes.take() {
-            acquired.push_reserved_infallible(node.observation);
-            // Private adjacency drops with the remaining row.
-        }
+        // All fallible admission and control precede ownership transfer. The acquired arena
+        // already holds the final rows and their backing reservation.
+        drop(self.adjacency.take());
         for relation in self.relations.take() {
             requests.push_reserved_infallible(relation.observation);
         }
-        self.sealed_resources = Some(PendingImportResources::new(primary, acquired, requests));
+        self.sealed_resources = Some(PendingImportResources::new(
+            primary,
+            self.acquired.take(),
+            requests,
+        ));
         Ok(())
     }
 
@@ -846,7 +866,7 @@ impl ResourceGraph {
         pending: &PendingResourceRelation,
     ) -> Result<RelationCommit, ResourceGraphError> {
         let node = self
-            .nodes
+            .adjacency
             .get(pending.source)
             .ok_or(ResourceGraphError::DanglingNode)?;
         if !self.relations.has_slots(1) {
@@ -914,7 +934,7 @@ impl ResourceGraph {
         if let Some(last) = commit.last_outgoing {
             self.relations[last].next_outgoing = Some(index);
         }
-        let node = &mut self.nodes[commit.source];
+        let node = &mut self.adjacency[commit.source];
         node.first_outgoing = commit.first_outgoing.or(Some(index));
         node.last_outgoing = Some(index);
         node.outgoing_count = commit.next_outgoing_count;
@@ -957,7 +977,7 @@ impl ResourceGraph {
         primary: Option<(&AuthorityDomain, &AssetPath)>,
     ) -> Result<Option<KnownTarget>, ResourceGraphError> {
         if let Some(primary_index) = self.primary {
-            self.nodes
+            self.acquired
                 .get(primary_index)
                 .ok_or(ResourceGraphError::DanglingNode)?;
             exec.poll()
@@ -987,7 +1007,7 @@ impl ResourceGraph {
             .get(cache_index)
             .copied()
             .flatten()
-            .filter(|index| self.nodes.get(*index).is_some())
+            .filter(|index| self.acquired.get(*index).is_some())
             .map(KnownTarget::Available))
     }
 
@@ -1007,7 +1027,7 @@ impl ResourceGraph {
 
     fn require_node_capacity(&self, additional: usize) -> Result<(), ResourceGraphError> {
         let count = self
-            .nodes
+            .acquired
             .len()
             .checked_add(additional)
             .ok_or(ResourceGraphError::Overflow)?;
@@ -1254,19 +1274,12 @@ fn reserve_graph_storage(
         .map_err(|cause| cause.into_scope_abort_cause())
 }
 
-fn resource_output_vec<T>(
+fn reserve_observation_storage(
     exec: &mut ImportRootExecution<'_, '_>,
-    capacity: usize,
-    resource: &'static str,
-) -> Result<AccountedVec<T>, ResourceGraphError> {
-    let mut values = AccountedVec::new();
-    values
-        .try_reserve_capacity(capacity, resource, |bytes| {
-            exec.reserve_retained(ImportDimension::ScratchBytes, bytes)
-                .map_err(|cause| cause.into_scope_abort_cause())
-        })
-        .map_err(ResourceGraphError::Scope)?;
-    Ok(values)
+    bytes: u64,
+) -> Result<ImportStoreReservation, ScopeAbortCause> {
+    exec.reserve_retained(ImportDimension::ScratchBytes, bytes)
+        .map_err(|cause| cause.into_scope_abort_cause())
 }
 
 fn dependency_cache_error(cause: DependencyCacheCapacityError) -> ResourceGraphError {
@@ -1617,7 +1630,7 @@ mod tests {
                     primary_binding,
                 )
                 .unwrap();
-            assert_eq!(graph.nodes.iter().map(|node| node.depth).max(), Some(3));
+            assert_eq!(graph.adjacency.iter().map(|node| node.depth).max(), Some(3));
             graph.seal(exec).unwrap();
             drop(graph.take_resources().unwrap());
         });
@@ -1659,15 +1672,16 @@ mod tests {
             );
 
             let accounted = graph
-                .nodes
+                .acquired
                 .capacity_bytes()
-                .checked_add(graph.relations.capacity_bytes())
+                .checked_add(graph.adjacency.capacity_bytes())
+                .and_then(|bytes| bytes.checked_add(graph.relations.capacity_bytes()))
                 .and_then(|bytes| bytes.checked_add(graph.cache_to_node.capacity_bytes()))
                 .unwrap();
             let path_bytes = graph
-                .nodes
+                .acquired
                 .iter()
-                .map(|node| node.observation.identity.value().capacity_bytes())
+                .map(|resource| resource.identity.value().capacity_bytes())
                 .sum::<usize>()
                 + graph
                     .relations
@@ -1679,7 +1693,8 @@ mod tests {
                         ResourceReference::Rejected { .. } => 0,
                     })
                     .sum::<usize>();
-            assert!(graph.nodes.capacity_bytes() > 0);
+            assert!(graph.acquired.capacity_bytes() > 0);
+            assert!(graph.adjacency.capacity_bytes() > 0);
             assert!(graph.relations.capacity_bytes() > 0);
             assert!(graph.cache_to_node.capacity_bytes() > 0);
             assert_eq!(
@@ -1733,8 +1748,8 @@ mod tests {
                     .bind_primary(exec, &primary_path, b"primary".len())
                     .is_err()
             );
-            assert!(graph.nodes.is_empty());
-            assert_eq!(graph.nodes.capacity_bytes(), 0);
+            assert!(graph.acquired.is_empty());
+            assert_eq!(graph.acquired.capacity_bytes(), 0);
             assert!(graph.primary.is_none());
         });
     }

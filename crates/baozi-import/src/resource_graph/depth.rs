@@ -3,7 +3,7 @@
 //! Committed depths strictly increase along every available edge. They therefore prove that an
 //! edge whose target is already deeper than its source cannot create a cycle or increase any
 //! depth. Harder edges walk only the target's reachable nodes. Epoch-tagged visit fields live in
-//! the already admitted graph rows; each walk allocates only its own stack, order, and updates.
+//! the already admitted adjacency rows; each walk allocates only its own stack, order, and updates.
 
 use super::*;
 
@@ -34,7 +34,7 @@ impl ResourceGraph {
             return Err(ResourceGraphError::Cycle);
         }
         let target_node = self
-            .nodes
+            .adjacency
             .get(target)
             .ok_or(ResourceGraphError::DanglingNode)?;
         if target_depth <= target_node.depth {
@@ -59,7 +59,7 @@ impl ResourceGraph {
             .checked_add(1)
             .ok_or(ResourceGraphError::Overflow)?;
         let epoch = self.depth_epoch;
-        let nodes = &mut self.nodes;
+        let nodes = &mut self.adjacency;
         let relations = &self.relations;
         let mut stack = AccountedVec::new();
         let mut postorder = AccountedVec::new();
@@ -154,7 +154,7 @@ impl ResourceGraph {
 }
 
 fn enter<'graph>(
-    nodes: &mut [GraphNode],
+    nodes: &mut [NodeAdjacency],
     relations: &'graph [GraphRelation],
     index: usize,
     epoch: u64,
@@ -174,7 +174,7 @@ fn enter<'graph>(
 }
 
 fn outgoing<'graph>(
-    node: &GraphNode,
+    node: &NodeAdjacency,
     relations: &'graph [GraphRelation],
 ) -> OutgoingRelations<'graph> {
     OutgoingRelations {
