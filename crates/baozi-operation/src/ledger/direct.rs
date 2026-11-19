@@ -14,8 +14,8 @@ where
     /// Completes the numerical owner after final control and generation reservation.
     ///
     /// Retires only attribution already classified by real retained owners.
-    /// The consuming session records its actual output separately and destroys this ledger before
-    /// those owners can drop their weak rollback attributions.
+    /// The storage state may outlive the invocation through an in-flight Weak upgrade.
+    /// Published makes a delayed classified release inert under the same storage lock.
     pub(crate) fn finish_direct_output(&mut self) -> Result<(), LedgerCause<D>> {
         let mut state = self.state.write();
         check_direct_output_state(&state, &self.work)?;

@@ -99,6 +99,11 @@ fn release_storage_positioned_locked<D>(
     retained_output: bool,
 ) {
     if retained_output {
+        // Completion retires classified contributions under this same lock. An earlier Weak
+        // upgrade can keep the retired state alive until this delayed release acquires it.
+        if state.publication == super::PublicationState::Published {
+            return;
+        }
         state.retained_output_bytes -= bytes;
         state.retained_output_reservations -= 1;
         state.dimensions[dimension_position]

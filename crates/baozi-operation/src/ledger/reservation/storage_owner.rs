@@ -117,6 +117,8 @@ mod tests {
         CounterClass, DimensionPolicy, Ledger, LedgerCause, LedgerLimits, PublicationState,
     };
     use crate::retained::RetainedStorage;
+    use std::cell::Cell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     struct Owner;
     impl OperationOwner for Owner {}
@@ -136,6 +138,107 @@ mod tests {
             .unwrap(),
         )
         .unwrap()
+    }
+
+    struct PayloadDrop<'a> {
+        bytes: Vec<u8>,
+        dropped: &'a Cell<bool>,
+    }
+
+    impl Drop for PayloadDrop<'_> {
+        fn drop(&mut self) {
+            drop(std::mem::take(&mut self.bytes));
+            self.dropped.set(true);
+        }
+    }
+
+    fn assert_retired_balances(owner: &Mutex<Option<LedgerState<Dimension>>>, peak: u64) {
+        let state = lock_storage(owner);
+        assert_eq!(state.publication, PublicationState::Published);
+        assert_eq!(state.current_live_bytes, 0);
+        assert_eq!(state.active_reservations, 0);
+        assert_eq!(state.retained_output_bytes, 0);
+        assert_eq!(state.retained_output_reservations, 0);
+        assert_eq!(state.peak_live_bytes, peak);
+        for row in &state.dimensions {
+            assert_eq!(row.state.current_live_bytes, 0);
+            assert_eq!(row.state.retained_output_bytes, 0);
+        }
+    }
+
+    #[test]
+    fn retired_typed_reservation_release_with_upgraded_owner_is_inert() {
+        for bytes in [0, 7] {
+            let mut ledger = ledger();
+            let mut reservation = ledger.reserve(1, bytes).unwrap();
+            reservation.retain_for_output().unwrap();
+            let payload_dropped = Cell::new(false);
+            let payload = PayloadDrop {
+                bytes: vec![7; bytes as usize],
+                dropped: &payload_dropped,
+            };
+
+            drop(payload);
+            assert!(payload_dropped.get());
+            // A release can upgrade Weak before completion and acquire the lock afterward.
+            let upgraded = reservation
+                .core
+                .retained_output_owner
+                .as_ref()
+                .unwrap()
+                .upgrade()
+                .unwrap();
+            ledger.seal_ordinary_work();
+            ledger.finish_direct_output().unwrap();
+            assert_retired_balances(&upgraded, bytes);
+            drop(ledger);
+
+            // The pinned edge lets the real typed Drop reach the already-retired state.
+            let released = catch_unwind(AssertUnwindSafe(|| drop(reservation)));
+            assert!(released.is_ok(), "retired typed release must not panic");
+            assert_retired_balances(&upgraded, bytes);
+        }
+    }
+
+    #[test]
+    fn retired_erased_attribution_release_with_upgraded_owner_is_inert() {
+        for bytes in [7, 0] {
+            let mut ledger = ledger();
+            let mut reservation = ledger.reserve(1, bytes).unwrap();
+            reservation.retain_for_output().unwrap();
+            let payload_dropped = Cell::new(false);
+            let storage = RetainedStorage::new(
+                PayloadDrop {
+                    bytes: vec![7; bytes as usize],
+                    dropped: &payload_dropped,
+                },
+                Some(reservation.take_storage_owner()),
+            );
+            drop(reservation);
+            let (payload, attribution) = storage.into_parts();
+            let attribution = attribution.unwrap();
+
+            drop(payload);
+            assert!(payload_dropped.get());
+            let upgraded = attribution
+                .retained_output_owner
+                .as_ref()
+                .unwrap()
+                .upgrade()
+                .unwrap();
+            // A typed Weak permits observation without independently pinning the state.
+            let observed = Arc::downgrade(ledger.state.shared().unwrap());
+            ledger.seal_ordinary_work();
+            ledger.finish_direct_output().unwrap();
+            assert_retired_balances(&observed.upgrade().unwrap(), bytes);
+            drop(ledger);
+
+            // Erased Drop dispatches through the actual StorageAttributionOwner release.
+            let released = catch_unwind(AssertUnwindSafe(|| drop(attribution)));
+            assert!(released.is_ok(), "retired erased release must not panic");
+            assert_retired_balances(&observed.upgrade().unwrap(), bytes);
+            drop(upgraded);
+        }
     }
 
     #[test]
@@ -211,6 +314,15 @@ mod tests {
             assert_eq!(ledger.state.read().active_reservations, 0);
             assert_eq!(ledger.state.read().retained_output_bytes, 0);
             assert_eq!(ledger.state.read().retained_output_reservations, 0);
+            assert_eq!(ledger.state.read().peak_live_bytes, bytes + 2);
+            assert_eq!(
+                ledger.state.read().dimensions[0].state.peak_live_bytes,
+                bytes
+            );
+            assert_eq!(
+                ledger.state.read().dimensions[1].state.peak_live_bytes,
+                bytes + 2
+            );
         }
     }
 
@@ -349,6 +461,7 @@ mod tests {
             assert_eq!(ledger.state.read().current_live_bytes, 0);
             assert_eq!(ledger.state.read().active_reservations, 1);
             assert_eq!(ledger.dimension_state(1).unwrap().current_live_bytes(), 0);
+            assert_eq!(ledger.state.read().peak_live_bytes, bytes);
             drop(zero);
             assert_eq!(ledger.state.read().active_reservations, 0);
         }
