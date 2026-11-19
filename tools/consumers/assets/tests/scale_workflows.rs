@@ -107,7 +107,7 @@ fn assert_released(output: &Output, changed: usize, reconstructions: u32) {
 }
 
 fn assert_grid(asset: &ApplicationAsset, size: usize) {
-    assert_eq!(asset.mesh_count, 1);
+    assert_eq!(asset.mesh_count(), 1);
     assert_eq!(asset.draws().len(), 1);
     assert_eq!(asset.vertex_count(), (size + 1).pow(2));
     let draw = &asset.draws()[0];
@@ -144,7 +144,7 @@ fn assert_grid(asset: &ApplicationAsset, size: usize) {
 }
 
 fn assert_shared_primitives(asset: &ApplicationAsset, primitives: usize, image: &[u8]) {
-    assert_eq!(asset.mesh_count, 1);
+    assert_eq!(asset.mesh_count(), 1);
     assert_eq!(asset.nodes.len(), 2);
     assert_eq!(asset.roots, [0, 1]);
     assert_eq!(asset.instances.len(), 2);
@@ -459,7 +459,7 @@ fn cesium_man_binds_keys_influences_and_image_survive_scene_drop() -> Result<()>
     // Every comparison below uses owned application data, after both Scene and evidence drop.
     for (key, actual) in [
         ("nodes", asset.nodes.len()),
-        ("meshes", asset.mesh_count),
+        ("meshes", asset.mesh_count()),
         ("primitives", asset.draws().len()),
         ("mesh_instances", asset.instances.len()),
         ("skins", asset.skins.len()),

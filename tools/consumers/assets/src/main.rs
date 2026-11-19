@@ -152,7 +152,7 @@ fn run() -> Result<()> {
         json!({
             "source": output.import_evidence.source().as_str(),
             "format": output.import_evidence.format().id().as_str(),
-            "nodes": asset.nodes.len(), "meshes": asset.mesh_count, "primitives": asset.draws().len(),
+            "nodes": asset.nodes.len(), "meshes": asset.mesh_count(), "primitives": asset.draws().len(),
             "instances": asset.instances.len(), "skins": asset.skins.len(), "animations": asset.animations.len(),
             "materials": asset.materials.len(), "images": asset.images.len(), "draw_vertices": asset.vertex_count(),
             "source_json_metadata_entries": asset.source_json_metadata.len(),

@@ -316,16 +316,10 @@ pub fn evaluate(
         })
         .transpose()?;
     let time = declared_time(clip, time)?;
-    if asset.mesh_morph_weights.len() != asset.mesh_count {
+    if asset.mesh_morph_weights.len() != asset.mesh_count() {
         return Err(EvaluationError::InvalidAsset(
             "mesh default-weight table length",
         ));
-    }
-    for draw in asset.draws() {
-        budget.work(1)?;
-        if draw.mesh >= asset.mesh_count {
-            return Err(EvaluationError::InvalidAsset("draw mesh is out of range"));
-        }
     }
     // Reserve the outer output once; never grow it implicitly during instance expansion.
     for instance in &asset.instances {

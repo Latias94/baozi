@@ -158,7 +158,11 @@ fn assert_owned_projection(asset: &ApplicationAsset, scene_index: usize) -> Resu
     let shared_name = format!("{branch}-shared");
     let private_name = format!("{branch}-only");
     assert_eq!(
-        (asset.mesh_count, asset.draws().len(), asset.instances.len()),
+        (
+            asset.mesh_count(),
+            asset.draws().len(),
+            asset.instances.len()
+        ),
         (2, 2, 2)
     );
     assert_eq!(

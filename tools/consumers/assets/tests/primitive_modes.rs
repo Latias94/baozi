@@ -266,7 +266,11 @@ fn seven_modes_survive_real_preparation_and_owned_deformation_tuples() -> Result
     drop(io);
 
     assert_eq!(
-        (asset.mesh_count, asset.draws().len(), asset.instances.len()),
+        (
+            asset.mesh_count(),
+            asset.draws().len(),
+            asset.instances.len()
+        ),
         (1, 14, 2)
     );
     for (index, (draw, (topology, sources))) in asset.draws().iter().zip(expected_draws).enumerate()

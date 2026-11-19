@@ -195,7 +195,7 @@ fn assert_reconstruction(asset: &ApplicationAsset, expected: &[Vec<CornerBits>])
 }
 
 fn assert_repeat(first: &ApplicationAsset, second: &ApplicationAsset) {
-    assert_eq!(first.mesh_count, second.mesh_count);
+    assert_eq!(first.mesh_count(), second.mesh_count());
     assert_eq!(first.draws().len(), second.draws().len());
     for (first, second) in first.draws().iter().zip(second.draws()) {
         assert_eq!(

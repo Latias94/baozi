@@ -361,7 +361,11 @@ fn detached_static_controls_keep_decode_leaf_mesh_sharing_and_selected_source_cl
         drop(document);
 
         assert_eq!(
-            (asset.mesh_count, asset.draws().len(), asset.instances.len()),
+            (
+                asset.mesh_count(),
+                asset.draws().len(),
+                asset.instances.len()
+            ),
             (1, 1, 2)
         );
         assert_eq!(
@@ -464,7 +468,7 @@ fn shared_quantized_mesh_uses_each_skins_inverse_bind_once_and_keeps_every_influ
             drop(io);
             drop(document);
             assert_eq!(
-                (asset.mesh_count, asset.draws().len(), asset.skins.len()),
+                (asset.mesh_count(), asset.draws().len(), asset.skins.len()),
                 (1, 1, 2)
             );
             assert_eq!(

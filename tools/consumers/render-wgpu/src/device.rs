@@ -400,7 +400,7 @@ impl<'a> DevicePlan<'a> {
         // Validate each source table once, independent of the number of chunks or placements.
         for (draw, source) in asset.draws().iter().enumerate() {
             planning.charge(1)?;
-            validate_draw(source, draw, asset.mesh_count, &mut planning)?;
+            validate_draw(source, draw, &mut planning)?;
         }
         // Explicit frames may arrive in any order. Resolve them once to the same dense
         // instance/draw order as evaluation, instead of searching all frames for every draw.
@@ -434,7 +434,7 @@ impl<'a> DevicePlan<'a> {
                 planning.charge((next - draw_mesh_ordinals.len()) as u64)?;
                 draw_mesh_ordinals.resize(next, 0);
             }
-            for mesh in 0..asset.mesh_count {
+            for mesh in 0..asset.mesh_count() {
                 planning.charge(1)?;
                 let draws = asset
                     .mesh_draws(mesh)
@@ -469,13 +469,13 @@ impl<'a> DevicePlan<'a> {
         let mut output_indices = 0u64;
         for (instance, placement) in asset.instances.iter().enumerate() {
             planning.charge(1)?;
-            if placement.mesh >= asset.mesh_count || placement.node >= asset.nodes.len() {
+            if placement.node >= asset.nodes.len() {
                 return Err(Error::InvalidAsset("instance reference"));
             }
             let mut validated_skin = None;
             let mesh_draws = asset
                 .mesh_draws(placement.mesh)
-                .ok_or(Error::InvalidAsset("instance mesh index"))?;
+                .ok_or(Error::InvalidAsset("instance reference"))?;
             for (draw, source) in mesh_draws {
                 planning.charge(1)?;
                 let skin = if let Some(skin_index) = source.effective_skin(placement) {
@@ -987,15 +987,7 @@ fn vertex_flags(v: &baozi_asset_consumer::Vertex) -> u32 {
         | (u32::from(v.color.is_some()) * SOURCE_COLOR)
 }
 
-fn validate_draw(
-    source: &DrawBuffer,
-    draw: usize,
-    mesh_count: usize,
-    planning: &mut Planning<'_>,
-) -> Result<()> {
-    if source.mesh >= mesh_count {
-        return Err(Error::InvalidAsset("draw mesh index"));
-    }
+fn validate_draw(source: &DrawBuffer, draw: usize, planning: &mut Planning<'_>) -> Result<()> {
     if source.topology != TopologyKind::TriangleList {
         return Err(Error::UnsupportedTopology { draw });
     }

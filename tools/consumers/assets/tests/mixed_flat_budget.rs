@@ -146,7 +146,7 @@ fn public_gltf_flat_workflow_keeps_4095_point_draws_within_the_review_storage_bu
     );
     assert!(output.metrics.max_postprocess_peak_live_bytes > 0);
     assert_eq!(
-        (asset.mesh_count, asset.nodes.len(), asset.instances.len()),
+        (asset.mesh_count(), asset.nodes.len(), asset.instances.len()),
         (1, 1, 1)
     );
     assert_eq!((asset.instances[0].node, asset.instances[0].mesh), (0, 0));

@@ -397,7 +397,7 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
     };
 
     // Only application buffers survive; no Scene, importer, IO, or report backs these reads.
-    assert_eq!(asset.mesh_count, 2);
+    assert_eq!(asset.mesh_count(), 2);
     assert_eq!(asset.draws().len(), 4);
     assert_eq!(asset.instances.len(), 2);
     assert_eq!(

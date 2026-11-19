@@ -294,7 +294,7 @@ fn unchanged_simple_skin_preserves_source_bits_and_evaluates_after_import_owners
     point([joint[3][0], joint[3][1], joint[3][2]], [0.0, 1.0, 0.0]);
     let asset = ApplicationAsset::from_scene(&scene)?;
     assert_eq!(
-        (asset.mesh_count, asset.instances.len(), asset.skins.len()),
+        (asset.mesh_count(), asset.instances.len(), asset.skins.len()),
         (1, 1, 1)
     );
     assert_eq!(asset.instances[0].node, nodes[0]);

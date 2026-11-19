@@ -286,7 +286,7 @@ fn assert_owned_asset(
 ) -> Result<()> {
     assert_eq!(
         (
-            asset.mesh_count,
+            asset.mesh_count(),
             asset.draws().len(),
             asset.instances.len(),
             asset.skins.len()

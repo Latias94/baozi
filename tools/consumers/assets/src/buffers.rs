@@ -437,7 +437,6 @@ impl BasePoseSpatialSnapshot {
 
 #[derive(Debug)]
 pub struct ApplicationAsset {
-    pub mesh_count: usize,
     /// One default-weight vector per mesh, independent of instance overrides and animation.
     pub mesh_morph_weights: Vec<Vec<f32>>,
     pub roots: Vec<usize>,
@@ -446,7 +445,8 @@ pub struct ApplicationAsset {
     pub lights: Vec<Light>,
     draws: Vec<DrawBuffer>,
     mesh_draw_ranges: Vec<Range<usize>>,
-    mesh_draw_indices: Vec<usize>,
+    // Present for caller-supplied draw order. Scene copies address `draws` directly.
+    mesh_draw_indices: Option<Vec<usize>>,
     pub instances: Vec<Instance>,
     pub skins: Vec<Skin>,
     pub animations: Vec<Clip>,
@@ -464,9 +464,10 @@ impl ApplicationAsset {
         let mut mesh_morph_weights = Vec::new();
         mesh_morph_weights.try_reserve_exact(mesh_count)?;
         mesh_morph_weights.resize_with(mesh_count, Vec::new);
-        let (mesh_draw_ranges, mesh_draw_indices) = index_draws(mesh_count, &[])?;
+        let mut mesh_draw_ranges = Vec::new();
+        mesh_draw_ranges.try_reserve_exact(mesh_count)?;
+        mesh_draw_ranges.resize(mesh_count, 0..0);
         Ok(Self {
-            mesh_count,
             mesh_morph_weights,
             roots: Vec::new(),
             nodes: Vec::new(),
@@ -474,7 +475,7 @@ impl ApplicationAsset {
             lights: Vec::new(),
             draws: Vec::new(),
             mesh_draw_ranges,
-            mesh_draw_indices,
+            mesh_draw_indices: None,
             instances: Vec::new(),
             skins: Vec::new(),
             animations: Vec::new(),
@@ -492,13 +493,18 @@ impl ApplicationAsset {
         &self.draws
     }
 
+    /// Number of mesh slots, including meshes without draws.
+    pub fn mesh_count(&self) -> usize {
+        self.mesh_draw_ranges.len()
+    }
+
     /// Replaces all draw rows atomically and rebuilds their mesh membership in linear work.
     /// Draws need not be grouped by mesh; each mesh retains the original draw ordinals.
     pub fn replace_draws(&mut self, draws: Vec<DrawBuffer>) -> Result<()> {
-        let (ranges, indices) = index_draws(self.mesh_count, &draws)?;
+        let (ranges, indices) = index_draws(self.mesh_count(), &draws)?;
         self.draws = draws;
         self.mesh_draw_ranges = ranges;
-        self.mesh_draw_indices = indices;
+        self.mesh_draw_indices = Some(indices);
         Ok(())
     }
 
@@ -506,7 +512,7 @@ impl ApplicationAsset {
     /// Return edited rows through [`Self::replace_draws`] before evaluating them.
     pub fn take_draws(&mut self) -> Vec<DrawBuffer> {
         self.mesh_draw_ranges.fill(0..0);
-        self.mesh_draw_indices.clear();
+        self.mesh_draw_indices = None;
         std::mem::take(&mut self.draws)
     }
 
@@ -516,15 +522,14 @@ impl ApplicationAsset {
         &self,
         mesh: usize,
     ) -> Option<impl ExactSizeIterator<Item = (usize, &DrawBuffer)>> {
-        if self.mesh_draw_ranges.len() != self.mesh_count {
-            return None;
-        }
         let range = self.mesh_draw_ranges.get(mesh)?.clone();
-        Some(
-            self.mesh_draw_indices[range]
-                .iter()
-                .map(|&draw| (draw, &self.draws[draw])),
-        )
+        Some(range.map(move |slot| {
+            let draw = self
+                .mesh_draw_indices
+                .as_ref()
+                .map_or(slot, |indices| indices[slot]);
+            (draw, &self.draws[draw])
+        }))
     }
 
     /// Copies this application's selected layout as Points, LineList, or TriangleList draws.
@@ -616,7 +621,13 @@ impl ApplicationAsset {
             });
         }
         let mut draws = Vec::new();
+        draws.try_reserve_exact(scene.primitive_count())?;
+        let mut mesh_draw_ranges = Vec::new();
+        mesh_draw_ranges.try_reserve_exact(scene.mesh_count())?;
+        let mut mesh_morph_weights = Vec::new();
+        mesh_morph_weights.try_reserve_exact(scene.mesh_count())?;
         for (mesh_index, mesh) in scene.meshes().enumerate() {
+            let first_draw = draws.len();
             for (primitive_index, primitive) in mesh.primitives().enumerate() {
                 let tuples = list_vertices(primitive)?;
                 let material = primitive
@@ -764,7 +775,6 @@ impl ApplicationAsset {
                         });
                     }
                 }
-                draws.try_reserve(1)?;
                 draws.push(DrawBuffer {
                     mesh: mesh_index,
                     primitive: primitive_index,
@@ -778,6 +788,8 @@ impl ApplicationAsset {
                     morphs,
                 });
             }
+            mesh_draw_ranges.push(first_draw..draws.len());
+            mesh_morph_weights.push(copy_slice(mesh.default_morph_weights())?);
         }
         let mut animations = Vec::new();
         animations.try_reserve_exact(scene.animation_clip_count())?;
@@ -811,11 +823,6 @@ impl ApplicationAsset {
                 time_domain: clip.time_domain(),
                 channels,
             });
-        }
-        let mut mesh_morph_weights = Vec::new();
-        mesh_morph_weights.try_reserve_exact(scene.mesh_count())?;
-        for mesh in scene.meshes() {
-            mesh_morph_weights.push(copy_slice(mesh.default_morph_weights())?);
         }
         let mut copied_nodes = Vec::new();
         copied_nodes.try_reserve_exact(nodes.len())?;
@@ -927,9 +934,7 @@ impl ApplicationAsset {
                 payload: copy_slice(payload)?,
             });
         }
-        let (mesh_draw_ranges, mesh_draw_indices) = index_draws(scene.mesh_count(), &draws)?;
         Ok(Self {
-            mesh_count: scene.mesh_count(),
             mesh_morph_weights,
             roots,
             nodes: copied_nodes,
@@ -946,7 +951,7 @@ impl ApplicationAsset {
             source_json_metadata,
             draws,
             mesh_draw_ranges,
-            mesh_draw_indices,
+            mesh_draw_indices: None,
         })
     }
 

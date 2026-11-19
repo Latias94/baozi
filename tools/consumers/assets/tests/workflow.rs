@@ -64,7 +64,7 @@ fn upstream_models_match_source_counts_and_converted_mesh_bounds() -> Result<()>
         );
         for (key, actual) in [
             ("nodes", asset.nodes.len()),
-            ("meshes", asset.mesh_count),
+            ("meshes", asset.mesh_count()),
             ("primitives", asset.draws().len()),
             ("mesh_instances", asset.instances.len()),
             ("skins", asset.skins.len()),

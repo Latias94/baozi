@@ -152,6 +152,9 @@ This is a concrete extraction example, not a new canonical representation or a g
   Loop edges use `[f, (f + 1) % n]`, retaining both directed edges for a two-point loop.
   Degenerate elements remain in the output and still advance strip parity. Source primitive
   topology, indices, and shared mesh/instance relationships remain unchanged.
+- Scene copies append draws in mesh order and record each mesh's range during the copy.
+  `mesh_count()` includes empty mesh slots. `replace_draws` accepts any caller order and indexes
+  the original draw ordinals, including interleaved meshes.
 - Reuse requires the same `PrimitiveVertex` identity and identical `to_bits()` values in every
   selected Position, Normal, Tangent (including W), every retained UV set and COLOR0 lane.
   These application fields use F64, with exact F32 widening. RGB colors

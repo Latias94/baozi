@@ -805,7 +805,7 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
     drop(evidence);
     assert_eq!(
         (
-            asset.mesh_count,
+            asset.mesh_count(),
             asset.draws().len(),
             asset.instances.len(),
             asset.skins.len()

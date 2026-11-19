@@ -634,6 +634,34 @@ fn draw_replacement_preserves_empty_meshes_instance_order_and_original_ordinals(
 }
 
 #[test]
+fn unplaced_draws_do_not_consume_evaluation_work() -> Result<()> {
+    let mut asset = ApplicationAsset::empty(2, space())?;
+    asset.nodes.push(node(4.0));
+    asset.roots.push(0);
+    asset.instances.push(Instance {
+        node: 0,
+        mesh: 0,
+        skin: None,
+        morph_weights: None,
+    });
+    asset.replace_draws(vec![triangle(0, 0)])?;
+    let expected = sample(&asset, FramePolicy::FrozenWeight)?;
+    assert_eq!(expected.draws.len(), 1);
+
+    let mut draws = asset.take_draws();
+    draws.extend((0..64).map(|primitive| triangle(1, primitive)));
+    asset.replace_draws(draws)?;
+    let mut limited = request(FramePolicy::FrozenWeight);
+    limited.limits.max_work_units = expected.accounting.work_units;
+    let actual = evaluate(&asset, None, SampleTime::Declared(0.0), limited)?;
+    assert_eq!(actual.accounting.work_units, expected.accounting.work_units);
+    assert_eq!(actual.draws.len(), 1);
+    assert_eq!((actual.draws[0].instance, actual.draws[0].draw), (0, 0));
+    same_draw(&actual.draws[0], &expected.draws[0]);
+    Ok(())
+}
+
+#[test]
 fn public_many_mesh_evaluation_emits_complete_buffers_with_linear_work() -> Result<()> {
     let mut base_work = [0; 2];
     for count in [16, 32, 64, 128, 256] {
