@@ -12,7 +12,7 @@ use baozi_asset_consumer::{
 };
 use baozi_render_wgpu::{
     Control, Error,
-    deformation::evaluated_frames,
+    deformation::{DrawFrames, evaluated_frames},
     device::{Chunk, DeviceLimits, DevicePlan, SOURCE_NORMAL, SOURCE_TANGENT, WORLD_TANGENT},
 };
 
@@ -140,6 +140,56 @@ fn assert_chunk(chunk: &Chunk, positions: [[f64; 3]; 3], tangent: [f32; 4], orie
             ]
         );
     }
+}
+
+#[test]
+fn large_joint_pivot_preserves_packed_triangle_area() -> Result<()> {
+    let mut asset = asset(1)?;
+    let mut pivot = Mat4::IDENTITY;
+    pivot.cols[0][0] = 2.0_f32.powi(53);
+    pivot.cols[3][0] = -pivot.cols[0][0];
+    asset.nodes = vec![node(0.0, false), node(0.0, false), node(0.0, false)];
+    asset.nodes[1].transform = AuthoredTransform::try_matrix(pivot)?;
+    asset.roots = vec![0, 1, 2];
+    asset.instances = vec![Instance {
+        node: 0,
+        mesh: 0,
+        skin: Some(0),
+        morph_weights: None,
+    }];
+    asset.skins = vec![Skin {
+        joints: vec![1, 2],
+        inverse_binds: vec![Mat4::IDENTITY; 2],
+        matrix_spaces: SkinMatrixSpaces::canonical(),
+    }];
+    let mut draw = triangle(0, 0, true);
+    draw.influences = Some(Influences {
+        offsets: vec![0, 1, 3, 4],
+        joints: vec![1, 0, 1, 1],
+        weights: vec![1.0, 0.5, 0.5, 1.0],
+    });
+    asset.replace_draws(vec![draw])?;
+    let evaluation = sample(&asset, FramePolicy::PositionOnly)?;
+    let expected = [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    assert_eq!(evaluation.draws[0].world_positions, expected);
+    // The exact linear map is positive diagonal, preserving the XY tangent frame.
+    let frames = [DrawFrames {
+        instance: 0,
+        draw: 0,
+        normals: &[[0.0, 0.0, 1.0]; 3],
+        tangents: Some(&[[1.0, 0.0, 0.0, 1.0]; 3]),
+        orientations: &[1; 3],
+    }];
+    let plan = DevicePlan::prepare(
+        &asset,
+        &evaluation,
+        &frames,
+        DeviceLimits::default(),
+        Control::default(),
+    )?;
+    assert_eq!(plan.chunks().len(), 1);
+    assert_chunk(&plan.chunks()[0], expected, [1.0, 0.0, 0.0, 1.0], 1);
+    Ok(())
 }
 
 #[test]

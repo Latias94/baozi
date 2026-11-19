@@ -309,6 +309,7 @@ fn cancelling_skin_translations_preserve_complete_geometry_frames_and_weighted_w
             let control = sample(&control, policy)?;
             assert_eq!(output.draws.len(), 1);
             same_draw(&output.draws[0], &control.draws[0]);
+            assert_eq!(output.accounting.work_units, control.accounting.work_units);
             let sum = 2.0 * f64::from(weight);
             assert_eq!(
                 output.draws[0].world_positions,
@@ -327,6 +328,143 @@ fn cancelling_skin_translations_preserve_complete_geometry_frames_and_weighted_w
                 sum * sum / 2.0
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn imported_skin_preserves_the_small_contribution_at_a_large_joint_pivot() -> Result<()> {
+    let mut payload = Payload::default();
+    let mut attributes = payload.triangle();
+    let joints = payload.accessor(&[1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0], 5121, "VEC4", 3);
+    let weights = payload.floats(
+        &[1.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        "VEC4",
+        4,
+    );
+    attributes["JOINTS_0"] = json!(joints);
+    attributes["WEIGHTS_0"] = json!(weights);
+    let pivot = 2.0_f32.powi(53);
+    let asset = payload.import(json!({
+        "scene": 0, "scenes": [{"nodes": [0, 3]}],
+        "nodes": [
+            {"mesh": 0, "skin": 0},
+            {"scale": [pivot, 1.0, 1.0], "translation": [-pivot, 0.0, 0.0]},
+            {}, {"children": [1, 2]}
+        ],
+        "skins": [{"joints": [1, 2]}], "meshes": [{"primitives": [{"attributes": attributes}]}]
+    }))?;
+    let output = sample(&asset, FramePolicy::PositionOnly)?;
+    let draw = &output.draws[0];
+    let expected = [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    assert_eq!(draw.positions, expected);
+    assert_eq!(draw.world_positions, expected);
+    let [a, b, c] = draw.world_positions.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(
+        ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0,
+        0.25
+    );
+    Ok(())
+}
+
+#[test]
+fn inverse_skin_transform_preserves_low_parts_of_positions_and_weights() -> Result<()> {
+    let placement = 2.0_f32.powi(53);
+    let mut asset = cancelling_skin(2.0 * placement, 0.5)?;
+    asset.nodes[0] = node(placement);
+    asset.nodes[2] = node(0.0);
+    let mut draws = asset.take_draws();
+    // The first vertex has W = 1 + 2^-53. The local X exposes the low part of W.
+    let rows = draws[0].influences.as_mut().unwrap();
+    rows.weights[..2].copy_from_slice(&[1.0, 2.0_f32.powi(-53)]);
+    asset.replace_draws(draws)?;
+    let x = f64::from(placement);
+    for policy in [FramePolicy::PositionOnly, FramePolicy::FrozenWeight] {
+        let output = sample(&asset, policy)?;
+        let draw = &output.draws[0];
+        // The second vertex's world X rounds down from x + 1, but its local X is 1.
+        assert_eq!(
+            draw.world_positions,
+            [[2.0 * x, 0.0, 0.0], [x, 0.0, 0.0], [x, 1.0, 0.0]]
+        );
+        assert_eq!(
+            draw.positions,
+            [[x - 1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        );
+        assert_frame(draw, policy, [1.0, 0.0, 0.0, 1.0], 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn skin_affine_dot_preserves_the_f64_product_residual() -> Result<()> {
+    let u = 2.0_f32.powi(-27);
+    let mut asset = cancelling_skin(0.0, 0.5)?;
+    asset.nodes[0] = node(0.0);
+    asset.nodes[1] = node(-1.0);
+    let mut draws = asset.take_draws();
+    draws[0].vertices[1].position[0] = 1.0 - f64::from(u);
+    let rows = draws[0].influences.as_mut().unwrap();
+    rows.weights[2..4].copy_from_slice(&[1.0, u]);
+    asset.replace_draws(draws)?;
+    let output = sample(&asset, FramePolicy::PositionOnly)?;
+    // The rounded product is 1. Its exact residual survives (1+u)*(1-u) - 1.
+    let expected = [-2.0_f64.powi(-54), 0.0, 0.0];
+    assert_eq!(output.draws[0].world_positions[1], expected);
+    assert_eq!(output.draws[0].positions[1], expected);
+    Ok(())
+}
+
+#[test]
+fn linear_rotation_uses_the_exact_source_dot_sign() -> Result<()> {
+    let mut payload = Payload::default();
+    let attributes = payload.triangle();
+    let times = payload.floats(&[0.0, 1.0], "SCALAR", 1);
+    payload.accessors[times]["min"] = json!([0.0]);
+    payload.accessors[times]["max"] = json!([1.0]);
+    let s = 2.0_f64.powi(-6);
+    let g = 2.0_f64.powi(-29);
+    let a = ((1.0 - s * s - (s + g) * (s + g)) / 2.0).sqrt() as f32;
+    let first = [a, s as f32, (s + g) as f32, a];
+    // Of the middle products, s*(s + 2*g) - (s + g)^2 = -2^-58.
+    let second = [a, (s + 2.0 * g) as f32, -(s + g) as f32, -a];
+    let identity = [0.0, 0.0, 0.0, 1.0];
+    let half_turn = [0.0, 0.0, 1.0, 0.0];
+    let keys = [
+        [first, second],
+        [first, second.map(|value| -value)],
+        [identity, half_turn],
+        [identity, half_turn.map(|value| -value)],
+    ];
+    let animations = keys.map(|keys| {
+        let rotations = payload.floats(keys.as_flattened(), "VEC4", 4);
+        json!({
+            "samplers": [{"input": times, "output": rotations, "interpolation": "LINEAR"}],
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "rotation"}}]
+        })
+    });
+    let asset = payload.import(json!({
+        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": attributes}]}], "animations": animations
+    }))?;
+    for policy in [FramePolicy::PositionOnly, FramePolicy::FrozenWeight] {
+        let midpoint = |clip| {
+            evaluate(
+                &asset,
+                Some(clip),
+                SampleTime::Declared(0.5),
+                request(policy),
+            )
+        };
+        let negative = midpoint(0)?;
+        let positive = midpoint(1)?;
+        same_draw(&negative.draws[0], &positive.draws[0]);
+        assert!((negative.draws[0].world_positions[2][1] - 0.999_023_437_3).abs() < 1e-9);
+        // An exact zero dot preserves the authored direction of the half turn.
+        assert!((midpoint(2)?.draws[0].world_positions[2][0] + 1.0).abs() < 1e-12);
+        assert!((midpoint(3)?.draws[0].world_positions[2][0] - 1.0).abs() < 1e-12);
     }
     Ok(())
 }

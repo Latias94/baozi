@@ -12,6 +12,10 @@ use baozi::{
 
 use crate::buffers::{ApplicationAsset, Channel, ChannelTarget, Clip, DrawBuffer, TangentEncoding};
 
+mod skinning;
+
+use skinning::SkinBlend;
+
 /// Column-major matrices acting on column vectors, without F32 intermediate rounding.
 pub type EvaluationMatrix = [[f64; 4]; 4];
 
@@ -452,6 +456,7 @@ pub fn evaluate(
                     )?;
                     budget.work(1)?;
                     let inverse = inverse_affine(world, instance_index)?;
+                    let inverse = (inverse != IDENTITY).then_some(inverse);
                     let mut palette = budget.reserved(skin.joints.len(), Storage::Scratch)?;
                     for (&joint, bind) in skin.joints.iter().zip(&skin.inverse_binds) {
                         budget.work(1)?;
@@ -526,8 +531,7 @@ pub fn evaluate(
                     }
                 }
                 finite(position, "morph evaluation")?;
-                let point = [position[0], position[1], position[2], 1.0];
-                let mut linear = if skin.is_some() { [[0.0; 4]; 4] } else { world };
+                let mut linear = world;
                 let (local, world_point) = if let Some((inverse, palette)) = skin {
                     let rows = draw
                         .influences
@@ -536,29 +540,27 @@ pub fn evaluate(
                             "skinned draw has no influences",
                         ))?;
                     let range = rows.offsets[vertex_index]..rows.offsets[vertex_index + 1];
+                    let mut blend = SkinBlend::default();
                     for influence in range {
                         budget.work(1)?;
                         let joint = usize::try_from(rows.joints[influence])
                             .map_err(|_| EvaluationError::InvalidAsset("joint index overflow"))?;
-                        for (out, column) in linear.iter_mut().zip(&palette[joint]) {
-                            for (out, component) in out.iter_mut().zip(column) {
-                                *out += f64::from(rows.weights[influence]) * component;
-                            }
-                        }
+                        blend.add_joint(&palette[joint], f64::from(rows.weights[influence]));
                     }
-                    // Blend before applying the point so cancelling large translations cannot
-                    // erase its local coordinates. The fourth row retains the authored weight sum.
-                    let blended = transform(linear, point);
-                    // Retain weighted W through inverse(M). Replacing it with one would
-                    // silently change the meaning of influence rows whose sum is not one.
-                    (transform(*inverse, blended), blended)
+                    let positions = blend.positions(inverse.as_ref(), position)?;
+                    if frames {
+                        blend.write_linear(&mut linear)?;
+                    }
+                    positions
                 } else {
-                    (point, transform(world, point))
+                    let point = [position[0], position[1], position[2], 1.0];
+                    let world_point = transform(world, point);
+                    finite(world_point, "world position evaluation")?;
+                    let [x, y, z, _] = world_point;
+                    (position, [x, y, z])
                 };
-                finite(local, "instance-local skin evaluation")?;
-                finite(world_point, "world position evaluation")?;
-                positions.push([local[0], local[1], local[2]]);
-                world_positions.push([world_point[0], world_point[1], world_point[2]]);
+                positions.push(local);
+                world_positions.push(world_point);
                 if frames {
                     budget.work(1)?;
                     let location = FrameLocation {
@@ -851,8 +853,8 @@ fn sample_channel(
         let b = upper * channel.width;
         if channel.interpolation == AnimationInterpolation::Linear {
             if matches!(channel.target, ChannelTarget::Rotation(_)) {
-                let first = std::array::from_fn(|lane| f64::from(channel.values[a + lane]));
-                let second = std::array::from_fn(|lane| f64::from(channel.values[b + lane]));
+                let first = std::array::from_fn(|lane| channel.values[a + lane]);
+                let second = std::array::from_fn(|lane| channel.values[b + lane]);
                 output.copy_from_slice(&slerp(first, second, u, index)?);
             } else {
                 for (lane, out) in output.iter_mut().enumerate() {
@@ -917,17 +919,24 @@ fn compensated_sum(terms: [f64; 4]) -> f64 {
     let mut sum = 0.0_f64;
     let mut residual = 0.0_f64;
     for term in terms {
-        let next = sum + term;
-        residual += if sum.abs() >= term.abs() {
-            (sum - next) + term
-        } else {
-            (term - next) + sum
-        };
+        let (next, error) = two_sum(sum, term);
+        residual += error;
         sum = next;
     }
     // A tiny cubic quaternion can still define a rotation. Retain its residual without
     // introducing a length tolerance that would accept an exactly zero interpolant.
     sum + residual
+}
+
+// Magnitude-ordered FastTwoSum (Neumaier's form) retains the exact addition residual.
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let sum = a + b;
+    let residual = if a.abs() >= b.abs() {
+        (a - sum) + b
+    } else {
+        (b - sum) + a
+    };
+    (sum, residual)
 }
 
 fn normalize_quaternion(value: &mut [f64], channel: usize) -> Result<()> {
@@ -938,25 +947,61 @@ fn normalize_quaternion(value: &mut [f64], channel: usize) -> Result<()> {
     Ok(())
 }
 
-fn slerp(mut first: [f64; 4], mut second: [f64; 4], u: f64, channel: usize) -> Result<[f64; 4]> {
-    normalize_quaternion(&mut first, channel)?;
-    normalize_quaternion(&mut second, channel)?;
-    let mut dot = first.iter().zip(second).map(|(a, b)| a * b).sum::<f64>();
-    if dot < 0.0 {
-        second = second.map(|value| -value);
-        dot = -dot;
+fn slerp(first: [f32; 4], second: [f32; 4], u: f64, channel: usize) -> Result<[f64; 4]> {
+    let first = first.map(f64::from);
+    let second = second.map(f64::from);
+    // The F32 inputs have been validated finite. Their squares and norms fit in F64.
+    let [first_norm, second_norm] = [first, second].map(|key| {
+        key.into_iter()
+            .map(|value| value * value)
+            .sum::<f64>()
+            .sqrt()
+    });
+    if first_norm == 0.0 || second_norm == 0.0 {
+        return Err(EvaluationError::ZeroLengthQuaternion { channel });
     }
-    let mut result = if dot >= 1.0 {
+    let (dot, negative) = f32_dot(std::array::from_fn(|lane| first[lane] * second[lane]));
+    let cosine = (dot / (first_norm * second_norm)).clamp(0.0, 1.0);
+    let first = first.map(|value| value / first_norm);
+    let signed_norm = if negative { -second_norm } else { second_norm };
+    let second = second.map(|value| value / signed_norm);
+    // The caller normalizes the interpolated quaternion alongside the other key paths.
+    Ok(if cosine == 1.0 {
         std::array::from_fn(|lane| (1.0 - u) * first[lane] + u * second[lane])
     } else {
-        let angle = dot.clamp(-1.0, 1.0).acos();
+        let angle = cosine.acos();
         let denominator = angle.sin();
         let a = ((1.0 - u) * angle).sin() / denominator;
         let b = (u * angle).sin() / denominator;
         std::array::from_fn(|lane| a * first[lane] + b * second[lane])
-    };
-    normalize_quaternion(&mut result, channel)?;
-    Ok(result)
+    })
+}
+
+// The four widened F32 products are exact and have ample exponent headroom. The
+// largest component of their nonoverlapping expansion gives the exact sign.
+fn f32_dot(products: [f64; 4]) -> (f64, bool) {
+    let mut expansion = [0.0; 4];
+    let mut len = 0;
+    for mut term in products {
+        let mut written = 0;
+        for index in 0..len {
+            let (sum, residual) = two_sum(term, expansion[index]);
+            if residual != 0.0 {
+                expansion[written] = residual;
+                written += 1;
+            }
+            term = sum;
+        }
+        if term != 0.0 {
+            expansion[written] = term;
+            written += 1;
+        }
+        len = written;
+    }
+    let expansion = &expansion[..len];
+    // At an exact zero the input sign is the tie-breaker for the half-turn.
+    let negative = expansion.last().is_some_and(|&term| term < 0.0);
+    (expansion.iter().sum::<f64>().abs(), negative)
 }
 
 fn world_transforms(
