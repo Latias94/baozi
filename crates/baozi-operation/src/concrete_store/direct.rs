@@ -127,7 +127,6 @@ where
             .as_ref()
             .expect("live direct operation")
             .retained_ledger()
-            .as_read()
             .identity()
     }
 

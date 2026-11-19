@@ -9,10 +9,11 @@ use super::{CounterClass, DimensionPolicy, LedgerCause};
 mod kernel;
 
 pub(super) use kernel::validate_work_state;
-pub(crate) use kernel::{ObservedWork, WorkReadView, WorkView};
+pub(crate) use kernel::{ObservedWork, WorkView};
 #[cfg(test)]
 use kernel::{
-    add_attempted, add_consumed, charge_attempted_entry, check_limit, consume_observed_entry,
+    WorkReadView, add_attempted, add_consumed, charge_attempted_entry, check_limit,
+    consume_observed_entry,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +83,7 @@ impl<D> WorkState<D> {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn as_read(&self) -> WorkReadView<'_, D> {
         WorkReadView {
             rows: &self.rows,

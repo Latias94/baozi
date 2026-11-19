@@ -11,7 +11,7 @@ mod borrowed;
 mod direct;
 mod evidence;
 mod exclusive;
-pub(crate) use borrowed::{LedgerReadView, LedgerView};
+pub(crate) use borrowed::LedgerView;
 pub(crate) use exclusive::{ExclusiveStorage, ExclusiveWork};
 mod reservation;
 mod storage;
@@ -653,6 +653,10 @@ where
     O: OperationOwner,
     D: Copy + fmt::Debug,
 {
+    pub(crate) fn identity(&self) -> LedgerIdentity {
+        self.identity
+    }
+
     /// Consumes the closed owner's actual rows, with no registration or phase attribution.
     pub(crate) fn try_new(limits: LedgerLimits<D>) -> Result<Self, LedgerCause<D>> {
         let LedgerLimits {
@@ -1064,8 +1068,7 @@ where
         Ok(())
     }
 
-    pub(crate) fn known_administrative_bytes(&self, progress_bytes: u64) -> Option<u64> {
-        let storage = self.state.read();
+    fn administrative_bytes(&self, storage: &LedgerState<D>, progress_bytes: u64) -> Option<u64> {
         let buffers = [
             capacity_bytes(&self.work.rows).ok()?,
             capacity_bytes(&storage.dimensions).ok()?,
@@ -1079,22 +1082,28 @@ where
         buffers.into_iter().try_fold(0_u64, u64::checked_add)
     }
 
+    #[cfg(test)]
+    pub(crate) fn known_administrative_bytes(&self, progress_bytes: u64) -> Option<u64> {
+        self.administrative_bytes(&self.state.read(), progress_bytes)
+    }
+
     /// Reads one dimension's actual work and storage state.
     #[cfg(test)]
     pub(crate) fn dimension_state(
         &self,
         position: usize,
     ) -> Result<DimensionState, LedgerCause<D>> {
-        self.as_read().dimension_state(position)
-    }
-
-    /// Finalizes evidence only after every live reservation and pending transaction is gone.
-    #[allow(
-        clippy::result_large_err,
-        reason = "boxing final evidence would allocate on the invariant-failure path"
-    )]
-    pub(crate) fn terminal_residue_cause(&self) -> Option<LedgerCause<D>> {
-        self.as_read().terminal_residue_cause()
+        let work = self
+            .work
+            .rows
+            .get(position)
+            .ok_or(LedgerCause::UnknownPosition { position })?;
+        let storage = self.state.read();
+        let stored = storage
+            .dimensions
+            .get(position)
+            .ok_or(LedgerCause::StateShapeMismatch)?;
+        Ok(DimensionState::join(work.state, stored.state))
     }
 
     pub(crate) fn take_terminal_resource_usage(
@@ -1103,25 +1112,29 @@ where
         work_dimension: usize,
         scratch_dimension: usize,
     ) -> Result<(StoreResourceUsage, Option<LedgerCause<D>>), LedgerCause<D>> {
-        let cause = self.terminal_facts_cause(progress_bytes);
-        let usage = usage::resource_usage(
-            &self.state.read(),
-            &self.work,
-            work_dimension,
-            scratch_dimension,
-        )
-        .map_err(|fallback| cause.clone().unwrap_or(fallback))?;
-        Ok((usage, cause))
-    }
-
-    fn terminal_facts_cause(&self, progress_bytes: u64) -> Option<LedgerCause<D>> {
-        let known = self.known_administrative_bytes(progress_bytes);
-        let cause = self.terminal_residue_cause();
         let storage = self.state.read();
-        cause.or_else(|| {
-            (known != Some(storage.current_administrative_bytes))
+        let cause = validate_rows(&self.work.rows, storage.dimensions.len())
+            .err()
+            .or_else(|| {
+                (storage.current_live_bytes != 0).then_some(LedgerCause::LiveReservationsRemain {
+                    bytes: storage.current_live_bytes,
+                })
+            })
+            .or_else(|| {
+                (storage.active_reservations != 0).then_some(
+                    LedgerCause::ActiveReservationsRemain {
+                        count: storage.active_reservations,
+                    },
+                )
+            })
+            .or_else(|| {
+                (self.administrative_bytes(&storage, progress_bytes)
+                    != Some(storage.current_administrative_bytes))
                 .then_some(LedgerCause::StateShapeMismatch)
-        })
+            });
+        let usage = usage::resource_usage(&storage, &self.work, work_dimension, scratch_dimension)
+            .map_err(|fallback| cause.clone().unwrap_or(fallback))?;
+        Ok((usage, cause))
     }
 
     #[cfg(test)]

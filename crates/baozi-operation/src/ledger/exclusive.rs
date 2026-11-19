@@ -53,17 +53,6 @@ impl<'op, O, D> ExclusiveStorage<'op, O, D> {
 
 pub(super) type WorkAndStorage<'op, O, D> = (ExclusiveWork<'op, D>, ExclusiveStorage<'op, O, D>);
 
-impl<O, D> Ledger<O, D> {
-    pub(crate) fn as_read(&self) -> LedgerReadView<'_, O, D> {
-        LedgerReadView {
-            identity: self.identity,
-            work: self.work.as_read(),
-            storage: storage::StorageRef(&self.state),
-            owner: PhantomData,
-        }
-    }
-}
-
 impl<O: OperationOwner, D: Copy + fmt::Debug> Ledger<O, D> {
     pub(crate) fn view(&mut self) -> LedgerView<'_, O, D> {
         LedgerView::new(

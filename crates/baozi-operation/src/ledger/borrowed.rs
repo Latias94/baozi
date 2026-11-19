@@ -1,15 +1,6 @@
 //! Short loans of the original numerical rows and physical attribution state.
 
-use super::storage::StorageRef;
-use super::work::WorkReadView;
 use super::*;
-
-pub(crate) struct LedgerReadView<'loan, O, D> {
-    pub(super) identity: LedgerIdentity,
-    pub(super) work: WorkReadView<'loan, D>,
-    pub(super) storage: StorageRef<'loan, D>,
-    pub(super) owner: PhantomData<fn() -> O>,
-}
 
 pub(crate) struct LedgerView<'loan, O, D> {
     pub(super) work: WorkView<'loan, D>,
@@ -55,47 +46,6 @@ impl<'loan, O, D> LedgerView<'loan, O, D> {
 
     pub(crate) fn close_work(&mut self) {
         self.work.header.mode = WorkMode::Closed;
-    }
-}
-
-impl<O, D: Copy> LedgerReadView<'_, O, D> {
-    pub(crate) fn identity(&self) -> LedgerIdentity {
-        self.identity
-    }
-
-    #[cfg(test)]
-    pub(crate) fn dimension_state(
-        &self,
-        position: usize,
-    ) -> Result<DimensionState, LedgerCause<D>> {
-        let row = self
-            .work
-            .rows
-            .get(position)
-            .ok_or(LedgerCause::UnknownPosition { position })?;
-        let storage = self.storage.read();
-        let stored = storage
-            .view()
-            .dimensions
-            .get(position)
-            .ok_or(LedgerCause::StateShapeMismatch)?;
-        Ok(DimensionState::join(row.state, stored.state))
-    }
-
-    pub(crate) fn terminal_residue_cause(&self) -> Option<LedgerCause<D>> {
-        let state = self.storage.read();
-        validate_rows(self.work.rows, state.view().dimensions.len())
-            .err()
-            .or_else(|| {
-                (state.current_live_bytes != 0).then_some(LedgerCause::LiveReservationsRemain {
-                    bytes: state.current_live_bytes,
-                })
-            })
-            .or_else(|| {
-                (state.active_reservations != 0).then_some(LedgerCause::ActiveReservationsRemain {
-                    count: state.active_reservations,
-                })
-            })
     }
 }
 

@@ -478,7 +478,8 @@ work for a synthetic record, or owns a fallback publication graph.
 Public resource observations contain no terminal current-live, reservation or
 administrative audits, Scene-output counters or evidence-member mirrors. Their `Debug` and equality
 describe only surviving work and peak facts. Private current-live, reservation, retained-output,
-metadata-coverage and physical-residue state still govern real admission and completion.
+metadata-coverage and physical-residue state still govern real admission and completion. Final
+usage reads the residue, administrative coverage and resource peaks under a single storage guard.
 
 The independent evidence-storage byte limit remains hard. It bounds actual ledger rows, progress
 state when observed and actual error/evidence storage. No numerical terminal staging exists.

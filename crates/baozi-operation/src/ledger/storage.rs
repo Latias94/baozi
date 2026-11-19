@@ -43,13 +43,6 @@ pub(super) enum StorageWrite<'storage, D> {
 }
 
 pub(super) struct StorageOwner<'storage, D>(pub(super) &'storage mut DynamicStorage<D>);
-pub(super) struct StorageRef<'storage, D>(pub(super) &'storage DynamicStorage<D>);
-
-impl<D> StorageRef<'_, D> {
-    pub(super) fn read(&self) -> SelectedStorageRead<'_, D> {
-        SelectedStorageRead(self.0.read())
-    }
-}
 
 pub(super) struct SelectedStorageRead<'storage, D>(StorageRead<'storage, D>);
 pub(super) struct SelectedStorageWrite<'storage, D>(StorageWrite<'storage, D>);
