@@ -174,7 +174,7 @@ where
 
 pub(in crate::canonical_scene::store) fn capture_geometry_fixtures<'a, O, PP, U, D>(
     execution: &mut StoreActionExecution<'_, O, PP, U, D>,
-    dimension: usize,
+    payload_dimension: usize,
     mut replacements: impl Iterator<Item = GeometryReplacementFixture<'a>>,
 ) -> Result<SceneGeometryPlanStorage<O, D>, StoreRuntimeError<D>>
 where
@@ -183,10 +183,10 @@ where
     U: ProgressUnit,
     D: Copy + std::fmt::Debug + Send + Sync + 'static,
 {
-    SceneGeometryPlanStorage::try_collect(execution, dimension, |execution| {
+    SceneGeometryPlanStorage::try_collect(execution, |execution| {
         replacements
             .next()
-            .map(|replacement| replacement.admit(execution, dimension))
+            .map(|replacement| replacement.admit(execution, payload_dimension))
             .transpose()
     })
 }

@@ -175,28 +175,24 @@ fn captured_selection_keeps_one_request_through_planning_and_evidence() {
     let mut selection = operation
         .with_action_execution(|_, execution| {
             let mut remaining = targets.iter().copied();
-            SceneGeometryPlanStorage::try_collect(
-                execution,
-                policy.scratch_dimension,
-                |execution| {
-                    let Some(target) = remaining.next() else {
-                        return Ok(None);
-                    };
-                    calls.set(calls.get() + 1);
-                    let triangles = [[0, 1, 2], [1, 3, 2]];
-                    let face_offsets = [0, 1, 2];
-                    SceneGeometryReplacement {
-                        origins: (target == targets[0]).then_some(SceneTriangleOrigins {
-                            triangles: &triangles,
-                            face_offsets: &face_offsets,
-                        }),
-                        remove_tangents: remove_tangents.get(),
-                        ..SceneGeometryReplacement::new(target)
-                    }
-                    .admit(execution, policy.scratch_dimension)
-                    .map(Some)
-                },
-            )
+            SceneGeometryPlanStorage::try_collect(execution, |execution| {
+                let Some(target) = remaining.next() else {
+                    return Ok(None);
+                };
+                calls.set(calls.get() + 1);
+                let triangles = [[0, 1, 2], [1, 3, 2]];
+                let face_offsets = [0, 1, 2];
+                SceneGeometryReplacement {
+                    origins: (target == targets[0]).then_some(SceneTriangleOrigins {
+                        triangles: &triangles,
+                        face_offsets: &face_offsets,
+                    }),
+                    remove_tangents: remove_tangents.get(),
+                    ..SceneGeometryReplacement::new(target)
+                }
+                .admit(execution, policy.scratch_dimension)
+                .map(Some)
+            })
         })
         .unwrap();
     assert_eq!(calls.get(), 2);
@@ -261,17 +257,14 @@ fn foreign_selection_reservation_rejects_before_building_the_receiving_scene() {
         .next()
         .unwrap()
         .id();
-    let (mut payer, policy, _) =
-        direct_scene_edit_operation(&mut donor, OperationControl::default());
+    let (mut payer, _, _) = direct_scene_edit_operation(&mut donor, OperationControl::default());
     let selection = payer
         .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
             let mut replacement = Some(CoreGeometryReplacement {
                 remove_tangents: true,
                 ..CoreGeometryReplacement::new(target)
             });
-            SceneGeometryPlanStorage::try_collect(execution, policy.scratch_dimension, |_| {
-                Ok(replacement.take())
-            })
+            SceneGeometryPlanStorage::try_collect(execution, |_| Ok(replacement.take()))
         })
         .unwrap();
     let (mut receiver, _, dimension) =
@@ -309,7 +302,116 @@ fn foreign_selection_reservation_rejects_before_building_the_receiving_scene() {
 }
 
 #[test]
+fn live_selection_prevents_no_output_completion() {
+    use baozi_operation::{LedgerCause, StoreCompletionError, StoreTerminalCause};
+
+    let mut input = ValidatedScene::from_node_scene(source(true, false).scene);
+    let generation = input.generation();
+    let original_bits = f64_bits(input.as_node_scene().read_geometry());
+    let target = input
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
+    let replacement = SceneGeometryReplacement {
+        remove_tangents: true,
+        ..SceneGeometryReplacement::new(target)
+    };
+
+    for hold_selection in [true, false] {
+        let (mut operation, policy, _) =
+            direct_scene_edit_operation(&mut input, OperationControl::default());
+        let selection = operation
+            .with_action_execution(|_, execution| {
+                capture_geometry_fixtures(
+                    execution,
+                    policy.scratch_dimension,
+                    std::iter::once(replacement),
+                )
+            })
+            .unwrap();
+        if hold_selection {
+            let result = operation.finish_without_output(None, final_progress());
+            assert!(matches!(
+                result,
+                Err(StoreCompletionError::Ledger(LedgerCause::LiveReservationsRemain { bytes }))
+                    if bytes > 0
+            ));
+            drop(selection);
+        } else {
+            drop(selection);
+            let completed = operation
+                .finish_without_output(None, final_progress())
+                .unwrap();
+            assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
+            assert!(completed.evidence.is_none());
+        }
+        assert_eq!(input.generation(), generation);
+        assert_eq!(
+            f64_bits(input.as_node_scene().read_geometry()),
+            original_bits
+        );
+    }
+}
+
+#[test]
+fn nonempty_selection_requires_scratch_when_output_is_available() {
+    use baozi_operation::{
+        CounterClass, DimensionPolicy, LedgerCause, StorePreparationFailureClass,
+        StoreTerminalCause,
+    };
+
+    let mut input = ValidatedScene::from_node_scene(source(true, false).scene);
+    let generation = input.generation();
+    let (mut operation, policy, _) =
+        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let rejected = operation.with_action_execution::<_, StoreRuntimeError<TestDimension>>(
+        |source, execution| {
+            execution.tighten_dimension_policy(
+                policy.scratch_dimension,
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0),
+            )?;
+            let target = source
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap()
+                .id();
+            let mut replacement = Some(CoreGeometryReplacement::new(target));
+            SceneGeometryPlanStorage::try_collect(execution, |_| Ok(replacement.take()))
+        },
+    );
+    assert!(matches!(
+        rejected,
+        Err(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+            dimension: TestDimension::ScratchBytes,
+            class: CounterClass::Live,
+            value,
+            limit: 0,
+        })) if value > 0
+    ));
+    let completed = operation
+        .finish_without_output(None, final_progress())
+        .unwrap();
+    assert!(matches!(
+        completed.terminal_cause,
+        StoreTerminalCause::Failure(cause)
+            if cause.class() == StorePreparationFailureClass::Ledger
+    ));
+    assert!(completed.evidence.is_none());
+    assert_eq!(completed.resources.attempted_work(), 0);
+    assert_eq!(input.generation(), generation);
+}
+
+#[test]
 fn genuine_noop_consumes_selection_and_keeps_the_original_generation() {
+    use baozi_operation::DimensionPolicy;
+
     for mode in 0..3 {
         let mut input = ValidatedScene::from_node_scene(source(mode != 2, false).scene);
         let generation = input.generation();
@@ -326,13 +428,15 @@ fn genuine_noop_consumes_selection_and_keeps_the_original_generation() {
             direct_scene_edit_operation(&mut input, OperationControl::default());
         let selection = operation
             .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
+                execution.tighten_dimension_policy(
+                    policy.retained_dimension,
+                    DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0),
+                )?;
                 let mut replacement = (mode != 0).then(|| CoreGeometryReplacement {
                     remove_tangents: mode == 2,
                     ..CoreGeometryReplacement::new(target)
                 });
-                SceneGeometryPlanStorage::try_collect(execution, policy.scratch_dimension, |_| {
-                    Ok(replacement.take())
-                })
+                SceneGeometryPlanStorage::try_collect(execution, |_| Ok(replacement.take()))
             })
             .unwrap();
         assert!(
@@ -468,7 +572,6 @@ fn producer_error_releases_storage_and_preserves_completed_prefix_work() {
             .with_action_execution(|_, execution| {
                 let rejected = SceneGeometryPlanStorage::try_collect(
                     execution,
-                    policy.scratch_dimension,
                     |execution| -> Result<_, SceneEditRejection<TestDimension>> {
                         calls += 1;
                         let edit = remaining

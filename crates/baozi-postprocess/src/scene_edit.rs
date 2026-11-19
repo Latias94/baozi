@@ -571,11 +571,9 @@ mod error_tests {
                     }),
                     ..SceneGeometryReplacement::new(target)
                 });
-                SceneGeometryPlanStorage::try_collect(
-                    runtime,
-                    PostProcessDimension::ScratchBytes as usize,
-                    |_| Ok::<_, StoreRuntimeError<_>>(replacement.take()),
-                )
+                SceneGeometryPlanStorage::try_collect(runtime, |_| {
+                    Ok::<_, StoreRuntimeError<_>>(replacement.take())
+                })
             })
             .unwrap();
         let candidate = build_changed(

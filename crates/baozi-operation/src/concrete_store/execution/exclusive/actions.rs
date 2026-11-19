@@ -23,6 +23,7 @@ pub struct StoreActionExecution<
 > {
     context: StoreInvocation<'op, O, PP, U, D>,
     work_position: usize,
+    scratch_position: usize,
     action_pending: Option<u16>,
 }
 
@@ -117,6 +118,15 @@ impl<
             self.context.parts.ordinary.failure,
             self.context.parts.work.counters(dimension),
         )
+    }
+
+    /// Reserves temporary backing on this invocation's policy scratch row.
+    pub fn reserve(
+        &mut self,
+        bytes: u64,
+    ) -> Result<RetainedStoreReservation<O, D>, StoreRuntimeError<D>> {
+        self.checkpoint()?;
+        self.context.reserve_backing(self.scratch_position, bytes)
     }
 
     /// Reserves actual retained scratch on this original invocation.
@@ -224,15 +234,15 @@ impl<
         &mut self,
         body: impl for<'op> FnOnce(&mut StoreActionExecution<'op, O, PP, U, D>) -> Result<R, E>,
     ) -> Result<R, E> {
-        let work_dimension = self.policy.work_dimension;
+        let policy = self.policy;
         let parts = self.exclusive_parts().map_err(map_execution_error)?;
-        execute_store_action_parts(parts, work_dimension, body)
+        execute_store_action_parts(parts, policy, body)
     }
 }
 
 pub(in crate::concrete_store) fn execute_store_action_parts<'op, O, PP, U, D, R, E>(
     parts: ExclusiveOperationParts<'op, O, PP, U, D>,
-    work_dimension: usize,
+    policy: StoreExecutionPolicy,
     body: impl for<'region> FnOnce(&mut StoreActionExecution<'region, O, PP, U, D>) -> Result<R, E>,
 ) -> Result<R, E>
 where
@@ -242,7 +252,7 @@ where
     D: Copy + fmt::Debug + Send + Sync + 'static,
     E: From<StoreRuntimeError<D>>,
 {
-    execute_action_region(bind_invocation_context(parts, None), work_dimension, body)
+    execute_action_region(bind_invocation_context(parts, None), policy, body)
 }
 
 fn execute_action_region<
@@ -255,7 +265,7 @@ fn execute_action_region<
     E,
 >(
     mut context: StoreInvocation<'op, O, PP, U, D>,
-    work_dimension: usize,
+    policy: StoreExecutionPolicy,
     body: impl FnOnce(&mut StoreActionExecution<'op, O, PP, U, D>) -> Result<R, E>,
 ) -> Result<R, E>
 where
@@ -264,7 +274,11 @@ where
     let mut guard = InvocationRegionGuard::new(&context);
     runtime_ledger(
         context.parts.ordinary.failure,
-        context.parts.work.work.validate_positions([work_dimension]),
+        context
+            .parts
+            .work
+            .work
+            .validate_positions([policy.work_dimension]),
     )?;
     context
         .parts
@@ -273,7 +287,8 @@ where
         .map_err(map_execution_error)?;
     let mut execution = StoreActionExecution {
         context,
-        work_position: work_dimension,
+        work_position: policy.work_dimension,
+        scratch_position: policy.scratch_dimension,
         action_pending: None,
     };
     let result = body(&mut execution);

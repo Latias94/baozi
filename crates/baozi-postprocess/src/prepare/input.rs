@@ -123,10 +123,8 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
     // This is the first storage admission: the host-covered Vec keeps its original backing.
     selected.adopt(operation)?;
     let mut first = Some(first);
-    let changed = SceneGeometryPlanStorage::try_collect(
-        operation,
-        PostProcessDimension::ScratchBytes as usize,
-        |operation| loop {
+    let changed = SceneGeometryPlanStorage::try_collect(operation, |operation| {
+        loop {
             let BoundPrimitive {
                 primitive,
                 topology,
@@ -416,8 +414,8 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
             #[cfg(test)]
             super::cleanup_tests::capture_replacement(&replacement);
             return Ok(Some(replacement));
-        },
-    )?;
+        }
+    })?;
     Ok(PreparedSelection {
         changed,
         selected_count,

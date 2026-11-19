@@ -91,10 +91,7 @@ impl<'scene, I: Iterator<Item = PrimitiveRef<'scene>>> SelectionCursor<'scene, '
             // The host covers this same live Vec until the original ledger admits its capacity.
             #[cfg(test)]
             selection_tests::before_adoption(operation, &storage.values, storage.bytes)?;
-            storage.reservation = Some(
-                operation
-                    .reserve_retained(PostProcessDimension::ScratchBytes as usize, storage.bytes)?,
-            );
+            storage.reservation = Some(operation.reserve(storage.bytes)?);
             #[cfg(test)]
             selection_tests::adopted(operation, &storage.values, storage.bytes)?;
         }

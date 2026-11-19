@@ -837,11 +837,9 @@ fn selection_scratch_observes_entry_reservation_and_exit_control_before_returnin
         let result = operation.with_action_execution(|_, runtime| {
             entered.set(true);
             let mut replacements = (0..count).map(|_| SceneGeometryReplacement::new(target));
-            SceneGeometryPlanStorage::try_collect(
-                runtime,
-                PostProcessDimension::ScratchBytes as usize,
-                |_| Ok::<_, StoreRuntimeError<_>>(replacements.next()),
-            )
+            SceneGeometryPlanStorage::try_collect(runtime, |_| {
+                Ok::<_, StoreRuntimeError<_>>(replacements.next())
+            })
         });
         match result {
             Err(StoreRuntimeError::Control(ControlCause::Cancelled {

@@ -106,8 +106,9 @@ Preparation writes each actual replacement directly into the admitted Core selec
 Each row owns the triangle origins, face offsets and generated fields it needs, with their
 original capacity reservations. Core adds the computed mapping to that row and uses it for
 dependency checks, writes and detached evidence. The public report keeps the complete
-selection count observed by preparation. The selection table admits both backings during
-growth and releases its temporary storage before terminal completion.
+selection count observed by preparation. The selection table uses the same operation's scratch
+row for its backing, charging both backings during growth. Terminal completion requires the table's
+reservation to be released.
 The selection plan resolves each captured target once against its actual geometry,
 deformation and generation. In canonical replacement order it checks that target's
 morph and primary-field dependencies, records dependency indices in the same primary

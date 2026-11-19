@@ -231,11 +231,7 @@ impl<
         &mut self,
         bytes: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreWorkError<D>> {
-        self.checkpoint()?;
-        let result = self
-            .actions
-            .context
-            .reserve_backing(self.policy.scratch_dimension, bytes);
+        let result = self.actions.reserve(bytes);
         self.preserve(result)
     }
 
@@ -292,6 +288,7 @@ where
     let actions = StoreActionExecution {
         context,
         work_position: policy.work_dimension,
+        scratch_position: policy.scratch_dimension,
         action_pending: None,
     };
     let mut execution = StoreOutputExecution {

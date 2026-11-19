@@ -10,8 +10,8 @@ use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
 };
 
-/// One invocation owns this scratch through construction and central validation of edit evidence.
-/// Rows drop before their reservation; destroy the owner before terminal preparation.
+/// The original invocation's scratch row covers the table through construction and validation.
+/// Rows drop before their reservation. Terminal completion requires the reservation to be released.
 ///
 /// ```compile_fail,E0382
 /// use baozi_core::__scene_integration::integration::{SceneEditTransaction, SceneGeometryPlanStorage};
@@ -57,17 +57,12 @@ impl<O: OperationOwner, D: Copy + Debug + Send + Sync + 'static> SceneGeometryPl
     )]
     pub fn try_collect<PP: ProgressPhase, U: ProgressUnit, E: From<StoreRuntimeError<D>>>(
         operation: &mut StoreActionExecution<'_, O, PP, U, D>,
-        scratch_dimension: usize,
         mut next: impl FnMut(
             &mut StoreActionExecution<'_, O, PP, U, D>,
         ) -> Result<Option<SceneGeometryReplacement>, E>,
     ) -> Result<Self, E> {
         let mut replacement = next(operation)?;
-        let mut storage = Self::allocate(
-            operation,
-            scratch_dimension,
-            usize::from(replacement.is_some()),
-        )?;
+        let mut storage = Self::allocate(operation, usize::from(replacement.is_some()))?;
         while let Some(edit) = replacement {
             if storage.rows.len() == storage.rows.capacity() {
                 let capacity = storage
@@ -76,7 +71,7 @@ impl<O: OperationOwner, D: Copy + Debug + Send + Sync + 'static> SceneGeometryPl
                     .checked_add(1)
                     .and_then(usize::checked_next_power_of_two)
                     .ok_or(StoreRuntimeError::AccountingOverflow)?;
-                let mut grown = Self::allocate(operation, scratch_dimension, capacity)?;
+                let mut grown = Self::allocate(operation, capacity)?;
                 for row in storage.rows.drain(..) {
                     operation.begin_action(1)?;
                     grown.rows.push(row);
@@ -101,7 +96,6 @@ impl<O: OperationOwner, D: Copy + Debug + Send + Sync + 'static> SceneGeometryPl
     )]
     fn allocate<PP: ProgressPhase, U: ProgressUnit>(
         operation: &mut StoreActionExecution<'_, O, PP, U, D>,
-        scratch_dimension: usize,
         count: usize,
     ) -> Result<Self, StoreRuntimeError<D>> {
         let plan = CapacityPlan::for_type::<SelectionRow>(0, 0, count)
@@ -109,7 +103,7 @@ impl<O: OperationOwner, D: Copy + Debug + Send + Sync + 'static> SceneGeometryPl
         let bytes = plan
             .envelope_delta_bytes()
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-        let reservation = operation.reserve_retained(scratch_dimension, bytes)?;
+        let reservation = operation.reserve(bytes)?;
         let mut storage = Self {
             rows: Vec::new(),
             reservation,
