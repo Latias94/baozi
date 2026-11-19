@@ -162,22 +162,17 @@ facts can outlive the report, Scene or backend according to their actual owners.
 evidence does not release another live owner's physical allocation. Failure or unwind releases
 abandoned records without publishing an incomplete successful resource result.
 
-Private acquisition rows own the eventual public observation payload from creation. Finalization
-rejects outstanding requests, admits the output arrays and observes control before moving
-those payloads. Private append/commit paths establish node indices, live origins/targets and matching
-counts; finalization does not structurally rescan those same rows. Actual authorization,
-identity/snapshot qualification and bounded cycle/depth checks remain at request/acquisition.
-Deleted scans contribute no synthetic graph-work charges or cancellation checkpoints; current
-work totals and tight work-limit outcomes describe the actual remaining work.
-Finalization does not clone all identity/reference/spelling strings into a second graph.
-Original private arena backing stays covered until its iterator is consumed; exact cache authority,
-adjacency and depth data are destroyed rather than retained in the result.
+Acquisition writes directly into the eventual report's acquired array. The first dependency request
+allocates the private adjacency state. Append and commit establish node indices and live origins and
+targets. Authorization, identity and snapshot qualification, and bounded cycle and depth checks run
+at request and acquisition time.
 
-Output admission charges actual owned acquisition and request-record capacity, including unavailable
-identity evidence; it never charges the two-reference public view as though that view owned a row.
-Payloads drop before their backing reservations, and the pending result retains both array capacity
-reservations through consuming completion. After final admission and the control poll, sealing moves
-the admitted records without allocation, string cloning or a second validation scan.
+Sealing checks for outstanding requests, admits the final request-record array and polls control.
+It then moves the original acquired array and its lease and transfers the request payloads into
+the admitted array. The pending result carries the two array reservations through consuming
+completion. Capacity charges cover owned records, including unavailable identity evidence.
+Payloads drop before their backing reservations. Private cache authority, adjacency and depth
+drop with the graph.
 
 ### Content and source facts
 
