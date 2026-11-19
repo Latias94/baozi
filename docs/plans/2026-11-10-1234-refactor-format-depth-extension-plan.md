@@ -2832,4 +2832,8 @@ The [spatial field cut](../reviews/2026-11-20-spatial-field-validation.md)
 removes repeated shape checks in the shared conversion. Reflection work
 falls from 42 and 290 actions for four and 128 custom fields to 34 for
 both. Core, Postprocess and the independent Scene consumer pass their
-affected checks. U9 remains open on the original timing condition.
+affected checks. The `88fbc4d7` release completes both 110-path rounds with
+67 and 72 paths within 1.2×. Nine and eleven exceed 3×, seven in both rounds.
+All five RSS cases, both Assimp CTest suites and the ten installed archives
+pass. Current native observations separate shared OBJ edit work from STL
+Import and small Extract first-touch costs. U9 remains open on timing.
