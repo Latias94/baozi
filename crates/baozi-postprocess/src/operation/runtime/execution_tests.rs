@@ -812,8 +812,17 @@ fn selection_scratch_observes_entry_reservation_and_exit_control_before_returnin
         SceneGeometryPlanStorage, SceneGeometryReplacement,
     };
 
-    // The ordinary allocation boundary intentionally checks entry, reservation and exit.
-    for (count, cancel_poll) in [(0, usize::MAX), (0, 1), (usize::MAX, 1), (0, 2), (1, 3)] {
+    // Entry and exit remain observable for inline rows. A second row also admits heap backing.
+    for (count, cancel_poll, expected_polls) in [
+        (0, usize::MAX, 2),
+        (0, 1, 1),
+        (usize::MAX, 1, 1),
+        (0, 2, 2),
+        (1, 2, 2),
+        (2, 2, 2),
+        (2, 3, 3),
+        (2, usize::MAX, 3),
+    ] {
         let mut scene = test_fixtures::canonical_triangle_scene();
         let target = scene
             .meshes()
@@ -853,7 +862,7 @@ fn selection_scratch_observes_entry_reservation_and_exit_control_before_returnin
             }
             _ => panic!("the actual selection boundary must retain control precedence"),
         }
-        assert_eq!(polls.load(Ordering::Relaxed), cancel_poll.min(3));
+        assert_eq!(polls.load(Ordering::Relaxed), expected_polls);
         let finished = operation
             .finish_without_output(None, final_progress())
             .unwrap();

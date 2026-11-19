@@ -299,7 +299,7 @@ where
             .with_action_execution(|execution| body(input, execution))
     }
 
-    /// Consumes the selection and verifies its actual reservation belongs to this operation.
+    /// Consumes the selection and verifies that any heap backing belongs to this operation.
     /// A selection with no effective changes returns `None`, retaining the source generation.
     pub fn build_geometry(
         &mut self,
@@ -309,7 +309,9 @@ where
         let input = &*self.input;
         let (reservation, scratch) = selection.build_parts();
         let built = self.operation.with_output_execution(|semantic| {
-            semantic.validate_live_owner(reservation)?;
+            if let Some(reservation) = reservation {
+                semantic.validate_live_owner(reservation)?;
+            }
             materialize_geometry(input, scratch, semantic)
         })?;
         let Some(built) = built else {

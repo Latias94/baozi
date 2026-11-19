@@ -280,8 +280,11 @@ share a contribution only when that pair occurs in more than one selected primit
 generated normals. Other pairs retain their primitive-local Vertex identities. Group zero stays
 face-local. Preserved authored normals remain outside the generation request.
 
-One admitted source-bound selection binds its `GeometrySelectionPlan` to the private
-`graph::construct_selected_edit` constructor. Primitive-local projected inputs feed the numeric kernels
+The source-bound selection stores its first actual replacement inline. A second replacement
+admits the heap table against the original operation's scratch budget. Backing owned by a
+generated field or a topology projection has its own admission. The selection binds its
+`GeometrySelectionPlan` to the private `graph::construct_selected_edit` constructor.
+Primitive-local projected inputs feed the numeric kernels
 without intermediate Scenes. The constructor stages geometry and affected metadata mappings once,
 leaves unchanged domain owners in the source, and closes rewritten metadata owners before returning
 the typed geometry candidate. All multi-target topology, Normal and Tangent changes use this constructor

@@ -655,7 +655,7 @@ fn one_changed_triangle_after_4095_points_fits_the_fixed_storage_budget() {
             existing: ExistingNormals::Preserve,
         }),
         budgets: PostProcessBudgets {
-            storage_bytes: 2_883_584,
+            storage_bytes: 512,
             ..Default::default()
         },
         ..Default::default()
@@ -665,7 +665,7 @@ fn one_changed_triangle_after_4095_points_fits_the_fixed_storage_budget() {
     assert_ne!(scene.generation(), generation);
     assert!(!import.matches_scene(&scene));
     assert!(report.matches_scene(&scene));
-    assert!(report.resources().peak_staging_bytes() <= 2_883_584);
+    assert!(report.resources().peak_live_bytes() <= 512);
     println!(
         "sparse_selected_preparation peak_live_bytes={} peak_staging_bytes={}",
         report.resources().peak_live_bytes(),

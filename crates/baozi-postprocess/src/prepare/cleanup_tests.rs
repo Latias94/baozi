@@ -56,7 +56,7 @@ pub(crate) enum Event {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Frontier {
-    OutputStorage,
+    SecondRowStorage,
     PreparationReturn,
     FinalProgress,
 }
@@ -115,33 +115,35 @@ pub(super) fn before_prepared_output<
     selected: &lean::SelectionCursor<'scene, '_, I>,
 ) -> Result<(), StoreRuntimeError<PostProcessDimension>> {
     TRACE.with_borrow_mut(|trace| {
-        let Some(trace) = trace
-            .as_mut()
-            .filter(|trace| trace.frontier.is_some() && trace.pending_target.is_none())
-        else {
+        let Some(trace) = trace.as_mut().filter(|trace| trace.frontier.is_some()) else {
             return Ok(());
         };
-        assert!(trace.buffers.is_empty());
-        trace.events.clear();
-        trace.events.push(Event::BeforePreparedOutput);
-        trace.pending_target = Some(target);
-        if let Some(values) = selected.scratch_values() {
-            trace.buffers.push(Buffer {
-                name: "selected",
-                address: values.as_ptr() as usize,
-                len: values.len(),
-            });
+        let second_row =
+            trace.frontier == Some(Frontier::SecondRowStorage) && trace.changed_targets.len() == 1;
+        if trace.pending_target.is_none() {
+            assert!(trace.buffers.is_empty());
+            trace.events.clear();
+            trace.events.push(Event::BeforePreparedOutput);
+            trace.pending_target = Some(target);
+            if let Some(values) = selected.scratch_values() {
+                trace.buffers.push(Buffer {
+                    name: "selected",
+                    address: values.as_ptr() as usize,
+                    len: values.len(),
+                });
+                trace.live_capacity_bytes =
+                    (values.capacity() * size_of::<baozi_core::PrimitiveRef<'_>>()) as u64;
+            }
+        } else if !second_row {
+            return Ok(());
         }
         let origins = origins.expect("pending lowered payload");
-        let payload_capacity_bytes = u64::try_from(
-            selected.scratch_values().map_or(0, |values| {
-                values.capacity() * size_of::<baozi_core::PrimitiveRef<'_>>()
-            }) + origins.triangles.values().capacity() * size_of::<[u32; 3]>()
+        trace.live_capacity_bytes += u64::try_from(
+            origins.triangles.values().capacity() * size_of::<[u32; 3]>()
                 + origins.face_offsets.values().capacity() * size_of::<u32>(),
         )
         .unwrap();
-        trace.live_capacity_bytes = payload_capacity_bytes;
-        if trace.frontier == Some(Frontier::OutputStorage) {
+        if second_row {
             trace.work_before = Some(operation.work_counters(PostProcessDimension::Work as usize)?);
             operation
                 .tighten_dimension_policy(
@@ -617,7 +619,7 @@ fn delayed_output_fixture() -> baozi_import::ImportReport {
           o unchanged-first\nf 1/1/1 2/2/1 3/3/1\n\
           o unchanged-second\nf 1/1/1 3/3/1 4/4/1\n\
           o pending-quad\nf 1/1/1 2/2/1 3/3/1 4/4/1\n\
-          o unselected\nf 2/2/1 3/3/1 4/4/1\n",
+          o second-quad\nf 1/1/1 2/2/1 3/3/1 4/4/1\n",
     )
 }
 
@@ -740,15 +742,16 @@ impl Trace {
 }
 
 #[test]
-fn first_lowered_payload_drops_when_actual_changed_directory_storage_is_denied() {
+fn lowered_payloads_drop_when_the_second_row_cannot_admit_heap_storage() {
     let (mut scene, import) = delayed_output_fixture().into_parts();
     let original = primitive_snapshots(&scene);
     assert_eq!(original.len(), 4);
     assert_eq!(original[0].topology, baozi_core::TopologyKind::TriangleList);
     assert_eq!(original[1].topology, baozi_core::TopologyKind::TriangleList);
     assert_eq!(original[2].topology, baozi_core::TopologyKind::Polygons);
-    let targets = [original[2].target, original[0].target, original[1].target];
-    let recording = Recording::start_at(Frontier::OutputStorage);
+    assert_eq!(original[3].topology, baozi_core::TopologyKind::Polygons);
+    let targets = [original[3].target, original[2].target, original[0].target];
+    let recording = Recording::start_at(Frontier::SecondRowStorage);
     let failure = prepare_triangles(
         &mut scene,
         &targets,
@@ -759,9 +762,13 @@ fn first_lowered_payload_drops_when_actual_changed_directory_storage_is_denied()
     let trace = recording.finish();
     trace.assert_unattached();
     assert_eq!(trace.pending_target, Some(original[2].target));
-    assert_eq!(trace.buffers.len(), 3);
-    assert_eq!(trace.corner_origins.len(), 6);
-    assert_eq!(trace.face_offsets, [0, 2]);
+    assert_eq!(
+        trace.changed_targets,
+        [original[2].target, original[3].target]
+    );
+    assert_eq!(trace.buffers.len(), 5);
+    assert_eq!(trace.corner_origins.len(), 12);
+    assert_eq!(trace.face_offsets, [0, 2, 0, 2]);
     assert!(
         !trace
             .events
@@ -781,7 +788,7 @@ fn first_lowered_payload_drops_when_actual_changed_directory_storage_is_denied()
         limit,
     })) = &cause
     else {
-        panic!("the real changed directory admission must fail: {cause:?}");
+        panic!("the heap table admission must fail after capturing the second row: {cause:?}");
     };
     assert_eq!(*dimension, PostProcessDimension::ScratchBytes);
     assert_eq!(*class, CounterClass::Live);

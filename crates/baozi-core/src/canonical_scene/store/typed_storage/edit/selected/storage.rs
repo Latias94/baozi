@@ -10,8 +10,8 @@ use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
 };
 
-/// The original invocation's scratch row covers the table through construction and validation.
-/// Rows drop before their reservation. Terminal completion requires the reservation to be released.
+/// The first replacement occupies inline storage. Multiple replacements use the original
+/// invocation's admitted scratch backing. Heap rows drop before their reservation.
 ///
 /// ```compile_fail,E0382
 /// use baozi_core::__scene_integration::integration::{SceneEditTransaction, SceneGeometryPlanStorage};
@@ -26,9 +26,29 @@ use baozi_operation::{
 ///     let _ = edit.build_geometry(selection, 0);
 /// }
 /// ```
-pub struct SceneGeometryPlanStorage<O: OperationOwner, D: Copy> {
+pub struct SceneGeometryPlanStorage<O: OperationOwner, D: Copy>(SelectionRows<O, D>);
+
+#[allow(
+    clippy::large_enum_variant,
+    reason = "an inline row avoids allocating scratch for a single replacement"
+)]
+enum SelectionRows<O: OperationOwner, D: Copy> {
+    Inline(Option<SelectionRow>),
+    Heap(SelectionHeap<O, D>),
+}
+
+struct SelectionHeap<O: OperationOwner, D: Copy> {
     rows: Vec<SelectionRow>,
     reservation: RetainedStoreReservation<O, D>,
+}
+
+impl SelectionRow {
+    fn captured(replacement: SceneGeometryReplacement) -> Self {
+        Self {
+            replacement,
+            mapping: LocalMapping::EMPTY,
+        }
+    }
 }
 
 /// Private construction loan. Only the consuming transaction can lend captured rows.
@@ -60,9 +80,21 @@ impl<O: OperationOwner, D: Copy + Debug + Send + Sync + 'static> SceneGeometryPl
             &mut StoreActionExecution<'_, O, PP, U, D>,
         ) -> Result<Option<SceneGeometryReplacement>, E>,
     ) -> Result<Self, E> {
-        let mut replacement = next(operation)?;
-        let mut storage = Self::allocate(operation, usize::from(replacement.is_some()))?;
-        while let Some(edit) = replacement {
+        let Some(first) = next(operation)? else {
+            return Ok(Self(SelectionRows::Inline(None)));
+        };
+        operation.begin_action(1)?;
+        let first = SelectionRow::captured(first);
+        operation.complete_action()?;
+        let Some(second) = next(operation)? else {
+            return Ok(Self(SelectionRows::Inline(Some(first))));
+        };
+        let mut storage = Self::allocate(operation, 2)?;
+        operation.begin_action(1)?;
+        storage.rows.push(first);
+        operation.complete_action()?;
+        let mut edit = second;
+        loop {
             if storage.rows.len() == storage.rows.capacity() {
                 let capacity = storage
                     .rows
@@ -79,14 +111,13 @@ impl<O: OperationOwner, D: Copy + Debug + Send + Sync + 'static> SceneGeometryPl
                 storage = grown;
             }
             operation.begin_action(1)?;
-            storage.rows.push(SelectionRow {
-                replacement: edit,
-                mapping: LocalMapping::EMPTY,
-            });
+            storage.rows.push(SelectionRow::captured(edit));
             operation.complete_action()?;
-            replacement = next(operation)?;
+            match next(operation)? {
+                Some(next) => edit = next,
+                None => return Ok(Self(SelectionRows::Heap(storage))),
+            }
         }
-        Ok(storage)
     }
 
     #[allow(
@@ -96,14 +127,14 @@ impl<O: OperationOwner, D: Copy + Debug + Send + Sync + 'static> SceneGeometryPl
     fn allocate<PP: ProgressPhase, U: ProgressUnit>(
         operation: &mut StoreActionExecution<'_, O, PP, U, D>,
         count: usize,
-    ) -> Result<Self, StoreRuntimeError<D>> {
+    ) -> Result<SelectionHeap<O, D>, StoreRuntimeError<D>> {
         let plan = CapacityPlan::for_type::<SelectionRow>(0, 0, count)
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
         let bytes = plan
             .envelope_delta_bytes()
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
         let reservation = operation.reserve(bytes)?;
-        let mut storage = Self {
+        let mut storage = SelectionHeap {
             rows: Vec::new(),
             reservation,
         };
@@ -121,22 +152,21 @@ impl<O: OperationOwner, D: Copy + Debug + Send + Sync + 'static> SceneGeometryPl
     pub(in crate::canonical_scene::store) fn build_parts(
         &mut self,
     ) -> (
-        &RetainedStoreReservation<O, D>,
+        Option<&RetainedStoreReservation<O, D>>,
         SceneGeometryPlanScratch<'_>,
     ) {
-        (
-            &self.reservation,
-            SceneGeometryPlanScratch {
-                rows: self.rows.as_mut_slice(),
-            },
-        )
+        let (reservation, rows) = match &mut self.0 {
+            SelectionRows::Inline(row) => (None, row.as_mut_slice()),
+            SelectionRows::Heap(storage) => {
+                (Some(&storage.reservation), storage.rows.as_mut_slice())
+            }
+        };
+        (reservation, SceneGeometryPlanScratch { rows })
     }
 
     #[cfg(test)]
     pub(in crate::canonical_scene::store) fn scratch(&mut self) -> SceneGeometryPlanScratch<'_> {
-        SceneGeometryPlanScratch {
-            rows: self.rows.as_mut_slice(),
-        }
+        self.build_parts().1
     }
 }
 

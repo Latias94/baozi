@@ -244,7 +244,7 @@ fn captured_selection_keeps_one_request_through_planning_and_evidence() {
 }
 
 #[test]
-fn foreign_selection_reservation_rejects_before_building_the_receiving_scene() {
+fn foreign_heap_selection_rejects_before_building_the_receiving_scene() {
     let mut input = ValidatedScene::from_node_scene(source(true, false).scene);
     let mut donor = ValidatedScene::from_node_scene(source(true, false).scene);
     let generation = input.generation();
@@ -260,11 +260,11 @@ fn foreign_selection_reservation_rejects_before_building_the_receiving_scene() {
     let (mut payer, _, _) = direct_scene_edit_operation(&mut donor, OperationControl::default());
     let selection = payer
         .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
-            let mut replacement = Some(CoreGeometryReplacement {
+            let mut replacements = (0..2).map(|_| CoreGeometryReplacement {
                 remove_tangents: true,
                 ..CoreGeometryReplacement::new(target)
             });
-            SceneGeometryPlanStorage::try_collect(execution, |_| Ok(replacement.take()))
+            SceneGeometryPlanStorage::try_collect(execution, |_| Ok(replacements.next()))
         })
         .unwrap();
     let (mut receiver, _, dimension) =
@@ -302,7 +302,7 @@ fn foreign_selection_reservation_rejects_before_building_the_receiving_scene() {
 }
 
 #[test]
-fn live_selection_prevents_no_output_completion() {
+fn live_heap_selection_prevents_no_output_completion() {
     use baozi_operation::{LedgerCause, StoreCompletionError, StoreTerminalCause};
 
     let mut input = ValidatedScene::from_node_scene(source(true, false).scene);
@@ -329,7 +329,7 @@ fn live_selection_prevents_no_output_completion() {
                 capture_geometry_fixtures(
                     execution,
                     policy.scratch_dimension,
-                    std::iter::once(replacement),
+                    [replacement; 2].into_iter(),
                 )
             })
             .unwrap();
@@ -358,54 +358,76 @@ fn live_selection_prevents_no_output_completion() {
 }
 
 #[test]
-fn nonempty_selection_requires_scratch_when_output_is_available() {
+fn capture_admits_heap_scratch_only_when_the_second_row_exists() {
     use baozi_operation::{
         CounterClass, DimensionPolicy, LedgerCause, StorePreparationFailureClass,
         StoreTerminalCause,
     };
 
-    let mut input = ValidatedScene::from_node_scene(source(true, false).scene);
-    let generation = input.generation();
-    let (mut operation, policy, _) =
-        direct_scene_edit_operation(&mut input, OperationControl::default());
-    let rejected = operation.with_action_execution::<_, StoreRuntimeError<TestDimension>>(
-        |source, execution| {
-            execution.tighten_dimension_policy(
-                policy.scratch_dimension,
-                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0),
-            )?;
-            let target = source
-                .meshes()
-                .next()
+    for count in [1, 2] {
+        let mut input = ValidatedScene::from_node_scene(source(true, false).scene);
+        let generation = input.generation();
+        let (mut operation, policy, evidence_dimension) =
+            direct_scene_edit_operation(&mut input, OperationControl::default());
+        let captured = operation.with_action_execution::<_, StoreRuntimeError<TestDimension>>(
+            |source, execution| {
+                execution.tighten_dimension_policy(
+                    policy.scratch_dimension,
+                    DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0),
+                )?;
+                let target = source
+                    .meshes()
+                    .next()
+                    .unwrap()
+                    .primitives()
+                    .next()
+                    .unwrap()
+                    .id();
+                let mut replacements = (0..count).map(|_| CoreGeometryReplacement {
+                    remove_tangents: true,
+                    ..CoreGeometryReplacement::new(target)
+                });
+                SceneGeometryPlanStorage::try_collect(execution, |_| Ok(replacements.next()))
+            },
+        );
+        if count == 1 {
+            let candidate = operation
+                .build_geometry(captured.unwrap(), evidence_dimension)
                 .unwrap()
-                .primitives()
-                .next()
-                .unwrap()
-                .id();
-            let mut replacement = Some(CoreGeometryReplacement::new(target));
-            SceneGeometryPlanStorage::try_collect(execution, |_| Ok(replacement.take()))
-        },
-    );
-    assert!(matches!(
-        rejected,
-        Err(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
-            dimension: TestDimension::ScratchBytes,
-            class: CounterClass::Live,
-            value,
-            limit: 0,
-        })) if value > 0
-    ));
-    let completed = operation
-        .finish_without_output(None, final_progress())
-        .unwrap();
-    assert!(matches!(
-        completed.terminal_cause,
-        StoreTerminalCause::Failure(cause)
-            if cause.class() == StorePreparationFailureClass::Ledger
-    ));
-    assert!(completed.evidence.is_none());
-    assert_eq!(completed.resources.attempted_work(), 0);
-    assert_eq!(input.generation(), generation);
+                .unwrap();
+            let completed = operation
+                .complete_geometry(candidate, final_progress())
+                .unwrap();
+            assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
+            assert_eq!(
+                completed.evidence.unwrap().field_effects().tangent_removals,
+                1
+            );
+            assert_ne!(input.generation(), generation);
+        } else {
+            assert!(matches!(
+                captured,
+                Err(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+                    dimension: TestDimension::ScratchBytes,
+                    class: CounterClass::Live,
+                    value,
+                    limit: 0,
+                })) if value > 0
+            ));
+            let completed = operation
+                .finish_without_output(None, final_progress())
+                .unwrap();
+            assert!(matches!(
+                completed.terminal_cause,
+                StoreTerminalCause::Failure(cause)
+                    if cause.class() == StorePreparationFailureClass::Ledger
+            ));
+            assert!(completed.evidence.is_none());
+            assert_eq!(completed.resources.attempted_work(), 1);
+            assert_eq!(completed.resources.consumed_work(), 1);
+            assert_eq!(input.generation(), generation);
+        }
+    }
 }
 
 #[test]
