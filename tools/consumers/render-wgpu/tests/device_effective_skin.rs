@@ -2,12 +2,12 @@ use std::sync::atomic::AtomicBool;
 
 use baozi::{
     AlphaMode, AttributeDomain, AuthoredTransform, Axis, FrontFaceWinding, Handedness, Mat4,
-    MaterialAssignment, MaterialFactors, SceneSpaceRef, ShadingModel, SkinMatrixSpaces,
-    TopologyKind, UvOrigin,
+    MaterialAssignment, MaterialFactors, MorphDeltaSemantic, SceneSpaceRef, ShadingModel,
+    SkinMatrixSpaces, TopologyKind, UvOrigin,
 };
 use baozi_asset_consumer::{
     ApplicationAsset, DrawBuffer, EvaluatedAsset, EvaluationLimits, EvaluationRequest, FramePolicy,
-    Influences, Instance, Material, Node, Result, SampleTime, Skin, TangentBasis,
+    Influences, Instance, Material, MorphStream, Node, Result, SampleTime, Skin, TangentBasis,
     TangentConventions, TangentEncoding, Vertex, evaluate,
 };
 use baozi_render_wgpu::{
@@ -189,6 +189,56 @@ fn large_joint_pivot_preserves_packed_triangle_area() -> Result<()> {
     )?;
     assert_eq!(plan.chunks().len(), 1);
     assert_chunk(&plan.chunks()[0], expected, [1.0, 0.0, 0.0, 1.0], 1);
+    Ok(())
+}
+
+#[test]
+fn cancelling_morphs_keep_the_base_triangle_and_small_residual() -> Result<()> {
+    let mut asset = asset(1)?;
+    asset.nodes = vec![node(0.0, false)];
+    asset.roots = vec![0];
+    asset.instances = vec![Instance {
+        node: 0,
+        mesh: 0,
+        skin: None,
+        morph_weights: None,
+    }];
+    asset.mesh_morph_weights[0] = vec![1.0; 3];
+    let large = 2.0_f32.powi(54);
+    for (residual, direction) in [(0.0, 1.0), (0.25, 1.0), (0.25, -1.0)] {
+        let mut draw = triangle(0, 0, false);
+        for (target, delta) in [direction * large, residual, -direction * large]
+            .into_iter()
+            .enumerate()
+        {
+            draw.morphs.push(MorphStream {
+                target,
+                semantic: MorphDeltaSemantic::Position,
+                values: vec![[delta, 0.0, 0.0]; 3],
+            });
+            draw.morphs.push(MorphStream {
+                target,
+                semantic: MorphDeltaSemantic::Normal,
+                values: vec![[0.0; 3]; 3],
+            });
+        }
+        asset.replace_draws(vec![draw])?;
+        let expected = TRIANGLE.map(|[x, y, z]| [x + f64::from(residual), y, z]);
+        let frozen = sample(&asset, FramePolicy::FrozenWeight)?;
+        let frames = evaluated_frames(&frozen)?;
+        let positions = sample(&asset, FramePolicy::PositionOnly)?;
+        assert_eq!(frozen.draws[0].world_positions, expected);
+        assert_eq!(positions.draws[0].world_positions, expected);
+        let plan = DevicePlan::prepare(
+            &asset,
+            &frozen,
+            &frames,
+            DeviceLimits::default(),
+            Control::default(),
+        )?;
+        assert_eq!(plan.chunks().len(), 1);
+        assert_chunk(&plan.chunks()[0], expected, [1.0, 0.0, 0.0, 1.0], 1);
+    }
     Ok(())
 }
 

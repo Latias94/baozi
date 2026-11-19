@@ -514,19 +514,41 @@ pub fn evaluate(
                 let mut position = vertex.position;
                 let mut normal = vertex.normal;
                 let mut tangent = if has_tangents { vertex.tangent } else { None };
-                for stream in &draw.morphs {
-                    budget.work(1)?;
-                    let output: Option<&mut [f64]> = match stream.semantic {
-                        MorphDeltaSemantic::Position => Some(&mut position),
-                        MorphDeltaSemantic::Normal if frames => normal.as_mut().map(|v| &mut v[..]),
-                        MorphDeltaSemantic::Tangent if frames => {
-                            tangent.as_mut().map(|v| &mut v[..3])
+                if !draw.morphs.is_empty() {
+                    let mut position_sum = (Some(&mut position[..]), [0.0; 3]);
+                    let mut normal_sum = (
+                        normal.as_mut().filter(|_| frames).map(|v| &mut v[..]),
+                        [0.0; 3],
+                    );
+                    let mut tangent_sum = (tangent.as_mut().map(|v| &mut v[..3]), [0.0; 3]);
+                    for stream in &draw.morphs {
+                        budget.work(1)?;
+                        let (output, residuals) = match stream.semantic {
+                            MorphDeltaSemantic::Position => &mut position_sum,
+                            MorphDeltaSemantic::Normal => &mut normal_sum,
+                            MorphDeltaSemantic::Tangent => &mut tangent_sum,
+                        };
+                        if let Some(output) = output {
+                            let weight = weights[stream.target];
+                            for ((value, residual), delta) in output
+                                .iter_mut()
+                                .zip(residuals)
+                                .zip(stream.values[vertex_index])
+                            {
+                                let (sum, low) = two_sum(*value, weight * f64::from(delta));
+                                *value = sum;
+                                *residual += low;
+                            }
                         }
-                        _ => None,
-                    };
-                    if let Some(output) = output {
-                        for (value, delta) in output.iter_mut().zip(stream.values[vertex_index]) {
-                            *value += weights[stream.target] * f64::from(delta);
+                    }
+                    // Keep the addition residuals until large opposing deltas have cancelled.
+                    for (output, residuals) in [position_sum, normal_sum, tangent_sum] {
+                        if let Some(output) = output {
+                            for (value, residual) in output.iter_mut().zip(residuals) {
+                                if residual != 0.0 {
+                                    *value += residual;
+                                }
+                            }
                         }
                     }
                 }
