@@ -156,19 +156,6 @@ pub struct AttributeRef<'s> {
 }
 
 impl<'s> AttributeRef<'s> {
-    fn from_stored(primitive: PrimitiveRef<'s>, local: usize) -> Self {
-        let (attribute, names) = primitive
-            .read()
-            .attribute(local)
-            .expect("validated attribute row exists");
-        Self {
-            primitive,
-            local,
-            attribute,
-            names,
-        }
-    }
-
     pub fn id(self) -> AttributeId {
         self.primitive.id().attribute(self.local as u32)
     }
@@ -543,7 +530,27 @@ impl<'s> PrimitiveRef<'s> {
     pub fn attributes(
         self,
     ) -> impl ExactSizeIterator<Item = AttributeRef<'s>> + DoubleEndedIterator + Clone + 's {
-        (0..self.read().attributes().len()).map(move |local| AttributeRef::from_stored(self, local))
+        let owner = self.read();
+        let primary = owner.primary();
+        let primary_end = usize::from(owner.position().is_some()) + primary.attributes().len();
+        let primary_names = primary.names();
+        let secondary_names = owner
+            .secondary()
+            .map_or(&[][..], |block| block.as_ref().names());
+        owner
+            .attributes()
+            .into_iter()
+            .enumerate()
+            .map(move |(local, attribute)| AttributeRef {
+                primitive: self,
+                local,
+                attribute,
+                names: if local < primary_end {
+                    primary_names
+                } else {
+                    secondary_names
+                },
+            })
     }
     /// Looks up an exact semantic/domain pair without copying its values.
     /// Position is stored directly. Normal and Tangent search the bounded primary block.
@@ -582,7 +589,12 @@ impl<'s> PrimitiveRef<'s> {
                     .then_with(|| attribute.domain.cmp(&domain))
             })
             .ok()?;
-        Some(AttributeRef::from_stored(self, offset + local))
+        Some(AttributeRef {
+            primitive: self,
+            local: offset + local,
+            attribute: &block.attributes()[local],
+            names: block.names(),
+        })
     }
     /// Returns the Vertex-domain position attribute.
     pub fn positions(self) -> Option<AttributeRef<'s>> {
@@ -760,14 +772,23 @@ impl ValidatedScene {
     /// Resolves a field through its generation-qualified primitive and local position.
     pub fn attribute(&self, id: AttributeId) -> Result<AttributeRef<'_>, SceneLookupError> {
         let primitive = self.primitive(id.primitive())?;
+        let owner = primitive.read();
         let local = checked_index(
             self,
             SceneEntityKind::Attribute,
             id.generation(),
             id.local(),
-            primitive.read().attributes().len(),
+            owner.attributes().len(),
         )?;
-        Ok(AttributeRef::from_stored(primitive, local))
+        let (attribute, names) = owner
+            .attribute(local)
+            .expect("validated attribute row exists");
+        Ok(AttributeRef {
+            primitive,
+            local,
+            attribute,
+            names,
+        })
     }
     pub fn mesh_instance(
         &self,

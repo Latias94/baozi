@@ -215,6 +215,18 @@ fn attribute_handles_resolve_by_primitive_and_local_field() {
         first.positions().unwrap().id(),
         primitive.positions().unwrap().id()
     );
+    let mut attributes = primitive.attributes();
+    assert_eq!(attributes.len(), 2);
+    let last = attributes.next_back().unwrap();
+    assert_eq!(last.id(), handle);
+    assert_eq!(last.semantic(), resolved.semantic());
+    assert_eq!(last.data(), resolved.data());
+    assert_eq!(attributes.len(), 1);
+    assert_eq!(
+        attributes.next().unwrap().id(),
+        primitive.positions().unwrap().id()
+    );
+    assert!(attributes.next_back().is_none());
     assert_eq!(
         scene.attribute(primitive.id().attribute(2)).unwrap_err(),
         SceneLookupError::OutOfRange {
