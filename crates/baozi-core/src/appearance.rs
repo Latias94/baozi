@@ -68,10 +68,10 @@ pub enum ShadingModel {
 
 /// A finite, nonnegative alpha-test threshold. Values above one mask fully opaque alpha.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AlphaCutoff(f32);
+pub struct AlphaCutoff(f64);
 
 impl AlphaCutoff {
-    pub fn try_new(value: f32) -> Result<Self, MaterialFactorError> {
+    pub fn try_new(value: f64) -> Result<Self, MaterialFactorError> {
         let field = MaterialFactorField::AlphaCutoff;
         if !value.is_finite() {
             return Err(MaterialFactorError::NonFinite { field });
@@ -82,7 +82,7 @@ impl AlphaCutoff {
         Ok(Self(value))
     }
 
-    pub const fn get(self) -> f32 {
+    pub const fn get(self) -> f64 {
         self.0
     }
 }
@@ -96,11 +96,11 @@ pub enum AlphaMode {
 }
 
 impl AlphaMode {
-    pub fn mask(cutoff: f32) -> Result<Self, MaterialFactorError> {
+    pub fn mask(cutoff: f64) -> Result<Self, MaterialFactorError> {
         AlphaCutoff::try_new(cutoff).map(Self::Mask)
     }
 
-    pub const fn mask_cutoff(self) -> Option<f32> {
+    pub const fn mask_cutoff(self) -> Option<f64> {
         match self {
             Self::Mask(cutoff) => Some(cutoff.get()),
             Self::Opaque | Self::Blend => None,
@@ -948,7 +948,7 @@ mod tests {
 
     #[test]
     fn alpha_cutoff_preserves_finite_nonnegative_thresholds_without_clamping() {
-        for value in [0.0_f32, -0.0, 0.5, 1.0, 1.5, f32::MAX] {
+        for value in [0.0, -0.0, 0.5, 1.0, 1.00000001, 1.5, f64::MAX] {
             assert_eq!(
                 AlphaCutoff::try_new(value).unwrap().get().to_bits(),
                 value.to_bits()
@@ -968,7 +968,7 @@ mod tests {
                 field: MaterialFactorField::AlphaCutoff,
             })
         );
-        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(
                 AlphaCutoff::try_new(value),
                 Err(MaterialFactorError::NonFinite {
@@ -1083,7 +1083,7 @@ mod tests {
         assert_eq!(material.shading_model(), ShadingModel::Unlit);
         assert_eq!(
             material.alpha_mode().mask_cutoff().unwrap().to_bits(),
-            (-0.0_f32).to_bits()
+            (-0.0_f64).to_bits()
         );
         assert_eq!(
             material.factors().emission().factor().y.to_bits(),
@@ -1551,7 +1551,7 @@ mod tests {
                     .mask_cutoff()
                     .unwrap()
                     .to_bits(),
-                (-0.0_f32).to_bits()
+                (-0.0_f64).to_bits()
             );
             let transform =
                 TextureTransform::try_new(Vec2::new(-0.0, -2.0), 7.0, Vec2::new(-3.0, 0.0))

@@ -7,6 +7,7 @@ use crate::source_map::{
     SourceEntityId, SourceEntityKind, SourceExtensionKind, SourcePayload, SourcePayloadKind,
     SourcePayloadSite, SourcePayloads, SourceRange,
 };
+use baozi_import::authoring::AlphaMode as MaterialAlphaMode;
 use baozi_import::{ImportWorkClass, ParseContext, ParseFailure, ParseResult};
 
 #[cfg(test)]
@@ -1435,11 +1436,17 @@ impl<'scope> Decoder<'scope> {
         scope: Scope,
     ) -> DecodeResult<Material<'scope>> {
         use SourceMember::*;
+        #[derive(Clone, Copy)]
+        enum Mode {
+            Opaque,
+            Mask,
+            Blend,
+        }
         let mut name = None;
         let mut pbr = Self::default_pbr();
         let mut emissive_factor = [0.; 3];
-        let mut alpha_mode = super::schema::AlphaMode::Opaque;
-        let mut alpha_cutoff = None;
+        let mut alpha_mode = Mode::Opaque;
+        let mut alpha_cutoff = 0.5;
         let mut double_sided = false;
         let (mut normal_texture, mut occlusion_texture, mut emissive_texture) = (None, None, None);
         let mut ext = ExtensionValues::default();
@@ -1459,13 +1466,13 @@ impl<'scope> Decoder<'scope> {
                         ctx,
                         value,
                         &[
-                            ("OPAQUE", super::schema::AlphaMode::Opaque),
-                            ("MASK", super::schema::AlphaMode::Mask),
-                            ("BLEND", super::schema::AlphaMode::Blend),
+                            ("OPAQUE", Mode::Opaque),
+                            ("MASK", Mode::Mask),
+                            ("BLEND", Mode::Blend),
                         ],
                     )?
                 }
-                Some(AlphaCutoff) => alpha_cutoff = Some(d.float(ctx, value)?),
+                Some(AlphaCutoff) => alpha_cutoff = d.number(ctx, value)?,
                 Some(DoubleSided) => double_sided = d.boolean(value)?,
                 Some(NormalTexture) => {
                     normal_texture = Some(d.texture_info(
@@ -1499,13 +1506,19 @@ impl<'scope> Decoder<'scope> {
             }
             Ok(())
         })?;
+        let mask = MaterialAlphaMode::mask(alpha_cutoff).map_err(|_| {
+            DecodeError::invalid("glTF alpha cutoff must be finite and nonnegative")
+        })?;
         Ok(super::schema::Material {
             source_range: self.range(token.start, self.reader.cursor(), ctx)?,
             name,
             pbr_metallic_roughness: pbr,
             emissive_factor,
-            alpha_mode,
-            alpha_cutoff,
+            alpha_mode: match alpha_mode {
+                Mode::Opaque => MaterialAlphaMode::Opaque,
+                Mode::Mask => mask,
+                Mode::Blend => MaterialAlphaMode::Blend,
+            },
             double_sided,
             normal_texture,
             occlusion_texture,

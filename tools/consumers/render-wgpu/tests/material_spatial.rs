@@ -4,6 +4,26 @@ use baozi_asset_consumer::{Binding, Image, Sampler, Texture};
 use baozi_render_wgpu::{Error, material::*, spatial::*};
 
 #[test]
+fn mask_uniform_preserves_inclusive_alpha_coverage() {
+    let mut asset = common::asset(3);
+    for (cutoff, alpha) in [
+        (1.0, 1.0_f32),
+        (1.00000001, 1.0),
+        (1.5, 1.0),
+        (1e100, 1.0),
+        (0.50000001, 0.5),
+        (0.50000001, 0.5_f32.next_up()),
+    ] {
+        asset.materials[0].alpha_mode = AlphaMode::mask(cutoff).unwrap();
+        let compiled = CompiledMaterial::compile(&asset, Some(0)).unwrap();
+        assert_eq!(compiled.alpha_mode.mask_cutoff(), Some(cutoff));
+        let uniform_cutoff = f32::from_le_bytes(compiled.bytes[44..48].try_into().unwrap());
+        assert!(uniform_cutoff.is_finite());
+        assert_eq!(alpha >= uniform_cutoff, f64::from(alpha) >= cutoff);
+    }
+}
+
+#[test]
 fn independent_numeric_brdf_emission_and_spatial_vectors() {
     assert!((srgb_to_linear(0.5) - 0.21404114048223255).abs() < 1e-15);
     let mr = mr_brdf([0.5; 3], 0.0, 1.0, 1.0, 1.0, 1.0, 1.0);

@@ -514,7 +514,7 @@ fn actual_writers_own_original_bytes_and_preserve_source_order_after_source_drop
     assert!(rows.materials[1].double_sided);
     assert_eq!(
         rows.materials[2].alpha.mask_cutoff().unwrap().to_bits(),
-        (-0.0_f32).to_bits()
+        (-0.0_f64).to_bits()
     );
     // Both materials may own BaseColor authority; the empty middle owner resets no source IDs.
     assert!(matches!(
@@ -637,8 +637,8 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
             assert_eq!(row.shading, ShadingModel::Unlit);
             assert!(row.double_sided);
             assert_eq!(
-                row.alpha.mask_cutoff().map(f32::to_bits),
-                alpha.mask_cutoff().map(f32::to_bits)
+                row.alpha.mask_cutoff().map(f64::to_bits),
+                alpha.mask_cutoff().map(f64::to_bits)
             );
             assert!(matches!(
                 AppearanceConstruction::measure(

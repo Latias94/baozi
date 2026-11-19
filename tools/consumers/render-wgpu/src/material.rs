@@ -120,6 +120,13 @@ impl CompiledMaterial {
                 [c.x, c.y, c.z]
             })
             .unwrap_or([0.0; 3]);
+        // Round the comparison threshold upward for F32 fragment alpha in [0, 1].
+        let cutoff = m.alpha_mode.mask_cutoff().unwrap_or(0.0);
+        let cutoff = cutoff.min(f64::from(1.0_f32.next_up()));
+        let mut fragment_cutoff = cutoff as f32;
+        if f64::from(fragment_cutoff) < cutoff {
+            fragment_cutoff = fragment_cutoff.next_up();
+        }
         for (i, value) in [
             f64::from(base.r),
             f64::from(base.g),
@@ -132,7 +139,7 @@ impl CompiledMaterial {
             f64::from(pbr.roughness()),
             f64::from(coat.map_or(0.0, |c| c.factor())),
             f64::from(coat.map_or(0.0, |c| c.roughness())),
-            f64::from(m.alpha_mode.mask_cutoff().unwrap_or(0.0)),
+            f64::from(fragment_cutoff),
             f64::from(color[0]),
             f64::from(color[1]),
             f64::from(color[2]),

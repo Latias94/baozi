@@ -430,7 +430,7 @@ fn assert_appearance(scene: &baozi::ValidatedScene, thickness: f32, displacement
     assert_eq!(material.name(), Some("lengths"));
     assert_eq!(
         material.alpha_mode().mask_cutoff().unwrap().to_bits(),
-        (-0.0_f32).to_bits()
+        (-0.0_f64).to_bits()
     );
     assert!(material.double_sided());
     let factors = material.factors();

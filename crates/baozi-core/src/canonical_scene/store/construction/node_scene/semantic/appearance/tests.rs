@@ -239,7 +239,7 @@ fn selected_views_borrow_actual_rows_bytes_and_text_without_allocating() {
         ));
         assert_eq!(
             material.alpha_mode().mask_cutoff().unwrap().to_bits(),
-            (-0.0_f32).to_bits()
+            (-0.0_f64).to_bits()
         );
         assert!(material.double_sided());
         assert_eq!(material.factors(), storage.rows.materials[1].factors);

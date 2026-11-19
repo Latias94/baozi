@@ -105,17 +105,16 @@ pub(super) fn validate(ctx: &mut ParseContext<'_, '_>, root: &s::Tables<'_>) -> 
             if let Some(id) = primitive.material {
                 reference(id, root.materials.len(), ctx)?;
             }
-            let position = attributes
-                .get(&s::mesh::Semantic::Positions)
-                .ok_or_else(|| fail("glTF primitive requires POSITION", ctx))?;
-            let accessor = &root.accessors[position.value()];
-            if accessor.min.is_none_or(|bounds| bounds.len != 3)
-                || accessor.max.is_none_or(|bounds| bounds.len != 3)
-            {
-                return Err(ctx.format_failure(GltfFailure::invalid_accessor(
-                    Some(position.value()),
-                    "glTF POSITION accessor requires numeric VEC3 min and max",
-                )));
+            if let Some(position) = attributes.get(&s::mesh::Semantic::Positions) {
+                let accessor = &root.accessors[position.value()];
+                if accessor.min.is_none_or(|bounds| bounds.len != 3)
+                    || accessor.max.is_none_or(|bounds| bounds.len != 3)
+                {
+                    return Err(ctx.format_failure(GltfFailure::invalid_accessor(
+                        Some(position.value()),
+                        "glTF POSITION accessor requires numeric VEC3 min and max",
+                    )));
+                }
             }
             if let Some(targets) = &primitive.targets {
                 for target_index in 0..targets.len() {

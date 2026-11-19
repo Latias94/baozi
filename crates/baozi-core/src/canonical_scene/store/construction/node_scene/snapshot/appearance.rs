@@ -281,8 +281,8 @@ fn write_materials(
                 reason: "material collection ended before declared total",
             })?;
         let shading_model = encode_shading_model(*material.shading_model());
-        let alpha_mode = encode_alpha_mode(*material.alpha_mode());
-        let alpha_cutoff = material.alpha_mode().mask_cutoff().unwrap_or(0.0);
+        let alpha = *material.alpha_mode();
+        let alpha_mode = encode_alpha_mode(alpha);
         let factors = material.factors();
         let mut factor_values = material.factor_values();
         let factor_count = factor_values.len();
@@ -290,7 +290,9 @@ fn write_materials(
         transcript.tagged_usize(TAG_REFERENCE, material.source_index())?;
         transcript.tagged_u8(TAG_SHADING_MODEL, shading_model)?;
         transcript.tagged_u8(TAG_ALPHA_MODE, alpha_mode)?;
-        transcript.tagged_u32(TAG_ALPHA_CUTOFF_BITS, alpha_cutoff.to_bits())?;
+        if let AlphaMode::Mask(cutoff) = alpha {
+            transcript.tagged_u64(TAG_ALPHA_CUTOFF_BITS, cutoff.get().to_bits())?;
+        }
         transcript.tagged_u8(TAG_DOUBLE_SIDED, encode_presence(material.double_sided()))?;
         transcript.tagged_u8(
             TAG_PBR_METALLIC_ROUGHNESS_PRESENCE,

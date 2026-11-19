@@ -375,7 +375,7 @@ fn encode_gltf_source(
             AlphaMode::Opaque => encoder.u8(0),
             AlphaMode::Mask(cutoff) => {
                 encoder.u8(1);
-                encoder.f32(cutoff.get());
+                encoder.f64(cutoff.get());
             }
             AlphaMode::Blend => encoder.u8(2),
         }

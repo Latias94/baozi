@@ -436,7 +436,7 @@ fn assert_appearance(scene: &ValidatedScene, expected: Lengths, image_len: usize
         );
         match (index, material.alpha_mode()) {
             (0, AlphaMode::Mask(cutoff)) => {
-                assert_eq!(cutoff.get().to_bits(), (-0.0_f32).to_bits())
+                assert_eq!(cutoff.get().to_bits(), (-0.0_f64).to_bits())
             }
             (1, AlphaMode::Blend) | (2, AlphaMode::Opaque) => {}
             _ => panic!("material alpha mode must retain its authored variant"),

@@ -70,6 +70,43 @@ fn import_with_config(
     Ok(request.read_asset(&io, source, ImportOperationControl::default()))
 }
 
+#[test]
+fn position_source_is_required_only_for_selected_primitives() -> TestResult<()> {
+    let mut document: Value = serde_json::from_slice(&common::data_uri_gltf())?;
+    document["scenes"] = json!([{"nodes": [0]}, {"nodes": [2]}]);
+    document["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"mesh": 1}));
+    document["meshes"].as_array_mut().unwrap().push(json!({
+        "primitives": [{"attributes": {"COLOR_0": 0}}]
+    }));
+    let report = import_scene(&document, GltfSceneSelection::DocumentDefault, [])??;
+    assert_eq!(report.scene().meshes().count(), 1);
+    assert_scope_counts(&report, &[(SourceScopeEntityKind::Mesh, 1, 1)]);
+    assert_selection(&report, GltfSceneSelection::DocumentDefault, 0);
+    assert!(report.loss_evidence().is_empty());
+
+    let failure = expected_error(import_scene(
+        &document,
+        GltfSceneSelection::SceneIndex(1),
+        [],
+    )?)?;
+    assert_gltf_failure(
+        &failure,
+        GltfFailureCode::UnsupportedFeature,
+        Some("POSITION source"),
+    )?;
+
+    document["meshes"][1]["primitives"][0]["attributes"]["COLOR_0"] = json!(999);
+    let failure = reject_before_dependency_io(&document, GltfSceneSelection::DocumentDefault)?;
+    assert_gltf_failure(
+        &failure,
+        GltfFailureCode::InvalidDocument,
+        Some("reference is out of range"),
+    )
+}
+
 fn assert_selection(report: &ImportReport, selection: GltfSceneSelection, scene_index: u64) {
     let scope = report.source_scope_record().expect("selection evidence");
     let expected = match selection {

@@ -468,19 +468,12 @@ pub(crate) struct Sampler<'scope> {
     pub(crate) wrap_s: WrappingMode,
     pub(crate) wrap_t: WrappingMode,
 }
-#[derive(Clone, Copy)]
-pub(crate) enum AlphaMode {
-    Opaque,
-    Mask,
-    Blend,
-}
 pub(crate) struct Material<'scope> {
     pub(crate) source_range: SourceRange,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) pbr_metallic_roughness: Pbr,
     pub(crate) emissive_factor: [f32; 3],
-    pub(crate) alpha_mode: AlphaMode,
-    pub(crate) alpha_cutoff: Option<f32>,
+    pub(crate) alpha_mode: baozi_import::authoring::AlphaMode,
     pub(crate) double_sided: bool,
     pub(crate) normal_texture: Option<texture::Info>,
     pub(crate) occlusion_texture: Option<texture::Info>,

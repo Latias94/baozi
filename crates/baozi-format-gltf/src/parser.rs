@@ -1547,12 +1547,11 @@ fn validate_primitive_contract(
     let position_index = attributes
         .get(&json::mesh::Semantic::Positions)
         .ok_or_else(|| {
-            ContentError::parse(
-                ctx.source(),
-                None,
-                format_args!(
-                    "glTF mesh {mesh_index} primitive {primitive_index} has no POSITION attribute"
-                ),
+            GltfFailure::unsupported_at(
+                "primitive-position-source",
+                primitive.source_range.byte_offset,
+                primitive.source_range.byte_length,
+                format_args!("{owner} has no supported POSITION source"),
             )
         })?
         .value();

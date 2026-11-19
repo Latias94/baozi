@@ -248,7 +248,7 @@ pub(super) fn preflight<'scope>(
             } else {
                 ShadingModel::PbrMetallicRoughness
             },
-            alpha_mode: map_alpha_mode(ctx, material)?,
+            alpha_mode: material.alpha_mode,
             factors,
             bindings: binding_start..bindings.len(),
             requires_tangent_space: clearcoat
@@ -536,16 +536,4 @@ fn add_texture_binding<'scope>(
         },
     )?;
     Ok(())
-}
-
-fn map_alpha_mode(
-    _ctx: &mut ParseContext<'_, '_>,
-    material: &json::Material<'_>,
-) -> Result<AlphaMode> {
-    match material.alpha_mode {
-        crate::document::AlphaMode::Opaque => Ok(AlphaMode::Opaque),
-        crate::document::AlphaMode::Mask => AlphaMode::mask(material.alpha_cutoff.unwrap_or(0.5))
-            .map_err(|_| gltf_parse_error("glTF alpha cutoff must be finite and nonnegative")),
-        crate::document::AlphaMode::Blend => Ok(AlphaMode::Blend),
-    }
 }

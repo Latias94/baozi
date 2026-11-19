@@ -591,7 +591,7 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
             .mask_cutoff()
             .unwrap()
             .to_bits(),
-        (-0.0_f32).to_bits()
+        (-0.0_f64).to_bits()
     );
     assert_eq!(storage.rows.materials[1].alpha, AlphaMode::Blend);
     assert_eq!(storage.rows.materials[2].alpha, AlphaMode::Opaque);

@@ -5,6 +5,39 @@ use crate::appearance::{
 use crate::{AttributeData, AttributeSemanticRef, ValidatedScene};
 
 #[test]
+fn mask_threshold_uses_its_full_precision_in_the_scene_snapshot() {
+    let cutoff = 1.00000001_f64;
+    let materials = [MaterialAuthoring::try_from_semantics(
+        AuthoringRange::new(0, 0),
+        MaterialSemantics::new(
+            ShadingModel::Unlit,
+            AlphaMode::mask(cutoff).unwrap(),
+            false,
+            MaterialFactors::empty(),
+        ),
+    )
+    .unwrap()];
+    let parts = build_scene_with_appearance_and_geometry(
+        &[],
+        &[],
+        AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
+        GeometryAuthoringBatch::empty(),
+    );
+    let (_, transcript) =
+        capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(16_384, 64), None)
+            .unwrap();
+    let mut expected = vec![143, 1, 144];
+    expected.extend_from_slice(&cutoff.to_bits().to_le_bytes());
+    assert!(transcript.complete);
+    assert!(
+        transcript
+            .bytes
+            .windows(expected.len())
+            .any(|row| row == expected)
+    );
+}
+
+#[test]
 fn material_factor_presence_and_strength_have_independent_complete_snapshot_framing() {
     let empty = MaterialFactors::empty();
     let cases = [
@@ -83,8 +116,7 @@ fn material_factor_presence_and_strength_have_independent_complete_snapshot_fram
         // Independent material-row encoding fixes existing tags, new presence tags, and width.
         let mut expected = vec![17, 13];
         expected.extend_from_slice(&0_u64.to_le_bytes());
-        expected.extend_from_slice(&[142, 0, 143, 0, 144]);
-        expected.extend_from_slice(&0_u32.to_le_bytes());
+        expected.extend_from_slice(&[142, 0, 143, 0]);
         expected.extend_from_slice(&[145, 0, 146, 0, 147, 0, 148, 0]);
         for (tag, present) in [229, 230, 231, 232, 233].into_iter().zip(presence) {
             expected.extend_from_slice(&[tag, present]);

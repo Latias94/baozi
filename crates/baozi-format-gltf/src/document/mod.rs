@@ -18,7 +18,7 @@ use crate::{
 use baozi_import::{ImportWorkClass, ParseFailure, ParseResult};
 use schema::Text;
 pub(crate) use schema::{
-    AlphaMode, MagFilter, MinFilter, WrappingMode,
+    MagFilter, MinFilter, WrappingMode,
     mesh::{Mode, Semantic},
 };
 

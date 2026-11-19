@@ -191,8 +191,8 @@ shadow masks, and engine-specific baking products. A format maps the actual sema
 role or reports unsupported/loss. Historical slot names are never behavioral authority.
 
 PBR base/diffuse/specular colors, metallic, roughness, glossiness, and opacity use the closed unit
-interval. Alpha cutoff is a finite, nonnegative threshold with no upper bound: a cutoff above one
-masks even a fragment whose alpha is exactly one. Its authored value is retained without clamping.
+interval. Alpha cutoff is a finite, nonnegative F64 threshold. A cutoff above one masks even a
+fragment whose alpha is exactly one. The Scene retains the authored value without clamping.
 Emissive and legacy ambient/diffuse/specular/emissive values are finite and nonnegative and may
 exceed one to preserve high-dynamic-range source truth; legacy shininess is finite and nonnegative.
 Canonical construction never clamps a source value into range.

@@ -138,9 +138,10 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
   and nested schema sites, retained as exact `application/json` bytes under source-object metadata
   owners. Source objects without a canonical entity keep their own identity and metadata.
 - PBR metallic-roughness material factors.
-- Alpha masks retain their finite, nonnegative `alphaCutoff` without an upper bound or clamping.
-  With the inclusive `alpha >= alphaCutoff` coverage rule, alpha one passes cutoff one and fails
-  cutoff `1.5`. Base-color alpha and other opacity factors remain in the closed unit interval.
+- Alpha masks retain their finite, nonnegative `alphaCutoff` in F64. With the inclusive
+  `alpha >= alphaCutoff` coverage rule, alpha one passes cutoff one and fails cutoffs
+  `1.00000001` and `1.5`. Base-color alpha and other opacity factors remain in the closed unit
+  interval. A renderer projects this comparison to the precision of its fragment alpha.
 - Typed `KHR_materials_emissive_strength`: raw emission RGB and independently authored strength
   survive reads, snapshots, conversion and owned application output. An absent extension retains
   `None`; an empty object retains explicit default strength one. Effective emission is derived in
@@ -293,6 +294,10 @@ detail collapse. The synthetic root preserves selected child order and has no
 invented source. [ADR 0048](../adr/0048-direct-source-facts-without-derivation-graphs.md)
 replaces the former operation/options digest and derivation-graph contract.
 The import-options codec remains its separate version-one family.
+
+An omitted primitive may lack `POSITION`. Its authored references still participate in document
+validation. A selected primitive without a supported position source returns `UnsupportedFeature`
+with subject `primitive-position-source`.
 
 This follows [ADR 0039](../adr/0039-source-document-scene-selection-and-import-closure.md) and
 the [pinned Khronos scenes contract](https://github.com/KhronosGroup/glTF/blob/59ecbdba704206bb656965ab4e202881806066f1/specification/2.0/Specification.adoc#scenes).
