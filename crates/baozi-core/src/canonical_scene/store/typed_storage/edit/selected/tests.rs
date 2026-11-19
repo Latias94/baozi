@@ -9,7 +9,9 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
 use crate::canonical_scene::store::typed_storage::indices::GeometryU32Pool;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
-use crate::canonical_scene::store::typed_storage::{StoredLogicalMesh, StoredPrimitiveView};
+use crate::canonical_scene::store::typed_storage::{
+    StoredLogicalMesh, StoredPrimitiveView, TableRange, TextRange,
+};
 use crate::identity::{LogicalMeshId, SceneGenerationId};
 
 mod morph;
@@ -1864,8 +1866,8 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
 }
 
 #[test]
-fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_custom_fields() {
-    for replace in [false, true] {
+fn selected_tangent_changes_release_or_borrow_the_primary_text_as_one_block() {
+    for (replace, remove) in [(false, true), (true, false), (false, false)] {
         let mut fixtures = GeometryFixtures::new();
         let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
         let mut attributes = source_attributes(&mut fixtures, TopologyKind::TriangleList);
@@ -1923,8 +1925,15 @@ fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_cu
         let mut source = fixtures.finish(data);
         let mut operation = fixtures::fixture_operation();
         let mut edits = requests(1);
-        edits[0].remove_tangents = !replace;
+        edits[0].remove_tangents = remove;
         edits[0].tangents = replace.then_some(VectorValues::F64(&[[0.0, 1.0, 0.0, 1.0]; 3]));
+        let preserves_names = !replace && !remove;
+        if preserves_names {
+            edits[0].origins = Some(SceneTriangleOrigins {
+                triangles: &[[0, 1, 2]],
+                face_offsets: &[0, 1],
+            });
+        }
         let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
         let plan = GeometrySelectionPlan::try_new(
             &source,
@@ -1934,9 +1943,8 @@ fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_cu
             &mut Control::default(),
         )
         .unwrap();
-        let custom_local = if replace { 3 } else { 2 };
-        assert_eq!(plan.mapping(0).primary_name_bytes, 0);
-        assert_eq!(plan.output_attribute(0, 2), replace.then_some(2));
+        let custom_local = if remove { 2 } else { 3 };
+        assert_eq!(plan.output_attribute(0, 2), (!remove).then_some(2));
         assert_eq!(plan.output_attribute(0, 3), Some(custom_local));
         let facts = fixtures::geometry_facts(&source);
         let (mut changes, _) = retain(plan, operation);
@@ -1953,8 +1961,32 @@ fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_cu
                 .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
             facts.primitives()[0].secondary_backing,
         );
-        assert!(primitive.primary().names().is_empty());
-        assert!(primitive.primary().names_owner().is_none());
+        if preserves_names {
+            let (tangent, names) = primitive.attribute(2).unwrap();
+            let Some(StoredTangentConventions {
+                basis:
+                    StoredTangentBasis::Namespaced {
+                        name: basis_name, ..
+                    },
+                encoding:
+                    StoredTangentEncoding::Namespaced {
+                        name: encoding_name,
+                        ..
+                    },
+            }) = tangent.tangent_conventions
+            else {
+                panic!("retained tangent conventions")
+            };
+            assert_eq!(basis_name.get(names), Some("vendor:basis"));
+            assert_eq!(encoding_name.get(names), Some("vendor:encoding"));
+            assert_eq!(
+                names.as_ptr() as usize,
+                facts.primitives()[0].fields_backing[1]
+            );
+        } else {
+            assert!(primitive.primary().names().is_empty());
+            assert!(primitive.primary().names_owner().is_none());
+        }
         assert_eq!(
             &primitive.field_backings()[2..],
             &facts.primitives()[0].fields_backing[2..],

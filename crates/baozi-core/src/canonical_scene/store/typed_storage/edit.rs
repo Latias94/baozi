@@ -8,9 +8,7 @@ use crate::geometry::TopologyKind;
 
 use super::build::{TypedStorageBuildControl, TypedStorageBuildError};
 use super::indices::GeometryIndexOutOfRange;
-use super::{
-    GeometryStorage, StoredAttribute, StoredAttributePayload, StoredPrimitive, TableRange,
-};
+use super::{GeometryStorage, StoredAttribute, StoredAttributePayload, StoredPrimitive};
 
 #[cfg(test)]
 #[path = "edit/normals/tests.rs"]
@@ -87,6 +85,7 @@ fn overflow<E>() -> TypedStorageBuildError<E> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::TableRange;
     use super::selected::tests::EMPTY_DEFORMATION;
     use super::selected::{
         GeometrySelectionPlan, GeometrySelectionPlanError, SceneGeometryPlanScratch,

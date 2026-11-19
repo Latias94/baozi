@@ -412,7 +412,6 @@ fn removing_tangents_compacts_primary_text_and_preserves_secondary_name_owners()
         &mut Control::default(),
     )
     .unwrap();
-    assert_eq!(plan.mapping(0).primary_name_bytes, 0);
 
     let output = operation
         .with_output_execution(|execution| {
@@ -596,7 +595,6 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     assert_eq!(plan.output_attribute(1, removed_attribute), None);
     let output_attribute = plan.output_attribute(2, retained_attribute).unwrap();
     assert_eq!(output_attribute, retained_attribute);
-    assert_eq!(plan.mapping(0).primary_name_bytes, 0);
 
     let output = operation
         .with_output_execution(|execution| {
@@ -742,7 +740,6 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 .unwrap();
             let output_attribute_count =
                 source.attribute_count() + usize::from(!normal) - usize::from(tangent);
-            let planned_primary_name_bytes = plan.mapping(0).primary_name_bytes;
             let source_primary_name_bytes = source.primitives()[1].primary().names().len();
             let output_fields: Vec<Vec<_>> = source
                 .primitives()
@@ -791,7 +788,10 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 (output.primitives().len() + output.mesh_instances().len()) as u64
             );
             assert_eq!(output.names(), source.names());
-            assert_eq!(planned_primary_name_bytes, source_primary_name_bytes);
+            assert_eq!(
+                output.primitives()[1].primary().names().len(),
+                source_primary_name_bytes
+            );
             assert_eq!(
                 [
                     output.logical_meshes().as_ptr() as usize,

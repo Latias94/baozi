@@ -2,7 +2,7 @@ use baozi_operation::__retained_store_integration::authority::{
     SharedOutputStorage, UniqueOutputStorage,
 };
 
-use super::super::super::build::{BYTE_COPY_CHUNK_BYTES, backing_bytes, finish};
+use super::super::super::build::{backing_bytes, finish};
 use super::super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::super::indices::{
     GeometryIndexWriteError, GeometryU32Pool, StoredTopologyPayload,
@@ -32,75 +32,30 @@ where
     let primary = if !mapping.primary_changed {
         None
     } else {
-        let preserve_names = mapping.primary_name_bytes == primary.names().len();
-        let capacities = [
+        let capacity =
             capacity::<StoredAttribute, StoreRuntimeError<D>>(mapping.primary_output_count)
-                .map_err(map_build)?,
-            capacity::<u8, StoreRuntimeError<D>>(if preserve_names {
-                0
-            } else {
-                mapping.primary_name_bytes
-            })
-            .map_err(map_build)?,
-        ];
+                .map_err(map_build)?;
+        // Only authored Tangent conventions use primary text. A replacement or removal
+        // drops all of it. Every surviving name keeps its original block and offsets.
+        let names = ((edit.remove_tangents || mapping.generated_tangent)
+            && !primary.names().is_empty())
+        .then_some(None);
         Some(
             storage
                 .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
-                    [capacities[0]],
+                    [capacity],
                     0,
                     |storage| {
-                        let mut attributes =
-                            super::super::allocate(capacities[0]).map_err(map_build)?;
-                        let names = if preserve_names || mapping.primary_name_bytes == 0 {
-                            let mut names = Vec::new();
-                            Writer::new(
-                                &mut attributes,
-                                if preserve_names {
-                                    None
-                                } else {
-                                    Some(&mut names)
-                                },
-                                capacities,
-                                storage,
-                            )
-                            .write_primary(primary, edit)
-                            .map_err(map_build)?;
-                            if preserve_names {
-                                None
-                            } else {
-                                finish(&names, capacities[1]).map_err(map_build)?;
-                                Some(None)
-                            }
-                        } else {
-                            Some(Some(
-                                storage
-                                    .build_unique_prepared::<_, _, std::convert::Infallible, 1>(
-                                        [capacities[1]],
-                                        0,
-                                        |storage| {
-                                            storage.execution().charge_semantic_bytes(
-                                                mapping.primary_name_bytes as u64,
-                                            )?;
-                                            let mut names = super::super::allocate(capacities[1])
-                                                .map_err(map_build)?;
-                                            Writer::new(
-                                                &mut attributes,
-                                                Some(&mut names),
-                                                capacities,
-                                                storage,
-                                            )
-                                            .write_primary(primary, edit)
-                                            .map_err(map_build)?;
-                                            let bytes =
-                                                finish(&names, capacities[1]).map_err(map_build)?;
-                                            Ok((names, bytes))
-                                        },
-                                        |prepared, _| Ok(prepared),
-                                    )
-                                    .map_err(StoreOutputStorageBuildError::into_runtime)?,
-                            ))
+                        let mut attributes = super::super::allocate(capacity).map_err(map_build)?;
+                        let mut writer = Writer {
+                            attributes: &mut attributes,
+                            capacity,
+                            storage,
                         };
-                        let bytes = finish(&attributes, capacities[0]).map_err(map_build)?;
+                        for attribute in AttributeOutputs::new(primary.attributes(), edit) {
+                            writer.attribute(attribute, edit).map_err(map_build)?;
+                        }
+                        let bytes = finish(&attributes, capacity).map_err(map_build)?;
                         Ok((AttributeBlockChanges { attributes, names }, bytes))
                     },
                     |built, _| Ok(built),
@@ -153,8 +108,7 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     attributes: &'borrow mut Vec<StoredAttribute>,
-    names: Option<&'borrow mut Vec<u8>>,
-    capacities: [CapacityPlan; 2],
+    capacity: CapacityPlan,
     storage: &'borrow mut StoreOutputStorage<'storage, 'op, O, PP, U, D>,
 }
 
@@ -165,34 +119,8 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    fn new(
-        attributes: &'borrow mut Vec<StoredAttribute>,
-        names: Option<&'borrow mut Vec<u8>>,
-        capacities: [CapacityPlan; 2],
-        storage: &'borrow mut StoreOutputStorage<'storage, 'op, O, PP, U, D>,
-    ) -> Self {
-        Self {
-            attributes,
-            names,
-            capacities,
-            storage,
-        }
-    }
-
-    fn write_primary(
-        mut self,
-        source: &StoredAttributeBlock,
-        edit: &mut SceneGeometryReplacement,
-    ) -> EditResult<(), StoreRuntimeError<D>> {
-        for attribute in AttributeOutputs::new(source.attributes(), edit) {
-            self.attribute(source, attribute, edit)?;
-        }
-        Ok(())
-    }
-
     fn attribute(
         &mut self,
-        source: &StoredAttributeBlock,
         attribute: AttributeOutput<'_>,
         edit: &mut SceneGeometryReplacement,
     ) -> EditResult<(), StoreRuntimeError<D>> {
@@ -211,24 +139,9 @@ where
                     // Exact field ownership decides sharing.
                     attribute.payload.share()
                 };
-                let semantic = match attribute.semantic {
-                    Semantic::Custom(name) => Semantic::Custom(self.name(source, name)?),
-                    semantic => semantic,
-                };
-                let mut tangent_conventions = attribute.tangent_conventions;
-                if let Some(conventions) = &mut tangent_conventions {
-                    if let StoredTangentBasis::Namespaced { name, .. } = &mut conventions.basis {
-                        *name = self.name(source, *name)?;
-                    }
-                    if let StoredTangentEncoding::Namespaced { name, .. } =
-                        &mut conventions.encoding
-                    {
-                        *name = self.name(source, *name)?;
-                    }
-                }
                 StoredAttribute {
-                    semantic,
-                    tangent_conventions,
+                    semantic: attribute.semantic,
+                    tangent_conventions: attribute.tangent_conventions,
                     source_origin: attribute.source_origin,
                     domain: attribute.domain,
                     lanes: attribute.lanes,
@@ -274,43 +187,10 @@ where
         };
         push_value(
             self.attributes,
-            self.capacities[0],
+            self.capacity,
             attribute,
             self.storage.execution(),
         )
-    }
-
-    fn name(
-        &mut self,
-        source: &StoredAttributeBlock,
-        name: TextRange,
-    ) -> EditResult<TextRange, StoreRuntimeError<D>> {
-        let Some(names) = self.names.as_mut() else {
-            return Ok(name);
-        };
-        let bytes = name
-            .0
-            .get(source.names())
-            .ok_or(TypedStorageBuildError::Invariant)?;
-        let start = names.len();
-        for chunk in bytes.chunks(BYTE_COPY_CHUNK_BYTES) {
-            self.storage
-                .execution()
-                .run_string_units(chunk.len() as u16, || {
-                    let end = names
-                        .len()
-                        .checked_add(chunk.len())
-                        .ok_or(TypedStorageBuildError::Invariant)?;
-                    if end > self.capacities[1].desired_capacity() || end > names.capacity() {
-                        return Err(TypedStorageBuildError::Invariant);
-                    }
-                    names.extend_from_slice(chunk);
-                    Ok(())
-                })
-                .map_err(StoreRuntimeError::from)
-                .map_err(TypedStorageBuildError::Control)??;
-        }
-        Ok(TextRange(TableRange::new(start, bytes.len())))
     }
 }
 
@@ -333,18 +213,14 @@ where
             0,
             |storage| {
                 let mut attributes = super::super::allocate(plan).map_err(map_build)?;
-                let mut writer = Writer::new(
-                    &mut attributes,
-                    None,
-                    [
-                        plan,
-                        capacity::<u8, StoreRuntimeError<D>>(0).map_err(map_build)?,
-                    ],
+                let mut writer = Writer {
+                    attributes: &mut attributes,
+                    capacity: plan,
                     storage,
-                );
+                };
                 for attribute in source.attributes() {
                     writer
-                        .attribute(source, AttributeOutput::Source(attribute), edit)
+                        .attribute(AttributeOutput::Source(attribute), edit)
                         .map_err(map_build)?;
                 }
                 let bytes = finish(&attributes, plan).map_err(map_build)?;

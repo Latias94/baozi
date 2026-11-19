@@ -367,7 +367,6 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
                 execution.with_output_storage(|storage| plan.retain(storage))
             })
             .unwrap();
-        let planned_primary_name_bytes = plan.mapping(0).primary_name_bytes;
         let output_fields: Vec<Vec<_>> = source
             .primitives()
             .iter()
@@ -599,16 +598,6 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             panic!("sibling positions retain F32")
         };
         assert_eq!(&values[..], &[2.0; 9]);
-        let removed = if had_tangent {
-            "test:removed_basis".len() + "test:encoding".len()
-        } else {
-            0
-        };
-        assert_eq!(
-            planned_primary_name_bytes,
-            source.primitives()[1].attribute(0).unwrap().1.len() - removed
-        );
-        assert_eq!(planned_primary_name_bytes, 0);
         drop(source);
         let Payload::DenseF64(values) = output.primitives()[1]
             .attributes()

@@ -20,6 +20,7 @@ use crate::canonical_scene::store::construction::node_scene::{
 };
 use crate::canonical_scene::store::construction::{TestDimension, final_progress};
 use crate::canonical_scene::store::production::*;
+use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildError;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::f64_bits;
 use crate::deform::MorphDeltaSemantic;
 use crate::geometry::TopologyKind;
@@ -719,16 +720,31 @@ fn run(
                 )
                 .unwrap();
                 assert_eq!(b.remap_counts(), (1, 6, 3));
-                assert!(
+                // Deny the final actual planning action after the rest of the plan can run.
+                let mut work = FailAfter(u64::MAX);
+                GeometrySelectionPlan::try_new(
+                    source.as_node_scene().read_geometry(),
+                    source.as_node_scene().read_deformation(),
+                    source.generation(),
+                    secondary.scratch(),
+                    &mut work,
+                )
+                .unwrap();
+                assert!(work.0 < u64::MAX);
+                assert!(matches!(
                     GeometrySelectionPlan::try_new(
                         source.as_node_scene().read_geometry(),
                         source.as_node_scene().read_deformation(),
                         source.generation(),
                         rejected.scratch(),
-                        &mut FailAfter(5)
-                    )
-                    .is_err()
-                );
+                        &mut FailAfter(u64::MAX - work.0 - 1),
+                    ),
+                    Err(GeometrySelectionPlanError::Build(
+                        TypedStorageBuildError::Control(
+                            StoreRuntimeError::ConstructionInvariantUnverified,
+                        )
+                    ))
+                ));
                 Ok::<_, StoreRuntimeError<TestDimension>>(())
             })
             .unwrap();

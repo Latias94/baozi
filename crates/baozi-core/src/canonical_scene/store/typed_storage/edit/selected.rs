@@ -33,12 +33,12 @@ use super::super::indices::{
 };
 use super::super::{
     GeometryChanges, PrimitiveRowChange, StoredAttributeSemantic as Semantic, StoredTangentBasis,
-    StoredTangentConventions, StoredTangentEncoding, TextRange,
+    StoredTangentConventions, StoredTangentEncoding,
 };
 use super::{
     EditResult, GeometryEditBuildError, GeometryStorage, SceneGeneratedVectorBuffer,
-    StoredAttribute, StoredAttributePayload as Payload, StoredPrimitive, TableRange,
-    TypedStorageBuildControl, TypedStorageBuildError, capacity, overflow,
+    StoredAttribute, StoredAttributePayload as Payload, StoredPrimitive, TypedStorageBuildControl,
+    TypedStorageBuildError, capacity, overflow,
 };
 
 /// Exact source-corner triples and source-face prefix offsets. Strip/fan assembly is not rotated.
@@ -112,7 +112,6 @@ pub(in crate::canonical_scene::store) struct LocalMapping {
     pub source_count: usize,
     pub output_count: usize,
     pub primary_output_count: usize,
-    pub primary_name_bytes: usize,
     pub primary_changed: bool,
     pub generated_normal: bool,
     pub generated_tangent: bool,
@@ -129,7 +128,6 @@ impl LocalMapping {
         source_count: 0,
         output_count: 0,
         primary_output_count: 0,
-        primary_name_bytes: 0,
         primary_changed: false,
         generated_normal: false,
         generated_tangent: false,
@@ -253,10 +251,16 @@ impl<'a> GeometrySelectionPlan<'a> {
                     control,
                 )?;
             }
+            let remap_fields = edit.origins.is_some();
             let mut duplicate_dependencies = false;
             for (local, attribute) in primitive.primary().attributes().iter().enumerate() {
                 duplicate_dependencies |= control
                     .run_unit(|| {
+                        mapping.primary_changed |= remap_fields
+                            && matches!(
+                                attribute.domain,
+                                AttributeDomain::Corner | AttributeDomain::Face
+                            );
                         if changes_directions {
                             if edit.normals.is_some()
                                 && edit.tangents.is_none()
@@ -368,7 +372,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                 .checked_sub(mapping.source_count)
                 .and_then(|count| count.checked_add(mapping.output_count))
                 .ok_or_else(overflow)?;
-            if mapping_changed(edit, *mapping) {
+            if edit.origins.is_some() || mapping.primary_changed {
                 if reconstructed_primitive_count == 0 {
                     first_reconstructed = index;
                 }
@@ -377,7 +381,6 @@ impl<'a> GeometrySelectionPlan<'a> {
                     .ok_or_else(overflow)?;
                 if mapping.primary_changed {
                     capacity::<StoredAttribute, C::Error>(mapping.primary_output_count)?;
-                    capacity::<u8, C::Error>(mapping.primary_name_bytes)?;
                 }
                 if mapping.project_secondary
                     && let Some(secondary) = primitive.secondary()
@@ -509,9 +512,9 @@ impl<'a> GeometrySelectionPlan<'a> {
                 let mut rows = allocate(capacity).map_err(map_build)?;
                 for index in 0..self.rows.len() {
                     let selection = &self.rows[index];
-                    let changed = storage
-                        .execution()
-                        .run_unit(|| mapping_changed(&selection.replacement, selection.mapping))?;
+                    let changed = storage.execution().run_unit(|| {
+                        selection.replacement.origins.is_some() || selection.mapping.primary_changed
+                    })?;
                     if !changed {
                         continue;
                     }
@@ -769,13 +772,6 @@ impl<'a> Iterator for AttributeOutputs<'a> {
     }
 }
 
-fn mapping_changed(edit: &SceneGeometryReplacement, mapping: LocalMapping) -> bool {
-    edit.origins.is_some()
-        || mapping.generated_normal
-        || mapping.generated_tangent
-        || edit.remove_tangents && mapping.tangent.is_some()
-}
-
 fn plan_local<C: TypedStorageBuildControl>(
     source: &StoredPrimitive,
     edit: &SceneGeometryReplacement,
@@ -785,43 +781,26 @@ fn plan_local<C: TypedStorageBuildControl>(
     let primary = source.primary();
     let attributes = primary.attributes();
     mapping.source_count = source.attributes().len();
-    let changed = mapping_changed(edit, *mapping);
-    mapping.primary_changed = edit.normals.is_some()
-        || edit.tangents.is_some()
-        || edit.remove_tangents && mapping.tangent.is_some();
-    for output in AttributeOutputs::new(attributes, edit) {
-        let index = u32::try_from(mapping.output_count).map_err(|_| overflow())?;
-        control
-            .run_unit(|| -> EditResult<(), C::Error> {
-                mapping.output_count = mapping.output_count.checked_add(1).ok_or_else(overflow)?;
-                match output {
-                    AttributeOutput::Normal(_) => mapping.output_normal = Some(index),
-                    AttributeOutput::Tangent => mapping.output_tangent = Some(index),
-                    AttributeOutput::Source(attribute) => {
-                        if changed {
-                            mapping.primary_changed |=
-                                projection_origins(attribute, edit).is_some();
-                            for name in attribute_names(attribute).into_iter().flatten() {
-                                plan_name(primary, name, &mut mapping.primary_name_bytes)?;
-                            }
-                        }
-                        match attribute.semantic {
-                            Semantic::Normal if mapping.output_normal.is_none() => {
-                                mapping.output_normal = Some(index);
-                            }
-                            Semantic::Tangent if mapping.output_tangent.is_none() => {
-                                mapping.output_tangent = Some(index);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Ok(())
-            })
-            .map_err(TypedStorageBuildError::Control)??;
+    let removes_tangent =
+        (edit.remove_tangents || mapping.generated_tangent) && mapping.tangent.is_some();
+    let removed = usize::from(mapping.generated_normal && mapping.normal.is_some())
+        + usize::from(removes_tangent);
+    let added = usize::from(mapping.generated_normal) + usize::from(mapping.generated_tangent);
+    mapping.primary_changed |= added != 0 || removed != 0;
+    // Primary fields are ordered Position, Normal, Tangent. A generated field replaces
+    // at most one authored field in the plan, and a generated Tangent always ends this block.
+    mapping.primary_output_count = attributes.len() - removed + added;
+    mapping.output_count = mapping.primary_output_count;
+    if mapping.generated_normal {
+        mapping.output_normal =
+            Some(u32::from(attributes.first().is_some_and(|attribute| {
+                attribute.semantic == Semantic::Position
+            })));
     }
-    mapping.primary_output_count = mapping.output_count;
-    mapping.primary_changed |= changed && mapping.primary_name_bytes != primary.names().len();
+    if mapping.generated_tangent {
+        mapping.output_tangent =
+            Some(u32::try_from(mapping.primary_output_count - 1).map_err(|_| overflow())?);
+    }
     if let Some(secondary) = source.secondary() {
         let attributes = secondary.as_ref().attributes();
         mapping.output_count = mapping
@@ -899,40 +878,6 @@ fn check_morph_dependencies<C: TypedStorageBuildControl>(
             }
         }
     }
-    Ok(())
-}
-
-fn attribute_names(attribute: &StoredAttribute) -> [Option<TextRange>; 3] {
-    [
-        match attribute.semantic {
-            Semantic::Custom(name) => Some(name),
-            _ => None,
-        },
-        attribute
-            .tangent_conventions
-            .and_then(|conventions| match conventions.basis {
-                StoredTangentBasis::Namespaced { name, .. } => Some(name),
-                _ => None,
-            }),
-        attribute
-            .tangent_conventions
-            .and_then(|conventions| match conventions.encoding {
-                StoredTangentEncoding::Namespaced { name, .. } => Some(name),
-                _ => None,
-            }),
-    ]
-}
-
-fn plan_name<E>(
-    source: &StoredAttributeBlock,
-    name: TextRange,
-    bytes: &mut usize,
-) -> EditResult<(), E> {
-    let name = name
-        .0
-        .get(source.names())
-        .ok_or(TypedStorageBuildError::Invariant)?;
-    *bytes = bytes.checked_add(name.len()).ok_or_else(overflow)?;
     Ok(())
 }
 
