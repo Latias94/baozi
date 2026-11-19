@@ -2798,3 +2798,14 @@ input modes and STL1 memory Import exceed 3× in both rounds. All five RSS
 cases and the ten archive builds pass. Processor Trace locates the OBJ1
 instruction gap in shared edit work and observes 37 versus three text
 page-cache hits in STL1 Import. U9 remains open on ordinary timing.
+
+The [glTF and topology revalidation](../reviews/2026-11-20-gltf-and-topology-revalidation.md)
+records `70940d2b` as the next fully measured runtime. The Khronos/Assimp/Baozi
+replay covers 55 observations and all eight official samples. Device packing
+and 16 SwiftShader readbacks establish mask coverage at the authored cutoff.
+The original morph sample yields 30 evaluated vertices and 32 device triangles.
+Removing unused Fan index projection saves 6,144 work actions and 12,292 peak
+staging bytes with identical output. The two 110-path rounds put 70 and 69
+paths within 1.2×, with seven common paths over 3×. All five RSS cases, ten
+archives and eight independent-format tests pass. U9's latency criterion stays
+open for OBJ Prepare, STL Import and small STL/PLY Extract.
