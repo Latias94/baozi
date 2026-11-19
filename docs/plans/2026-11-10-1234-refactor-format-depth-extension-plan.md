@@ -2728,3 +2728,13 @@ outside the finite comparison. All ten broad quality steps pass, including32
 doctests, strict workspace/Assets lint and independent consumers. Current-source
 packages, final complete timing/RSS and the original product completion audit
 remain open; the parent goal is active.
+
+The [current integrated qualification](../reviews/2026-11-19-current-format-depth-qualification.md)
+now associates runtime `1a2b82f9` with all 1,080 qualification inputs, 603
+ordinary inputs and ten exact archives/618 Rust members. Two complete110 rounds
+pass all original oracles, with64 paths within1.2x in each round. Five/three
+exceed3x; OBJ1 Prepare file/memory and STL1 Import memory repeat. All five
+same-method RSS cases pass3x. The bounded product audit finds no confirmed
+R1–R9/R11 or AE1–AE4 gap in its inspected scope. U9 and the original goal remain
+active on the recorded timing differences; no ratio-only or language-wide
+conclusion follows.
