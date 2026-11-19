@@ -1304,46 +1304,47 @@ fn generated_vector_retention_rejects_invalid_batches_and_preserves_control_erro
         }
     }
 
-    for f64_width in [false, true] {
-        for invalid in [0, 7, 8] {
-            let attempt = |stop_at: Option<u64>| {
-                let seen = Arc::new(AtomicU64::new(0));
-                let stop = Arc::new(AtomicU64::new(u64::MAX));
-                let control = OperationControl::default()
-                    .with_cancellation(CancelAtPoll(Arc::clone(&seen), Arc::clone(&stop)));
-                let mut operation = fixtures::fixture_operation_with_control(control);
-                let mut values = [[0.0_f64, -0.0, 1.0]; 9];
-                values[invalid][2] = 0.5;
-                let buffer = if f64_width {
-                    fixtures::generated_f64(&mut operation, values.to_vec())
-                } else {
-                    fixtures::generated_f32(
-                        &mut operation,
-                        values.map(|value| value.map(|value| value as f32)).to_vec(),
-                    )
-                };
-                seen.store(0, Ordering::SeqCst);
-                stop.store(stop_at.unwrap_or(u64::MAX), Ordering::SeqCst);
-                let result = operation.with_output_execution(|execution| {
-                    execution.with_output_storage(|storage| retain_generated(buffer, storage))
-                });
-                if stop_at.is_some() {
-                    assert!(matches!(
-                        result,
-                        Err(StoreRuntimeError::Control(ControlCause::Cancelled { .. }))
-                    ));
-                } else {
-                    assert!(matches!(
-                        result,
-                        Err(StoreRuntimeError::ConstructionInvariantUnverified)
-                    ));
-                }
-                seen.load(Ordering::SeqCst)
+    for (f64_width, invalid, component) in [false, true].into_iter().flat_map(|width| {
+        [(0, 0.5), (7, f64::INFINITY), (8, f64::NAN)]
+            .map(|(row, component)| (width, row, component))
+    }) {
+        let attempt = |stop_at: Option<u64>| {
+            let seen = Arc::new(AtomicU64::new(0));
+            let stop = Arc::new(AtomicU64::new(u64::MAX));
+            let control = OperationControl::default()
+                .with_cancellation(CancelAtPoll(Arc::clone(&seen), Arc::clone(&stop)));
+            let mut operation = fixtures::fixture_operation_with_control(control);
+            let mut values = [[0.0_f64, -0.0, 1.0]; 9];
+            values[invalid][2] = component;
+            let buffer = if f64_width {
+                fixtures::generated_f64(&mut operation, values.to_vec())
+            } else {
+                fixtures::generated_f32(
+                    &mut operation,
+                    values.map(|value| value.map(|value| value as f32)).to_vec(),
+                )
             };
-            let polls = attempt(None);
-            for stop in 0..polls {
-                attempt(Some(stop));
+            seen.store(0, Ordering::SeqCst);
+            stop.store(stop_at.unwrap_or(u64::MAX), Ordering::SeqCst);
+            let result = operation.with_output_execution(|execution| {
+                execution.with_output_storage(|storage| retain_generated(buffer, storage))
+            });
+            if stop_at.is_some() {
+                assert!(matches!(
+                    result,
+                    Err(StoreRuntimeError::Control(ControlCause::Cancelled { .. }))
+                ));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(StoreRuntimeError::ConstructionInvariantUnverified)
+                ));
             }
+            seen.load(Ordering::SeqCst)
+        };
+        let polls = attempt(None);
+        for stop in 0..polls {
+            attempt(Some(stop));
         }
     }
 }

@@ -2816,3 +2816,20 @@ records `cde45884`. One actual edit uses 440 fewer scratch bytes. Two reversed
 put 69 and 70 paths within 1.2×, with six paths above 3× in both rounds. All
 five RSS cases and the installed-package evidence pass. The timing criterion
 keeps U9 open.
+
+## 20 November: source camera precision and spatial field responsibility
+
+The [camera and integrated source qualification](../reviews/2026-11-20-gltf-projection-precision.md)
+measures `8c22a408`. The projection keeps F64 in snapshot v1, Core and
+detached consumers. Baozi now accepts 37 of 43 zero-error Validator
+observations and rejects all 12 observations with errors. All eight official
+assets import. Ten archives contain 621 exact Rust members, and all 12
+installed configurations run. Both complete 110-path rounds pass the geometry
+and precision oracles. Each has 68 paths within 1.2×. Eight and nine exceed
+3×, seven in both rounds. All five RSS medians pass.
+
+The [spatial field cut](../reviews/2026-11-20-spatial-field-validation.md)
+removes repeated shape checks in the shared conversion. Reflection work
+falls from 42 and 290 actions for four and 128 custom fields to 34 for
+both. Core, Postprocess and the independent Scene consumer pass their
+affected checks. U9 remains open on the original timing condition.

@@ -712,14 +712,13 @@ where
                                     matches!(N, 3 | 4)
                                         && batch.iter().all(|value| {
                                             let value = value.map(f64::from);
-                                            value.iter().all(|value| value.is_finite())
-                                                && (value[..3]
-                                                    .iter()
-                                                    .map(|value| value * value)
-                                                    .sum::<f64>()
-                                                    - 1.0)
-                                                    .abs()
-                                                    <= tolerance
+                                            (value[..3]
+                                                .iter()
+                                                .map(|value| value * value)
+                                                .sum::<f64>()
+                                                - 1.0)
+                                                .abs()
+                                                <= tolerance
                                                 && (N == 3 || value[3].abs() == 1.0)
                                         })
                                 })

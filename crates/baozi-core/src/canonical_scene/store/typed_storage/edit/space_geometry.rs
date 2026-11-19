@@ -86,41 +86,43 @@ impl<'a> GeometrySpacePlan<'a> {
                 .map_err(GeometrySpacePlanError::Control)??;
         }
         let mut changed_primitives = 0;
-        let mut index = 0;
+        let mut attribute_base = 0usize;
         for (primitive_index, primitive) in source.primitives().iter().enumerate() {
             let mut changed = flip_triangles(primitive, conversion) && primitive.corner_count != 0;
-            if primitive.attributes().is_empty() {
+            let next_base = attribute_base
+                .checked_add(primitive.attributes().len())
+                .ok_or(GeometrySpacePlanError::Invariant)?;
+            if primitive.position().is_none() && primitive.primary().attributes().is_empty() {
                 control
                     .run_unit(|| ())
                     .map_err(GeometrySpacePlanError::Control)?;
             }
-            for attribute in primitive.attributes() {
+            for (local, attribute) in primitive.spatial_attributes().enumerate() {
                 let spatial = control
-                    .run_unit(|| -> Result<_, GeometrySpacePlanError<C::Error>> {
-                        validate_attribute_shape(attribute)
-                            .ok_or(GeometrySpacePlanError::Invariant)?;
-                        spatial_tuple(attribute).ok_or(GeometrySpacePlanError::Invariant)
-                    })
-                    .map_err(GeometrySpacePlanError::Control)??;
-                if let Some(spatial) = spatial {
-                    let values_changed =
-                        converted_values_changed(attribute, spatial, conversion, index, control)?;
-                    changed |= values_changed && spatial_changes(spatial, conversion);
-                    if values_changed && matches!(spatial, SpatialTuple::Point) {
-                        qualify_rounded_faces(
-                            primitive,
-                            primitive_index,
-                            attribute,
-                            index,
-                            conversion,
-                            control,
-                        )?;
-                    }
-                }
-                index = index
-                    .checked_add(1)
+                    .run_unit(|| spatial_tuple(attribute).flatten())
+                    .map_err(GeometrySpacePlanError::Control)?
                     .ok_or(GeometrySpacePlanError::Invariant)?;
+                let attribute_index = attribute_base + local;
+                let values_changed = converted_values_changed(
+                    attribute,
+                    spatial,
+                    conversion,
+                    attribute_index,
+                    control,
+                )?;
+                changed |= values_changed && spatial_changes(spatial, conversion);
+                if values_changed && matches!(spatial, SpatialTuple::Point) {
+                    qualify_rounded_faces(
+                        primitive,
+                        primitive_index,
+                        attribute,
+                        attribute_index,
+                        conversion,
+                        control,
+                    )?;
+                }
             }
+            attribute_base = next_base;
             changed_primitives += usize::from(changed);
         }
         let row_capacity = match changed_primitives {
@@ -977,51 +979,6 @@ fn spatial_changes(spatial: SpatialTuple, conversion: SpaceConversion) -> bool {
     match spatial {
         SpatialTuple::Point => conversion.changes_coordinates(),
         SpatialTuple::Direction | SpatialTuple::Tangent => changes_direction,
-    }
-}
-fn validate_attribute_shape(attribute: &StoredAttribute) -> Option<()> {
-    let lanes = usize::from(attribute.lanes);
-    if lanes == 0 {
-        return None;
-    }
-    macro_rules! dense {
-        ($values:expr) => {
-            ($values.len() == (attribute.element_count as usize).checked_mul(lanes)?).then_some(())
-        };
-    }
-    macro_rules! sparse {
-        ($indices:expr, $values:expr, $default:expr) => {{
-            if $indices.len().checked_mul(lanes)? != $values.len() || $default.len() != lanes {
-                return None;
-            }
-            Some(())
-        }};
-    }
-    match attribute.payload.as_ref() {
-        StoredAttributePayload::DenseF32(values) => dense!(values),
-        StoredAttributePayload::DenseF64(values) => dense!(values),
-        StoredAttributePayload::DenseU32(values) => dense!(values),
-        StoredAttributePayload::DenseI32(values) => dense!(values),
-        StoredAttributePayload::SparseF32 {
-            indices,
-            values,
-            default,
-        } => sparse!(indices, values, default),
-        StoredAttributePayload::SparseF64 {
-            indices,
-            values,
-            default,
-        } => sparse!(indices, values, default),
-        StoredAttributePayload::SparseU32 {
-            indices,
-            values,
-            default,
-        } => sparse!(indices, values, default),
-        StoredAttributePayload::SparseI32 {
-            indices,
-            values,
-            default,
-        } => sparse!(indices, values, default),
     }
 }
 fn payload_capacities(

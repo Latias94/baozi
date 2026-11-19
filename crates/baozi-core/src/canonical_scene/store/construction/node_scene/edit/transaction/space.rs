@@ -135,15 +135,18 @@ pub(super) fn check_capabilities<
     let conversion = resolved.conversion;
     if conversion.determinant_sign() < 0 {
         let primitives = control.run_unit(|| input.as_node_scene().read_geometry().primitives())?;
-        let mut attribute = 0;
+        let mut attribute_base = 0;
         for primitive in primitives.iter() {
-            let fields = control.run_unit(|| primitive.attributes())?;
-            for field in fields {
+            let fields = control.run_unit(|| primitive.spatial_attributes())?;
+            for (local, field) in fields.enumerate() {
                 if control.run_unit(|| tangent_requires_encoding(field))? {
-                    return Err(SceneSpaceConversionIssue::TangentEncoding { attribute }.into());
+                    return Err(SceneSpaceConversionIssue::TangentEncoding {
+                        attribute: attribute_base + local,
+                    }
+                    .into());
                 }
-                attribute += 1;
             }
+            attribute_base += primitive.attributes().len();
         }
     }
     Ok(())

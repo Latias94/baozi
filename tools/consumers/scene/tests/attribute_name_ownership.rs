@@ -1,11 +1,12 @@
 #![cfg(all(feature = "format-gltf", feature = "postprocess"))]
 
 use baozi::{
-    AssetPath, AttributeData, AttributeDomain, AttributeSemanticRef, ImportOperationControl,
-    ImportRequest, Importer, OptionCompileLimits, ValidatedScene,
+    AssetPath, AttributeData, AttributeDomain, AttributeSemanticRef, Axis, FrontFaceWinding,
+    Handedness, ImportOperationControl, ImportRequest, Importer, OptionCompileLimits, TargetSpace,
+    ValidatedScene,
     postprocess::{
         ExistingNormals, NormalOptions, PostProcessControl, PostProcessRunDisposition,
-        TangentPolicy, generate_normals,
+        SpaceConversionOptions, TangentPolicy, convert_scene_space, generate_normals,
     },
 };
 
@@ -61,7 +62,7 @@ fn custom_fields(scene: &ValidatedScene) -> Vec<(String, usize, usize)> {
 }
 
 #[test]
-fn normal_edits_share_unchanged_custom_fields_without_charging_their_count_or_name_length() {
+fn spatial_edits_share_unchanged_custom_fields_without_charging_their_count_or_name_length() {
     let importer = Importer::new().unwrap();
     let request = importer
         .plan(&ImportRequest::new(), OptionCompileLimits::default())
@@ -129,6 +130,50 @@ fn normal_edits_share_unchanged_custom_fields_without_charging_their_count_or_na
             drop(report);
             assert_eq!(custom_fields(&scene), original);
         }
+        let target = TargetSpace::try_new(
+            Handedness::Left,
+            Axis::PositiveY,
+            Axis::NegativeZ,
+            1.0,
+            FrontFaceWinding::Clockwise,
+        )
+        .unwrap();
+        let before = scene.generation();
+        let report = convert_scene_space(
+            &mut scene,
+            SpaceConversionOptions {
+                target,
+                source_assumptions: None,
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap();
+        assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
+        assert!(report.matches_scene(&scene));
+        assert_ne!(scene.generation(), before);
+        assert_eq!(custom_fields(&scene), original);
+        let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+        let position = primitive.positions().unwrap();
+        let AttributeData::DenseF32 { lanes: 3, values } = position.data() else {
+            panic!("converted Position must retain its source width");
+        };
+        let expected = [0.0_f32, 0.0, -0.0, 1.0, 0.0, -0.0, 0.0, 1.0, -0.0];
+        assert_eq!(
+            values.iter().copied().map(f32::to_bits).collect::<Vec<_>>(),
+            expected.map(f32::to_bits)
+        );
+        let normal = primitive.normals(AttributeDomain::Face).unwrap();
+        let AttributeData::DenseF32 { lanes: 3, values } = normal.data() else {
+            panic!("converted Normal must retain its source width");
+        };
+        assert_eq!(values, &[0.0, 0.0, -1.0]);
+        assert!(primitive.indices().is_none());
+        let resources = report.resources();
+        runs.push((
+            resources.attempted_work_actions(),
+            resources.consumed_work_actions(),
+            resources.peak_live_bytes(),
+        ));
         observations.push(runs);
     }
     for observation in &observations[1..] {

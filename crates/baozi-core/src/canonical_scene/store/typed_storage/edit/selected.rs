@@ -253,11 +253,7 @@ impl<'a> GeometrySelectionPlan<'a> {
             }
             let remap_fields = edit.origins.is_some();
             let mut duplicate_dependencies = false;
-            let spatial = primitive
-                .position()
-                .into_iter()
-                .chain(primitive.primary().attributes());
-            for (local, attribute) in spatial.enumerate() {
+            for (local, attribute) in primitive.spatial_attributes().enumerate() {
                 duplicate_dependencies |= control
                     .run_unit(|| {
                         mapping.primary_changed |= remap_fields

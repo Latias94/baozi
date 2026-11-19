@@ -137,13 +137,43 @@ impl Format for DomainImporter {
                 &custom,
             ));
         }
-        let primitives = [GeometryPrimitiveAuthoring::new(
-            GeometryTopologyAuthoring::TriangleList,
-            Presence::Absent,
-            baozi_core::MaterialAssignment::Unspecified,
-            AuthoringRange::new(0, attributes.len() as u32),
-        )];
-        let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+        let primitive = |start, count| {
+            GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::TriangleList,
+                Presence::Absent,
+                baozi_core::MaterialAssignment::Unspecified,
+                AuthoringRange::new(start, count),
+            )
+        };
+        let count = attributes.len() as u32;
+        let mut primitives = vec![primitive(0, count)];
+        if matches!(self.0, Fixture::UnknownCornerEncoding) {
+            attributes.splice(
+                ..0,
+                [
+                    GeometryAttributeAuthoring::f32(
+                        AttributeSemantic::Position,
+                        AttributeDomain::Vertex,
+                        3,
+                        &positions,
+                        Presence::Absent,
+                    ),
+                    GeometryAttributeAuthoring::f64(
+                        AttributeSemantic::Custom(
+                            CustomAttributeSemantic::new("test:precise").unwrap(),
+                        ),
+                        AttributeDomain::Corner,
+                        1,
+                        &custom,
+                    ),
+                ],
+            );
+            primitives = vec![primitive(0, 2), primitive(2, count)];
+        }
+        let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(
+            0,
+            primitives.len() as u32,
+        ))];
         let nodes = [NodeAuthoringNode::new(
             Presence::Absent,
             AuthoredTransform::try_trs(
@@ -277,7 +307,7 @@ fn unsupported_present_semantics_return_typed_locations_without_a_new_generation
         ),
         (
             Fixture::UnknownCornerEncoding,
-            SpaceConversionIssue::TangentEncoding { attribute: 4 },
+            SpaceConversionIssue::TangentEncoding { attribute: 6 },
         ),
     ] {
         let mut scene = scene(fixture);

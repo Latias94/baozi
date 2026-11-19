@@ -179,6 +179,12 @@ impl StoredPrimitive {
         self.secondary.as_ref()
     }
 
+    pub(in crate::canonical_scene::store) fn spatial_attributes(
+        &self,
+    ) -> impl Iterator<Item = &StoredAttribute> {
+        self.position().into_iter().chain(self.primary.attributes())
+    }
+
     pub(in crate::canonical_scene::store) fn attributes(&self) -> PrimitiveAttributes<'_> {
         PrimitiveAttributes::new(
             self.position(),
