@@ -725,7 +725,7 @@ fn primary_document_resource_references_use_the_session_snapshot() {
         assert_eq!(report.scene().profile_resource_count(), 1);
         assert!(std::ptr::eq(
             report.resources().primary(),
-            &report.resources().acquired()[0]
+            report.resources().acquired().next().unwrap()
         ));
         assert_eq!(
             failure.last_completed().phase(),

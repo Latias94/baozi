@@ -494,7 +494,7 @@ fn omitted_invalid_layers_and_texture_references_do_not_enter_the_pool() -> Test
         assert_eq!(scope.counts(SourceScopeEntityKind::Material).selected(), 1);
         assert_eq!(scope.counts(SourceScopeEntityKind::Material).omitted(), 1);
         assert!(
-            !report.resources().acquired().iter().any(|class| class
+            !report.resources().acquired().any(|class| class
                 .identity()
                 .value()
                 .as_str()

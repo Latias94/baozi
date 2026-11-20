@@ -714,7 +714,6 @@ fn finish_success(
                 loss_evidence,
                 source_scope_record,
             } = staging;
-            drop(source);
             Ok(ImportReport::from_parts(ImportReportParts {
                 scene,
                 format,
@@ -724,7 +723,7 @@ fn finish_success(
                 optional_dependency_evidence,
                 loss_evidence,
                 source_scope_record,
-                resources,
+                resources: resources.into_resources(source),
                 resource_usage: evidence,
                 last_completed,
             }))

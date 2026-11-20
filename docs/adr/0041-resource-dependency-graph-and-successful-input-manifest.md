@@ -80,9 +80,10 @@ Different authority-qualified acquisitions have different local rows even when t
 or bytes match. Private authority domains never enter public output. Content equality neither merges
 identity domains nor grants authorization.
 
-`primary()` returns `&ImportResource`; `acquired()` retains its slice of owned rows. There is no
-public observation ID or caller-selected resource lookup. Equal public identities do not establish
-acquisition equality; live row references distinguish actual acquisitions.
+`primary()` borrows the primary row. `acquired()` iterates that same row first and then the
+acquired dependencies in order. Live row references distinguish acquisitions with equal public
+identities. The report owns the original primary path and stores that row inline. The dependency
+table acquires backing when the session admits a dependency target.
 
 Private cache and graph indices remain internal coordinates. Authoring `ResourceIdentityLocalId`
 values and Scene source-object ordinals retain their own meanings. Scene source registration may

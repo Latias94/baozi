@@ -603,7 +603,7 @@ fn every_added_tuple_retains_f32_values_in_dense_zero_base_and_sparse_overlay() 
                     Some((SourceObjectKind::Accessor, None, 4))
                 );
                 assert!(
-                    report.resources().acquired().iter().any(|resource| resource
+                    report.resources().acquired().any(|resource| resource
                         .identity()
                         .value()
                         .as_str()

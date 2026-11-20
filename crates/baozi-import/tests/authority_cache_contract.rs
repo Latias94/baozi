@@ -549,7 +549,7 @@ fn same_logical_path_in_distinct_authority_domains_has_distinct_snapshots() {
             .count(),
         2
     );
-    assert!(observations.acquired().iter().all(|class| matches!(
+    assert!(observations.acquired().all(|class| matches!(
         class.identity().stability(),
         ResourceIdentityStability::SessionOpaque(_)
     )));

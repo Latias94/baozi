@@ -250,7 +250,6 @@ fn selected_dense_and_sparse_custom_fields_keep_values_and_accessor_sources() ->
             let mut resources = report
                 .resources()
                 .acquired()
-                .iter()
                 .map(|entry| entry.identity().value().as_str())
                 .collect::<Vec<_>>();
             resources.sort_unstable();
@@ -329,7 +328,7 @@ fn selected_dense_and_sparse_custom_fields_keep_values_and_accessor_sources() ->
             }
             for resource in [INDICES, VALUES] {
                 assert!(
-                    report.resources().acquired().iter().any(|acquired| acquired
+                    report.resources().acquired().any(|acquired| acquired
                         .identity()
                         .value()
                         .as_str()

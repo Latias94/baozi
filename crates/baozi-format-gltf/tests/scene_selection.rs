@@ -513,7 +513,6 @@ fn explicit_scene_acquires_only_its_mesh_material_texture_and_buffer_closure() -
     let observations = report.resources();
     let mut resources = observations
         .acquired()
-        .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();
     resources.sort_unstable();
@@ -775,7 +774,6 @@ fn allowed_mixed_animation_preserves_duration_order_and_source_identities() -> T
     let mut resources = report
         .resources()
         .acquired()
-        .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();
     resources.sort_unstable();

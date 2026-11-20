@@ -255,7 +255,6 @@ fn utf8_paths_and_percent_encoded_paths_have_identical_canonical_resources() -> 
         let identities = report
             .resources()
             .acquired()
-            .iter()
             .map(|class| class.identity().value().as_str())
             .collect::<Vec<_>>();
         assert!(identities.contains(&"models/géométrie.bin"));
@@ -263,7 +262,6 @@ fn utf8_paths_and_percent_encoded_paths_have_identical_canonical_resources() -> 
         let mut resources = report
             .resources()
             .acquired()
-            .iter()
             .filter(|class| class.identity().value().as_str() != "models/uri.gltf")
             .map(|class| {
                 (
@@ -322,7 +320,6 @@ fn uri_decoding_is_single_pass_and_preserves_literal_plus_and_escaped_fragment_c
     let identities = report
         .resources()
         .acquired()
-        .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();
     assert!(identities.contains(&"models/tri+%2F.bin"));

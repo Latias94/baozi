@@ -255,10 +255,13 @@ impl Format for RecordingImporter {
                 }
             }
         }
+        let source = context.source();
         match self.scene_name {
             Some(name) => support::submit_named_scene(context, name),
             None => support::submit_minimal_scene(context),
-        }
+        }?;
+        assert!(std::ptr::eq(source, context.source()));
+        Ok(())
     }
 }
 
@@ -1641,6 +1644,7 @@ fn primary_is_opened_once_and_probe_and_parser_share_the_first_snapshot() {
         [Arc::from(&b"first"[..]), Arc::from(&b"second"[..])],
     );
 
+    let source_backing = source.as_str().as_ptr();
     let report = read_asset(&request, &io, source, ImportOperationControl::default()).unwrap();
 
     assert_eq!(io.open_count(), 1);
@@ -1649,6 +1653,9 @@ fn primary_is_opened_once_and_probe_and_parser_share_the_first_snapshot() {
         &[b"first".to_vec(), b"first".to_vec()]
     );
     assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
+    let (scene, evidence) = report.into_parts();
+    drop((scene, io, request));
+    assert_eq!(evidence.source().as_str().as_ptr(), source_backing);
 }
 
 #[test]
@@ -1736,7 +1743,7 @@ fn shared_primary_preserves_backing_progress_and_invocation_lifetimes() {
                 *addresses.lock().unwrap(),
                 vec![bytes.as_ptr() as usize; expected_visits]
             );
-            assert_eq!(report.resources().acquired()[0].byte_length(), length);
+            assert_eq!(report.resources().primary().byte_length(), length);
         }
     }
 }
@@ -1956,7 +1963,7 @@ fn short_reads_reuse_byte_allowance_and_share_the_complete_snapshot() {
 
             assert_eq!(*views.lock().unwrap(), [payload.to_vec(), payload.to_vec()]);
             assert_eq!(
-                report.resources().acquired()[0].byte_length(),
+                report.resources().primary().byte_length(),
                 payload.len() as u64
             );
             let requests = io.requests.lock().unwrap();
@@ -1997,7 +2004,7 @@ fn variable_length_primary_aggregate_and_backend_limits_accept_eof_and_reject_ex
                     let report = result.expect("below-limit and exact-limit EOF must succeed");
                     assert_eq!(*views.lock().unwrap(), [payload.to_vec(), payload.to_vec()]);
                     assert_eq!(
-                        report.resources().acquired()[0].byte_length(),
+                        report.resources().primary().byte_length(),
                         payload.len() as u64
                     );
                 } else {
@@ -2042,13 +2049,16 @@ fn direct_bytes_borrows_the_callers_snapshot_and_one_plan_retains_1026_scenes() 
     let input_address = input.as_ptr() as usize;
     let input_length = input.len() as u64;
 
+    let imported_path = source.clone();
+    let source_backing = imported_path.as_str().as_ptr();
     let report = read_bytes(
         &request,
-        source.clone(),
+        imported_path,
         &input,
         ImportOperationControl::default(),
     )
     .expect("direct bytes import");
+    assert_eq!(report.source().as_str().as_ptr(), source_backing);
     drop(input);
 
     let addresses = addresses.lock().unwrap();
@@ -2057,7 +2067,7 @@ fn direct_bytes_borrows_the_callers_snapshot_and_one_plan_retains_1026_scenes() 
     assert_eq!(report.source(), &source);
     let observations = report.resources();
     assert_eq!(observations.acquired().len(), 1);
-    let primary = &observations.acquired()[0];
+    let primary = observations.acquired().next().unwrap();
     assert!(std::ptr::eq(primary, observations.primary()));
     assert_eq!(primary.identity().value(), &source);
     assert_eq!(primary.byte_length(), input_length);
@@ -2774,7 +2784,6 @@ fn successful_dependency_snapshot_is_shared_and_reused_without_reopening() {
     );
     let stable_dependency = observations
         .acquired()
-        .iter()
         .find(|class| {
             class.identity().value().as_str() == "missing.bin"
                 && matches!(
@@ -4038,9 +4047,10 @@ fn final_observer_cancellation_rolls_back_publication_exactly_once() {
     ));
     let io = SequencedIo::new(source.clone(), [Arc::from(&b"primary"[..])]);
 
+    let source_backing = source.as_str().as_ptr();
     let failure = read_asset(&request, &io, source, control)
         .expect_err("final observer cancellation must roll back publication");
-
+    assert_eq!(failure.source_identity().as_str().as_ptr(), source_backing);
     assert!(failure.resource_usage().peak_live_bytes() > 0);
     assert_eq!(final_events.load(Ordering::Acquire), 1);
     assert_eq!(failure.last_completed().phase(), ImportPhase::Validated);

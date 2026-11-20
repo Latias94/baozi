@@ -1239,7 +1239,6 @@ fn selected_scene_omits_invalid_higher_sets_and_their_missing_external_buffer() 
         report
             .resources()
             .acquired()
-            .iter()
             .all(|class| class.identity().value().as_str() != "models/omitted.bin")
     );
     Ok(())

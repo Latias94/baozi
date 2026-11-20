@@ -459,7 +459,6 @@ fn assert_success(report: &ImportReport, container: Container) {
     let dependency_bytes: u64 = report
         .resources()
         .acquired()
-        .iter()
         .filter(|resource| resource.kind() == baozi_import::ResourceKind::Dependency)
         .map(|resource| resource.byte_length())
         .sum();

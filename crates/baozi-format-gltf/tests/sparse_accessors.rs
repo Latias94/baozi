@@ -723,7 +723,6 @@ fn shared_sparse_attributes_keep_direct_origins_and_all_selected_resources() -> 
     let mut resources = report
         .resources()
         .acquired()
-        .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();
     resources.sort_unstable();
@@ -1205,7 +1204,6 @@ fn omitted_sparse_accessor_does_not_acquire_its_indices_or_values() -> TestResul
     let mut resources = report
         .resources()
         .acquired()
-        .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();
     resources.sort_unstable();

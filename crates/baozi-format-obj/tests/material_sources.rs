@@ -63,7 +63,6 @@ fn materials_and_bindings_retain_declaring_mtl_and_exact_statements() -> TestRes
     assert_eq!(observations.acquired().len(), 3);
     let image_resource = observations
         .acquired()
-        .iter()
         .find(|resource| resource.identity().value().as_str() == "assets/textures/shared.png")
         .expect("the MTL-relative image must be acquired");
     assert_eq!(image_resource.kind(), ResourceKind::Dependency);

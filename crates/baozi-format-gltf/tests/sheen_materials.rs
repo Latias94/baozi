@@ -396,7 +396,6 @@ fn sparse_selected_material_ranges_preserve_all_ten_slots_and_shared_resources()
     let mut resources = report
         .resources()
         .acquired()
-        .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();
     resources.sort_unstable();
@@ -489,7 +488,6 @@ fn all_five_layer_slots_extend_the_selected_image_and_sampler_closure() -> TestR
     let mut resources = report
         .resources()
         .acquired()
-        .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();
     resources.sort_unstable();
@@ -760,7 +758,7 @@ fn omitted_invalid_sheen_and_nested_references_do_not_acquire_resources() -> Tes
         assert_eq!(scope.counts(SourceScopeEntityKind::Material).selected(), 1);
         assert_eq!(scope.counts(SourceScopeEntityKind::Material).omitted(), 1);
         assert!(
-            !report.resources().acquired().iter().any(|class| class
+            !report.resources().acquired().any(|class| class
                 .identity()
                 .value()
                 .as_str()

@@ -217,7 +217,6 @@ fn selected_scene_does_not_acquire_omitted_resource_closure() -> TestResult<()> 
     );
     let mut identities = observations
         .acquired()
-        .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();
     identities.sort_unstable();
@@ -232,7 +231,6 @@ fn selected_scene_does_not_acquire_omitted_resource_closure() -> TestResult<()> 
     assert!(
         observations
             .acquired()
-            .iter()
             .all(|class| { !class.identity().value().as_str().contains("omitted") })
     );
     let mut roles = observations
@@ -244,7 +242,6 @@ fn selected_scene_does_not_acquire_omitted_resource_closure() -> TestResult<()> 
     for identity in ["models/triangle.bin", "models/textures/base.png"] {
         let dependency = observations
             .acquired()
-            .iter()
             .find(|class| class.identity().value().as_str() == identity)
             .expect("selected dependency must enter the observations");
         assert!(matches!(
@@ -345,14 +342,12 @@ fn acquired_external_buffer_tail_changes_observations_without_changing_scene() -
         baseline
             .resources()
             .acquired()
-            .iter()
             .find(|row| row.identity().value().as_str() == "models/triangle.bin")
             .unwrap()
             .byte_length(),
         extended
             .resources()
             .acquired()
-            .iter()
             .find(|row| row.identity().value().as_str() == "models/triangle.bin")
             .unwrap()
             .byte_length()
@@ -360,7 +355,6 @@ fn acquired_external_buffer_tail_changes_observations_without_changing_scene() -
     let extended_node = extended
         .resources()
         .acquired()
-        .iter()
         .find(|class| class.identity().value().as_str() == "models/triangle.bin")
         .expect("external buffer must enter the observations");
     assert_eq!(extended_node.byte_length(), extended_buffer.len() as u64);

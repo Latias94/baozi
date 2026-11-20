@@ -513,7 +513,6 @@ fn external_buffer_snapshots_retain_the_declared_source_sizes() -> TestResult<()
         small_report
             .resources()
             .acquired()
-            .iter()
             .find(|class| class.identity().value().as_str() == "payload.bin")
             .expect("external buffer must enter the input observations")
             .byte_length(),
@@ -523,7 +522,6 @@ fn external_buffer_snapshots_retain_the_declared_source_sizes() -> TestResult<()
         large_report
             .resources()
             .acquired()
-            .iter()
             .find(|class| class.identity().value().as_str() == "payload.bin")
             .expect("external buffer must enter the input observations")
             .byte_length(),
@@ -569,7 +567,7 @@ fn glb_bin_tail_preserves_geometry_and_the_primary_source_size() -> TestResult<(
         );
         let observations = report.resources();
         assert_eq!(observations.acquired().len(), 1);
-        assert_eq!(observations.acquired()[0].byte_length(), primary_bytes);
+        assert_eq!(observations.primary().byte_length(), primary_bytes);
         Ok(())
     };
 

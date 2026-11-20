@@ -1,159 +1,184 @@
 use super::*;
+use crate::authoring::{Presence, StaticSceneBuilder};
+use crate::ledger::{ImportTerminalCause, ImportTerminalFailureClass};
+use crate::store::{
+    ImportParserOutcome, ImportStoreHostError, ImportStoreTerminalOutcome, finish_scene,
+    scene_validation_limits,
+};
+use baozi_core::__scene_integration::integration::SceneConstruction;
+use baozi_operation::{CancellationOrigin, CancellationToken, ControlCause};
 
 #[test]
-fn provisional_observations_keeps_paths_and_tables_live_after_the_graph_is_destroyed() {
+fn provisional_observations_keep_paths_and_tables_through_terminal_completion() {
     let limits = ResourceLimits::default();
-    with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
-        let baseline = exec
-            .dimension_state(ImportDimension::ScratchBytes)
-            .unwrap()
-            .live_bytes();
-        let source = AssetPath::new(format!(
-            "models/{}primary.asset",
-            "retained-path/".repeat(24)
-        ))
-        .unwrap();
-        let authority = AuthorityDomain::new();
-        let primary_binding = Some((&authority, &source));
-        let mut graph = ResourceGraph::new(&limits);
-        graph
-            .bind_primary(exec, &source, b"immutable-primary".len())
-            .unwrap();
-        let role = DependencyRoleId::new("test.resource").unwrap();
-        let dependency = dependency_identity(&authority, "models/dependency.bin");
-        add_available(
-            &mut graph,
-            exec,
-            primary_binding,
-            0,
-            &role,
-            &dependency,
-            b"dependency",
-        );
-        let unavailable = dependency_identity(&authority, "models/missing.bin");
-        let mut pending = graph
-            .begin_relation(
+    let mut owner = store_owner(&limits, ImportOperationControl::default());
+    let source = AssetPath::new(format!(
+        "models/{}primary.asset",
+        "retained-path/".repeat(24)
+    ))
+    .unwrap();
+    let source_backing = source.as_str().as_ptr();
+    let source_capacity = source.capacity_bytes() as u64;
+    let staged = owner
+        .with_root_execution(|exec| {
+            let baseline = exec
+                .dimension_state(ImportDimension::ScratchBytes)?
+                .live_bytes();
+            let authority = AuthorityDomain::new();
+            let primary_binding = Some((&authority, &source));
+            let mut graph = ResourceGraph::new(&limits);
+            graph
+                .bind_primary(exec, &source, b"immutable-primary".len())
+                .unwrap();
+            let role = DependencyRoleId::new("test.resource").unwrap();
+            let dependency = dependency_identity(&authority, "models/dependency.bin");
+            add_available(
+                &mut graph,
                 exec,
-                1,
+                primary_binding,
+                0,
                 &role,
-                DependencyRequirement::Optional,
-                "./missing.bin",
-            )
-            .unwrap();
-        pending
-            .record_admitted_reference(exec, "./missing.bin")
-            .unwrap();
-        graph
-            .complete_unavailable(
-                exec,
-                pending,
-                Some(unavailable.path()),
-                Some(&unavailable),
-                ResourceUnavailableDisposition {
-                    class: ResourceUnavailableClass::Io,
-                    code: ResourceUnavailableCode::new("missing"),
-                    stable_identity_schema: None,
-                },
-            )
-            .unwrap();
-        let acquired_backing = graph.acquired.as_ptr();
-        let identity_backing: Vec<_> = graph
-            .acquired
-            .iter()
-            .map(|resource| resource.identity.value().as_str().as_ptr())
-            .collect();
-        let reference_backing: Vec<_> = graph
-            .relations
-            .iter()
-            .map(|relation| {
-                let ResourceReference::Normalized(identity) = &relation.observation.reference
-                else {
-                    panic!("admitted normalized reference")
-                };
-                identity.value().as_str().as_ptr()
-            })
-            .collect();
-        let spelling_backing: Vec<_> = graph
-            .relations
-            .iter()
-            .map(|relation| {
-                relation
-                    .observation
-                    .authored_reference
-                    .spelling()
-                    .unwrap()
-                    .as_ptr()
-            })
-            .collect();
-        let RequestOutcomeRecord::Unavailable {
-            identity_evidence: Some(identity),
-            ..
-        } = &graph.relations[1].observation.outcome
-        else {
-            panic!("missing target retains authorized identity")
-        };
-        let unavailable_backing = identity.value().as_str().as_ptr();
-        graph.seal(exec).unwrap();
-        assert!(graph.acquired.is_empty());
-        assert_eq!(graph.adjacency.capacity_bytes(), 0);
-        assert!(graph.relations.is_empty());
-        let observations = graph.take_resources().unwrap();
-        let together = exec
-            .dimension_state(ImportDimension::ScratchBytes)
-            .unwrap()
-            .live_bytes();
-        drop(graph);
-        let retained = exec
-            .dimension_state(ImportDimension::ScratchBytes)
-            .unwrap()
-            .live_bytes();
-        assert!(retained - baseline >= source.as_str().len() as u64);
-        assert!(retained < together);
-        assert_eq!(observations.acquired().as_ptr(), acquired_backing);
-        assert_eq!(observations.acquired()[0].identity().value(), &source);
-        for (resource, backing) in observations.acquired().iter().zip(identity_backing) {
-            assert_eq!(
-                resource.identity().value().as_str().as_ptr(),
-                backing,
-                "finalization must move each acquired identity's actual backing"
+                &dependency,
+                b"dependency",
             );
-        }
-        for (index, request) in observations.requests().enumerate() {
-            let ResourceReference::Normalized(identity) = request.reference() else {
-                panic!("admitted normalized reference")
+            let unavailable = dependency_identity(&authority, "models/missing.bin");
+            let mut pending = graph
+                .begin_relation(
+                    exec,
+                    1,
+                    &role,
+                    DependencyRequirement::Optional,
+                    "./missing.bin",
+                )
+                .unwrap();
+            pending
+                .record_admitted_reference(exec, "./missing.bin")
+                .unwrap();
+            graph
+                .complete_unavailable(
+                    exec,
+                    pending,
+                    Some(unavailable.path()),
+                    Some(&unavailable),
+                    ResourceUnavailableDisposition {
+                        class: ResourceUnavailableClass::Io,
+                        code: ResourceUnavailableCode::new("missing"),
+                        stable_identity_schema: None,
+                    },
+                )
+                .unwrap();
+            let dependency_backing = graph.dependencies.as_ptr();
+            let identity_backing = graph.dependencies[0].identity().value().as_str().as_ptr();
+            let reference_backing: Vec<_> = graph
+                .relations
+                .iter()
+                .map(|relation| {
+                    let ResourceReference::Normalized(identity) = &relation.observation.reference
+                    else {
+                        panic!("admitted normalized reference")
+                    };
+                    identity.value().as_str().as_ptr()
+                })
+                .collect();
+            let spelling_backing: Vec<_> = graph
+                .relations
+                .iter()
+                .map(|relation| {
+                    relation
+                        .observation
+                        .authored_reference
+                        .spelling()
+                        .unwrap()
+                        .as_ptr()
+                })
+                .collect();
+            let RequestOutcomeRecord::Unavailable {
+                identity_evidence: Some(identity),
+                ..
+            } = &graph.relations[1].observation.outcome
+            else {
+                panic!("missing target retains authorized identity")
             };
-            assert_eq!(
-                identity.value().as_str().as_ptr(),
-                reference_backing[index],
-                "finalization must move normalized reference backing"
-            );
-            assert_eq!(
-                request.authored_reference().spelling().unwrap().as_ptr(),
-                spelling_backing[index],
-                "finalization must move authored spelling backing"
-            );
-        }
-        let ResourceRequestOutcome::Unavailable {
-            identity_evidence: Some(identity),
-            ..
-        } = observations.requests().nth(1).unwrap().outcome()
-        else {
-            panic!("missing target retains authorized identity")
+            let unavailable_backing = identity.value().as_str().as_ptr();
+            graph.seal(exec).unwrap();
+            assert_eq!(graph.dependencies.capacity_bytes(), 0);
+            assert_eq!(graph.adjacency.capacity_bytes(), 0);
+            assert!(graph.relations.is_empty());
+            let pending_resources = graph.take_resources().unwrap();
+            let before_graph_drop = exec
+                .dimension_state(ImportDimension::ScratchBytes)?
+                .live_bytes();
+            drop(graph);
+            let live = exec
+                .dimension_state(ImportDimension::ScratchBytes)?
+                .live_bytes();
+            assert!(live > baseline + source_capacity);
+            assert!(live < before_graph_drop);
+            Ok::<_, ImportStoreHostError>((
+                pending_resources,
+                dependency_backing,
+                identity_backing,
+                reference_backing,
+                spelling_backing,
+                unavailable_backing,
+            ))
+        })
+        .unwrap();
+    let (
+        pending_resources,
+        dependency_backing,
+        identity_backing,
+        reference_backing,
+        spelling_backing,
+        unavailable_backing,
+    ) = staged;
+    let input = StaticSceneBuilder::new(Presence::Present(&[]), &[]);
+    let construction =
+        SceneConstruction::try_new(input.into_batch(), scene_validation_limits(&limits)).unwrap();
+    owner.submit_scene(construction).unwrap();
+    assert!(matches!(
+        finish_scene(owner.into_finish(ImportParserOutcome::Accepted)).unwrap(),
+        ImportStoreTerminalOutcome::Success { .. }
+    ));
+    let observations = pending_resources.into_resources(source);
+    assert_eq!(
+        observations.primary().identity().value().as_str().as_ptr(),
+        source_backing
+    );
+    assert_eq!(
+        observations.primary()._identity_storage.bytes(),
+        source_capacity
+    );
+    let dependency = observations.acquired().nth(1).unwrap();
+    assert!(std::ptr::eq(dependency, dependency_backing));
+    assert_eq!(
+        dependency.identity().value().as_str().as_ptr(),
+        identity_backing
+    );
+    assert!(std::ptr::eq(
+        observations.requests().nth(1).unwrap().origin(),
+        dependency
+    ));
+    for (index, request) in observations.requests().enumerate() {
+        let ResourceReference::Normalized(identity) = request.reference() else {
+            panic!("admitted normalized reference")
         };
+        assert_eq!(identity.value().as_str().as_ptr(), reference_backing[index]);
         assert_eq!(
-            identity.value().as_str().as_ptr(),
-            unavailable_backing,
-            "finalization must move unavailable target backing"
+            request.authored_reference().spelling().unwrap().as_ptr(),
+            spelling_backing[index]
         );
-        assert!(observations.requests().nth(1).unwrap().target().is_none());
-        drop(observations);
-        assert_eq!(
-            exec.dimension_state(ImportDimension::ScratchBytes)
-                .unwrap()
-                .live_bytes(),
-            baseline
-        );
-    });
+    }
+    let unavailable = observations.requests().nth(1).unwrap();
+    let ResourceRequestOutcome::Unavailable {
+        identity_evidence: Some(identity),
+        ..
+    } = unavailable.outcome()
+    else {
+        panic!("missing target retains authorized identity");
+    };
+    assert_eq!(identity.value().as_str().as_ptr(), unavailable_backing);
+    assert!(unavailable.target().is_none());
 }
 
 #[test]
@@ -178,7 +203,7 @@ fn denied_output_capacity_does_not_consume_observation_payloads() {
             &identity,
             b"dependency",
         );
-        let acquired_backing = graph.acquired.as_ptr();
+        let dependency_backing = graph.dependencies.as_ptr();
         let adjacency_backing = graph.adjacency.as_ptr();
         let spelling_backing = graph.relations[0]
             .observation
@@ -207,8 +232,9 @@ fn denied_output_capacity_does_not_consume_observation_payloads() {
                 }
             ))) if value == baseline + request_bytes && limit == baseline
         ));
-        assert_eq!(graph.acquired.len(), 2);
-        assert_eq!(graph.acquired.as_ptr(), acquired_backing);
+        assert_eq!(graph.source_for_primary().unwrap(), 0);
+        assert_eq!(graph.dependencies.len(), 1);
+        assert_eq!(graph.dependencies.as_ptr(), dependency_backing);
         assert_eq!(graph.adjacency.len(), 2);
         assert_eq!(graph.adjacency.as_ptr(), adjacency_backing);
         assert_eq!(graph.relations.len(), 1);
@@ -262,7 +288,7 @@ fn incomplete_request_does_not_consume_observation_payloads() {
                 "pending.bin",
             )
             .unwrap();
-        let primary_backing = graph.acquired[0].identity.value().as_str().as_ptr();
+        let dependency_backing = graph.dependencies.as_ptr();
         let spelling_backing = graph.relations[0]
             .observation
             .authored_reference
@@ -277,12 +303,10 @@ fn incomplete_request_does_not_consume_observation_payloads() {
             graph.seal(exec),
             Err(ResourceGraphError::IncompleteRelation)
         ));
-        assert_eq!(graph.acquired.len(), 2);
+        assert_eq!(graph.source_for_primary().unwrap(), 0);
+        assert_eq!(graph.dependencies.len(), 1);
+        assert_eq!(graph.dependencies.as_ptr(), dependency_backing);
         assert_eq!(graph.relations.len(), 1);
-        assert_eq!(
-            graph.acquired[0].identity.value().as_str().as_ptr(),
-            primary_backing
-        );
         assert_eq!(
             graph.relations[0]
                 .observation
@@ -352,7 +376,7 @@ fn long_observations_identity_is_admitted_before_its_path_is_cloned() {
 }
 
 #[test]
-fn public_identity_capacity_stays_charged_until_its_owner_drops() {
+fn primary_only_reserves_exact_path_capacity_without_row_backing() {
     let limits = ResourceLimits::default();
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let baseline = exec
@@ -360,22 +384,38 @@ fn public_identity_capacity_stays_charged_until_its_owner_drops() {
             .unwrap()
             .live_bytes();
         let path = AssetPath::new("models/primary.asset").unwrap();
+        let path_bytes = path.capacity_bytes() as u64;
+        exec.tighten_dimension_policy(
+            ImportDimension::ScratchBytes,
+            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, baseline + path_bytes),
+        )
+        .unwrap();
         let mut graph = ResourceGraph::new(&limits);
         graph.bind_primary(exec, &path, b"primary".len()).unwrap();
-        let resource = &graph.acquired[0];
-        assert_eq!(resource.identity.value(), &path);
-        let path_bytes = resource._identity_storage.bytes();
+        assert_eq!(graph.source_for_primary().unwrap(), 0);
         assert_eq!(
-            path_bytes,
-            resource.identity.value().capacity_bytes() as u64
+            graph.primary.as_ref().unwrap().identity_storage.bytes(),
+            path_bytes
         );
+        assert_eq!(graph.dependencies.capacity_bytes(), 0);
+        assert_eq!(graph.adjacency.capacity_bytes(), 0);
+        assert_eq!(graph.relations.capacity_bytes(), 0);
         assert_eq!(
             exec.dimension_state(ImportDimension::ScratchBytes)
                 .unwrap()
                 .live_bytes(),
-            baseline + graph.acquired.capacity_bytes() + path_bytes
+            baseline + path_bytes
         );
+        graph.seal(exec).unwrap();
+        let pending = graph.take_resources().unwrap();
         drop(graph);
+        assert_eq!(
+            exec.dimension_state(ImportDimension::ScratchBytes)
+                .unwrap()
+                .live_bytes(),
+            baseline + path_bytes
+        );
+        drop(pending);
         assert_eq!(
             exec.dimension_state(ImportDimension::ScratchBytes)
                 .unwrap()
@@ -383,6 +423,79 @@ fn public_identity_capacity_stays_charged_until_its_owner_drops() {
             baseline
         );
     });
+}
+
+#[test]
+fn primary_capacity_denial_leaves_node_unbound_and_keeps_the_first_cause() {
+    let limits = ResourceLimits::default();
+    let cancellation = CancellationToken::new();
+    let control = ImportOperationControl::default().with_cancellation(cancellation.clone());
+    let mut owner = store_owner(&limits, control);
+    owner
+        .with_root_execution(|exec| {
+            let path = AssetPath::new("models/primary.asset").unwrap();
+            let baseline = exec
+                .dimension_state(ImportDimension::ScratchBytes)?
+                .live_bytes();
+            let required = baseline + path.capacity_bytes() as u64;
+            exec.tighten_dimension_policy(
+                ImportDimension::ScratchBytes,
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, required - 1),
+            )?;
+            let mut graph = ResourceGraph::new(&limits);
+            assert!(matches!(
+                graph.bind_primary(exec, &path, b"primary".len()),
+                Err(ResourceGraphError::Scope(ScopeAbortCause::Ledger(
+                    baozi_operation::LedgerCause::LimitExceeded {
+                        class: baozi_operation::CounterClass::Live,
+                        dimension: ImportDimension::ScratchBytes,
+                        value,
+                        limit,
+                    }
+                ))) if value == required && limit == required - 1
+            ));
+            assert!(matches!(
+                graph.source_for_primary(),
+                Err(ResourceGraphError::MissingPrimary)
+            ));
+            assert!(matches!(
+                graph.seal(exec),
+                Err(ResourceGraphError::MissingPrimary)
+            ));
+            assert_eq!(graph.dependencies.capacity_bytes(), 0);
+            assert_eq!(graph.adjacency.capacity_bytes(), 0);
+            assert_eq!(
+                exec.dimension_state(ImportDimension::ScratchBytes)?
+                    .live_bytes(),
+                baseline
+            );
+            let nodes = exec.dimension_state(ImportDimension::ResourceGraphNodes)?;
+            assert_eq!((nodes.attempted(), nodes.consumed()), (1, 0));
+            Ok::<_, ImportStoreHostError>(())
+        })
+        .unwrap();
+
+    cancellation.cancel();
+    let outcome = finish_scene(owner.into_finish(ImportParserOutcome::Rejected)).unwrap();
+    let ImportStoreTerminalOutcome::Failure {
+        evidence,
+        control_cause,
+        ..
+    } = outcome
+    else {
+        panic!("primary admission must reject the invocation");
+    };
+    assert!(matches!(
+        evidence.terminal_cause(),
+        ImportTerminalCause::Failure(failure)
+            if failure.class() == ImportTerminalFailureClass::Ledger
+    ));
+    assert!(matches!(
+        control_cause,
+        Some(ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal
+        })
+    ));
 }
 
 #[test]
@@ -509,7 +622,7 @@ fn borrowed_primary_does_not_bypass_target_node_admission() {
         ));
         assert!(pending.target.is_none());
         assert_eq!(graph.source_for_primary().unwrap(), 0);
-        assert_eq!(graph.acquired.len(), 1);
+        assert!(graph.dependencies.is_empty());
         assert_eq!(graph.relation_count, 0);
         let nodes = exec
             .dimension_state(ImportDimension::ResourceGraphNodes)
@@ -523,14 +636,9 @@ fn borrowed_primary_does_not_bypass_target_node_admission() {
 fn rejected_reference_retains_only_honest_original_length() {
     let limits = ResourceLimits::default();
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
+        let path = AssetPath::new("primary.bin").unwrap();
         let mut graph = ResourceGraph::new(&limits);
-        graph
-            .bind_primary(
-                exec,
-                &AssetPath::new("primary.bin").unwrap(),
-                b"primary".len(),
-            )
-            .unwrap();
+        graph.bind_primary(exec, &path, b"primary".len()).unwrap();
         let raw = format!("\n{}", "文".repeat(AssetPath::MAX_BYTES));
         let role = DependencyRoleId::new("test.resource").unwrap();
         let pending = graph
@@ -550,8 +658,9 @@ fn rejected_reference_retains_only_honest_original_length() {
             )
             .unwrap();
         graph.seal(exec).unwrap();
-        let observations = graph.take_resources().unwrap();
+        let pending = graph.take_resources().unwrap();
         drop(graph);
+        let observations = pending.into_resources(path);
         let request = observations.requests().next().unwrap();
         assert!(std::ptr::eq(request.origin(), observations.primary()));
         assert!(request.target().is_none());

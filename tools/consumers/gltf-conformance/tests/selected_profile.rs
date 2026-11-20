@@ -749,7 +749,6 @@ fn external_buffer_requires_asset_authority_and_explicit_selection_can_open_othe
         .evidence
         .resources()
         .acquired()
-        .iter()
         .map(|class| class.identity().value().as_str())
         .collect::<Vec<_>>();
     assert!(paths.contains(&"probes/omitted.bin"));

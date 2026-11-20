@@ -642,7 +642,6 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
         assert_eq!(observations.acquired().len(), 2);
         let mut resources: Vec<_> = observations
             .acquired()
-            .iter()
             .map(|class| class.identity().value().as_str())
             .collect();
         resources.sort_unstable();

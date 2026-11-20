@@ -448,7 +448,6 @@ fn omitted_invalid_strength_does_not_load_its_material_resources() -> TestResult
             !report
                 .resources()
                 .acquired()
-                .iter()
                 .any(|class| { class.identity().value().as_str().contains("not-selected") })
         );
     }

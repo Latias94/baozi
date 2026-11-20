@@ -80,8 +80,9 @@ the public parser interface.
   dependency targets and acquired snapshots retain their real backend identities.
 - The host records acquired resources and each original dependency request in `ImportResources`.
   Formats supply real origins, references and source locators; they construct no resource transcript,
-  replay proof or aggregate graph digest. `primary()` returns a borrowed acquired row; `acquired()`
-  remains an owned-row slice and `requests()` iterates owner-borrowed views. Request origins and
+  replay proof or aggregate graph digest. `primary()` borrows the primary row. `acquired()`
+  iterates this row first and then the acquired dependencies. `requests()` iterates owner-borrowed
+  views. Request origins and
   available targets resolve through that actual owner without detachable observation IDs or a
   caller-selected lookup. These views grant no parsing authority and do not replace session-issued
   dependency origins or authoring `ResourceIdentityLocalId` values. Optional unavailability retains

@@ -411,7 +411,6 @@ fn unlit_retains_all_pbr_factors_bindings_and_selected_fallback_resources() -> T
         let mut resources = report
             .resources()
             .acquired()
-            .iter()
             .map(|class| class.identity().value().as_str())
             .collect::<Vec<_>>();
         resources.sort_unstable();
@@ -727,7 +726,6 @@ fn omitted_invalid_unlit_payloads_do_not_load_their_material_resource_closure() 
         assert!(
             observations
                 .acquired()
-                .iter()
                 .all(|class| { !class.identity().value().as_str().contains("not-selected") })
         );
         assert!(report.scene().source_identities().all(|source| {

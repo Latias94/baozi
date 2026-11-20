@@ -187,8 +187,14 @@ fn simultaneous_reports_keep_their_own_primary_resource() {
     assert_eq!(b_primary.identity().value().as_str(), "b.facade-test");
     assert_eq!(b_primary.byte_length(), 2);
     assert!(!std::ptr::eq(a_primary, b_primary));
-    assert!(std::ptr::eq(a_primary, &a.resources().acquired()[0]));
-    assert!(std::ptr::eq(b_primary, &b.resources().acquired()[0]));
+    assert!(std::ptr::eq(
+        a_primary,
+        a.resources().acquired().next().unwrap()
+    ));
+    assert!(std::ptr::eq(
+        b_primary,
+        b.resources().acquired().next().unwrap()
+    ));
 }
 
 #[test]

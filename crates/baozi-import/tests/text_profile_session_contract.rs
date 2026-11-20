@@ -400,7 +400,7 @@ fn selected_text_profile_freezes_per_dimension_minima_without_raising_request_li
 
         assert_eq!(parse_calls.load(Ordering::Acquire), 2);
         assert_eq!(
-            first.resources().acquired()[0].byte_length(),
+            first.resources().primary().byte_length(),
             SOURCE_BYTES.len() as u64
         );
         assert_eq!(first.resource_usage(), second.resource_usage());
@@ -567,7 +567,7 @@ fn successful_primary_bind_freezes_backend_hard_cap_into_parse_scope_limits() {
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
     assert_eq!(
-        report.resources().acquired()[0].byte_length(),
+        report.resources().primary().byte_length(),
         SOURCE_BYTES.len() as u64
     );
 }
@@ -671,7 +671,7 @@ fn selected_raw_cap_uses_verified_bytes_instead_of_unused_read_allowance() {
                     panic!("{byte_count} actual bytes with {length:?} must fit: {failure:?}")
                 });
                 assert_eq!(parse_calls.load(Ordering::Acquire), 1);
-                assert_eq!(report.resources().acquired()[0].byte_length(), byte_count);
+                assert_eq!(report.resources().primary().byte_length(), byte_count);
                 assert_eq!(
                     captured_limits
                         .lock()

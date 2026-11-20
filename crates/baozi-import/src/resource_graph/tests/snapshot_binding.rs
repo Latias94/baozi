@@ -29,7 +29,7 @@ fn primary_binding_records_length_without_scanning_payload() {
         assert_eq!(before_sealing.attempted() - before.attempted(), 0);
         assert_eq!(before_sealing.consumed() - before.consumed(), 0);
         assert_eq!(graph.adjacency.capacity(), 0);
-        let acquired_backing = graph.acquired.as_ptr();
+        assert_eq!(graph.dependencies.capacity_bytes(), 0);
         let live = exec
             .dimension_state(ImportDimension::ScratchBytes)
             .unwrap()
@@ -40,16 +40,25 @@ fn primary_binding_records_length_without_scanning_payload() {
         )
         .unwrap();
         graph.seal(exec).unwrap();
-        let observations = graph.take_resources().unwrap();
-        assert_eq!(observations.acquired().as_ptr(), acquired_backing);
-        assert_eq!(observations.primary().byte_length(), bytes.len() as u64);
-        assert_eq!(observations.requests().len(), 0);
+        let pending = graph.take_resources().unwrap();
+        assert!(matches!(
+            graph.seal(exec),
+            Err(ResourceGraphError::AlreadySealed)
+        ));
+        assert!(matches!(
+            graph.take_resources(),
+            Err(ResourceGraphError::IncompleteRelation)
+        ));
         assert_eq!(
             exec.dimension_state(ImportDimension::ScratchBytes)
                 .unwrap()
                 .live_bytes(),
             live
         );
+        let observations = pending.into_resources(path);
+        assert_eq!(observations.acquired().len(), 1);
+        assert_eq!(observations.primary().byte_length(), bytes.len() as u64);
+        assert_eq!(observations.requests().len(), 0);
     });
 }
 
@@ -66,12 +75,10 @@ fn cancelled_primary_binding_does_not_publish_a_partial_node() {
         let path = AssetPath::new("primary.bin").unwrap();
         let bytes = vec![29; 2 * (16 * 1024) + 17];
         let mut graph = ResourceGraph::new(&limits);
-        graph
-            .acquired
-            .try_reserve(1, "resource-graph-nodes", |bytes| {
-                reserve_observation_storage(exec, bytes)
-            })
-            .unwrap();
+        let live = exec
+            .dimension_state(ImportDimension::ScratchBytes)
+            .unwrap()
+            .live_bytes();
         let before = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
         let polls_before = calls.load(Ordering::Acquire);
         cancel_at.store(polls_before + 2, Ordering::Release);
@@ -82,8 +89,17 @@ fn cancelled_primary_binding_does_not_publish_a_partial_node() {
                 ControlCause::Cancelled { .. }
             )))
         ));
-        assert!(graph.acquired.is_empty());
-        assert!(graph.primary.is_none());
+        assert_eq!(graph.dependencies.capacity_bytes(), 0);
+        assert!(matches!(
+            graph.source_for_primary(),
+            Err(ResourceGraphError::MissingPrimary)
+        ));
+        assert_eq!(
+            exec.dimension_state(ImportDimension::ScratchBytes)
+                .unwrap()
+                .live_bytes(),
+            live
+        );
         let work = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
         assert_eq!(work.attempted() - before.attempted(), 0);
         assert_eq!(work.consumed() - before.consumed(), 0);
@@ -151,16 +167,16 @@ fn cancellation_before_first_dependency_publication_keeps_node_relation_and_cach
                         ControlCause::Cancelled { .. }
                     )))
                 ));
-                assert_eq!(graph.acquired.len(), 1);
+                assert!(graph.dependencies.is_empty());
                 assert_eq!(graph.relation_count, 0);
                 assert!(graph.source_for_cache(cache_index).is_err());
             } else {
                 result.unwrap();
-                assert_eq!(graph.acquired.len(), 2);
+                assert_eq!(graph.dependencies.len(), 1);
                 assert_eq!(graph.relation_count, 1);
                 assert!(graph.source_for_cache(cache_index).is_ok());
             }
-            assert_eq!(graph.adjacency.len(), graph.acquired.len());
+            assert_eq!(graph.adjacency.len(), 1 + graph.dependencies.len());
             assert_eq!(snapshot.bytes(), bytes);
         });
         completion_polls
@@ -235,7 +251,7 @@ fn repeated_available_references_reuse_one_immutable_snapshot() {
         }
 
         graph.seal(exec).unwrap();
-        let observations = graph.take_resources().unwrap();
+        let observations = graph.take_resources().unwrap().into_resources(path);
         assert_eq!(observations.acquired().len(), 2);
         assert_eq!(
             observations
@@ -304,27 +320,31 @@ fn borrowed_primary_keeps_a_same_label_backend_target_separate() {
         assert_eq!(graph.adjacency[target].depth, 1);
 
         graph.seal(exec).unwrap();
-        let observations = graph.take_resources().unwrap();
+        let observations = graph.take_resources().unwrap().into_resources(path);
+        let mut acquired = observations.acquired();
+        assert_eq!(acquired.len(), 2);
         assert!(std::ptr::eq(
-            observations.primary(),
-            &observations.acquired()[0]
+            acquired.next().unwrap(),
+            observations.primary()
         ));
-        assert_eq!(observations.acquired().len(), 2);
+        let dependency = acquired.clone().next().unwrap();
+        assert!(std::ptr::eq(acquired.next_back().unwrap(), dependency));
+        assert_eq!(acquired.len(), 0);
+        assert!(acquired.next().is_none());
+        assert!(acquired.next_back().is_none());
+        assert_eq!(observations.primary().kind(), ResourceKind::Primary);
+        assert_eq!(dependency.kind(), ResourceKind::Dependency);
         assert_eq!(observations.requests().len(), 2);
         for resource in observations.acquired() {
-            assert_eq!(resource.identity().value(), &path);
+            assert_eq!(resource.identity().value(), identity.path());
             assert_eq!(resource.byte_length(), b"primary".len() as u64);
         }
         for request in observations.requests() {
             assert!(std::ptr::eq(request.origin(), observations.primary()));
-            assert!(std::ptr::eq(
-                request.target().unwrap(),
-                &observations.acquired()[1]
-            ));
+            assert!(std::ptr::eq(request.target().unwrap(), dependency));
             assert!(matches!(
                 request.outcome(),
-                ResourceRequestOutcome::Available { target }
-                    if std::ptr::eq(target, &observations.acquired()[1])
+                ResourceRequestOutcome::Available { target } if std::ptr::eq(target, dependency)
             ));
         }
     });
@@ -389,8 +409,8 @@ fn shared_snapshot_keeps_distinct_authority_qualified_cache_entries() {
 
         assert_ne!(first, second);
         assert_eq!(
-            graph.acquired[first].byte_length,
-            graph.acquired[second].byte_length
+            graph.node_byte_length(first),
+            graph.node_byte_length(second)
         );
         let work = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
         let attempted = work.attempted() - before_reuse.attempted();
@@ -475,7 +495,7 @@ fn available_reference_rejects_cache_snapshot_and_existing_target_mismatches() {
                     *index = existing.unwrap().1;
                 }
                 "length" => {
-                    graph.acquired[existing.unwrap().0].byte_length += 1;
+                    graph.dependencies[existing.unwrap().0 - 1].byte_length += 1;
                 }
                 "primary" | "borrowed-primary" => {
                     pending.target = Some(TargetAdmission::Existing {
@@ -495,7 +515,7 @@ fn available_reference_rejects_cache_snapshot_and_existing_target_mismatches() {
                 _ => unreachable!(),
             };
 
-            let node_count = graph.acquired.len();
+            let dependency_count = graph.dependencies.len();
             let relation_count = graph.relation_count;
             let cache_binding = graph.source_for_cache(cache_index).ok();
             let before = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
@@ -513,7 +533,7 @@ fn available_reference_rejects_cache_snapshot_and_existing_target_mismatches() {
                 ),
                 "{mismatch}"
             );
-            assert_eq!(graph.acquired.len(), node_count);
+            assert_eq!(graph.dependencies.len(), dependency_count);
             assert_eq!(graph.relation_count, relation_count);
             assert_eq!(graph.source_for_cache(cache_index).ok(), cache_binding);
             let work = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
@@ -595,8 +615,8 @@ fn cached_snapshot_reuse_preserves_content_and_cycle_guards() {
                 primary_binding,
             )
             .unwrap();
-        assert_eq!(graph.acquired.len(), 2);
-        assert_eq!(graph.acquired[dependency].byte_length, bytes.len() as u64);
+        assert_eq!(graph.dependencies.len(), 1);
+        assert_eq!(graph.node_byte_length(dependency), Some(bytes.len() as u64));
         let work = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
         let attempted = work.attempted() - before.attempted();
         let consumed = work.consumed() - before.consumed();

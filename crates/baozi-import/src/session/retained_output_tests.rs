@@ -250,7 +250,6 @@ fn successful_observations_and_evidence_survive_scene_drop() {
         evidence
             .resources()
             .acquired()
-            .iter()
             .any(|node| node.identity().value().as_str() == source)
     );
     drop(scene);
@@ -267,7 +266,9 @@ fn successful_observations_and_evidence_survive_scene_drop() {
     assert_eq!(loss.disposition(), ImportLossDisposition::Applied);
     assert_eq!(loss.source(), evidence.source());
     assert!(
-        evidence.resources().acquired()[0]
+        evidence
+            .resources()
+            .primary()
             .identity()
             .value()
             .as_str()

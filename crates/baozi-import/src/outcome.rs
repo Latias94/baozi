@@ -7,7 +7,7 @@ use crate::format::DetectionOutcome;
 use crate::ledger::{ImportDimension, ImportResourceUsage};
 use crate::loss::ImportLossEvidence;
 use crate::metered_storage::AccountedVec;
-use crate::resource_graph::{ImportResources, PendingImportResources};
+use crate::resource_graph::ImportResources;
 use crate::source_scope::{PendingSourceScopeRecord, SourceScopeRecord};
 use baozi_core::{FormatId, SceneGenerationId, ValidatedScene};
 use baozi_io::AssetPath;
@@ -244,7 +244,7 @@ pub(crate) struct ImportReportParts {
     pub optional_dependency_evidence: AccountedVec<OptionalDependencyEvidence>,
     pub loss_evidence: AccountedVec<ImportLossEvidence>,
     pub source_scope_record: Option<PendingSourceScopeRecord>,
-    pub resources: PendingImportResources,
+    pub resources: ImportResources,
     pub resource_usage: ImportResourceUsage,
     pub last_completed: ImportPhaseEvidence,
 }
@@ -270,7 +270,7 @@ impl ImportReport {
                 source_scope_record: parts
                     .source_scope_record
                     .map(PendingSourceScopeRecord::into_record),
-                resources: parts.resources.into_resources(),
+                resources: parts.resources,
                 resource_usage: parts.resource_usage,
                 last_completed: parts.last_completed,
             },

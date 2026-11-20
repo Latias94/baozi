@@ -122,11 +122,11 @@ pub struct ResourceRequest<'r> {
 
 impl<'r> ResourceRequest<'r> {
     pub fn origin(&self) -> &'r ImportResource {
-        &self.owner.acquired[self.row.origin]
+        self.owner.resource(self.row.origin)
     }
     pub fn target(&self) -> Option<&'r ImportResource> {
         match &self.row.outcome {
-            RequestOutcomeRecord::Available { target } => Some(&self.owner.acquired[*target]),
+            RequestOutcomeRecord::Available { target } => Some(self.owner.resource(*target)),
             RequestOutcomeRecord::Unavailable { .. } => None,
         }
     }
@@ -145,7 +145,7 @@ impl<'r> ResourceRequest<'r> {
     pub fn outcome(&self) -> ResourceRequestOutcome<'r> {
         match &self.row.outcome {
             RequestOutcomeRecord::Available { target } => ResourceRequestOutcome::Available {
-                target: &self.owner.acquired[*target],
+                target: self.owner.resource(*target),
             },
             RequestOutcomeRecord::Unavailable {
                 class,
@@ -176,55 +176,74 @@ impl std::fmt::Debug for ResourceRequest<'_> {
 /// Actual session observations with owner-borrowed resource navigation.
 #[derive(Debug)]
 pub struct ImportResources {
-    pub(super) primary: usize,
-    pub(super) acquired: Vec<ImportResource>,
-    pub(super) requests: Vec<RequestRecord>,
+    primary: ImportResource,
+    dependencies: Vec<ImportResource>,
+    requests: Vec<RequestRecord>,
+}
+
+/// The session keeps the source path while parsing and through terminal completion.
+#[derive(Debug)]
+pub(super) struct PendingPrimary {
+    pub(super) byte_length: u64,
+    pub(super) identity_storage: ImportStoreReservation,
 }
 
 #[derive(Debug)]
 pub(crate) struct PendingImportResources {
-    resources: ImportResources,
-    _capacities: [Option<ImportStoreReservation>; 2],
+    primary: PendingPrimary,
+    dependencies: AccountedVec<ImportResource>,
+    requests: AccountedVec<RequestRecord>,
 }
 
 impl PendingImportResources {
     pub(super) fn new(
-        primary: usize,
-        acquired: AccountedVec<ImportResource>,
+        primary: PendingPrimary,
+        dependencies: AccountedVec<ImportResource>,
         requests: AccountedVec<RequestRecord>,
     ) -> Self {
-        let (acquired, acquired_capacity) = acquired.into_parts();
-        let (requests, requests_capacity) = requests.into_parts();
         Self {
-            resources: ImportResources {
-                primary,
-                acquired,
-                requests,
-            },
-            _capacities: [acquired_capacity, requests_capacity],
+            primary,
+            dependencies,
+            requests,
         }
     }
 
-    pub(crate) fn into_resources(self) -> ImportResources {
-        self.resources
-    }
-}
-
-impl std::ops::Deref for PendingImportResources {
-    type Target = ImportResources;
-
-    fn deref(&self) -> &Self::Target {
-        &self.resources
+    /// Transfers the original session path after successful terminal completion.
+    pub(crate) fn into_resources(self, source: AssetPath) -> ImportResources {
+        ImportResources {
+            primary: ImportResource {
+                kind: ResourceKind::Primary,
+                identity: ResourceIdentity::new(
+                    source,
+                    ResourceIdentityStability::SessionOpaque(
+                        ResourceSessionOpaqueReason::UnregisteredCallerIdentity,
+                    ),
+                ),
+                byte_length: self.primary.byte_length,
+                _identity_storage: self.primary.identity_storage,
+            },
+            dependencies: self.dependencies.into_vec(),
+            requests: self.requests.into_vec(),
+        }
     }
 }
 
 impl ImportResources {
-    pub fn primary(&self) -> &ImportResource {
-        &self.acquired[self.primary]
+    pub const fn primary(&self) -> &ImportResource {
+        &self.primary
     }
-    pub fn acquired(&self) -> &[ImportResource] {
-        &self.acquired
+
+    /// Returns the primary resource followed by dependencies in acquisition order.
+    pub fn acquired(
+        &self,
+    ) -> impl ExactSizeIterator<Item = &ImportResource>
+    + DoubleEndedIterator
+    + std::iter::FusedIterator
+    + Clone
+    + '_ {
+        (0..1 + self.dependencies.len()).map(move |index| self.resource(index))
     }
+
     pub fn requests(
         &self,
     ) -> impl ExactSizeIterator<Item = ResourceRequest<'_>>
@@ -235,6 +254,14 @@ impl ImportResources {
         self.requests
             .iter()
             .map(move |row| ResourceRequest { owner: self, row })
+    }
+
+    fn resource(&self, index: usize) -> &ImportResource {
+        if index == 0 {
+            &self.primary
+        } else {
+            &self.dependencies[index - 1]
+        }
     }
 }
 /// Why a resource identity cannot claim cross-session stability.

@@ -498,12 +498,10 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
     assert_eq!(observed.requests().len(), 4);
     let material = observed
         .acquired()
-        .iter()
         .find(|row| row.identity().value().as_str() == MATERIAL)
         .unwrap();
     let texture = observed
         .acquired()
-        .iter()
         .find(|row| row.identity().value().as_str() == TEXTURE)
         .unwrap();
     for request in observed.requests().take(2) {
@@ -718,18 +716,8 @@ fn simultaneous_nested_reports_keep_endpoints_after_scene_drop() {
             assert!(std::ptr::eq(request.origin(), origin));
             assert!(std::ptr::eq(request.target().unwrap(), target));
             for endpoint in [request.origin(), request.target().unwrap()] {
-                assert!(
-                    owner
-                        .acquired()
-                        .iter()
-                        .any(|row| std::ptr::eq(row, endpoint))
-                );
-                assert!(
-                    !foreign
-                        .acquired()
-                        .iter()
-                        .any(|row| std::ptr::eq(row, endpoint))
-                );
+                assert!(owner.acquired().any(|row| std::ptr::eq(row, endpoint)));
+                assert!(!foreign.acquired().any(|row| std::ptr::eq(row, endpoint)));
             }
         }
     }
