@@ -1724,6 +1724,7 @@ See `docs/reviews/2026-11-10-depth-assimp-606-baseline.md` for source identities
 - Every selected memory/pipeline case in the final same-method Darwin whole-child observation has a median ratio at most 3x. Heap attribution is required only to explain a remaining breach or an otherwise unexplained increase; it is not another mandatory campaign.
 - A runtime refactor must solve a concrete source-semantic, ownership, application or extension problem, or remove a responsibility with no actual consumer. A change pursued solely for speed needs an ordinary improvement beyond dispersion in both rounds. In either case explain time or memory regressions; do not claim a speedup from an unseparated difference.
 - The full existing 14-case/110-lane comparison is run for the final source, including the separately built F64 PLY control. Intermediate changes use affected subsets. Historical Windows/GNU gaps and platform release qualification remain distinct work.
+- The explicit 20 November execution goal also requires every path in both final rounds to have a median at most 3× its matched Assimp median. The 1.2× aspiration remains visible in the absolute timing table.
 
 ### Acceptance Examples
 
@@ -2860,3 +2861,14 @@ file and memory mode, STL1 memory Import and STL1 memory Extract exceed 3×
 in both rounds. U9's timing criterion remains open. The small OBJ
 normal kernel is already comparable in traced instructions. Its shared
 editing path and the STL first-use costs have separate evidence.
+
+## Exact length and polygon qualification on 20 November
+
+The [integrated qualification](../reviews/2026-11-20-unit-conversion-and-ear-qualification.md)
+records `0b26f3cb` with the default rejection of inexact length writes and
+connectivity established by the ear-clipping writer. It passes 3,114 workspace
+tests, 32 doctests, strict Clippy, the public consumers and ten actual archives
+with 622 exact Rust members. All eight independent-format tests and twelve
+installed feature configurations pass. Both 110-path rounds pass their original
+output checks, with 70 and 68 paths within 1.2× and eight and six exceeding 3×.
+All five RSS cases pass. U9's timing criterion stays open on the exact results.
