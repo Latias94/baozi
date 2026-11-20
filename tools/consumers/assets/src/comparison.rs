@@ -372,26 +372,22 @@ impl<'scene> DrawReader<'scene> {
             count: primitive.corner_count() as usize,
             indices: primitive.indices(),
             fields,
-            position: None,
+            position: primitive.positions(),
             normal: None,
             uv: None,
             ambiguous: false,
         };
-        for attribute in primitive.attributes() {
-            match attribute.semantic() {
-                AttributeSemanticRef::Position if attribute.domain() == AttributeDomain::Vertex => {
-                    reader.position = Some(attribute);
-                    if fields == Fields::Position {
-                        break;
+        if fields != Fields::Position {
+            for attribute in primitive.attributes() {
+                match attribute.semantic() {
+                    AttributeSemanticRef::Normal => {
+                        reader.ambiguous |= reader.normal.replace(attribute).is_some();
                     }
+                    AttributeSemanticRef::Texcoord(0) if fields == Fields::PositionNormalUv0 => {
+                        reader.ambiguous |= reader.uv.replace(attribute).is_some();
+                    }
+                    _ => {}
                 }
-                AttributeSemanticRef::Normal if fields != Fields::Position => {
-                    reader.ambiguous |= reader.normal.replace(attribute).is_some();
-                }
-                AttributeSemanticRef::Texcoord(0) if fields == Fields::PositionNormalUv0 => {
-                    reader.ambiguous |= reader.uv.replace(attribute).is_some();
-                }
-                _ => {}
             }
         }
         Ok(reader)
@@ -582,7 +578,7 @@ fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
                 .position
                 .as_ref()
                 .ok_or(Unsupported("position tuple is missing"))?;
-            let position_data = reader.source_data()?;
+            let position_data = position.data();
             let mut draw = Draw {
                 topology: reader.topology,
                 source_scalar_bytes: DrawReader::source_scalar_bytes(position_data)?,
