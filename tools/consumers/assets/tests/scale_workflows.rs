@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, path::PathBuf, process::Command, time::SystemTi
 
 use baozi::{
     AnimationInterpolation, TargetSpace, TextureRole,
-    postprocess::{NormalOptions, TangentPolicy},
+    postprocess::{NormalMode, NormalOptions, TangentPolicy},
 };
 use baozi_asset_consumer::{
     ApplicationAsset, ChannelTarget, NormalIntent, Options, Output, Result, process_file,
@@ -222,12 +222,24 @@ fn generated_workflows(grids: &[usize], primitives: &[usize]) -> Result<()> {
     assert_eq!(manifest["workload_version"], "V1");
     let cases = manifest["workloads"].as_array().unwrap();
     assert_eq!(cases.len(), grids.len() + primitives.len());
+    assert_eq!(
+        cases
+            .iter()
+            .filter(|case| case["family"] == "static-quads")
+            .map(|case| count(&case["parameters"]["grid_size"]))
+            .collect::<Vec<_>>()
+            .as_slice(),
+        grids
+    );
     let mut outputs = Vec::new();
     for case in cases {
         let options = Options {
             normal_intent: if case["family"] == "static-quads" {
                 NormalIntent::GeometryEdit {
-                    normals: NormalOptions::default(),
+                    normals: NormalOptions {
+                        mode: NormalMode::Smooth,
+                        ..NormalOptions::default()
+                    },
                     tangents: TangentPolicy::Preserve,
                 }
             } else {
@@ -297,11 +309,13 @@ fn small_generated_workflows_keep_indexed_geometry_and_shared_resources() -> Res
 }
 
 #[test]
-#[ignore = "manual V1 scale regression: 98,304 and 393,216 triangulated corners; no timing gate"]
+#[ignore = "manual V1 scale regression for grid sizes 128, 256, and 512"]
 fn generated_v1_scale_workflows() -> Result<()> {
     let expected = expectations();
+    let mut grids = integers(&family(&expected, "static-quads")["default_grid_sizes"]);
+    grids.push(512);
     generated_workflows(
-        &integers(&family(&expected, "static-quads")["default_grid_sizes"]),
+        &grids,
         &integers(&family(&expected, "shared-primitives")["default_primitive_counts"]),
     )
 }

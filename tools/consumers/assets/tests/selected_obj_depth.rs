@@ -41,6 +41,7 @@ usemtl accent
 f 5/5 6/6 7/7
 usemtl paint
 l 1/7 2/6
+l 4/2 3/5
 o sibling
 usemtl accent
 f 8/4 9/5 10/6
@@ -70,6 +71,12 @@ const QUAD_NORMALS: [[f32; 3]; 4] = [
 ];
 const TRIANGLE_POSITIONS: [[f32; 3]; 3] = [[3.0, 0.0, 0.0], [4.0, 0.0, 0.0], [3.0, 1.0, 0.0]];
 const TRIANGLE_UVS: [[f32; 2]; 3] = [[0.25, 0.375], [0.75, 0.625], [-0.0, 0.5]];
+const LINE_CORNERS: [([f32; 3], [f32; 2]); 4] = [
+    (QUAD_POSITIONS[0], [-0.0, 0.5]),
+    (QUAD_POSITIONS[1], [0.75, 0.625]),
+    (QUAD_POSITIONS[3], [0.875, -0.0]),
+    (QUAD_POSITIONS[2], [0.25, 0.375]),
+];
 
 fn f32_rows<const N: usize>(attribute: AttributeRef<'_>) -> Vec<[u32; N]> {
     assert_eq!(usize::from(attribute.lanes()), N);
@@ -220,6 +227,21 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
                 .all(|field| field.semantic() != AttributeSemanticRef::Normal)
         );
         let before_line = unselected(selected[2]);
+        assert_eq!(selected[2].face_count(), 2);
+        assert_eq!(
+            selected[2].authored_material().unwrap().id(),
+            selected[0].authored_material().unwrap().id()
+        );
+        assert_eq!(before_line.indices.len(), LINE_CORNERS.len());
+        assert_eq!(before_line.uvs.len(), LINE_CORNERS.len());
+        for (corner, (position, uv)) in LINE_CORNERS.into_iter().enumerate() {
+            let index = before_line.indices[corner] as usize;
+            assert_eq!(
+                (before_line.positions[index], before_line.uvs[corner]),
+                (position.map(f32::to_bits), uv.map(f32::to_bits)),
+                "line corner {corner}"
+            );
+        }
         let before_sibling = unselected(meshes[1].primitives().next().unwrap());
         let input_targets = [selected[0].id(), selected[1].id()];
         let input_ids = source
@@ -339,6 +361,10 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
         );
         assert_eq!(unselected(final_selected[2]), before_line);
         assert_eq!(
+            final_selected[2].authored_material().unwrap().id(),
+            quad.authored_material().unwrap().id()
+        );
+        assert_eq!(
             unselected(final_meshes[1].primitives().next().unwrap()),
             before_sibling
         );
@@ -451,10 +477,13 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
         &TRIANGLE_UVS,
         Some(&[[0.0, 0.0, 1.0]; 3]),
     )?;
+    let line = &asset.draws()[2];
+    assert_eq!(line.vertices.len(), LINE_CORNERS.len());
+    assert_eq!(line.material, asset.draws()[0].material);
     assert_draw(
-        &asset.draws()[2],
-        &[QUAD_POSITIONS[0], QUAD_POSITIONS[1]],
-        &[[-0.0, 0.5], [0.75, 0.625]],
+        line,
+        &LINE_CORNERS.map(|(position, _)| position),
+        &LINE_CORNERS.map(|(_, uv)| uv),
         None,
     )?;
     assert_draw(
