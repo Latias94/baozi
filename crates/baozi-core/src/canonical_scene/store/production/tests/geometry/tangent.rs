@@ -123,6 +123,7 @@ fn vertex_and_corner_tangents_retain_independent_inline_declarations() {
     let retained = build_geometry(
         GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         0,
+        0,
     );
     let storage = &retained;
     assert_eq!(
@@ -199,7 +200,7 @@ fn tangent_schema_names_versions_and_mesh_name_presence_are_retained_exactly() {
         let mut operation = fixture_operation();
         let retained = operation
             .with_output_execution(|execution| {
-                execution.with_output_storage(|storage| construction.retain(storage, 0))
+                execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
             })
             .unwrap();
         let retained = finish_output(operation, retained);

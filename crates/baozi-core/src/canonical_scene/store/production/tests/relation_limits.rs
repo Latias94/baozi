@@ -222,7 +222,7 @@ fn geometry_measurement_accepts_exact_relation_limits_and_rejects_each_one_short
     let mut operation = fixture_operation();
     let geometry = operation
         .with_output_execution(|execution| {
-            execution.with_output_storage(|storage| measured.retain(storage, 0))
+            execution.with_output_storage(|storage| measured.retain(storage, 0, 0))
         })
         .expect("geometry admitted at exact relation limits must build");
     let _geometry = finish_output(operation, geometry);
@@ -366,7 +366,7 @@ fn deformation_relation_limits_reject_each_one_short() {
     let geometry = operation
         .with_output_execution(|execution| {
             execution.with_output_storage(|storage| {
-                construction.retain(storage, node_shape.authored_node_count())
+                construction.retain(storage, node_shape.authored_node_count(), 0)
             })
         })
         .expect("empty geometry storage must build for the skin fixture");

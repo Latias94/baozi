@@ -70,6 +70,7 @@ fn explicit_sharing_retains_sparse_native_values_defaults_and_selectors_in_one_o
     let geometry = build_geometry(
         GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         0,
+        0,
     );
     let primitive = &geometry.primitives()[0];
     for definition in [0, 2, 4] {
@@ -439,6 +440,7 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
     let retained = build_geometry(
         GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         0,
+        0,
     );
     let storage = &retained;
     let StoredAttributePayload::DenseF32(values) = storage.primitives()[0]
@@ -605,7 +607,7 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
             .with_output_execution(|execution| {
                 let before = execution.consumed_work()?;
                 let storage =
-                    execution.with_output_storage(|storage| construction.retain(storage, 0))?;
+                    execution.with_output_storage(|storage| construction.retain(storage, 0, 0))?;
                 Ok::<
                     _,
                     StoreOutputStorageBuildError<

@@ -98,8 +98,6 @@ mod tests {
         GeometryReplacementFixture as SceneGeometryReplacement, finish_geometry_edit,
         fixture_operation, geometry_facts, geometry_fixture_rows,
     };
-    use crate::canonical_scene::store::typed_storage::tests::relation_appearance;
-    use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
     use crate::canonical_scene::store::typed_storage::{
         StoredAttributeSemantic, StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance,
         StoredNodeIndex, StoredPrimitiveView, StoredTangentBasis, StoredTangentConventions,
@@ -131,14 +129,6 @@ mod tests {
         ) -> Result<R, Self::Error> {
             self.completed += u64::from(bytes);
             Ok(action())
-        }
-    }
-
-    impl TypedStorageValidationControl for Control {
-        type Error = std::convert::Infallible;
-
-        fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
-            TypedStorageBuildControl::run_unit(self, action).map(Some)
         }
     }
 
@@ -313,10 +303,6 @@ mod tests {
         let mut fixtures = GeometryFixtures::new();
         let data = geometry(&mut fixtures);
         let source = fixtures.finish(data);
-        assert_eq!(
-            source.validate_relations(&mut Control::default(), &relation_appearance(1)),
-            Ok(Ok(true))
-        );
         let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target());
         edit.origins = Some(origins());
@@ -341,12 +327,6 @@ mod tests {
         let output = finish_geometry_edit(operation, source.data, output);
         let source = source_facts;
         let output = &output;
-        let mut validation = Control::default();
-        assert_eq!(
-            output.validate_relations(&mut validation, &relation_appearance(1)),
-            Ok(Ok(true))
-        );
-        assert_eq!(validation.completed, 3);
         assert_eq!(output.primitives()[0].topology, TopologyKind::TriangleList);
         assert_eq!(
             output.primitives()[0].material,
@@ -532,10 +512,6 @@ mod tests {
                 });
             });
             let source = fixtures.finish(data);
-            assert_eq!(
-                source.validate_relations(&mut Control::default(), &relation_appearance(1)),
-                Ok(Ok(true))
-            );
             let mut operation = fixture_operation();
             let mut edit = SceneGeometryReplacement::new(target());
             edit.origins = Some(origins());
@@ -560,12 +536,6 @@ mod tests {
             let output = finish_geometry_edit(operation, source.data, output);
             let source = source_facts;
             let output = &output;
-            let mut validation = Control::default();
-            assert_eq!(
-                output.validate_relations(&mut validation, &relation_appearance(1)),
-                Ok(Ok(true))
-            );
-            assert_eq!(validation.completed, 3);
             assert_eq!(
                 output.primitives()[0].attributes()[row].semantic,
                 source.primitives()[0].attributes()[row].semantic
@@ -766,10 +736,6 @@ mod tests {
             names: Vec::new(),
         };
         let source = fixtures.finish(data);
-        assert_eq!(
-            source.validate_relations(&mut Control::default(), &relation_appearance(0)),
-            Ok(Ok(true))
-        );
         let triangles = [[0, 1, 2], [0, 2, 3]];
         let offsets = [0, 2];
         let mut operation = fixture_operation();
@@ -821,10 +787,6 @@ mod tests {
             output.primitives()[0].attributes()[1].payload.as_ref(),
             source.primitives()[0].attributes()[1].payload.as_ref()
         ));
-        assert_eq!(
-            output.validate_relations(&mut Control::default(), &relation_appearance(0)),
-            Ok(Ok(true))
-        );
         let StoredAttributePayload::DenseF32(values) = output.primitives()[0]
             .attributes()
             .get(1)

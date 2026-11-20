@@ -420,7 +420,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let geometry = geometry_operation
         .with_output_execution(|execution| {
             execution.with_output_storage(|storage| {
-                geometry_construction.retain(storage, node_batch.authored_node_count())
+                geometry_construction.retain(storage, node_batch.authored_node_count(), 0)
             })
         })
         .expect("empty geometry storage builds independently");

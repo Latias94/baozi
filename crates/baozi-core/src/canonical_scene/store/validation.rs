@@ -8,7 +8,6 @@ use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeE
 use super::construction::node_scene::scratch::{
     ScopedSceneRelationScratch, relation_scratch_capacities,
 };
-use super::production::GeometryAuthoringSemanticError;
 use super::typed_storage::SceneTables;
 use super::typed_storage::animation::validation::AnimationRelationError;
 use super::typed_storage::appearance::error::AppearanceRelationError;
@@ -21,7 +20,6 @@ use crate::SceneValidationLimits;
 pub(in crate::canonical_scene::store) enum SceneRelationFailure<E> {
     Runtime(E),
     Appearance(AppearanceRelationError),
-    Geometry(GeometryAuthoringSemanticError),
     Deformation(DeformationRelationError),
     Animation(AnimationRelationError),
     Spatial(SpatialRelationError),
@@ -90,12 +88,6 @@ where
     relation!(
         tables.appearance.rows.validate_relations(execution),
         Appearance
-    );
-    relation!(
-        tables
-            .geometry
-            .validate_relations(execution, &tables.appearance.rows),
-        Geometry
     );
     relation!(
         tables.deformation.validate_relations(

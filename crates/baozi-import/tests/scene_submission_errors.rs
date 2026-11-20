@@ -273,7 +273,9 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
         Input::InvalidTextureImage => {
             AppearanceAuthoringBatch::new(&images, &samplers, &textures, &[], &[])
         }
-        Input::InvalidMaterialName => AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
+        Input::InvalidMaterialName | Input::InvalidPrimitiveMaterial => {
+            AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials)
+        }
         Input::InvalidBindingAuthority => {
             AppearanceAuthoringBatch::new(&images, &samplers, &textures, &bindings, &materials)
         }
@@ -322,7 +324,7 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
         }),
         if matches!(input, Input::InvalidPrimitiveMaterial) {
             baozi_import::authoring::MaterialAssignment::Authored(
-                baozi_import::authoring::MaterialLocalId::new(2),
+                baozi_import::authoring::MaterialLocalId::new(1),
             )
         } else {
             baozi_import::authoring::MaterialAssignment::Unspecified
@@ -966,17 +968,20 @@ fn animation_local_write_rejection_cannot_claim_a_built_draft() {
 }
 
 #[test]
-fn geometry_material_relation_rejection_preserves_built_draft_and_original_material() {
+fn geometry_material_is_rejected_by_its_primitive_writer() {
     let failure = failure(Input::InvalidPrimitiveMaterial);
     assert_eq!(
         failure.scene_validation_error(),
         Some(&SceneValidationError::MaterialOutOfRange {
             primitive: 0,
-            material: 2,
-            appearance_material_count: 0,
+            material: 1,
+            appearance_material_count: 1,
         })
     );
-    assert_eq!(failure.last_completed().phase(), ImportPhase::DraftBuilt);
+    assert_eq!(
+        failure.last_completed().phase(),
+        ImportPhase::SelectionCompleted
+    );
     assert_requested_failure(&failure);
 }
 
@@ -999,7 +1004,7 @@ fn geometry_instance_owner_is_rejected_by_its_writer() {
 }
 
 #[test]
-fn geometry_instance_mesh_relation_is_not_masked_by_deformation_preparation() {
+fn geometry_instance_mesh_is_rejected_by_its_writer() {
     let failure = failure(Input::InvalidInstanceMesh);
     assert_eq!(
         failure.scene_validation_error(),
@@ -1009,6 +1014,9 @@ fn geometry_instance_mesh_relation_is_not_masked_by_deformation_preparation() {
             logical_mesh_count: 1,
         })
     );
-    assert_eq!(failure.last_completed().phase(), ImportPhase::DraftBuilt);
+    assert_eq!(
+        failure.last_completed().phase(),
+        ImportPhase::SelectionCompleted
+    );
     assert_requested_failure(&failure);
 }

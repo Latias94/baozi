@@ -337,7 +337,7 @@ impl DeformationStorage {
                         .into());
                         }
                         let attributes = source.attributes();
-                        // Geometry relations run first. Sorted built-ins have a bounded prefix:
+                        // Geometry writes sorted attributes. Built-ins have a bounded prefix:
                         // Position, plus Vertex/Corner Normal and Tangent, independent of UV/customs.
                         let mut base_fields = [false; 3];
                         for attribute in attributes.iter().take(5) {

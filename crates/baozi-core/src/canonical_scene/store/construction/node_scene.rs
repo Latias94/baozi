@@ -94,8 +94,6 @@ where
     Materialization(#[source] E),
     #[error("Scene relation workspace exceeds the configured limit")]
     SceneRelations(#[source] SceneAuthoringAggregateError),
-    #[error("geometry relations rejected the actual Scene tables")]
-    GeometryRelations(#[source] super::super::production::GeometryAuthoringSemanticError),
     #[error("appearance relations rejected the actual Scene tables")]
     AppearanceRelations(#[source] super::super::production::AppearanceAuthoringSemanticError),
     #[error("animation relations rejected the actual Scene tables")]
@@ -123,9 +121,7 @@ where
             Self::AppearanceAuthoring(_) | Self::AppearanceRelations(_) => {
                 NODE_SCENE_APPEARANCE_AUTHORING_REJECTION_CODE
             }
-            Self::GeometryAuthoring(_) | Self::GeometryRelations(_) => {
-                NODE_SCENE_GEOMETRY_AUTHORING_REJECTION_CODE
-            }
+            Self::GeometryAuthoring(_) => NODE_SCENE_GEOMETRY_AUTHORING_REJECTION_CODE,
             Self::DeformationAuthoring(_) | Self::DeformationRelations(_) => {
                 NODE_SCENE_DEFORMATION_AUTHORING_REJECTION_CODE
             }

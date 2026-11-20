@@ -132,7 +132,6 @@ fn rounded_f32_faces_reject_reversal_and_collapse_without_changing_source() {
                     };
                     let source =
                         precision_fixture(payload, topology, indexed.then_some(&[2, 0, 1][..]));
-                    assert_relations(&source);
                     let facts = geometry_facts(&source);
                     assert!(
                         matches!(
@@ -200,7 +199,6 @@ fn rounded_orientation_error_names_the_later_face_in_each_surface_topology() {
             );
             source
         });
-        assert_relations(&source);
         let facts = geometry_facts(&source);
         assert!(matches!(
             GeometrySpacePlan::try_new(
@@ -274,7 +272,6 @@ fn same_f32_skinny_triangle_accepts_exact_scaling_without_changing_normals_or_in
         output.primitives()[0].attributes()[1].payload.as_ref(),
         facts.primitives()[0].attributes()[1].payload.as_ref(),
     ));
-    assert_relations(&output);
 }
 
 #[test]
@@ -302,7 +299,6 @@ fn same_geometry_retained_as_f64_can_convert_to_centimeters() {
         1.8310546875
     );
     assert_eq!(output.primitives()[0].indices(), Some(&[2, 0, 1][..]));
-    assert_relations(&output);
 }
 
 #[test]
@@ -349,7 +345,6 @@ fn zero_face_strips_and_fans_preserve_corner_streams_during_conversion() {
                         );
                         source
                     });
-                assert_relations(&source);
                 for conversion in [reflected(), winding_only()] {
                     let plan =
                         GeometrySpacePlan::try_new(&source, conversion, &mut Control::default())
@@ -376,7 +371,6 @@ fn zero_face_strips_and_fans_preserve_corner_streams_during_conversion() {
                     output.primitives()[0].attributes()[1].payload.as_ref(),
                     facts.primitives()[0].attributes()[1].payload.as_ref()
                 ));
-                assert_relations(&output);
             }
         }
     }

@@ -1,4 +1,4 @@
-//! Typed geometry authoring failures shared by checked construction and relations.
+//! Typed failures from checked geometry construction.
 
 use std::error::Error;
 

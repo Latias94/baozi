@@ -309,6 +309,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
         self,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
         authored_node_count: usize,
+        appearance_material_count: u32,
     ) -> Result<GeometryStorage, StoreOutputStorageBuildError<GeometryConstructionRejection<E>, D>>
     where
         O: OperationOwner,
@@ -321,8 +322,13 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
             .map_err(StoreRuntimeError::Plan)?;
         storage.build_inline(plans, 0, |storage| {
             storage.execution().charge_semantic_bytes(self.name_bytes)?;
-            self.build(plans, authored_node_count, storage)
-                .map_err(map_geometry_build)
+            self.build(
+                plans,
+                authored_node_count,
+                appearance_material_count,
+                storage,
+            )
+            .map_err(map_geometry_build)
         })
     }
 
@@ -331,6 +337,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
         mut self,
         plans: [CapacityPlan; 4],
         authored_node_count: usize,
+        appearance_material_count: u32,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     ) -> GeometryConstructionResult<(GeometryStorage, u64), StoreRuntimeError<D>, E>
     where
@@ -484,6 +491,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                 .build_inline([field_plans[0][0]], 0, |storage| {
                     self.build_primitive(
                         primitive_index,
+                        appearance_material_count,
                         range.clone(),
                         shape,
                         secondary_start,
@@ -586,6 +594,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
             })
             .map_err(StoreRuntimeError::from)
             .map_err(TypedStorageBuildError::Control)??;
+        let logical_mesh_count = directory.logical_meshes.len();
         for (index, instance) in self.input.mesh_instances().iter().copied().enumerate() {
             ensure_room(&directory.mesh_instances, plans[INSTANCES])?;
             storage
@@ -597,9 +606,17 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                             owner: instance.owner().index(),
                             node_count: authored_node_count,
                         })?;
+                    let logical_mesh = instance.logical_mesh().index();
+                    if logical_mesh as usize >= logical_mesh_count {
+                        return Err(GeometryAuthoringSemanticError::InstanceMeshOutOfRange {
+                            instance: index,
+                            logical_mesh,
+                            logical_mesh_count,
+                        });
+                    }
                     directory.mesh_instances.push(StoredMeshInstance {
                         owner_node: StoredNodeIndex(owner),
-                        logical_mesh: StoredLogicalMeshIndex(instance.logical_mesh().index()),
+                        logical_mesh: StoredLogicalMeshIndex(logical_mesh),
                     });
                     Ok::<_, GeometryAuthoringSemanticError>(())
                 })
@@ -628,6 +645,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
     fn build_primitive<O, PP, U, D>(
         &mut self,
         primitive_index: usize,
+        appearance_material_count: u32,
         range: std::ops::Range<usize>,
         shape: PrimitiveShape,
         secondary_start: usize,
@@ -710,13 +728,24 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                         }
                         .into());
                     }
+                    let material = primitive.material_assignment().map(|id| id.index());
+                    if let Some(material) = material.effective()
+                        && material >= appearance_material_count
+                    {
+                        return Err(GeometryAuthoringSemanticError::MaterialOutOfRange {
+                            primitive: primitive_index,
+                            material,
+                            appearance_material_count,
+                        }
+                        .into());
+                    }
                     Ok(StoredPrimitive::new(
                         StoredPrimitiveView {
                             topology: shape.topology,
                             vertex_count: shape.vertex_count,
                             corner_count: shape.corner_count,
                             face_count: shape.face_count,
-                            material: primitive.material_assignment().map(|id| id.index()),
+                            material,
                         },
                         topology,
                         state.position,

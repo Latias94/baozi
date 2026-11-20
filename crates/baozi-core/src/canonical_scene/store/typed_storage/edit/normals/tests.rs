@@ -12,8 +12,6 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation, generated_f32,
     generated_f64, geometry_facts,
 };
-use crate::canonical_scene::store::typed_storage::tests::relation_appearance;
-use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{
     StoredAttribute, StoredAttributePayload as Payload, StoredAttributeSemantic as Semantic,
     StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance, StoredNodeIndex,
@@ -52,12 +50,6 @@ impl TypedStorageBuildControl for Control {
     ) -> Result<R, Self::Error> {
         self.completed += u64::from(bytes);
         Ok(action())
-    }
-}
-impl TypedStorageValidationControl for Control {
-    type Error = std::convert::Infallible;
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
-        TypedStorageBuildControl::run_unit(self, action).map(Some)
     }
 }
 
@@ -390,10 +382,6 @@ fn removing_tangents_compacts_primary_text_and_preserves_secondary_name_owners()
     let secondary_owner = std::ptr::from_ref(secondary) as usize;
     let secondary_names_owner =
         std::ptr::from_ref(secondary.names_owner().unwrap().as_ref()) as usize;
-    assert_eq!(
-        source.validate_relations(&mut Control::default(), &relation_appearance(2)),
-        Ok(Ok(true))
-    );
     let mut operation = fixture_operation();
     let mut edit = SceneGeometryReplacement::new(target(1));
     edit.normals = Some(generated_f32(&mut operation, NORMALS.to_vec()));
@@ -477,10 +465,6 @@ fn removing_tangents_compacts_primary_text_and_preserves_secondary_name_owners()
         Some("shared mesh")
     );
     assert_eq!(
-        output.validate_relations(&mut Control::default(), &relation_appearance(2)),
-        Ok(Ok(true))
-    );
-    assert_eq!(
         &source.primitives()[1].attribute(tangent_local).unwrap().1[..basis.len()],
         basis.as_bytes()
     );
@@ -562,10 +546,6 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     let retained_attribute = 2;
     let right_attribute_count = data.primitives[2].attributes().len();
     let source = fixtures.finish(data);
-    assert_eq!(
-        source.validate_relations(&mut Control::default(), &relation_appearance(2)),
-        Ok(Ok(true))
-    );
     let mut operation = fixture_operation();
     let mut edit = SceneGeometryReplacement::new(target(1));
     edit.normals = Some(generated_f32(&mut operation, NORMALS.to_vec()));
@@ -669,15 +649,6 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
         values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
         retained_values.map(f32::to_bits)
     );
-    let mut validation = Control::default();
-    assert_eq!(
-        output.validate_relations(&mut validation, &relation_appearance(2)),
-        Ok(Ok(true))
-    );
-    assert_eq!(
-        validation.completed,
-        (output.primitives().len() + output.mesh_instances().len()) as u64
-    );
 }
 
 #[test]
@@ -687,10 +658,6 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
             let mut fixtures = GeometryFixtures::new();
             let data = geometry(&mut fixtures, normal, tangent);
             let source = fixtures.finish(data);
-            assert_eq!(
-                source.validate_relations(&mut Control::default(), &relation_appearance(2)),
-                Ok(Ok(true))
-            );
             let mut operation = fixture_operation();
             let mut edit = SceneGeometryReplacement::new(target(1));
             let candidate = generated_f32(&mut operation, NORMALS.to_vec());
@@ -758,15 +725,6 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                     .collect::<Vec<_>>()
             );
             assert_eq!(output_attribute_count, output.attribute_count());
-            let mut validation = Control::default();
-            assert_eq!(
-                output.validate_relations(&mut validation, &relation_appearance(2)),
-                Ok(Ok(true))
-            );
-            assert_eq!(
-                validation.completed,
-                (output.primitives().len() + output.mesh_instances().len()) as u64
-            );
             assert_eq!(output.names(), source.names());
             assert_eq!(
                 output.primitives()[1].primary().names().len(),
@@ -1067,10 +1025,6 @@ fn generated_f64_normals_have_independent_fields_and_preserve_candidate_bits() {
         let source = source_facts;
         let output = &output;
         assert_eq!(
-            output.validate_relations(&mut Control::default(), &relation_appearance(2)),
-            Ok(Ok(true))
-        );
-        assert_eq!(
             output.primitives()[1].attributes()[normal_row].domain,
             AttributeDomain::Corner
         );
@@ -1218,10 +1172,6 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
             });
         });
         let source = fixtures.finish(data);
-        assert_eq!(
-            source.validate_relations(&mut Control::default(), &relation_appearance(2)),
-            Ok(Ok(true))
-        );
         let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target(1));
         edit.normals = Some(generated_f32(&mut operation, NORMALS.to_vec()));
@@ -1259,10 +1209,6 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
                 .payload
                 .as_ref()
         ));
-        assert_eq!(
-            output.validate_relations(&mut Control::default(), &relation_appearance(2)),
-            Ok(Ok(true))
-        );
         drop(source);
         let Payload::SparseF64 {
             indices,
@@ -1343,15 +1289,6 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
         output.primitives()[1].attributes()[2].payload.as_ref(),
         source.primitives()[1].attributes()[2].payload.as_ref()
     ));
-    let mut validation = Control::default();
-    assert_eq!(
-        output.validate_relations(&mut validation, &relation_appearance(2)),
-        Ok(Ok(true))
-    );
-    assert_eq!(
-        validation.completed,
-        (output.primitives().len() + output.mesh_instances().len()) as u64
-    );
 }
 
 #[test]

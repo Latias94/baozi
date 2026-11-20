@@ -19,7 +19,6 @@ use crate::canonical_scene::store::validation::{SceneRelationFailure, validate_s
 use super::super::SceneConstructionStartError;
 #[cfg(test)]
 use super::NodeSceneBuildFaults;
-use super::geometry::retain_geometry;
 use super::{NodeSceneConstructionRejection, SceneCandidate};
 mod common;
 pub use common::{
@@ -108,7 +107,6 @@ where
                 NodeSceneConstructionRejection::CentralValidation
                     | NodeSceneConstructionRejection::CentralValidationInterrupted(_)
                     | NodeSceneConstructionRejection::AppearanceRelations(_)
-                    | NodeSceneConstructionRejection::GeometryRelations(_)
                     | NodeSceneConstructionRejection::AnimationRelations(_)
                     | NodeSceneConstructionRejection::DeformationRelations(_)
                     | NodeSceneConstructionRejection::SpatialRelations(_)
@@ -321,7 +319,12 @@ impl<'common, 'geometry, 'source, E: Copy> NodeSceneConstruction<'common, 'geome
             let geometry_facts = geometry_metrics(&geometry);
             let remaining = remaining_limits_after(geometry_facts, head.remaining)
                 .map_err(NodeSceneConstructionRejection::Aggregate)?;
-            let geometry = retain_geometry(storage, geometry, head.nodes.authored_node_count())
+            let geometry = geometry
+                .retain(
+                    storage,
+                    head.nodes.authored_node_count(),
+                    head.appearance_material_count(),
+                )
                 .map_err(|cause| match cause {
                     StoreOutputStorageBuildError::Runtime(cause) => {
                         NodeSceneConstructionRejection::Materialization(cause).into()
@@ -376,9 +379,6 @@ where
         }
         SceneRelationFailure::Appearance(cause) => {
             NodeSceneConstructionRejection::AppearanceRelations(cause.into_authoring()).into()
-        }
-        SceneRelationFailure::Geometry(cause) => {
-            NodeSceneConstructionRejection::GeometryRelations(cause).into()
         }
         SceneRelationFailure::Deformation(cause) => match cause.into_authoring() {
             Some(cause) => NodeSceneConstructionRejection::DeformationRelations(cause).into(),

@@ -113,6 +113,11 @@ where
 }
 
 impl<'input> SceneHead<'input> {
+    pub(super) fn appearance_material_count(&self) -> u32 {
+        // The appearance storage plan fits every row count in u32.
+        self.appearance.rows.materials.len() as u32
+    }
+
     /// Builds spatial and final authored-order nodes without a retained graph compiler.
     pub fn build<O, PP, U, D>(
         execution: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,

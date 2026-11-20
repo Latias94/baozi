@@ -75,13 +75,15 @@ fn measure<'rows, 'input>(
 fn build_geometry(
     input: GeometryAuthoringBatch<'_, '_>,
     authored_node_count: usize,
+    appearance_material_count: u32,
 ) -> GeometryStorage {
     let construction = measure(input);
     let mut operation = fixture_operation();
     let storage = operation
         .with_output_execution(|execution| {
-            execution
-                .with_output_storage(|storage| construction.retain(storage, authored_node_count))
+            execution.with_output_storage(|storage| {
+                construction.retain(storage, authored_node_count, appearance_material_count)
+            })
         })
         .unwrap();
     finish_output(operation, storage)
@@ -102,7 +104,8 @@ fn reject_geometry(
     };
     let mut operation = fixture_operation();
     match operation.with_output_execution(|execution| {
-        execution.with_output_storage(|storage| construction.retain(storage, authored_node_count))
+        execution
+            .with_output_storage(|storage| construction.retain(storage, authored_node_count, 0))
     }) {
         Err(StoreOutputStorageBuildError::Rejected(GeometryConstructionRejection::Semantic(
             error,
@@ -805,7 +808,7 @@ fn empty_geometry_allocates_no_backing_and_has_no_measurement_scratch() {
         storage = Some(
             operation
                 .with_output_execution(|execution| {
-                    execution.with_output_storage(|storage| construction.retain(storage, 0))
+                    execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
                 })
                 .unwrap(),
         );
@@ -850,7 +853,7 @@ fn measure_counts_only_descriptor_lengths_and_write_checks_original_float_values
     assert!(matches!(
         operation
             .with_output_execution(|execution| execution
-                .with_output_storage(|storage| construction.retain(storage, 0))),
+                .with_output_storage(|storage| construction.retain(storage, 0, 0))),
         Err(StoreOutputStorageBuildError::Rejected(
             GeometryConstructionRejection::Semantic(
                 GeometryAuthoringSemanticError::NonFiniteAttributeValue {
@@ -911,6 +914,7 @@ fn obj_projection_retains_shared_vertices_and_exact_field_and_corner_values() {
     let retained = build_geometry(
         GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
         3,
+        0,
     );
     let storage = &retained;
     let primitive = &storage.primitives()[0];
@@ -1086,7 +1090,7 @@ fn present_empty_projection_qualifies_every_source_scalar_and_retains_no_scalars
         .with_output_execution(|execution| {
             let before = execution.consumed_work()?;
             let storage =
-                execution.with_output_storage(|storage| construction.retain(storage, 0))?;
+                execution.with_output_storage(|storage| construction.retain(storage, 0, 0))?;
             Ok::<
                 _,
                 StoreOutputStorageBuildError<GeometryConstructionRejection<Infallible>, Dimension>,
@@ -1168,7 +1172,7 @@ fn capacity_limits_cover_names_and_complete_projection() {
     let mut operation = fixture_operation();
     let storage = operation
         .with_output_execution(|execution| {
-            execution.with_output_storage(|storage| construction.retain(storage, 0))
+            execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
         })
         .unwrap();
     let storage = finish_output(operation, storage);
@@ -1282,6 +1286,7 @@ fn absent_and_present_empty_indices_keep_different_draw_cardinalities() {
     let retained = build_geometry(
         GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         0,
+        0,
     );
     let storage = &retained;
     assert!(storage.primitives()[0].indices().is_none());
@@ -1292,34 +1297,44 @@ fn absent_and_present_empty_indices_keep_different_draw_cardinalities() {
 }
 
 #[test]
-fn direct_node_owners_keep_original_producer_ids_and_defer_destination_relations() {
-    let instances = [
-        GeometryMeshInstanceAuthoring::new(NodeLocalId::new(1), LogicalMeshLocalId::new(99)),
-        GeometryMeshInstanceAuthoring::new(NodeLocalId::new(0), LogicalMeshLocalId::new(0)),
-    ];
-    let retained = build_geometry(
-        GeometryAuthoringBatch::new(&[], &[], &mut [], &instances),
-        2,
-    );
-    let storage = &retained;
-    assert_eq!(storage.mesh_instances()[0].owner_node.0, 2);
-    assert_eq!(storage.mesh_instances()[1].owner_node.0, 1);
-    assert_eq!(storage.mesh_instances()[0].logical_mesh.0, 99);
-    let mut operation = fixture_operation();
-    assert!(matches!(
-        operation.with_output_execution(|execution| execution.with_output_storage(|storage| {
-            measure(GeometryAuthoringBatch::new(&[], &[], &mut [], &instances)).retain(storage, 1)
-        })),
-        Err(StoreOutputStorageBuildError::Rejected(
-            GeometryConstructionRejection::Semantic(
-                GeometryAuthoringSemanticError::InstanceOwnerOutOfRange {
-                    instance: 0,
-                    owner: 1,
-                    node_count: 1,
-                }
-            )
-        ))
-    ));
+fn direct_mesh_instances_check_actual_meshes_after_their_node_owner() {
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 0),
+    )];
+    for (owner, expected) in [
+        (
+            1,
+            GeometryAuthoringSemanticError::InstanceMeshOutOfRange {
+                instance: 1,
+                logical_mesh: 1,
+                logical_mesh_count: 1,
+            },
+        ),
+        (
+            2,
+            GeometryAuthoringSemanticError::InstanceOwnerOutOfRange {
+                instance: 1,
+                owner: 2,
+                node_count: 2,
+            },
+        ),
+    ] {
+        let instances = [
+            GeometryMeshInstanceAuthoring::new(NodeLocalId::new(0), LogicalMeshLocalId::new(0)),
+            GeometryMeshInstanceAuthoring::new(NodeLocalId::new(owner), LogicalMeshLocalId::new(1)),
+        ];
+        assert_eq!(
+            reject_geometry(
+                GeometryAuthoringBatch::new(&meshes, &primitives, &mut [], &instances),
+                2,
+            ),
+            expected,
+        );
+    }
 }
 
 #[test]
@@ -1540,6 +1555,7 @@ fn polygon_sum_must_match_the_draw_before_a_primitive_is_attached() {
     let retained = build_geometry(
         GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         0,
+        0,
     );
     let storage = &retained;
     assert_eq!(storage.primitives()[0].face_count, 1);
@@ -1550,10 +1566,16 @@ fn polygon_sum_must_match_the_draw_before_a_primitive_is_attached() {
 fn material_assignment_presence_and_origin_tags_survive_checked_writing() {
     use crate::canonical_scene::store::production::input::appearance::MaterialLocalId;
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-    for assignment in [
-        crate::MaterialAssignment::Unspecified,
-        crate::MaterialAssignment::Authored(MaterialLocalId::new(u32::MAX)),
-        crate::MaterialAssignment::ImplicitDefault(MaterialLocalId::new(u32::MAX)),
+    for (assignment, material_count) in [
+        (crate::MaterialAssignment::Unspecified, 0),
+        (
+            crate::MaterialAssignment::Authored(MaterialLocalId::new(0)),
+            1,
+        ),
+        (
+            crate::MaterialAssignment::ImplicitDefault(MaterialLocalId::new(1)),
+            2,
+        ),
     ] {
         let primitives = [GeometryPrimitiveAuthoring::new(
             GeometryTopologyAuthoring::Points,
@@ -1564,6 +1586,7 @@ fn material_assignment_presence_and_origin_tags_survive_checked_writing() {
         let retained = build_geometry(
             GeometryAuthoringBatch::new(&meshes, &primitives, &mut [], &[]),
             0,
+            material_count,
         );
         let storage = &retained;
         assert_eq!(
@@ -1602,7 +1625,7 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
         .with_output_execution(|execution| {
             let before = execution.consumed_work()?;
             let storage =
-                execution.with_output_storage(|storage| construction.retain(storage, 0))?;
+                execution.with_output_storage(|storage| construction.retain(storage, 0, 0))?;
             Ok::<
                 _,
                 StoreOutputStorageBuildError<GeometryConstructionRejection<Infallible>, Dimension>,
@@ -1638,7 +1661,7 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
                     &mut attributes,
                     &[],
                 ))
-                .retain(storage, 0)
+                .retain(storage, 0, 0)
             });
             completed = execution.consumed_work()?;
             result

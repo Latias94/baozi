@@ -145,7 +145,7 @@ fn explicit_references_alias_numeric_payloads_across_unique_attribute_blocks() {
             .unwrap();
             assert_eq!(construction.semantic_cell_count(), 8 * 66);
             assert!(reads.borrow().is_empty());
-            execution.with_output_storage(|storage| construction.retain(storage, 0))
+            execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
         })
         .unwrap();
     let geometry = finish_output(operation, geometry);
@@ -273,7 +273,7 @@ fn completion_prefix_uses_scratch_only_for_explicit_references_and_drops_before_
                     &mut ScopedAuthoringControl::new(execution),
                 )
                 .unwrap();
-                execution.with_output_storage(|storage| construction.retain(storage, 0))
+                execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
             })
             .unwrap();
         operation
@@ -351,7 +351,7 @@ fn completion_prefix_scratch_denial_precedes_every_numeric_source_callback() {
                 &mut ScopedAuthoringControl::new(execution),
             )
             .unwrap();
-            execution.with_output_storage(|storage| construction.retain(storage, 0))
+            execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
         });
         assert!(matches!(
             rejected,
@@ -453,7 +453,7 @@ fn cancellation_after_completed_aliases_releases_partial_geometry_and_prefix_sto
                 &mut ScopedAuthoringControl::new(execution),
             )
             .unwrap();
-            execution.with_output_storage(|storage| construction.retain(storage, 0))
+            execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
         });
         assert!(matches!(
             rejected,
@@ -532,7 +532,7 @@ fn instance_owners_use_checked_direct_node_rows_and_original_error_coordinates()
             )
             .unwrap();
             execution
-                .with_output_storage(|storage| construction.retain(storage, authored_node_count))
+                .with_output_storage(|storage| construction.retain(storage, authored_node_count, 0))
         });
         if let Some(stored) = expected {
             let geometry = finish_output(operation, result.unwrap());
@@ -599,7 +599,7 @@ fn attribute_source_reference_is_checked_before_reading_numeric_values() {
                 &mut ScopedAuthoringControl::new(execution),
             )
             .unwrap();
-            execution.with_output_storage(|storage| construction.retain(storage, 0))
+            execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
         });
         if source_index == 0 {
             let geometry = result.unwrap();
@@ -676,7 +676,7 @@ fn fresh_primitive_owners_keep_names_and_descriptors_local() {
             )
             .unwrap();
             let geometry =
-                execution.with_output_storage(|storage| construction.retain(storage, 0))?;
+                execution.with_output_storage(|storage| construction.retain(storage, 0, 0))?;
             Ok::<_, StoreOutputStorageBuildError<GeometryConstructionRejection<Infallible>, _>>(
                 geometry,
             )
@@ -1100,7 +1100,7 @@ fn retained_topology_distinguishes_absent_streams_from_present_empty_streams() {
                     &mut ScopedAuthoringControl::new(execution),
                 )
                 .unwrap();
-                execution.with_output_storage(|storage| construction.retain(storage, 0))
+                execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
             })
             .unwrap();
         let geometry = finish_output(operation, geometry);
@@ -1169,7 +1169,7 @@ fn primitive_order_rejection_releases_the_root_and_previous_primitive_fields() {
                 &mut ScopedAuthoringControl::new(execution),
             )
             .unwrap();
-            execution.with_output_storage(|storage| construction.retain(storage, 0))
+            execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
         });
         if indices[2] == 3 {
             assert!(matches!(
@@ -1554,7 +1554,7 @@ fn owned_dense_backing_keeps_capacity_bits_and_shared_lengths_after_consumption(
                         &mut ScopedAuthoringControl::new(execution),
                     )
                     .unwrap();
-                    execution.with_output_storage(|storage| construction.retain(storage, 0))
+                    execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
                 })
                 .unwrap();
             let geometry = finish_output(operation, output);
@@ -1802,7 +1802,7 @@ fn zero_capacity_owned_fields_need_no_fabricated_reservation() {
                     &mut ScopedAuthoringControl::new(execution),
                 )
                 .unwrap();
-                execution.with_output_storage(|storage| construction.retain(storage, 0))
+                execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
             })
             .unwrap();
         let geometry = finish_output(operation, output);

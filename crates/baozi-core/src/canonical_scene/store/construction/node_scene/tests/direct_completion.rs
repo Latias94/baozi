@@ -643,7 +643,7 @@ fn consumed_owned_definition_reports_its_actual_attribute_coordinate() {
 }
 
 #[test]
-fn owned_geometry_keeps_final_material_relation_coordinates_and_draft_state() {
+fn owned_geometry_rejects_the_implicit_material_at_its_primitive_writer() {
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
     let primitives = [
         GeometryPrimitiveAuthoring::new(
@@ -655,7 +655,7 @@ fn owned_geometry_keeps_final_material_relation_coordinates_and_draft_state() {
         GeometryPrimitiveAuthoring::new(
             GeometryTopologyAuthoring::Points,
             Presence::Absent,
-            crate::MaterialAssignment::Authored(
+            crate::MaterialAssignment::ImplicitDefault(
                 crate::canonical_scene::store::production::MaterialLocalId::new(7),
             ),
             AuthoringRange::new(1, 1),
@@ -675,15 +675,27 @@ fn owned_geometry_keeps_final_material_relation_coordinates_and_draft_state() {
             GeometryAttributeLocalId::new(0),
         ),
     ];
-    let mut operation = operation(OperationControl::default());
+    let validation_events = Arc::new(AtomicU64::new(0));
+    let observed = Arc::clone(&validation_events);
+    let control = OperationControl::default().with_progress_observer(
+        move |event: ProgressEvent<SceneConstructionPhase, SceneConstructionUnit>| {
+            if event.phase() == SceneConstructionPhase::Validation {
+                observed.fetch_add(1, Ordering::Relaxed);
+            }
+            ProgressDecision::Continue
+        },
+    );
+    let mut operation = operation(control);
     let rejection = materialize_geometry(
         &mut operation,
         single_trs_batch(),
         GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
     )
     .err()
-    .expect("the final material target must be checked after the owned write");
-    assert!(rejection.is_draft_built());
+    .expect("the primitive writer must reject the missing implicit material");
+    assert_eq!(validation_events.load(Ordering::Relaxed), 0);
+    assert!(rejection.is_authoring_rejection());
+    assert!(!rejection.is_draft_built());
     assert_eq!(
         rejection.scene_validation_error(),
         Some(crate::SceneValidationError::MaterialOutOfRange {
@@ -699,10 +711,15 @@ fn owned_geometry_keeps_final_material_relation_coordinates_and_draft_state() {
             None,
             Some(rejection.stable_code()),
             final_progress(),
-            || panic!("a failed final relation cannot reserve a generation"),
+            || panic!("a rejected primitive cannot reserve a generation"),
         )
         .unwrap();
     assert!(completed.output.is_none());
+    assert!(matches!(
+        completed.terminal_cause,
+        StoreTerminalCause::Failure(cause)
+            if cause.class() == StorePreparationFailureClass::Requested
+    ));
 }
 
 #[test]

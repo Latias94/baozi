@@ -98,7 +98,7 @@ fn retain_geometry(
             )
             .unwrap();
             execution
-                .with_output_storage(|storage| construction.retain(storage, authored_node_count))
+                .with_output_storage(|storage| construction.retain(storage, authored_node_count, 0))
         })
         .unwrap();
     finish_output(operation, geometry)

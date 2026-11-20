@@ -31,8 +31,9 @@ where
         Rejection::NodeAuthoring(NodeAuthoringFailure::Semantic(cause)) => {
             node_validation_error(cause)
         }
-        Rejection::GeometryAuthoring(GeometryAuthoringFailure::Semantic(cause))
-        | Rejection::GeometryRelations(cause) => geometry_validation_error(cause),
+        Rejection::GeometryAuthoring(GeometryAuthoringFailure::Semantic(cause)) => {
+            geometry_validation_error(cause)
+        }
         Rejection::AppearanceAuthoring(AppearanceAuthoringFailure::Semantic(cause))
         | Rejection::AppearanceRelations(cause) => appearance_validation_error(cause),
         Rejection::DeformationAuthoring(DeformationAuthoringFailure::Semantic(cause))

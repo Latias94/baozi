@@ -4,8 +4,6 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     finish_geometry_edit, fixture_operation, fixture_operation_with_work, geometry_facts,
 };
 use crate::canonical_scene::store::typed_storage::indices::PrimitiveFieldChanges;
-use crate::canonical_scene::store::typed_storage::tests::relation_appearance;
-use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{
     StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance, StoredNodeIndex,
     StoredPrimitiveView, TableRange, TextRange,
@@ -43,12 +41,6 @@ impl TypedStorageBuildControl for Control {
             self.step(|| ())?;
         }
         self.step(action)
-    }
-}
-impl TypedStorageValidationControl for Control {
-    type Error = u64;
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, u64> {
-        self.step(action).map(Some)
     }
 }
 
@@ -454,13 +446,7 @@ fn dense_f32_attribute(attribute: &StoredAttribute) -> &[f32] {
     };
     values
 }
-fn assert_relations(storage: &GeometryStorage) {
-    let mut control = Control::default();
-    assert_eq!(
-        storage.validate_relations(&mut control, &relation_appearance(0)),
-        Ok(Ok(true))
-    );
-}
+
 #[test]
 fn space_conversion_checks_remapped_indices_at_the_actual_write_boundary() {
     for vertex_count in [0, 3] {
@@ -579,7 +565,6 @@ fn default_only_integer_attributes_keep_exact_values_and_empty_explicit_fields()
         );
         source
     });
-    assert_relations(&source);
     let (output, source) = converted(source, winding_only());
     let StoredAttributePayload::SparseU32 {
         indices,
@@ -615,7 +600,6 @@ fn default_only_integer_attributes_keep_exact_values_and_empty_explicit_fields()
         &output.primitives()[0].field_backings()[2..],
         &source.primitives()[0].fields_backing[2..]
     );
-    assert_relations(&output);
 }
 
 #[test]
@@ -685,7 +669,6 @@ fn precision_contract_space_conversion_transports_f64_builtins_without_narrowing
                 .eq(expected.iter().map(|value| value.to_bits()))
         );
     }
-    assert_relations(&output);
 }
 
 #[test]
@@ -814,7 +797,6 @@ fn precision_contract_sparse_f64_conversion_remaps_explicit_values_and_transform
             .map(|value| value.to_bits())
             .eq([0.0_f64, 1.0, f64::from_bits(1)].map(f64::to_bits))
     );
-    assert_relations(&output);
 }
 
 #[test]
@@ -883,7 +865,6 @@ fn face_normals_convert_in_place_order_while_secondary_face_fields_share_their_b
             );
             source
         });
-        assert_relations(&source);
         let (output, source) = converted(source, reflected());
         let primitive = &output.primitives()[0];
         assert_eq!(primitive.primary().attributes().len(), 1);
@@ -919,7 +900,6 @@ fn face_normals_convert_in_place_order_while_secondary_face_fields_share_their_b
             }
             _ => panic!("expected original F64 face normal precision"),
         }
-        assert_relations(&output);
     }
 }
 
@@ -972,7 +952,6 @@ fn geometry_conversion_retains_each_tangent_declaration_and_its_schema_ranges() 
                 }
             })
         });
-        assert_relations(&source);
         let (output, source) = converted(source, conversion);
         assert_eq!(source.names(), output.names());
         let actual = &output.primitives()[0];
@@ -1021,7 +1000,6 @@ fn geometry_conversion_retains_each_tangent_declaration_and_its_schema_ranges() 
             };
             assert_eq!(name.get(names), Some("test:tail"));
         }
-        assert_relations(&output);
     }
 }
 
@@ -1029,10 +1007,8 @@ fn geometry_conversion_retains_each_tangent_declaration_and_its_schema_ranges() 
 fn indexed_and_nonindexed_reflection_preserve_vertex_identity_and_pair_all_corner_payloads() {
     for indexed in [true, false] {
         let source = triangles(indexed);
-        assert_relations(&source);
         let (output, source) = converted(source, reflected());
         let actual = &output;
-        assert_relations(actual);
         assert_eq!(
             actual.primitives()[0].vertex_count,
             if indexed { 4 } else { 6 }
@@ -1203,7 +1179,6 @@ fn mixed_primitives_keep_topology_and_attribute_payloads_independent_and_preserv
         });
         source
     });
-    assert_relations(&source);
     let (output, source) = converted(source, winding_only());
     let actual = &output;
     assert_eq!(actual.primitives()[0].indices(), Some(&[0, 2, 1][..]));
@@ -1258,7 +1233,6 @@ fn mixed_primitives_keep_topology_and_attribute_payloads_independent_and_preserv
         panic!()
     };
     assert_eq!(values, &[7, 13, 11]);
-    assert_relations(actual);
 }
 
 #[test]
@@ -1286,13 +1260,11 @@ fn reflection_with_opposite_target_winding_changes_tangent_w_without_corner_reor
         bits(dense_f32_attribute(&source.primitives()[0].attributes()[5]))
     );
     assert_eq!(&dense_f32(&output, 3)[..4], &[-2.0, 3.0, 5.0, -1.0]);
-    assert_relations(&output);
 }
 
 #[test]
 fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_and_scalar_bits() {
     let source = opaque();
-    assert_relations(&source);
     let (output, source) = converted(source, winding_only());
     let actual = &output;
     assert_eq!(actual.names(), source.names());
@@ -1410,7 +1382,6 @@ fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_a
     assert_eq!(indices, &[1, 4, 5]);
     assert_eq!(values, &[i32::MIN, i32::MAX, -7]);
     assert_eq!(default, &[-7]);
-    assert_relations(actual);
 }
 
 #[test]
@@ -1425,7 +1396,6 @@ fn no_flip_preserves_strip_fan_polygon_and_linear_topology_backings() {
         TopologyKind::LineLoop,
     ] {
         let source = topology_fixture(topology, false);
-        assert_relations(&source);
         let conversion = conversion(Handedness::Left, 0.5, FrontFaceWinding::Clockwise);
         let (output, source) = converted(source, conversion);
         let actual = &output;
@@ -1461,7 +1431,6 @@ fn no_flip_preserves_strip_fan_polygon_and_linear_topology_backings() {
                 .payload
                 .as_ref()
         ));
-        assert_relations(actual);
     }
 }
 
@@ -1480,8 +1449,9 @@ fn reverse_winding_rejects_nonempty_unsupported_topologies_but_accepts_empty_and
         );
         facts.assert_unchanged(&source);
         let source = topology_fixture(topology, true);
-        let (output, _source) = converted(source, reflected());
-        assert_relations(&output);
+        let (output, _) = converted(source, reflected());
+        assert_eq!(output.primitives()[0].topology, topology);
+        assert_eq!(output.primitives()[0].corner_count, 0);
     }
     for topology in [
         TopologyKind::Points,
@@ -1501,7 +1471,6 @@ fn reverse_winding_rejects_nonempty_unsupported_topologies_but_accepts_empty_and
                 .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
             source.primitives()[0].topology_backing,
         );
-        assert_relations(&output);
     }
 }
 
@@ -1562,7 +1531,6 @@ fn planning_rejects_actual_dense_or_sparse_numeric_errors() {
         );
         source
     });
-    assert_relations(&source);
     let facts = geometry_facts(&source);
     assert!(matches!(
         GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()),
@@ -1670,7 +1638,6 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
             .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
         facts.primitives()[0].topology_backing,
     );
-    assert_relations(&output);
 }
 
 #[test]
@@ -1749,7 +1716,6 @@ fn sparse_vertex_positions_scale_explicit_values_and_default_without_remapping_v
     assert_eq!(&**values, &[-10.0, 14.0, 22.0]);
     assert_eq!(&**default, &[-4.0, 6.0, 10.0]);
     assert_eq!(output.primitives()[0].indices(), Some(&[0, 2, 1][..]));
-    assert_relations(&output);
 }
 
 #[test]
@@ -1762,7 +1728,6 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
     assert!(output.logical_meshes().is_empty());
     assert!(output.mesh_instances().is_empty());
     assert!(output.names().is_empty());
-    assert_relations(&output);
     let source = fixture(|fixtures| {
         let mut source = empty();
         let mut attributes = Vec::new();
@@ -1811,7 +1776,6 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
     assert!(indices.is_empty());
     assert!(values.is_empty());
     assert_eq!(&**default, &[4.0, 6.0, 10.0]);
-    assert_relations(&output);
 }
 
 #[test]
@@ -1863,7 +1827,6 @@ fn complete_space_conversion_retains_dense_field_groups_and_original_rows() {
         assert_eq!(row.field_backings()[1], original.fields_backing[1]);
         assert_eq!(row.field_backings()[3], original.fields_backing[3]);
     }
-    assert_relations(&output);
 }
 
 #[test]
@@ -1963,7 +1926,6 @@ fn unit_only_conversion_shares_numeric_fields_and_preserves_topology_after_facts
             .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
         source.primitives()[0].topology_backing,
     );
-    assert_relations(actual);
     drop(source);
     assert_eq!(
         actual.logical_meshes()[0].name.unwrap().get(actual.names()),
@@ -1975,5 +1937,4 @@ fn unit_only_conversion_shares_numeric_fields_and_preserves_topology_after_facts
         actual.primitives()[0].indices(),
         Some(&[0, 1, 2, 2, 1, 3][..])
     );
-    assert_relations(actual);
 }

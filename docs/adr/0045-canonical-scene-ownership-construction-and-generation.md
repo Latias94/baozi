@@ -179,8 +179,10 @@ direct completion.
 Geometry lends attribute rows exclusively. A completed F32 scalar or triple field may move its
 original ordinary scratch backing through the final checked writer; the same ledger transfers
 its real capacity into the pending output root without a separate retained classification or
-second numerical allocation. A consumed defining row keeps its declaration, while explicit
-references share its already-built payload through the existing completion prefix. Unvisited
+second numerical allocation. The first transfer can establish the root under the same ledger
+lock. An unallocated empty field needs no root reservation. A consumed defining row keeps its
+declaration, while explicit references share its already-built payload through the existing
+completion prefix. Unvisited
 owned fields remain in caller-owned rows on failure and drop before direct completion. Fresh
 exclusive requests permit reuse of borrowed fields; owned definitions require replacement.
 Common-domain borrows, geometry-table loans and inner numerical sources have independent
@@ -492,9 +494,9 @@ selected reconstruction and bounded spatial tuple writes qualify the final-width
 their existing admitted action before initializing the contiguous F32/F64 pool. Only immutable
 slices escape that pool; neither a mutable slice nor an unchecked Vec conversion is available.
 The geometry writer also owns source ranges, coverage, attribute shape/schema, topology,
-sparse index order and primitive index bounds. The geometry writer resolves each instance's node
-against the built node table. Fresh geometry relation validation closes material and instance mesh
-targets against their destination tables. Selected preserves those columns at its writer and
+sparse index order and primitive index bounds. The primitive writer checks the effective material
+against the built appearance table. The instance writer checks both targets against the built node
+and logical mesh tables. Selected preserves those columns at its writer and
 leaves their target owners in the Scene. Space also preserves those columns,
 while checked writers qualify actual converted tuples and remapped indices. Other domains likewise qualify local
 values at their actual writers. Generated unit normals, tangent signs, exact
@@ -601,7 +603,7 @@ A normally
 returned rejection completes its actual
 attempt while retaining original primitive/corner or attribute/scalar/element coordinates. Work and
 polling follow the same operation's bounded action frontier; deleted preparation scans do not keep
-their historical counts. Fresh geometry, appearance and animation final relation work is
+their historical counts. Fresh appearance and animation final relation work is
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes, including receiving-owned profile metadata closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit

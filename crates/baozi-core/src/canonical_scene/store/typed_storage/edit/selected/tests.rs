@@ -7,8 +7,6 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     GeometryReplacementFixture as SceneGeometryReplacement, geometry_fixture_rows,
 };
 use crate::canonical_scene::store::typed_storage::indices::GeometryU32Pool;
-use crate::canonical_scene::store::typed_storage::tests::relation_appearance;
-use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{
     StoredLogicalMesh, StoredPrimitiveView, TableRange, TextRange,
 };
@@ -64,12 +62,6 @@ impl TypedStorageBuildControl for Control {
             TypedStorageBuildControl::run_unit(self, || ())?;
         }
         TypedStorageBuildControl::run_unit(self, action)
-    }
-}
-impl TypedStorageValidationControl for Control {
-    type Error = u64;
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
-        TypedStorageBuildControl::run_unit(self, action).map(Some)
     }
 }
 
@@ -193,18 +185,6 @@ fn retain(
         .unwrap();
     let output = fixtures::finish_output(operation, output);
     (output, work)
-}
-
-fn check_relations(output: &GeometryStorage) {
-    let mut validation = Control::default();
-    assert_eq!(
-        output.validate_relations(&mut validation, &relation_appearance(0),),
-        Ok(Ok(true))
-    );
-    assert_eq!(
-        validation.completed,
-        (output.primitives().len() + output.mesh_instances().len()) as u64
-    );
 }
 
 #[test]
@@ -438,7 +418,6 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
             expected.map(f64::to_bits)
         );
     }
-    check_relations(output);
     drop(retained);
 }
 
@@ -530,7 +509,6 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
         assert_eq!(source.primitives()[0].topology, TopologyKind::TriangleStrip);
         assert_eq!(source.primitives()[0].corner_count, 4);
         assert_eq!(source.primitives()[0].indices(), Some(&[3, 0, 2, 1][..]));
-        check_relations(output);
     }
 }
 
@@ -747,7 +725,6 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         let output = &retained;
         // Each change writes the Normal payload, descriptor, change and bulk row.
         assert_eq!(work, 4 * count as u64);
-        check_relations(output);
         if let Some(previous_work) = previous {
             assert!(work <= previous_work * 4);
             assert!(work >= previous_work * 4 - 16);
@@ -859,7 +836,6 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
             source.primitives()[0].attributes()[0].payload.as_ref(),
             output.primitives()[0].attributes()[0].payload.as_ref()
         ));
-        check_relations(output);
     }
 }
 
@@ -926,7 +902,6 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
                 output.primitives()[0].indices(),
                 Some(&[3, 0, 2, 0, 1, 2][..])
             );
-            check_relations(&output);
         }
         assert_eq!(source_facts.primitives()[0].vertex_count, 4);
         assert_eq!(
@@ -1157,7 +1132,6 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
                 std::ptr::from_ref(&output.primitives()[0]) as usize,
                 original.primitives_backing
             );
-            check_relations(&output);
             for (row, primitive) in output.primitives().iter().enumerate() {
                 let changed = row == prefix || row == prefix + 3;
                 assert_eq!(
@@ -1513,7 +1487,6 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         let source = source_facts;
         let output = &retained;
         // Changed field descriptors and Tangent payload; Position, three Normals, and UV keep actual aliases.
-        check_relations(output);
         let Payload::DenseF64(values) = output.primitives()[0]
             .attributes()
             .get(4)
@@ -1709,7 +1682,6 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         panic!()
     };
     assert_eq!(face, &[-9, -9]);
-    check_relations(output);
     drop(source);
     assert_eq!(output.primitives()[0].attributes()[2].element_count, 6);
     assert_eq!(values[0].to_bits(), (-0.0_f64).to_bits());
@@ -2012,7 +1984,6 @@ fn selected_tangent_changes_release_or_borrow_the_primary_text_as_one_block() {
             attribute.payload.as_ref(),
             facts.primitives()[0].attributes()[3].payload.as_ref(),
         ));
-        check_relations(&output);
         drop(facts);
         let Payload::DenseU32(values) = attribute.payload.as_ref() else {
             panic!("surviving custom payload changed");

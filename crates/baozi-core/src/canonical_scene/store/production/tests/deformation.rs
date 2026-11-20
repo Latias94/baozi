@@ -144,7 +144,7 @@ fn geometry(input: GeometryAuthoringBatch<'_, '_>) -> GeometryStorage {
     let mut operation = fixture_operation();
     let storage = operation
         .with_output_execution(|execution| {
-            execution.with_output_storage(|storage| construction.retain(storage, 1))
+            execution.with_output_storage(|storage| construction.retain(storage, 1, 0))
         })
         .unwrap();
     finish_output(operation, storage)
@@ -425,54 +425,6 @@ fn node_projection_errors_keep_original_local_ids_and_skin_joint_coordinates() {
             ),
         }
     }
-}
-
-#[test]
-fn unresolved_geometry_mesh_targets_do_not_skip_checked_instance_writes() {
-    let instances = [GeometryMeshInstanceAuthoring::new(
-        NodeLocalId::new(0),
-        LogicalMeshLocalId::new(0),
-    )];
-    let geometry = geometry(GeometryAuthoringBatch::new(&[], &[], &mut [], &instances));
-    let skins = [SkinAuthoring::new(
-        Presence::Absent,
-        &[],
-        &[],
-        Presence::Absent,
-        SkinMatrixSpaces::canonical(),
-    )];
-    let instances = [MeshInstanceDeformationAuthoring::new(
-        Presence::Present(SkinLocalId::new(0)),
-        Presence::Present(&[0.5]),
-    )];
-    let storage = write(
-        DeformationAuthoringBatch::new(&skins, &[], &[], &[], &instances),
-        &geometry,
-    );
-    assert_eq!(storage.mesh_instances[0].skin.unwrap().0, 0);
-    assert_eq!(storage.morph_weights, [0.5]);
-
-    let instances = [MeshInstanceDeformationAuthoring::new(
-        Presence::Present(SkinLocalId::new(0)),
-        Presence::Present(&[f32::NAN]),
-    )];
-    let construction = DeformationConstruction::measure(
-        DeformationAuthoringBatch::new(&skins, &[], &[], &[], &instances),
-        &geometry,
-        1,
-        SceneValidationLimits::default(),
-        &mut TestControl::default(),
-    )
-    .unwrap();
-    assert!(matches!(
-        construction.build(&mut WriteControl::default()),
-        Err(DeformationStorageBuildError::Semantic(
-            DeformationAuthoringSemanticError::NonFiniteInstanceMorphWeight {
-                instance: 0,
-                target: 0,
-            }
-        ))
-    ));
 }
 
 #[test]

@@ -12,8 +12,6 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation, generated_f32,
     generated_f64, geometry_facts,
 };
-use crate::canonical_scene::store::typed_storage::tests::relation_appearance;
-use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{
     StoredAttribute, StoredAttributePayload as Payload, StoredAttributeSemantic as Semantic,
     StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance, StoredNodeIndex,
@@ -55,12 +53,6 @@ impl TypedStorageBuildControl for Control {
     ) -> Result<R, Self::Error> {
         self.completed += u64::from(bytes);
         Ok(action())
-    }
-}
-impl TypedStorageValidationControl for Control {
-    type Error = std::convert::Infallible;
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
-        TypedStorageBuildControl::run_unit(self, action).map(Some)
     }
 }
 
@@ -320,10 +312,6 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         let mut fixtures = GeometryFixtures::new();
         let data = geometry(&mut fixtures, had_tangent);
         let source = fixtures.finish(data);
-        assert_eq!(
-            source.validate_relations(&mut Control::default(), &relation_appearance(0)),
-            Ok(Ok(true))
-        );
         let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target());
         let candidate = generated_f32(&mut operation, TANGENTS.to_vec());
@@ -413,15 +401,6 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         assert_eq!(
             &output_backings[2..],
             &source.primitives()[1].fields_backing[2..]
-        );
-        let mut validation = Control::default();
-        assert_eq!(
-            output.validate_relations(&mut validation, &relation_appearance(0)),
-            Ok(Ok(true))
-        );
-        assert_eq!(
-            validation.completed,
-            (output.primitives().len() + output.mesh_instances().len()) as u64
         );
         assert_eq!(
             output.primitives()[0].field_backings(),
@@ -658,10 +637,6 @@ fn generated_f64_tangents_have_independent_fields_and_preserve_candidate_bits() 
         let output = finish_geometry_edit(operation, source.data, output);
         let source = source_facts;
         let output = &output;
-        assert_eq!(
-            output.validate_relations(&mut Control::default(), &relation_appearance(0)),
-            Ok(Ok(true))
-        );
         let row = output.primitives()[1]
             .attributes()
             .get(tangent_row)
@@ -797,10 +772,6 @@ fn sparse_f64_is_shared_through_tangent_addition_and_replacement() {
             });
         });
         let source = fixtures.finish(data);
-        assert_eq!(
-            source.validate_relations(&mut Control::default(), &relation_appearance(0)),
-            Ok(Ok(true))
-        );
         let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target());
         edit.tangents = Some(generated_f32(&mut operation, TANGENTS.to_vec()));
@@ -837,10 +808,6 @@ fn sparse_f64_is_shared_through_tangent_addition_and_replacement() {
                 .payload
                 .as_ref()
         ));
-        assert_eq!(
-            output.validate_relations(&mut Control::default(), &relation_appearance(0)),
-            Ok(Ok(true))
-        );
         drop(source);
         let Payload::SparseF64 {
             indices,
