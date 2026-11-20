@@ -144,12 +144,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let asset = loaded.asset;
     drop(loaded.import_evidence);
+    let frame_policy = FramePolicy::MaterialNormalsOnly;
     let evaluation = evaluate(
         &asset,
         clip,
         SampleTime::Declared(time),
         EvaluationRequest {
-            frames: FramePolicy::FrozenWeightNormalsOnly,
+            frames: frame_policy,
             limits: EvaluationLimits::default(),
             cancellation: None,
         },
@@ -186,7 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     frame.report["asset_path"] = serde_json::json!(relative);
     frame.report["clip"] = serde_json::json!(clip);
     frame.report["declared_time"] = serde_json::json!(time);
-    frame.report["evaluation_frame_policy"] = serde_json::json!("FrozenWeightNormalsOnly");
+    frame.report["evaluation_frame_policy"] = serde_json::json!(format!("{frame_policy:?}"));
     frame.report["target"] = serde_json::json!(std::env::consts::ARCH);
     frame.report["os"] = serde_json::json!(std::env::consts::OS);
     frame.save(&output)?;

@@ -304,9 +304,11 @@ orthogonalized, and tangent W includes reflection parity. The approximation trea
 locally constant. A missing normal for a requested tangent, a singular map, a degenerate frame,
 or mixed element orientation fails the requested evaluation.
 
-`FrozenWeightNormalsOnly` explicitly requests normals/orientation without certifying unused authored
-tangents. The unchanged untextured AnimatedMorphCube needs this policy: one source tangent is
-parallel to its normal, so a full frame still returns `DegenerateTangent`. `TriangleUvDerivative`
+`FrozenWeightNormalsOnly` requests normals and orientation. The unchanged untextured
+AnimatedMorphCube needs this policy because one source tangent is parallel to its normal.
+`MaterialNormalsOnly` chooses the same normal calculation for lit draws and evaluates only
+orientation alongside positions for unlit draws. This supports mixed materials in one sample.
+`TriangleUvDerivative`
 also requests normals/orientation, rejects active nonzero tangent morph conflicts and leaves each
 binding's UV derivative frame to the separate [renderer consumer](../render-wgpu/README.md).
 No policy silently downgrades after a failure. RiggedSimple and Cube tests compare positions and

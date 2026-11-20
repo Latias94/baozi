@@ -6,9 +6,10 @@ use baozi::{
     SkinMatrixSpaces, TopologyKind, UvOrigin,
 };
 use baozi_asset_consumer::{
-    ApplicationAsset, DrawBuffer, EvaluatedAsset, EvaluationLimits, EvaluationRequest, FramePolicy,
-    Influences, Instance, Material, MorphStream, Node, Result, SampleTime, Skin, TangentBasis,
-    TangentConventions, TangentEncoding, Vertex, evaluate,
+    ApplicationAsset, DrawBuffer, EvaluatedAsset, EvaluationError, EvaluationLimits,
+    EvaluationRequest, FrameFailure, FramePolicy, Influences, Instance, Material, MorphStream,
+    Node, Result, SampleTime, Skin, TangentBasis, TangentConventions, TangentEncoding, Vertex,
+    evaluate,
 };
 use baozi_render_wgpu::{
     Control, Error,
@@ -189,6 +190,56 @@ fn large_joint_pivot_preserves_packed_triangle_area() -> Result<()> {
     )?;
     assert_eq!(plan.chunks().len(), 1);
     assert_chunk(&plan.chunks()[0], expected, [1.0, 0.0, 0.0, 1.0], 1);
+    drop(plan);
+
+    // The middle vertex has a positive determinant. Its Y/Z pivots fall below the inverse threshold.
+    for policy in [
+        FramePolicy::FrozenWeight,
+        FramePolicy::FrozenWeightNormalsOnly,
+        FramePolicy::TriangleUvDerivative,
+    ] {
+        let error = sample(&asset, policy).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<EvaluationError>(),
+            Some(EvaluationError::Frame {
+                instance: 0,
+                draw: 0,
+                vertex: 1,
+                reason: FrameFailure::SingularLinearMap,
+            })
+        ));
+    }
+    let unlit = sample(&asset, FramePolicy::MaterialNormalsOnly)?;
+    assert_eq!(unlit.draws[0].world_positions, expected);
+    assert!(unlit.draws[0].world_normals.is_none());
+    assert_eq!(
+        unlit.draws[0].world_orientations.as_deref(),
+        Some([1; 3].as_slice())
+    );
+    let plan = DevicePlan::prepare(
+        &asset,
+        &unlit,
+        &[],
+        DeviceLimits::default(),
+        Control::default(),
+    )?;
+    let [chunk] = plan.chunks() else {
+        panic!("expected one skinned chunk");
+    };
+    assert_eq!(chunk.orientation, 1);
+    assert_eq!(chunk.vertex_sources, [0, 1, 2]);
+    assert_eq!(f32::from_le_bytes(chunk.vertices[64..68].try_into()?), 0.5);
+    drop(plan);
+
+    // Instance-local skinned positions still require the placement inverse.
+    let mut placement = Mat4::IDENTITY;
+    placement.cols[2][2] = 2.0_f32.powi(-50);
+    asset.nodes[0].transform = AuthoredTransform::try_matrix(placement)?;
+    let error = sample(&asset, FramePolicy::MaterialNormalsOnly).unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<EvaluationError>(),
+        Some(EvaluationError::SingularInstanceTransform { instance: 0 })
+    ));
     Ok(())
 }
 
@@ -298,6 +349,31 @@ fn mixed_rigid_and_skinned_device_draws_keep_complete_positions_frames_and_rows(
         assert_eq!(rows.joints, [0, 1, 0, 1, 0, 1]);
         assert_eq!(rows.weights, [0.5; 6]);
     }
+    asset.materials[0].shading_model = ShadingModel::Unlit;
+    let unlit = sample(&asset, FramePolicy::MaterialNormalsOnly)?;
+    let plan = DevicePlan::prepare(
+        &asset,
+        &unlit,
+        &[],
+        DeviceLimits::default(),
+        Control::default(),
+    )?;
+    assert_eq!(plan.chunks().len(), 2);
+    // The skinned draw's blended palette has the opposite parity from the placement.
+    for (index, orientation) in [-1, 1].into_iter().enumerate() {
+        let draw = &unlit.draws[index];
+        assert_eq!(draw.positions, frozen.draws[index].positions);
+        assert_eq!(draw.world_positions, frozen.draws[index].world_positions);
+        assert!(draw.world_normals.is_none());
+        assert!(draw.world_tangents.is_none());
+        assert_eq!(
+            draw.world_orientations.as_deref(),
+            Some([orientation; 3].as_slice())
+        );
+        assert_eq!(plan.chunks()[index].orientation, orientation);
+    }
+    drop(plan);
+    asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     let duplicate_frames = [frames[0], frames[1], frames[0]];
     assert!(matches!(
         DevicePlan::prepare(

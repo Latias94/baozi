@@ -16,7 +16,7 @@ pub struct DrawFrames<'a> {
     pub orientations: &'a [i8],
 }
 
-/// Borrow the evaluator's explicit world frames without copying or evaluating them again.
+/// Borrow the evaluator's world normals and associated frame fields for draws with normals.
 pub fn evaluated_frames(evaluation: &EvaluatedAsset) -> Result<Vec<DrawFrames<'_>>> {
     let mut frames = vec_with_capacity(evaluation.draws.len())?;
     for draw in &evaluation.draws {
@@ -35,29 +35,10 @@ pub fn evaluated_frames(evaluation: &EvaluatedAsset) -> Result<Vec<DrawFrames<'_
     Ok(frames)
 }
 
-pub(crate) struct WorldFrame {
-    pub normal: [f64; 3],
-    pub tangent: Option<[f64; 4]>,
-    pub orientation: i8,
-}
-
 pub(crate) struct FrameTable<'a> {
-    normals: Option<&'a [[f64; 3]]>,
-    tangents: Option<&'a [[f64; 4]]>,
-    orientations: &'a [i8],
-}
-
-impl FrameTable<'_> {
-    pub(crate) fn at(&self, vertex: usize) -> WorldFrame {
-        WorldFrame {
-            normal: self.normals.map_or([0.0, 0.0, 1.0], |n| n[vertex]),
-            tangent: self.tangents.map(|t| t[vertex]),
-            orientation: self.orientations[vertex],
-        }
-    }
-    pub(crate) fn has_tangents(&self) -> bool {
-        self.tangents.is_some()
-    }
+    pub(crate) normals: Option<&'a [[f64; 3]]>,
+    pub(crate) tangents: Option<&'a [[f64; 4]]>,
+    pub(crate) orientations: &'a [i8],
 }
 
 pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -81,67 +62,44 @@ pub(crate) fn determinant(m: EvaluationMatrix) -> f64 {
 pub(crate) fn frames_for_draw<'a>(
     source: &DrawBuffer,
     evaluated: &'a EvaluatedDraw,
-    supplied: &[DrawFrames<'a>],
+    supplied: Option<DrawFrames<'a>>,
     lit: bool,
     planning: &mut Planning<'_>,
 ) -> Result<FrameTable<'a>> {
     let instance = evaluated.instance;
     let draw = evaluated.draw;
-    let mut supplied_frame = None;
-    for f in supplied {
-        planning.charge(1)?;
-        if f.instance == instance && f.draw == draw {
-            if supplied_frame.is_some() {
-                return Err(Error::InvalidAsset("duplicate explicit frames"));
+    let table = match supplied {
+        Some(frame) => {
+            planning.charge(1)?;
+            FrameTable {
+                normals: Some(frame.normals),
+                tangents: frame.tangents,
+                orientations: frame.orientations,
             }
-            supplied_frame = Some(*f);
         }
-    }
-    // Unlit still retains evaluated Normal/Tangent streams when present. Only absent fields
-    // receive shader placeholders; this does not manufacture a static frame transformation.
-    let explicit = supplied_frame.or_else(|| {
-        if !lit {
-            evaluated
-                .world_normals
-                .as_deref()
-                .zip(evaluated.world_orientations.as_deref())
-                .map(|(normals, orientations)| DrawFrames {
-                    instance,
-                    draw,
-                    normals,
-                    tangents: evaluated.world_tangents.as_deref(),
-                    orientations,
-                })
-        } else {
-            None
+        None if lit => return Err(Error::ExplicitFramesRequired { instance, draw }),
+        None => {
+            let normals = evaluated.world_normals.as_deref();
+            FrameTable {
+                normals,
+                tangents: normals.and(evaluated.world_tangents.as_deref()),
+                orientations: evaluated
+                    .world_orientations
+                    .as_deref()
+                    .ok_or(Error::ExplicitFramesRequired { instance, draw })?,
+            }
         }
-    });
-    if explicit.is_none() && lit {
-        return Err(Error::ExplicitFramesRequired { instance, draw });
-    }
-    if let Some(f) = explicit
-        && (f.normals.len() != source.vertices.len()
-            || f.orientations.len() != source.vertices.len()
-            || f.tangents.is_some_and(|t| t.len() != source.vertices.len()))
+    };
+    let count = source.vertices.len();
+    if table.orientations.len() != count
+        || table.normals.is_some_and(|n| n.len() != count)
+        || table.tangents.is_some_and(|t| t.len() != count)
     {
         return Err(Error::InvalidAsset(
             "frame table does not cover every source vertex",
         ));
     }
-    let table = FrameTable {
-        normals: explicit.map(|f| f.normals),
-        tangents: explicit.and_then(|f| f.tangents),
-        orientations: explicit
-            .map(|f| f.orientations)
-            .or(evaluated.world_orientations.as_deref())
-            .ok_or(Error::ExplicitFramesRequired { instance, draw })?,
-    };
-    if table.orientations.len() != source.vertices.len() {
-        return Err(Error::InvalidAsset(
-            "frame table does not cover every source vertex",
-        ));
-    }
-    for (vertex, v) in source.vertices.iter().enumerate() {
+    for (vertex, &orientation) in table.orientations.iter().enumerate() {
         planning.charge(16)?;
         let failure = || Error::InvalidFrame {
             instance,
@@ -149,17 +107,16 @@ pub(crate) fn frames_for_draw<'a>(
             vertex,
             reason: "singular, nonfinite or degenerate world frame",
         };
-        if let Some(f) = explicit {
-            let n = f.normals[vertex];
+        if ![-1, 1].contains(&orientation) || (lit && source.vertices[vertex].normal.is_none()) {
+            return Err(failure());
+        }
+        if let Some(normals) = table.normals {
+            let n = normals[vertex];
             if n.iter().any(|v| !v.is_finite()) || (dot(n, n) - 1.0).abs() > 1e-6 {
                 return Err(failure());
             }
-            let orientation = f.orientations[vertex];
-            if ![-1, 1].contains(&orientation) {
-                return Err(failure());
-            }
-            if let Some(t) = f.tangents {
-                let t = t[vertex];
+            if let Some(tangents) = table.tangents {
+                let t = tangents[vertex];
                 if ![-1.0, 1.0].contains(&t[3]) {
                     return Err(failure());
                 }
@@ -171,15 +128,6 @@ pub(crate) fn frames_for_draw<'a>(
                     return Err(failure());
                 }
             }
-        } else {
-            // Unlit does not use a normal, but culling still needs deformation orientation.
-            let orientation = table.orientations[vertex];
-            if ![-1, 1].contains(&orientation) {
-                return Err(failure());
-            }
-        }
-        if lit && v.normal.is_none() {
-            return Err(failure());
         }
     }
     Ok(table)

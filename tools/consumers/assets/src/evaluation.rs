@@ -7,7 +7,7 @@ use std::{collections::TryReserveError, error::Error, fmt};
 
 use baozi::{
     AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain, CancellationToken, Mat4,
-    MorphDeltaSemantic, SkinMatrixSpaces, TopologyKind,
+    MorphDeltaSemantic, ShadingModel, SkinMatrixSpaces, TopologyKind,
 };
 
 use crate::buffers::{ApplicationAsset, Channel, ChannelTarget, Clip, DrawBuffer, TangentEncoding};
@@ -36,6 +36,10 @@ pub enum FramePolicy {
     /// Evaluate deformed normals and orientation only; do not request authored tangents.
     /// Suitable for untextured lighting that does not consume a tangent frame.
     FrozenWeightNormalsOnly,
+    /// Evaluate frozen-weight orientation for all draws and normals only for lit draws.
+    /// Uses each draw's effective material. An unspecified material uses the lit default.
+    /// Unlit orientation uses the scaled determinant directly.
+    MaterialNormalsOnly,
     /// Evaluate deformed normals and orientation, rejecting active nonzero tangent morphs.
     /// The renderer owns construction and validation of each binding's UV derivative frame;
     /// unused source tangent vectors are neither evaluated nor certified by this policy.
@@ -251,7 +255,7 @@ pub struct EvaluatedDraw {
     pub positions: Vec<[f64; 3]>,
     /// World XYZ from the full weighted homogeneous skin equation, without division by W.
     pub world_positions: Vec<[f64; 3]>,
-    /// Normalized inverse-transpose normals from the supplied base field, when present.
+    /// Normalized inverse-transpose normals when the base field is present and requested.
     pub world_normals: Option<Vec<[f64; 3]>>,
     /// Orthogonalized tangents with reflected SignInW handedness, only for FrozenWeight.
     pub world_tangents: Option<Vec<[f64; 4]>>,
@@ -275,8 +279,8 @@ pub struct EvaluatedAsset {
 /// Linear/Repeat channel extrapolation is rejected even when the requested time is in range.
 /// SourceDefault leaves the immutable authored component/default weights in place. Constant
 /// uses an endpoint. A matrix-authored node is never decomposed to accept TRS animation.
-/// Singular or numerically rank-deficient instance transforms return a named failure. An inverse
-/// whose two-sided residual cannot meet the F64 reference accuracy limit is a numeric failure.
+/// A required inverse rejects singular or numerically rank-deficient transforms. An inverse whose
+/// two-sided residual cannot meet the F64 reference accuracy limit is a numeric failure.
 ///
 /// FrozenWeight applies retained Position/Normal/Tangent morph deltas before skinning. Omitted
 /// deltas contribute zero to the supplied base fields, including explicit base-normal edits.
@@ -285,9 +289,9 @@ pub struct EvaluatedAsset {
 /// degenerate shading data fails the entire requested evaluation.
 /// Projected unit tangent directions with maximum component at most 64 * F64 epsilon are
 /// numerically degenerate. Reflections change tangent handedness, not source normal bits.
-/// FrozenWeightNormalsOnly and TriangleUvDerivative explicitly omit authored tangent output
-/// and validation; they certify deformed normals/orientation only. FrozenWeight still rejects
-/// degenerate authored tangents. TriangleUvDerivative additionally rejects active nonzero
+/// FrozenWeightNormalsOnly, MaterialNormalsOnly and TriangleUvDerivative omit authored tangent
+/// output and tangent frame validation. MaterialNormalsOnly omits normals on unlit draws
+/// while retaining orientation for culling. TriangleUvDerivative rejects active nonzero
 /// tangent morphs whose appearance cannot be represented by the renderer's derivative frame.
 ///
 /// Requested Vec capacity bytes are admitted before fallible allocation, then reconciled against
@@ -475,8 +479,20 @@ pub fn evaluate(
                 skin.map(|(_, palette)| palette.len()),
                 &mut budget,
             )?;
-            let frames = request.frames != FramePolicy::PositionOnly;
-            let (has_normals, has_tangents) = if frames {
+            let shading_frames = match (request.frames, draw.material.effective()) {
+                (FramePolicy::PositionOnly, _) => false,
+                (FramePolicy::MaterialNormalsOnly, Some(material)) => {
+                    budget.work(1)?;
+                    asset
+                        .materials
+                        .get(material)
+                        .ok_or(EvaluationError::InvalidAsset("material index"))?
+                        .shading_model
+                        != ShadingModel::Unlit
+                }
+                _ => true,
+            };
+            let (has_normals, has_tangents) = if shading_frames {
                 validate_frames(
                     draw,
                     weights,
@@ -496,20 +512,17 @@ pub fn evaluate(
             let mut world_tangents = has_tangents
                 .then(|| budget.reserved(draw.vertices.len(), Storage::Output))
                 .transpose()?;
-            let mut world_orientations = frames
+            let mut world_orientations = (request.frames != FramePolicy::PositionOnly)
                 .then(|| budget.reserved(draw.vertices.len(), Storage::Output))
                 .transpose()?;
             for (vertex_index, vertex) in draw.vertices.iter().enumerate() {
                 budget.work(1)?;
                 let mut position = vertex.position;
-                let mut normal = vertex.normal;
+                let mut normal = vertex.normal.filter(|_| has_normals);
                 let mut tangent = if has_tangents { vertex.tangent } else { None };
                 if !draw.morphs.is_empty() {
                     let mut position_sum = (Some(&mut position[..]), [0.0; 3]);
-                    let mut normal_sum = (
-                        normal.as_mut().filter(|_| frames).map(|v| &mut v[..]),
-                        [0.0; 3],
-                    );
+                    let mut normal_sum = (normal.as_mut().map(|v| &mut v[..]), [0.0; 3]);
                     let mut tangent_sum = (tangent.as_mut().map(|v| &mut v[..3]), [0.0; 3]);
                     for stream in &draw.morphs {
                         budget.work(1)?;
@@ -560,7 +573,7 @@ pub fn evaluate(
                         blend.add_joint(&palette[joint], f64::from(rows.weights[influence]));
                     }
                     let positions = blend.positions(inverse.as_ref(), position)?;
-                    if frames {
+                    if world_orientations.is_some() {
                         blend.write_linear(&mut linear)?;
                     }
                     positions
@@ -573,13 +586,17 @@ pub fn evaluate(
                 };
                 positions.push(local);
                 world_positions.push(world_point);
-                if frames {
+                if let Some(orientations) = &mut world_orientations {
                     budget.work(1)?;
                     let location = FrameLocation {
                         instance: instance_index,
                         draw: draw_index,
                         vertex: vertex_index,
                     };
+                    if !shading_frames {
+                        orientations.push(frame_orientation(&linear, location)?);
+                        continue;
+                    }
                     let EvaluatedFrame {
                         normal,
                         tangent,
@@ -591,9 +608,7 @@ pub fn evaluate(
                     if let (Some(output), Some(value)) = (&mut world_tangents, tangent) {
                         output.push(value);
                     }
-                    if let Some(output) = &mut world_orientations {
-                        output.push(orientation);
-                    }
+                    orientations.push(orientation);
                 }
             }
             if let Some(orientations) = &world_orientations {
@@ -1222,19 +1237,7 @@ fn evaluate_frame(
         }
         error => error,
     })?;
-    let scale = affine[..3]
-        .iter()
-        .flat_map(|column| &column[..3])
-        .fold(0.0_f64, |scale, value| scale.max(value.abs()));
-    let [a, b, c] = std::array::from_fn::<_, 3, _>(|col| {
-        std::array::from_fn::<_, 3, _>(|row| affine[col][row] / scale)
-    });
-    let determinant = dot(a, cross(b, c));
-    finite([determinant], "frame orientation")?;
-    if determinant == 0.0 {
-        return Err(location.error(FrameFailure::SingularLinearMap));
-    }
-    let orientation = if determinant < 0.0 { -1 } else { 1 };
+    let orientation = frame_orientation(&affine, location)?;
     let normal = normal
         .map(|normal| {
             let transformed =
@@ -1273,6 +1276,25 @@ fn evaluate_frame(
         tangent,
         orientation,
     })
+}
+
+fn frame_orientation(linear: &EvaluationMatrix, location: FrameLocation) -> Result<i8> {
+    let scale = linear[..3]
+        .iter()
+        .flat_map(|column| &column[..3])
+        .fold(0.0_f64, |scale, value| scale.max(value.abs()));
+    if scale == 0.0 {
+        return Err(location.error(FrameFailure::SingularLinearMap));
+    }
+    let [a, b, c] = std::array::from_fn::<_, 3, _>(|col| {
+        std::array::from_fn::<_, 3, _>(|row| linear[col][row] / scale)
+    });
+    let determinant = dot(a, cross(b, c));
+    finite([determinant], "frame orientation")?;
+    if determinant == 0.0 {
+        return Err(location.error(FrameFailure::SingularLinearMap));
+    }
+    Ok(if determinant < 0.0 { -1 } else { 1 })
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {

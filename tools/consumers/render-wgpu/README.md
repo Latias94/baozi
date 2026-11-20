@@ -183,19 +183,18 @@ the final base and coat normals.
 `DrawFrames` is the narrow U10 seam: F64 world normals, optional world SignInW
 tangents and +/-1 world orientation per complete source draw vertex. The
 `evaluated_frames` adapter borrows these arrays from the existing evaluator.
-Static and animated frames use the evaluator's single checked-inverse policy;
-the renderer does not implement a second inverse or normal transformation.
-Every lit draw requires explicit evaluator frames; bind-pose normals never
-establish deformed shading. Active normal maps use separate world/selected-UV
+Static and animated lit frames use the evaluator's checked inverse transpose.
+Every lit draw requires explicit evaluator frames for deformed shading.
+Active normal maps use separate world/selected-UV
 derivative frames for base and coat. This is not MikkTSpace or inferred authored
 tangent/UV association. Active tangent morphs with derivative normal maps,
 degenerate frames and mixed orientation elements fail explicitly. The CLI asks
-the evaluator for explicit `FramePolicy::FrozenWeightNormalsOnly`, then checks
-tangent-morph conflicts only on draws with active derivative normal maps.
-Untextured tangent morphs do not receive an unrelated normal-map rejection.
-The packed tangent attribute preserves source data when no world tangent was
-requested; source-presence flags and `WORLD_TANGENT` distinguish these states.
-It is not labeled a deformed tangent and the derivative shader does not use it.
+the evaluator for `FramePolicy::MaterialNormalsOnly` and checks tangent-morph
+conflicts on draws with active derivative normal maps. Unlit draws keep their
+deformed positions and orientation for culling, with unused shading fields
+zeroed in the vertex buffer. A normals-only shading frame packs authored tangent
+data when present. Source-presence flags and `WORLD_TANGENT` distinguish source
+data from an evaluated world tangent.
 Full `FrozenWeight` remains supported and strict; a degenerate requested tangent
 still fails in the evaluator. The stricter whole-request `TriangleUvDerivative`
 policy is also compatible with this consumer.

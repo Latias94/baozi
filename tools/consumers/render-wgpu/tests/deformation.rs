@@ -1,19 +1,21 @@
 mod common;
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use baozi::{
-    AttributeDomain, AuthoredTransform, Mat4, ShadingModel, SkinMatrixSpaces, TargetSpace,
+    AssetPath, AttributeDomain, AuthoredTransform, Axis, FrontFaceWinding, Handedness, Mat4,
+    MemoryAssetIo, ShadingModel, SkinMatrixSpaces, TargetSpace,
 };
 use baozi_asset_consumer::{
     ApplicationAsset, EvaluationError, EvaluationLimits, EvaluationRequest, FrameFailure,
     FramePolicy, Influences, Instance, Node, Options, Result, SampleTime, Skin, TangentBasis,
-    TangentConventions, TangentEncoding, evaluate, process_file,
+    TangentConventions, TangentEncoding, evaluate, process, process_file,
 };
 use baozi_render_wgpu::{
     Control, Error,
     deformation::evaluated_frames,
     device::{DeviceLimits, DevicePlan, SOURCE_TANGENT, WORLD_TANGENT},
 };
+use serde_json::json;
 
 fn matrix(x: f32, y: f32, z: f32) -> AuthoredTransform {
     AuthoredTransform::try_matrix(Mat4 {
@@ -209,6 +211,152 @@ fn static_nonuniform_reflection_uses_only_evaluator_frame_authority() {
         ),
         Err(Error::ExplicitFramesRequired { .. })
     ));
+}
+
+#[test]
+fn mixed_gltf_morph_draws_evaluate_only_the_frames_their_material_uses() -> Result<()> {
+    let positions = [[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let normals = [[0.0, 0.0, 1.0]; 3];
+    let tangents = [[1.0, 0.0, 0.0, 1.0]; 3];
+    let position_deltas = [[0.25, 0.0, 0.0]; 3];
+    let unlit_normal_deltas = [[0.0, 0.0, -2.0]; 3];
+    let lit_normal_deltas = [[0.0, 2.0, -2.0]; 3];
+    let tangent_deltas = [[-2.0, 0.0, 0.0]; 3];
+    let mut bytes = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    for (view, (values, shape)) in [
+        (positions.as_flattened(), "VEC3"),
+        (normals.as_flattened(), "VEC3"),
+        (tangents.as_flattened(), "VEC4"),
+        (position_deltas.as_flattened(), "VEC3"),
+        (unlit_normal_deltas.as_flattened(), "VEC3"),
+        (lit_normal_deltas.as_flattened(), "VEC3"),
+        (tangent_deltas.as_flattened(), "VEC3"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let offset = bytes.len();
+        bytes.extend(values.iter().copied().flat_map(f32::to_le_bytes));
+        views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": bytes.len() - offset}));
+        accessors
+            .push(json!({"bufferView": view, "componentType": 5126, "count": 3, "type": shape}));
+    }
+    accessors[0]["min"] = json!([0, 0, 0]);
+    accessors[0]["max"] = json!([1, 1, 0]);
+    accessors[3]["min"] = json!([0.25, 0, 0]);
+    accessors[3]["max"] = json!([0.25, 0, 0]);
+    let document = json!({
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_materials_unlit"],
+        "extensionsRequired": ["KHR_materials_unlit"],
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0, "scale": [1, -1, 1]}],
+        "meshes": [{"weights": [0.5], "primitives": [
+            {"attributes": {"POSITION": 0, "NORMAL": 1, "TANGENT": 2}, "material": 0,
+             "targets": [{"POSITION": 3, "NORMAL": 4, "TANGENT": 6}]},
+            {"attributes": {"POSITION": 0, "NORMAL": 1, "TANGENT": 2},
+             "targets": [{"POSITION": 3, "NORMAL": 5, "TANGENT": 6}]}
+        ]}],
+        "materials": [{"extensions": {"KHR_materials_unlit": {}}}],
+        "buffers": [{"uri": "mesh.bin", "byteLength": bytes.len()}],
+        "bufferViews": views,
+        "accessors": accessors,
+    });
+    let io = MemoryAssetIo::new();
+    let path = AssetPath::new("scene.gltf")?;
+    io.try_insert(path.clone(), Arc::from(serde_json::to_vec(&document)?))?;
+    io.try_insert(AssetPath::new("mesh.bin")?, Arc::from(bytes))?;
+    let source_space = TargetSpace::try_new(
+        Handedness::Right,
+        Axis::PositiveY,
+        Axis::PositiveZ,
+        1.0,
+        FrontFaceWinding::CounterClockwise,
+    )?;
+    let asset = process(
+        &io,
+        path,
+        Options {
+            target: source_space,
+            ..Options::default()
+        },
+    )?
+    .asset;
+    let sample = |frames| {
+        evaluate(
+            &asset,
+            None,
+            SampleTime::Declared(0.0),
+            EvaluationRequest {
+                frames,
+                limits: EvaluationLimits::default(),
+                cancellation: None,
+            },
+        )
+    };
+    assert!(matches!(
+        sample(FramePolicy::FrozenWeightNormalsOnly),
+        Err(EvaluationError::Frame {
+            instance: 0,
+            draw: 0,
+            vertex: 0,
+            reason: FrameFailure::DegenerateNormal,
+        })
+    ));
+    let evaluation = sample(FramePolicy::MaterialNormalsOnly)?;
+    let [unlit, lit] = evaluation.draws.as_slice() else {
+        panic!("expected an unlit draw and a default lit draw");
+    };
+    for draw in [unlit, lit] {
+        assert_eq!(draw.positions[0], [0.125, 0.0, 0.0]);
+        assert_eq!(
+            draw.world_positions,
+            [[0.125, 0.0, 0.0], [1.125, 0.0, 0.0], [0.125, -1.0, 0.0]]
+        );
+        assert_eq!(draw.world_orientations.as_deref(), Some([-1; 3].as_slice()));
+        assert!(draw.world_tangents.is_none());
+    }
+    assert!(unlit.world_normals.is_none());
+    assert_eq!(
+        lit.world_normals.as_deref(),
+        Some([[0.0, -1.0, 0.0]; 3].as_slice())
+    );
+
+    let frames = evaluated_frames(&evaluation)?;
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].draw, lit.draw);
+    let plan = DevicePlan::prepare(
+        &asset,
+        &evaluation,
+        &frames,
+        DeviceLimits::default(),
+        Control::default(),
+    )?;
+    let [unlit_chunk, lit_chunk] = plan.chunks() else {
+        panic!("expected one chunk per draw");
+    };
+    for chunk in [unlit_chunk, lit_chunk] {
+        assert_eq!(chunk.indices, [0, 1, 2]);
+        assert_eq!(chunk.orientation, -1);
+        assert_eq!(f32::from_le_bytes(chunk.vertices[..4].try_into()?), 0.125);
+        assert_eq!(chunk.field_flags & WORLD_TANGENT, 0);
+    }
+    assert!(plan.materials()[unlit_chunk.compiled_material].unlit);
+    assert!(!plan.materials()[lit_chunk.compiled_material].unlit);
+    assert!(
+        unlit_chunk
+            .vertices
+            .chunks_exact(64)
+            .all(|row| row[16..48] == [0; 32])
+    );
+    assert_eq!(
+        f32::from_le_bytes(lit_chunk.vertices[20..24].try_into()?),
+        -1.0
+    );
+    Ok(())
 }
 
 #[test]

@@ -182,7 +182,8 @@ pub struct Chunk {
     /// Constant packed vertex alpha for a masked chunk, when all its vertices agree.
     pub mask_vertex_alpha: Option<f32>,
     /// Source Normal/Tangent/Color presence, plus WORLD_TANGENT when the packed
-    /// tangent is evaluated world data. Otherwise a present tangent is source data.
+    /// tangent is evaluated world data. A normals-only frame packs the source tangent.
+    /// Orientation-only draws leave both shading attributes zeroed.
     pub field_flags: u32,
     pub orientation: i8,
     pub palette_policy: PalettePolicy,
@@ -619,7 +620,7 @@ impl<'a> DevicePlan<'a> {
                     .get(expected - 1)
                     .copied()
                     .flatten()
-                    .map_or(&[][..], |frame| &frames[frame..frame + 1]);
+                    .map(|frame| frames[frame]);
                 let world_frames = frames_for_draw(
                     source,
                     evaluated,
@@ -628,7 +629,7 @@ impl<'a> DevicePlan<'a> {
                     &mut planning,
                 )?;
                 let flags = source.vertices.first().map_or(0, vertex_flags)
-                    | if world_frames.has_tangents() {
+                    | if world_frames.tangents.is_some() {
                         WORLD_TANGENT
                     } else {
                         0
@@ -696,10 +697,10 @@ impl<'a> DevicePlan<'a> {
                     while cursor < source.indices.len() / 3 {
                         planning.charge(32)?;
                         let element = &source.indices[cursor * 3..cursor * 3 + 3];
-                        let parity = world_frames.at(element[0] as usize).orientation;
+                        let parity = world_frames.orientations[element[0] as usize];
                         if element
                             .iter()
-                            .any(|&v| world_frames.at(v as usize).orientation != parity)
+                            .any(|&v| world_frames.orientations[v as usize] != parity)
                         {
                             return Err(Error::MixedFrameOrientation {
                                 instance,
@@ -889,13 +890,19 @@ impl<'a> DevicePlan<'a> {
                             stream,
                             lane,
                         };
-                        let f = world_frames.at(vertex);
-                        let normal = f.normal;
-                        // Normals-only evaluation preserves the authored tangent as SOURCE data.
-                        let tangent = f
-                            .tangent
-                            .or(source.vertices[vertex].tangent)
-                            .unwrap_or([1.0, 0.0, 0.0, 1.0]);
+                        let normal = world_frames.normals.map(|normals| {
+                            let [x, y, z] = normals[vertex];
+                            [x, y, z, 0.0]
+                        });
+                        // Orientation-only draws leave the unused shading attributes zeroed.
+                        // With a shading frame, keep the authored tangent as SOURCE data.
+                        let tangent = normal.map(|_| {
+                            world_frames
+                                .tangents
+                                .map(|tangents| tangents[vertex])
+                                .or(source.vertices[vertex].tangent)
+                                .unwrap_or([1.0, 0.0, 0.0, 1.0])
+                        });
                         let color = source.vertices[vertex].color.unwrap_or([1.0; 4]);
                         if !(0.0..=1.0).contains(&color[3]) {
                             return Err(Error::InvalidAsset("vertex alpha outside unit interval"));
@@ -914,10 +921,11 @@ impl<'a> DevicePlan<'a> {
                             );
                         }
                         for (offset, stream, values) in [
-                            (16, "normal", [normal[0], normal[1], normal[2], 0.0]),
+                            (16, "normal", normal),
                             (32, "tangent", tangent),
-                            (48, "color", color),
+                            (48, "color", Some(color)),
                         ] {
+                            let Some(values) = values else { continue };
                             for (lane, value) in values.into_iter().enumerate() {
                                 let value = narrow(
                                     value,
@@ -1306,7 +1314,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_validation_cancels_mid_table_without_allocating_frame_scratch() {
+    fn orientation_validation_cancels_mid_table_without_allocating_frame_scratch() {
         let source = DrawBuffer {
             mesh: 0,
             primitive: 0,
@@ -1332,7 +1340,7 @@ mod tests {
             draw: 0,
             positions: vec![[0.0; 3]; 1024],
             world_positions: vec![[0.0; 3]; 1024],
-            world_normals: Some(vec![[0.0, 0.0, 1.0]; 1024]),
+            world_normals: None,
             world_tangents: None,
             world_orientations: Some(vec![1; 1024]),
         };
@@ -1345,7 +1353,7 @@ mod tests {
         );
         planning.cancel_at_work = Some(32);
         assert!(matches!(
-            frames_for_draw(&source, &evaluated, &[], false, &mut planning),
+            frames_for_draw(&source, &evaluated, None, false, &mut planning),
             Err(Error::Cancelled)
         ));
         assert_eq!(planning.work, 32);
