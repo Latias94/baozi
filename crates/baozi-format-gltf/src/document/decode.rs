@@ -2540,7 +2540,7 @@ fn transform_site(site: SourcePayloadSite) -> Option<SourcePayloadSite> {
     })
 }
 
-fn parse_version(value: &str) -> Option<(u32, u32)> {
+pub(crate) fn parse_version(value: &str) -> Option<(u32, u32)> {
     fn component(value: &str) -> Option<u32> {
         if value.is_empty() || value.len() > 9 || (value.len() > 1 && value.starts_with('0')) {
             return None;

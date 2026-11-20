@@ -70,10 +70,11 @@ fn development_probe_limit_bounds_content_detection() -> TestResult<()> {
 }
 
 #[test]
-fn forced_gltf_imports_escaped_asset_and_version_keys() -> TestResult<()> {
+fn escaped_signatures_select_gltf_and_reach_the_parser() -> TestResult<()> {
     let plain = String::from_utf8(data_uri_gltf())?;
+    let automatic = FormatSelection::Automatic;
     let forced = FormatSelection::Forced(FormatId::new(FORMAT_ID)?);
-    let baseline = gltf_plan(plain.len() as u64, forced.clone())?.read_bytes(
+    let baseline = gltf_plan(plain.len() as u64, automatic.clone())?.read_bytes(
         AssetPath::new("triangle")?,
         plain.as_bytes(),
         ImportOperationControl::default(),
@@ -88,38 +89,34 @@ fn forced_gltf_imports_escaped_asset_and_version_keys() -> TestResult<()> {
     let expected = baseline_mesh.primitives().next().unwrap();
     let expected_positions = expected.positions().unwrap();
 
-    for (key, escaped_key) in [
+    for (key, escaped) in [
         (r#""asset""#, r#""\u0061sset""#),
         (r#""version""#, r#""\u0076ersion""#),
+        (r#""2.0""#, r#""\u0032.0""#),
     ] {
-        let escaped = plain.replacen(key, escaped_key, 1);
+        let escaped = plain.replacen(key, escaped, 1);
         let complete = escaped.len() as u64;
-        for (source, budget, outcome) in [
+        for (selection, budget, outcome) in [
             (
-                "triangle",
-                complete - 1,
+                forced.clone(),
+                1,
                 DetectionOutcome::Inconclusive(DetectionInconclusive::ProbeExhausted),
             ),
             (
-                "triangle",
+                automatic.clone(),
                 complete,
-                DetectionOutcome::Inconclusive(DetectionInconclusive::InsufficientContentEvidence),
-            ),
-            (
-                "triangle.gltf",
-                complete,
-                DetectionOutcome::Match(ReadConfidence::Maybe),
+                DetectionOutcome::Match(ReadConfidence::Likely),
             ),
         ] {
-            let report = gltf_plan(budget, forced.clone())?.read_bytes(
-                AssetPath::new(source)?,
+            let report = gltf_plan(budget, selection)?.read_bytes(
+                AssetPath::new("triangle")?,
                 escaped.as_bytes(),
                 ImportOperationControl::default(),
             )?;
             assert_eq!(
                 report.selected_detection().outcome(),
                 &outcome,
-                "{key} in {source} with {budget} probe bytes"
+                "{key} with {budget} probe bytes"
             );
             assert!(report.diagnostics().is_empty());
             let scene = report.scene();
@@ -139,6 +136,30 @@ fn forced_gltf_imports_escaped_asset_and_version_keys() -> TestResult<()> {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn json_signature_requires_the_root_asset_version() -> TestResult<()> {
+    for bytes in [
+        br#"{"asset":{"version":"1.1","tilesetVersion":"2.0"}}"#.as_slice(),
+        br#"{"asset":{"extras":{"version":"2.0"}}}"#,
+        br#"{"other":[{"asset":{"version":"2.0"}}]}"#,
+        br#"{"asset":{"version":2.0},"other":"2.0"}"#,
+        br#"{"asset":{"name":"2.0"},"version":"2.0"}"#,
+    ] {
+        assert_eq!(
+            detection_outcome("manifest", bytes.to_vec(), 4096)?,
+            DetectionOutcome::Inconclusive(DetectionInconclusive::InsufficientContentEvidence),
+            "{}",
+            str::from_utf8(bytes)?
+        );
+    }
+    let gltf = br#"{"extras":[{"asset":{"version":"1.1"}},"escaped \" } ] ,"],"asset":{"extras":{"version":"1.0"},"version":"2.1","minVersion":"2.0"}}"#;
+    assert_eq!(
+        detection_outcome("scene", gltf.to_vec(), 4096)?,
+        DetectionOutcome::Match(ReadConfidence::Likely)
+    );
     Ok(())
 }
 

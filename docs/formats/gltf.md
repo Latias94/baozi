@@ -43,6 +43,11 @@ baseline malformed-input safety for that source state; it does not qualify the r
 document. Fresh target/sanitizer and archive-consumer evidence belongs to the
 [maturation execution record](../reviews/2026-11-02-first-release-maturation.md).
 
+Content detection recognizes the GLB magic or the root JSON object's `asset.version`
+member for glTF 2.x within the configured probe. Metadata strings and nested objects cannot
+supply that version evidence. An incomplete signature can still reach parsing through a file
+extension or forced selection, according to the common selection policy.
+
 ## Supported Profile
 
 - All seven authored primitive modes: POINTS, LINES, LINE_LOOP, LINE_STRIP, TRIANGLES,
