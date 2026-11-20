@@ -15,15 +15,11 @@ pub use options::{
 };
 pub use report::{GeometryFieldEffects, GeometryPreparationReport};
 
-#[cfg(test)]
-use crate::PostProcessDimension;
-use crate::operation::runtime::REJECTION_CODE;
-use crate::scene_edit::{
-    EditFailure, EditTerminal, build_changed, finish_changed, finish_no_output,
-};
+use crate::operation::runtime::{REJECTION_CODE, final_progress};
+use crate::scene_edit::{EditFailure, EditTerminal, finish_edit, finish_no_output};
 use crate::{
-    PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessReport,
-    PostProcessResourceEvidence, PostProcessRunError,
+    PostProcessCause, PostProcessControl, PostProcessDimension, PostProcessOperation,
+    PostProcessReport, PostProcessResourceEvidence, PostProcessRunError,
 };
 use baozi_core::__scene_integration::integration::SceneGeometrySelectionEvidence;
 use baozi_core::{PrimitiveId, TopologyKind, ValidatedScene};
@@ -266,7 +262,7 @@ fn execute_prepared(
     prepared: Result<input::PreparedSelection, PostProcessCause>,
     invocation_error: &mut Option<crate::operation::runtime::EditInvocationError>,
 ) -> Result<EditTerminal<SceneGeometrySelectionEvidence>, EditFailure> {
-    let mut transaction =
+    let transaction =
         crate::operation::runtime::DirectEditTransaction::from_operation(source, operation);
     let prepared = match prepared {
         Ok(prepared) => prepared,
@@ -274,19 +270,14 @@ fn execute_prepared(
             return finish_no_output(transaction, Some((REJECTION_CODE, cause)), invocation_error);
         }
     };
-    let candidate = match build_changed(&mut transaction, prepared.changed) {
-        Ok(Some(candidate)) => Ok(candidate),
-        Ok(None) => return finish_no_output(transaction, None, invocation_error),
-        Err(cause) => Err(cause),
-    };
-    finish_changed(
-        candidate,
-        transaction,
-        invocation_error,
-        |transaction, candidate| {
-            transaction.complete_geometry(candidate, crate::operation::runtime::final_progress())
-        },
-    )
+    #[cfg(test)]
+    cleanup_tests::record(cleanup_tests::Event::BuildStarted);
+    let completed = transaction.edit_geometry(
+        prepared.changed,
+        PostProcessDimension::OutcomeEvidence as usize,
+        final_progress(),
+    );
+    finish_edit(completed, None, invocation_error)
 }
 
 // Build the public result after materialization releases its nested stack frames.

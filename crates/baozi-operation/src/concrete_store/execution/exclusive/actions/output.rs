@@ -222,6 +222,16 @@ impl<
         self.preserve(result)
     }
 
+    /// Reserves a separate retained output owner on the original action host.
+    pub fn reserve_retained(
+        &mut self,
+        dimension: usize,
+        bytes: u64,
+    ) -> Result<RetainedStoreReservation<O, D>, StoreWorkError<D>> {
+        let result = self.actions.reserve_retained(dimension, bytes);
+        self.preserve(result)
+    }
+
     pub fn validate_live_owner(
         &mut self,
         reservation: &RetainedStoreReservation<O, D>,

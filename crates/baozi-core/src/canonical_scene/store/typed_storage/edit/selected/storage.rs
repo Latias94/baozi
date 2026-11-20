@@ -15,15 +15,17 @@ use baozi_operation::{
 ///
 /// ```compile_fail,E0382
 /// use baozi_core::__scene_integration::integration::{SceneEditTransaction, SceneGeometryPlanStorage};
-/// use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
+/// use baozi_operation::{FinalProgress, OperationOwner, ProgressPhase, ProgressUnit};
 /// fn reuse<O, PP, U, D>(
-///     edit: &mut SceneEditTransaction<'_, O, PP, U, D>,
+///     first: SceneEditTransaction<'_, O, PP, U, D>,
+///     second: SceneEditTransaction<'_, O, PP, U, D>,
 ///     selection: SceneGeometryPlanStorage<O, D>,
+///     progress: FinalProgress<PP, U>,
 /// ) where O: OperationOwner, PP: ProgressPhase, U: ProgressUnit,
 ///     D: Copy + std::fmt::Debug + Send + Sync + 'static,
 /// {
-///     let _ = edit.build_geometry(selection, 0);
-///     let _ = edit.build_geometry(selection, 0);
+///     let _ = first.edit_geometry(selection, 0, progress);
+///     let _ = second.edit_geometry(selection, 0, progress);
 /// }
 /// ```
 pub struct SceneGeometryPlanStorage<O: OperationOwner, D: Copy>(SelectionRows<O, D>);

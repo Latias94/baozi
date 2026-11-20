@@ -188,8 +188,9 @@ Canonical execution uses one `SceneEditTransaction` that owns the actual `&mut V
 its original operation for construction, evidence copying and consuming completion. Action callbacks
 and builders use short read borrows of that stored source that cannot escape. Space resolution
 occurs inside `build_space` under that same source borrow, without a detached resolved request or
-duplicate pointer certificate. Generation-qualified targets, actual domain relationships and the
-foreign-operation candidate-origin check remain mandatory.
+duplicate pointer certificate. Generation-qualified targets and actual domain relationships remain
+checked. A heap selection belongs to the same operation's live scratch. A Space candidate keeps its
+original operation origin.
 
 Scratch and all input-sized construction, metadata remapping and relation work finish before
 terminal settlement. A selected batch retains only changed row owners. While the Scene remains
@@ -202,10 +203,9 @@ retired owners. Single-row, complete changed coverage and whole-space edits keep
 owner replacements. Complete coverage builds only its actual final owner table; it has no
 sparse row indices or preterminal row swaps. Single-row planning retains its first changed
 selection index instead of rescanning the captured request.
-`complete_geometry` and `complete_space` accept distinct candidate types and return
-`SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>` and
-`SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>` respectively. Their `evidence` field
-owns the report facts for the Scene already updated by Core; no fallible kind conversion follows success.
+Core consumes geometry selection in `edit_geometry`, which builds changes, admits any topology
+remaps and applies reversible swaps in one output execution. Space completes its staged changes
+through `complete_space`. Each returns typed evidence for the Scene already updated by Core.
 A discovered unchanged result consumes the same transaction without output or a new generation;
 the earlier lean selection route consumes read-only control without a canonical invocation. There is no
 bind/attach assembly, fallback, encoded evidence root or detached publication proof. Bounded

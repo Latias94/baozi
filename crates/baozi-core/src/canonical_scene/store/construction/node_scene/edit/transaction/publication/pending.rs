@@ -61,7 +61,7 @@ impl<'scene, Changes: EditChanges> PendingGeometryEdit<'scene, Changes> {
 
     pub(super) fn apply<O, PP, U, D>(
         &mut self,
-        execution: &mut StoreActionExecution<'_, O, PP, U, D>,
+        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     ) -> Result<(), StoreRuntimeError<D>>
     where
         O: OperationOwner,
@@ -76,12 +76,13 @@ impl<'scene, Changes: EditChanges> PendingGeometryEdit<'scene, Changes> {
             .as_mut()
             .geometry();
         let geometry = &mut self.input.as_node_scene_mut().tables.geometry;
+        let applied = &mut self.applied;
         for index in 0..changes.len() {
-            execution.begin_action(1)?;
-            changes.swap_at(geometry, index);
-            // No callback or fallible operation separates the swap from its rollback prefix.
-            self.applied += 1;
-            execution.complete_action()?;
+            execution.run_unit(|| {
+                changes.swap_at(geometry, index);
+                // Record the rollback prefix before action completion can fail.
+                *applied += 1;
+            })?;
         }
         Ok(())
     }

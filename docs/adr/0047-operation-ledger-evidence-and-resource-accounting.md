@@ -445,13 +445,14 @@ completion. Preparation and construction use short source/request/execution loan
 escape into candidates or completion. Source and operation cannot be independently paired; Space
 resolution occurs in that same transaction before preflight and construction. Private duplicate
 pointer checks, `BoundSourceSeal` and a separate `SceneSpacePlan.source` proof are removed.
-Generation-qualified targets and actual domain relationships remain checked. The candidate's
-private original `LedgerIdentity` rejects a foreign invocation before generation reservation. No-output
+Generation-qualified targets and actual domain relationships remain checked. Geometry checks the heap
+selection's live scratch owner and keeps the built output inside the consuming edit. The Space candidate's
+original `LedgerIdentity` rejects a foreign invocation before generation reservation. No-output
 success still checks work-row shape, handled failures, final control and control-owner disposal,
 without reserving a generation. Missing required import output still fails.
 
-Typed geometry and Space candidates each keep changed tables in one `StoreBuiltOutput` root through
-terminal completion. Geometry field effects are inline. Actual topology lowerings stage their
+Geometry and Space each keep changed tables in one `StoreBuiltOutput` root through terminal completion.
+Geometry field effects are inline. Actual topology lowerings stage their
 remap descriptors, Corner origins and Face offsets in a reservation-bound `StoreBuiltOutput`.
 After acceptance, the public handoff moves the buffers into the report and retires their
 attribution. Remap lengths come from those same buffers. Space report facts are inline.

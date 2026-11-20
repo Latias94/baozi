@@ -330,23 +330,13 @@ pub(super) fn try_publish_selected_edit(
             )
         })
         .unwrap();
-    let result = operation.build_geometry(mappings, evidence_dimension);
-    match result {
-        Ok(Some(candidate)) => Ok(finish_edit(
-            operation
-                .complete_geometry(candidate, final_progress())
-                .unwrap(),
-        )),
-        Ok(None) => panic!("the publication fixture requires an effective edit"),
-        Err(cause) => {
-            drop(
-                operation
-                    .finish_without_output(Some(cause.stable_code()), final_progress())
-                    .unwrap(),
-            );
-            Err(cause)
-        }
+    let mut completion = operation
+        .edit_geometry(mappings, evidence_dimension, final_progress())
+        .unwrap();
+    if let Some(rejection) = completion.rejection.take() {
+        return Err(rejection);
     }
+    Ok(finish_edit(completion))
 }
 
 pub(super) fn publish_space_edit(

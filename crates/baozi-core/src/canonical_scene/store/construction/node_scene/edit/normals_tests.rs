@@ -336,7 +336,7 @@ fn retain_controlled_space(
                     resources: completed.resources,
                     terminal_cause: completed.terminal_cause,
                     control_cause: completed.control_cause,
-                    runtime_cause: None,
+                    rejection: None,
                 },
                 rejection: Some(cause),
             }

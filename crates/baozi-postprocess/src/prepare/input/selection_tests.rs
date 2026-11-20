@@ -140,7 +140,7 @@ impl Trace {
             Event::Binding(_)
                 | Event::BeforeAdoption
                 | Event::Adopted
-                | Event::Cleanup(CleanupEvent::BuildStarted | CleanupEvent::Preparing(_))
+                | Event::Cleanup(CleanupEvent::BuildStarted)
         )));
     }
 }

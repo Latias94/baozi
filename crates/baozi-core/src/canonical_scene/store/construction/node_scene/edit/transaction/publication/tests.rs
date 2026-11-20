@@ -1,4 +1,4 @@
-//! The actual candidate/direct-operation seam owns evidence through terminal acceptance.
+//! The actual Scene edit owns evidence through terminal acceptance.
 
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     GeometryReplacementFixture as SceneGeometryReplacement, capture_geometry_fixtures,
@@ -8,10 +8,11 @@ use super::super::super::tests::{
     DEFAULT_EDIT_WORK_LIMIT, EditOperation, direct_scene_edit_operation, direct_scene_edit_runtime,
     publish_space_edit, try_build_geometry_scene,
 };
-use super::super::SceneEditRejection;
 use super::*;
 use crate::ValidatedScene;
-use crate::canonical_scene::store::construction::final_progress;
+use crate::canonical_scene::store::construction::{
+    SceneConstructionOwner, TestDimension, final_progress,
+};
 
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, OperationControl, StorePreparationFailureClass,
@@ -24,7 +25,6 @@ use std::sync::{
 };
 
 fn live_output_bytes(operation: &mut EditOperation<'_>) -> u64 {
-    use crate::canonical_scene::store::construction::TestDimension;
     operation
         .operation
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|runtime| {
@@ -46,11 +46,9 @@ fn build_space(operation: &mut EditOperation<'_>) -> super::super::SceneSpaceEdi
         .expect("the source declaration changes")
 }
 
-fn build_geometry(
+fn capture_geometry(
     operation: &mut EditOperation<'_>,
-    evidence_dimension: usize,
-) -> super::super::SceneGeometryEditCandidate {
-    use crate::canonical_scene::store::construction::TestDimension;
+) -> SceneGeometryPlanStorage<SceneConstructionOwner, TestDimension> {
     use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 
     let target = operation
@@ -69,7 +67,7 @@ fn build_geometry(
         normals: Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3])),
         ..SceneGeometryReplacement::new(target)
     }];
-    let rows = operation
+    operation
         .with_action_execution(|_, execution| {
             capture_geometry_fixtures(
                 execution,
@@ -77,11 +75,7 @@ fn build_geometry(
                 replacements.into_iter(),
             )
         })
-        .unwrap();
-    operation
-        .build_geometry(rows, evidence_dimension)
         .unwrap()
-        .expect("the selected edit changes geometry")
 }
 
 fn assert_original_source(input: &ValidatedScene, generation: SceneGenerationId) {
@@ -112,8 +106,6 @@ fn assert_original_source(input: &ValidatedScene, generation: SceneGenerationId)
 
 #[test]
 fn late_scene_attachment_keeps_original_work_and_live_scratch() {
-    use crate::canonical_scene::store::construction::TestDimension;
-
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
@@ -170,9 +162,9 @@ fn late_scene_attachment_keeps_original_work_and_live_scratch() {
             Ok(())
         })
         .unwrap();
-    let candidate = build_geometry(&mut transaction, evidence_dimension);
+    let selection = capture_geometry(&mut transaction);
     let finished = transaction
-        .complete_geometry(candidate, final_progress())
+        .edit_geometry(selection, evidence_dimension, final_progress())
         .unwrap();
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     let evidence = finished.evidence.unwrap();
@@ -217,49 +209,6 @@ fn inline_space_facts_survive_scene() {
 }
 
 #[test]
-fn foreign_direct_completion_discards_the_candidate_before_generation_reservation() {
-    let generations = AtomicU64::new(0);
-    let original =
-        try_build_geometry_scene(|| SceneGenerationId::reserve_from(&generations)).unwrap();
-    let mut input = ValidatedScene::from_node_scene(original.scene);
-    let generation = input.generation();
-
-    let (mut first, _, evidence_dimension) =
-        direct_scene_edit_operation(&mut input, OperationControl::default());
-    let baseline = live_output_bytes(&mut first);
-    let candidate = build_geometry(&mut first, evidence_dimension);
-    assert!(live_output_bytes(&mut first) > baseline);
-    let other_generations = AtomicU64::new(0);
-    let other =
-        try_build_geometry_scene(|| SceneGenerationId::reserve_from(&other_generations)).unwrap();
-    let mut other_input = ValidatedScene::from_node_scene(other.scene);
-    let other_generation = other_input.generation();
-    assert_eq!(generation, other_generation);
-    let (second, _, _) = direct_scene_edit_operation(&mut other_input, OperationControl::default());
-    let finished = second
-        .complete_geometry_with_generation_source(candidate, final_progress(), || {
-            panic!("foreign origin must reject before reserving a generation")
-        })
-        .unwrap();
-    assert!(finished.evidence.is_none());
-    assert!(
-        matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
-        if cause.class() == StorePreparationFailureClass::ProductGraph)
-    );
-    drop(finished);
-    assert_original_source(&other_input, other_generation);
-    assert_eq!(live_output_bytes(&mut first), baseline);
-    drop(
-        first
-            .finish_without_output(Some(0x5343_1201), final_progress())
-            .unwrap(),
-    );
-
-    assert_original_source(&input, generation);
-    drop(input);
-}
-
-#[test]
 fn space_resolution_observes_the_actual_mutable_source_and_unchanged_keeps_generation() {
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut input = ValidatedScene::from_node_scene(original.scene);
@@ -301,7 +250,7 @@ impl CancellationSignal for Cancel {
 }
 
 #[test]
-fn cancellation_after_build_keeps_source_and_prevents_generation_reservation() {
+fn cancellation_after_selection_capture_keeps_source_and_prevents_generation_reservation() {
     let generations = AtomicU64::new(0);
     let original =
         try_build_geometry_scene(|| SceneGenerationId::reserve_from(&generations)).unwrap();
@@ -313,12 +262,15 @@ fn cancellation_after_build_keeps_source_and_prevents_generation_reservation() {
         &mut input,
         OperationControl::default().with_cancellation(Cancel(Arc::clone(&stop))),
     );
-    let candidate = build_geometry(&mut operation, evidence_dimension);
+    let selection = capture_geometry(&mut operation);
     stop.store(true, Ordering::Relaxed);
     let completed = operation
-        .complete_geometry_with_generation_source(candidate, final_progress(), || {
-            panic!("final cancellation precedes generation reservation")
-        })
+        .edit_geometry_with_generation_source(
+            selection,
+            evidence_dimension,
+            final_progress(),
+            || panic!("final cancellation precedes generation reservation"),
+        )
         .unwrap();
     assert!(completed.evidence.is_none());
     assert!(matches!(
@@ -413,7 +365,6 @@ fn foreign_space_candidate_is_rejected_without_updating_either_actual_source() {
 
 #[test]
 fn final_ledger_failure_releases_staged_domains_and_preserves_source_and_generation() {
-    use crate::canonical_scene::store::construction::TestDimension;
     use baozi_operation::{LedgerCause, StoreCompletionError};
     for geometry in [false, true] {
         let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
@@ -421,7 +372,7 @@ fn final_ledger_failure_releases_staged_domains_and_preserves_source_and_generat
         let generation = input.generation();
         let (mut operation, policy, evidence_dimension) =
             direct_scene_edit_operation(&mut input, OperationControl::default());
-        let selected = geometry.then(|| build_geometry(&mut operation, evidence_dimension));
+        let selected = geometry.then(|| capture_geometry(&mut operation));
         let space = (!geometry).then(|| build_space(&mut operation));
         let scratch_bytes = 4;
         let scratch = operation
@@ -433,11 +384,14 @@ fn final_ledger_failure_releases_staged_domains_and_preserves_source_and_generat
                     .bind_storage([0_u8; 4]))
             })
             .unwrap();
-        let failure = if let Some(candidate) = selected {
+        let failure = if let Some(selection) = selected {
             operation
-                .complete_geometry_with_generation_source(candidate, final_progress(), || {
-                    panic!("terminal ledger failure precedes generation reservation")
-                })
+                .edit_geometry_with_generation_source(
+                    selection,
+                    evidence_dimension,
+                    final_progress(),
+                    || panic!("terminal ledger failure precedes generation reservation"),
+                )
                 .err()
                 .expect("escaped scratch must reject finalization")
         } else {
@@ -456,14 +410,13 @@ fn final_ledger_failure_releases_staged_domains_and_preserves_source_and_generat
 }
 
 #[test]
-fn caught_extension_panic_rejects_staged_geometry_without_changing_the_source() {
-    use crate::canonical_scene::store::construction::TestDimension;
+fn caught_extension_panic_rejects_captured_selection_without_changing_the_source() {
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
     let (mut operation, policy, evidence_dimension) =
         direct_scene_edit_operation(&mut input, OperationControl::default());
-    let candidate = build_geometry(&mut operation, evidence_dimension);
+    let selection = capture_geometry(&mut operation);
     let result: Result<(), StoreRuntimeError<TestDimension>> =
         operation.operation.with_exclusive_execution(|execution| {
             let panic = catch_unwind(AssertUnwindSafe(|| {
@@ -479,9 +432,12 @@ fn caught_extension_panic_rejects_staged_geometry_without_changing_the_source() 
         });
     assert!(result.is_err());
     let completed = operation
-        .complete_geometry_with_generation_source(candidate, final_progress(), || {
-            panic!("a caught extension panic cannot reserve a generation")
-        })
+        .edit_geometry_with_generation_source(
+            selection,
+            evidence_dimension,
+            final_progress(),
+            || panic!("a caught extension panic cannot reserve a generation"),
+        )
         .unwrap();
     assert!(completed.evidence.is_none());
     assert!(
@@ -492,18 +448,21 @@ fn caught_extension_panic_rejects_staged_geometry_without_changing_the_source() 
 }
 
 #[test]
-fn generation_exhaustion_returns_the_typed_code_and_releases_the_unpublished_candidate() {
+fn generation_exhaustion_returns_the_typed_code_and_restores_the_source() {
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
 
     let (mut operation, _, evidence_dimension) =
         direct_scene_edit_operation(&mut input, OperationControl::default());
-    let candidate = build_geometry(&mut operation, evidence_dimension);
+    let selection = capture_geometry(&mut operation);
     let completed = operation
-        .complete_geometry_with_generation_source(candidate, final_progress(), || {
-            Err(SceneGenerationError::Exhausted)
-        })
+        .edit_geometry_with_generation_source(
+            selection,
+            evidence_dimension,
+            final_progress(),
+            || Err(SceneGenerationError::Exhausted),
+        )
         .unwrap();
     assert!(completed.evidence.is_none());
     assert!(
@@ -533,13 +492,17 @@ fn generation_callback_panic_preserves_source_and_burns_only_its_actual_reservat
 
     let (mut operation, _, evidence_dimension) =
         direct_scene_edit_operation(&mut input, OperationControl::default());
-    let candidate = build_geometry(&mut operation, evidence_dimension);
+    let selection = capture_geometry(&mut operation);
     let panic = catch_unwind(AssertUnwindSafe(|| {
-        let _ =
-            operation.complete_geometry_with_generation_source(candidate, final_progress(), || {
+        let _ = operation.edit_geometry_with_generation_source(
+            selection,
+            evidence_dimension,
+            final_progress(),
+            || {
                 let _generation = SceneGenerationId::reserve_from(&generations).unwrap();
                 panic!("edit generation callback")
-            });
+            },
+        );
     }))
     .expect_err("generation callback unwind must resume");
     assert_eq!(
@@ -551,11 +514,14 @@ fn generation_callback_panic_preserves_source_and_burns_only_its_actual_reservat
 
     let (mut sibling, _, evidence_dimension) =
         direct_scene_edit_operation(&mut input, OperationControl::default());
-    let candidate = build_geometry(&mut sibling, evidence_dimension);
+    let selection = capture_geometry(&mut sibling);
     let completed = sibling
-        .complete_geometry_with_generation_source(candidate, final_progress(), || {
-            SceneGenerationId::reserve_from(&generations)
-        })
+        .edit_geometry_with_generation_source(
+            selection,
+            evidence_dimension,
+            final_progress(),
+            || SceneGenerationId::reserve_from(&generations),
+        )
         .unwrap();
     assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
     assert!(completed.control_cause.is_none());
@@ -599,7 +565,7 @@ fn generation_capture_drop_panic_burns_once_and_unwind_adds_no_control_polls() {
         &mut input,
         OperationControl::default().with_cancellation(PollCounter(Arc::clone(&polls))),
     );
-    let candidate = build_geometry(&mut operation, evidence_dimension);
+    let selection = capture_geometry(&mut operation);
     let drops = std::cell::Cell::new(0);
     let polls_at_drop = std::cell::Cell::new(0);
     let capture = Capture {
@@ -608,11 +574,15 @@ fn generation_capture_drop_panic_burns_once_and_unwind_adds_no_control_polls() {
         polls: &polls,
     };
     let panic = catch_unwind(AssertUnwindSafe(|| {
-        let _ =
-            operation.complete_geometry_with_generation_source(candidate, final_progress(), || {
+        let _ = operation.edit_geometry_with_generation_source(
+            selection,
+            evidence_dimension,
+            final_progress(),
+            || {
                 let _capture = capture;
                 SceneGenerationId::reserve_from(&generations)
-            });
+            },
+        );
     }))
     .expect_err("generation capture unwind must resume");
     assert_eq!(
@@ -627,11 +597,14 @@ fn generation_capture_drop_panic_burns_once_and_unwind_adds_no_control_polls() {
     assert_original_source(&input, generation);
     let (mut sibling, _, evidence_dimension) =
         direct_scene_edit_operation(&mut input, OperationControl::default());
-    let candidate = build_geometry(&mut sibling, evidence_dimension);
+    let selection = capture_geometry(&mut sibling);
     let completed = sibling
-        .complete_geometry_with_generation_source(candidate, final_progress(), || {
-            SceneGenerationId::reserve_from(&generations)
-        })
+        .edit_geometry_with_generation_source(
+            selection,
+            evidence_dimension,
+            final_progress(),
+            || SceneGenerationId::reserve_from(&generations),
+        )
         .unwrap();
     assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
     assert!(completed.control_cause.is_none());
@@ -645,58 +618,40 @@ fn generation_capture_drop_panic_burns_once_and_unwind_adds_no_control_polls() {
 }
 
 #[test]
-fn dropping_a_candidate_or_completion_preserves_the_actual_source_owner() {
-    for publish in [false, true] {
-        let generations = AtomicU64::new(0);
-        let original =
-            try_build_geometry_scene(|| SceneGenerationId::reserve_from(&generations)).unwrap();
-        let mut input = ValidatedScene::from_node_scene(original.scene);
-        let generation = input.generation();
+fn dropping_completion_preserves_the_published_source_owner() {
+    let generations = AtomicU64::new(0);
+    let original =
+        try_build_geometry_scene(|| SceneGenerationId::reserve_from(&generations)).unwrap();
+    let mut input = ValidatedScene::from_node_scene(original.scene);
+    let generation = input.generation();
 
-        let (mut operation, _, evidence_dimension) =
-            direct_scene_edit_operation(&mut input, OperationControl::default());
-        let baseline = live_output_bytes(&mut operation);
-        let candidate = build_geometry(&mut operation, evidence_dimension);
-        assert!(live_output_bytes(&mut operation) > baseline);
-        assert_eq!(generations.load(Ordering::Relaxed), 1);
-        if publish {
-            let completion = operation
-                .complete_geometry_with_generation_source(candidate, final_progress(), || {
-                    SceneGenerationId::reserve_from(&generations)
-                })
-                .unwrap();
-            assert!(completion.evidence.is_some());
-            assert_eq!(generations.load(Ordering::Relaxed), 2);
-            drop(completion);
-        } else {
-            drop(candidate);
-            assert_eq!(live_output_bytes(&mut operation), baseline);
-            drop(
-                operation
-                    .finish_without_output(Some(0x5343_1201), final_progress())
-                    .unwrap(),
-            );
-            assert_eq!(generations.load(Ordering::Relaxed), 1);
-        }
+    let (mut operation, _, evidence_dimension) =
+        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let selection = capture_geometry(&mut operation);
+    assert_eq!(generations.load(Ordering::Relaxed), 1);
+    let completion = operation
+        .edit_geometry_with_generation_source(
+            selection,
+            evidence_dimension,
+            final_progress(),
+            || SceneGenerationId::reserve_from(&generations),
+        )
+        .unwrap();
+    assert!(completion.evidence.is_some());
+    assert_eq!(generations.load(Ordering::Relaxed), 2);
+    drop(completion);
 
-        if publish {
-            assert!(input.generation() > generation);
-            let primitive = input.meshes().next().unwrap().primitives().next().unwrap();
-            assert!(
-                primitive
-                    .normals(crate::attribute::AttributeDomain::Corner)
-                    .is_some()
-            );
-        } else {
-            assert_original_source(&input, generation);
-        }
-        drop(input);
-    }
+    assert!(input.generation() > generation);
+    let primitive = input.meshes().next().unwrap().primitives().next().unwrap();
+    assert!(
+        primitive
+            .normals(crate::attribute::AttributeDomain::Corner)
+            .is_some()
+    );
 }
 
 #[test]
 fn direct_edit_keeps_the_cumulative_preflight_and_actual_write_work_limit() {
-    use crate::canonical_scene::store::construction::TestDimension;
     use baozi_operation::{CounterClass, LedgerCause};
 
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();

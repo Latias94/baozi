@@ -1,10 +1,11 @@
 use super::*;
 use crate::canonical_scene::store::construction::node_scene::edit::tests::{
-    EditOperation, direct_scene_edit_operation, try_build_geometry_scene_with_primitives,
-    try_build_sparse_space_scene,
+    EditOperation, direct_scene_edit_operation, direct_scene_edit_runtime,
+    try_build_geometry_scene_with_primitives, try_build_sparse_space_scene,
 };
-use crate::canonical_scene::store::construction::node_scene::edit::transaction::publication::handoff_space_evidence;
-use crate::canonical_scene::store::construction::{TestDimension, final_progress};
+use crate::canonical_scene::store::construction::{
+    SceneConstructionOwner, TestDimension, final_progress,
+};
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::f64_bits;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
@@ -12,7 +13,7 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
 };
 use baozi_operation::{
     CounterClass, DimensionPolicy, LedgerCause, OperationControl, ProgressDecision,
-    StoreCompletionError, StorePreparationFailureClass,
+    StoreCompletionError,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
@@ -103,18 +104,12 @@ fn scene() -> ValidatedScene {
     ValidatedScene::from_node_scene(built.scene)
 }
 
-fn build_batch(
-    operation: &mut EditOperation<'_>,
-    evidence_dimension: usize,
-) -> SceneGeometryEditCandidate {
-    build_targets(operation, evidence_dimension, &[0, 4])
-}
+const BATCH_TARGETS: &[usize] = &[0, 4];
 
-fn build_targets(
+fn capture_targets(
     operation: &mut EditOperation<'_>,
-    evidence_dimension: usize,
     ordinals: &[usize],
-) -> SceneGeometryEditCandidate {
+) -> SceneGeometryPlanStorage<SceneConstructionOwner, TestDimension> {
     let targets = operation
         .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|input, _| {
             let targets: Vec<_> = input
@@ -135,7 +130,7 @@ fn build_targets(
         normals: Some(VectorValues::F64(&normals)),
         ..SceneGeometryReplacement::new(target)
     });
-    let rows = operation
+    operation
         .with_action_execution(|_, execution| {
             capture_geometry_fixtures(
                 execution,
@@ -143,16 +138,25 @@ fn build_targets(
                 replacements,
             )
         })
-        .unwrap();
-    operation
-        .build_geometry(rows, evidence_dimension)
         .unwrap()
-        .expect("the selected edit changes geometry")
+}
+
+fn accepted_edit_work(ordinals: &[usize]) -> u64 {
+    let mut input = scene();
+    let (mut transaction, _, dimension) =
+        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let selection = capture_targets(&mut transaction, ordinals);
+    let completed = transaction
+        .edit_geometry(selection, dimension, final_progress())
+        .unwrap();
+    assert!(completed.evidence.is_some());
+    completed.resources.consumed_work()
 }
 
 #[test]
 fn single_and_bulk_publication_keep_unchanged_groups_and_restore_on_late_rejection() {
     for ordinals in [&[0][..], &[0, 1, 2, 3, 4][..]] {
+        let mut accepted_work = 0;
         for outcome in [0, 1, 2] {
             let mut scene = scene();
             let before = original(&scene);
@@ -166,29 +170,31 @@ fn single_and_bulk_publication_keep_unchanged_groups_and_restore_on_late_rejecti
                 }
             });
             let (mut transaction, _, dimension) = direct_scene_edit_operation(&mut scene, control);
-            let candidate = build_targets(&mut transaction, dimension, ordinals);
-            let work = completed_work(&mut transaction);
+            let selection = capture_targets(&mut transaction, ordinals);
             armed.store(outcome == 1, Ordering::Relaxed);
             let completed = transaction
-                .complete_geometry_with_generation_source(candidate, final_progress(), || {
-                    if outcome == 2 {
-                        Err(crate::identity::SceneGenerationError::Exhausted)
-                    } else {
-                        SceneGenerationId::reserve()
-                    }
-                })
+                .edit_geometry_with_generation_source(
+                    selection,
+                    dimension,
+                    final_progress(),
+                    || {
+                        if outcome == 2 {
+                            Err(crate::identity::SceneGenerationError::Exhausted)
+                        } else {
+                            SceneGenerationId::reserve()
+                        }
+                    },
+                )
                 .unwrap();
-            assert_eq!(
-                completed.resources.consumed_work(),
-                work + ordinals.len() as u64
-            );
             let after = original(&scene);
             if outcome != 0 {
+                assert_eq!(completed.resources.consumed_work(), accepted_work);
                 assert!(completed.evidence.is_none());
                 assert_eq!(after, before);
                 continue;
             }
             assert!(completed.evidence.is_some());
+            accepted_work = completed.resources.consumed_work();
             assert_ne!(after.generation, before.generation);
             assert_eq!(after.directory, before.directory);
             assert_eq!(after.rows, before.rows);
@@ -216,31 +222,24 @@ fn single_and_bulk_publication_keep_unchanged_groups_and_restore_on_late_rejecti
 fn bulk_second_field_group_swap_denial_restores_the_first_row() {
     let mut scene = scene();
     let before = original(&scene);
-    let (mut transaction, _, dimension) =
-        direct_scene_edit_operation(&mut scene, OperationControl::default());
-    let candidate = build_targets(&mut transaction, dimension, &[0, 1, 2, 3, 4]);
-    let work = completed_work(&mut transaction);
-    transaction
-        .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
-            execution.tighten_dimension_policy(
-                TestDimension::Work as usize,
-                DimensionPolicy::reservable_bytes(work + 1, work + 1, 8 << 20),
-            )
-        })
-        .unwrap();
+    let ordinals = &[0, 1, 2, 3, 4];
+    let work = accepted_edit_work(ordinals) - ordinals.len() as u64;
+    let (runtime, _, dimension) = direct_scene_edit_runtime(OperationControl::default(), work + 1);
+    let mut transaction = EditOperation::from_operation(&mut scene, runtime);
+    let selection = capture_targets(&mut transaction, ordinals);
     let completed = transaction
-        .complete_geometry_with_generation_source(candidate, final_progress(), || {
+        .edit_geometry_with_generation_source(selection, dimension, final_progress(), || {
             panic!("rejected Bulk publication cannot reserve a generation")
         })
         .unwrap();
     assert_eq!(completed.resources.consumed_work(), work + 1);
     assert!(
-        matches!(completed.runtime_cause, Some(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+        matches!(completed.rejection, Some(SceneEditRejection::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
             class: CounterClass::Attempted,
             dimension: TestDimension::Work,
             value,
             limit
-        })) if value == work + 2 && limit == work + 1)
+        }))) if value == work + 2 && limit == work + 1)
     );
     assert_eq!(original(&scene), before);
 }
@@ -261,17 +260,17 @@ fn sparse_acceptance_keeps_directory_and_sibling_owners_and_detaches_evidence() 
     let before = original(&scene);
     let (mut transaction, _, dimension) =
         direct_scene_edit_operation(&mut scene, OperationControl::default());
-    let candidate = build_batch(&mut transaction, dimension);
+    let selection = capture_targets(&mut transaction, BATCH_TARGETS);
     let work = completed_work(&mut transaction);
     let completed = transaction
-        .complete_geometry(candidate, final_progress())
+        .edit_geometry(selection, dimension, final_progress())
         .unwrap();
     assert_eq!(
         completed.terminal_cause,
         baozi_operation::StoreTerminalCause::Success
     );
-    assert_eq!(completed.resources.consumed_work(), work + 2);
-    assert!(completed.runtime_cause.is_none());
+    assert!(completed.resources.consumed_work() > work + 2);
+    assert!(completed.rejection.is_none());
     let after = original(&scene);
     assert_ne!(after.generation, before.generation);
     assert_eq!(after.directory, before.directory);
@@ -307,33 +306,27 @@ fn sparse_acceptance_keeps_directory_and_sibling_owners_and_detaches_evidence() 
 fn sparse_second_swap_work_denial_restores_first_owner_and_retains_exact_ledger_detail() {
     let mut scene = scene();
     let before = original(&scene);
-    let (mut transaction, _, dimension) =
-        direct_scene_edit_operation(&mut scene, OperationControl::default());
-    let candidate = build_batch(&mut transaction, dimension);
-    let work = completed_work(&mut transaction);
-    transaction
-        .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
-            execution.tighten_dimension_policy(
-                TestDimension::Work as usize,
-                DimensionPolicy::reservable_bytes(work + 1, work + 1, 8 << 20),
-            )
-        })
-        .unwrap();
+    let ordinals = BATCH_TARGETS;
+    let work = accepted_edit_work(ordinals) - ordinals.len() as u64;
+    let (runtime, _, dimension) = direct_scene_edit_runtime(OperationControl::default(), work + 1);
+    let mut transaction = EditOperation::from_operation(&mut scene, runtime);
+    let selection = capture_targets(&mut transaction, ordinals);
     let completed = transaction
-        .complete_geometry_with_generation_source(candidate, final_progress(), || {
+        .edit_geometry_with_generation_source(selection, dimension, final_progress(), || {
             panic!("rejected sparse work cannot reserve a generation")
         })
         .unwrap();
     assert!(completed.evidence.is_none());
     assert_eq!(completed.resources.consumed_work(), work + 1);
     assert!(
-        matches!(completed.runtime_cause, Some(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded { class: CounterClass::Attempted, dimension: TestDimension::Work, value, limit })) if value == work + 2 && limit == work + 1)
+        matches!(completed.rejection, Some(SceneEditRejection::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded { class: CounterClass::Attempted, dimension: TestDimension::Work, value, limit }))) if value == work + 2 && limit == work + 1)
     );
     assert_eq!(original(&scene), before);
 }
 
 #[test]
 fn sparse_final_observer_cancellation_restores_all_applied_rows() {
+    let work = accepted_edit_work(BATCH_TARGETS);
     let mut scene = scene();
     let before = original(&scene);
     let armed = Arc::new(AtomicBool::new(false));
@@ -346,16 +339,15 @@ fn sparse_final_observer_cancellation_restores_all_applied_rows() {
         }
     });
     let (mut transaction, _, dimension) = direct_scene_edit_operation(&mut scene, control);
-    let candidate = build_batch(&mut transaction, dimension);
-    let work = completed_work(&mut transaction);
+    let selection = capture_targets(&mut transaction, BATCH_TARGETS);
     armed.store(true, Ordering::Relaxed);
     let completed = transaction
-        .complete_geometry_with_generation_source(candidate, final_progress(), || {
+        .edit_geometry_with_generation_source(selection, dimension, final_progress(), || {
             panic!("final cancellation precedes generation admission")
         })
         .unwrap();
     assert!(completed.evidence.is_none());
-    assert_eq!(completed.resources.consumed_work(), work + 2);
+    assert_eq!(completed.resources.consumed_work(), work);
     assert!(completed.control_cause.is_some());
     assert_eq!(original(&scene), before);
 }
@@ -410,24 +402,14 @@ fn sparse_space_conversion_commits_or_restores_changed_rows_together() {
                 .unwrap();
         }
         armed.store(cancel, Ordering::Relaxed);
-        let SceneSpaceEditCandidate {
-            changes,
-            origin,
-            evidence,
-        } = candidate;
         let result = catch_unwind(AssertUnwindSafe(|| {
-            transaction.complete_edit(
-                changes,
-                origin,
-                evidence,
-                final_progress(),
-                || match generation_failure {
+            transaction.complete_space_with_generation_source(candidate, final_progress(), || {
+                match generation_failure {
                     0 => SceneGenerationId::reserve(),
                     1 => Err(crate::identity::SceneGenerationError::Exhausted),
                     _ => panic!("generation source panicked after sparse Space swaps"),
-                },
-                handoff_space_evidence,
-            )
+                }
+            })
         }));
         if generation_failure == 2 {
             assert!(result.is_err());
@@ -446,7 +428,7 @@ fn sparse_space_conversion_commits_or_restores_changed_rows_together() {
             assert_eq!(completed.control_cause.is_some(), cancel);
             if deny_second_swap {
                 assert!(
-                    matches!(completed.runtime_cause, Some(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded { class: CounterClass::Attempted, dimension: TestDimension::Work, value, limit })) if value == work + 2 && limit == work + 1)
+                    matches!(completed.rejection, Some(SceneEditRejection::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded { class: CounterClass::Attempted, dimension: TestDimension::Work, value, limit }))) if value == work + 2 && limit == work + 1)
                 );
             }
             assert_eq!(after, before);
@@ -471,16 +453,17 @@ fn sparse_space_conversion_commits_or_restores_changed_rows_together() {
 
 #[test]
 fn sparse_generation_rejection_and_unwind_restore_all_applied_rows() {
+    let work = accepted_edit_work(BATCH_TARGETS);
     for unwind in [false, true] {
         let mut scene = scene();
         let before = original(&scene);
         let (mut transaction, _, dimension) =
             direct_scene_edit_operation(&mut scene, OperationControl::default());
-        let candidate = build_batch(&mut transaction, dimension);
-        let work = completed_work(&mut transaction);
+        let selection = capture_targets(&mut transaction, BATCH_TARGETS);
         let result = catch_unwind(AssertUnwindSafe(|| {
-            transaction.complete_geometry_with_generation_source(
-                candidate,
+            transaction.edit_geometry_with_generation_source(
+                selection,
+                dimension,
                 final_progress(),
                 || {
                     if unwind {
@@ -495,39 +478,10 @@ fn sparse_generation_rejection_and_unwind_restore_all_applied_rows() {
         } else {
             let completed = result.unwrap().unwrap();
             assert!(completed.evidence.is_none());
-            assert_eq!(completed.resources.consumed_work(), work + 2);
+            assert_eq!(completed.resources.consumed_work(), work);
         }
         assert_eq!(original(&scene), before);
     }
-}
-
-#[test]
-fn sparse_foreign_candidate_does_no_mutation_work_and_preserves_both_scenes() {
-    let mut first = scene();
-    let first_before = original(&first);
-    let mut second = scene();
-    let second_before = original(&second);
-    let (mut transaction, _, dimension) =
-        direct_scene_edit_operation(&mut first, OperationControl::default());
-    let candidate = build_batch(&mut transaction, dimension);
-    let (other, _, _) = direct_scene_edit_operation(&mut second, OperationControl::default());
-    let completed = other
-        .complete_geometry_with_generation_source(candidate, final_progress(), || {
-            panic!("foreign origin cannot reserve a generation")
-        })
-        .unwrap();
-    assert!(completed.evidence.is_none());
-    assert_eq!(completed.resources.consumed_work(), 0);
-    assert!(
-        matches!(completed.terminal_cause, baozi_operation::StoreTerminalCause::Failure(cause) if cause.class() == StorePreparationFailureClass::ProductGraph)
-    );
-    drop(
-        transaction
-            .finish_without_output(Some(1), final_progress())
-            .unwrap(),
-    );
-    assert_eq!(original(&first), first_before);
-    assert_eq!(original(&second), second_before);
 }
 
 #[test]
@@ -536,7 +490,7 @@ fn sparse_final_scratch_rejection_restores_all_applied_rows() {
     let before = original(&scene);
     let (mut transaction, policy, dimension) =
         direct_scene_edit_operation(&mut scene, OperationControl::default());
-    let candidate = build_batch(&mut transaction, dimension);
+    let selection = capture_targets(&mut transaction, BATCH_TARGETS);
     let scratch = transaction
         .operation
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
@@ -547,7 +501,7 @@ fn sparse_final_scratch_rejection_restores_all_applied_rows() {
         })
         .unwrap();
     let failure = transaction
-        .complete_geometry_with_generation_source(candidate, final_progress(), || {
+        .edit_geometry_with_generation_source(selection, dimension, final_progress(), || {
             panic!("outstanding scratch precedes generation admission")
         })
         .err()

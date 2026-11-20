@@ -1,15 +1,14 @@
 //! One source-bound edit, complete evidence and a consuming direct finish.
 
+use crate::operation::PostProcessDimension;
 use crate::operation::runtime::{DirectEditTransaction, EditInvocationError, final_progress};
-use crate::operation::{PostProcessDimension, PostProcessOwner};
 #[cfg(test)]
-use crate::prepare::cleanup_tests::{self, Branch, Event};
+use crate::prepare::cleanup_tests::{self, Event};
 use crate::{
     PostProcessCause, PostProcessOperation, PostProcessResourceEvidence, PostProcessRunError,
 };
 use baozi_core::__scene_integration::integration::{
     SceneEditDirectCompletion, SceneEditGenerationRejection, SceneEditRejection,
-    SceneGeometryEditCandidate, SceneGeometryPlanStorage,
 };
 use baozi_operation::{
     ControlCause, StoreCompletionError, StorePreparationFailure, StorePreparationFailureClass,
@@ -80,56 +79,17 @@ type EditResult<E> = Result<EditTerminal<E>, EditFailure>;
     clippy::result_large_err,
     reason = "completion moves original bounded causes and resources without allocating wrappers"
 )]
-pub(crate) fn build_changed(
-    transaction: &mut DirectEditTransaction<'_>,
-    selection: SceneGeometryPlanStorage<PostProcessOwner, PostProcessDimension>,
-) -> Result<Option<SceneGeometryEditCandidate>, SceneEditRejection<PostProcessDimension>> {
-    #[cfg(test)]
-    cleanup_tests::record(Event::BuildStarted);
-    let dimension = PostProcessDimension::OutcomeEvidence as usize;
-    let candidate = transaction.build_geometry(selection, dimension);
-    #[cfg(test)]
-    cleanup_tests::record(Event::PreparedEditDropped);
-    candidate
-}
-
-#[allow(
-    clippy::result_large_err,
-    reason = "completion moves original bounded causes and resources without allocating wrappers"
-)]
-pub(crate) fn finish_changed<'scene, C, E>(
-    candidate: Result<C, SceneEditRejection<PostProcessDimension>>,
-    transaction: DirectEditTransaction<'scene>,
-    invocation_error: &mut Option<EditInvocationError>,
-    complete: impl FnOnce(
-        DirectEditTransaction<'scene>,
-        C,
-    ) -> Result<
+pub(crate) fn finish_edit<E>(
+    completed: Result<
         SceneEditDirectCompletion<PostProcessDimension, E>,
         StoreCompletionError<PostProcessDimension>,
     >,
+    requested: Option<PostProcessCause>,
+    invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult<E> {
-    let candidate = match candidate {
-        Ok(candidate) => candidate,
-        Err(rejection) => {
-            let code = rejection.stable_code();
-            let cause = PostProcessCause::from(rejection);
-            #[cfg(test)]
-            cleanup_tests::record(Event::Preparing(Branch::Rejected));
-            return finish_no_output(transaction, Some((code, cause)), invocation_error);
-        }
-    };
-    #[cfg(test)]
-    cleanup_tests::record(Event::Preparing(Branch::Candidate));
-    let completed = match complete(transaction, candidate) {
-        Ok(completed) => completed,
-        Err(cause) => {
-            return Err(EditFailure::invocation(
-                EditInvocationError::finalization(cause),
-                invocation_error,
-            ));
-        }
-    };
+    let completed = completed.map_err(|cause| {
+        EditFailure::invocation(EditInvocationError::finalization(cause), invocation_error)
+    })?;
     #[cfg(test)]
     cleanup_tests::record(Event::Frozen(completed.terminal_cause));
     let resources = PostProcessResourceEvidence::from_usage(
@@ -140,18 +100,21 @@ pub(crate) fn finish_changed<'scene, C, E>(
         return Err(EditFailure::Rejected {
             cause: terminal_cause(
                 failure,
-                completed.runtime_cause.map(PostProcessCause::from),
+                completed
+                    .rejection
+                    .map(PostProcessCause::from)
+                    .or(requested),
                 completed.control_cause,
             ),
             resources,
         });
     }
-    let evidence = completed
-        .evidence
-        .expect("successful changed completion owns its concrete evidence");
-    Ok(EditTerminal::Changed {
-        evidence,
-        resources,
+    Ok(match completed.evidence {
+        Some(evidence) => EditTerminal::Changed {
+            evidence,
+            resources,
+        },
+        None => EditTerminal::Unchanged { resources },
     })
 }
 
@@ -165,30 +128,16 @@ pub(crate) fn finish_no_output<E>(
     invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult<E> {
     let code = requested.as_ref().map(|(code, _)| *code);
-    let finished = match transaction.finish_without_output(code, final_progress()) {
-        Ok(finished) => finished,
-        Err(cause) => {
-            return Err(EditFailure::invocation(
-                EditInvocationError::finalization(cause),
-                invocation_error,
-            ));
-        }
-    };
-    #[cfg(test)]
-    cleanup_tests::record(Event::Frozen(finished.terminal_cause));
-    let resources =
-        PostProcessResourceEvidence::from_usage(finished.resources, finished.control_cause.clone());
-    match finished.terminal_cause {
-        StoreTerminalCause::Success => Ok(EditTerminal::Unchanged { resources }),
-        StoreTerminalCause::Failure(failure) => Err(EditFailure::Rejected {
-            cause: terminal_cause(
-                failure,
-                requested.map(|(_, cause)| cause),
-                finished.control_cause,
-            ),
-            resources,
-        }),
-    }
+    let completed = transaction.finish_without_output(code, final_progress());
+    finish_edit(
+        completed,
+        requested.map(|(_, cause)| cause),
+        invocation_error,
+    )
+    .map(|terminal| match terminal {
+        EditTerminal::Unchanged { resources } => EditTerminal::Unchanged { resources },
+        EditTerminal::Changed { evidence, .. } => match evidence {},
+    })
 }
 
 impl From<SceneEditRejection<PostProcessDimension>> for PostProcessCause {
@@ -403,11 +352,11 @@ mod error_tests {
             .unwrap_err();
         cancellation.cancel();
         let mut invocation_error = None;
-        let result = finish_changed(
-            Err::<SceneGeometryEditCandidate, _>(SceneEditRejection::Runtime(cause)),
+        let rejection = SceneEditRejection::Runtime(cause);
+        let result = finish_no_output::<std::convert::Infallible>(
             transaction,
+            Some((rejection.stable_code(), rejection.into())),
             &mut invocation_error,
-            |transaction, candidate| transaction.complete_geometry(candidate, final_progress()),
         );
         let (cause, resources) = match result {
             Err(EditFailure::Rejected { cause, resources }) => (cause, resources),
@@ -524,7 +473,7 @@ mod error_tests {
     #[test]
     fn topology_report_storage_rejection_keeps_the_original_scene_and_completed_usage() {
         use baozi_core::__scene_integration::integration::{
-            SceneGeometryReplacement, SceneTriangleOriginBuffers,
+            SceneGeometryPlanStorage, SceneGeometryReplacement, SceneTriangleOriginBuffers,
         };
         use baozi_operation::{CounterClass, DimensionPolicy, LedgerCause};
 
@@ -567,25 +516,13 @@ mod error_tests {
                 })
             })
             .unwrap();
-        let candidate = build_changed(&mut transaction, selection);
-        assert!(matches!(
-            &candidate,
-            Err(SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
-                LedgerCause::LimitExceeded {
-                    dimension: PostProcessDimension::OutcomeEvidence,
-                    class: CounterClass::Live,
-                    value,
-                    limit: 0,
-                }
-            ))) if *value > 0
-        ));
-        let mut invocation_error = None;
-        let result = finish_changed(
-            candidate.map(|candidate| candidate.expect("the topology edit changes geometry")),
-            transaction,
-            &mut invocation_error,
-            |transaction, candidate| transaction.complete_geometry(candidate, final_progress()),
+        let completed = transaction.edit_geometry(
+            selection,
+            PostProcessDimension::OutcomeEvidence as usize,
+            final_progress(),
         );
+        let mut invocation_error = None;
+        let result = finish_edit(completed, None, &mut invocation_error);
         let (cause, resources) = match result {
             Err(EditFailure::Rejected { cause, resources }) => (cause, resources),
             _ => panic!("real report storage rejection must retain its original ledger cause"),

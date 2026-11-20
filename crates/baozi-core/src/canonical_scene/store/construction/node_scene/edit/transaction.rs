@@ -8,6 +8,7 @@ mod space;
 mod tangents_tests;
 
 pub use publication::*;
+#[cfg(test)]
 pub(in crate::canonical_scene::store) use selected::SceneGeometryPlanScratch;
 pub use selected::{
     GeometryFieldEffects, SceneGeometryPlanStorage, SceneGeometryReplacement,
@@ -26,7 +27,6 @@ use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildContro
 use crate::canonical_scene::store::typed_storage::edit::GeometryEditBuildError;
 #[cfg(test)]
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
-use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan;
 use crate::canonical_scene::store::typed_storage::edit::space::{
     SceneSpacePlan, SceneSpacePlanError,
 };
@@ -243,28 +243,12 @@ where
     operation: DirectStoreOperation<O, PP, U, D>,
 }
 
-/// Changed geometry owners and their independent, admitted selection evidence.
-#[must_use = "a validated geometry edit must be completed or dropped"]
-pub struct SceneGeometryEditCandidate {
-    changes: StoreBuiltOutput<SelectedSceneChanges>,
-    origin: StoreOutputOrigin,
-    evidence: evidence::SelectionEvidenceDraft,
-}
-
 /// Changed spatial owners and the facts of their exact source-bound conversion.
 #[must_use = "a validated space edit must be completed or dropped"]
 pub struct SceneSpaceEditCandidate {
     changes: StoreBuiltOutput<SceneTableChanges>,
     origin: StoreOutputOrigin,
     evidence: evidence::SpaceConversionEvidenceDraft,
-}
-
-struct BuiltGeometryEdit<'a> {
-    changes: StoreBuiltOutput<SelectedSceneChanges>,
-    origin: StoreOutputOrigin,
-    facts: evidence::SelectionFacts,
-    plan: GeometrySelectionPlan<'a>,
-    source_generation: SceneGenerationId,
 }
 
 impl<'scene, O, PP, U, D> SceneEditTransaction<'scene, O, PP, U, D>
@@ -297,42 +281,6 @@ where
         let input = &*self.input;
         self.operation
             .with_action_execution(|execution| body(input, execution))
-    }
-
-    /// Consumes the selection and verifies that any heap backing belongs to this operation.
-    /// A selection with no effective changes returns `None`, retaining the source generation.
-    pub fn build_geometry(
-        &mut self,
-        mut selection: SceneGeometryPlanStorage<O, D>,
-        evidence_dimension: usize,
-    ) -> Result<Option<SceneGeometryEditCandidate>, SceneEditRejection<D>> {
-        let input = &*self.input;
-        let (reservation, scratch) = selection.build_parts();
-        let built = self.operation.with_output_execution(|semantic| {
-            if let Some(reservation) = reservation {
-                semantic.validate_live_owner(reservation)?;
-            }
-            materialize_geometry(input, scratch, semantic)
-        })?;
-        let Some(built) = built else {
-            return Ok(None);
-        };
-        let remaps = if built.plan.remap_counts().0 == 0 {
-            None
-        } else {
-            Some(self.operation.with_action_execution(|execution| {
-                evidence::build_selection_remaps(execution, &built.plan, evidence_dimension)
-            })?)
-        };
-        Ok(Some(SceneGeometryEditCandidate {
-            changes: built.changes,
-            origin: built.origin,
-            evidence: evidence::SelectionEvidenceDraft {
-                input_generation: built.source_generation,
-                facts: built.facts,
-                remaps,
-            },
-        }))
     }
 
     /// Resolves and builds against the stored Scene; an identity request retains every owner.
@@ -372,26 +320,37 @@ where
     }
 }
 
-fn materialize_geometry<'build, O, PP, U, D>(
-    input: &'build ValidatedScene,
-    scratch: SceneGeometryPlanScratch<'build>,
-    semantic: &mut StoreOutputExecution<'_, O, PP, U, D>,
-) -> Result<Option<BuiltGeometryEdit<'build>>, SceneEditRejection<D>>
+fn materialize_geometry<O, PP, U, D>(
+    input: &ValidatedScene,
+    mut selection: SceneGeometryPlanStorage<O, D>,
+    evidence_dimension: usize,
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+) -> Result<
+    Option<(
+        StoreBuiltOutput<SelectedSceneChanges>,
+        evidence::SelectionEvidenceDraft,
+    )>,
+    SceneEditRejection<D>,
+>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    let mut pending = selected::plan(input, scratch, semantic)?;
+    let (reservation, scratch) = selection.build_parts();
+    if let Some(reservation) = reservation {
+        execution.validate_live_owner(reservation)?;
+    }
+    let mut pending = selected::plan(input, scratch, execution)?;
     if pending.geometry.reconstructed_primitive_count() == 0 {
         return Ok(None);
     }
-    let before_retention = semantic.consumed_work()?;
-    let changes = semantic.with_output_storage(|storage| {
+    let before_retention = execution.consumed_work()?;
+    let changes = execution.with_output_storage(|storage| {
         super::graph::construct_selected_edit(storage, &mut pending)
     })?;
-    let reconstruction_work_items = semantic.consumed_work()? - before_retention;
+    let reconstruction_work_items = execution.consumed_work()? - before_retention;
     let plan = pending.geometry;
     let facts = evidence::SelectionFacts::from_changes(
         input.as_node_scene(),
@@ -400,13 +359,23 @@ where
         reconstruction_work_items,
     )
     .ok_or_else(SceneEditRejection::construction_invariant)?;
-    Ok(Some(BuiltGeometryEdit {
-        changes,
-        origin: semantic.origin(),
+    let remaps = if plan.remap_counts().0 == 0 {
+        None
+    } else {
+        Some(evidence::build_selection_remaps(
+            execution,
+            &plan,
+            evidence_dimension,
+        )?)
+    };
+    let evidence = evidence::SelectionEvidenceDraft {
+        input_generation: input.generation(),
         facts,
-        plan,
-        source_generation: input.generation(),
-    }))
+        remaps,
+    };
+    // The plan and its captured selection are local to materialization. The caller can now
+    // swap rows on the mutable Scene without a live source loan or temporary selection owner.
+    Ok(Some((changes, evidence)))
 }
 
 impl<D> From<StoreWorkError<D>> for SceneEditRejection<D> {

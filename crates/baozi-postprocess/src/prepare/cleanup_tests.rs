@@ -16,16 +16,9 @@ use baozi_operation::{
 use std::cell::RefCell;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Branch {
-    Candidate,
-    Rejected,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Event {
     BuildStarted,
     PublicationProgress,
-    PreparedEditDropped,
     ScratchDropped {
         address: usize,
         len: usize,
@@ -41,7 +34,6 @@ pub(crate) enum Event {
         len: usize,
         capacity: usize,
     },
-    Preparing(Branch),
     Frozen(StoreTerminalCause),
     BeforePreparedOutput,
     PreparationReturned(bool),
@@ -371,29 +363,15 @@ impl Trace {
         captured
     }
 
-    fn assert_cleanup(&self, branch: Branch) -> StoreTerminalCause {
+    fn assert_cleanup(&self) -> StoreTerminalCause {
         assert_eq!(self.buffers.len(), 3, "both origins and generated normals");
         assert_eq!(self.corner_origins.len(), 6);
         assert_eq!(self.face_offsets, [0, 2]);
         assert_eq!(self.normal_bits.len(), 6);
-        let preparing = self.at(Event::Preparing(branch));
-        assert_eq!(
-            self.events
-                .iter()
-                .filter(|event| matches!(event, Event::Preparing(_)))
-                .count(),
-            1
-        );
-        let selection_dropped = self.at(Event::PreparedEditDropped);
         let build_started = self.at(Event::BuildStarted);
         for name in ["triangles", "face_offsets", "normals"] {
             assert!(self.captured(name) < build_started);
         }
-        assert!(build_started < selection_dropped);
-        assert!(
-            selection_dropped < preparing,
-            "real scratch must be gone before terminal preparation"
-        );
         let mut frozen = self.events.iter().enumerate().filter_map(|(index, event)| {
             if let Event::Frozen(cause) = event {
                 Some((index, *cause))
@@ -402,7 +380,7 @@ impl Trace {
             }
         });
         let (index, cause) = frozen.next().expect("actual frozen terminal ledger");
-        assert!(preparing < index);
+        assert!(build_started < index);
         assert!(frozen.next().is_none());
         cause
     }
@@ -428,11 +406,8 @@ fn changed_selection_preserves_generated_backing_and_drops_temporary_scratch_bef
     )
     .unwrap();
     let trace = recording.finish();
-    assert_eq!(
-        trace.assert_cleanup(Branch::Candidate),
-        StoreTerminalCause::Success
-    );
-    assert!(trace.at(Event::Preparing(Branch::Candidate)) < trace.at(Event::PublicationProgress));
+    assert_eq!(trace.assert_cleanup(), StoreTerminalCause::Success);
+    assert!(trace.at(Event::BuildStarted) < trace.at(Event::PublicationProgress));
     assert!(
         trace.at(Event::PublicationProgress) < trace.at(Event::Frozen(StoreTerminalCause::Success))
     );
@@ -512,7 +487,7 @@ fn changed_selection_drops_real_scratch_before_rejected_build_publication() {
     )
     .unwrap_err();
     let trace = recording.finish();
-    let StoreTerminalCause::Failure(terminal) = trace.assert_cleanup(Branch::Rejected) else {
+    let StoreTerminalCause::Failure(terminal) = trace.assert_cleanup() else {
         panic!("a failed build must freeze its actual failure evidence")
     };
     assert_eq!(
@@ -561,7 +536,7 @@ fn final_publication_cancellation_retains_original_error_after_scratch_and_sourc
     )
     .unwrap_err();
     let trace = recording.finish();
-    let StoreTerminalCause::Failure(terminal) = trace.assert_cleanup(Branch::Candidate) else {
+    let StoreTerminalCause::Failure(terminal) = trace.assert_cleanup() else {
         panic!("final observer cancellation must retain terminal failure facts")
     };
     assert_eq!(
@@ -569,11 +544,7 @@ fn final_publication_cancellation_retains_original_error_after_scratch_and_sourc
         baozi_operation::StorePreparationFailureClass::Control
     );
     assert_eq!(terminal.code(), 1);
-    let preparing = trace.at(Event::Preparing(Branch::Candidate));
-    assert!(trace.at(Event::PreparedEditDropped) < preparing);
-    // Generated normals already belong to the candidate; final cancellation drops its root.
-    assert!(trace.captured("normals") < preparing);
-    assert!(preparing < trace.at(Event::PublicationProgress));
+    assert!(trace.at(Event::BuildStarted) < trace.at(Event::PublicationProgress));
     assert_eq!(primitive_snapshots(&scene), original);
     assert!(import.matches_scene(&scene));
     drop(scene);
@@ -694,13 +665,12 @@ impl Trace {
     }
 
     fn assert_unattached(&self) {
-        assert!(!self.events.iter().any(|event| matches!(
-            event,
-            Event::BuildStarted
-                | Event::PublicationProgress
-                | Event::PreparedEditDropped
-                | Event::Preparing(_)
-        )));
+        assert!(
+            !self
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::BuildStarted | Event::PublicationProgress))
+        );
     }
 
     fn assert_unchanged_selection_dropped(&self, selection_len: usize) {

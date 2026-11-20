@@ -13,15 +13,15 @@ mod tests;
 mod pending;
 use pending::{EditChanges, PendingGeometryEdit};
 
-use std::fmt::Debug;
+use std::{convert::Infallible, fmt::Debug};
 
 use super::evidence::{
     SelectionEvidenceDraft, SelectionFacts, SelectionRemaps, SpaceConversionEvidenceDraft,
     TopologyRemapRow,
 };
 use super::{
-    GeometryFieldEffects, SceneEditTransaction, SceneGeometryEditCandidate,
-    SceneSpaceEditCandidate, StoreOutputOrigin,
+    GeometryFieldEffects, SceneEditRejection, SceneEditTransaction, SceneGeometryPlanStorage,
+    SceneSpaceEditCandidate, materialize_geometry,
 };
 use crate::identity::{
     PrimitiveId, ReservedSceneGeneration, SceneEntityKind, SceneGenerationError, SceneGenerationId,
@@ -30,7 +30,9 @@ use crate::identity::{
 use crate::scene_space::SceneSpaceField;
 use crate::space_conversion::TargetSpace;
 use crate::{PrimitiveRef, ValidatedScene};
-use baozi_operation::__retained_store_integration::authority::StoreBuiltOutput;
+use baozi_operation::__retained_store_integration::authority::{
+    DirectStoreFinished, DirectStoreOperation, StoreBuiltOutput, StoreOutputOrigin,
+};
 use baozi_operation::{
     ControlCause, FinalProgress, OperationOwner, ProgressPhase, ProgressUnit, StoreCompletionError,
     StoreResourceUsage, StoreTerminalCause,
@@ -44,39 +46,66 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    pub fn complete_geometry(
+    /// Consumes the captured selection and edits the actual source Scene on its original operation.
+    /// An unchanged selection completes without reserving a generation.
+    pub fn edit_geometry(
         self,
-        candidate: SceneGeometryEditCandidate,
+        selection: SceneGeometryPlanStorage<O, D>,
+        evidence_dimension: usize,
         progress: FinalProgress<PP, U>,
     ) -> Result<SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>, StoreCompletionError<D>>
     {
-        self.complete_geometry_with_generation_source(
-            candidate,
+        self.edit_geometry_with_generation_source(
+            selection,
+            evidence_dimension,
             progress,
             SceneGenerationId::reserve,
         )
     }
 
-    fn complete_geometry_with_generation_source(
+    fn edit_geometry_with_generation_source(
         self,
-        candidate: SceneGeometryEditCandidate,
+        selection: SceneGeometryPlanStorage<O, D>,
+        evidence_dimension: usize,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
     ) -> Result<SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>, StoreCompletionError<D>>
     {
-        let SceneGeometryEditCandidate {
-            changes,
-            origin,
-            evidence,
-        } = candidate;
-        self.complete_edit(
-            changes,
-            origin,
-            evidence,
-            progress,
-            reserve,
-            handoff_selection_evidence,
-        )
+        let Self {
+            input,
+            mut operation,
+        } = self;
+        let applied = operation.with_output_execution(move |execution| {
+            let Some((changes, evidence)) =
+                materialize_geometry(&*input, selection, evidence_dimension, execution)?
+            else {
+                return Ok(None);
+            };
+            execution.checkpoint()?;
+            let mut pending = PendingGeometryEdit::new(input, changes);
+            pending.apply(execution)?;
+            Ok::<_, SceneEditRejection<D>>(Some((execution.origin(), pending, evidence)))
+        });
+        let rejection = match applied {
+            Ok(Some((origin, pending, evidence))) => {
+                return Self::finish_applied_edit(
+                    operation,
+                    origin,
+                    pending,
+                    evidence,
+                    progress,
+                    reserve,
+                    handoff_selection_evidence,
+                );
+            }
+            Ok(None) => None,
+            Err(rejection) => Some(rejection),
+        };
+        let requested = rejection.as_ref().map(SceneEditRejection::stable_code);
+        let finished = operation.finish_without_output(requested, progress)?;
+        Ok(SceneEditDirectCompletion::without_output(
+            finished, rejection,
+        ))
     }
 
     pub fn complete_space(
@@ -85,57 +114,58 @@ where
         progress: FinalProgress<PP, U>,
     ) -> Result<SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>, StoreCompletionError<D>>
     {
+        self.complete_space_with_generation_source(candidate, progress, SceneGenerationId::reserve)
+    }
+
+    fn complete_space_with_generation_source(
+        self,
+        candidate: SceneSpaceEditCandidate,
+        progress: FinalProgress<PP, U>,
+        reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
+    ) -> Result<SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>, StoreCompletionError<D>>
+    {
+        let Self {
+            input,
+            mut operation,
+        } = self;
         let SceneSpaceEditCandidate {
             changes,
             origin,
             evidence,
         } = candidate;
-        self.complete_edit(
-            changes,
+        let mut pending = PendingGeometryEdit::new(input, changes);
+        if pending.has_geometry_changes()
+            && operation.owns_output_origin(&origin)
+            && let Err(cause) =
+                operation.with_output_execution(|execution| pending.apply(execution))
+        {
+            drop(pending);
+            let finished = operation.finish_without_output(None, progress)?;
+            return Ok(SceneEditDirectCompletion::without_output(
+                finished,
+                Some(cause.into()),
+            ));
+        }
+        Self::finish_applied_edit(
+            operation,
             origin,
+            pending,
             evidence,
             progress,
-            SceneGenerationId::reserve,
+            reserve,
             handoff_space_evidence,
         )
     }
 
-    fn complete_edit<Changes: EditChanges, Draft, Evidence>(
-        self,
-        changes: StoreBuiltOutput<Changes>,
+    fn finish_applied_edit<Changes: EditChanges, Draft, Evidence>(
+        operation: DirectStoreOperation<O, PP, U, D>,
         origin: StoreOutputOrigin,
+        pending: PendingGeometryEdit<'_, Changes>,
         evidence: Draft,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
         handoff: impl FnOnce(Draft, SceneGenerationId) -> Evidence,
     ) -> Result<SceneEditDirectCompletion<D, Evidence>, StoreCompletionError<D>> {
-        let Self {
-            input,
-            mut operation,
-        } = self;
-        let mut pending = PendingGeometryEdit::new(input, changes);
-        let runtime_cause =
-            if pending.has_geometry_changes() && operation.owns_output_origin(&origin) {
-                operation
-                    .with_action_execution(|execution| pending.apply(execution))
-                    .err()
-            } else {
-                None
-            };
-        if let Some(cause) = runtime_cause {
-            // Restore the original Scene and release candidate/evidence storage before the
-            // same operation settles its recorded runtime failure and terminal control.
-            drop(pending);
-            drop(evidence);
-            let finished = operation.finish_without_output(None, progress)?;
-            return Ok(SceneEditDirectCompletion {
-                evidence: None,
-                resources: finished.resources,
-                terminal_cause: finished.terminal_cause,
-                control_cause: finished.control_cause,
-                runtime_cause: Some(cause),
-            });
-        }
         let finished =
             operation.finish_output(Some((origin, (pending, evidence))), None, progress, || {
                 reserve().map_err(|_| SceneEditGenerationRejection.stable_code())
@@ -151,7 +181,7 @@ where
             resources: finished.resources,
             terminal_cause: finished.terminal_cause,
             control_cause: finished.control_cause,
-            runtime_cause: None,
+            rejection: None,
         })
     }
 
@@ -161,25 +191,34 @@ where
         progress: FinalProgress<PP, U>,
     ) -> Result<SceneEditDirectCompletion<D>, StoreCompletionError<D>> {
         let finished = self.operation.finish_without_output(requested, progress)?;
-        Ok(SceneEditDirectCompletion {
-            evidence: None,
-            resources: finished.resources,
-            terminal_cause: finished.terminal_cause,
-            control_cause: finished.control_cause,
-            runtime_cause: None,
-        })
+        Ok(SceneEditDirectCompletion::without_output(finished, None))
     }
 }
 
 /// Accepted evidence and resource facts from the original operation's qualified completion.
 #[must_use = "the direct completion owns its actual output evidence"]
-pub struct SceneEditDirectCompletion<D, E = std::convert::Infallible> {
+pub struct SceneEditDirectCompletion<D, E = Infallible> {
     pub evidence: Option<E>,
     pub resources: StoreResourceUsage,
     pub terminal_cause: StoreTerminalCause,
     pub control_cause: Option<ControlCause>,
-    /// Original detailed failure of reversible publication work, before terminal settlement.
-    pub runtime_cause: Option<baozi_operation::StoreRuntimeError<D>>,
+    /// Original detailed failure before terminal settlement.
+    pub rejection: Option<SceneEditRejection<D>>,
+}
+
+impl<D, E> SceneEditDirectCompletion<D, E> {
+    fn without_output(
+        finished: DirectStoreFinished<Infallible, Infallible>,
+        rejection: Option<SceneEditRejection<D>>,
+    ) -> Self {
+        Self {
+            evidence: None,
+            resources: finished.resources,
+            terminal_cause: finished.terminal_cause,
+            control_cause: finished.control_cause,
+            rejection,
+        }
+    }
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
@@ -253,7 +292,7 @@ fn handoff_selection_evidence(
     }
 }
 
-pub(super) fn handoff_space_evidence(
+fn handoff_space_evidence(
     evidence: SpaceConversionEvidenceDraft,
     generation: SceneGenerationId,
 ) -> SceneSpaceConversionEvidence {
@@ -284,7 +323,7 @@ impl SceneGeometrySelectionEvidence {
     }
     /// Completed work on the original executor for geometry and Profile materialization,
     /// including metadata planning after generated fields move into geometry storage.
-    /// Initial selection planning and detached selection-evidence construction are excluded.
+    /// Selection planning, remap construction and row swaps are excluded.
     pub const fn reconstruction_work_items(&self) -> u64 {
         self.facts.reconstruction_work_items
     }

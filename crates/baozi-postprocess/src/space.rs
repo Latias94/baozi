@@ -11,7 +11,7 @@ use baozi_core::__scene_integration::integration::SceneSpaceConversionEvidence;
 use baozi_core::{LengthRounding, TargetSpace, ValidatedScene};
 
 use crate::operation::runtime::{EditInvocationError, final_progress, plan_runtime};
-use crate::scene_edit::{EditFailure, EditTerminal, finish_changed, finish_no_output};
+use crate::scene_edit::{EditFailure, EditTerminal, finish_edit, finish_no_output};
 use crate::{PostProcessControl, PostProcessOperation, PostProcessReport, PostProcessRunError};
 
 /// Spatial conventions requested for the complete Scene.
@@ -92,21 +92,23 @@ fn execute_conversion(
     };
     #[cfg(test)]
     crate::prepare::cleanup_tests::record(crate::prepare::cleanup_tests::Event::BuildStarted);
-    let candidate = match transaction.build_space(
+    match transaction.build_space(
         options.target,
         options.source_assumptions,
         options.length_rounding,
     ) {
-        Ok(Some(candidate)) => Ok(candidate),
-        Ok(None) => return finish_no_output(transaction, None, invocation_error),
-        Err(rejection) => Err(rejection),
-    };
-    finish_changed(
-        candidate,
-        transaction,
-        invocation_error,
-        |transaction, candidate| transaction.complete_space(candidate, final_progress()),
-    )
+        Ok(Some(candidate)) => finish_edit(
+            transaction.complete_space(candidate, final_progress()),
+            None,
+            invocation_error,
+        ),
+        Ok(None) => finish_no_output(transaction, None, invocation_error),
+        Err(rejection) => finish_no_output(
+            transaction,
+            Some((rejection.stable_code(), rejection.into())),
+            invocation_error,
+        ),
+    }
 }
 
 // Build the public result after materialization releases its nested stack frames.

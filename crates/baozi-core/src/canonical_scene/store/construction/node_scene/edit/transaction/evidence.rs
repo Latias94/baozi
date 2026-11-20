@@ -3,7 +3,7 @@
 use std::{fmt::Debug, ops::Range};
 
 use baozi_operation::__retained_store_integration::authority::{
-    StoreActionExecution, StoreBuiltOutput,
+    StoreBuiltOutput, StoreOutputExecution,
 };
 use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
@@ -95,7 +95,7 @@ pub(super) struct SpaceConversionEvidenceDraft {
 }
 
 pub(super) fn build_selection_remaps<O, PP, U, D>(
-    execution: &mut StoreActionExecution<'_, O, PP, U, D>,
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     plan: &GeometrySelectionPlan<'_>,
     dimension: usize,
 ) -> Result<StoreBuiltOutput<SelectionRemaps>, SceneEditRejection<D>>
@@ -105,6 +105,7 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
+    execution.checkpoint()?;
     let (remap_count, corner_count, face_count) = plan.remap_counts();
     let capacities = [
         CapacityPlan::for_type::<TopologyRemapRow>(0, 0, remap_count),
@@ -156,39 +157,36 @@ where
             if edit.origins.is_some() {
                 execution.checkpoint()?;
             }
-            execution.begin_action(1)?;
-            let Some(origins) = edit.origins() else {
-                execution.complete_action()?;
-                continue;
-            };
-            let mapping = plan.mapping(index);
-            let primitive = &plan.source_geometry().primitives()[mapping.row];
-            let corner_start = buffers.corners.len();
-            let face_start = buffers.faces.len();
-            buffers.rows.push(TopologyRemapRow {
-                input_target: edit.target,
-                vertex_count: primitive.vertex_count,
-                source_corner_count: primitive.corner_count,
-                preserves_source_fields: !(mapping.generated_normal && mapping.normal.is_some()
-                    || (mapping.generated_tangent || edit.remove_tangents)
-                        && mapping.tangent.is_some()),
-                corner_range: corner_start..corner_start + origins.triangles.len() * 3,
-                face_range: face_start..face_start + origins.face_offsets.len(),
-            });
-            execution.complete_action()?;
+            let origins = execution.run_unit(|| {
+                let origins = edit.origins()?;
+                let mapping = plan.mapping(index);
+                let primitive = &plan.source_geometry().primitives()[mapping.row];
+                let corner_start = buffers.corners.len();
+                let face_start = buffers.faces.len();
+                buffers.rows.push(TopologyRemapRow {
+                    input_target: edit.target,
+                    vertex_count: primitive.vertex_count,
+                    source_corner_count: primitive.corner_count,
+                    preserves_source_fields: !(mapping.generated_normal
+                        && mapping.normal.is_some()
+                        || (mapping.generated_tangent || edit.remove_tangents)
+                            && mapping.tangent.is_some()),
+                    corner_range: corner_start..corner_start + origins.triangles.len() * 3,
+                    face_range: face_start..face_start + origins.face_offsets.len(),
+                });
+                Some(origins)
+            })?;
+            let Some(origins) = origins else { continue };
             for triangle in origins.triangles {
                 for &corner in triangle {
-                    execution.begin_action(1)?;
-                    buffers.corners.push(corner);
-                    execution.complete_action()?;
+                    execution.run_unit(|| buffers.corners.push(corner))?;
                 }
             }
             for &offset in origins.face_offsets {
-                execution.begin_action(1)?;
-                buffers.faces.push(offset);
-                execution.complete_action()?;
+                execution.run_unit(|| buffers.faces.push(offset))?;
             }
         }
+        execution.checkpoint()?;
         Ok(())
     })();
     if let Err(cause) = result {
