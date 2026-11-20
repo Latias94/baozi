@@ -2911,3 +2911,23 @@ paths within 1.2×. OBJ1 Prepare in both modes, STL1 memory Import and STL1
 memory Extract exceed 3× in both rounds. All five RSS cases and the ten
 archive checks pass. U9 remains open on the timing criterion.
 [Current comparison](../reviews/2026-11-21-node-writers-and-obj-smoothing.md#keep-disconnected-smoothing-components-numerically-independent)
+
+The independent library review also exercises the sloping constant-alpha mask,
+the rotated convex PLY face, aggregate streamed capacity and ownership transfer
+of PLY triples. The recorded repairs retain the original pixel, source-corner,
+EOF and scalar-bit checks. The latter eliminates 1,681,224 B of duplicate
+accounted backing on the pinned 70,051-point PLY fixture.
+[Review controls](../reviews/2026-11-21-optional-motion-and-pinned-controls.md#independent-review-follow-up)
+
+## 21 November: directly borrowed import and optional motion domains
+
+The present-only motion owners, one borrowed-primary execution loan and
+ordered source-origin retention are integrated. The maintained comparator and
+collector read the same Assimp 6.0.6 version and revision. The current complete
+Rust runtime comparison is `7c22b28d`. Both rounds pass the original semantics
+and precision checks. There are 73 and 71 paths within 1.2×. Seven and six are
+above 3×, with five recurring. All five whole-process RSS controls pass. Ten
+archives match 619 Rust members and run twelve independent configurations.
+The historical large-quad control now completes with the intended Smooth
+preparation and 263,169 vertices. U9 remains open on timing.
+[Absolute times, IQRs, memory and public tests](../reviews/2026-11-21-optional-motion-and-pinned-controls.md)
