@@ -70,7 +70,6 @@ impl SegmentKey {
         ) && self.object == other.object
             && self.kind == other.kind
             && self.material == other.material
-            && self.texcoord == other.texcoord
     }
 }
 

@@ -458,6 +458,57 @@ fn obj_explicit_subset_accumulates_in_canonical_order() {
 }
 
 #[test]
+fn obj_smoothing_crosses_an_unrelated_draw_with_uvs() {
+    let header = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n\
+        v 10 0 0\nv 11 0 0\nv 10 1 0\n\
+        vt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\ns 1\n";
+    let faces = ["f 1//1 2//1 3//1\n", "f 1 4 2\n", "f 5/1 6/2 7/3\n"];
+    let options = TrianglePreparationOptions {
+        normals: Some(NormalOptions {
+            existing: ExistingNormals::Replace,
+            ..NormalOptions::default()
+        }),
+        ..TrianglePreparationOptions::default()
+    };
+    for order in [[0, 1, 2], [2, 0, 1], [0, 2, 1]] {
+        let mut source = header.to_owned();
+        for face in order {
+            source.push_str(faces[face]);
+        }
+        let imported = import_obj(source.as_bytes());
+        assert!(imported.diagnostics().is_empty());
+        assert!(imported.loss_evidence().is_empty());
+        let (mut scene, _) = imported.into_parts();
+        let report =
+            prepare_scene_triangles(&mut scene, options, PostProcessControl::default()).unwrap();
+        assert_eq!(common::geometry(&report).field_effects().normal_writes, 3);
+        let mesh = scene.meshes().next().unwrap();
+        assert_eq!(mesh.primitive_count(), 3);
+        let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+        for (primitive, face) in mesh.primitives().zip(order) {
+            let uvs = primitive.texcoords(0, AttributeDomain::Corner);
+            assert_eq!(uvs.is_some(), face == 2);
+            let expected = match face {
+                0 => [
+                    [0.0, diagonal, diagonal],
+                    [0.0, diagonal, diagonal],
+                    [0.0, 0.0, 1.0],
+                ],
+                1 => [
+                    [0.0, diagonal, diagonal],
+                    [0.0, 1.0, 0.0],
+                    [0.0, diagonal, diagonal],
+                ],
+                _ => [[0.0, 0.0, 1.0]; 3],
+            };
+            for (normal, expected) in corner_normals(primitive).iter().zip(expected) {
+                assert_vector(normal, expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn obj_uv_width_smoothing_uses_source_indices_for_coincident_positions() {
     let source = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nv 0 0 0\n\
         vt 0 0\nvt 0 0 0\ns 1\nf 1/1 2/1 3/1\nf 5/2 4/2 2/2\n";
