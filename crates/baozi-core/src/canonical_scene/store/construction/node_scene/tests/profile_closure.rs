@@ -1051,6 +1051,54 @@ fn missing_origins_are_valid_and_local_nodes_keep_their_actual_direct_sources() 
 }
 
 #[test]
+fn canonical_origin_order_avoids_reordering_work() {
+    with_source_inventory(|input| {
+        const COUNT: u32 = 256;
+        let mut origins: Vec<_> = (0..COUNT)
+            .map(|node| {
+                SourceOriginAuthoring::new(
+                    ProfileOwner::Node(NodeLocalId::new(node)),
+                    SourceIdentityLocalId::new(node % 3),
+                )
+            })
+            .collect();
+        let build = |origins: &[SourceOriginAuthoring]| {
+            let mut operation = operation(OperationControl::default(), u64::MAX);
+            let output = retain(
+                &mut operation,
+                input.with_source_origins(origins),
+                COUNT as usize,
+                SceneValidationLimits::default(),
+            )
+            .unwrap();
+            let work = operation
+                .with_output_execution(|execution| execution.consumed_work())
+                .unwrap();
+            let rows: Vec<_> = finish_profile(operation, output)
+                .state
+                .source_origins
+                .iter()
+                .map(|row| (row.owner, row.source))
+                .collect();
+            (work, rows)
+        };
+        let (ordered_work, ordered_rows) = build(&origins);
+        origins.reverse();
+        let (reordered_work, reordered_rows) = build(&origins);
+        assert_eq!(ordered_rows, reordered_rows);
+        assert_eq!(ordered_rows.len(), COUNT as usize);
+        for (index, (owner, source)) in ordered_rows.into_iter().enumerate() {
+            assert_eq!(owner, CanonicalProfileOwner::Node(index as u32 + 1));
+            assert_eq!(source, index as u32 % 3);
+        }
+        assert!(
+            ordered_work < reordered_work,
+            "{ordered_work} versus {reordered_work} actions"
+        );
+    });
+}
+
+#[test]
 fn invalid_supplied_origins_and_unused_source_resources_are_rejected_without_fallback() {
     with_input(|input| {
         let retired_attribute = [SourceOriginAuthoring::new(

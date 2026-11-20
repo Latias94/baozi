@@ -40,7 +40,8 @@ impl ProfileStatePlan {
         let p = self.capacities;
         let source_count = u32::try_from(construction.input.source_identities().len())
             .map_err(|_| TypedStorageBuildError::Invariant)?;
-        let mut source_origins = allocate(p[0])?;
+        let mut source_origins: Vec<StoredSourceOrigin> = allocate(p[0])?;
+        let mut canonical_order = true;
         for origin in construction.input.source_origins().iter().copied() {
             let row = semantic_unit(control, || {
                 if let crate::canonical_scene::store::production::ProfileOwner::Attribute {
@@ -64,6 +65,10 @@ impl ProfileStatePlan {
                         source_count,
                     });
                 }
+                canonical_order = canonical_order
+                    && source_origins
+                        .last()
+                        .is_none_or(|previous| previous.owner < owner);
                 Ok(StoredSourceOrigin {
                     owner,
                     source: source_index,
@@ -71,16 +76,18 @@ impl ProfileStatePlan {
             })?;
             push(&mut source_origins, p[0], row, control)?;
         }
-        sort_rows(&mut source_origins, |row| row.owner, control)?;
-        for pair in source_origins.windows(2) {
-            semantic_unit(control, || {
-                if pair[0].owner == pair[1].owner {
-                    return Err(ProfileAuthoringSemanticError::DuplicateSourceOrigin {
-                        owner: pair[1].owner,
-                    });
-                }
-                Ok(())
-            })?;
+        if !canonical_order {
+            sort_rows(&mut source_origins, |row| row.owner, control)?;
+            for pair in source_origins.windows(2) {
+                semantic_unit(control, || {
+                    if pair[0].owner == pair[1].owner {
+                        return Err(ProfileAuthoringSemanticError::DuplicateSourceOrigin {
+                            owner: pair[1].owner,
+                        });
+                    }
+                    Ok(())
+                })?;
+            }
         }
         let mut metadata_entries = allocate(p[1])?;
         let mut cursor = MetadataDescriptorCursor::default();
