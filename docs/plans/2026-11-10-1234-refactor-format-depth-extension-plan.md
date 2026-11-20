@@ -2904,3 +2904,10 @@ exceed 3×, four in both rounds. The same runtime's ten archives contain 622
 verified Rust source files. Twelve installed configurations and all eight
 independent-format tests pass. U9 remains open on ordinary timing.
 [Absolute medians and validation](../reviews/2026-11-21-node-writers-and-obj-smoothing.md)
+
+The subsequent `cbed9b81` fix scales disconnected smoothing components
+independently. Both full comparisons pass their output checks, with 78 and 73
+paths within 1.2×. OBJ1 Prepare in both modes, STL1 memory Import and STL1
+memory Extract exceed 3× in both rounds. All five RSS cases and the ten
+archive checks pass. U9 remains open on the timing criterion.
+[Current comparison](../reviews/2026-11-21-node-writers-and-obj-smoothing.md#keep-disconnected-smoothing-components-numerically-independent)

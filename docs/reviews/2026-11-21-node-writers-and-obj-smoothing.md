@@ -103,3 +103,49 @@ release, package and measurement receipts use `object-smoothing-node-writers-202
 under `target/review/format-depth-execution`. Test receipts use
 `node-placement-writers-20261120` and `obj-object-smoothing-20261121`.
 U9 remains open on the timing ceiling.
+
+## Keep disconnected smoothing components numerically independent
+
+`cbed9b81` uses the actual overlapping source keys to identify connected
+primitive components and scales each component separately. Two interleaved
+pairs of perpendicular F64 strips with edge lengths of 1 and 2^520 previously
+failed with `UncertainDirection`. Both pairs now yield the expected 45-degree
+normal at their own shared edge. The earlier line-partition and disjoint-grid
+controls also pass. The affected Postprocess and OBJ suites pass 587 tests
+with two skips, plus strict Clippy and formatting.
+[Connectivity regression](../../crates/baozi-postprocess/tests/selected_geometry.rs)
+
+The complete `cbed9b81` probe verifies 607 release inputs and SHA-256
+`33885dba55a9b992d6b9f4eb2c0cd3965667b427e054525b21335ad677ebded7`.
+Both rounds retain the original 14 models, 110 paths, twenty measured fresh
+children per engine after three warmups, and the model and precision checks.
+Seventy-eight and 73 paths are within 1.2×. The same four paths exceed 3× in
+both rounds. The table also includes three larger inputs for context.
+[All 220 medians and IQRs](2026-11-21-component-smoothing-lanes.csv)
+
+| Endpoint | Baozi µs R1 / R2 | Assimp 6.0.6 µs R1 / R2 | Baozi / Assimp |
+| --- | ---: | ---: | ---: |
+| OBJ1 Prepare, file | 26.6045 / 23.7085 | 4.9790 / 4.6045 | 5.343 / 5.149 |
+| OBJ1 Prepare, memory | 26.7920 / 26.7295 | 5.1665 / 5.0830 | 5.186 / 5.259 |
+| STL1 Import, memory | 64.0205 / 63.6875 | 15.1040 / 13.8125 | 4.239 / 4.611 |
+| STL1 Extract, memory | 1.6455 / 1.4790 | 0.5000 / 0.4375 | 3.291 / 3.381 |
+| GLB32 Import, memory | 270.8960 / 254.2290 | 167.0210 / 156.8125 | 1.622 / 1.621 |
+| OBJ Grid128 Pipeline, memory | 10,189.7710 / 10,116.4165 | 8,624.4170 / 8,508.6670 | 1.182 / 1.189 |
+| OBJ16384 Extract, memory | 41.9580 / 42.8960 | 179.7290 / 177.3125 | 0.233 / 0.242 |
+
+The same-method Darwin whole-child Pipeline RSS medians pass for all five
+models. Three children per case and engine are retained. Values are bytes.
+
+| Model | Baozi | Assimp | Baozi / Assimp |
+| --- | ---: | ---: | ---: |
+| OBJ16384 | 15,712,256 | 26,886,144 | 0.584 |
+| OBJ Grid128 | 25,526,272 | 38,060,032 | 0.671 |
+| GLB32 | 4,849,664 | 3,063,808 | 1.583 |
+| PLY F64 neighbors | 3,801,088 | 4,472,832 | 0.850 |
+| STL1024 | 3,866,624 | 2,801,664 | 1.380 |
+
+The same runtime's offline rehearsal verifies ten archives and 622 exact
+Rust members. All twelve installed configurations and all eight external
+format tests pass. Direct glTF conformance passes eight with one export-only
+skip. The machine-local receipts use `component-smoothing-final-20261121`
+under `target/review/format-depth-execution`.
