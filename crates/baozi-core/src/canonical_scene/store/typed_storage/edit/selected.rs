@@ -192,6 +192,7 @@ impl<'a> GeometrySelectionPlan<'a> {
         control: &mut C,
     ) -> Result<Self, GeometrySelectionPlanError<C::Error>> {
         let rows = scratch.into_rows();
+        let has_morph_targets = !deformation.morph_targets.is_empty();
         let mut previous = None;
         let mut remap_count = 0_usize;
         let mut corner_count = 0_usize;
@@ -236,7 +237,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                 .map_err(TypedStorageBuildError::Control)??;
             let changes_directions =
                 edit.normals.is_some() || edit.tangents.is_some() || edit.remove_tangents;
-            if changes_directions {
+            if changes_directions && has_morph_targets {
                 check_morph_dependencies(
                     deformation,
                     source,

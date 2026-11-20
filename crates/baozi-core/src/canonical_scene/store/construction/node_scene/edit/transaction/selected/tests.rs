@@ -978,10 +978,9 @@ fn earlier_shape_rejection_precedes_a_later_foreign_generation_and_preserves_the
         ))
     ));
     assert!(completed.evidence.is_none());
-    // Two appends, one row move, one target resolution, one morph lookup, one descriptor
-    // and two triangles.
-    assert_eq!(completed.resources.attempted_work(), 8);
-    assert_eq!(completed.resources.consumed_work(), 8);
+    // Two appends, one row move, one target resolution, one descriptor, and two triangles.
+    assert_eq!(completed.resources.attempted_work(), 7);
+    assert_eq!(completed.resources.consumed_work(), 7);
     assert_eq!(input.generation(), generation);
     let geometry = input.as_node_scene().read_geometry();
     assert_eq!(f64_bits(geometry), original_bits);
