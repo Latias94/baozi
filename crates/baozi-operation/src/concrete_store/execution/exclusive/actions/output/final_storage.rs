@@ -1,7 +1,7 @@
 //! Incremental storage admission for one contained pending output.
 
 use super::*;
-use crate::ledger::RetainedStorageAttribution;
+use crate::ledger::{LiveReservation, RetainedStorageAttribution};
 use crate::retained::RetainedStorage;
 use std::alloc::Layout;
 use std::sync::atomic::AtomicUsize;
@@ -123,7 +123,7 @@ pub struct StoreOutputStorage<
     D: Copy + fmt::Debug + Send + Sync + 'static,
 > {
     execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, D>,
-    reservation: Option<RetainedStoreReservation<O, D>>,
+    reservation: Option<LiveReservation<O, D>>,
 }
 
 impl<
@@ -162,12 +162,12 @@ impl<
         let attribution = match storage.reservation.take() {
             None => None,
             Some(mut reservation) => {
-                if let Err(cause) = reservation.raw.retain_for_output() {
+                if let Err(cause) = reservation.retain_for_output() {
                     drop(value);
                     drop(reservation);
                     return Err(StoreRuntimeError::Ledger(cause).into());
                 }
-                Some(reservation.raw.take_storage_owner())
+                Some(reservation.take_storage_owner())
             }
         };
         Ok(StoreBuiltOutput::new(value, attribution))
@@ -186,7 +186,7 @@ impl<
         self.execution
     }
 
-    /// Moves actual scratch backing into the already-admitted pending output root.
+    /// Moves actual scratch backing into the pending output root on the original ledger.
     /// Accepts original ordinary or retained scratch attribution, or an unallocated empty Vec.
     /// The caller installs the returned Vec inside this root's construction callback.
     pub fn adopt_scratch_vec<T>(
@@ -200,13 +200,6 @@ impl<
         let merged = (|| {
             if self.execution.actions.action_pending.is_some() {
                 return Err(StoreRuntimeError::ObservedWorkOutstanding);
-            }
-            let root = self
-                .reservation
-                .as_mut()
-                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-            if root.raw.dimension_position() != self.execution.policy.retained_dimension {
-                return Err(StoreRuntimeError::ConstructionInvariantUnverified);
             }
             let bytes = crate::ledger::capacity_bytes(&source.0)
                 .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
@@ -233,7 +226,11 @@ impl<
             ordinary.running().map_err(map_execution_error)?;
             ordinary
                 .storage
-                .merge_retained_into(attribution, &mut root.raw)
+                .merge_retained_into(
+                    attribution,
+                    &mut self.reservation,
+                    self.execution.policy.retained_dimension,
+                )
                 .map_err(StoreRuntimeError::Ledger)
         })();
         if let Err(cause) = merged {
@@ -246,26 +243,20 @@ impl<
     }
 
     fn bytes(&self) -> u64 {
-        self.reservation
-            .as_ref()
-            .map_or(0, |reservation| reservation.raw.bytes())
+        self.reservation.as_ref().map_or(0, LiveReservation::bytes)
     }
 
     fn resize(&mut self, bytes: u64) -> Result<(), StoreRuntimeError<D>> {
-        let result = match self.reservation.as_mut() {
-            Some(reservation) => self.execution.actions.resize(reservation, bytes),
-            None if bytes == 0 => Ok(()),
-            None => {
-                let ordinary = &mut self.execution.actions.context.parts.ordinary;
-                runtime_ledger(
-                    ordinary.failure,
-                    ordinary
-                        .storage
-                        .reserve(self.execution.policy.retained_dimension, bytes),
-                )
-                .map(|raw| self.reservation = Some(RetainedStoreReservation::live(raw)))
-            }
+        let ordinary = &mut self.execution.actions.context.parts.ordinary;
+        let reserved = match self.reservation.as_mut() {
+            Some(reservation) => ordinary.storage.resize(reservation, bytes),
+            None if bytes == 0 => return Ok(()),
+            None => ordinary
+                .storage
+                .reserve(self.execution.policy.retained_dimension, bytes)
+                .map(|reservation| self.reservation = Some(reservation)),
         };
+        let result = runtime_ledger(ordinary.failure, reserved);
         self.execution.preserve(result).map_err(Into::into)
     }
 

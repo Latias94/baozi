@@ -183,10 +183,6 @@ where
         self.core.bytes
     }
 
-    pub(crate) const fn dimension_position(&self) -> usize {
-        self.core.dimension_position
-    }
-
     /// Transfers positioned attribution onto the original shared ledger without allocating.
     pub(crate) fn take_storage_owner(&mut self) -> RetainedStorageAttribution
     where

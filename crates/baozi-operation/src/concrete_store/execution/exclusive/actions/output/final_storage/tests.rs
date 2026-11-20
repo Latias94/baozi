@@ -217,6 +217,71 @@ fn adopted_scratch_preserves_pointer_and_fits_the_exact_aggregate_limit() {
 }
 
 #[test]
+fn first_inline_field_adopts_backing_at_the_exact_aggregate_limit() {
+    for retained in [false, true] {
+        let keys = test_keys();
+        let limits = LedgerLimits::new(
+            4,
+            [
+                (
+                    TestDimension::ScratchBytes,
+                    DimensionPolicy::reservable_bytes(0, 0, 4),
+                ),
+                (
+                    TestDimension::RetainedBytes,
+                    DimensionPolicy::reservable_bytes(0, 0, 4),
+                ),
+                (TestDimension::Work, DimensionPolicy::counter(1, 1)),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        let mut operation =
+            TestOperation::try_new(OperationControl::default(), limits, execution_policy(keys))
+                .unwrap();
+        let (root, origin, address) = operation
+            .with_output_execution::<_, RuntimeError>(|execution| {
+                let mut source = scratch_vec_with_classification::<u8>(execution, 4, retained)?;
+                execution.run_unit(|| source.0.extend_from_slice(&[1, 3, 5, 7]))?;
+                let address = source.0.as_ptr();
+                let source = source.1.bind_storage(source.0);
+                let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
+                    storage
+                        .build_inline::<_, Infallible, 0>([], 0, |storage| {
+                            let ledger = ledger_probe(storage.execution());
+                            assert_eq!(storage.bytes(), 0);
+                            assert_eq!(ledger.active_reservations(), 1);
+                            let values = storage.adopt_scratch_vec(source)?;
+                            assert_eq!(storage.bytes(), 4);
+                            assert_eq!(ledger.current_live_bytes(), 4);
+                            assert_eq!(ledger.active_reservations(), 1);
+                            Ok((values, 0))
+                        })
+                        .map_err(StoreOutputStorageBuildError::into_runtime)
+                })?;
+                Ok((root, execution.origin(), address))
+            })
+            .unwrap();
+        assert_eq!(
+            operation
+                .dimension(keys.dimension)
+                .unwrap()
+                .current_live_bytes(),
+            0
+        );
+        let finished = operation
+            .finish_output(Some((origin, root)), None, test_final_progress(), || Ok(7))
+            .unwrap();
+        assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+        assert_eq!(finished.resources.peak_live_bytes(), 4);
+        let (root, _) = finished.output.unwrap();
+        let values = root.into_inner();
+        assert_eq!(values.as_ptr(), address);
+        assert_eq!(values, [1, 3, 5, 7]);
+    }
+}
+
+#[test]
 fn adoption_rejects_a_source_outside_scratch_even_with_zero_capacity() {
     let (mut operation, _) = direct_operation(OperationControl::default(), 0);
     let header = SharedOutputStorage::<Vec<u8>>::header_bytes().unwrap();
@@ -257,20 +322,16 @@ fn adoption_rejects_a_source_outside_scratch_even_with_zero_capacity() {
 #[test]
 fn unallocated_empty_scratch_moves_without_a_fabricated_reservation() {
     let (mut operation, _) = direct_operation(OperationControl::default(), 0);
-    let header = SharedOutputStorage::<Vec<u8>>::header_bytes().unwrap();
     let (root, origin) = operation
         .with_output_execution::<_, RuntimeError>(|execution| {
             let source = RetainedStorage::<Vec<u8>>::empty();
             let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
                 storage
-                    .build_shared::<_, Infallible, 0>([], 0, |storage| {
-                        let ledger = ledger_probe(storage.execution());
-                        assert_eq!(ledger.active_reservations(), 1);
-                        assert_eq!(ledger.current_live_bytes(), header);
+                    .build_inline::<_, Infallible, 0>([], 0, |storage| {
                         let values = storage.adopt_scratch_vec(source)?;
                         assert_eq!(values.capacity(), 0);
-                        assert_eq!(ledger.active_reservations(), 1);
-                        assert_eq!(ledger.current_live_bytes(), header);
+                        assert_eq!(storage.bytes(), 0);
+                        assert!(storage.reservation.is_none());
                         Ok((values, 0))
                     })
                     .map_err(StoreOutputStorageBuildError::into_runtime)
@@ -282,12 +343,12 @@ fn unallocated_empty_scratch_moves_without_a_fabricated_reservation() {
         .finish_output(Some((origin, root)), None, test_final_progress(), || Ok(7))
         .unwrap();
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
-    assert_eq!(finished.resources.peak_live_bytes(), header);
+    assert_eq!(finished.resources.peak_live_bytes(), 0);
     assert_eq!(finished.resources.peak_staging_bytes(), 0);
     assert_eq!(finished.resources.attempted_work(), 0);
     assert_eq!(finished.resources.consumed_work(), 0);
     let (root, _) = finished.output.unwrap();
-    assert!(root.into_inner().as_ref().is_empty());
+    assert!(root.into_inner().is_empty());
 }
 
 #[test]
