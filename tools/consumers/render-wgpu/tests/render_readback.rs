@@ -46,6 +46,16 @@ fn render(
     limits: DeviceLimits,
     lights: &[LightFrame],
 ) -> RenderedFrame {
+    render_with_camera(r, asset, limits, lights, common::camera())
+}
+
+fn render_with_camera(
+    r: &Renderer,
+    asset: &ApplicationAsset,
+    limits: DeviceLimits,
+    lights: &[LightFrame],
+    camera: baozi_render_wgpu::spatial::CameraInput,
+) -> RenderedFrame {
     let evaluation = evaluate(
         asset,
         None,
@@ -63,7 +73,7 @@ fn render(
     let uploaded = r
         .upload(
             &plan,
-            common::camera(),
+            camera,
             RenderSettings::default(),
             lights,
             Control::default(),
@@ -136,6 +146,65 @@ fn gltf_mask_pixels_preserve_equal_decimals_and_adjacent_cutoffs() {
             );
         }
         assert!(frame.diagnostics.iter().all(|&code| code == 0));
+    }
+}
+
+#[test]
+#[ignore = "requires explicit named adapter; run the documented qualification command"]
+fn gltf_mask_preserves_constant_vertex_alpha_on_perspective_triangles() {
+    use baozi_render_wgpu::spatial::{CameraInput, IDENTITY};
+
+    let renderer = renderer();
+    let camera = CameraInput::Explicit {
+        projection: CameraProjection::perspective(
+            LocalAxes::STANDARD,
+            std::f64::consts::FRAC_PI_2,
+            Some(1.0),
+            0.5,
+            Some(10.0),
+        )
+        .unwrap(),
+        world: IDENTITY,
+    };
+    for depths in [[1.0, 2.0, 4.0], [1.1, 2.7, 6.3]] {
+        let mut asset = common::gltf_unlit_asset(0.683, Some(0.51225));
+        let mut draws = asset.take_draws();
+        let render = |asset: &ApplicationAsset| {
+            render_with_camera(&renderer, asset, DeviceLimits::default(), &[], camera)
+        };
+        let vertex_data = draws[0].vertices.iter_mut().zip(depths);
+        for ([x, y], (vertex, depth)) in [[-0.75, -0.75], [0.75, -0.75], [-0.75, 0.75]]
+            .into_iter()
+            .zip(vertex_data)
+        {
+            vertex.position = [x * depth, y * depth, -depth];
+            vertex.color = Some([1.0, 1.0, 1.0, 0.75]);
+        }
+        asset.replace_draws(draws).unwrap();
+        let uniform = render(&asset);
+        let mask = asset.materials[0].alpha_mode;
+        asset.materials[0].alpha_mode = AlphaMode::Opaque;
+        let opaque = render(&asset);
+        assert_eq!(uniform.linear_rgba, opaque.linear_rgba);
+        asset.materials[0].alpha_mode = mask;
+        let mut draws = asset.take_draws();
+        for (vertex, alpha) in draws[0].vertices.iter_mut().zip([1.0, 0.0, 0.0]) {
+            vertex.color.as_mut().unwrap()[3] = alpha;
+        }
+        asset.replace_draws(draws).unwrap();
+        let gradient = render(&asset);
+        let covered = |frame: &RenderedFrame| {
+            frame
+                .linear_rgba
+                .iter()
+                .filter(|pixel| pixel[0] > 0.0)
+                .count()
+        };
+        assert!(covered(&opaque) > 0);
+        assert!(covered(&gradient) > 0 && covered(&gradient) < covered(&opaque));
+        for frame in [uniform, opaque, gradient] {
+            assert!(frame.diagnostics.iter().all(|&code| code == 0));
+        }
     }
 }
 

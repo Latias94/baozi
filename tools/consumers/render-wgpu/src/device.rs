@@ -2,7 +2,7 @@
 
 use crate::deformation::{DrawFrames, frames_for_draw};
 use crate::material::CompiledMaterial;
-use crate::{Control, Error, Result, add, cap, f32_at, mul, vec_with_capacity};
+use crate::{Control, Error, Result, add, cap, f32_at, mul, u32_at, vec_with_capacity};
 use baozi::{MaterialAssignment, TopologyKind};
 use baozi_asset_consumer::{ApplicationAsset, DrawBuffer, EvaluatedAsset, MorphStream};
 use std::{mem::size_of, ops::Range};
@@ -179,6 +179,8 @@ pub struct Chunk {
     pub uv_bytes: Vec<u8>,
     pub uv_sets: Vec<u32>,
     pub active_uv_ordinals: [u32; 4],
+    /// Constant packed vertex alpha for a masked chunk, when all its vertices agree.
+    pub mask_vertex_alpha: Option<f32>,
     /// Source Normal/Tangent/Color presence, plus WORLD_TANGENT when the packed
     /// tangent is evaluated world data. Otherwise a present tangent is source data.
     pub field_flags: u32,
@@ -189,6 +191,23 @@ pub struct Chunk {
 }
 
 impl Chunk {
+    pub fn uniform_bytes(&self) -> [u8; 32] {
+        let mut bytes = [0; 32];
+        for (index, value) in [
+            self.vertex_sources.len() as u32,
+            self.uv_sets.len() as u32,
+            self.field_flags,
+            self.mask_vertex_alpha.map_or(u32::MAX, f32::to_bits),
+        ]
+        .into_iter()
+        .chain(self.active_uv_ordinals)
+        .enumerate()
+        {
+            u32_at(&mut bytes, index * 4, value);
+        }
+        bytes
+    }
+
     pub fn index_bytes(&self, width: IndexWidth) -> Result<Vec<u8>> {
         let count = usize::try_from(mul(self.indices.len() as u64, width.bytes())?)
             .map_err(|_| Error::InvalidLimit("index byte count"))?;
@@ -660,6 +679,7 @@ impl<'a> DevicePlan<'a> {
                         uv_bytes: Vec::new(),
                         uv_sets: Vec::new(),
                         active_uv_ordinals: [u32::MAX; 4],
+                        mask_vertex_alpha: None,
                         field_flags: flags,
                         orientation: 0,
                         palette_policy: limits.palette,
@@ -858,6 +878,7 @@ impl<'a> DevicePlan<'a> {
                         rows.offsets.push(0);
                         chunk.influences = Some(rows);
                     }
+                    let masked = material.alpha_mode.mask_cutoff().is_some();
                     for (local, &v) in chunk.vertex_sources.iter().enumerate() {
                         planning.charge(16)?;
                         let vertex = v as usize;
@@ -898,15 +919,19 @@ impl<'a> DevicePlan<'a> {
                             (48, "color", color),
                         ] {
                             for (lane, value) in values.into_iter().enumerate() {
-                                f32_at(
-                                    &mut chunk.vertices,
-                                    local * 64 + offset + lane * 4,
-                                    narrow(
-                                        value,
-                                        limits.attribute_tolerance,
-                                        location(stream, lane),
-                                    )?,
-                                );
+                                let value = narrow(
+                                    value,
+                                    limits.attribute_tolerance,
+                                    location(stream, lane),
+                                )?;
+                                f32_at(&mut chunk.vertices, local * 64 + offset + lane * 4, value);
+                                if masked && offset == 48 && lane == 3 {
+                                    if local == 0 {
+                                        chunk.mask_vertex_alpha = Some(value);
+                                    } else if chunk.mask_vertex_alpha != Some(value) {
+                                        chunk.mask_vertex_alpha = None;
+                                    }
+                                }
                             }
                         }
                         for (set, stream) in source.uv_streams.iter().enumerate() {

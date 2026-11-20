@@ -2,7 +2,7 @@ struct Frame { view_projection: mat4x4<f32>, camera: vec4<f32>, counts: vec4<u32
 struct Light { position_range: vec4<f32>, direction_kind: vec4<f32>, tint_intensity: vec4<f32>, cone_units: vec4<f32> }
 struct BindingParams { row0_strength: vec4<f32>, row1_pad: vec4<f32>, select: vec4<u32> }
 struct Material { base: vec4<f32>, emission_metallic: vec4<f32>, roughness_coat: vec3<f32>, mask_cutoff_bits: u32, sheen: vec4<f32>, flags: vec4<u32>, slots: array<BindingParams,10> }
-struct Chunk { counts: vec4<u32>, uv_ordinals: vec4<u32> }
+struct Chunk { counts: vec3<u32>, mask_vertex_alpha: u32, uv_ordinals: vec4<u32> }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage,read> lights: array<Light>;
 @group(0) @binding(2) var sheen_lut: texture_2d<f32>;
@@ -166,7 +166,11 @@ fn finish(color: vec4<f32>,failure: u32) -> FragmentOutput {
     var result: FragmentOutput;result.failure=0u;
     let base_covered=covered(material.slots[0],uv0);
     if material.flags.y==1u {
-        let coverage_alpha=v.color.a*select(1.0,s0.a,base_covered);
+        var vertex_alpha=v.color.a;
+        if chunk.mask_vertex_alpha!=0xffffffffu {
+            vertex_alpha=bitcast<f32>(chunk.mask_vertex_alpha);
+        }
+        let coverage_alpha=vertex_alpha*select(1.0,s0.a,base_covered);
         // Nonnegative F32 bits sort by value, so the packed cutoff can be subnormal.
         let bits=bitcast<u32>(coverage_alpha);
         let unit_bits=select(min(bits,bitcast<u32>(1.0f)),0u,(bits&0x80000000u)!=0u);

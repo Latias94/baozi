@@ -71,6 +71,35 @@ fn gltf_mask_cutoff_reaches_device_plan_after_detachment() {
         assert_eq!(compiled.alpha_mode.mask_cutoff(), Some(cutoff));
         let cutoff_bits = u32::from_le_bytes(compiled.bytes[44..48].try_into().unwrap());
         assert_eq!(cutoff_bits, expected.to_bits());
+        assert_eq!(plan.chunks()[0].mask_vertex_alpha, Some(1.0));
+    }
+}
+
+#[test]
+fn masked_chunks_preserve_constant_alpha_and_leave_gradients_interpolated() {
+    let mut asset = common::asset(3);
+    asset.materials[0].alpha_mode = AlphaMode::mask(0.51225).unwrap();
+    for (alpha, expected) in [([0.75; 3], Some(0.75)), ([0.75, 0.25, 0.75], None)] {
+        let mut draws = asset.take_draws();
+        for (vertex, alpha) in draws[0].vertices.iter_mut().zip(alpha) {
+            vertex.color = Some([1.0, 1.0, 1.0, alpha]);
+        }
+        asset.replace_draws(draws).unwrap();
+        let evaluation = common::evaluated(&asset);
+        let plan = DevicePlan::prepare(
+            &asset,
+            &evaluation,
+            &[],
+            DeviceLimits::default(),
+            Control::default(),
+        )
+        .unwrap();
+        let chunk = &plan.chunks()[0];
+        assert_eq!(chunk.mask_vertex_alpha, expected);
+        assert_eq!(
+            u32::from_le_bytes(chunk.uniform_bytes()[12..16].try_into().unwrap()),
+            expected.map_or(u32::MAX, f32::to_bits)
+        );
     }
 }
 

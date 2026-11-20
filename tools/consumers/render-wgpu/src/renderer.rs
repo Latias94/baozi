@@ -277,7 +277,7 @@ impl Renderer {
         let chunk_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("source chunk layout"),
             entries: &[
-                buffer_layout(0, wgpu::ShaderStages::VERTEX, false, 32),
+                buffer_layout(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false, 32),
                 buffer_layout(1, wgpu::ShaderStages::VERTEX, true, 8),
             ],
         });
@@ -684,19 +684,7 @@ impl Renderer {
                 },
                 wgpu::BufferUsages::STORAGE,
             );
-            let mut params = [0u8; 32];
-            for (i, value) in [
-                chunk.vertex_sources.len() as u32,
-                chunk.uv_sets.len() as u32,
-                chunk.field_flags,
-                u32::from(chunk.orientation < 0),
-            ]
-            .into_iter()
-            .chain(chunk.active_uv_ordinals)
-            .enumerate()
-            {
-                u32_at(&mut params, i * 4, value);
-            }
+            let params = chunk.uniform_bytes();
             let uniform = self.buffer("chunk correspondence", &params, wgpu::BufferUsages::UNIFORM);
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("chunk streams"),
