@@ -10,7 +10,6 @@ use crate::ledger::{
     ImportResourceUsage, ImportTerminalCause, ImportTerminalFailureClass,
     tighten_selected_format_limits,
 };
-use crate::limits::ResourceLimits;
 use crate::loss::ImportLossEvidence;
 use crate::metered_storage::AccountedVec;
 use crate::outcome::{
@@ -218,7 +217,6 @@ struct ImportSessionData<'io, 'input> {
     primary: Option<BoundPrimary<'io, 'input>>,
     format_failure_storage: RefCell<FailureEvidenceStorage>,
     selected: Option<RegistryEntry>,
-    effective_limits: Option<ResourceLimits>,
     detection: AccountedVec<DetectionEvidence>,
     last_completed: ImportPhaseEvidence,
     report: Option<TerminalReportEvidence>,
@@ -259,7 +257,6 @@ impl ImportSessionData<'_, '_> {
             primary: None,
             format_failure_storage: RefCell::new(FailureEvidenceStorage::default()),
             selected: None,
-            effective_limits: None,
             detection: AccountedVec::new(),
             last_completed: ImportPhaseEvidence::new(ImportPhase::SessionCreated),
             report: None,
@@ -368,7 +365,6 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
     }
 
     fn bind_primary_bytes(&mut self, bytes: &'input [u8]) -> Result<(), ImportCause> {
-        self.poll_boundary()?;
         let byte_count = u64::try_from(bytes.len()).map_err(|_| {
             Self::scope_cause(ScopeAbortCause::ResourceLimit {
                 resource: "asset-bytes",
@@ -376,39 +372,35 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
             })
         })?;
         self.store.with_root_execution(|exec| {
-            exec.charge_attempted(ImportDimension::PrimaryBytes, byte_count)
-                .and_then(|()| exec.charge_attempted(ImportDimension::TotalAssetBytes, byte_count))
-                .map_err(store_cause)?;
-            if byte_count > self.request.limits().max_primary_asset_bytes {
-                return Err(Self::scope_cause(ScopeAbortCause::ResourceLimit {
-                    resource: "asset-bytes",
-                    limit: self.request.limits().max_primary_asset_bytes,
-                }));
-            }
+            exec.charge_attempted_group(
+                [
+                    ImportDimension::PrimaryBytes,
+                    ImportDimension::TotalAssetBytes,
+                ],
+                [byte_count; 2],
+            )
+            .map_err(store_cause)?;
             exec.charge_consumed_batch(&[
                 (ImportDimension::PrimaryBytes, byte_count),
                 (ImportDimension::TotalAssetBytes, byte_count),
             ])
+            .map_err(store_cause)?;
+            self.data
+                .resource_graph
+                .as_mut()
+                .expect("session is active")
+                .get_mut()
+                .bind_primary(exec, &self.data.source, bytes.len())
+                .map_err(|cause| Self::scope_cause(cause.into_scope_cause()))?;
+            self.data.primary = Some(BoundPrimary::Borrowed(bytes));
+            exec.report_progress(
+                ImportProgressPhase::AcquirePrimary,
+                ImportProgressUnit::Bytes,
+                byte_count,
+                Some(byte_count),
+            )
             .map_err(store_cause)
         })?;
-        self.store
-            .with_root_execution(|exec| {
-                self.data
-                    .resource_graph
-                    .as_mut()
-                    .expect("session is active")
-                    .get_mut()
-                    .bind_primary(exec, &self.data.source, bytes.len())
-                    .map_err(|cause| cause.into_scope_cause())
-            })
-            .map_err(Self::scope_cause)?;
-        self.data.primary = Some(BoundPrimary::Borrowed(bytes));
-        self.report_boundary_progress(
-            ImportProgressPhase::AcquirePrimary,
-            ImportProgressUnit::Bytes,
-            byte_count,
-            Some(byte_count),
-        )?;
         self.data.last_completed = ImportPhaseEvidence::new(ImportPhase::PrimaryBound);
         Ok(())
     }
@@ -424,52 +416,29 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
         Ok(())
     }
 
-    fn freeze_selected_limits(&mut self, entry: &RegistryEntry) -> Result<(), ImportCause> {
-        if self.data.effective_limits.is_some() {
-            return Err(Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                code: "selected-limits-frozen-more-than-once",
-            }));
-        }
-        self.data.effective_limits = Some(
-            self.request.limits().effective_for_selected_format(
-                entry.descriptor().text_profile(),
-                self.data
-                    .primary
-                    .as_ref()
-                    .and_then(BoundPrimary::backend_hard_limit),
-            ),
-        );
-        let tightening = {
-            let effective_limits = self.data.effective_limits.as_ref().ok_or_else(|| {
-                Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                    code: "selected-limits-not-frozen",
-                })
-            })?;
-            self.store
-                .with_root_execution(|exec| tighten_selected_format_limits(exec, effective_limits))
-        };
-        tightening.map_err(|cause| Self::scope_cause(cause.into_scope_abort_cause()))
-    }
-
     fn parse_selected(&mut self) -> Result<(), ImportCause> {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("baozi.parse").entered();
 
         self.poll_boundary()?;
-        let entry = self.data.selected.as_ref().cloned().ok_or_else(|| {
+        let entry = self.data.selected.as_ref().ok_or_else(|| {
             Self::scope_cause(ScopeAbortCause::DescriptorContract {
                 code: "selected-entry-missing",
             })
         })?;
-        self.freeze_selected_limits(&entry)?;
-        let invocation = self.request.invocation_for(&entry).ok_or_else(|| {
+        let effective_limits = self.request.limits().effective_for_selected_format(
+            entry.descriptor().text_profile(),
+            self.data
+                .primary
+                .as_ref()
+                .and_then(BoundPrimary::backend_hard_limit),
+        );
+        self.store
+            .with_root_execution(|exec| tighten_selected_format_limits(exec, &effective_limits))
+            .map_err(|cause| Self::scope_cause(cause.into_scope_abort_cause()))?;
+        let invocation = self.request.invocation_for(entry).ok_or_else(|| {
             Self::scope_cause(ScopeAbortCause::DescriptorContract {
                 code: "foreign-import-plan-invocation",
-            })
-        })?;
-        let effective_limits = self.data.effective_limits.as_ref().ok_or_else(|| {
-            Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                code: "selected-limits-missing",
             })
         })?;
         let (parsed, latched) = {
@@ -479,13 +448,13 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                 })
             })?;
             let mut context = ParseContext::new(ParseContextParts {
-                entry: entry.clone(),
+                entry,
                 primary: primary.view(&self.data.source),
                 resolver: self.resolver,
                 dependency_origin_issuer: &self.data.dependency_origin_issuer,
                 conformance_policy: self.request.config().conformance_policy(),
                 loss_policy: self.request.config().loss_policy(),
-                limits: effective_limits,
+                limits: &effective_limits,
                 store_owner: &mut self.store,
                 diagnostics: self.data.diagnostics.as_ref().expect("session is active"),
                 resource_graph: self
@@ -579,18 +548,6 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
     fn poll_boundary(&mut self) -> Result<(), ImportCause> {
         self.store
             .with_root_execution(|exec| exec.poll())
-            .map_err(store_cause)
-    }
-
-    fn report_boundary_progress(
-        &mut self,
-        phase: ImportProgressPhase,
-        unit: ImportProgressUnit,
-        completed: u64,
-        total: Option<u64>,
-    ) -> Result<(), ImportCause> {
-        self.store
-            .with_root_execution(|exec| exec.report_progress(phase, unit, completed, total))
             .map_err(store_cause)
     }
 
@@ -941,6 +898,7 @@ mod retained_output_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::limits::ResourceLimits;
     use crate::outcome::ImportInitializationError;
     use crate::{
         CapabilityStatus, CompiledOptions, Format, FormatCapability, FormatDescriptor,

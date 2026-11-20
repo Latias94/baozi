@@ -202,7 +202,7 @@ impl FailureEvidenceStorage {
 
 /// Exclusive outer parse authority. Scene submission occurs outside execution regions.
 pub struct ParseContext<'session, 'inv: 'session> {
-    entry: RegistryEntry,
+    entry: &'session RegistryEntry,
     primary: PrimarySource<'session>,
     resolver: ResolverBinding<'session>,
     dependency_origin_issuer: &'session DependencyOriginIssuer,
@@ -233,7 +233,7 @@ pub(crate) struct ParseServices<'borrow, 'op, 'session> {
 }
 
 pub(crate) struct ParseContextParts<'session, 'inv: 'session> {
-    pub entry: RegistryEntry,
+    pub entry: &'session RegistryEntry,
     pub primary: PrimarySource<'session>,
     pub resolver: ResolverBinding<'session>,
     pub dependency_origin_issuer: &'session DependencyOriginIssuer,
@@ -4210,7 +4210,7 @@ mod tests {
                         LossPolicy::preserve_or_fail()
                     };
                     let mut context = ParseContext::new(ParseContextParts {
-                        entry: entry.clone(),
+                        entry: &entry,
                         primary: PrimarySource::asset(&io, &authority, &source, b"primary"),
                         resolver: ResolverBinding::registered(
                             baozi_io::__semantic_identity::same_authority_resolver_v1(),

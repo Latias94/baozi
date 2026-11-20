@@ -1,6 +1,9 @@
 mod support;
 
-use baozi_core::FormatId;
+use baozi_core::{Color, FormatId, LightDefinition, LightKind, LocalAxes};
+use baozi_import::authoring::{
+    AuthoredTransform, LightLocalId, NodeAuthoringNode, NodeLocalId, Presence, StaticSceneBuilder,
+};
 use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DependencyRequirement, DependencyRoleId,
     DetectionAbort, DetectionFaultCode, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -25,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const READ_CHUNK_BYTES: usize = 16 * 1024;
 const MULTI_CHUNK_BYTES: usize = READ_CHUNK_BYTES * 3;
-// Node placement closure supplies real validation work after removing owner graph replay.
+// Enough real light placements to poll cancellation inside central validation.
 const VALIDATION_NODE_COUNT: usize = MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS * 16;
 const CANCEL_DURING_VALIDATION_POLL: usize = 12;
 const DETECTOR_WORK_CHUNK_BYTES: usize = 4;
@@ -204,7 +207,27 @@ impl Format for DeepSceneImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        support::submit_node_scene(context, VALIDATION_NODE_COUNT)
+        let lights = [LightDefinition::try_from_scaled_linear_srgb(
+            LightKind::point(None).unwrap(),
+            LocalAxes::STANDARD,
+            Color::WHITE,
+            1.0,
+        )
+        .unwrap()];
+        let roots: Vec<_> = (0..VALIDATION_NODE_COUNT)
+            .map(|index| NodeLocalId::new(u32::try_from(index).unwrap()))
+            .collect();
+        let node = NodeAuthoringNode::new(
+            Presence::Absent,
+            AuthoredTransform::identity_trs(),
+            Presence::Absent,
+            Presence::Present(LightLocalId::new(0)),
+        );
+        let nodes = vec![node; VALIDATION_NODE_COUNT];
+        context.submit(
+            StaticSceneBuilder::new(Presence::Present(&roots), &nodes)
+                .with_spatial_definitions(&[], &lights),
+        )
     }
 }
 

@@ -94,7 +94,7 @@ impl SessionFixture {
         owner: &'inv mut ImportStoreSessionOwner,
     ) -> ParseContext<'session, 'inv> {
         ParseContext::new(ParseContextParts {
-            entry: self.entry.clone(),
+            entry: &self.entry,
             primary: PrimarySource::asset(&self.io, &self.authority, &self.source, b"fixture"),
             resolver: ResolverBinding::registered(
                 baozi_io::__semantic_identity::same_authority_resolver_v1(),

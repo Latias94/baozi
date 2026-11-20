@@ -36,14 +36,6 @@ pub(crate) fn submit_minimal_scene(scope: &mut ParseContext<'_, '_>) -> ParseRes
     submit_scene_with_space(scope, SceneSpace::UNKNOWN)
 }
 
-/// Submits a complete node-only Scene large enough for validation-stage control tests.
-pub(crate) fn submit_node_scene(
-    scope: &mut ParseContext<'_, '_>,
-    node_count: usize,
-) -> ParseResult<()> {
-    submit_node_scene_with_name(scope, node_count, None)
-}
-
 /// Submits one complete node-only Scene with a nonempty canonical node name.
 pub(crate) fn submit_named_scene(scope: &mut ParseContext<'_, '_>, name: &str) -> ParseResult<()> {
     submit_node_scene_with_name(scope, 1, Some(name))

@@ -90,7 +90,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
                 capture_format_failure(
                     FormatFailureHost::bind(
                         storage,
-                        &self.entry,
+                        self.entry,
                         self.terminal,
                         &self.callback_active,
                         self.format_failure_storage,
@@ -143,7 +143,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     ) -> Result<R, E> {
         preflight_terminal(self.terminal).map_err(E::from)?;
         let views = ParseViews {
-            entry: &self.entry,
+            entry: self.entry,
             primary: self.primary,
             limits: self.limits,
             issuer: self.dependency_origin_issuer,
