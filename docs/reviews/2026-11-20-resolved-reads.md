@@ -175,6 +175,41 @@ conformance consumer passes eight with one export-only case skipped. The
 pinned Assimp CTest suites pass ten F32 and seven F64 cases. The 1,084 source
 qualification inputs match their committed blobs.
 
+## Detached application morph copying
+
+The Assets consumer now keeps a source vertex index only for draws with
+authored morph deltas. Each stream reads its already resolved payload in
+packed vertex order. Seams may create several packed vertices with the same
+source index. They keep the same relative delta. Dense values and implicit
+sparse zeros follow the existing public reader.
+[Pinned Assimp morph remapping](https://github.com/assimp/assimp/blob/a79ff6bbce54d3e01186a918dc6374ed55317426/code/AssetLib/glTF2/glTF2Importer.cpp#L696-L734)
+
+The ordinary Assets workflow runs in two `allocation-metrics` release
+executables that differ in `buffers.rs`. Three fresh children per variant
+and input alternate order across 24 successful observations. The workflow
+keeps authored glTF space and supplies the standard source assumption for
+OBJ and STL. The first command used that assumption for glTF too and was
+rejected by space conversion. The reported observations use the corrected
+commands. Geometry summaries, loss counts, retained bytes and edit counters
+agree. The glTF dependency-cache work count varies within each binary across
+the two sampled assets. It is retained in the raw receipts.
+[Randomized cache accounting](2026-11-17-single-import-work-budget.md#actual-failures-and-repaired-tests)
+
+| Source | Packed vertices | Allocation requests before / after | Requested total bytes before / after | Requested peak bytes before / after |
+| --- | ---: | ---: | ---: | ---: |
+| Grid128 OBJ | 16,641 | 278 / 264 | 64,499,753 / 63,975,497 | 19,409,718 / 19,409,718 |
+| STL1024 | 3,072 | 126 / 115 | 3,079,744 / 3,014,240 | 1,754,179 / 1,737,795 |
+| MorphPrimitivesTest | 30 | 391 / 391 | 369,056 / 368,704 | 180,157 / 180,157 |
+| SimpleSkin | 10 | 344 / 341 | 104,355 / 104,131 | 55,373 / 55,373 |
+
+The allocator observes root open, import, edits and detached buffer copying
+on the calling thread. The original comparison uses its separate geometry-only
+consumer. Its elapsed time and whole-process RSS above apply to `c59732e1`.
+All 165 Assets tests and strict Assets Clippy pass. The suite includes the
+seam, sparse morph, joint, and implicit zero controls. The local
+`morph-source-vertices-20261120` receipts preserve the 24 successful children
+and both executable digests.
+
 Machine-local evidence and source hashes use the `resolved-attributes`,
 `resolved-reads-current`, `ply-color` and `work-entry-validation` prefixes under
 `target/review/format-depth-execution`.

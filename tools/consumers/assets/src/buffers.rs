@@ -88,8 +88,8 @@ struct IndexedVertices {
     lookup: HashMap<VertexKey, u32>,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
-    // Expanded output tuple ordinals, which can differ from source Corner indices.
-    representative_corners: Vec<usize>,
+    // One Vertex-domain source index per packed vertex, when a morph stream needs it.
+    morph_source_vertices: Option<Vec<u32>>,
     influences: Option<Influences>,
     uv_streams: Vec<UvStream>,
 }
@@ -126,7 +126,7 @@ impl IndexedVertices {
             lookup: HashMap::new(),
             vertices: Vec::new(),
             indices,
-            representative_corners: Vec::new(),
+            morph_source_vertices: None,
             influences,
             uv_streams,
         })
@@ -150,7 +150,6 @@ impl IndexedVertices {
             let index = vertex_index(self.vertices.len())?;
             self.lookup.try_reserve(1)?;
             self.vertices.try_reserve(1)?;
-            self.representative_corners.try_reserve(1)?;
             for stream in &mut self.uv_streams {
                 stream.values.try_reserve(1)?;
             }
@@ -163,11 +162,14 @@ impl IndexedVertices {
                 out.weights.extend_from_slice(weights);
                 out.offsets.push(out.joints.len());
             }
+            if let Some(sources) = &mut self.morph_source_vertices {
+                sources.try_reserve(1)?;
+                sources.push(source.index);
+            }
             self.vertices.push(vertex);
             for (stream, &uv) in self.uv_streams.iter_mut().zip(uvs) {
                 stream.values.push(uv);
             }
-            self.representative_corners.push(self.indices.len());
             // Output order comes only from first output tuple encounter, never map iteration.
             self.lookup.insert(key, index);
             index
@@ -644,6 +646,11 @@ impl ApplicationAsset {
                         .iter()
                         .map(|(set, stream)| (*set, stream.attribute().domain())),
                 )?;
+                let morph_targets = primitive.morph_targets();
+                indexed.morph_source_vertices = morph_targets
+                    .clone()
+                    .any(|target| target.delta_count() != 0)
+                    .then(Vec::new);
                 // The app selects one normal, tangent, each UV set and COLOR_0 field. Ambiguous
                 // simultaneous domains require an explicit application policy, never priority.
                 let normal = select_domain(
@@ -742,8 +749,8 @@ impl ApplicationAsset {
                             .map_err(|_| error(UvExtractionErrorKind::UnsupportedFormat))?;
                         uv_values.push(value);
                     }
-                    // Influences and morphs are Vertex-domain values: source identity makes
-                    // them equivalent for every matching key, so copy only its representative.
+                    // Source identity makes the Vertex-domain influences and morphs
+                    // equivalent for every matching key.
                     indexed.push(
                         tuple.source_vertex(),
                         vertex,
@@ -754,25 +761,25 @@ impl ApplicationAsset {
                     )?;
                 }
                 let mut morphs = Vec::new();
-                for (target_index, target) in primitive.morph_targets().enumerate() {
-                    for delta in target.deltas() {
-                        let mut values = Vec::new();
-                        values.try_reserve_exact(indexed.vertices.len())?;
-                        for &tuple_index in &indexed.representative_corners {
-                            let tuple = tuples
-                                .vertex(tuple_index)
-                                .ok_or("missing representative output tuple")?;
-                            let v = tuple
-                                .morph_delta(target.id(), delta.semantic())?
-                                .ok_or("missing morph stream")?;
-                            values.push([v.x, v.y, v.z]);
+                if let Some(sources) = indexed.morph_source_vertices {
+                    for (target_index, target) in morph_targets.enumerate() {
+                        for delta in target.deltas() {
+                            let data = delta.data();
+                            let mut values = Vec::new();
+                            values.try_reserve_exact(sources.len())?;
+                            for &vertex in &sources {
+                                let v = data
+                                    .value(vertex as usize)
+                                    .ok_or("source vertex is outside the morph stream")?;
+                                values.push([v.x, v.y, v.z]);
+                            }
+                            morphs.try_reserve(1)?;
+                            morphs.push(MorphStream {
+                                target: target_index,
+                                semantic: delta.semantic(),
+                                values,
+                            });
                         }
-                        morphs.try_reserve(1)?;
-                        morphs.push(MorphStream {
-                            target: target_index,
-                            semantic: delta.semantic(),
-                            values,
-                        });
                     }
                 }
                 draws.push(DrawBuffer {
@@ -1304,7 +1311,7 @@ mod tests {
                 }
                 assert_eq!(packed.indices, [0, 1, 2, 3, 2, 1]);
                 assert_eq!(packed.vertices.len(), 4);
-                assert_eq!(packed.representative_corners, [0, 1, 2, 3]);
+                assert!(packed.morph_source_vertices.is_none());
                 assert!(packed.influences.is_none());
                 for (&index, expected) in packed.indices.iter().zip(&corners) {
                     assert_vertex_bits(&packed.vertices[usize::try_from(index)?], expected);
@@ -1329,6 +1336,7 @@ mod tests {
             true,
             [(0, AttributeDomain::Vertex)].into_iter(),
         )?;
+        packed.morph_source_vertices = Some(Vec::new());
         for ((&index, vertex), &uv) in sources.iter().zip(&corners).zip(&uvs) {
             let source = usize::try_from(index)?;
             packed.push(
@@ -1340,7 +1348,10 @@ mod tests {
         }
         assert_eq!(packed.indices, [0, 1, 2, 0, 2, 1, 3, 2, 4]);
         assert_eq!(packed.vertices.len(), 5);
-        assert_eq!(packed.representative_corners, [0, 1, 2, 6, 8]);
+        assert_eq!(
+            packed.morph_source_vertices.as_deref(),
+            Some([0, 1, 2, 0, 1].as_slice())
+        );
         let rows = packed.influences.as_ref().ok_or("missing influences")?;
         assert_eq!(rows.offsets, [0, 5, 5, 6, 11, 11]);
         assert_eq!(rows.joints.len(), 11);
