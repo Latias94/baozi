@@ -455,12 +455,12 @@ terminal completion. Geometry field effects are inline. Actual topology lowering
 remap descriptors, Corner origins and Face offsets in a reservation-bound `StoreBuiltOutput`.
 After acceptance, the public handoff moves the buffers into the report and retires their
 attribution. Remap lengths come from those same buffers. Space report facts are inline.
-Their fixed `SceneTableChanges` has nine optional owner slots; appearance payloads and profile
-sources stay in the Scene and have no edit slots. All construction, actual relations, budget and
-cancellation checks, terminal progress and final polling, extension/control-owner disposal,
-generation reservation, ledger completion and resource extraction precede mutation of the source.
-Core then replaces staged owners, updates generation and drops retired owners only after the root
-is coherent. Input-sized work never moves into those fixed owner replacements.
+`SceneTableChanges` keeps fixed slots for changed Space domains. The source stays exclusively
+borrowed while the original executor applies the charged geometry swaps. The pending root holds
+the displaced rows and restores the applied prefix on rejection or unwind. Terminal progress,
+final control, control-owner disposal, generation reservation and accounting completion precede
+acceptance. Core then installs the staged statistics and other domain owners, advances generation
+and drops displaced owners. The bounded swaps are the last input-sized mutation.
 
 The final generation binds evidence by ownership moves only. `SceneEditDirectCompletion<D, E>` returns
 typed `completion.evidence` for the already updated Scene and no new Scene. PP wraps it without a
@@ -729,9 +729,9 @@ animation owners require no repeated placement,
 appearance, material/instance, deformation or animation relation loops. Removed loops also remove
 their real sizing, scratch initialization and charged actions; no consumed work is fabricated for
 them. Geometry/Normal/Tangent checks, morph/base dependencies, source precision, metadata and
-provenance remain with their writers and target checks. Planning, construction and remaining closure
-retain the cumulative Core work ceiling. The original Operation ledger still admits every remaining
-action, including evidence copying and completion. Handle sharing adds no numerical action.
+provenance remain with their writers and target checks. The work ceiling installed at startup
+covers planning, construction, remaining closure, evidence copying and completion through the
+original Operation ledger. Handle sharing adds no numerical action.
 Space retains complete source preflight and actual checked writes under the same source-bound
 constructor; repeated six-domain output recomputation and Fresh relation replay are removed.
 Fresh construction retains genuine deferred-target closure. No global validation switch, caller skip flag, inherited

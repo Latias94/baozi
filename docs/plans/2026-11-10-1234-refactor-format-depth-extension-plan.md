@@ -2837,3 +2837,26 @@ affected checks. The `88fbc4d7` release completes both 110-path rounds with
 All five RSS cases, both Assimp CTest suites and the ten installed archives
 pass. Current native observations separate shared OBJ edit work from STL
 Import and small Extract first-touch costs. U9 remains open on timing.
+
+## Current read, color and package qualification on 20 November
+
+Runtime `c59732e1` uses stored descriptor references, the work row admitted
+at startup and a single terminal storage read. PLY binds Color aliases in
+the header and retains other columns in their authored domains and widths.
+The separate output-action trial grew linked text by 304,032 bytes and had
+no repeatable ordinary improvement. Its shared helpers remain in use.
+
+The [current comparison](../reviews/2026-11-20-resolved-reads.md) records
+3,110 workspace passes, 32 doctests, strict Clippy, the independent
+consumers and ten actual archives containing 621 exact Rust members.
+All eight external-format cases and twelve installed configurations pass.
+The glTF replay reproduces 81 three-way observations, including every
+official sample and the 26 added Assimp models. The source and capability
+explanations for all six zero-error declines are recorded with their output.
+
+Both 110-path rounds pass the original output checks and all five RSS
+observations pass. There are 68 and 72 paths within 1.2×. OBJ1 Prepare in
+file and memory mode, STL1 memory Import and STL1 memory Extract exceed 3×
+in both rounds. U9's timing criterion remains open. The small OBJ
+normal kernel is already comparable in traced instructions. Its shared
+editing path and the STL first-use costs have separate evidence.
