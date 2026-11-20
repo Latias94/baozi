@@ -492,9 +492,10 @@ selected reconstruction and bounded spatial tuple writes qualify the final-width
 their existing admitted action before initializing the contiguous F32/F64 pool. Only immutable
 slices escape that pool; neither a mutable slice nor an unchecked Vec conversion is available.
 The geometry writer also owns source ranges, coverage, attribute shape/schema, topology,
-sparse index order and primitive index bounds. Fresh geometry relation validation closes
-material and instance mesh/node targets against actual destination owners. Selected preserves those
-columns at its writer and leaves their target owners in the Scene. Space also preserves those columns,
+sparse index order and primitive index bounds. The geometry writer resolves each instance's node
+against the built node table. Fresh geometry relation validation closes material and instance mesh
+targets against their destination tables. Selected preserves those columns at its writer and
+leaves their target owners in the Scene. Space also preserves those columns,
 while checked writers qualify actual converted tuples and remapped indices. Other domains likewise qualify local
 values at their actual writers. Generated unit normals, tangent signs, exact
 bit correspondence and spatial overflow/underflow remain separate obligations.

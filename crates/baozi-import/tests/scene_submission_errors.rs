@@ -43,6 +43,7 @@ enum Input {
     InvalidParent,
     InvalidVertexIndex,
     InvalidPrimitiveMaterial,
+    InvalidInstanceOwner,
     InvalidInstanceMesh,
     InvalidVertexIndexPastChunk,
     InvalidAttributeCardinality,
@@ -330,7 +331,11 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
     )];
     let logical_meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let mesh_instances = [GeometryMeshInstanceAuthoring::new(
-        NodeLocalId::new(0),
+        NodeLocalId::new(if matches!(input, Input::InvalidInstanceOwner) {
+            2
+        } else {
+            0
+        }),
         LogicalMeshLocalId::new(if matches!(input, Input::InvalidInstanceMesh) {
             2
         } else {
@@ -972,6 +977,24 @@ fn geometry_material_relation_rejection_preserves_built_draft_and_original_mater
         })
     );
     assert_eq!(failure.last_completed().phase(), ImportPhase::DraftBuilt);
+    assert_requested_failure(&failure);
+}
+
+#[test]
+fn geometry_instance_owner_is_rejected_by_its_writer() {
+    let failure = failure(Input::InvalidInstanceOwner);
+    assert_eq!(
+        failure.scene_validation_error(),
+        Some(&SceneValidationError::InstanceOwnerOutOfRange {
+            instance: 0,
+            owner: 2,
+            node_count: 1,
+        })
+    );
+    assert_eq!(
+        failure.last_completed().phase(),
+        ImportPhase::SelectionCompleted
+    );
     assert_requested_failure(&failure);
 }
 

@@ -7,7 +7,7 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     GeometryReplacementFixture as SceneGeometryReplacement, geometry_fixture_rows,
 };
 use crate::canonical_scene::store::typed_storage::indices::GeometryU32Pool;
-use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
+use crate::canonical_scene::store::typed_storage::tests::relation_appearance;
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{
     StoredLogicalMesh, StoredPrimitiveView, TableRange, TextRange,
@@ -198,7 +198,7 @@ fn retain(
 fn check_relations(output: &GeometryStorage) {
     let mut validation = Control::default();
     assert_eq!(
-        output.validate_relations(&mut validation, &relation_nodes(1), &relation_appearance(0),),
+        output.validate_relations(&mut validation, &relation_appearance(0),),
         Ok(Ok(true))
     );
     assert_eq!(

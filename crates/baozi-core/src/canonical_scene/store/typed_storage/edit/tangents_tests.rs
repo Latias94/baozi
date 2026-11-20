@@ -12,7 +12,7 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation, generated_f32,
     generated_f64, geometry_facts,
 };
-use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
+use crate::canonical_scene::store::typed_storage::tests::relation_appearance;
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{
     StoredAttribute, StoredAttributePayload as Payload, StoredAttributeSemantic as Semantic,
@@ -321,11 +321,7 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         let data = geometry(&mut fixtures, had_tangent);
         let source = fixtures.finish(data);
         assert_eq!(
-            source.validate_relations(
-                &mut Control::default(),
-                &relation_nodes(2),
-                &relation_appearance(0)
-            ),
+            source.validate_relations(&mut Control::default(), &relation_appearance(0)),
             Ok(Ok(true))
         );
         let mut operation = fixture_operation();
@@ -420,7 +416,7 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         );
         let mut validation = Control::default();
         assert_eq!(
-            output.validate_relations(&mut validation, &relation_nodes(2), &relation_appearance(0)),
+            output.validate_relations(&mut validation, &relation_appearance(0)),
             Ok(Ok(true))
         );
         assert_eq!(
@@ -663,11 +659,7 @@ fn generated_f64_tangents_have_independent_fields_and_preserve_candidate_bits() 
         let source = source_facts;
         let output = &output;
         assert_eq!(
-            output.validate_relations(
-                &mut Control::default(),
-                &relation_nodes(2),
-                &relation_appearance(0)
-            ),
+            output.validate_relations(&mut Control::default(), &relation_appearance(0)),
             Ok(Ok(true))
         );
         let row = output.primitives()[1]
@@ -806,11 +798,7 @@ fn sparse_f64_is_shared_through_tangent_addition_and_replacement() {
         });
         let source = fixtures.finish(data);
         assert_eq!(
-            source.validate_relations(
-                &mut Control::default(),
-                &relation_nodes(2),
-                &relation_appearance(0)
-            ),
+            source.validate_relations(&mut Control::default(), &relation_appearance(0)),
             Ok(Ok(true))
         );
         let mut operation = fixture_operation();
@@ -850,11 +838,7 @@ fn sparse_f64_is_shared_through_tangent_addition_and_replacement() {
                 .as_ref()
         ));
         assert_eq!(
-            output.validate_relations(
-                &mut Control::default(),
-                &relation_nodes(2),
-                &relation_appearance(0)
-            ),
+            output.validate_relations(&mut Control::default(), &relation_appearance(0)),
             Ok(Ok(true))
         );
         drop(source);

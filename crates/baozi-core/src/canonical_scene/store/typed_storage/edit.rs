@@ -98,9 +98,7 @@ mod tests {
         GeometryReplacementFixture as SceneGeometryReplacement, finish_geometry_edit,
         fixture_operation, geometry_facts, geometry_fixture_rows,
     };
-    use crate::canonical_scene::store::typed_storage::tests::{
-        relation_appearance, relation_nodes,
-    };
+    use crate::canonical_scene::store::typed_storage::tests::relation_appearance;
     use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
     use crate::canonical_scene::store::typed_storage::{
         StoredAttributeSemantic, StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance,
@@ -316,11 +314,7 @@ mod tests {
         let data = geometry(&mut fixtures);
         let source = fixtures.finish(data);
         assert_eq!(
-            source.validate_relations(
-                &mut Control::default(),
-                &relation_nodes(2),
-                &relation_appearance(1)
-            ),
+            source.validate_relations(&mut Control::default(), &relation_appearance(1)),
             Ok(Ok(true))
         );
         let mut operation = fixture_operation();
@@ -349,7 +343,7 @@ mod tests {
         let output = &output;
         let mut validation = Control::default();
         assert_eq!(
-            output.validate_relations(&mut validation, &relation_nodes(2), &relation_appearance(1)),
+            output.validate_relations(&mut validation, &relation_appearance(1)),
             Ok(Ok(true))
         );
         assert_eq!(validation.completed, 3);
@@ -539,11 +533,7 @@ mod tests {
             });
             let source = fixtures.finish(data);
             assert_eq!(
-                source.validate_relations(
-                    &mut Control::default(),
-                    &relation_nodes(2),
-                    &relation_appearance(1)
-                ),
+                source.validate_relations(&mut Control::default(), &relation_appearance(1)),
                 Ok(Ok(true))
             );
             let mut operation = fixture_operation();
@@ -572,11 +562,7 @@ mod tests {
             let output = &output;
             let mut validation = Control::default();
             assert_eq!(
-                output.validate_relations(
-                    &mut validation,
-                    &relation_nodes(2),
-                    &relation_appearance(1)
-                ),
+                output.validate_relations(&mut validation, &relation_appearance(1)),
                 Ok(Ok(true))
             );
             assert_eq!(validation.completed, 3);
@@ -781,11 +767,7 @@ mod tests {
         };
         let source = fixtures.finish(data);
         assert_eq!(
-            source.validate_relations(
-                &mut Control::default(),
-                &relation_nodes(1),
-                &relation_appearance(0)
-            ),
+            source.validate_relations(&mut Control::default(), &relation_appearance(0)),
             Ok(Ok(true))
         );
         let triangles = [[0, 1, 2], [0, 2, 3]];
@@ -840,11 +822,7 @@ mod tests {
             source.primitives()[0].attributes()[1].payload.as_ref()
         ));
         assert_eq!(
-            output.validate_relations(
-                &mut Control::default(),
-                &relation_nodes(1),
-                &relation_appearance(0)
-            ),
+            output.validate_relations(&mut Control::default(), &relation_appearance(0)),
             Ok(Ok(true))
         );
         let StoredAttributePayload::DenseF32(values) = output.primitives()[0]

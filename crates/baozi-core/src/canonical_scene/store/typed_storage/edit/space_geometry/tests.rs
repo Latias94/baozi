@@ -4,7 +4,7 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     finish_geometry_edit, fixture_operation, fixture_operation_with_work, geometry_facts,
 };
 use crate::canonical_scene::store::typed_storage::indices::PrimitiveFieldChanges;
-use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
+use crate::canonical_scene::store::typed_storage::tests::relation_appearance;
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{
     StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance, StoredNodeIndex,
@@ -457,7 +457,7 @@ fn dense_f32_attribute(attribute: &StoredAttribute) -> &[f32] {
 fn assert_relations(storage: &GeometryStorage) {
     let mut control = Control::default();
     assert_eq!(
-        storage.validate_relations(&mut control, &relation_nodes(3), &relation_appearance(0)),
+        storage.validate_relations(&mut control, &relation_appearance(0)),
         Ok(Ok(true))
     );
 }

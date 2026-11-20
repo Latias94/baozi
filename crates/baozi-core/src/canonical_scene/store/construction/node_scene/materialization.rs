@@ -304,8 +304,6 @@ impl<'common, 'geometry, 'source, E: Copy> NodeSceneConstruction<'common, 'geome
             animations: self.input.animations(),
             profile: self.input.profile(),
         };
-        let primitives = self.input.geometry().primitives();
-        let mesh_instances = self.input.geometry().mesh_instances();
         let animations = self.input.animations();
         let source_count = self.input.profile().source_identities().len();
         let geometry_input = self.input.into_geometry();
@@ -356,17 +354,14 @@ impl<'common, 'geometry, 'source, E: Copy> NodeSceneConstruction<'common, 'geome
         if self.faults.panic_relations {
             panic!("injected relation-validation panic");
         }
-        validate_scene_relations(execution, &candidate.as_ref().tables, self.limits).map_err(
-            |failure| map_relation_failure(failure, primitives, mesh_instances, animations),
-        )?;
+        validate_scene_relations(execution, &candidate.as_ref().tables, self.limits)
+            .map_err(|failure| map_relation_failure(failure, animations))?;
         Ok(SceneCandidate { candidate, origin })
     }
 }
 
 fn map_relation_failure<D, E>(
     failure: SceneRelationFailure<StoreRuntimeError<D>>,
-    primitives: &[crate::canonical_scene::store::production::input::geometry::GeometryPrimitiveAuthoring<'_, E>],
-    mesh_instances: &[crate::canonical_scene::store::production::input::geometry::GeometryMeshInstanceAuthoring],
     animations: crate::canonical_scene::store::production::AnimationAuthoringBatch<'_>,
 ) -> SceneConstructionRejection<D, E>
 where
@@ -383,10 +378,7 @@ where
             NodeSceneConstructionRejection::AppearanceRelations(cause.into_authoring()).into()
         }
         SceneRelationFailure::Geometry(cause) => {
-            match cause.into_authoring(primitives, mesh_instances) {
-                Some(cause) => NodeSceneConstructionRejection::GeometryRelations(cause).into(),
-                None => SceneConstructionRejection::construction_invariant(),
-            }
+            NodeSceneConstructionRejection::GeometryRelations(cause).into()
         }
         SceneRelationFailure::Deformation(cause) => match cause.into_authoring() {
             Some(cause) => NodeSceneConstructionRejection::DeformationRelations(cause).into(),

@@ -3,8 +3,8 @@ use std::convert::Infallible;
 use super::appearance::{AppearanceRows, StoredMaterial};
 use super::build::TypedStorageBuildControl;
 use super::finite::FiniteScalarPool;
+use super::geometry::error::GeometryAuthoringSemanticError;
 use super::geometry::fixtures::{GeometryFixtureData, GeometryFixtures};
-use super::geometry::relations::GeometryRelationError;
 use super::node::build::{NodeStorageShape, measure_nodes};
 use super::spatial::construction::SpatialConstruction;
 use super::validation::TypedStorageValidationControl;
@@ -197,32 +197,6 @@ fn f64_geometry() -> GeometryStorage {
     fixtures.finish(storage).data
 }
 
-/// Actual target rows for geometry relation fixtures, including the synthetic root.
-pub(super) fn relation_nodes(count: usize) -> NodeStorage {
-    NodeStorage {
-        nodes: (0..count)
-            .map(|index| StoredNode {
-                children: TableRange::new(
-                    if index == 0 { 0 } else { count - 1 },
-                    if index == 0 { count - 1 } else { 0 },
-                ),
-                transform: if index == 0 {
-                    StoredTransform::Synthetic
-                } else {
-                    StoredTransform::from_authored(AuthoredTransform::identity_trs())
-                },
-                name: None,
-                camera: None,
-                light: None,
-            })
-            .collect(),
-        children: (1..count)
-            .map(|index| StoredNodeIndex(index as u32))
-            .collect(),
-        names: vec![],
-    }
-}
-
 pub(super) fn relation_appearance(count: usize) -> AppearanceRows {
     AppearanceRows {
         images: vec![],
@@ -245,7 +219,6 @@ pub(super) fn relation_appearance(count: usize) -> AppearanceRows {
 #[test]
 fn geometry_relations_borrow_actual_targets_without_allocating_or_changing_scalar_bits() {
     let storage = geometry();
-    let nodes = relation_nodes(2);
     let appearance = relation_appearance(0);
     let StoredAttributePayload::DenseF32(positions) = storage.primitives()[0]
         .attributes()
@@ -260,7 +233,7 @@ fn geometry_relations_borrow_actual_targets_without_allocating_or_changing_scala
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
         assert_eq!(
-            storage.validate_relations(&mut control, &nodes, &appearance),
+            storage.validate_relations(&mut control, &appearance),
             Ok(Ok(true))
         );
     });
@@ -291,7 +264,7 @@ fn geometry_relations_borrow_actual_targets_without_allocating_or_changing_scala
     let storage = f64_geometry();
     let mut control = Control::default();
     assert_eq!(
-        storage.validate_relations(&mut control, &nodes, &appearance),
+        storage.validate_relations(&mut control, &appearance),
         Ok(Ok(true))
     );
     assert_eq!(control.completed, 1);
@@ -316,142 +289,45 @@ fn material_assignment_tags_close_against_actual_material_rows_with_typed_coordi
         crate::MaterialAssignment::ImplicitDefault(0),
     ] {
         let storage = geometry_with(|storage| storage.primitives[0].material = assignment);
-        let nodes = relation_nodes(2);
         assert_eq!(
-            storage.validate_relations(&mut Control::default(), &nodes, &relation_appearance(0)),
-            Ok(Err(GeometryRelationError::Material {
+            storage.validate_relations(&mut Control::default(), &relation_appearance(0)),
+            Ok(Err(GeometryAuthoringSemanticError::MaterialOutOfRange {
                 primitive: 0,
                 material: 0,
                 appearance_material_count: 0,
             }))
         );
         assert_eq!(
-            storage.validate_relations(&mut Control::default(), &nodes, &relation_appearance(1)),
+            storage.validate_relations(&mut Control::default(), &relation_appearance(1)),
             Ok(Ok(true))
         );
     }
     let storage = geometry();
     assert_eq!(
-        storage.validate_relations(
-            &mut Control::default(),
-            &relation_nodes(2),
-            &relation_appearance(0)
-        ),
+        storage.validate_relations(&mut Control::default(), &relation_appearance(0)),
         Ok(Ok(true))
     );
 }
 
 #[test]
-fn instance_relations_reject_synthetic_root_missing_node_and_missing_mesh() {
-    let nodes = relation_nodes(2);
-    let appearance = relation_appearance(0);
-    for owner in [0, 2] {
-        let storage =
-            geometry_with(|storage| storage.mesh_instances[0].owner_node = StoredNodeIndex(owner));
-        let mut control = Control::default();
-        assert_eq!(
-            storage.validate_relations(&mut control, &nodes, &appearance),
-            Ok(Err(GeometryRelationError::InstanceOwner {
-                instance: 0,
-                owner,
-                node_count: 2,
-            }))
-        );
-        assert_eq!(control.completed, 2);
-    }
+fn instance_relation_rejects_a_missing_mesh() {
     let storage =
         geometry_with(|storage| storage.mesh_instances[0].logical_mesh = StoredLogicalMeshIndex(1));
     assert_eq!(
-        storage.validate_relations(&mut Control::default(), &nodes, &appearance),
-        Ok(Err(GeometryRelationError::InstanceMesh {
-            instance: 0,
-            logical_mesh: 1,
-            logical_mesh_count: 1,
-        }))
-    );
-}
-
-#[test]
-fn relation_failures_recover_original_authoring_coordinates_only_on_failure() {
-    use crate::canonical_scene::store::production::{
-        AuthoringRange, GeometryAuthoringBatch, GeometryAuthoringSemanticError,
-        GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-        LogicalMeshLocalId, MaterialLocalId, NodeLocalId, Presence,
-    };
-    let primitives = [
-        GeometryPrimitiveAuthoring::new(
-            GeometryTopologyAuthoring::Points,
-            Presence::Absent,
-            crate::MaterialAssignment::Unspecified,
-            AuthoringRange::new(0, 0),
-        ),
-        GeometryPrimitiveAuthoring::new(
-            GeometryTopologyAuthoring::Points,
-            Presence::Absent,
-            crate::MaterialAssignment::ImplicitDefault(MaterialLocalId::new(7)),
-            AuthoringRange::new(0, 0),
-        ),
-    ];
-    let instances = [GeometryMeshInstanceAuthoring::new(
-        NodeLocalId::new(19),
-        LogicalMeshLocalId::new(3),
-    )];
-    let input: GeometryAuthoringBatch<'_, '_> =
-        GeometryAuthoringBatch::new(&[], &primitives, &mut [], &instances);
-    assert!(matches!(
-        GeometryRelationError::Material {
-            primitive: 1,
-            material: 7,
-            appearance_material_count: 2,
-        }
-        .into_authoring(input.primitives(), input.mesh_instances()),
-        Some(GeometryAuthoringSemanticError::MaterialOutOfRange {
-            primitive: 1,
-            material: 7,
-            appearance_material_count: 2,
-        })
-    ));
-    assert!(matches!(
-        GeometryRelationError::InstanceMesh {
-            instance: 0,
-            logical_mesh: 3,
-            logical_mesh_count: 1,
-        }
-        .into_authoring(input.primitives(), input.mesh_instances()),
-        Some(GeometryAuthoringSemanticError::InstanceMeshOutOfRange {
-            instance: 0,
-            logical_mesh: 3,
-            logical_mesh_count: 1,
-        })
-    ));
-    assert!(matches!(
-        GeometryRelationError::InstanceOwner {
-            instance: 0,
-            owner: 27,
-            node_count: 3,
-        }
-        .into_authoring(input.primitives(), input.mesh_instances()),
-        Some(GeometryAuthoringSemanticError::InstanceOwnerOutOfRange {
-            instance: 0,
-            owner: 19,
-            node_count: 2,
-        })
-    ));
-    assert!(
-        GeometryRelationError::InstanceOwner {
-            instance: 0,
-            owner: 0,
-            node_count: 3,
-        }
-        .into_authoring(input.primitives(), input.mesh_instances())
-        .is_none()
+        storage.validate_relations(&mut Control::default(), &relation_appearance(0)),
+        Ok(Err(
+            GeometryAuthoringSemanticError::InstanceMeshOutOfRange {
+                instance: 0,
+                logical_mesh: 1,
+                logical_mesh_count: 1,
+            }
+        ))
     );
 }
 
 #[test]
 fn every_geometry_relation_action_is_interruptible_before_observation() {
     let storage = geometry();
-    let nodes = relation_nodes(2);
     let appearance = relation_appearance(0);
     for completed in 0..storage.primitives().len() + storage.mesh_instances().len() {
         let mut control = Control {
@@ -460,7 +336,7 @@ fn every_geometry_relation_action_is_interruptible_before_observation() {
             ..Control::default()
         };
         assert_eq!(
-            storage.validate_relations(&mut control, &nodes, &appearance),
+            storage.validate_relations(&mut control, &appearance),
             Err(())
         );
         assert_eq!(control.completed, completed);
@@ -469,7 +345,7 @@ fn every_geometry_relation_action_is_interruptible_before_observation() {
             ..Control::default()
         };
         assert_eq!(
-            storage.validate_relations(&mut control, &nodes, &appearance),
+            storage.validate_relations(&mut control, &appearance),
             Ok(Ok(false))
         );
         assert_eq!(control.completed, completed);
@@ -483,7 +359,6 @@ fn every_geometry_relation_action_is_interruptible_before_observation() {
                 reject_before: Some(0),
                 ..Control::default()
             },
-            &nodes,
             &appearance,
         ),
         Err(())

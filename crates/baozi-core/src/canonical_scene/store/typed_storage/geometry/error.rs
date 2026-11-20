@@ -16,7 +16,7 @@ pub(in crate::canonical_scene::store) enum GeometryAuthoringLimit {
     ScratchBytes,
 }
 
-#[derive(Debug, Clone, Copy, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub(in crate::canonical_scene::store) enum GeometryAuthoringSemanticError {
     #[error("geometry authoring count for {collection} exceeds the u32 canonical domain")]
     CountDomainTooLarge { collection: &'static str },
