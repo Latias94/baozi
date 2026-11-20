@@ -582,7 +582,6 @@ impl ImportSessionData<'_, '_> {
         let report = self.take_report_staging();
         self.release_transient_live();
         self.report = Some(report.into_terminal());
-        drop(self.selected.take());
         outcome
     }
 
