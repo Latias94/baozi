@@ -64,7 +64,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     }
 
     pub(crate) fn text_profile(&self) -> Option<&crate::TextProfile> {
-        self.entry.descriptor().text_profile()
+        self.descriptor.text_profile()
     }
 
     pub(crate) fn diagnostic_source_is_primary(&self, source: &DiagnosticSource<'_>) -> bool {

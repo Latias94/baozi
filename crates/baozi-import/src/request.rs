@@ -93,18 +93,20 @@ impl ImportPlan {
             .map(|index| self.snapshot.format_id_at(*index))
     }
 
-    pub(crate) fn entry(&self, id: &FormatId) -> Option<RegistryEntry> {
+    pub(crate) fn entry(&self, id: &FormatId) -> Option<RegistryEntry<'_>> {
         self.snapshot.entry(id)
     }
 
-    pub(crate) fn invocation_for(&self, entry: &RegistryEntry) -> Option<PreparedInvocation> {
+    pub(crate) fn invocation_for<'plan>(
+        &'plan self,
+        entry: &RegistryEntry<'plan>,
+    ) -> Option<&'plan PreparedInvocation> {
         if !entry.belongs_to(&self.snapshot) {
             return None;
         }
         Some(
             self.overrides
                 .get(&entry.index())
-                .cloned()
                 .unwrap_or_else(|| entry.default_invocation()),
         )
     }
@@ -145,7 +147,7 @@ enum SubmittedLayer {
 }
 
 struct ValidatedTarget<'a> {
-    entry: RegistryEntry,
+    entry: RegistryEntry<'a>,
     layers: FormatOptionLayers<'a>,
 }
 

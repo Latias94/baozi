@@ -327,14 +327,14 @@ impl RegistrySnapshot {
         self.data.unavailable.get(id).copied()
     }
 
-    pub(crate) fn entry_at(&self, index: usize) -> RegistryEntry {
+    pub(crate) fn entry_at(&self, index: usize) -> RegistryEntry<'_> {
         RegistryEntry {
-            snapshot: self.clone(),
+            data: &self.data,
             index,
         }
     }
 
-    pub(crate) fn entry(&self, id: &FormatId) -> Option<RegistryEntry> {
+    pub(crate) fn entry(&self, id: &FormatId) -> Option<RegistryEntry<'_>> {
         self.data.by_id.get(id).map(|&index| self.entry_at(index))
     }
 
@@ -456,24 +456,19 @@ impl PreparedInvocation {
     }
 }
 
-/// Snapshot-qualified handle used only by import-session implementation.
-#[derive(Clone)]
-pub(crate) struct RegistryEntry {
-    snapshot: RegistrySnapshot,
+/// Entry borrowed from the registry that already owns the compiled invocation.
+pub(crate) struct RegistryEntry<'registry> {
+    data: &'registry RegistryData,
     index: usize,
 }
 
-impl RegistryEntry {
-    fn registration(&self) -> &FrozenRegistration {
-        &self.snapshot.data.entries[self.index]
+impl<'registry> RegistryEntry<'registry> {
+    fn registration(&self) -> &'registry FrozenRegistration {
+        &self.data.entries[self.index]
     }
 
-    pub(crate) fn descriptor(&self) -> &FormatDescriptor {
+    pub(crate) fn descriptor(&self) -> &'registry Arc<FormatDescriptor> {
         &self.registration().descriptor
-    }
-
-    pub(crate) fn descriptor_handle(&self) -> Arc<FormatDescriptor> {
-        Arc::clone(&self.registration().descriptor)
     }
 
     pub(crate) fn format_id(&self) -> &FormatId {
@@ -484,8 +479,8 @@ impl RegistryEntry {
         self.registration().schema.as_ref()
     }
 
-    pub(crate) fn default_invocation(&self) -> PreparedInvocation {
-        self.registration().default_invocation.clone()
+    pub(crate) fn default_invocation(&self) -> &'registry PreparedInvocation {
+        &self.registration().default_invocation
     }
 
     pub(crate) const fn index(&self) -> usize {
@@ -545,7 +540,7 @@ impl RegistryEntry {
     }
 
     pub(crate) fn belongs_to(&self, snapshot: &RegistrySnapshot) -> bool {
-        Arc::ptr_eq(&self.snapshot.data, &snapshot.data)
+        std::ptr::eq(self.data, snapshot.data.as_ref())
     }
 }
 
@@ -566,7 +561,7 @@ fn reserve_registry_vec<T>(
         .map_err(|_| RegistryBuildError::AllocationFailed)
 }
 
-impl fmt::Debug for RegistryEntry {
+impl fmt::Debug for RegistryEntry<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("RegistryEntry")
@@ -1057,7 +1052,7 @@ mod tests {
     }
 
     fn detect_entry(
-        entry: &RegistryEntry,
+        entry: &RegistryEntry<'_>,
         probe: &Probe<'_>,
         hint: &ReadHint,
     ) -> Result<DetectionOutcome, LedgerCause<ImportDimension>> {
@@ -1081,7 +1076,7 @@ mod tests {
     }
 
     fn detect_entry_abort_code(
-        entry: &RegistryEntry,
+        entry: &RegistryEntry<'_>,
         probe: &Probe<'_>,
         hint: &ReadHint,
     ) -> Result<&'static str, LedgerCause<ImportDimension>> {

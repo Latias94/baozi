@@ -9,7 +9,7 @@ use crate::dependency::{
     ResolverBinding, SharedDependencySnapshot, deny_dependency,
     shared_dependency_snapshot_allocation_bytes,
 };
-use crate::descriptor::TextDecodingMode;
+use crate::descriptor::{FormatDescriptor, TextDecodingMode};
 use crate::diagnostic::{
     DiagnosticByteRange, DiagnosticCause, DiagnosticCode, DiagnosticDetailSink,
     DiagnosticLineColumn, DiagnosticPrepareCause, DiagnosticSeverity, DiagnosticSink,
@@ -30,7 +30,6 @@ use crate::metered_storage::{
     metered_vec_replacement_plan,
 };
 use crate::primary::PrimarySource;
-use crate::registry::RegistryEntry;
 use crate::resource_graph::{
     AvailableResourceIdentity, PendingResourceRelation, ResourceAcquisitionState, ResourceGraph,
     ResourceGraphError, ResourceUnavailableDisposition, cached_unavailable_disposition,
@@ -202,7 +201,7 @@ impl FailureEvidenceStorage {
 
 /// Exclusive outer parse authority. Scene submission occurs outside execution regions.
 pub struct ParseContext<'session, 'inv: 'session> {
-    entry: &'session RegistryEntry,
+    descriptor: &'session Arc<FormatDescriptor>,
     primary: PrimarySource<'session>,
     resolver: ResolverBinding<'session>,
     dependency_origin_issuer: &'session DependencyOriginIssuer,
@@ -233,7 +232,7 @@ pub(crate) struct ParseServices<'borrow, 'op, 'session> {
 }
 
 pub(crate) struct ParseContextParts<'session, 'inv: 'session> {
-    pub entry: &'session RegistryEntry,
+    pub descriptor: &'session Arc<FormatDescriptor>,
     pub primary: PrimarySource<'session>,
     pub resolver: ResolverBinding<'session>,
     pub dependency_origin_issuer: &'session DependencyOriginIssuer,
@@ -316,7 +315,7 @@ struct DiagnosticEventMetadata<'event> {
 impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     pub(crate) fn new(parts: ParseContextParts<'session, 'inv>) -> Self {
         Self {
-            entry: parts.entry,
+            descriptor: parts.descriptor,
             primary: parts.primary,
             resolver: parts.resolver,
             dependency_origin_issuer: parts.dependency_origin_issuer,
@@ -345,7 +344,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
 
     /// Returns the registered format identity selected for this parse invocation.
     pub fn selected_format_id(&self) -> FormatId {
-        self.entry.format_id().clone()
+        self.descriptor.id().clone()
     }
 
     pub const fn conformance_policy(&self) -> ConformancePolicy {
@@ -848,13 +847,9 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         }
 
         let descriptor_allows_recovery =
-            self.views
-                .entry
-                .descriptor()
-                .text_profile()
-                .is_some_and(|profile| {
-                    profile.allows_decoding_mode(TextDecodingMode::ReplaceInvalidUtf8)
-                });
+            self.views.descriptor.text_profile().is_some_and(|profile| {
+                profile.allows_decoding_mode(TextDecodingMode::ReplaceInvalidUtf8)
+            });
         let disposition = if !descriptor_allows_recovery
             || self.views.conformance_policy != ConformancePolicy::AllowDeclaredRecovery
         {
@@ -1583,8 +1578,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         role: &DependencyRoleId,
     ) -> ParseResult<DependencyRequirement> {
         self.views
-            .entry
-            .descriptor()
+            .descriptor
             .dependency_requirement(role)
             .ok_or_else(|| {
                 self.abort(ScopeAbortCause::DescriptorContract {
@@ -4210,7 +4204,7 @@ mod tests {
                         LossPolicy::preserve_or_fail()
                     };
                     let mut context = ParseContext::new(ParseContextParts {
-                        entry: &entry,
+                        descriptor: entry.descriptor(),
                         primary: PrimarySource::asset(&io, &authority, &source, b"primary"),
                         resolver: ResolverBinding::registered(
                             baozi_io::__semantic_identity::same_authority_resolver_v1(),

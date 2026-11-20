@@ -45,7 +45,7 @@ impl crate::Format for FixtureFormat {
 }
 
 struct SessionFixture {
-    entry: RegistryEntry,
+    descriptor: Arc<FormatDescriptor>,
     io: baozi_io::MemoryAssetIo,
     authority: AuthorityDomain,
     source: AssetPath,
@@ -67,13 +67,13 @@ impl SessionFixture {
         let registry = registry
             .freeze(crate::RegistryBuildLimits::default())
             .unwrap();
-        let entry = registry.entry_at(0);
+        let descriptor = Arc::clone(registry.entry_at(0).descriptor());
         let io = baozi_io::MemoryAssetIo::new();
         let authority = io.authority_domain();
         let limits = ResourceLimits::default();
         let graph = RefCell::new(ResourceGraph::new(&limits));
         Self {
-            entry,
+            descriptor,
             io,
             authority,
             source: AssetPath::new("fixture.bin").unwrap(),
@@ -94,7 +94,7 @@ impl SessionFixture {
         owner: &'inv mut ImportStoreSessionOwner,
     ) -> ParseContext<'session, 'inv> {
         ParseContext::new(ParseContextParts {
-            entry: &self.entry,
+            descriptor: &self.descriptor,
             primary: PrimarySource::asset(&self.io, &self.authority, &self.source, b"fixture"),
             resolver: ResolverBinding::registered(
                 baozi_io::__semantic_identity::same_authority_resolver_v1(),

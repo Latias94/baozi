@@ -216,7 +216,7 @@ struct ImportSessionData<'io, 'input> {
     terminal: RefCell<Option<ScopeAbortCause>>,
     primary: Option<BoundPrimary<'io, 'input>>,
     format_failure_storage: RefCell<FailureEvidenceStorage>,
-    selected: Option<RegistryEntry>,
+    selected: Option<RegistryEntry<'io>>,
     detection: AccountedVec<DetectionEvidence>,
     last_completed: ImportPhaseEvidence,
     report: Option<TerminalReportEvidence>,
@@ -448,7 +448,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                 })
             })?;
             let mut context = ParseContext::new(ParseContextParts {
-                entry,
+                descriptor: entry.descriptor(),
                 primary: primary.view(&self.data.source),
                 resolver: self.resolver,
                 dependency_origin_issuer: &self.data.dependency_origin_issuer,
@@ -597,7 +597,7 @@ impl ImportSessionData<'_, '_> {
         let format = self
             .selected
             .as_ref()
-            .map(RegistryEntry::descriptor_handle)
+            .map(|entry| Arc::clone(entry.descriptor()))
             .ok_or(ImportCause::TrustedExtension {
                 boundary: TrustedExtensionBoundary::Importer,
                 code: "scene-without-selected-format",

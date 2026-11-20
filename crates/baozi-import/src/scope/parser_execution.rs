@@ -15,7 +15,7 @@ type FailureStorage<'b, 'op> = StoreFailureStorage<
 >;
 
 pub(super) struct ParseViews<'borrow, 'session> {
-    pub(super) entry: &'borrow RegistryEntry,
+    pub(super) descriptor: &'session FormatDescriptor,
     pub(super) primary: PrimarySource<'session>,
     pub(super) limits: &'session ResourceLimits,
     pub(super) issuer: &'session DependencyOriginIssuer,
@@ -90,7 +90,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
                 capture_format_failure(
                     FormatFailureHost::bind(
                         storage,
-                        self.entry,
+                        self.descriptor,
                         self.terminal,
                         &self.callback_active,
                         self.format_failure_storage,
@@ -143,7 +143,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     ) -> Result<R, E> {
         preflight_terminal(self.terminal).map_err(E::from)?;
         let views = ParseViews {
-            entry: self.entry,
+            descriptor: self.descriptor,
             primary: self.primary,
             limits: self.limits,
             issuer: self.dependency_origin_issuer,
@@ -217,7 +217,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
 
 pub(super) struct FormatFailureHost<'b, 'op> {
     storage: FailureStorage<'b, 'op>,
-    entry: &'b RegistryEntry,
+    descriptor: &'b Arc<FormatDescriptor>,
     terminal: &'b RefCell<Option<ScopeAbortCause>>,
     callback_active: &'b Cell<bool>,
     format_failure_storage: &'b RefCell<FailureEvidenceStorage>,
@@ -225,14 +225,14 @@ pub(super) struct FormatFailureHost<'b, 'op> {
 impl<'b, 'op> FormatFailureHost<'b, 'op> {
     pub(crate) fn bind(
         storage: FailureStorage<'b, 'op>,
-        entry: &'b RegistryEntry,
+        descriptor: &'b Arc<FormatDescriptor>,
         terminal: &'b RefCell<Option<ScopeAbortCause>>,
         callback_active: &'b Cell<bool>,
         format_failure_storage: &'b RefCell<FailureEvidenceStorage>,
     ) -> Self {
         Self {
             storage,
-            entry,
+            descriptor,
             terminal,
             callback_active,
             format_failure_storage,
@@ -350,7 +350,7 @@ pub(super) fn capture_format_failure<P: FormatFailureEvidenceProducer>(
             cause => host.abort(ScopeAbortCause::FormatFailureDetail(cause)),
         };
         let (envelope, owner_storage_bytes) =
-            FormatFailureEnvelope::try_allocate(host.entry.descriptor_handle(), capacity_plan)
+            FormatFailureEnvelope::try_allocate(Arc::clone(host.descriptor), capacity_plan)
                 .map_err(allocation_error)?;
         let (mut evidence, actual_storage_bytes) =
             BoundedFormatFailureDetailSink::try_allocate(capacity_plan)

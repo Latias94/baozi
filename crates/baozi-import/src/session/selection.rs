@@ -19,11 +19,11 @@ use crate::store::ImportStoreSessionOwner;
 
 use super::{ImportSessionData, ReadHint, reserve_retained_bytes, store_cause};
 
-pub(super) fn select(
-    request: &ImportPlan,
-    data: &mut ImportSessionData<'_, '_>,
+pub(super) fn select<'plan>(
+    request: &'plan ImportPlan,
+    data: &mut ImportSessionData<'plan, '_>,
     store: &mut ImportStoreSessionOwner,
-) -> Result<RegistryEntry, ImportCause> {
+) -> Result<RegistryEntry<'plan>, ImportCause> {
     let bytes = data
         .primary
         .as_ref()
@@ -52,8 +52,8 @@ pub(super) fn select(
     .run()
 }
 
-struct Selection<'a> {
-    request: &'a ImportPlan,
+struct Selection<'a, 'plan> {
+    request: &'plan ImportPlan,
     hint: ReadHint<'a>,
     probe: Probe<'a>,
     terminal: &'a RefCell<Option<ScopeAbortCause>>,
@@ -61,8 +61,8 @@ struct Selection<'a> {
     store: &'a mut ImportStoreSessionOwner,
 }
 
-impl Selection<'_> {
-    fn run(&mut self) -> Result<RegistryEntry, ImportCause> {
+impl<'plan> Selection<'_, 'plan> {
+    fn run(&mut self) -> Result<RegistryEntry<'plan>, ImportCause> {
         let request = self.request;
         let preferred = match request.config().format_selection() {
             FormatSelection::Forced(id) => {
@@ -150,7 +150,7 @@ impl Selection<'_> {
             .map_err(scope_cause)
     }
 
-    fn detect(&mut self, entry: &RegistryEntry, total: Option<u64>) -> Result<(), ImportCause> {
+    fn detect(&mut self, entry: &RegistryEntry<'_>, total: Option<u64>) -> Result<(), ImportCause> {
         let outcome = self.store.with_root_execution(|exec| {
             let mut scope = DetectionScope::new(exec, self.terminal);
             let outcome = entry.detect(&self.probe, &self.hint, &mut scope);
@@ -203,7 +203,7 @@ impl Selection<'_> {
             .max()
     }
 
-    fn entry(&self, id: &FormatId) -> RegistryEntry {
+    fn entry(&self, id: &FormatId) -> RegistryEntry<'plan> {
         self.request
             .entry(id)
             .expect("detector evidence belongs to the original frozen registry")
@@ -212,7 +212,7 @@ impl Selection<'_> {
     fn choose_content_match(
         &mut self,
         preferred: Option<&FormatId>,
-    ) -> Result<RegistryEntry, ImportCause> {
+    ) -> Result<RegistryEntry<'plan>, ImportCause> {
         let Some(strongest) = self.strongest(0..self.evidence.len()) else {
             return Err(self.no_selection_cause());
         };
@@ -271,7 +271,7 @@ impl Selection<'_> {
         &mut self,
         range: Range<usize>,
         strongest: ReadConfidence,
-    ) -> Result<RegistryEntry, ImportCause> {
+    ) -> Result<RegistryEntry<'plan>, ImportCause> {
         let eligible = |evidence: &&DetectionEvidence| {
             is_match(evidence, strongest)
                 && (is_confirmation(strongest) || self.format_matches_extension(evidence.format()))
