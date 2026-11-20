@@ -15,27 +15,6 @@ const MAX_DEPENDENCY_ROLE_COUNT: usize = 32;
 const MAX_NOTES_BYTES: usize = 1_024;
 const MAX_DOCS_PATH_BYTES: usize = 256;
 
-/// Evidence authority carried by one registered format declaration.
-///
-/// Descriptor declarations cannot issue Baozi-managed maturity:
-///
-/// ```compile_fail
-/// use baozi_core::FormatId;
-/// use baozi_import::{FormatDescriptor, FormatMaturity};
-///
-/// let _descriptor = FormatDescriptor::builder(
-///     FormatId::new("org.example.external").expect("valid format ID"),
-///     "External format",
-/// )
-/// .maturity(FormatMaturity::Stable);
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
-pub enum DeclarationEvidenceAuthority {
-    /// No issuer-scoped evidence accompanies this declaration.
-    Unverified,
-}
-
 /// Degree to which one format capability is implemented.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
@@ -776,15 +755,6 @@ impl FormatDescriptor {
             DescriptorStorage::Static(declaration) => declaration.text_profile.as_ref(),
             DescriptorStorage::Owned(declaration) => declaration.text_profile.as_ref(),
         }
-    }
-
-    /// Returns the declaration evidence available from the registry boundary.
-    ///
-    /// Baozi maturity is joined from a separate managed evidence inventory and is never carried by
-    /// a descriptor. Issuer-scoped self-attestation is not yet exposed by the registration API, so
-    /// every current descriptor is deliberately unverified.
-    pub const fn declaration_evidence_authority(&self) -> DeclarationEvidenceAuthority {
-        DeclarationEvidenceAuthority::Unverified
     }
 
     pub fn capabilities(

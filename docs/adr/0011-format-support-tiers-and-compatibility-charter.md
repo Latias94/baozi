@@ -16,7 +16,6 @@ related:
   - docs/adr/0007-workspace-crate-graph-feature-flags-msrv-and-ci-gates.md
   - docs/adr/0010-asset-io-virtual-filesystem-uri-archive-and-path-security.md
 evidence:
-  - crates/baozi-import/tests/maturity_authority.rs
   - crates/baozi-test-support/src/support_matrix.rs
   - docs/formats/_template.md
   - docs/formats/support-matrix.md
@@ -33,6 +32,11 @@ requirements, promotion/demotion, and user-facing format support claims.
 `Accepted` means the charter governs format work; it does not promote any current format. Actual
 maturity is declared by structured evidence and checked against code, docs, fixtures, and CI.
 Transient test counts and work-unit status stay in verification records.
+
+The current support matrix lists declared capabilities and concrete format profiles. Evidence
+from public tests and comparison runs lives in their respective records. The registry has no
+maturity or self-attestation field. The joined support view applies when its managed inventory
+exists.
 
 In this ADR, compatibility means conformance to Baozi's declared source-semantic contract. It does
 not mean byte-for-byte output, memory-layout compatibility, API compatibility, or behavioral
@@ -52,11 +56,9 @@ object with plausible counts.
 
 ## Decision
 
-Every first-party format inventory entry joins ADR 0021's declaration-authority state with this ADR's
-managed verification state, a complete capability matrix, a durable support page, structured
-machine-readable evidence, and code-side `FormatDescriptor`. Every active Baozi maturity claim has
-exactly one level and requires a current `BaoziVerified` record. A subject without that record has no
-Baozi maturity level. Those views must agree before promotion or release.
+A managed first-party inventory entry joins the declaration identity, capability matrix, support page,
+and structured verification record. Every active Baozi maturity claim has exactly one level and
+requires a current `BaoziVerified` record. Those views must agree before promotion or release.
 
 ADR 0004 owns parser/backend admission. ADR 0005 and ADR 0026 own test and snapshot mechanisms. ADR
 0007 owns feature membership. ADR 0034 owns targets. This ADR composes their evidence into a format
@@ -64,18 +66,10 @@ maturity decision without redefining those underlying contracts.
 
 ### Managed Verification and Joined Support View
 
-Maturity answers how mature one exact declared profile is. Declaration authority and Baozi-managed
-verification are separate axes with separate owners:
-
-| Axis | States | Sole owner |
-| --- | --- | --- |
-| Registry declaration authority | `Unverified` or issuer-scoped `SelfAttested` | ADR 0021 owns schema, issuer identity, evidence-reference validation, constructors, and registry lifetime |
-| Managed maturity verification | no current record or `BaoziVerified` | ADR 0011 owns exact subject matching, managed issuer/inventory, gate validity, withdrawal, maturity, and release eligibility |
-
-This ADR does not redefine or construct `Unverified` or `SelfAttested`. Its joined support view shows
-`BaoziVerified` only when the current managed snapshot contains an exact passing record. Otherwise it
-falls back to ADR 0021's declaration state, which is discovery/display metadata and never a Baozi
-maturity claim. A self-attested level remains visibly bound to its named issuer and evidence reference.
+Maturity answers how mature one exact declared profile is. The support view can show `BaoziVerified`
+when the managed snapshot contains an exact passing record. Descriptor capabilities and support pages
+remain available for profiles without a managed record. The verification record owns its issuer,
+subject match, gate validity, withdrawal, maturity, and release eligibility.
 
 An evidence profile has two canonical, machine-comparable identities. Its subject identity includes
 ADR 0021's `ImplementationDeclarationIdentity`, the evidence profile's recovery/loss/conformance
@@ -100,15 +94,12 @@ cannot be presented as the current Baozi support view.
 Support and maturity claims are keyed by `(format ID, evidence-profile subject identity)`, never by
 format ID alone. Any subject change that can alter accepted input, canonical output, diagnostics,
 dependency behavior, resource/safety behavior, or loss semantics creates a new unverified subject.
-Adding evidence revises the verification record for the same subject; changing gate semantics
+Adding evidence revises the verification record for the same subject. Changing gate semantics
 invalidates the old record until that exact subject passes the new gate. A runtime request outside
-every verified subject falls back to its ADR 0021 declaration state and cannot inherit the default
-profile's claim.
+every verified subject has the descriptor's capability declarations.
 
-Loss of exact identity, an evidence withdrawal/expiry, or a failing required gate atomically removes
-the subject from the next current `BaoziVerified` evidence snapshot and makes the joined support view
-fall back to its ADR 0021 declaration state; the old record remains historical evidence only. The
-public Baozi maturity claim is removed in the same change. If baseline
+Loss of exact identity, evidence withdrawal or expiry, or a failing required gate removes the
+subject and the public claim in the same update. The previous record remains historical. If baseline
 safety still holds, the implementation may remain discoverable without a Baozi maturity level while
 verification is rebuilt; a baseline-safety failure follows the disable/unregister rule below.
 
@@ -121,7 +112,7 @@ registry snapshot, or plugin cannot issue, retain, or revoke `BaoziVerified`.
 ```mermaid
 flowchart TD
     Descriptor[FormatDescriptor] --> Checker[Maturity checker]
-    Declaration[ADR 0021 declaration authority and issuer] --> Checker
+    Declaration[ADR 0021 declaration identity] --> Checker
     Managed[Managed Baozi verification snapshot] --> Checker
     Support[Format support page] --> Checker
     Structured[Structured evidence manifest] --> Checker
@@ -242,8 +233,7 @@ Promotion rules:
   recovery, or structured loss before any maturity claim; a panic, abort, unbounded allocation, or
   validation bypass invokes baseline-safety removal rather than merely blocking Beta/Stable
 - Stable requires semantic evidence independent from the implementation under test
-- Baozi Beta/Stable and every first-party maturity claim require `BaoziVerified`; a
-  `SelfAttested` level remains visibly issuer-scoped even when its evidence is extensive
+- Baozi Beta/Stable and every first-party maturity claim require `BaoziVerified`
 - Stable makes a format eligible for a released support promise; it does not automatically place it
   in `default-formats`, which ADR 0007 governs
 
@@ -251,8 +241,7 @@ Demotion rules:
 
 - a newly discovered violation updates the evidence and user-facing claim in the same change
 - a stale, expired, withdrawn, or failing required verification record removes the exact subject's
-  `BaoziVerified` state and Baozi maturity claim atomically, then the joined view falls back to its
-  registry declaration state; a previous level is history only
+  `BaoziVerified` state and Baozi maturity claim atomically
 - a baseline-safety failure disables and unregisters the affected path or moves it behind an admitted
   process boundary; maturity demotion alone is insufficient
 - a non-safety semantic or evidence regression may demote immediately without a compatibility shim
@@ -350,7 +339,7 @@ Negative:
 | Risk | Severity | Likelihood | Mitigation |
 | --- | --- | --- | --- |
 | Support docs drift from code | High | High | checker joins descriptor, evidence, matrix, feature, and tests by stable format ID |
-| Third-party self-attestation appears to be a Baozi guarantee | High | Medium | store maturity level and evidence authority separately; reserve `BaoziVerified` construction for the managed inventory checker |
+| Third-party capability declarations appear to be a Baozi guarantee | High | Medium | require `BaoziVerified` from the managed inventory for a Baozi maturity claim |
 | Evidence is reused across behavior-changing profiles | Critical | Medium | key claims by canonical subject identity including compiled defaults, recovery/loss modes, backend/features, and targets |
 | Managed evidence tests a different implementation than the declared subject | Critical | Medium | bind ADR 0021's declaration identity to exact source/artifact/build/dependency/target/toolchain evidence in the managed inventory and reject missing or stale components |
 | A long-lived registry snapshot retains a withdrawn maturity claim | Critical | Medium | keep `BaoziVerified` only in the replaceable managed evidence snapshot and join it to immutable registry declarations at query/release time |
@@ -368,7 +357,7 @@ Negative:
 | Single maturity authority | Direct review confirms maturity definitions live only here and references from backend/feature ADRs point here |
 | Admission before maturity | checker fixtures reject assigning any maturity, including Experimental, to a first-party path that fails baseline admission safety |
 | Complete declaration | every first-party format declares every required capability dimension; each verified Baozi claim has exactly one maturity, while an unverified candidate has none |
-| Evidence authority | ADR 0021 exclusively validates declaration `Unverified`/issuer-scoped `SelfAttested`; only an exact passing current ADR 0011 managed-inventory entry can construct the joined `BaoziVerified` support view |
+| Evidence authority | An exact passing current managed-inventory entry is required for a `BaoziVerified` support claim. The registry provides the capability declarations. |
 | Profile identity | changing any declaration identity, tested source/artifact/dependency/config/generated/native/toolchain evidence, default, recovery/loss mode, target, or semantic option prevents reuse of the prior verified token; adding corpus evidence revises only the verification record |
 | Evidence reachability | every structured evidence pointer resolves to a test, fixture, golden, fuzz target, provenance record, or reviewed exception |
 | Semantic golden | mutation beyond the bounded preview changes the versioned full-value digest; count-only snapshots fail negative tests |

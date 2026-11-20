@@ -24,7 +24,7 @@ diagnostics and loss evidence. Malformed supported fields still fail.
 Coordinates and units remain `Unknown`; text framing is strict
 ASCII with no BOM, LF/CRLF newlines, and horizontal tabs allowed.
 
-Declaration evidence is `Unverified`, with no assigned Baozi maturity. See the
+See the
 [exact PLY profile](https://github.com/Latias94/baozi/blob/main/docs/formats/ply.md),
 [support matrix](https://github.com/Latias94/baozi/blob/main/docs/formats/support-matrix.md),
 [API tiers](https://github.com/Latias94/baozi/blob/main/docs/adr/0006-public-api-versioning-and-crate-stability-policy.md), and

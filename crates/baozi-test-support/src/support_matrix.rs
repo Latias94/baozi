@@ -1,7 +1,4 @@
-use baozi_import::{
-    CapabilityStatus, DeclarationEvidenceAuthority, DependencyRequirement, FormatCapability,
-    FormatDescriptor,
-};
+use baozi_import::{CapabilityStatus, DependencyRequirement, FormatCapability, FormatDescriptor};
 
 const SUPPORT_MATRIX: &str = include_str!("../../../docs/formats/support-matrix.md");
 
@@ -25,19 +22,19 @@ pub enum SupportMatrixColumn {
 impl SupportMatrixColumn {
     fn index(self) -> usize {
         match self {
-            Self::Geometry => 4,
-            Self::Hierarchy => 5,
-            Self::Materials => 6,
-            Self::Textures => 7,
-            Self::CamerasLights => 8,
-            Self::Animation => 9,
-            Self::Skinning => 10,
-            Self::MorphTargets => 11,
-            Self::Metadata => 12,
-            Self::CompressionContainers => 13,
-            Self::CoordinatesUnits => 14,
-            Self::ResourceLimits => 15,
-            Self::Diagnostics => 17,
+            Self::Geometry => 2,
+            Self::Hierarchy => 3,
+            Self::Materials => 4,
+            Self::Textures => 5,
+            Self::CamerasLights => 6,
+            Self::Animation => 7,
+            Self::Skinning => 8,
+            Self::MorphTargets => 9,
+            Self::Metadata => 10,
+            Self::CompressionContainers => 11,
+            Self::CoordinatesUnits => 12,
+            Self::ResourceLimits => 13,
+            Self::Diagnostics => 15,
         }
     }
 }
@@ -83,17 +80,12 @@ pub fn assert_support_matrix_row(crate_name: &str, descriptor: &FormatDescriptor
 
     assert_eq!(
         columns.len(),
-        19,
+        17,
         "support matrix column count drifted for {crate_name}"
     );
     assert_eq!(columns[1], expected_crate);
     assert_eq!(
-        columns[2],
-        declaration_evidence_label(descriptor.declaration_evidence_authority())
-    );
-    assert_eq!(columns[3], "None", "unexpected Baozi maturity claim");
-    assert_eq!(
-        columns[16],
+        columns[14],
         sidecar_label(descriptor),
         "support matrix Sidecars/archives column drifted for {crate_name}"
     );
@@ -137,13 +129,6 @@ fn capability_status(
     })
 }
 
-fn declaration_evidence_label(authority: DeclarationEvidenceAuthority) -> &'static str {
-    match authority {
-        DeclarationEvidenceAuthority::Unverified => "Unverified",
-        _ => "Unknown",
-    }
-}
-
 fn capability_label(status: CapabilityStatus) -> &'static str {
     match status {
         CapabilityStatus::Supported => "Supported",
@@ -169,27 +154,5 @@ fn sidecar_label(descriptor: &FormatDescriptor) -> &'static str {
         "Partial"
     } else {
         "Supported"
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_published_row_is_unverified_without_baozi_maturity() {
-        for crate_name in [
-            "baozi-format-stl",
-            "baozi-format-obj",
-            "baozi-format-ply",
-            "baozi-format-gltf",
-        ] {
-            let columns = parse_markdown_row(support_matrix_row(crate_name));
-            assert_eq!(
-                columns[2], "Unverified",
-                "unexpected authority for {crate_name}"
-            );
-            assert_eq!(columns[3], "None", "unexpected maturity for {crate_name}");
-        }
     }
 }

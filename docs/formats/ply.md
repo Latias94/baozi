@@ -4,8 +4,6 @@
 
 - Format: PLY
 - Crate: `baozi-format-ply`
-- Declaration evidence: Unverified
-- Baozi maturity: None (no current `BaoziVerified` evidence record)
 - Default feature: not enabled by `default-formats`
 - Parser backend: Baozi-owned parser
 - Supported extensions: `.ply`

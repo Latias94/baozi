@@ -35,7 +35,7 @@ Bounded snapshots are available separately for test and debug evidence.
 | `baozi-format-obj` | OBJ/MTL importer |
 | `baozi-format-ply` | PLY importer; admitted for source builds but not yet published |
 | `baozi-format-gltf` | Selected glTF/GLB profile with a private metered document decoder; source-admitted |
-| `baozi-test-support` | Format maturity and generated fixture helpers |
+| `baozi-test-support` | Format declarations and generated fixture helpers |
 | `baozi-xtask` | Bounded repository conformance and architecture-support checks; ADR semantics remain human-reviewed |
 
 ## Format Status

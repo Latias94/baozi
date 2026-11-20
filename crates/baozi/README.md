@@ -9,8 +9,7 @@ Baozi is an experimental asset import and processing library requiring the Rust 
 `default-formats` enables STL and OBJ/MTL; `default-features = false` selects no
 built-in formats. `all-formats` additionally enables PLY and the selected glTF/GLB
 profile. Individual `format-stl`, `format-obj`, `format-ply`, and `format-gltf`
-features select each backend. Format declarations are `Unverified`, with no
-assigned Baozi maturity; enabling a feature does not imply full format coverage.
+features select each backend. The support matrix records the implemented profiles.
 
 Default selection confirms strong declared-extension matches before content fallback; an explicit
 Preferred format is tried first. Weak or incorrect hints still permit other detectors. A selected

@@ -26,7 +26,6 @@ evidence:
   - crates/baozi-import/src/registry.rs
   - crates/baozi-import/src/request.rs
   - crates/baozi-import/src/descriptor.rs
-  - crates/baozi-import/tests/maturity_authority.rs
 ---
 
 # ADR 0021: Extension Registry and Format Descriptor Governance
@@ -36,7 +35,7 @@ evidence:
 Baozi needs heterogeneous built-in and third-party formats while keeping each format's concrete
 option type bound to its parser. A mutable registry during an import would make detection, option
 compilation, and evidence depend on races. Support claims also drift when every format invents its
-own ID, descriptor, maturity, and option-schema metadata.
+own ID, descriptor, and option-schema metadata.
 
 Third-party importers execute in-process and therefore are trusted extension code. Registration is an
 explicit Rust extension surface, not a dynamic-plugin sandbox or stable C ABI.
@@ -75,8 +74,7 @@ registration validates:
 
 - one bounded stable `FormatId`, unique in that registry;
 - an immutable descriptor with extensions/media types, encoding/container kind, text profile where
-  applicable, dependency policy, capability claims, optional issuer-scoped self-attestation,
-  support documentation, and target constraints;
+  applicable, dependency policy, capability claims, support documentation, and target constraints;
 - one bounded immutable dependency-role table whose globally qualified role IDs are unique and map
   each role to exactly one `Required` or `Optional` requirement;
 - one `Format` implementation with associated `Options`, both
@@ -231,12 +229,9 @@ Registration still captures the format's actual descriptor/schema callbacks, con
 checks identity/duplicates and owns mutable health. Freeze/default compilation and request
 layering keep their existing lifecycle and shared registration semantics.
 
-The registry carries only declaration-time evidence authority: `Unverified`, or a visibly
-issuer-scoped `SelfAttested` claim with its own bounded evidence reference. It has no
-`BaoziVerified` variant, token, constructor, field, or freeze input. Human support tables and format
-pages use ADR 0011's separate managed evidence snapshot to join the declaration identity with current
-Baozi evidence. Descriptor construction, registry freeze, and a long-lived registry snapshot cannot
-promote, retain, expire, withdraw, or revoke a Baozi maturity claim.
+Current descriptors carry capability declarations. ADR 0011 governs managed evidence associated
+with those declarations outside the registry. The current support matrix and format pages describe
+the implemented profiles and link to their evidence.
 
 At freeze, the builder derives only the canonical `ImplementationDeclarationIdentity` owned here:
 the descriptor's format/specification/profile IDs, compiled defaults and option-profile identity,
@@ -245,16 +240,12 @@ implementation/backend role. It
 does not infer executed artifact/source identity from a package version, commit, plugin filename,
 function pointer, feature label, or target display string.
 
-Registry freeze validates only the declaration identity and optional self-attestation. ADR 0011's
-managed evidence view independently joins that identity to its exact tested implementation/build
-subject and verification record. The registry neither reconstructs nor claims to measure the running
-executable, and replacing the managed evidence snapshot does not mutate or invalidate a live registry
-snapshot.
+Registry freeze validates the declaration. ADR 0011's managed evidence view independently joins
+that identity to its exact tested implementation/build subject and verification record. Replacing
+the managed evidence snapshot leaves the live registry snapshot intact.
 
-Request compilation derives the actual option-profile identity. A valid request outside the
-descriptor's verified subjects may execute, but its support evidence is `Unverified` or issuer-scoped
-`SelfAttested`. An orphan managed inventory entry is excluded from support publication and fails the
-inventory/release checker without changing an unrelated runtime snapshot.
+Request compilation derives the actual option-profile identity. A valid request may execute outside
+the verified subjects. A managed support claim requires the matching evidence subject under ADR 0011.
 
 The descriptor owns the immutable identity of a format's text profile and the set of recovery
 capabilities it may expose. ADR 0035 owns the decoding meaning of those values, while ADR 0016 owns
@@ -397,7 +388,7 @@ Negative:
 
 | Risk | Severity | Mitigation |
 | --- | --- | --- |
-| Descriptor claims unsupported Baozi maturity | High | Registry declarations expose only `Unverified` or issuer-scoped `SelfAttested`; ADR 0011's external managed evidence view is the only Baozi maturity authority. |
+| Descriptor claims unsupported Baozi maturity | High | Registry descriptors declare capabilities. ADR 0011 governs managed maturity evidence. |
 | Parser relabels a required dependency as optional | Critical | requiredness exists only in the frozen dependency-role table; parser calls carry a role ID but no requirement argument |
 | Registry declaration is mistaken for exact executable evidence | Critical | Keep declaration identity here, keep exact tested implementation/build evidence under ADR 0011, and forbid descriptor/package/plugin metadata from claiming runtime measurement. |
 | Proposed producer/build identity leaks into production registry APIs | Critical | ADR 0043 remains non-authoritative; API-shape and package checks reject candidate types until one atomic Accepted promotion. |
@@ -424,7 +415,7 @@ Negative:
 | Snapshot immutability | Mutating the builder after snapshot creation cannot affect an existing plan/session or its shared default invocation and typed value. |
 | Registration validation | Duplicate/invalid ID, malformed descriptor, foreign schema owner, and impossible claims fail before IO. |
 | Dependency role authority | Freeze rejects malformed, duplicate, or ambiguous role tables; selected-scope tests prove calls accept only `(origin, role, hostile reference)`, derive one frozen requirement, and reject unknown/foreign roles before cache or IO. |
-| Maturity boundary | Registry API/serialization contains only `Unverified` and issuer-scoped `SelfAttested`; source/API-shape tests find no `BaoziVerified` field, token, constructor, or freeze input. |
+| Maturity boundary | The registry exposes descriptor capabilities. Managed evidence remains in the external support view. |
 | Evidence join boundary | ADR 0011 tooling joins the immutable declaration identity and effective option profile to the current managed evidence snapshot outside registry freeze; orphan or mismatched inventory entries cannot change runtime registration. |
 | Identity ownership | Mutation tests prove descriptor/profile/default/schema drift changes the registry declaration while tested source/dependency/config/generated/native/toolchain drift invalidates ADR 0011's managed evidence subject without changing registry identity. |
 | Proposed identity isolation | Compile/API-shape and packaged-surface tests prove no ADR 0043 producer, qualification, or build-identity type is accepted or exposed while that ADR remains Proposed. |

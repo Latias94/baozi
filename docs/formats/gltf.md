@@ -5,8 +5,6 @@
 - Format: glTF 2.0 / GLB
 - Crate: `baozi-format-gltf`
 - Admission: source builds, for the exact profile below
-- Declaration evidence: Unverified
-- Baozi maturity: None (no current `BaoziVerified` evidence record)
 - Public facade feature: `format-gltf` (also included in `all-formats`)
 - Parser: private Baozi selected-profile document with metered tables and borrowed source ranges
 - Extensions: `.gltf`, `.glb`

@@ -18,7 +18,7 @@ repairing degenerate triangles, welding vertices, or generating missing normals.
 ASCII facets require exactly three vertices. Textures, sidecars, cameras, lights,
 skinning, morphs, animation, and archive handling are unsupported.
 
-Declaration evidence is `Unverified`, with no assigned Baozi maturity. See the
+See the
 [exact STL profile](https://github.com/Latias94/baozi/blob/main/docs/formats/stl.md),
 [support matrix](https://github.com/Latias94/baozi/blob/main/docs/formats/support-matrix.md),
 [API tiers](https://github.com/Latias94/baozi/blob/main/docs/adr/0006-public-api-versioning-and-crate-stability-policy.md), and

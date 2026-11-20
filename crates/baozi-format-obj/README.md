@@ -26,7 +26,7 @@ surfaces, cameras, lights, skinning, morphs, animation, and export are outside t
 profile. Raw import preserves coordinates and winding without inferring units or
 generating normals; triangulation is an explicit postprocess operation.
 
-Declaration evidence is `Unverified`, with no assigned Baozi maturity. See the
+See the
 [support matrix](https://github.com/Latias94/baozi/blob/main/docs/formats/support-matrix.md),
 [API tiers](https://github.com/Latias94/baozi/blob/main/docs/adr/0006-public-api-versioning-and-crate-stability-policy.md), and
 [repository](https://github.com/Latias94/baozi).
