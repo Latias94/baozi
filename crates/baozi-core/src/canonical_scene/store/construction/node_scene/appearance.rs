@@ -46,17 +46,9 @@ where
             ],
             name_bytes,
             |storage| {
-                let control = storage.execution();
-                let (rows, row_bytes) = construction
-                    .build_rows(&mut *control)
-                    .map_err(map_appearance_build)?;
-                let (payloads, payload_bytes) = construction
-                    .build_payloads(control)
-                    .map_err(map_appearance_build)?;
-                let bytes = row_bytes
-                    .checked_add(payload_bytes)
-                    .ok_or(StoreRuntimeError::AccountingOverflow)?;
-                Ok((AppearanceStorage { rows, payloads }, bytes))
+                construction
+                    .build(storage.execution())
+                    .map_err(map_appearance_build)
             },
         )
         .map_err(map_rejection)?;

@@ -158,18 +158,26 @@ fn double_lengths() -> SpaceConversion {
     SpaceConversion::try_new(&SceneSpace::STANDARD_TARGET, target, None).unwrap()
 }
 
-fn assert_appearance_relations(
-    appearance: &crate::canonical_scene::store::typed_storage::appearance::AppearanceStorage,
-) {
-    let mut relations = Control::default();
-    assert!(
-        appearance
-            .rows
-            .validate_relations(&mut relations)
-            .unwrap()
-            .unwrap()
+fn assert_appearance_bindings(scene: &ValidatedScene) {
+    assert_eq!(scene.material_count(), 3);
+    assert_eq!(scene.material_binding_count(), 3);
+    let texture = scene.textures().next().unwrap();
+    assert_eq!(texture.image().id(), scene.images().next().unwrap().id());
+    assert_eq!(
+        texture.sampler().id(),
+        scene.samplers().next().unwrap().id()
     );
-    assert_eq!(relations.0, 8);
+    for (material, (name, role)) in scene.materials().zip([
+        ("length", TextureRole::Displacement),
+        ("normal", TextureRole::Normal),
+        ("zero", TextureRole::Displacement),
+    ]) {
+        assert_eq!(material.name(), Some(name));
+        assert_eq!(material.binding_count(), 1);
+        let binding = material.bindings().next().unwrap();
+        assert_eq!(binding.role(), role);
+        assert_eq!(binding.texture().id(), texture.id());
+    }
 }
 
 #[test]
@@ -191,10 +199,12 @@ fn changed_lengths_replace_rows_and_preserve_exact_payload_backing_and_relations
         .payloads
         .image_bytes
         .as_ptr();
+    let text = scene_tables(&input).appearance.payloads.text.as_ptr();
     let report = publish_space_edit(&mut input, double_lengths().target(), None);
     let appearance = &scene_tables(&input).appearance;
     assert_ne!(appearance.rows.materials.as_ptr(), rows);
     assert_eq!(appearance.payloads.image_bytes.as_ptr(), payload);
+    assert_eq!(appearance.payloads.text.as_ptr(), text);
     assert_eq!(
         appearance.rows.materials[0]
             .factors
@@ -204,7 +214,7 @@ fn changed_lengths_replace_rows_and_preserve_exact_payload_backing_and_relations
         8.0
     );
     assert_eq!(appearance.rows.bindings[0].strength.get(), -4.0);
-    assert_appearance_relations(appearance);
+    assert_appearance_bindings(&input);
     assert_eq!(
         scene_tables(&input).profile.sources.sources.as_ptr(),
         sources
@@ -246,6 +256,7 @@ fn unchanged_lengths_preserve_rows_and_payload_backing_with_exact_signed_zero() 
     );
     let rows = before.rows.materials.as_ptr();
     let payload = before.payloads.image_bytes.as_ptr();
+    let text = before.payloads.text.as_ptr();
     let strengths: Vec<_> = before
         .rows
         .bindings
@@ -256,6 +267,7 @@ fn unchanged_lengths_preserve_rows_and_payload_backing_with_exact_signed_zero() 
     let appearance = &scene_tables(&input).appearance;
     assert_eq!(appearance.rows.materials.as_ptr(), rows);
     assert_eq!(appearance.payloads.image_bytes.as_ptr(), payload);
+    assert_eq!(appearance.payloads.text.as_ptr(), text);
     assert_eq!(
         appearance
             .rows
@@ -265,7 +277,7 @@ fn unchanged_lengths_preserve_rows_and_payload_backing_with_exact_signed_zero() 
             .collect::<Vec<_>>(),
         strengths
     );
-    assert_appearance_relations(appearance);
+    assert_appearance_bindings(&input);
     drop(sibling);
     assert_eq!(
         scene_tables(&input).appearance.payloads.image_bytes,
@@ -291,6 +303,7 @@ fn selected_edit_preserves_actual_appearance_owners_and_their_relations() {
         .payloads
         .image_bytes
         .as_ptr();
+    let text = scene_tables(&input).appearance.payloads.text.as_ptr();
     let normals = [[0.0, 0.0, 1.0]; 3];
     let mut replacement = SceneGeometryReplacement::new(target);
     replacement.normals = Some(VectorValues::F32(&normals));
@@ -299,9 +312,10 @@ fn selected_edit_preserves_actual_appearance_owners_and_their_relations() {
     let appearance = &scene_tables(&input).appearance;
     assert_eq!(appearance.rows.materials.as_ptr(), rows);
     assert_eq!(appearance.payloads.image_bytes.as_ptr(), payload);
+    assert_eq!(appearance.payloads.text.as_ptr(), text);
     assert_eq!(appearance.payloads.image_bytes, [0xde, 0xad, 0xbe, 0xef]);
     assert_eq!(appearance.rows.bindings[0].strength.get(), -2.0);
-    assert_appearance_relations(appearance);
+    assert_appearance_bindings(&input);
     drop(report);
     assert_eq!(
         scene_tables(&input).appearance.rows.bindings[0]
@@ -339,6 +353,7 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
             .payloads
             .image_bytes
             .as_ptr();
+        let text = scene_tables(&input).appearance.payloads.text.as_ptr();
         let polls = Arc::new(AtomicUsize::new(0));
         let armed = Arc::new(AtomicBool::new(false));
         let result = retain_controlled_space(
@@ -353,6 +368,7 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
         );
         let appearance = &scene_tables(&input).appearance;
         assert_eq!(appearance.payloads.image_bytes.as_ptr(), payload);
+        assert_eq!(appearance.payloads.text.as_ptr(), text);
         assert_eq!(appearance.payloads.image_bytes, [0xde, 0xad, 0xbe, 0xef]);
         if at == usize::MAX {
             assert!(result.completed.evidence.is_some());
@@ -374,7 +390,7 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
                 4.0
             );
         }
-        assert_appearance_relations(appearance);
+        assert_appearance_bindings(&input);
         polls.load(Ordering::Relaxed)
     };
     let polls = run(usize::MAX);

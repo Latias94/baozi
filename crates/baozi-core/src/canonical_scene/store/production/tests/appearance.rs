@@ -1,6 +1,6 @@
-//! Source-bound measurement, actual writers, and destination appearance relations.
+//! Source-bound appearance measurement, checked writes, and retained admission.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::convert::Infallible;
 
 use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, StoreExecutionPolicy,
@@ -34,10 +34,7 @@ use crate::canonical_scene::store::typed_storage::appearance::{
     AppearancePayloads, AppearanceRows, AppearanceStorage, StoredBinding, StoredImage,
     StoredMaterial, StoredSampler, StoredTexture,
 };
-use crate::canonical_scene::store::typed_storage::build::{
-    TypedStorageBuildControl, TypedStorageBuildError,
-};
-use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
+use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
 use crate::entity::{EntityNameError, MAX_ENTITY_NAME_BYTES};
 use crate::extension::ExtensionMediaType;
 use crate::image::{MAX_ENCODED_IMAGE_BYTES, SamplerState};
@@ -51,29 +48,16 @@ use super::super::{
 };
 use super::{SceneValidationLimits, TestControl, TestControlError};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("appearance action interrupted after {0} completed actions")]
-struct Interrupted(u64);
-
 #[derive(Default)]
 struct WriteControl {
     completed: u64,
     copied_bytes: u64,
-    reject_before: Option<u64>,
-    panic_before: Option<u64>,
 }
 
 impl TypedStorageBuildControl for WriteControl {
-    type Error = Interrupted;
+    type Error = Infallible;
 
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
-        if self.reject_before == Some(self.completed) {
-            return Err(Interrupted(self.completed));
-        }
-        if self.panic_before == Some(self.completed) {
-            // Keep panic-hook allocations outside partial-buffer lifetime observations.
-            std::panic::resume_unwind(Box::new(Interrupted(self.completed)));
-        }
         let value = action();
         self.completed += 1;
         Ok(value)
@@ -84,46 +68,18 @@ impl TypedStorageBuildControl for WriteControl {
         bytes: u16,
         action: impl FnOnce() -> R,
     ) -> Result<R, Self::Error> {
-        if bytes == 0 {
-            return Ok(action());
-        }
-        for _ in 1..bytes {
-            self.run_unit(|| ())?;
-            self.copied_bytes += 1;
-        }
-        let value = self.run_unit(action)?;
-        self.copied_bytes += 1;
+        let value = action();
+        self.completed += u64::from(bytes);
+        self.copied_bytes += u64::from(bytes);
         Ok(value)
     }
 }
 
-#[derive(Default)]
-struct RelationControl {
-    completed: u64,
-    stop_before: Option<u64>,
-    reject_before: Option<u64>,
-}
-
-impl TypedStorageValidationControl for RelationControl {
-    type Error = Interrupted;
-
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
-        if self.reject_before == Some(self.completed) {
-            return Err(Interrupted(self.completed));
-        }
-        if self.stop_before == Some(self.completed) {
-            return Ok(None);
-        }
-        let value = action();
-        self.completed += 1;
-        Ok(Some(value))
-    }
-}
-
-fn write(
+fn try_write(
     input: AppearanceAuthoringBatch<'_>,
     resources: &[ObservedResourceAuthoring<'_>],
-) -> (AppearanceRows, AppearancePayloads) {
+    control: &mut WriteControl,
+) -> Result<AppearanceStorage, AppearanceStorageBuildError<Infallible>> {
     let construction = AppearanceConstruction::measure(
         input,
         resources,
@@ -131,20 +87,28 @@ fn write(
         &mut TestControl::default(),
     )
     .expect("descriptor measurement must preserve this source shape");
-    let (rows, _) = construction
-        .build_rows(&mut WriteControl::default())
-        .unwrap();
-    let (payloads, _) = construction
-        .build_payloads(&mut WriteControl::default())
-        .unwrap();
+    construction.build(control).map(|(storage, _)| storage)
+}
+
+fn write(
+    input: AppearanceAuthoringBatch<'_>,
+    resources: &[ObservedResourceAuthoring<'_>],
+) -> (AppearanceRows, AppearancePayloads) {
+    let AppearanceStorage { rows, payloads } =
+        try_write(input, resources, &mut WriteControl::default()).unwrap();
     (rows, payloads)
 }
 
-fn relation_error(rows: &AppearanceRows) -> AppearanceAuthoringSemanticError {
-    rows.validate_relations(&mut RelationControl::default())
-        .expect("the relation control must complete")
-        .expect_err("the actual rows must retain the authored relation error")
-        .into_authoring()
+fn write_error(
+    input: AppearanceAuthoringBatch<'_>,
+    resources: &[ObservedResourceAuthoring<'_>],
+    control: &mut WriteControl,
+) -> AppearanceAuthoringSemanticError {
+    match try_write(input, resources, control) {
+        Err(AppearanceStorageBuildError::Semantic(error)) => error,
+        Err(error) => panic!("unexpected storage error: {error:?}"),
+        Ok(_) => panic!("the writer must retain the authored semantic error"),
+    }
 }
 
 type AppearanceOperation = DirectStoreOperation<
@@ -392,7 +356,7 @@ fn with_input<T>(
 }
 
 #[test]
-fn measurement_is_allocation_free_and_writers_report_actual_backing() {
+fn measurement_is_allocation_free_and_writer_reports_actual_backing() {
     with_input(|input, resources| {
         let mut control = TestControl::default();
         let mut result = None;
@@ -416,32 +380,20 @@ fn measurement_is_allocation_free_and_writers_report_actual_backing() {
         // Y + X + 6B + present factor cells + authored Mask cutoff.
         assert_eq!(construction.semantic_cell_count(), 6 + 24 + 18 + 9 + 1);
         assert_eq!(control.work, 8);
-        let mut rows_control = WriteControl::default();
-        let mut payload_control = WriteControl::default();
+        let mut writer = WriteControl::default();
         let mut written = None;
         let allocation = allocation_counter::measure(|| {
-            written = Some((
-                construction.build_rows(&mut rows_control).unwrap(),
-                construction.build_payloads(&mut payload_control).unwrap(),
-            ));
+            written = Some(construction.build(&mut writer).unwrap());
         });
-        let ((rows, row_bytes), (payloads, payload_bytes)) = written.unwrap();
-        assert_eq!(rows_control.completed, 11);
-        assert_eq!(rows_control.copied_bytes, 0);
-        assert_eq!(payload_control.completed, 8 + 6 + 24);
-        assert_eq!(payload_control.copied_bytes, 6 + 24);
-        assert_eq!(row_bytes + payload_bytes, allocation.bytes_current as u64);
+        let (AppearanceStorage { rows, payloads }, actual_bytes) = written.unwrap();
+        assert_eq!(writer.completed, 11 + 6 + 24);
+        assert_eq!(writer.copied_bytes, 6 + 24);
+        assert_eq!(actual_bytes, allocation.bytes_current as u64);
         let plan = AppearanceStoragePlan::for_storage(&rows, &payloads).unwrap();
         assert_eq!(plan.row_counts(), [2, 1, 2, 3, 3]);
         assert_eq!(plan.payload_counts(), [6, 24]);
         assert_eq!(plan.rows_capacities().unwrap().len(), 5);
         assert_eq!(plan.payload_capacities().unwrap().len(), 2);
-        let mut relations = RelationControl::default();
-        assert!(matches!(
-            rows.validate_relations(&mut relations),
-            Ok(Ok(true))
-        ));
-        assert_eq!(relations.completed, 2 + 3 + 3 + 1);
     });
 }
 
@@ -465,7 +417,7 @@ fn actual_writers_own_original_bytes_and_preserve_source_order_after_source_drop
         rows.images[1].payload.get(&payloads.image_bytes),
         Some(&[0, 255, 2][..])
     );
-    assert_eq!(payloads.text, "image/pngsrc:αsrc:α材".as_bytes());
+    assert_eq!(payloads.text, "image/png材src:αsrc:α".as_bytes());
     assert_eq!(
         rows.images[0].media_type.unwrap().get(&payloads.text),
         Some("image/png")
@@ -513,11 +465,21 @@ fn actual_writers_own_original_bytes_and_preserve_source_order_after_source_drop
         rows.materials[2].alpha.mask_cutoff().unwrap().to_bits(),
         (-0.0_f64).to_bits()
     );
-    // Both materials may own BaseColor authority; the empty middle owner resets no source IDs.
-    assert!(matches!(
-        rows.validate_relations(&mut RelationControl::default()),
-        Ok(Ok(true))
-    ));
+    // The empty middle owner preserves the binding coordinate of the next owner.
+    assert_eq!(
+        rows.materials[0]
+            .bindings
+            .get(&rows.bindings)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(rows.materials[1].bindings.start(), 2);
+    assert_eq!(rows.materials[1].bindings.len(), 0);
+    let bindings = rows.materials[2].bindings.get(&rows.bindings).unwrap();
+    assert_eq!(rows.materials[2].bindings.start(), 2);
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].role, TextureRole::BaseColor);
 }
 
 #[test]
@@ -617,10 +579,8 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
                 AppearanceConstruction::measure(input, &[], exact, &mut TestControl::default())
                     .unwrap();
             assert_eq!(construction.semantic_cell_count(), cells);
-            let (rows, _) = construction
-                .build_rows(&mut WriteControl::default())
-                .unwrap();
-            let row = rows.materials[0];
+            let (storage, _) = construction.build(&mut WriteControl::default()).unwrap();
+            let row = storage.rows.materials[0];
             assert!(
                 row.factors.same_bits(factors),
                 "every present and absent group retains its bits"
@@ -650,7 +610,7 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
 }
 
 #[test]
-fn empty_appearance_has_zero_writer_work_and_one_actual_relation_action() {
+fn empty_appearance_requires_no_writer_work_or_allocation() {
     let limits = SceneValidationLimits::default()
         .with_max_scratch_bytes(0)
         .with_max_entities(0)
@@ -667,21 +627,15 @@ fn empty_appearance_has_zero_writer_work_and_one_actual_relation_action() {
         )
         .unwrap();
         assert_eq!(construction.semantic_cell_count(), 0);
-        let (rows, _) = construction
-            .build_rows(&mut WriteControl::default())
-            .unwrap();
-        let (payloads, _) = construction
-            .build_payloads(&mut WriteControl::default())
-            .unwrap();
+        let mut writer = WriteControl::default();
+        let (AppearanceStorage { rows, payloads }, bytes) =
+            construction.build(&mut writer).unwrap();
+        assert_eq!(bytes, 0);
         assert!(rows.images.is_empty() && rows.samplers.is_empty() && rows.textures.is_empty());
         assert!(rows.bindings.is_empty() && rows.materials.is_empty());
         assert!(payloads.image_bytes.is_empty() && payloads.text.is_empty());
-        let mut relations = RelationControl::default();
-        assert!(matches!(
-            rows.validate_relations(&mut relations),
-            Ok(Ok(true))
-        ));
-        assert_eq!(relations.completed, 1);
+        assert_eq!(writer.completed, 0);
+        assert_eq!(writer.copied_bytes, 0);
     });
     assert_eq!(allocation.count_total, 0);
     assert_eq!(control.work, 0);
@@ -857,13 +811,14 @@ fn encoded_and_snapshotted_empty_payloads_fail_at_actual_image_writes() {
         let mut control = WriteControl::default();
         let allocation = allocation_counter::measure(|| {
             assert!(matches!(
-                construction.build_rows(&mut control),
+                construction.build(&mut control),
                 Err(AppearanceStorageBuildError::Semantic(
                     AppearanceAuthoringSemanticError::EmptyEncodedPayload { image: 1 }
                 ))
             ));
         });
-        assert_eq!(control.completed, 2);
+        assert_eq!(control.completed, 3);
+        assert_eq!(control.copied_bytes, 1);
         assert_eq!(allocation.count_current, 0);
         assert_eq!(allocation.bytes_current, 0);
     }
@@ -891,14 +846,11 @@ fn opaque_encoded_bytes_change_capacity_and_copy_work_without_a_measurement_scan
         .expect("opaque contents contribute copy work, not a semantic byte scan");
         assert_eq!(control.work, 1);
         assert_eq!(construction.semantic_cell_count(), size as u64);
-        let mut rows_control = WriteControl::default();
-        construction.build_rows(&mut rows_control).unwrap();
-        assert_eq!(rows_control.completed, 1);
-        let mut payload_control = WriteControl::default();
-        let (payloads, _) = construction.build_payloads(&mut payload_control).unwrap();
-        assert_eq!(payload_control.completed, size as u64 + 1);
-        assert_eq!(payload_control.copied_bytes, size as u64);
-        assert_eq!(payloads.image_bytes, payload);
+        let mut writer = WriteControl::default();
+        let (storage, _) = construction.build(&mut writer).unwrap();
+        assert_eq!(writer.completed, size as u64 + 1);
+        assert_eq!(writer.copied_bytes, size as u64);
+        assert_eq!(storage.payloads.image_bytes, payload);
     }
 }
 
@@ -957,118 +909,28 @@ fn measurement_control_denial_and_each_poll_preserve_the_exact_prefix_without_sc
 }
 
 #[test]
-fn each_actual_writer_action_releases_partial_buffers_on_error_and_unwind() {
+fn material_ranges_close_at_the_owner_with_original_coordinates() {
     with_input(|input, resources| {
-        let construction = AppearanceConstruction::measure(
-            input,
-            resources,
-            SceneValidationLimits::default(),
-            &mut TestControl::default(),
-        )
-        .unwrap();
-        for payload in [false, true] {
-            let work = if payload { 8 + 6 + 24 } else { 11 };
-            for prefix in 0..work {
-                for unwind in [false, true] {
-                    let mut control = WriteControl {
-                        reject_before: (!unwind).then_some(prefix),
-                        panic_before: unwind.then_some(prefix),
-                        ..WriteControl::default()
-                    };
-                    let allocation = allocation_counter::measure(|| {
-                        let result = catch_unwind(AssertUnwindSafe(|| {
-                            if payload {
-                                let (rows, _) = construction
-                                    .build_rows(&mut WriteControl::default())
-                                    .unwrap();
-                                let result = construction.build_payloads(&mut control);
-                                drop(rows);
-                                result.map(|_| ())
-                            } else {
-                                construction.build_rows(&mut control).map(|_| ())
-                            }
-                        }));
-                        if unwind {
-                            assert!(result.is_err());
-                        } else {
-                            assert!(matches!(result,
-                                Ok(Err(AppearanceStorageBuildError::Storage(
-                                    TypedStorageBuildError::Control(Interrupted(completed))
-                                ))) if completed == prefix));
-                        }
-                    });
-                    assert_eq!(control.completed, prefix);
-                    assert_eq!(allocation.count_current, 0);
-                    assert_eq!(allocation.bytes_current, 0);
-                }
-            }
-        }
-    });
-}
-
-#[test]
-fn relations_have_exact_actual_work_and_distinguish_denial_from_absent_actions() {
-    let (rows, _payloads) = with_input(write);
-    let mut baseline = RelationControl::default();
-    assert!(matches!(
-        rows.validate_relations(&mut baseline),
-        Ok(Ok(true))
-    ));
-    let work = baseline.completed;
-    assert_eq!(work, 9);
-    let allocation = allocation_counter::measure(|| {
-        let mut exact = RelationControl {
-            reject_before: Some(work),
-            ..RelationControl::default()
-        };
-        assert!(matches!(rows.validate_relations(&mut exact), Ok(Ok(true))));
-        assert_eq!(exact.completed, work);
-        for prefix in 0..work {
-            let mut control = RelationControl {
-                reject_before: Some(prefix),
-                ..RelationControl::default()
-            };
-            assert!(
-                matches!(rows.validate_relations(&mut control), Err(Interrupted(completed)) if completed == prefix)
-            );
-            assert_eq!(control.completed, prefix);
-            let mut control = RelationControl {
-                stop_before: Some(prefix),
-                ..RelationControl::default()
-            };
-            assert!(matches!(
-                rows.validate_relations(&mut control),
-                Ok(Ok(false))
-            ));
-            assert_eq!(control.completed, prefix);
-        }
-    });
-    assert_eq!(allocation.count_total, 0);
-}
-
-#[test]
-fn material_ranges_close_only_over_actual_rows_with_original_coordinates() {
-    with_input(|input, resources| {
-        for (range, out_of_bounds) in [
-            (AuthoringRange::new(1, 0), false),
-            (AuthoringRange::new(0, u32::MAX), true),
-        ] {
-            let materials =
-                [
-                    MaterialAuthoring::try_from_semantics(range, input.materials()[0].semantics())
-                        .unwrap(),
-                ];
-            let (rows, _) = write(
+        let range_error = |materials: &[MaterialAuthoring<'_>]| {
+            write_error(
                 AppearanceAuthoringBatch::new(
                     input.images(),
                     input.samplers(),
                     input.textures(),
                     input.bindings(),
-                    &materials,
+                    materials,
                 ),
                 resources,
-            );
-            match relation_error(&rows) {
+                &mut WriteControl::default(),
+            )
+        };
+        for (offset, count, out_of_bounds) in [(1, 0, false), (0, 4, true)] {
+            let materials = [MaterialAuthoring::try_from_semantics(
+                AuthoringRange::new(offset, count),
+                input.materials()[0].semantics(),
+            )
+            .unwrap()];
+            match range_error(&materials) {
                 AppearanceAuthoringSemanticError::MaterialBindingRangeOrder {
                     material: 0,
                     expected: 0,
@@ -1090,22 +952,11 @@ fn material_ranges_close_only_over_actual_rows_with_original_coordinates() {
                 )
                 .unwrap(),
             ];
-            let (rows, _) = write(
-                AppearanceAuthoringBatch::new(
-                    input.images(),
-                    input.samplers(),
-                    input.textures(),
-                    input.bindings(),
-                    &materials,
-                ),
-                resources,
-            );
-            assert!(matches!(relation_error(&rows),
+            assert!(matches!(range_error(&materials),
                 AppearanceAuthoringSemanticError::MaterialBindingRangeOrder {
                     material: 1, expected: 2, actual,
                 } if actual == offset));
         }
-        // An ordered nonzero start plus MAX count must not wrap the checked end.
         let materials = [
             input.materials()[0],
             MaterialAuthoring::try_from_semantics(
@@ -1114,51 +965,63 @@ fn material_ranges_close_only_over_actual_rows_with_original_coordinates() {
             )
             .unwrap(),
         ];
-        let (rows, _) = write(
-            AppearanceAuthoringBatch::new(
-                input.images(),
-                input.samplers(),
-                input.textures(),
-                input.bindings(),
-                &materials,
-            ),
-            resources,
-        );
         assert!(matches!(
-            relation_error(&rows),
+            range_error(&materials),
             AppearanceAuthoringSemanticError::MaterialBindingRangeOutOfBounds {
                 material: 1,
                 binding_count: 3
             }
         ));
-        let (rows, _) = write(
+        let bindings = [
+            input.bindings()[0],
+            input.bindings()[1],
+            MaterialBindingAuthoring::try_from_semantics(
+                TextureLocalId::new(u32::MAX),
+                input.bindings()[2].semantics(),
+            )
+            .unwrap(),
+        ];
+        let mut control = WriteControl::default();
+        let error = write_error(
             AppearanceAuthoringBatch::new(
                 input.images(),
                 input.samplers(),
                 input.textures(),
-                input.bindings(),
+                &bindings,
                 &input.materials()[..2],
             ),
             resources,
+            &mut control,
         );
-        let mut control = RelationControl::default();
-        let error = rows
-            .validate_relations(&mut control)
-            .unwrap()
-            .unwrap_err()
-            .into_authoring();
         assert!(matches!(
             error,
             AppearanceAuthoringSemanticError::UnownedBindings { unowned: 1 }
         ));
-        assert_eq!(control.completed, 2 + 2 + 2 + 1);
+        assert_eq!(control.copied_bytes, 24);
+        assert_eq!(control.completed, 2 + 1 + 2 + 2 + 2 + 24);
     });
 }
 
 #[test]
 fn duplicate_roles_use_material_local_indices_and_stop_at_the_actual_duplicate() {
     with_input(|input, resources| {
-        let bindings = [input.bindings()[0]; 4];
+        let mut bindings = [input.bindings()[0]; 4];
+        let original = bindings[2].semantics();
+        let other_key = TextureSourceKey::try_new("other").unwrap();
+        bindings[2] = MaterialBindingAuthoring::try_from_semantics(
+            bindings[2].texture(),
+            TextureBindingSemantics::new(
+                original.role(),
+                original.uv_set(),
+                original.channel_mapping(),
+                original.color_interpretation(),
+                original.transform(),
+                original.strength(),
+                original.blend(),
+                Some(&other_key),
+            ),
+        )
+        .unwrap();
         let materials = [
             MaterialAuthoring::try_from_semantics(
                 AuthoringRange::new(0, 1),
@@ -1171,7 +1034,8 @@ fn duplicate_roles_use_material_local_indices_and_stop_at_the_actual_duplicate()
             )
             .unwrap(),
         ];
-        let (rows, _) = write(
+        let mut control = WriteControl::default();
+        let error = write_error(
             AppearanceAuthoringBatch::new(
                 input.images(),
                 input.samplers(),
@@ -1180,13 +1044,8 @@ fn duplicate_roles_use_material_local_indices_and_stop_at_the_actual_duplicate()
                 &materials,
             ),
             resources,
+            &mut control,
         );
-        let mut control = RelationControl::default();
-        let error = rows
-            .validate_relations(&mut control)
-            .unwrap()
-            .unwrap_err()
-            .into_authoring();
         assert!(matches!(
             error,
             AppearanceAuthoringSemanticError::InvalidMaterialBindingSemantics {
@@ -1197,11 +1056,8 @@ fn duplicate_roles_use_material_local_indices_and_stop_at_the_actual_duplicate()
                 },
             }
         ));
-        assert_eq!(
-            control.completed,
-            2 + 2 + 3,
-            "no whole-binding prepass may consume the final row"
-        );
+        assert_eq!(control.copied_bytes, 27);
+        assert_eq!(control.completed, 2 + 1 + 2 + 2 + 3 + 27);
     });
 }
 
@@ -1257,7 +1113,7 @@ fn combined_metallic_roles_conflict_in_both_orders_regardless_of_descriptive_key
                     )
                     .unwrap(),
                 ];
-                let (rows, _) = write(
+                let error = write_error(
                     AppearanceAuthoringBatch::new(
                         input.images(),
                         input.samplers(),
@@ -1266,8 +1122,9 @@ fn combined_metallic_roles_conflict_in_both_orders_regardless_of_descriptive_key
                         &materials,
                     ),
                     resources,
+                    &mut WriteControl::default(),
                 );
-                assert!(matches!(relation_error(&rows),
+                assert!(matches!(error,
                     AppearanceAuthoringSemanticError::InvalidMaterialBindingSemantics {
                         material: 1,
                         source: AppearanceBuildError::ConflictingBindingRoles {
@@ -1399,10 +1256,6 @@ fn actual_writes_preserve_complete_binding_closed_values_and_unbounded_uv_set_id
                 0
             ]
         );
-        assert!(matches!(
-            rows.validate_relations(&mut RelationControl::default()),
-            Ok(Ok(true))
-        ));
     });
 }
 
@@ -1453,7 +1306,7 @@ fn material_name_errors_belong_to_original_material_writes() {
             )
             .expect("measurement only reads material name length and numeric presence");
             let mut control = WriteControl::default();
-            match (case, construction.build_rows(&mut control)) {
+            match (case, construction.build(&mut control)) {
                 (
                     1,
                     Err(AppearanceStorageBuildError::Semantic(
@@ -1475,10 +1328,7 @@ fn material_name_errors_belong_to_original_material_writes() {
                     assert_eq!(actual, MAX_ENTITY_NAME_BYTES + 1);
                     assert_eq!(maximum, MAX_ENTITY_NAME_BYTES);
                 }
-                (3, Ok((rows, _))) => {
-                    let (payloads, _) = construction
-                        .build_payloads(&mut WriteControl::default())
-                        .unwrap();
+                (3, Ok((AppearanceStorage { rows, payloads }, _))) => {
                     assert_eq!(
                         rows.materials[1].name.unwrap().get(&payloads.text),
                         Some(exact_name.as_str())
@@ -1487,13 +1337,13 @@ fn material_name_errors_belong_to_original_material_writes() {
                 }
                 _ => panic!("wrong actual material action outcome for case {case}"),
             }
-            assert_eq!(control.completed, 2 + 1 + 2 + 3 + 2);
+            assert_eq!(control.completed, 33);
         }
     });
 }
 
 #[test]
-fn target_bounds_are_checked_by_relations_with_original_global_source_indices() {
+fn target_bounds_are_checked_at_writes_with_original_global_source_indices() {
     with_input(|input, resources| {
         for invalid in 0..3 {
             for wide in [false, true] {
@@ -1524,7 +1374,7 @@ fn target_bounds_are_checked_by_relations_with_original_global_source_indices() 
                     )
                     .unwrap(),
                 ];
-                let materials = [
+                let mut materials = [
                     MaterialAuthoring::try_from_semantics(
                         AuthoringRange::new(0, 1),
                         input.materials()[0].semantics(),
@@ -1536,7 +1386,10 @@ fn target_bounds_are_checked_by_relations_with_original_global_source_indices() 
                     )
                     .unwrap(),
                 ];
-                let (rows, _) = write(
+                if invalid != 2 {
+                    materials[1] = materials[1].with_name("later\nbad name");
+                }
+                let error = write_error(
                     AppearanceAuthoringBatch::new(
                         input.images(),
                         input.samplers(),
@@ -1545,8 +1398,9 @@ fn target_bounds_are_checked_by_relations_with_original_global_source_indices() 
                         &materials,
                     ),
                     resources,
+                    &mut WriteControl::default(),
                 );
-                match (invalid, relation_error(&rows)) {
+                match (invalid, error) {
                     (
                         0,
                         AppearanceAuthoringSemanticError::TextureImageOutOfRange {
@@ -1612,15 +1466,8 @@ fn retained_appearance_keeps_one_pending_root_and_refunds_actual_bytes_after_dro
         );
         assert_eq!(
             storage.as_ref().payloads.text,
-            "image/pngsrc:αsrc:α材".as_bytes()
+            "image/png材src:αsrc:α".as_bytes()
         );
-        assert!(matches!(
-            storage
-                .as_ref()
-                .rows
-                .validate_relations(&mut RelationControl::default()),
-            Ok(Ok(true))
-        ));
         assert!(row_bytes > 0 && payload_bytes > 0);
         assert_eq!(live_bytes(operation), baseline + row_bytes + payload_bytes);
         drop(storage);
@@ -1697,38 +1544,50 @@ fn retained_appearance_keeps_one_pending_root_and_refunds_actual_bytes_after_dro
     clippy::result_large_err,
     reason = "the real writer test preserves its original bounded inline construction rejection"
 )]
-fn retained_local_semantic_failure_releases_its_owner_without_claiming_complete_tables() {
+fn retained_binding_failure_releases_its_owner_without_claiming_complete_tables() {
     let result: Result<(), _> = with_direct_execution(u64::MAX, |operation| {
         let result = with_input(|input, resources| {
-            let materials = [
-                input.materials()[0],
-                input.materials()[1],
-                input.materials()[2].with_name("bad\nname"),
+            let bindings = [
+                input.bindings()[0],
+                input.bindings()[1],
+                MaterialBindingAuthoring::try_from_semantics(
+                    TextureLocalId::new(3),
+                    input.bindings()[2].semantics(),
+                )
+                .unwrap(),
             ];
             let construction = AppearanceConstruction::measure(
                 AppearanceAuthoringBatch::new(
                     input.images(),
                     input.samplers(),
                     input.textures(),
-                    input.bindings(),
-                    &materials,
+                    &bindings,
+                    input.materials(),
                 ),
                 resources,
                 SceneValidationLimits::default(),
                 &mut TestControl::default(),
             )
-            .expect("local name semantics are checked by the actual writer");
+            .expect("binding targets are checked by the actual writer");
             operation.with_output_execution(|execution| {
                 execution.with_output_storage(|storage| retain_appearance(storage, construction))
             })
         });
         let error = result
             .err()
-            .expect("the actual material write must reject the source name");
+            .expect("the binding write must reject the missing target");
         assert!(error.is_authoring_rejection());
         assert_eq!(error.stable_code(), 0x5343_1102);
         assert!(!error.is_draft_built());
         assert!(error.runtime_error().is_none());
+        assert_eq!(
+            error.scene_validation_error(),
+            Some(crate::SceneValidationError::BindingTextureOutOfRange {
+                binding: 2,
+                texture: 3,
+                texture_count: 2,
+            })
+        );
 
         Err(error)
     });
@@ -1760,10 +1619,10 @@ fn retained_combined_admission_preserves_action_prefix_and_checks_bytes_before_a
             .sum();
 
         for (work, text, retained) in [
-            (49, 24, envelope),
-            (48, 24, envelope),
-            (49, 23, envelope),
-            (49, 24, envelope - 1),
+            (41, 24, envelope),
+            (40, 24, envelope),
+            (41, 23, envelope),
+            (41, 24, envelope - 1),
         ] {
             let construction = AppearanceConstruction::measure(
                 input,
@@ -1794,17 +1653,17 @@ fn retained_combined_admission_preserves_action_prefix_and_checks_bytes_before_a
                 });
                 match result {
                     Ok(storage) => {
-                        assert_eq!((work, text), (49, 24));
+                        assert_eq!((work, text), (41, 24));
                         assert_eq!(retained, envelope);
-                        assert_eq!(completed, 49);
+                        assert_eq!(completed, 41);
                         assert_eq!(
                             storage.as_ref().payloads.text,
-                            "image/pngsrc:αsrc:α材".as_bytes()
+                            "image/png材src:αsrc:α".as_bytes()
                         );
                         let (rows, payloads) = appearance_backing_bytes(storage.as_ref());
                         assert_eq!(
                             retained_state(&mut operation, RetainedDimension::Work),
-                            (49, 49, 0)
+                            (41, 41, 0)
                         );
                         assert_eq!(
                             retained_state(&mut operation, RetainedDimension::Text),
@@ -1835,7 +1694,7 @@ fn retained_combined_admission_preserves_action_prefix_and_checks_bytes_before_a
                                 retained,
                             )
                         } else {
-                            (RetainedDimension::Work, CounterClass::Attempted, 49, 48)
+                            (RetainedDimension::Work, CounterClass::Attempted, 41, 40)
                         };
                         assert_eq!(
                             error.runtime_error(),
@@ -1846,7 +1705,8 @@ fn retained_combined_admission_preserves_action_prefix_and_checks_bytes_before_a
                                 limit,
                             }))
                         );
-                        assert_eq!(completed, if work == 48 { 48 } else { 0 });
+                        // The one-short budget rejects the last six-byte copy as a unit.
+                        assert_eq!(completed, if work == 40 { 35 } else { 0 });
                         assert!(!error.is_authoring_rejection());
                         assert!(!error.is_draft_built());
                         requested = Some(error.stable_code());
@@ -1880,7 +1740,7 @@ fn retained_combined_admission_preserves_action_prefix_and_checks_bytes_before_a
                 if text == 23 || retained < envelope {
                     0
                 } else {
-                    49
+                    41
                 }
             );
             assert_eq!(finished.resources.consumed_work(), completed);
@@ -1981,7 +1841,7 @@ fn retained_exact_final_bytes_and_one_short_keep_scratch_and_retained_independen
                 let retained = 8 - scratch;
                 let ceiling = retained + final_bytes - u64::from(one_short);
                 let mut operation =
-                    retained_operation(OperationControl::default(), [16, scratch, ceiling, 4]);
+                    retained_operation(OperationControl::default(), [13, scratch, ceiling, 4]);
                 let existing = operation
                     .with_exclusive_execution::<_, StoreRuntimeError<RetainedDimension>>(
                         |execution| {
@@ -2041,7 +1901,7 @@ fn retained_exact_final_bytes_and_one_short_keep_scratch_and_retained_independen
                         }
                     }
                 });
-                assert_eq!(completed, if one_short { 0 } else { 16 });
+                assert_eq!(completed, if one_short { 0 } else { 13 });
                 if one_short {
                     assert_eq!(allocations.count_total, 0);
                 }
@@ -2105,7 +1965,7 @@ fn retained_row_admission_and_semantic_rejection_preserve_the_first_actual_cause
             input.bindings(),
             &materials,
         );
-        for (work, text) in [(10, 32), (56, 32), (57, 31), (57, 32)] {
+        for (work, text) in [(33, 32), (34, 32), (u64::MAX, 31), (u64::MAX, 32)] {
             let construction = AppearanceConstruction::measure(
                 batch,
                 resources,
@@ -2135,11 +1995,11 @@ fn retained_row_admission_and_semantic_rejection_preserve_the_first_actual_cause
                 });
                 let error = result.err().expect("every case has a real rejection");
                 assert!(!error.is_draft_built());
-                if work == 10 || text == 31 {
+                if work == 33 || text == 31 {
                     let (dimension, value, limit) = if text == 31 {
                         (RetainedDimension::Text, 32, 31)
                     } else {
-                        (RetainedDimension::Work, 11, 10)
+                        (RetainedDimension::Work, 34, 33)
                     };
                     assert_eq!(
                         error.runtime_error(),
@@ -2152,7 +2012,7 @@ fn retained_row_admission_and_semantic_rejection_preserve_the_first_actual_cause
                     );
                     assert!(!error.is_authoring_rejection());
                     assert!(error.scene_validation_error().is_none());
-                    assert_eq!(completed, if work == 10 { 10 } else { 0 });
+                    assert_eq!(completed, if work == 33 { 33 } else { 0 });
                 } else {
                     assert!(error.is_authoring_rejection());
                     assert!(error.runtime_error().is_none());
@@ -2163,7 +2023,7 @@ fn retained_row_admission_and_semantic_rejection_preserve_the_first_actual_cause
                             source: EntityNameError::ControlCharacter { offset: 3 },
                         })
                     ));
-                    assert_eq!(completed, 11);
+                    assert_eq!(completed, 34);
                 }
                 requested = Some(error.stable_code());
             });
@@ -2193,11 +2053,11 @@ fn retained_row_admission_and_semantic_rejection_preserve_the_first_actual_cause
             assert!(finished.control_cause.is_none());
             assert_eq!(
                 finished.resources.attempted_work(),
-                if text == 31 { 0 } else { 11 }
+                if text == 31 { 0 } else { 34 }
             );
             assert_eq!(finished.resources.consumed_work(), completed);
             match finished.terminal_cause {
-                StoreTerminalCause::Failure(cause) if work != 10 && text == 32 => {
+                StoreTerminalCause::Failure(cause) if work != 33 && text == 32 => {
                     assert_eq!(cause.class(), StorePreparationFailureClass::Requested);
                     assert_eq!(Some(cause.code()), requested);
                 }
@@ -2215,7 +2075,7 @@ fn retained_row_admission_and_semantic_rejection_preserve_the_first_actual_cause
     clippy::result_large_err,
     reason = "actual retained payload interruption preserves its original typed control cause"
 )]
-fn retained_long_payload_cancellation_and_signal_unwind_release_completed_rows_and_partial_pools() {
+fn retained_long_payload_cancellation_and_signal_unwind_release_partial_storage() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2318,10 +2178,8 @@ fn retained_long_payload_cancellation_and_signal_unwind_release_completed_rows_a
                 assert!(!error.is_draft_built());
                 assert_eq!(
                     completed,
-                    shape.row_counts().into_iter().sum::<u64>()
-                        + 1
-                        + baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64,
-                    "complete the actual rows, image resolution and one copied byte chunk"
+                    1 + baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64,
+                    "complete the first image row and one copied byte chunk"
                 );
                 assert_eq!(existing.as_ref(), &[0; 8]);
                 drop(existing);

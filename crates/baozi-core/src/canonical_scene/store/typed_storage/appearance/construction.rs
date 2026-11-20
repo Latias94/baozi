@@ -15,8 +15,8 @@ use super::{
     AppearanceAuthoringFailure, AppearanceAuthoringLimit, AppearanceAuthoringSemanticError,
 };
 
-/// Borrows remain live through both actual owner writes. No resolved-slice cache,
-/// source permutation, reservation, or independently pairable build plan is retained.
+/// Borrows the measured input through the checked row and payload writes. The
+/// measurement retains only capacity and semantic counts alongside those borrows.
 #[derive(Debug)]
 pub(in crate::canonical_scene::store) struct AppearanceConstruction<'input> {
     pub(super) input: AppearanceAuthoringBatch<'input>,

@@ -15,7 +15,6 @@ use super::{TableRange, TextRange};
 pub(in crate::canonical_scene::store) mod build;
 pub(in crate::canonical_scene::store) mod construction;
 pub(in crate::canonical_scene::store) mod error;
-pub(in crate::canonical_scene::store) mod relations;
 
 pub(in crate::canonical_scene::store) use error::{
     AppearanceAuthoringFailure, AppearanceAuthoringLimit, AppearanceAuthoringSemanticError,
@@ -109,8 +108,8 @@ impl StoredMaterial {
 /// Exactly five row tables and two pools, without nested allocations.
 ///
 /// Row order is source order. image_bytes concatenates every resolved image payload
-/// in image-row order. text concatenates all image media types, then all binding
-/// source keys, then all material names, preserving row order within each section.
+/// in image-row order. Text stores media types first, then each material's name
+/// and the source keys of its bindings in their authored order.
 /// Text is not interned or deduplicated. Option<TextRange> preserves absence and an
 /// explicitly authored empty name; media types and source keys retain their own
 /// public construction constraints. Inline factors/behavior values are counted once.

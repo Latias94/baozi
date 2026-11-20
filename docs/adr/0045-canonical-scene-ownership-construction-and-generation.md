@@ -261,29 +261,26 @@ and storage. There is no separate transaction-starting constructor. `with_action
 action execution capability; neither short borrow escapes that callback. It exposes no raw
 operation or mutable transaction.
 
-`build_geometry` and `build_space` stage actual changed tables and complete evidence through short
-source, request, mapping and execution loans. They accept no separate Scene or operation.
+`edit_geometry(selection, evidence_dimension, progress)` consumes the captured selection and the
+transaction. It checks the heap selection's original scratch reservation before reading its rows.
+One output execution builds the changed tables, writes any topology remaps, releases selection
+scratch and applies reversible swaps under the original operation. Empty or unchanged selections
+complete without output. These operations use the Scene stored in the transaction.
 `build_space(target, source_assumptions, length_rounding)` resolves from that same stored source
 inside its output region before collection traversal, preflight and construction. Its resolved value remains
 private to that short source borrow. No detached public `ResolvedSceneSpaceConversion`, duplicate
 pointer source check, `BoundSourceSeal` or separate `SceneSpacePlan.source` proof participates.
 Generation-qualified targets and actual geometry/domain relationships remain checked.
 
-`SceneGeometryEditCandidate` owns one `StoreBuiltOutput<SelectedSceneChanges>` containing Geometry
-and actual Profile changes. That concrete root stays narrow through construction, sparse rollback,
-completion, commit and retirement. It has no replacement slots for preserved node/spatial,
-appearance, deformation or animation domains. `SceneSpaceEditCandidate` owns the actual broader
-`StoreBuiltOutput<SceneTableChanges>`. Both keep their original operation origin and complete
-evidence without source, request or scratch borrows. Each root stays charged during evidence
-creation and final control; independent evidence buffers keep their own reservations. Each
-candidate has its own root rather than sharing a transaction-global reservation.
-`complete_geometry(candidate, progress)` and `complete_space(candidate, progress)` accept their
-respective candidate types and return `SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>`
-and `SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>`. `finish_without_output(requested,
-progress)` consumes the transaction with no evidence or generation. The private original
-`LedgerIdentity` comparison rejects a foreign candidate before generation reservation, even for
-the same source generation. No freely pairable build function, raw-operation
-accessor, replacement source token or retained lineage receipt participates in this interface.
+Geometry retains one private `StoreBuiltOutput<SelectedSceneChanges>` for changed geometry and
+Profile owners. This root stays within Core through construction, rollback, completion and
+retirement. `SceneSpaceEditCandidate` owns the broader `StoreBuiltOutput<SceneTableChanges>` and
+the original operation origin. Each root stays charged through final control. Topology remap
+buffers retain their independent evidence reservation. `edit_geometry` and
+`complete_space(candidate, progress)` return the respective geometry or Space typed completion.
+The original `LedgerIdentity` qualifies the Space candidate before generation reservation, even
+when the source generations agree. `finish_without_output(requested, progress)` consumes the
+transaction without issuing evidence or a generation.
 
 The private `graph::construct_selected_edit` constructor owns the actual `GeometrySelectionPlan`
 writes for every multi-target Selected topology, Normal and Tangent edit. It preserves mesh
@@ -294,7 +291,7 @@ Attribute descriptors retain their own optional direct source reference while co
 the declaration. Generated fields receive no invented source or operation-history node. Source
 inventories and other flat-origin domains remain unchanged. Metadata owners still follow changed
 attribute addresses; if they require a profile-state rewrite, its actual metadata references close
-against the destination before the constructor returns the typed geometry candidate.
+against the destination before the Core writer returns the pending changes.
 Selected does not replay relations over those preserved columns or unchanged domains, or allocate
 and initialize their relation scratch. Space binds all six private checked writers to the exact
 immutable source; they preserve reference columns and qualify actual new values without a second
@@ -304,7 +301,7 @@ Those routes do not repeat Profile writer checks at the final relation boundary.
 No global validation switch, caller skip flag, inherited proof or transported count plan selects
 these obligations.
 
-Mapping storage, replacement descriptors and prepared scratch end before the transaction is consumed.
+Mapping storage, replacement descriptors and prepared scratch end before reversible installation.
 Every input-sized write, descriptor shift, metadata remap and required relation check is complete
 under bounded work/control before terminal completion. Terminal progress and final polling,
 extension/control-owner disposal, generation reservation, local ledger completion and qualified
@@ -320,9 +317,8 @@ Unchanged owners never leave the Scene.
 
 Consuming completion releases the mutable Scene borrow and returns only typed owned evidence and
 terminal facts for that already updated Scene. Postprocess forms its complete report without swapping
-a root. Geometry and Space cannot return a wrong-kind error after terminal success because their
-candidate and evidence types are distinct. Returned errors, cancellation, generation exhaustion,
-ledger or terminal resource-extraction failure and pre-commit unwind preserve the original contents and
+a root. Geometry and Space each return their own evidence type. Returned errors, cancellation,
+generation exhaustion, ledger or terminal resource-extraction failure and pre-commit unwind preserve the original contents and
 generation. Canonical execution that discovers no change uses `finish_without_output`, still
 checking work, cleanup and control
 without issuing a generation. The earlier lean selection path consumes read-only control without
@@ -535,18 +531,15 @@ keep their own real qualification obligations.
 
 Appearance construction borrows the original immutable appearance input and resource rows.
 A resource-backed image reads the optional snapshot on its referenced resource.
-It measures descriptor lengths and factor presence without a resolved-image directory or semantic
-prepass, then writes the two real row/payload owners. Private material-factor leaves, alpha cutoffs,
-texture transforms/strengths, swizzles and source keys are qualified by their constructors or legal
-defaults; composition and copying preserve their bits. Fresh and Space writers do not reconstruct
-those leaves to validate them again. Space creates converted thickness and displacement strength
-through their checked constructors. Image lengths, cross-field material/binding semantics and
-borrowed names/media qualify at the writes. Final appearance relations check only texture targets,
-complete material binding ownership and material-local role authority against the actual
-destination. Source identity, encoded bytes, digest ownership and all present closed material
-values remain unchanged. Fresh construction uses that final relation closure; Selected leaves
-both unchanged appearance owners in the Scene. Space preserves references while writing converted lengths
-under its complete numeric preflight. No post-write full scalar or layout comparison remains.
+It measures descriptor lengths and factor presence, then admits the five row tables and two
+byte pools together. The writer assembles image rows alongside their encoded bytes and media
+types. It checks texture targets against the previously written image and sampler rows. Each
+material defines the next binding range and checks role authority while writing the bindings in
+that range. The text pool receives media types, then each material's name and source keys. A final
+count comparison detects unowned bindings. Encoded bytes, typed values and source identity survive
+in their original precision. Selected leaves the appearance storage in the Scene. Space preserves
+references, reuses the two byte pools and converts thickness or displacement through their existing
+checked constructors.
 
 One source-bound geometry construction measures descriptor lengths and checked capacity totals,
 then consumes that same input to write actual tables. It owns no primitive/attribute descriptor
@@ -674,10 +667,9 @@ retains original clip-local channel and producer target coordinates from the sti
 on the error path. These failures occur after all tables exist and retain `DraftBuilt`; a local
 write failure does not. The real Validate
 event precedes data-sized relation requirements, scratch admission and execution, with an unknown
-progress total when appropriate. Appearance relations use bounded role authority and complete
-material-binding ownership, allocating no scratch. Image size and nonemptiness qualify in the
-actual row writer; encoded contents remain opaque and are copied unchanged. Byte/cell admission still counts
-the entire payload; actual copying and semantic hashing meter the bytes they process.
+progress total when appropriate. Appearance's role authority and binding coverage qualify at the
+writer before Validate. Image size and nonemptiness qualify in the same writer. Byte and cell
+admission count the entire image payload, and bounded copies retain its exact bytes.
 
 Typed owners follow the same rejection, publication, and ordinary host-unwind lifecycle as the
 other domains. Unchanged domain owners remain in the actual Scene across a successful edit; a

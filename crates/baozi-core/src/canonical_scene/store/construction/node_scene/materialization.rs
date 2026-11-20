@@ -106,7 +106,6 @@ where
             SceneConstructionFailure::Core(
                 NodeSceneConstructionRejection::CentralValidation
                     | NodeSceneConstructionRejection::CentralValidationInterrupted(_)
-                    | NodeSceneConstructionRejection::AppearanceRelations(_)
                     | NodeSceneConstructionRejection::AnimationRelations(_)
                     | NodeSceneConstructionRejection::DeformationRelations(_)
                     | NodeSceneConstructionRejection::SpatialRelations(_)
@@ -376,9 +375,6 @@ where
     match failure {
         SceneRelationFailure::Runtime(cause) => {
             SceneConstructionRejection::central_interrupted(cause)
-        }
-        SceneRelationFailure::Appearance(cause) => {
-            NodeSceneConstructionRejection::AppearanceRelations(cause.into_authoring()).into()
         }
         SceneRelationFailure::Deformation(cause) => match cause.into_authoring() {
             Some(cause) => NodeSceneConstructionRejection::DeformationRelations(cause).into(),

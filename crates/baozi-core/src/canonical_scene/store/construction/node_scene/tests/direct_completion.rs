@@ -1427,7 +1427,7 @@ fn invalid_direct_origin_releases_previously_built_geometry() {
 }
 
 #[test]
-fn direct_appearance_relation_failure_preserves_coordinate_and_draft_owners() {
+fn direct_appearance_writer_rejects_the_image_target_before_validate() {
     use crate::canonical_scene::store::production::{
         ImageLocalId, SamplerLocalId, TextureAuthoring,
     };
@@ -1485,9 +1485,9 @@ fn direct_appearance_relation_failure_preserves_coordinate_and_draft_owners() {
             )
         })
         .err()
-        .expect("actual texture relation must reject the original image target");
-    assert_eq!(validation_events.load(Ordering::Relaxed), 1);
-    assert!(rejection.is_draft_built());
+        .expect("texture construction must reject the original image target");
+    assert_eq!(validation_events.load(Ordering::Relaxed), 0);
+    assert!(!rejection.is_draft_built());
     assert!(rejection.is_authoring_rejection());
     assert!(matches!(
         rejection.scene_validation_error(),

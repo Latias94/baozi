@@ -10,7 +10,6 @@ use super::construction::node_scene::scratch::{
 };
 use super::typed_storage::SceneTables;
 use super::typed_storage::animation::validation::AnimationRelationError;
-use super::typed_storage::appearance::error::AppearanceRelationError;
 use super::typed_storage::deformation::relations::DeformationRelationError;
 use super::typed_storage::spatial::SpatialRelationError;
 use super::typed_storage::spatial::relations::validate_placement_relations;
@@ -19,7 +18,6 @@ use crate::SceneValidationLimits;
 #[derive(Debug)]
 pub(in crate::canonical_scene::store) enum SceneRelationFailure<E> {
     Runtime(E),
-    Appearance(AppearanceRelationError),
     Deformation(DeformationRelationError),
     Animation(AnimationRelationError),
     Spatial(SpatialRelationError),
@@ -84,10 +82,6 @@ where
             execution
         ),
         Spatial
-    );
-    relation!(
-        tables.appearance.rows.validate_relations(execution),
-        Appearance
     );
     relation!(
         tables.deformation.validate_relations(

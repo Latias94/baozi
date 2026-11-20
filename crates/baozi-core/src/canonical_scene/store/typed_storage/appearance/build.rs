@@ -2,13 +2,13 @@
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
+use crate::appearance::MaterialTextureBindingSemanticsValidator;
 use crate::canonical_scene::store::production::Presence;
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append_bytes,
-    append_name, backing_bytes, capacity, finish, push,
+    TypedStorageBuildControl, TypedStorageBuildError, allocate, append_bytes, append_name,
+    backing_bytes, capacity, finish, push,
 };
 use crate::entity::validate_entity_name_str;
-use crate::extension::validate_media_type;
 use crate::image::MAX_ENCODED_IMAGE_BYTES;
 
 use super::construction::AppearanceConstruction;
@@ -22,8 +22,6 @@ const SAMPLERS: usize = 1;
 const TEXTURES: usize = 2;
 const BINDINGS: usize = 3;
 const MATERIALS: usize = 4;
-const IMAGE_BYTES: usize = 0;
-const TEXT: usize = 1;
 
 #[derive(Debug)]
 pub(in crate::canonical_scene::store) enum AppearanceStorageBuildError<E> {
@@ -130,62 +128,66 @@ impl AppearanceStoragePlan {
 }
 
 impl AppearanceConstruction<'_> {
-    /// Requires admission of the actual five row capacities. Local semantic checks
-    /// and row insertion occur together inside each original row action.
-    pub(in crate::canonical_scene::store) fn build_rows<C: TypedStorageBuildControl>(
+    /// Writes each checked row and its bytes into the same admitted pending owner.
+    pub(in crate::canonical_scene::store) fn build<C: TypedStorageBuildControl>(
         &self,
         mut control: C,
-    ) -> AppearanceBuildResult<(AppearanceRows, u64), C::Error> {
+    ) -> AppearanceBuildResult<(AppearanceStorage, u64), C::Error> {
         let capacities = self
             .shape
             .rows_capacities()
             .map_err(|_| TypedStorageBuildError::Invariant)?;
-        let payloads = self.shape.payloads;
-        let mut storage = AppearanceRows {
+        let [image_capacity, text_capacity] = self
+            .shape
+            .payload_capacities()
+            .map_err(|_| TypedStorageBuildError::Invariant)?;
+        let mut rows = AppearanceRows {
             images: allocate(capacities[IMAGES])?,
             samplers: allocate(capacities[SAMPLERS])?,
             textures: allocate(capacities[TEXTURES])?,
             bindings: allocate(capacities[BINDINGS])?,
             materials: allocate(capacities[MATERIALS])?,
         };
-        let mut image_cursor = 0;
-        let mut text_cursor = 0;
-        for image_index in 0..self.input.images().len() {
-            write_row(
-                &mut storage.images,
-                capacities[IMAGES],
-                &mut control,
-                || {
-                    let (bytes, media) = self.resolve_image(image_index)?;
+        let mut payloads = AppearancePayloads {
+            image_bytes: allocate(image_capacity)?,
+            text: allocate(text_capacity)?,
+        };
+        for image in 0..self.input.images().len() {
+            let (bytes, media) =
+                write_row(&mut rows.images, capacities[IMAGES], &mut control, || {
+                    let (bytes, media) = self.resolve_image(image)?;
                     if bytes.is_empty() {
                         return Err(AppearanceAuthoringSemanticError::EmptyEncodedPayload {
-                            image: image_index,
+                            image,
                         }
                         .into());
                     }
-                    validate_encoded_payload_limit(image_index, bytes.len())?;
-                    let payload =
-                        take_range(&mut image_cursor, bytes.len(), payloads[IMAGE_BYTES])?;
+                    validate_encoded_payload_limit(image, bytes.len())?;
+                    let payload = TableRange::new(payloads.image_bytes.len(), bytes.len());
                     let media = match media {
                         Presence::Absent => Presence::Absent,
-                        Presence::Present(media) => {
-                            let media = media.as_str();
-                            validate_media_type(media)
-                                .map_err(|_| TypedStorageBuildError::Invariant)?;
-                            Presence::Present(media)
-                        }
+                        Presence::Present(media) => Presence::Present(media.as_str()),
                     };
-                    let media_type = take_text_range(&mut text_cursor, media, payloads[TEXT])?;
-                    Ok(StoredImage {
-                        payload,
-                        media_type,
-                    })
-                },
+                    let media_type = text_range(payloads.text.len(), media);
+                    Ok((
+                        StoredImage {
+                            payload,
+                            media_type,
+                        },
+                        (bytes, media),
+                    ))
+                })?;
+            append_bytes(
+                &mut payloads.image_bytes,
+                image_capacity,
+                bytes,
+                &mut control,
             )?;
+            append_name(&mut payloads.text, text_capacity, media, &mut control)?;
         }
         for sampler in self.input.samplers() {
             push(
-                &mut storage.samplers,
+                &mut rows.samplers,
                 capacities[SAMPLERS],
                 StoredSampler {
                     state: sampler.state(),
@@ -194,143 +196,160 @@ impl AppearanceConstruction<'_> {
                 &mut control,
             )?;
         }
-        for texture in self.input.textures() {
-            push(
-                &mut storage.textures,
-                capacities[TEXTURES],
-                StoredTexture {
-                    image: StoredImageIndex(texture.image().index()),
-                    sampler: StoredSamplerIndex(texture.sampler().index()),
-                },
-                &mut control,
-            )?;
-        }
-        for binding in self.input.bindings() {
+        let image_count =
+            u32::try_from(rows.images.len()).map_err(|_| TypedStorageBuildError::Invariant)?;
+        let sampler_count =
+            u32::try_from(rows.samplers.len()).map_err(|_| TypedStorageBuildError::Invariant)?;
+        for (texture, authored) in self.input.textures().iter().enumerate() {
             write_row(
-                &mut storage.bindings,
-                capacities[BINDINGS],
+                &mut rows.textures,
+                capacities[TEXTURES],
                 &mut control,
                 || {
-                    let semantics = binding.semantics();
-                    let key = match semantics.source_key() {
-                        None => Presence::Absent,
-                        Some(key) => Presence::Present(key.as_str()),
-                    };
-                    let source_key = take_text_range(&mut text_cursor, key, payloads[TEXT])?;
-                    Ok(StoredBinding {
-                        texture: StoredTextureIndex(binding.texture().index()),
-                        role: semantics.role(),
-                        uv_set: semantics.uv_set(),
-                        channels: semantics.channel_mapping(),
-                        color: semantics.color_interpretation(),
-                        transform: semantics.transform(),
-                        strength: semantics.strength(),
-                        blend: semantics.blend(),
-                        source_key,
-                    })
+                    let image = authored.image().index();
+                    let sampler = authored.sampler().index();
+                    if image >= image_count {
+                        return Err(AppearanceAuthoringSemanticError::TextureImageOutOfRange {
+                            texture,
+                            image,
+                            image_count,
+                        }
+                        .into());
+                    }
+                    if sampler >= sampler_count {
+                        return Err(AppearanceAuthoringSemanticError::TextureSamplerOutOfRange {
+                            texture,
+                            sampler,
+                            sampler_count,
+                        }
+                        .into());
+                    }
+                    Ok((
+                        StoredTexture {
+                            image: StoredImageIndex(image),
+                            sampler: StoredSamplerIndex(sampler),
+                        },
+                        (),
+                    ))
                 },
             )?;
         }
-        for (material_index, material) in self.input.materials().iter().enumerate() {
-            write_row(
-                &mut storage.materials,
+        let texture_count =
+            u32::try_from(rows.textures.len()).map_err(|_| TypedStorageBuildError::Invariant)?;
+        let authored_bindings = self.input.bindings();
+        for (material, authored) in self.input.materials().iter().enumerate() {
+            let first_binding = rows.bindings.len();
+            let (name, bindings) = write_row(
+                &mut rows.materials,
                 capacities[MATERIALS],
                 &mut control,
                 || {
-                    let semantics = material.semantics();
-                    if let Presence::Present(name) = material.name() {
-                        // The shared lexical validator checks the byte maximum before scanning.
+                    let name = authored.name();
+                    if let Presence::Present(name) = name {
                         validate_entity_name_str(name).map_err(|source| {
                             AppearanceAuthoringSemanticError::InvalidMaterialName {
-                                material: material_index,
+                                material,
                                 source,
                             }
                         })?;
                     }
-                    let name = take_text_range(&mut text_cursor, material.name(), payloads[TEXT])?;
-                    let bindings = material.bindings();
-                    Ok(StoredMaterial {
-                        // Relation closure alone dereferences and proves binding ownership.
-                        bindings: TableRange::new(
-                            usize::try_from(bindings.offset())
-                                .map_err(|_| TypedStorageBuildError::Invariant)?,
-                            usize::try_from(bindings.count())
-                                .map_err(|_| TypedStorageBuildError::Invariant)?,
-                        ),
+                    let range = authored.bindings();
+                    let expected = u32::try_from(first_binding)
+                        .map_err(|_| TypedStorageBuildError::Invariant)?;
+                    if range.offset() != expected {
+                        return Err(
+                            AppearanceAuthoringSemanticError::MaterialBindingRangeOrder {
+                                material,
+                                expected,
+                                actual: range.offset(),
+                            }
+                            .into(),
+                        );
+                    }
+                    let bindings = range
+                        .offset()
+                        .checked_add(range.count())
+                        .and_then(|end| usize::try_from(end).ok())
+                        .and_then(|end| authored_bindings.get(first_binding..end))
+                        .ok_or(
+                            AppearanceAuthoringSemanticError::MaterialBindingRangeOutOfBounds {
+                                material,
+                                binding_count: authored_bindings.len(),
+                            },
+                        )?;
+                    let semantics = authored.semantics();
+                    let row = StoredMaterial {
+                        bindings: TableRange::new(first_binding, bindings.len()),
                         shading: semantics.shading_model(),
                         alpha: semantics.alpha_mode(),
                         double_sided: semantics.double_sided(),
                         factors: semantics.factors(),
-                        name,
-                    })
+                        name: text_range(payloads.text.len(), name),
+                    };
+                    Ok((row, (name, bindings)))
                 },
             )?;
+            append_name(&mut payloads.text, text_capacity, name, &mut control)?;
+            let mut authority = MaterialTextureBindingSemanticsValidator::new(bindings.len());
+            for authored in bindings {
+                let binding = rows.bindings.len();
+                let key = write_row(
+                    &mut rows.bindings,
+                    capacities[BINDINGS],
+                    &mut control,
+                    || {
+                        let texture = authored.texture().index();
+                        if texture >= texture_count {
+                            return Err(
+                                AppearanceAuthoringSemanticError::BindingTextureOutOfRange {
+                                    binding,
+                                    texture,
+                                    texture_count,
+                                }
+                                .into(),
+                            );
+                        }
+                        let semantics = authored.semantics();
+                        authority.validate_next(semantics).map_err(|source| {
+                            AppearanceAuthoringSemanticError::InvalidMaterialBindingSemantics {
+                                material,
+                                source,
+                            }
+                        })?;
+                        let key = semantics
+                            .source_key()
+                            .map_or(Presence::Absent, |key| Presence::Present(key.as_str()));
+                        let row = StoredBinding {
+                            texture: StoredTextureIndex(texture),
+                            role: semantics.role(),
+                            uv_set: semantics.uv_set(),
+                            channels: semantics.channel_mapping(),
+                            color: semantics.color_interpretation(),
+                            transform: semantics.transform(),
+                            strength: semantics.strength(),
+                            blend: semantics.blend(),
+                            source_key: text_range(payloads.text.len(), key),
+                        };
+                        Ok((row, key))
+                    },
+                )?;
+                append_name(&mut payloads.text, text_capacity, key, &mut control)?;
+            }
+        }
+        let unowned = authored_bindings.len() - rows.bindings.len();
+        if unowned != 0 {
+            return Err(AppearanceAuthoringSemanticError::UnownedBindings { unowned }.into());
         }
         let bytes = backing_bytes([
-            finish(&storage.images, capacities[IMAGES])?,
-            finish(&storage.samplers, capacities[SAMPLERS])?,
-            finish(&storage.textures, capacities[TEXTURES])?,
-            finish(&storage.bindings, capacities[BINDINGS])?,
-            finish(&storage.materials, capacities[MATERIALS])?,
+            finish(&rows.images, capacities[IMAGES])?,
+            finish(&rows.samplers, capacities[SAMPLERS])?,
+            finish(&rows.textures, capacities[TEXTURES])?,
+            finish(&rows.bindings, capacities[BINDINGS])?,
+            finish(&rows.materials, capacities[MATERIALS])?,
+            finish(&payloads.image_bytes, image_capacity)?,
+            finish(&payloads.text, text_capacity)?,
         ])?;
-        if [image_cursor, text_cursor] != payloads {
-            return Err(TypedStorageBuildError::Invariant.into());
-        }
-        Ok((storage, bytes))
-    }
-
-    /// Copies exact original image/text bytes into their admitted payload owner.
-    /// Each image resolves only against this construction's original table.
-    pub(in crate::canonical_scene::store) fn build_payloads<C: TypedStorageBuildControl>(
-        &self,
-        mut control: C,
-    ) -> AppearanceBuildResult<(AppearancePayloads, u64), C::Error> {
-        let capacities = self
-            .shape
-            .payload_capacities()
-            .map_err(|_| TypedStorageBuildError::Invariant)?;
-        let mut storage = AppearancePayloads {
-            image_bytes: allocate(capacities[IMAGE_BYTES])?,
-            text: allocate(capacities[TEXT])?,
-        };
-        for image_index in 0..self.input.images().len() {
-            let (payload, media) = control
-                .run_unit(|| self.resolve_image(image_index))
-                .map_err(TypedStorageBuildError::Control)??;
-            append_bytes(
-                &mut storage.image_bytes,
-                capacities[IMAGE_BYTES],
-                payload,
-                &mut control,
-            )?;
-            let media = match media {
-                Presence::Absent => Presence::Absent,
-                Presence::Present(media) => Presence::Present(media.as_str()),
-            };
-            append_name(&mut storage.text, capacities[TEXT], media, &mut control)?;
-        }
-        for binding in self.input.bindings() {
-            let key = control
-                .run_unit(|| {
-                    binding
-                        .semantics()
-                        .source_key()
-                        .map_or(Presence::Absent, |key| Presence::Present(key.as_str()))
-                })
-                .map_err(TypedStorageBuildError::Control)?;
-            append_name(&mut storage.text, capacities[TEXT], key, &mut control)?;
-        }
-        for material in self.input.materials() {
-            let name = control
-                .run_unit(|| material.name())
-                .map_err(TypedStorageBuildError::Control)?;
-            append_name(&mut storage.text, capacities[TEXT], name, &mut control)?;
-        }
-        let bytes = backing_bytes([
-            finish(&storage.image_bytes, capacities[IMAGE_BYTES])?,
-            finish(&storage.text, capacities[TEXT])?,
-        ])?;
-        Ok((storage, bytes))
+        Ok((AppearanceStorage { rows, payloads }, bytes))
     }
 }
 
@@ -351,46 +370,29 @@ pub(in crate::canonical_scene::store) fn validate_encoded_payload_limit(
     }
 }
 
-fn write_row<T, C: TypedStorageBuildControl>(
+// Borrowed bytes returned by a row are copied at the same pool tail after the
+// row action. Copy chunks have their own work admission and cancellation.
+fn write_row<T, R, C: TypedStorageBuildControl>(
     rows: &mut Vec<T>,
     capacity: CapacityPlan,
     control: &mut C,
-    row: impl FnOnce() -> AppearanceBuildResult<T, C::Error>,
-) -> AppearanceBuildResult<(), C::Error> {
+    row: impl FnOnce() -> AppearanceBuildResult<(T, R), C::Error>,
+) -> AppearanceBuildResult<R, C::Error> {
     if rows.len() >= capacity.desired_capacity() || rows.len() == rows.capacity() {
         return Err(TypedStorageBuildError::Invariant.into());
     }
     control
         .run_unit(|| {
-            rows.push(row()?);
-            Ok(())
+            let (row, source) = row()?;
+            rows.push(row);
+            Ok(source)
         })
         .map_err(TypedStorageBuildError::Control)?
 }
 
-fn take_range<T, E>(
-    cursor: &mut usize,
-    length: usize,
-    limit: usize,
-) -> BuildResult<TableRange<T>, E> {
-    let start = *cursor;
-    let end = start
-        .checked_add(length)
-        .ok_or(TypedStorageBuildError::Invariant)?;
-    if end > limit {
-        return Err(TypedStorageBuildError::Invariant);
-    }
-    *cursor = end;
-    Ok(TableRange::new(start, length))
-}
-
-fn take_text_range<E>(
-    cursor: &mut usize,
-    name: Presence<&str>,
-    limit: usize,
-) -> BuildResult<Option<TextRange>, E> {
-    match name {
-        Presence::Absent => Ok(None),
-        Presence::Present(name) => Ok(Some(TextRange(take_range(cursor, name.len(), limit)?))),
+fn text_range(start: usize, text: Presence<&str>) -> Option<TextRange> {
+    match text {
+        Presence::Absent => None,
+        Presence::Present(text) => Some(TextRange(TableRange::new(start, text.len()))),
     }
 }

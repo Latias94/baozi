@@ -41,22 +41,24 @@ struct Interrupted(usize);
 struct Control {
     completed: usize,
     byte_completed: usize,
+    actions: usize,
     reject_before: Option<usize>,
     panic_before: Option<usize>,
 }
 
 impl Control {
-    fn execute<R>(&mut self, byte: bool, action: impl FnOnce() -> R) -> Result<R, Interrupted> {
-        if self.reject_before == Some(self.completed) {
+    fn execute<R>(&mut self, bytes: usize, action: impl FnOnce() -> R) -> Result<R, Interrupted> {
+        if self.reject_before == Some(self.actions) {
             return Err(Interrupted(self.completed));
         }
-        if self.panic_before == Some(self.completed) {
+        if self.panic_before == Some(self.actions) {
             // Avoid panic-hook/output allocations in the partial-buffer allocation probe.
             std::panic::resume_unwind(Box::new(Interrupted(self.completed)));
         }
         let result = action();
-        self.completed += 1;
-        self.byte_completed += usize::from(byte);
+        self.actions += 1;
+        self.completed += bytes.max(1);
+        self.byte_completed += bytes;
         Ok(result)
     }
 }
@@ -64,26 +66,16 @@ impl Control {
 impl TypedStorageBuildControl for Control {
     type Error = Interrupted;
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
-        self.execute(false, action)
+        self.execute(0, action)
     }
     fn run_string_units<R>(
         &mut self,
         bytes: u16,
         action: impl FnOnce() -> R,
     ) -> Result<R, Self::Error> {
-        if bytes == 0 {
-            return Ok(action());
-        }
-        for _ in 1..bytes {
-            self.execute(true, || ())?;
-        }
-        self.execute(true, action)
+        assert!(bytes > 0);
+        self.execute(usize::from(bytes), action)
     }
-}
-
-struct BuiltAppearance {
-    rows: AppearanceRows,
-    payloads: AppearancePayloads,
 }
 
 fn full_factors() -> MaterialFactors {
@@ -356,7 +348,7 @@ fn assert_factor_bits(actual: MaterialFactors, expected: MaterialFactors) {
 
 #[test]
 fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work() {
-    let (storage, plan, rows_control, payload_control) = with_fixture(|batch| {
+    let (storage, plan, control) = with_fixture(|batch| {
         let plan = batch.storage_plan();
         assert_eq!(plan.row_counts(), [3, 2, 3, 4, 5]);
         assert_eq!(plan.payload_counts(), [9, 45]);
@@ -372,35 +364,21 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
                 .map(|capacity| capacity.desired_capacity()),
             [9, 45]
         );
-        let mut rows_control = Control::default();
-        let mut payload_control = Control::default();
+        let mut control = Control::default();
         let mut built = None;
         let observed = allocation_counter::measure(|| {
-            built = Some((
-                batch.build_rows(&mut rows_control).unwrap(),
-                batch.build_payloads(&mut payload_control).unwrap(),
-            ));
+            built = Some(batch.build(&mut control).unwrap());
         });
-        let ((rows, row_bytes), (payloads, payload_bytes)) = built.unwrap();
-        assert_eq!(
-            row_bytes + payload_bytes,
-            u64::try_from(observed.bytes_current).unwrap(),
-        );
-        (
-            BuiltAppearance { rows, payloads },
-            plan,
-            rows_control,
-            payload_control,
-        )
+        let (storage, bytes) = built.unwrap();
+        assert_eq!(bytes, u64::try_from(observed.bytes_current).unwrap());
+        (storage, plan, control)
     });
     // Every authoring buffer, session-resource snapshot, and bounded text value
     // has left scope. The following slices borrow only the new retained value.
-    assert_eq!(rows_control.completed, 17);
-    assert_eq!(rows_control.byte_completed, 0);
-    assert_eq!(payload_control.completed, 66);
-    assert_eq!(payload_control.byte_completed, 54);
+    assert_eq!(control.completed, 17 + 54);
+    assert_eq!(control.byte_completed, 54);
     assert_eq!(
-        payload_control.byte_completed,
+        control.byte_completed,
         plan.name_bytes() + storage.payloads.image_bytes.len()
     );
     assert_eq!(
@@ -423,7 +401,7 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
     );
     assert_eq!(
         storage.payloads.text,
-        "image/pngimage/jpegbase:αspecbase:α材質α".as_bytes()
+        "image/pngimage/jpeg材質base:αspecbase:αα".as_bytes()
     );
     assert_eq!(
         storage.rows.images[0]
@@ -442,16 +420,16 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
     );
     assert_eq!(
         storage.rows.bindings[0].source_key,
-        Some(TextRange(TableRange::new(19, 7)))
+        Some(TextRange(TableRange::new(25, 7)))
     );
     assert!(storage.rows.bindings[1].source_key.is_none());
     assert_eq!(
         storage.rows.bindings[2].source_key,
-        Some(TextRange(TableRange::new(26, 4)))
+        Some(TextRange(TableRange::new(32, 4)))
     );
     assert_eq!(
         storage.rows.bindings[3].source_key,
-        Some(TextRange(TableRange::new(30, 7)))
+        Some(TextRange(TableRange::new(36, 7)))
     );
     assert_eq!(
         storage.rows.materials[0]
@@ -462,7 +440,7 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
     );
     assert_eq!(
         storage.rows.materials[1].name,
-        Some(TextRange(TableRange::new(43, 0)))
+        Some(TextRange(TableRange::new(32, 0)))
     );
     assert!(storage.rows.materials[2].name.is_none());
     assert_eq!(
@@ -639,12 +617,9 @@ fn encoded_payload_uses_bounded_byte_admissions_and_keeps_exact_work() {
     )
     .unwrap();
     let mut control = ByteControl::default();
-    let (payload, _) = batch.build_payloads(&mut control).unwrap();
-    assert_eq!(payload.image_bytes, encoded);
-    assert_eq!(
-        control.scalar_actions, 1,
-        "only resolve the image descriptor"
-    );
+    let (storage, _) = batch.build(&mut control).unwrap();
+    assert_eq!(storage.payloads.image_bytes, encoded);
+    assert_eq!(control.scalar_actions, 1, "one image row write");
     assert_eq!(control.byte_spans.len(), 5);
     assert_eq!(
         control
@@ -664,12 +639,13 @@ fn encoded_payload_uses_bounded_byte_admissions_and_keeps_exact_work() {
     };
     let allocations = allocation_counter::measure(|| {
         assert!(matches!(
-            batch.build_payloads(&mut denied),
+            batch.build(&mut denied),
             Err(AppearanceStorageBuildError::Storage(
                 TypedStorageBuildError::Control(Interrupted(1))
             ))
         ));
     });
+    assert_eq!(denied.scalar_actions, 1);
     assert_eq!(
         denied.byte_spans,
         [baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u16]
@@ -679,75 +655,36 @@ fn encoded_payload_uses_bounded_byte_admissions_and_keeps_exact_work() {
 }
 
 #[test]
-fn each_row_action_releases_partial_rows_on_error_and_unwind() {
+fn each_writer_action_releases_partial_rows_and_pools_on_error_and_unwind() {
     with_fixture(|batch| {
         let mut completed = Control::default();
-        batch.build_rows(&mut completed).unwrap();
-        for before in 0..completed.completed {
-            let mut control = Control {
-                reject_before: Some(before),
-                ..Control::default()
-            };
-            let allocations = allocation_counter::measure(|| {
-                assert!(matches!(batch.build_rows(&mut control),
-                    Err(AppearanceStorageBuildError::Storage(TypedStorageBuildError::Control(Interrupted(completed)))) if completed == before));
-            });
-            assert_eq!(control.completed, before);
-            assert_eq!(control.byte_completed, 0);
-            assert_eq!(allocations.count_current, 0);
-            assert_eq!(allocations.bytes_current, 0);
-            let mut control = Control {
-                panic_before: Some(before),
-                ..Control::default()
-            };
-            let allocations = allocation_counter::measure(|| {
-                let result = catch_unwind(AssertUnwindSafe(|| batch.build_rows(&mut control)));
-                assert!(result.is_err());
-                drop(result);
-            });
-            assert_eq!(control.completed, before);
-            assert_eq!(control.byte_completed, 0);
-            assert_eq!(allocations.count_current, 0);
-            assert_eq!(allocations.bytes_current, 0);
-        }
-    });
-}
-
-#[test]
-fn each_payload_descriptor_byte_and_string_action_releases_buffers_on_error_and_unwind() {
-    with_fixture(|batch| {
-        let mut completed = Control::default();
-        batch.build_payloads(&mut completed).unwrap();
-        for before in 0..completed.completed {
-            let mut control = Control {
-                reject_before: Some(before),
-                ..Control::default()
-            };
-            let allocations = allocation_counter::measure(|| {
-                let rows = batch.build_rows(Control::default()).unwrap().0;
-                assert!(matches!(batch.build_payloads(&mut control),
-                    Err(AppearanceStorageBuildError::Storage(TypedStorageBuildError::Control(Interrupted(completed)))) if completed == before));
-                drop(rows);
-            });
-            assert_eq!(control.completed, before);
-            assert_eq!(allocations.count_current, 0);
-            assert_eq!(allocations.bytes_current, 0);
-            let mut control = Control {
-                panic_before: Some(before),
-                ..Control::default()
-            };
-            let allocations = allocation_counter::measure(|| {
-                let result = catch_unwind(AssertUnwindSafe(|| {
-                    let rows = batch.build_rows(Control::default()).unwrap().0;
-                    let payloads = batch.build_payloads(&mut control).unwrap().0;
-                    BuiltAppearance { rows, payloads }
-                }));
-                assert!(result.is_err());
-                drop(result);
-            });
-            assert_eq!(control.completed, before);
-            assert_eq!(allocations.count_current, 0);
-            assert_eq!(allocations.bytes_current, 0);
+        batch.build(&mut completed).unwrap();
+        for before in 0..completed.actions {
+            for unwind in [false, true] {
+                let mut control = Control {
+                    reject_before: (!unwind).then_some(before),
+                    panic_before: unwind.then_some(before),
+                    ..Control::default()
+                };
+                let allocations = allocation_counter::measure(|| {
+                    let result = catch_unwind(AssertUnwindSafe(|| batch.build(&mut control)));
+                    match result {
+                        Err(payload) if unwind => {
+                            assert_eq!(
+                                payload.downcast_ref::<Interrupted>(),
+                                Some(&Interrupted(control.completed))
+                            );
+                        }
+                        Ok(Err(AppearanceStorageBuildError::Storage(
+                            TypedStorageBuildError::Control(Interrupted(work)),
+                        ))) if !unwind => assert_eq!(work, control.completed),
+                        _ => panic!("the actual write action should stop at {before}"),
+                    }
+                });
+                assert_eq!(control.actions, before);
+                assert_eq!(allocations.count_current, 0);
+                assert_eq!(allocations.bytes_current, 0);
+            }
         }
     });
 }
@@ -756,10 +693,7 @@ fn each_payload_descriptor_byte_and_string_action_releases_buffers_on_error_and_
 fn row_and_payload_shapes_preserve_lengths_with_spare_capacity() {
     with_fixture(|batch| {
         let plan = batch.storage_plan();
-        let mut storage = BuiltAppearance {
-            rows: batch.build_rows(Control::default()).unwrap().0,
-            payloads: batch.build_payloads(Control::default()).unwrap().0,
-        };
+        let (mut storage, _) = batch.build(Control::default()).unwrap();
         storage.rows.images.reserve(100);
         storage.rows.materials.reserve(20);
         storage.payloads.image_bytes.reserve(200);
@@ -772,7 +706,7 @@ fn row_and_payload_shapes_preserve_lengths_with_spare_capacity() {
 }
 
 #[test]
-fn empty_owners_have_separate_empty_capacities_and_zero_allocations_or_work() {
+fn empty_owners_have_zero_backing_and_work() {
     let mut authoring = AuthoringControl;
     let batch = AppearanceConstruction::measure(
         AppearanceAuthoringBatch::empty(),
@@ -799,10 +733,8 @@ fn empty_owners_have_separate_empty_capacities_and_zero_allocations_or_work() {
     assert_eq!(plan.name_bytes(), 0);
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
-        let storage = BuiltAppearance {
-            rows: batch.build_rows(&mut control).unwrap().0,
-            payloads: batch.build_payloads(&mut control).unwrap().0,
-        };
+        let (storage, bytes) = batch.build(&mut control).unwrap();
+        assert_eq!(bytes, 0);
         assert!(
             storage.rows.images.is_empty()
                 && storage.rows.samplers.is_empty()
@@ -817,7 +749,7 @@ fn empty_owners_have_separate_empty_capacities_and_zero_allocations_or_work() {
 }
 
 #[test]
-fn absent_and_empty_names_still_require_payload_descriptor_actions_without_allocating() {
+fn absent_and_empty_names_preserve_presence_with_zero_payload_backing() {
     let material = MaterialAuthoring::try_from_semantics(
         AuthoringRange::new(0, 0),
         MaterialSemantics::new(
@@ -838,44 +770,31 @@ fn absent_and_empty_names_still_require_payload_descriptor_actions_without_alloc
     .unwrap();
     let plan = batch.storage_plan();
     assert_eq!(plan.name_bytes(), 0);
-    let mut rows_control = Control::default();
-    let rows = batch.build_rows(&mut rows_control).unwrap().0;
+    let mut control = Control::default();
+    let mut built = None;
+    let allocations = allocation_counter::measure(|| {
+        built = Some(batch.build(&mut control).unwrap());
+    });
+    let (AppearanceStorage { rows, payloads }, bytes) = built.unwrap();
     assert_eq!(rows.materials[0].name, None);
     assert_eq!(
         rows.materials[1].name,
         Some(TextRange(TableRange::new(0, 0)))
     );
     assert_eq!(rows.materials[2].name, None);
-    assert_eq!(rows_control.completed, 3);
-    assert_eq!(rows_control.byte_completed, 0);
-
-    let mut payload_control = Control::default();
-    let allocations = allocation_counter::measure(|| {
-        let payloads = batch.build_payloads(&mut payload_control).unwrap().0;
-        assert!(payloads.image_bytes.is_empty());
-        assert!(payloads.text.is_empty());
-        assert_eq!(
-            AppearanceStoragePlan::for_storage(&rows, &payloads).unwrap(),
-            plan
-        );
-    });
-    assert_eq!(payload_control.completed, 3);
-    assert_eq!(payload_control.byte_completed, 0);
-    assert_eq!(allocations.count_total, 0);
-
-    for before in 0..3 {
-        let mut control = Control {
-            reject_before: Some(before),
-            ..Control::default()
-        };
-        let allocations = allocation_counter::measure(|| {
-            assert!(matches!(batch.build_payloads(&mut control),
-                Err(AppearanceStorageBuildError::Storage(TypedStorageBuildError::Control(Interrupted(completed)))) if completed == before));
-        });
-        assert_eq!(control.completed, before);
-        assert_eq!(control.byte_completed, 0);
-        assert_eq!(allocations.count_total, 0);
-    }
+    assert_eq!(payloads.image_bytes.capacity(), 0);
+    assert_eq!(payloads.text.capacity(), 0);
+    assert_eq!(control.completed, 3);
+    assert_eq!(control.byte_completed, 0);
+    assert_eq!(bytes, allocations.bytes_current as u64);
+    assert_eq!(
+        bytes,
+        (rows.materials.capacity() * std::mem::size_of::<StoredMaterial>()) as u64
+    );
+    assert_eq!(
+        AppearanceStoragePlan::for_storage(&rows, &payloads).unwrap(),
+        plan
+    );
 }
 
 #[test]

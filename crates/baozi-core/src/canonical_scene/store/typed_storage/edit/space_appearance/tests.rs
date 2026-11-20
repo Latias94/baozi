@@ -10,7 +10,6 @@ use crate::canonical_scene::store::typed_storage::appearance::{
     AppearancePayloads, StoredImage, StoredImageIndex, StoredSampler, StoredSamplerIndex,
     StoredTexture, StoredTextureIndex,
 };
-use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{TableRange, TextRange};
 use crate::image::{MipmapFilter, SamplerState, TexelFilter, TextureAddressMode};
 use crate::math::{Color, Vec2, Vec3};
@@ -23,7 +22,6 @@ use super::*;
 // + 5 bindings + 3 materials. Preflight visits only the 5 bindings and 3 materials.
 const FIXTURE_ROW_WORK: u64 = 14;
 const FIXTURE_PREFLIGHT_WORK: u64 = 8;
-const FIXTURE_RELATION_WORK: u64 = 11;
 
 #[derive(Default)]
 struct Control {
@@ -75,14 +73,6 @@ impl TypedStorageBuildControl for Control {
             self.execute(true, || ())?;
         }
         self.execute(true, action)
-    }
-}
-
-impl TypedStorageValidationControl for Control {
-    type Error = u64;
-
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
-        self.execute(false, action).map(Some)
     }
 }
 
@@ -338,16 +328,13 @@ fn reflected_conversion_scales_only_thickness_and_displacement_with_exact_row_wo
         actual.bindings[4].strength.get().to_bits(),
         (-0.0_f32).to_bits()
     );
-    let mut relations = Control::default();
-    let allocations = allocation_counter::measure(|| {
-        assert!(actual.validate_relations(&mut relations).unwrap().unwrap());
-    });
-    assert_eq!(
-        (relations.completed, relations.strings),
-        (FIXTURE_RELATION_WORK, 0)
-    );
-    assert_eq!(allocations.count_total, 0);
-    assert_eq!(allocations.bytes_total, 0);
+    assert_eq!(actual.bindings[0].texture, source.bindings[0].texture);
+    assert_eq!(actual.bindings[0].role, source.bindings[0].role);
+    assert_eq!(actual.bindings[0].source_key, source.bindings[0].source_key);
+    assert_eq!(actual.textures[0].image, StoredImageIndex(1));
+    assert_eq!(actual.textures[0].sampler, StoredSamplerIndex(0));
+    assert_eq!(actual.textures[1].image, StoredImageIndex(0));
+    assert_eq!(actual.textures[1].sampler, StoredSamplerIndex(1));
 }
 
 #[test]
@@ -377,12 +364,6 @@ fn height_strength_keeps_its_bits_while_displacement_and_thickness_scale() {
             .thickness()
             .to_bits(),
         f32::from_bits(2).to_bits()
-    );
-    assert!(
-        actual
-            .validate_relations(&mut Control::default())
-            .unwrap()
-            .unwrap()
     );
 }
 

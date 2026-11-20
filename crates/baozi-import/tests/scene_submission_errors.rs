@@ -835,6 +835,12 @@ fn custom_semantic_rejections_retain_domain_rule_and_original_values() {
         assert!(
             matches!(failure.cause(), ImportCause::SceneValidation(error) if *error == expected)
         );
+        if domain == SceneValidationDomain::Appearance {
+            assert_eq!(
+                failure.last_completed().phase(),
+                ImportPhase::SelectionCompleted
+            );
+        }
         assert_requested_failure(&failure);
     }
 }
@@ -860,6 +866,10 @@ fn custom_material_conflict_retains_the_nested_authority_rule() {
     );
     assert!(Error::source(detail).is_some());
     assert!(failure.to_string().contains("duplicates authority at 0"));
+    assert_eq!(
+        failure.last_completed().phase(),
+        ImportPhase::SelectionCompleted
+    );
     assert_requested_failure(&failure);
 }
 
