@@ -1,4 +1,4 @@
-//! Budgeted contributions from one selected run of surface partitions.
+//! Budgeted normal contributions across selected primitives in a logical mesh.
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -41,7 +41,7 @@ pub(crate) struct SharedContributions {
 
 impl SharedContributions {
     pub(crate) fn group<'a>(
-        members: impl Iterator<Item = (NormalInput<'a>, &'a [[u32; 3]])> + Clone,
+        members: impl Iterator<Item = (NormalInput<'a>, &'a [[u32; 2]])> + Clone,
         operation: &mut ActiveRuntime<'_>,
     ) -> Result<Self, InputError> {
         observe(operation, WorkEvent::Checkpoint)?;
@@ -185,7 +185,7 @@ impl SharedContributions {
         &mut self,
         faces: Range<usize>,
         source: NormalInput<'_>,
-        rows: &[[u32; 3]],
+        rows: &[[u32; 2]],
         scale: Option<Pow2Scale>,
         operation: &mut ActiveRuntime<'_>,
     ) -> Result<bool, InputError> {
@@ -390,7 +390,7 @@ pub(crate) fn shared_scale<'a>(
     Ok(None)
 }
 
-fn source_vertex([low, high, _]: [u32; 3]) -> u64 {
+fn source_vertex([low, high]: [u32; 2]) -> u64 {
     u64::from(low) | (u64::from(high) << 32)
 }
 

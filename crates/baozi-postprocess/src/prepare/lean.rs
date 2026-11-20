@@ -127,7 +127,6 @@ impl<'scene, I: Iterator<Item = PrimitiveRef<'scene>>> SelectionCursor<'scene, '
         &'cursor self,
         scene: &'scene ValidatedScene,
         primitive: PrimitiveRef<'scene>,
-        mesh_end: usize,
     ) -> impl Iterator<Item = Result<PrimitiveRef<'scene>, SceneLookupError>> + 'cursor
     where
         'scene: 'cursor,
@@ -143,7 +142,6 @@ impl<'scene, I: Iterator<Item = PrimitiveRef<'scene>>> SelectionCursor<'scene, '
                     primitive
                         .mesh()
                         .primitives()
-                        .take(mesh_end)
                         .skip(primitive.index_in_mesh() + 1),
                 ),
             ),

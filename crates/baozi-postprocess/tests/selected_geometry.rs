@@ -110,7 +110,7 @@ fn submit_smoothing(
             GeometryAttributeAuthoring::u32(
                 AttributeSemantic::SmoothingVertex,
                 AttributeDomain::Vertex,
-                3,
+                2,
                 surface.source_vertices,
             ),
         ]);
@@ -457,7 +457,7 @@ fn shared_smooth_normals_follow_lowered_strip_and_fan_surfaces() {
         topology: GeometryTopologyAuthoring::TriangleList,
         indices: &[0, 1, 2],
         positions: &[0., 0., 0., 1., 0., 0., 0., 1., 0.],
-        source_vertices: &[0, 0, 2, 1, 0, 2, 2, 0, 2],
+        source_vertices: &[0, 0, 1, 0, 2, 0],
         groups: &[1],
     };
     let recipes = [
@@ -481,7 +481,7 @@ fn shared_smooth_normals_follow_lowered_strip_and_fan_surfaces() {
             topology,
             indices,
             positions: &[0., 0., 0., 0., 0., 1., 1., 0., 0., 1., 0., 1.],
-            source_vertices: &[0, 0, 2, 3, 0, 2, 1, 0, 2, 4, 0, 2],
+            source_vertices: &[0, 0, 3, 0, 1, 0, 4, 0],
             groups: &[1, 1],
         };
         for (surfaces, list_index) in [([list, quad], 0), ([quad, list], 1)] {
@@ -521,16 +521,14 @@ fn sharing_a_distant_source_vertex_keeps_unrelated_local_uv_seams() {
             0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0., 1., 1., 0., 0., 10., 0., 0.,
             11., 0., 0., 10., 1., 0.,
         ],
-        source_vertices: &[
-            0, 0, 2, 1, 0, 2, 2, 0, 2, 0, 0, 2, 4, 0, 2, 5, 0, 2, 6, 0, 2, 7, 0, 2, 8, 0, 2,
-        ],
+        source_vertices: &[0, 0, 1, 0, 2, 0, 0, 0, 4, 0, 5, 0, 6, 1, 7, 1, 8, 1],
         groups: &[1, 1, 1, 1],
     };
     let far = SmoothingSurface {
         topology: GeometryTopologyAuthoring::TriangleList,
         indices: &[0, 1, 2],
         positions: &[10., 0., 0., 10., 0., 1., 11., 0., 0.],
-        source_vertices: &[6, 0, 2, 9, 0, 2, 7, 0, 2],
+        source_vertices: &[6, 1, 9, 1, 7, 1],
         groups: &[1],
     };
     let options = TrianglePreparationOptions {
@@ -553,7 +551,7 @@ fn sharing_a_distant_source_vertex_keeps_unrelated_local_uv_seams() {
         (far, true),
         (
             SmoothingSurface {
-                source_vertices: &[16, 0, 2, 9, 0, 2, 17, 0, 2],
+                source_vertices: &[6, 2, 9, 2, 7, 2],
                 ..far
             },
             false,

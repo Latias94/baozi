@@ -1,6 +1,7 @@
 use super::{BuiltGeometryStreams, dense};
 use baozi_core::{
-    AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef, PrimitiveRef,
+    AttributeData, AttributeDomain, AttributeElement, AttributeRef, AttributeSemanticRef,
+    PrimitiveRef,
 };
 use baozi_import::{
     ImportCause, ImportConfigOverlay, ImportDimension, ImportFailure, ImportOperationControl,
@@ -10,7 +11,11 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_operation::{CancellationToken, ControlCause};
-use std::{cell::RefCell, marker::PhantomData, rc::Rc};
+use baozi_postprocess::{
+    ExistingNormals, NormalOptions, PostProcessBudgets, TrianglePreparationOptions,
+    prepare_scene_triangles,
+};
+use std::{cell::RefCell, fmt::Write, marker::PhantomData, rc::Rc};
 
 const PASSES: [&str; 5] = [
     "obj-dense-position-init-work",
@@ -258,16 +263,16 @@ fn assert_cancelled(failure: &ImportFailure) {
 const WIDTH_SPLIT_HEADER: &str = "v 1 0 0\nv 0 1 0\nv -0 0 0\nv -0 0 0\nv 0 0 1\n\
     vt -0 0.25\nvt -0 0.25 -0\n";
 
-fn smoothing_vertices(primitive: PrimitiveRef<'_>) -> Option<&[[u32; 3]]> {
+fn smoothing_vertices(primitive: PrimitiveRef<'_>) -> Option<&[[u32; 2]]> {
     let attribute = primitive.attribute(
         AttributeSemanticRef::SmoothingVertex,
         AttributeDomain::Vertex,
     )?;
-    let AttributeData::DenseU32 { lanes: 3, values } = attribute.data() else {
-        panic!("expected a three-lane dense U32 source vertex map");
+    let AttributeData::DenseU32 { lanes: 2, values } = attribute.data() else {
+        panic!("expected a two-lane dense U32 source vertex map");
     };
     assert_eq!(attribute.len(), primitive.vertex_count() as usize);
-    Some(values.as_chunks::<3>().0)
+    Some(values.as_chunks::<2>().0)
 }
 
 #[test]
@@ -322,7 +327,7 @@ fn width_split_maps_preserve_source_ordinals_in_both_position_remaps() {
             );
             assert_eq!(
                 smoothing_vertices(primitive).unwrap(),
-                source_ids.map(|source| [source, 0, 2]),
+                source_ids.map(|source| [source, 0]),
             );
             assert_corner_f32(
                 primitive.texcoords(0, AttributeDomain::Corner).unwrap(),
@@ -353,11 +358,11 @@ fn normal_presence_splits_keep_source_ordinals_and_corner_layouts() {
         assert_eq!(with_normals.indices(), Some(&[0, 1, 2, 0, 3, 4][..]));
         assert_eq!(
             smoothing_vertices(without_normals).unwrap(),
-            [[2, 0, 2], [0, 0, 2], [1, 0, 2]],
+            [[2, 0], [0, 0], [1, 0]],
         );
         assert_eq!(
             smoothing_vertices(with_normals).unwrap(),
-            [[4, 0, 2], [0, 0, 2], [2, 0, 2], [3, 0, 2], [5, 0, 2]],
+            [[4, 0], [0, 0], [2, 0], [3, 0], [5, 0]],
         );
         assert!(without_normals.normals(AttributeDomain::Corner).is_none());
         assert_corner_f32(
@@ -381,7 +386,7 @@ fn normal_presence_splits_keep_source_ordinals_and_corner_layouts() {
 }
 
 #[test]
-fn shared_width_run_can_skip_hard_partitions_and_stops_at_material_changes() {
+fn source_smoothing_passes_hard_and_material_partitions() {
     let document = format!(
         "{WIDTH_SPLIT_HEADER}s 1\nf 3/1 1/1 2/1\ns off\nf 3/2 5/2 1/2\n\
          s 1\nf 3/1 2/1 5/1\nusemtl other\nf 3/1 1/1 2/1\nf 3/2 5/2 1/2\n"
@@ -396,19 +401,12 @@ fn shared_width_run_can_skip_hard_partitions_and_stops_at_material_changes() {
         .authored_material()
         .unwrap()
         .id();
-    for (index, (primitive, expected_end)) in primitives
-        .zip([Some(3), None, Some(3), Some(5), Some(5)])
-        .enumerate()
-    {
+    for (index, primitive) in primitives.enumerate() {
         assert_eq!(
             primitive.authored_material().map(|material| material.id()),
             (index >= 3).then_some(material),
         );
-        match (smoothing_vertices(primitive), expected_end) {
-            (Some(rows), Some(end)) => assert!(rows.iter().all(|row| row[2] == end)),
-            (None, None) => {}
-            (actual, expected) => panic!("unexpected source map {actual:?} for end {expected:?}"),
-        }
+        assert_eq!(smoothing_vertices(primitive).is_some(), index != 1);
     }
 }
 
@@ -420,7 +418,7 @@ fn smoothing_vertex_rows_require_positive_groups_in_multiple_width_partitions() 
         "s 1\nf 3/1 1/1 2/1\ns off\nf 3/2 5/2 1/2\n",
         "s 1\nf 3/1 1/1 2/1\nf 3/1 5/1 1/1\n",
         "s 1\no same\nf 3/1 1/1 2/1\no same\nf 3/2 5/2 1/2\n",
-        "s 1\nf 3/1 1/1 2/1\nf 3/2 1/2 2/2 5/2\n",
+        "s 1\nf 3/1 1/1 2/1\ns 2\nf 3/2 1/2 2/2 5/2\n",
         "s 1\nl 3/1 1/1\nl 3/2 5/2\n",
     ];
     for faces in cases {
@@ -459,6 +457,127 @@ fn smoothing_vertex_rows_use_the_existing_attribute_budget() {
         limit: 15,
         ..
     }))));
+}
+
+#[test]
+fn disconnected_obj_partitions_do_not_split_a_shared_edge() {
+    let header = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nv 10 0 0\nv 11 0 0\nv 10 1 0\n\
+                  vt 0 0\nvn 0 0 1\ns 1\n";
+    let faces = ["f 1//1 2//1 3//1\n", "f 1 4 2\n", "f 5/1 6/1 7/1\n"];
+    let options = TrianglePreparationOptions {
+        normals: Some(NormalOptions {
+            existing: ExistingNormals::Replace,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for (order, line) in [
+        ([0, 1, 2], ""),
+        ([2, 0, 1], ""),
+        ([0, 2, 1], ""),
+        ([0, 2, 1], "l 5 6\n"),
+    ] {
+        let document = format!(
+            "{header}{}{line}{}{}",
+            faces[order[0]], faces[order[1]], faces[order[2]]
+        );
+        let report = read(document.as_bytes(), None, CancellationToken::new()).unwrap();
+        assert!(report.diagnostics().is_empty());
+        assert!(report.loss_evidence().is_empty());
+        let (mut scene, _) = report.into_parts();
+        prepare_scene_triangles(&mut scene, options, Default::default()).unwrap();
+        let mesh = scene.meshes().next().unwrap();
+        assert_eq!(mesh.primitive_count(), 3 + usize::from(!line.is_empty()));
+        let primitives = mesh
+            .primitives()
+            .filter(|primitive| primitive.topology() == baozi_core::TopologyKind::TriangleList);
+        for (source, primitive) in order.into_iter().zip(primitives) {
+            if source == 2 {
+                assert!(smoothing_vertices(primitive).is_none());
+                assert_eq!(
+                    primitive
+                        .texcoords(0, AttributeDomain::Corner)
+                        .unwrap()
+                        .lanes(),
+                    2
+                );
+                continue;
+            }
+            let normals = primitive.normals(AttributeDomain::Corner).unwrap();
+            for corner in if source == 0 { [0, 1] } else { [0, 2] } {
+                let AttributeElement::F32(normal) = normals.element(corner).unwrap() else {
+                    panic!("expected generated F32 normals");
+                };
+                let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+                assert_eq!(normal, [0.0, diagonal, diagonal], "face order {order:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn disjoint_positive_grids_fit_independent_attribute_and_preparation_budgets() {
+    const SIDE: usize = 32;
+    const WIDTH: usize = SIDE + 1;
+    let mut document = String::from("vn 0 0 1\ns 1\n");
+    for grid in 0..2 {
+        for row in 0..WIDTH {
+            for column in 0..WIDTH {
+                writeln!(document, "v {} {row} 0", column + grid * 100).unwrap();
+            }
+        }
+    }
+    for grid in 0..2 {
+        let normal = if grid == 0 { "" } else { "//1" };
+        for row in 0..SIDE {
+            for column in 0..SIDE {
+                let first = 1 + grid * WIDTH * WIDTH + row * WIDTH + column;
+                let [right, above, diagonal] = [first + 1, first + WIDTH, first + WIDTH + 1];
+                writeln!(
+                    document,
+                    "f {first}{normal} {right}{normal} {diagonal}{normal}\nf {first}{normal} {diagonal}{normal} {above}{normal}"
+                )
+                .unwrap();
+            }
+        }
+    }
+    let options = TrianglePreparationOptions {
+        normals: Some(NormalOptions {
+            existing: ExistingNormals::Replace,
+            ..Default::default()
+        }),
+        budgets: PostProcessBudgets {
+            max_work_actions: 4096,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let report = read(document.as_bytes(), None, CancellationToken::new()).unwrap();
+    let (mut scene, _) = report.into_parts();
+    let prepared = prepare_scene_triangles(&mut scene, options, Default::default()).unwrap();
+    assert!(prepared.resources().peak_staging_bytes() < 256 * 1024);
+    let primitives = scene.meshes().next().unwrap().primitives();
+    assert_eq!(primitives.len(), 2);
+    for primitive in primitives {
+        assert!(smoothing_vertices(primitive).is_none());
+        let normals = primitive.normals(AttributeDomain::Vertex).unwrap();
+        assert_eq!(normals.len(), WIDTH * WIDTH);
+        let AttributeData::DenseF32 { lanes: 3, values } = normals.data() else {
+            panic!("expected generated Vertex normals");
+        };
+        assert!(
+            values
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|normal| *normal == [0.0, 0.0, 1.0])
+        );
+    }
+    let mut limits = ResourceLimits::default();
+    limits.max_vertex_attribute_streams_per_mesh = 3;
+    let constrained =
+        read_with_limits(document.as_bytes(), limits, CancellationToken::new()).unwrap();
+    assert_eq!(constrained.scene().attribute_count(), 5);
 }
 
 fn wide_document(count: usize) -> String {

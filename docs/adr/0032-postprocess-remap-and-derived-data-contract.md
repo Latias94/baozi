@@ -275,7 +275,7 @@ including degenerate assembly elements. Corner and Face origins transport all re
 including sparse defaults and F64 bits; Vertex identities preserve influences and morph ordering.
 
 Smooth generation uses the effective triangle lists, including lists formed in the same call.
-Within a declared `SmoothingVertex` run, a positive smoothing group and source vertex ordinal
+Within one logical mesh, a positive smoothing group and source vertex ordinal from `SmoothingVertex`
 share a contribution only when that pair occurs in more than one selected primitive receiving
 generated normals. Other pairs retain their primitive-local Vertex identities. Group zero stays
 face-local. Preserved authored normals remain outside the generation request.

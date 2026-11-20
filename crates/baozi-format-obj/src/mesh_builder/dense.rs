@@ -80,7 +80,7 @@ pub(super) fn materialize<'session>(
     corners: &[VertexReference],
     channels: CornerChannelSelection,
     attribute_stream_count: usize,
-    smoothing_end: Option<u32>,
+    retain_smoothing_vertices: bool,
 ) -> ParseResult<BuiltGeometryStreams<'session>> {
     let mut position_remap = SourceRemap::new(
         context,
@@ -136,10 +136,10 @@ pub(super) fn materialize<'session>(
     }
     context.poll()?;
     let sources = position_remap.sources.as_slice();
-    let smoothing_vertices = smoothing_end
-        .map(|end| {
-            smoothing::collect_vertices(context, sources.len(), sources.len(), end, |i| {
-                Some(sources[i])
+    let smoothing_vertices = retain_smoothing_vertices
+        .then(|| {
+            smoothing::collect_vertices(context, sources.len(), sources.len(), |index| {
+                Some(sources[index])
             })
         })
         .transpose()?;

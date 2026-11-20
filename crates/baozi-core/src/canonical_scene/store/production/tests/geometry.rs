@@ -525,9 +525,9 @@ fn color_payloads_still_reject_integer_scalar_kinds() {
 }
 
 #[test]
-fn smoothing_vertex_requires_dense_vertex_u32_triples() {
+fn smoothing_vertex_requires_dense_vertex_u32_pairs() {
     let semantic = AttributeSemantic::SmoothingVertex;
-    let values = [0, 0, 1];
+    let values = [0, 1];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let primitives = [GeometryPrimitiveAuthoring::new(
         GeometryTopologyAuthoring::Points,
@@ -536,19 +536,20 @@ fn smoothing_vertex_requires_dense_vertex_u32_triples() {
         AuthoringRange::new(0, 1),
     )];
     for attribute in [
-        GeometryAttributeAuthoring::u32(semantic.clone(), AttributeDomain::Corner, 3, &values),
+        GeometryAttributeAuthoring::u32(semantic.clone(), AttributeDomain::Corner, 2, &values),
         GeometryAttributeAuthoring::u32(semantic.clone(), AttributeDomain::Vertex, 1, &[0]),
+        GeometryAttributeAuthoring::u32(semantic.clone(), AttributeDomain::Vertex, 3, &[0, 0, 1]),
         GeometryAttributeAuthoring::f32(
             semantic.clone(),
             AttributeDomain::Vertex,
-            3,
-            &[0.0, 0.0, 1.0],
+            2,
+            &[0.0, 1.0],
             Presence::Absent,
         ),
         GeometryAttributeAuthoring::sparse_u32(
             semantic,
             AttributeDomain::Vertex,
-            3,
+            2,
             1,
             &[0],
             &values,

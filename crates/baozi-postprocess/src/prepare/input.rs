@@ -20,7 +20,7 @@ use baozi_core::__scene_integration::integration::{
 };
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef, FrontFaceWinding,
-    PrimitiveId, PrimitiveRef, SceneLookupError, TopologyKind, ValidatedScene,
+    LogicalMeshId, PrimitiveId, PrimitiveRef, SceneLookupError, TopologyKind, ValidatedScene,
 };
 
 #[cfg(test)]
@@ -123,7 +123,7 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
     // This is the first storage admission: the host-covered Vec keeps its original backing.
     selected.adopt(operation)?;
     let mut first = Some(first);
-    let mut shared: Option<SharedRun<'scene>> = None;
+    let mut shared: Option<SharedNormals<'scene>> = None;
     let changed = SceneGeometryPlanStorage::try_collect(operation, |operation| {
         loop {
             let BoundPrimitive {
@@ -135,7 +135,8 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                 Some(first) => first,
                 None => {
                     let Some(primitive) = selected.next(scene, operation)? else {
-                        if let Some((_, cause)) = shared.take().and_then(|run| run.failure) {
+                        if let Some((_, cause)) = shared.take().and_then(|pending| pending.failure)
+                        {
                             return Err(cause);
                         }
                         return Ok::<_, PostProcessCause>(None);
@@ -218,9 +219,8 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                 && selected_count > 1
                 && primitive.index_in_mesh() + 1 < primitive.mesh().primitive_count()
                 && let Some(member) = run_unit(operation, || SmoothingBinding::bind(primitive))?
-                && primitive.index_in_mesh() + 1 < member.end
             {
-                shared = SharedRun::project(scene, &selected, member, options, operation)?;
+                shared = SharedNormals::project(scene, &selected, member, options, operation)?;
             }
             let shared_output = if let Some(run) = &mut shared {
                 let output = run.take(target, operation)?;
@@ -510,9 +510,8 @@ fn face_smoothing_groups(primitive: PrimitiveRef<'_>) -> Result<Option<&[u32]>, 
 #[derive(Clone, Copy)]
 struct SmoothingBinding<'scene> {
     primitive: PrimitiveRef<'scene>,
-    vertices: &'scene [[u32; 3]],
+    vertices: &'scene [[u32; 2]],
     groups: &'scene [u32],
-    end: usize,
 }
 
 impl<'scene> SmoothingBinding<'scene> {
@@ -521,20 +520,15 @@ impl<'scene> SmoothingBinding<'scene> {
             AttributeSemanticRef::SmoothingVertex,
             AttributeDomain::Vertex,
         )?;
-        let AttributeData::DenseU32 { lanes: 3, values } = attribute.data() else {
+        let AttributeData::DenseU32 { lanes: 2, values } = attribute.data() else {
             return None;
         };
-        let vertices = values.as_chunks::<3>().0;
-        let end = vertices.first()?[2] as usize;
-        if end <= primitive.index_in_mesh() || end > primitive.mesh().primitive_count() {
-            return None;
-        }
+        let vertices = values.as_chunks::<2>().0;
         let groups = face_smoothing_groups(primitive).ok()??;
         Some(Self {
             primitive,
             vertices,
             groups,
-            end,
         })
     }
 
@@ -582,7 +576,7 @@ fn normal_fields(primitive: PrimitiveRef<'_>) -> impl Iterator<Item = AttributeR
 struct SharedMember<'scene> {
     target: PrimitiveId,
     positions: AttributeRef<'scene>,
-    vertices: &'scene [[u32; 3]],
+    vertices: &'scene [[u32; 2]],
     wide: bool,
     shared: bool,
     triangles: Option<ProjectedTriangles<'scene>>,
@@ -591,7 +585,7 @@ struct SharedMember<'scene> {
 }
 
 impl SharedMember<'_> {
-    fn source(&self) -> (NormalInput<'_>, &[[u32; 3]]) {
+    fn source(&self) -> (NormalInput<'_>, &[[u32; 2]]) {
         let triangles = self.triangles.as_ref().expect("projected shared input");
         let groups = self.groups.as_ref().expect("shared smoothing groups");
         let source = NormalInput::projected(
@@ -606,13 +600,13 @@ impl SharedMember<'_> {
     }
 }
 
-struct SharedRun<'scene> {
+struct SharedNormals<'scene> {
     members: ScratchVec<SharedMember<'scene>>,
     next: usize,
     failure: Option<(PrimitiveId, PostProcessCause)>,
 }
 
-impl<'scene> SharedRun<'scene> {
+impl<'scene> SharedNormals<'scene> {
     #[inline(never)]
     fn project<I: Iterator<Item = PrimitiveRef<'scene>>>(
         scene: &'scene ValidatedScene,
@@ -621,10 +615,11 @@ impl<'scene> SharedRun<'scene> {
         options: TrianglePreparationOptions,
         operation: &mut ActiveRuntime<'_>,
     ) -> Result<Option<Self>, PostProcessCause> {
-        let following = || selected.following(scene, first.primitive, first.end);
-        // Admit the exact number of participants after confirming the run has multiple members.
+        let mesh = first.primitive.id().logical_mesh();
+        let following = || selected.following(scene, first.primitive);
+        // Admit the exact number of participants after confirming the mesh has multiple members.
         let mut count = 1;
-        visit_shared_members(following(), first, options, operation, |_, _| {
+        visit_shared_members(following(), mesh, options, operation, |_, _| {
             count += 1;
             Ok(())
         })?;
@@ -639,9 +634,9 @@ impl<'scene> SharedRun<'scene> {
             run_unit(operation, || members.values_mut().push(member))?;
             Ok(())
         };
-        // A failed projection leaves shared inputs incomplete for the whole run.
+        // A failed projection leaves shared inputs incomplete for the mesh.
         project(first, operation)?;
-        visit_shared_members(following(), first, options, operation, project)?;
+        visit_shared_members(following(), mesh, options, operation, project)?;
 
         let mut contributions = SharedContributions::group(
             members.values().iter().map(SharedMember::source),
@@ -748,7 +743,7 @@ impl<'scene> SharedRun<'scene> {
 
 fn visit_shared_members<'scene>(
     mut candidates: impl Iterator<Item = Result<PrimitiveRef<'scene>, SceneLookupError>>,
-    first: SmoothingBinding<'scene>,
+    mesh: LogicalMeshId,
     options: TrianglePreparationOptions,
     operation: &mut ActiveRuntime<'_>,
     mut visit: impl FnMut(
@@ -757,20 +752,16 @@ fn visit_shared_members<'scene>(
     ) -> Result<(), PostProcessCause>,
 ) -> Result<(), PostProcessCause> {
     let existing = options.normals.expect("shared normals requested").existing;
-    let mesh = first.primitive.id().logical_mesh();
     while let Some(candidate) = run_unit(operation, || candidates.next())? {
         let candidate = candidate.map_err(PostProcessCause::Target)?;
-        if run_unit(operation, || {
-            candidate.id().logical_mesh() != mesh || candidate.index_in_mesh() >= first.end
-        })? {
+        if run_unit(operation, || candidate.id().logical_mesh() != mesh)? {
             break;
         }
         let member = run_unit(operation, || {
             let member = SmoothingBinding::bind(candidate)?;
-            if member.end != first.end
-                || !Selection::Scene
-                    .prepares(candidate.topology(), options.lowering)
-                    .unwrap_or(false)
+            if !Selection::Scene
+                .prepares(candidate.topology(), options.lowering)
+                .unwrap_or(false)
                 || candidate.face_count() == 0
             {
                 return None;

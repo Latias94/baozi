@@ -2385,8 +2385,8 @@ fn validate_attribute_schema<E>(
             attribute.domain() == AttributeDomain::Vertex
                 && matches!(
                     recipe,
-                    GeometryAttributePayloadAuthoring::DenseU32 { lanes: 3, .. }
-                        | GeometryAttributePayloadAuthoring::SourceU32 { lanes: 3, .. }
+                    GeometryAttributePayloadAuthoring::DenseU32 { lanes: 2, .. }
+                        | GeometryAttributePayloadAuthoring::SourceU32 { lanes: 2, .. }
                 )
         }
     };

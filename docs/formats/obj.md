@@ -45,18 +45,15 @@ Status values: `Supported`, `Partial`, `ParsedLossy`, `IgnoredWithDiagnostic`, `
 - Winding handling: face order is preserved as-authored.
 - Topology handling: source records become ordered point, line-list, triangle, or polygon primitives. Triangles and polygons have separate partitions; polygons retain their face sizes. A topology change starts a new primitive under the same source object.
 - Smoothing handling: `s off` and `s 0` map to Face-domain smoothing group `0`; positive decimal group identifiers are preserved as dense Face-domain `u32` values on surfaces. A primitive with no face governed by an `s` statement has no smoothing attribute. Once an explicit smoothing state reaches a face, earlier unspecified faces in that primitive are represented as `0` so the attribute remains dense, and the state continues across object, group, material, and topology boundaries until another `s` statement changes it. Smoothing changes do not split a primitive by themselves.
-- Source positions across draw partitions. Consecutive surface partitions with the same source
-  object, topology and material binding form one smoothing run. UV presence, UV width and normal
-  presence may still create separate draw partitions within the run. When at least two partitions
-  in the run contain a positive smoothing group, each such partition gains a Vertex-domain `SmoothingVertex` attribute
-  with dense three-lane `u32` rows. Each row holds the low and high words of the zero-based
-  source `v` ordinal, followed by the run's exclusive end in the owning logical mesh's primitive
-  order. That end is constant across the run and includes any hard-only partitions within it.
-  Smooth normal generation shares contributions for matching source positions and positive Face
-  smoothing groups among the selected partitions receiving generated normals, as determined by
-  the `Preserve` or `Replace` policy for authored normals. Joint generation writes Corner normals.
-  Raw import retains each partition's UV width and authored Corner values.
-  A custom attribute named `obj:smoothing_vertex` is opaque extension data.
+- Source positions across draw partitions. A positive smoothing group and a source `v` ordinal
+  identify shared normal contributions within one source object. UV, normal, material and
+  topology changes preserve their ordered draw partitions. The importer compares the bounds of
+  positive `(group, v)` keys and attaches a Vertex-domain `SmoothingVertex` stream only to
+  partitions whose ranges overlap. Each dense U32 pair stores the low and high words of the
+  zero-based source `v` ordinal. Smooth normal generation uses exact source keys among the
+  selected partitions receiving generated normals. `Preserve` leaves authored normals in place.
+  Joint generation writes Corner normals on participating partitions. Source groups and Corner
+  attributes remain readable on all partitions. `obj:smoothing_vertex` is an opaque custom key.
 - Post-process boundary: raw OBJ parsing preserves polygon topology. Call
   `baozi::postprocess::triangulate_primitive` with the optional `postprocess` feature for an explicit
   single-primitive edit. The operation preserves winding and authored Corner/Face attributes,
