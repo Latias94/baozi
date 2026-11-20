@@ -42,10 +42,34 @@ impl<'input> AppearanceConstruction<'input> {
             collection_count(input.bindings().len(), "material bindings")?,
             collection_count(input.materials().len(), "materials")?,
         ];
+        let entities = rows.into_iter().try_fold(0, add)?;
+        let relations = mul(add(rows[2], rows[3])?, 2)?;
+        require_limit(
+            AppearanceAuthoringLimit::Entities,
+            entities,
+            limits.max_entities(),
+        )?;
+        require_limit(
+            AppearanceAuthoringLimit::Edges,
+            relations,
+            limits.max_edges(),
+        )?;
+        require_limit(
+            AppearanceAuthoringLimit::References,
+            relations,
+            limits.max_references(),
+        )?;
+        let require_cells = |actual| {
+            require_limit(
+                AppearanceAuthoringLimit::SemanticCells,
+                actual,
+                limits.max_payload_cells(),
+            )
+        };
         let mut payloads = [0; 2];
         // Transform and strength occupy six inline numeric cells per binding.
         let mut semantic_cells = mul(rows[3], 6)?;
-        let mut shape = check_shape(rows, payloads, semantic_cells, limits)?;
+        require_cells(semantic_cells)?;
         for (image_index, &image) in input.images().iter().enumerate() {
             let (image_bytes, text_bytes) = control
                 .run_copy_unit(|| {
@@ -63,7 +87,7 @@ impl<'input> AppearanceConstruction<'input> {
             payloads[0] = add(payloads[0], image_bytes)?;
             payloads[1] = add(payloads[1], text_bytes)?;
             semantic_cells = add(semantic_cells, add(image_bytes, text_bytes)?)?;
-            shape = check_shape(rows, payloads, semantic_cells, limits)?;
+            require_cells(semantic_cells)?;
         }
         for binding in input.bindings() {
             let text_bytes = control
@@ -77,7 +101,7 @@ impl<'input> AppearanceConstruction<'input> {
                 .map_err(AppearanceAuthoringFailure::Semantic)?;
             payloads[1] = add(payloads[1], text_bytes)?;
             semantic_cells = add(semantic_cells, text_bytes)?;
-            shape = check_shape(rows, payloads, semantic_cells, limits)?;
+            require_cells(semantic_cells)?;
         }
         for material in input.materials() {
             let (text_bytes, numeric_cells) = control
@@ -98,8 +122,9 @@ impl<'input> AppearanceConstruction<'input> {
                 .map_err(AppearanceAuthoringFailure::Semantic)?;
             payloads[1] = add(payloads[1], text_bytes)?;
             semantic_cells = add(semantic_cells, add(text_bytes, numeric_cells)?)?;
-            shape = check_shape(rows, payloads, semantic_cells, limits)?;
+            require_cells(semantic_cells)?;
         }
+        let shape = AppearanceStoragePlan::for_shape(rows, payloads).map_err(plan_error)?;
         control
             .poll()
             .map_err(AppearanceAuthoringFailure::Control)?;
@@ -148,41 +173,6 @@ impl<'input> AppearanceConstruction<'input> {
         )?;
         resolve_image_payload(image, authored, self.resources)
     }
-}
-
-fn check_shape(
-    rows: [u64; 5],
-    payloads: [u64; 2],
-    semantic_cells: u64,
-    limits: SceneValidationLimits,
-) -> Result<AppearanceStoragePlan, AppearanceAuthoringSemanticError> {
-    let entities = rows.into_iter().try_fold(0, add)?;
-    let relations = mul(add(rows[2], rows[3])?, 2)?;
-    for (limit, actual, maximum) in [
-        (
-            AppearanceAuthoringLimit::Entities,
-            entities,
-            limits.max_entities(),
-        ),
-        (
-            AppearanceAuthoringLimit::Edges,
-            relations,
-            limits.max_edges(),
-        ),
-        (
-            AppearanceAuthoringLimit::References,
-            relations,
-            limits.max_references(),
-        ),
-        (
-            AppearanceAuthoringLimit::SemanticCells,
-            semantic_cells,
-            limits.max_payload_cells(),
-        ),
-    ] {
-        require_limit(limit, actual, maximum)?;
-    }
-    AppearanceStoragePlan::for_shape(rows, payloads).map_err(plan_error)
 }
 
 fn resolve_image_payload<'input>(
