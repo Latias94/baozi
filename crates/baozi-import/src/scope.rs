@@ -3568,6 +3568,7 @@ fn read_asset_snapshot(
 
     let mut chunk = [0_u8; 16 * 1024];
     let mut pending = 0;
+    let mut growth_limit = effective_limit;
     loop {
         exec.poll()
             .map_err(|cause| cause.into_scope_abort_cause())?;
@@ -3578,6 +3579,11 @@ fn read_asset_snapshot(
             let resource_remaining = effective_limit.saturating_sub(attempted_precharged);
             let aggregate_remaining =
                 remaining_asset_bytes(exec, ImportDimension::TotalAssetBytes, aggregate_limit)?;
+            if attempted_precharged == 0 {
+                // Bound the whole snapshot before this stream consumes any of the
+                // aggregate allowance, including credit left by earlier acquisitions.
+                growth_limit = effective_limit.min(aggregate_remaining);
+            }
             allowance = resource_remaining
                 .min(aggregate_remaining)
                 .min(chunk.len() as u64);
@@ -3659,7 +3665,7 @@ fn read_asset_snapshot(
         // A short read can be followed by more bytes. Keep a partial chunk on the stack
         // when it would force growth, until a full chunk or a definitive EOF arrives.
         if bytes.has_slots(pending) || pending == chunk.len() {
-            bytes = bytes.append_snapshot(&chunk[..pending], effective_limit, exec, dimension)?;
+            bytes = bytes.append_snapshot(&chunk[..pending], growth_limit, exec, dimension)?;
             pending = 0;
         }
         let completed = exec
@@ -3676,7 +3682,8 @@ fn read_asset_snapshot(
     }
 
     if pending != 0 {
-        bytes = bytes.append_snapshot(&chunk[..pending], opened.bytes_read(), exec, dimension)?;
+        let eof_limit = growth_limit.min(opened.bytes_read());
+        bytes = bytes.append_snapshot(&chunk[..pending], eof_limit, exec, dimension)?;
     }
     Ok(bytes)
 }
@@ -4801,6 +4808,72 @@ mod tests {
                     assert_eq!(current_live_bytes(host), baseline + expected_capacity);
                     drop(snapshot);
                     assert_eq!(current_live_bytes(host), baseline);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_snapshot_growth_stops_at_the_remaining_aggregate_limit() {
+        const PAYLOAD: &[u8] = &[0x5a; 48 * 1024];
+        const PRIMARY_ATTEMPTED: u64 = 32 * 1024;
+        const PRIMARY_CONSUMED: u64 = 16 * 1024 + 1;
+        let length = PAYLOAD.len() as u64;
+        for remaining in [length, length + 4] {
+            let limits = ResourceLimits {
+                max_total_asset_bytes: PRIMARY_CONSUMED + remaining,
+                ..ResourceLimits::default()
+            };
+            for metadata in [
+                Some(AssetLength::Exact(length)),
+                Some(AssetLength::Hint(length)),
+                None,
+            ] {
+                with_store_root_body(limits.clone(), ImportOperationControl::default(), |host| {
+                    let baseline = current_live_bytes(host);
+                    admit_asset_bytes(
+                        host,
+                        ImportDimension::PrimaryBytes,
+                        PRIMARY_ATTEMPTED,
+                        limits.max_primary_asset_bytes,
+                        limits.max_total_asset_bytes,
+                    )
+                    .unwrap();
+                    charge_asset_consumed(host, ImportDimension::PrimaryBytes, PRIMARY_CONSUMED)
+                        .unwrap();
+
+                    let (first, rest) = PAYLOAD.split_at(1);
+                    let opened = OpenedAsset::new(
+                        AuthorityDomain::new(),
+                        AssetPath::new("sidecar.bin").unwrap(),
+                        Cursor::new(first).chain(Cursor::new(rest)),
+                        metadata,
+                    );
+                    let snapshot = read_opened_asset(
+                        host,
+                        OpenedAssetOwner::new(opened),
+                        ImportProgressPhase::AcquireDependency,
+                        ImportDimension::DependencyBytes,
+                        limits.max_dependency_asset_bytes,
+                        limits.max_total_asset_bytes,
+                    )
+                    .unwrap_or_else(|cause| panic!("{metadata:?}, {remaining} bytes: {cause:?}"));
+
+                    assert_eq!(&*snapshot, PAYLOAD);
+                    let exact = matches!(metadata, Some(AssetLength::Exact(_)));
+                    let expected_capacity = if exact { length } else { remaining };
+                    assert_eq!(snapshot.capacity_bytes(), expected_capacity);
+                    assert_eq!(current_live_bytes(host), baseline + expected_capacity);
+                    let total = host
+                        .dimension_state(ImportDimension::TotalAssetBytes)
+                        .unwrap();
+                    assert_eq!(total.consumed(), PRIMARY_CONSUMED + length);
+                    let expected_attempted = if exact {
+                        PRIMARY_CONSUMED + length
+                    } else {
+                        limits.max_total_asset_bytes
+                    };
+                    assert_eq!(total.attempted(), expected_attempted);
                 });
             }
         }
