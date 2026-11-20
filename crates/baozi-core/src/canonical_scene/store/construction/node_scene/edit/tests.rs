@@ -356,7 +356,7 @@ pub(super) fn publish_space_edit(
 ) -> PublishedEdit<super::transaction::SceneSpaceConversionEvidence> {
     let (mut operation, _, _) = direct_scene_edit_operation(input, OperationControl::default());
     let candidate = operation
-        .build_space(target, assumptions)
+        .build_space(target, assumptions, crate::LengthRounding::Allow)
         .unwrap()
         .expect("the fixture requests a changed space declaration or conversion");
     finish_edit(

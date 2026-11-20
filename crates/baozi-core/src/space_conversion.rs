@@ -103,6 +103,16 @@ pub enum ConventionValue {
     FrontFaceWinding(FrontFaceWinding),
 }
 
+/// Whether a unit conversion may round length components to their retained scalar width.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum LengthRounding {
+    /// Require each scaled component to represent the exact product with the resolved F64 ratio.
+    #[default]
+    Exact,
+    /// Accept finite rounding at the retained width, including in local positions and translations.
+    Allow,
+}
+
 /// Why the source facts could not define a conversion.
 #[derive(Debug, Error, Clone, Copy, PartialEq)]
 pub enum SourceSpaceError {
@@ -134,6 +144,9 @@ pub enum NumericConversionError {
 
     #[error("spatial conversion rounded a nonzero component to zero")]
     UnderflowToZero,
+
+    #[error("scaled length is inexact at its retained scalar width")]
+    RoundedLength,
 
     /// Zero-based source primitive and face whose nondegenerate geometry loses orientation.
     #[error(
@@ -194,6 +207,7 @@ pub(crate) struct SpaceConversion {
     source_axes: [usize; 3],
     negative: [bool; 3],
     unit_ratio: f64,
+    length_rounding: LengthRounding,
 }
 
 impl SpaceConversion {
@@ -300,7 +314,13 @@ impl SpaceConversion {
             source_axes,
             negative,
             unit_ratio,
+            length_rounding: LengthRounding::Allow,
         })
+    }
+
+    pub(crate) fn with_length_rounding(mut self, length_rounding: LengthRounding) -> Self {
+        self.length_rounding = length_rounding;
+        self
     }
 
     pub(crate) const fn source(&self) -> TargetSpace {
@@ -325,6 +345,10 @@ impl SpaceConversion {
 
     pub(crate) fn rescales_lengths(&self) -> bool {
         self.unit_ratio != 1.0
+    }
+
+    pub(crate) fn may_round_lengths(&self) -> bool {
+        self.rescales_lengths() && self.length_rounding == LengthRounding::Allow
     }
 
     /// Whether the numeric point map sQ differs from identity, independently of winding.
@@ -501,7 +525,10 @@ impl SpaceConversion {
         if !value.is_finite() {
             return Err(NumericConversionError::NonFiniteOutput);
         }
-        round_component(f64::from(value) * self.unit_ratio, value != 0.0)
+        let value = f64::from(value);
+        let scaled = round_component(value * self.unit_ratio, value != 0.0)?;
+        self.check_length_product(value, f64::from(scaled))?;
+        Ok(scaled)
     }
 
     /// Scales one Scene-unit distance at the retained F64 width.
@@ -513,7 +540,22 @@ impl SpaceConversion {
         if value != 0.0 && scaled == 0.0 {
             return Err(NumericConversionError::UnderflowToZero);
         }
+        self.check_length_product(value, scaled)?;
         Ok(scaled)
+    }
+
+    fn check_length_product(&self, value: f64, scaled: f64) -> Result<(), NumericConversionError> {
+        if self.length_rounding == LengthRounding::Exact && value != 0.0 && self.unit_ratio != 1.0 {
+            let (source, source_power) = binary_magnitude(value);
+            let (ratio, ratio_power) = binary_magnitude(self.unit_ratio);
+            let (result, result_power) = binary_magnitude(scaled);
+            if u128::from(source) * u128::from(ratio) != u128::from(result)
+                || source_power + ratio_power != result_power
+            {
+                return Err(NumericConversionError::RoundedLength);
+            }
+        }
+        Ok(())
     }
 
     /// Applies sQ at the retained F64 width, without projecting through F32.
@@ -657,6 +699,22 @@ impl SpaceConversion {
         )
         .map_err(|source| NumericConversionError::InvalidAuthoredTransform { source })
     }
+}
+
+// A finite, nonzero magnitude as an odd integer times a power of two. The product of
+// two significands fits in 106 bits even when its exponent is below the F64 range.
+fn binary_magnitude(value: f64) -> (u64, i32) {
+    const FRACTION_BITS: u32 = 52;
+    let bits = value.to_bits();
+    let exponent = ((bits >> FRACTION_BITS) & 0x7ff) as i32;
+    let fraction = bits & ((1 << FRACTION_BITS) - 1);
+    let (significand, power) = if exponent == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1 << FRACTION_BITS), exponent - 1075)
+    };
+    let zeros = significand.trailing_zeros();
+    (significand >> zeros, power + zeros as i32)
 }
 
 fn check_assumptions(source: &SceneSpace, assumed: TargetSpace) -> Result<(), SourceSpaceError> {

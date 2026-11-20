@@ -265,6 +265,7 @@ fn coordinate_conversion_requires_a_fresh_world_transform_table() -> Result<()> 
         SpaceConversionOptions {
             target: TargetSpace::STANDARD,
             source_assumptions: None,
+            ..Default::default()
         },
         PostProcessControl::default(),
     )?;

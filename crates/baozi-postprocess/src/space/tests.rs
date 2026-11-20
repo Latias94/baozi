@@ -33,6 +33,7 @@ fn options() -> SpaceConversionOptions {
         )
         .unwrap(),
         source_assumptions: Some(TargetSpace::STANDARD),
+        length_rounding: LengthRounding::Allow,
     }
 }
 

@@ -40,7 +40,7 @@ use crate::canonical_scene::store::typed_storage::edit::space_nodes::NodeSpacePl
 use crate::canonical_scene::store::typed_storage::edit::space_spatial::SpatialSpacePlanError;
 use crate::canonical_scene::store::typed_storage::{SceneTableChanges, SelectedSceneChanges};
 use crate::identity::{PrimitiveId, SceneGenerationId};
-use crate::space_conversion::{SourceSpaceError, TargetSpace};
+use crate::space_conversion::{LengthRounding, SourceSpaceError, TargetSpace};
 use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, StoreActionExecution, StoreBuiltOutput, StoreOutputExecution,
     StoreOutputOrigin, StoreOutputStorage, StoreOutputStorageBuildError,
@@ -340,6 +340,7 @@ where
         &'build mut self,
         target: TargetSpace,
         source_assumptions: Option<TargetSpace>,
+        length_rounding: LengthRounding,
     ) -> Result<Option<SceneSpaceEditCandidate>, SceneEditRejection<D>>
     where
         'scene: 'build,
@@ -354,8 +355,8 @@ where
             }
             space::check_capabilities(resolved, semantic)?;
             let source = &input.as_node_scene().tables;
-            let plan = SceneSpacePlan::try_new(source, resolved.conversion, semantic)
-                .map_err(map_space)?;
+            let conversion = resolved.conversion.with_length_rounding(length_rounding);
+            let plan = SceneSpacePlan::try_new(source, conversion, semantic).map_err(map_space)?;
             let changes = semantic.with_output_storage(|storage| {
                 super::graph::construct_space_edit(storage, &source.spatial.space, &plan)
             })?;
@@ -560,7 +561,7 @@ mod tests {
             .unwrap();
         assert!(
             transaction
-                .build_space(TargetSpace::STANDARD, None)
+                .build_space(TargetSpace::STANDARD, None, crate::LengthRounding::Allow)
                 .unwrap()
                 .is_none()
         );

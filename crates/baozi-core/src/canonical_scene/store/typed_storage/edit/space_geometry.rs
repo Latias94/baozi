@@ -680,8 +680,8 @@ fn qualify_rounded_faces<C: TypedStorageBuildControl>(
     conversion: SpaceConversion,
     control: &mut C,
 ) -> Result<(), GeometrySpacePlanError<C::Error>> {
-    // Signed axis permutations alone are exact at both retained widths.
-    if !conversion.rescales_lengths()
+    // Exact length writes and signed-axis permutations preserve the source geometry.
+    if !conversion.may_round_lengths()
         || primitive.face_count == 0
         || !matches!(
             primitive.topology,

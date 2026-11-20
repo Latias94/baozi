@@ -52,7 +52,9 @@ until publication, so a failure requires no Scene recovery or replacement value.
 Single-target triangulation/normal/tangent functions use this same engine. Polygon triangulation
 requires simple planar rings without holes and retains Corner/Face origins. Normal generation
 preserves authored normals by default. Whole-Scene coordinate and unit conversion remains a
-separate operation.
+separate operation. By default it requires scaled lengths to fit their retained scalar widths
+exactly. `LengthRounding::Allow` enables finite per-field rounding. Positions and node
+translations can then round independently and change world placement.
 
 ```rust
 use baozi_core::ValidatedScene;

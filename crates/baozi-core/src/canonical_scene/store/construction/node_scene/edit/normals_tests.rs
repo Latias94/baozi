@@ -313,7 +313,11 @@ fn retain_controlled_space(
     use crate::canonical_scene::store::construction::final_progress;
     let (mut operation, _, _) = direct_scene_edit_operation(input, control);
     before_build();
-    let built = operation.build_space(conversion.target(), Some(conversion.source()));
+    let built = operation.build_space(
+        conversion.target(),
+        Some(conversion.source()),
+        crate::LengthRounding::Allow,
+    );
     match built {
         Ok(Some(candidate)) => RetainedEdit {
             completed: operation

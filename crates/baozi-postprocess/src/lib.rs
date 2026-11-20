@@ -49,6 +49,7 @@ pub use report::{
 pub use triangulate::triangulate_primitive;
 pub use triangulation::PolygonError as TriangulationIssue;
 
+pub use baozi_core::LengthRounding;
 pub use normals::{ExistingNormals, NormalIssue, NormalMode, NormalOptions, generate_normals};
 pub use space::{
     SpaceConversionIssue, SpaceConversionOptions, SpaceConversionReport, convert_scene_space,

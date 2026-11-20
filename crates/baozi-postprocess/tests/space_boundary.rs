@@ -5,10 +5,10 @@ use baozi_core::{
     SceneSpaceField, SourceSpaceError, TargetSpace, ValidatedScene,
 };
 use baozi_postprocess::{
-    CancellationOrigin, ControlCause, NormalMode, NormalOptions, PostProcessCancellationToken,
-    PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessRunDisposition,
-    PostProcessRunError, SpaceConversionOptions, convert_scene_space, generate_normals,
-    triangulate_primitive,
+    CancellationOrigin, ControlCause, LengthRounding, NormalMode, NormalOptions,
+    PostProcessCancellationToken, PostProcessCause, PostProcessControl, PostProcessOperation,
+    PostProcessRunDisposition, PostProcessRunError, SpaceConversionOptions, convert_scene_space,
+    generate_normals, triangulate_primitive,
 };
 
 const QUAD: &[u8] = b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n\
@@ -29,6 +29,7 @@ fn options(target: TargetSpace) -> SpaceConversionOptions {
     SpaceConversionOptions {
         target,
         source_assumptions: Some(TargetSpace::STANDARD),
+        length_rounding: LengthRounding::Allow,
     }
 }
 
@@ -348,6 +349,7 @@ fn source_assumptions_cannot_override_known_scene_facts() {
         SpaceConversionOptions {
             target: TargetSpace::STANDARD,
             source_assumptions: Some(reflected_centimeters()),
+            length_rounding: LengthRounding::Allow,
         },
         PostProcessControl::default(),
     )

@@ -6,9 +6,9 @@ use baozi::{
     AssetPath, AttributeDomain, AttributeElement, Axis, FrontFaceWinding, Handedness, PrimitiveId,
     PrimitiveRef, SceneGenerationId, SceneLookupError, TargetSpace, TopologyKind, ValidatedScene,
     postprocess::{
-        CancellationOrigin, ControlCause, ExistingNormals, NormalMode, NormalOptions,
-        PostProcessBudgets, PostProcessCancellationToken, PostProcessCause, PostProcessControl,
-        PostProcessInvocationCause, PostProcessOutcome, PostProcessReport,
+        CancellationOrigin, ControlCause, ExistingNormals, LengthRounding, NormalMode,
+        NormalOptions, PostProcessBudgets, PostProcessCancellationToken, PostProcessCause,
+        PostProcessControl, PostProcessInvocationCause, PostProcessOutcome, PostProcessReport,
         PostProcessRunDisposition, PostProcessRunError, SpaceConversionOptions, StoreRuntimeError,
         TangentPolicy, TrianglePreparationOptions, convert_scene_space, generate_normals,
         prepare_triangles, triangle_vertices, triangulate_primitive,
@@ -173,6 +173,11 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
         let options = SpaceConversionOptions {
             target,
             source_assumptions: (policy & 8 == 0).then_some(TargetSpace::STANDARD),
+            length_rounding: if policy & 16 == 0 {
+                LengthRounding::Exact
+            } else {
+                LengthRounding::Allow
+            },
         };
         let result = convert_scene_space(&mut scene, options, control(cancelled));
         conversion = Some(finish_edit(&scene, result, before, cancelled, &[]));

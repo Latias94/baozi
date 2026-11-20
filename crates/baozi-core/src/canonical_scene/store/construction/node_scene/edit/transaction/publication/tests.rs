@@ -37,7 +37,11 @@ fn live_output_bytes(operation: &mut EditOperation<'_>) -> u64 {
 
 fn build_space(operation: &mut EditOperation<'_>) -> super::super::SceneSpaceEditCandidate {
     operation
-        .build_space(TargetSpace::STANDARD, Some(TargetSpace::STANDARD))
+        .build_space(
+            TargetSpace::STANDARD,
+            Some(TargetSpace::STANDARD),
+            crate::LengthRounding::Allow,
+        )
         .unwrap()
         .expect("the source declaration changes")
 }
@@ -272,7 +276,9 @@ fn space_resolution_observes_the_actual_mutable_source_and_unchanged_keeps_gener
 
     let (mut operation, _, _) =
         direct_scene_edit_operation(&mut input, OperationControl::default());
-    let candidate = operation.build_space(TargetSpace::STANDARD, None).unwrap();
+    let candidate = operation
+        .build_space(TargetSpace::STANDARD, None, crate::LengthRounding::Allow)
+        .unwrap();
     assert!(candidate.is_none());
     let completed = operation
         .finish_without_output(None, final_progress())
@@ -379,7 +385,11 @@ fn foreign_space_candidate_is_rejected_without_updating_either_actual_source() {
     .unwrap();
     // Scaling Position values stages real backing charged to the originating operation.
     let candidate = operation
-        .build_space(target, Some(TargetSpace::STANDARD))
+        .build_space(
+            target,
+            Some(TargetSpace::STANDARD),
+            crate::LengthRounding::Allow,
+        )
         .unwrap()
         .expect("unit conversion changes the source geometry");
     assert!(live_output_bytes(&mut operation) > baseline);
@@ -718,7 +728,11 @@ fn direct_edit_keeps_the_cumulative_preflight_and_actual_write_work_limit() {
                     Ok(())
                 })
                 .unwrap();
-            let result = operation.build_space(TargetSpace::STANDARD, Some(TargetSpace::STANDARD));
+            let result = operation.build_space(
+                TargetSpace::STANDARD,
+                Some(TargetSpace::STANDARD),
+                crate::LengthRounding::Allow,
+            );
             let failure_code = if maximum == total {
                 drop(result.expect("the exact actual Core work allowance must accept the edit"));
                 0x5343_1201

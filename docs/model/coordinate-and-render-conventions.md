@@ -130,8 +130,8 @@ and extrapolation declarations remain unchanged.
 Camera and light definitions carry complete intrinsic `LocalAxes`. With reference-to-node map
 `B = [right, up, -forward]`, conversion applies `B' = Q B`, preserving all 48 signed permutations
 and leaving the node hierarchy and attachments unchanged. Camera clipping distances and orthographic
-half-extents scale by `s`; point/spot ranges do likewise. FOV, aspect, cone angles, tint, and
-photometric intensity keep their bits. Projection ordering must remain valid after F32 rounding.
+half-extents scale by `s` at F64. Point/spot ranges scale at F32. FOV, aspect, cone angles, tint, and
+photometric intensity keep their bits. Projection ordering must remain valid in the retained values.
 
 Supplemental material thickness is a nonnegative Scene-unit length; a Displacement binding's
 strength is a signed Scene-unit length. Both scale by the positive unit ratio `s`, using a binary64
@@ -145,9 +145,14 @@ Texture bindings select a direct UV set index. Coordinate conversion preserves t
 UV transform; reads resolve the chosen Vertex or Corner stream explicitly. Generated spatial
 coordinate-source variants are absent from the current model.
 
-Numeric conversion of custom attributes without defined spatial semantics still returns a typed
-capability error. Winding-only conversion can retain otherwise unaffected spatial domains.
-These typed rejections preserve the original Scene. Unrepresentable numeric output identifies the
+Only defined spatial semantics are transformed. Custom values retain their scalar bits, and a
+winding reversal remaps their Corner tuples with the rest of the primitive.
+
+Length conversion defaults to `LengthRounding::Exact`. The product with the resolved F64 unit
+ratio must fit the component's retained width. `LengthRounding::Allow` accepts independent
+rounding, which can shift world placement when local positions and translations nearly cancel.
+A typed numeric rejection preserves the original Scene and identifies the
 skin correction, inverse-bind matrix, morph delta/tuple, animation channel/stream/key, camera/light
-definition, material, or binding before retained output admission. Winding-only and declaration-only
+definition, material, binding, node, or geometry field before retained output admission.
+Winding-only and declaration-only
 edits share deformation and animation storage.

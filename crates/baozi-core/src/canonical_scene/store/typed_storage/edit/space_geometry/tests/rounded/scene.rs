@@ -146,7 +146,10 @@ fn concave_polygon_conversion_preserves_the_authored_face_instead_of_auxiliary_f
     let generation = scene.generation();
     let target = conversion(Handedness::Right, 0.01, FrontFaceWinding::CounterClockwise).target();
     let mut operation = SceneEditTransaction::from_operation(&mut scene, fixture_operation());
-    let candidate = operation.build_space(target, None).unwrap().unwrap();
+    let candidate = operation
+        .build_space(target, None, crate::LengthRounding::Allow)
+        .unwrap()
+        .unwrap();
     let completion = operation.complete_space(candidate, progress()).unwrap();
     assert!(completion.evidence.is_some());
     assert_ne!(scene.generation(), generation);
@@ -195,7 +198,7 @@ fn rounded_destination_rejection_preserves_published_scene_generation_and_every_
     let facts = geometry_facts(scene.as_node_scene().read_geometry());
     let target = conversion(Handedness::Right, 0.01, FrontFaceWinding::CounterClockwise).target();
     let mut operation = SceneEditTransaction::from_operation(&mut scene, fixture_operation());
-    let error = match operation.build_space(target, None) {
+    let error = match operation.build_space(target, None, crate::LengthRounding::Allow) {
         Err(error) => error,
         _ => panic!("a reversed rounded triangle must not produce a publication candidate"),
     };
@@ -245,7 +248,10 @@ fn representable_conversion_keeps_declared_winding_face_normals_corners_and_rela
             let target = conversion(handedness, 0.01, winding).target();
             let mut operation =
                 SceneEditTransaction::from_operation(&mut scene, fixture_operation());
-            let candidate = operation.build_space(target, None).unwrap().unwrap();
+            let candidate = operation
+                .build_space(target, None, crate::LengthRounding::Allow)
+                .unwrap()
+                .unwrap();
             let completion = operation.complete_space(candidate, progress()).unwrap();
             assert!(completion.evidence.is_some());
             assert_ne!(scene.generation(), old_generation);
@@ -422,7 +428,7 @@ fn convert(scene: &mut ValidatedScene, conversion: SpaceConversion) {
     let generation = scene.generation();
     let mut operation = SceneEditTransaction::from_operation(scene, fixture_operation());
     let candidate = operation
-        .build_space(conversion.target(), None)
+        .build_space(conversion.target(), None, crate::LengthRounding::Allow)
         .unwrap()
         .unwrap();
     let completion = operation.complete_space(candidate, progress()).unwrap();
@@ -452,7 +458,7 @@ fn rounded_f64_triangle_rejects_reversal_and_retains_dense_and_sparse_scenes() {
         let space = scene.space();
         let facts = geometry_facts(scene.as_node_scene().read_geometry());
         let mut operation = SceneEditTransaction::from_operation(&mut scene, fixture_operation());
-        let error = match operation.build_space(cm.target(), None) {
+        let error = match operation.build_space(cm.target(), None, crate::LengthRounding::Allow) {
             Err(error) => error,
             _ => panic!("rounded F64 triangle reverses its winding, sparse={sparse}"),
         };
@@ -551,7 +557,7 @@ fn rounded_f32_polygon_rejects_new_adjacent_and_closing_edge_collapse() {
         let space = scene.space();
         let facts = geometry_facts(scene.as_node_scene().read_geometry());
         let mut operation = SceneEditTransaction::from_operation(&mut scene, fixture_operation());
-        let error = match operation.build_space(cm.target(), None) {
+        let error = match operation.build_space(cm.target(), None, crate::LengthRounding::Allow) {
             Err(error) => error,
             _ => panic!("rounded ring collapses edge {edge} despite retaining positive area"),
         };

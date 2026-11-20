@@ -6,7 +6,9 @@ use baozi::{
     Importer, Mat4, MaterialAssignment, MemoryAssetIo, MorphDeltaSemantic, Quat,
     SceneSnapshotLimits, SceneSpaceRef, SkinMatrixCorrection, SkinMatrixSpace, SkinMatrixSpaces,
     SpatialQueryLimits, TargetSpace, TopologyKind, UvOrigin, Vec3,
-    postprocess::{PostProcessControl, SpaceConversionOptions, convert_scene_space},
+    postprocess::{
+        LengthRounding, PostProcessControl, SpaceConversionOptions, convert_scene_space,
+    },
 };
 use baozi_asset_consumer::{
     ApplicationAsset, Channel, ChannelTarget, Clip, DrawBuffer, EvaluatedAsset, EvaluationError,
@@ -1273,6 +1275,7 @@ fn copied_pair() -> Result<(ApplicationAsset, ApplicationAsset)> {
                 FrontFaceWinding::CounterClockwise,
             )?,
             source_assumptions: None,
+            length_rounding: LengthRounding::Allow,
         },
         PostProcessControl::default(),
     )?;

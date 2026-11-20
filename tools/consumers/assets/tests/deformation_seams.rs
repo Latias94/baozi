@@ -9,10 +9,11 @@ use baozi::{
     SourceObjectKind, SourceObjectLocatorRef, SourceScopeSelectionOutcome,
     SourceScopeSelectionRequest, TargetSpace, TopologyKind, ValidatedScene,
     postprocess::{
-        GeometryFieldEffects, NormalMode, NormalOptions, NormalOrientation, PostProcessCause,
-        PostProcessControl, PostProcessInvocationCause, PostProcessOperation, PostProcessOutcome,
-        PostProcessRunError, SpaceConversionOptions, TangentPolicy, TrianglePreparationOptions,
-        convert_scene_space, generate_normals, list_vertices, prepare_triangles,
+        GeometryFieldEffects, LengthRounding, NormalMode, NormalOptions, NormalOrientation,
+        PostProcessCause, PostProcessControl, PostProcessInvocationCause, PostProcessOperation,
+        PostProcessOutcome, PostProcessRunError, SpaceConversionOptions, TangentPolicy,
+        TrianglePreparationOptions, convert_scene_space, generate_normals, list_vertices,
+        prepare_triangles,
     },
 };
 use baozi_asset_consumer::{
@@ -1009,6 +1010,7 @@ fn detached_bound_seams() -> Result<(ApplicationAsset, ApplicationAsset)> {
                 FrontFaceWinding::CounterClockwise,
             )?,
             source_assumptions: None,
+            length_rounding: LengthRounding::Allow,
         },
         PostProcessControl::default(),
     )?;

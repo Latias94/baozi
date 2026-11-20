@@ -1,9 +1,9 @@
 #![cfg(all(feature = "format-ply", feature = "postprocess"))]
 
 use baozi::postprocess::{
-    GeometryFieldEffects, PostProcessCause, PostProcessControl, PostProcessOperation,
-    PostProcessOutcome, PostProcessRunDisposition, PostProcessRunError, PrimitiveCorner,
-    PrimitiveFace, SpaceConversionOptions, convert_scene_space, list_vertices,
+    GeometryFieldEffects, LengthRounding, PostProcessCause, PostProcessControl,
+    PostProcessOperation, PostProcessOutcome, PostProcessRunDisposition, PostProcessRunError,
+    PrimitiveCorner, PrimitiveFace, SpaceConversionOptions, convert_scene_space, list_vertices,
     triangulate_primitive,
 };
 use baozi::{
@@ -489,6 +489,7 @@ fn ply_numeric_space_conversion_preserves_case_sensitive_custom_domains_types_an
         )
         .unwrap(),
         source_assumptions: Some(TargetSpace::STANDARD),
+        length_rounding: LengthRounding::Allow,
     };
     let report = convert_scene_space(&mut scene, options, PostProcessControl::default())
         .expect("numeric PLY conversion must preserve nonspatial custom fields");
@@ -683,6 +684,7 @@ fn gltf_numeric_space_conversion_preserves_case_sensitive_custom_vectors_and_int
         )
         .unwrap(),
         source_assumptions: None,
+        length_rounding: LengthRounding::Allow,
     };
     let report = convert_scene_space(&mut scene, options, PostProcessControl::default())
         .expect("numeric glTF conversion must preserve nonspatial custom fields");

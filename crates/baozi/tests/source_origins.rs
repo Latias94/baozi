@@ -420,6 +420,7 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
             )
             .unwrap(),
             source_assumptions: None,
+            ..Default::default()
         },
         PostProcessControl::default(),
     )

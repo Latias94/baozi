@@ -2429,6 +2429,7 @@ fn whole_scene_winding_and_reflection_before_preparation_keep_expected_frames() 
                     baozi_postprocess::SpaceConversionOptions {
                         target,
                         source_assumptions: None,
+                        ..Default::default()
                     },
                     PostProcessControl::default(),
                 )

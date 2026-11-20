@@ -5,7 +5,9 @@ use baozi::{
     Importer, MaterialAssignment, MemoryAssetIo, MipmapFilter, SamplerState, ShadingModel,
     TargetSpace, TexelFilter, TextureAddressMode, TextureBlendOperation, TextureChannel,
     TextureChannelSwizzle, TextureRole, TextureTransform, UvOrigin,
-    postprocess::{PostProcessControl, SpaceConversionOptions, convert_scene_space},
+    postprocess::{
+        LengthRounding, PostProcessControl, SpaceConversionOptions, convert_scene_space,
+    },
 };
 use baozi_asset_consumer::{
     ApplicationAsset, Options, Result, TangentBasis, TangentEncoding, UvExtractionError,
@@ -209,6 +211,7 @@ fn layered_materials_keep_all_bindings_and_authored_presence_after_conversion_an
                                 FrontFaceWinding::CounterClockwise,
                             )?,
                             source_assumptions: None,
+                            length_rounding: LengthRounding::Allow,
                         },
                         PostProcessControl::default(),
                     )?;

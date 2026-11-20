@@ -20,8 +20,8 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessRunError,
-    SpaceConversionIssue, SpaceConversionOptions, convert_scene_space,
+    LengthRounding, PostProcessCause, PostProcessControl, PostProcessOperation,
+    PostProcessRunError, SpaceConversionIssue, SpaceConversionOptions, convert_scene_space,
 };
 
 #[derive(Clone, Copy)]
@@ -236,6 +236,7 @@ fn reflection() -> SpaceConversionOptions {
         )
         .unwrap(),
         source_assumptions: None,
+        length_rounding: LengthRounding::Allow,
     }
 }
 
@@ -343,6 +344,7 @@ fn winding_only_conversion_preserves_custom_precision_and_does_not_flip_tangent_
         SpaceConversionOptions {
             target,
             source_assumptions: None,
+            length_rounding: LengthRounding::Allow,
         },
         PostProcessControl::default(),
     )

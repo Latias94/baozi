@@ -420,6 +420,7 @@ fn exercise_influence_sets(sets: usize) -> Result<()> {
                 FrontFaceWinding::CounterClockwise,
             )?,
             source_assumptions: None,
+            ..Default::default()
         },
         PostProcessControl::default(),
     )?;

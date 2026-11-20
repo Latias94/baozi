@@ -144,6 +144,7 @@ fn spatial_edits_share_unchanged_custom_fields_without_charging_their_count_or_n
             SpaceConversionOptions {
                 target,
                 source_assumptions: None,
+                ..Default::default()
             },
             PostProcessControl::default(),
         )

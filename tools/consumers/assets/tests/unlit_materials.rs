@@ -7,7 +7,8 @@ use baozi::{
     MaterialAssignment, OptionCompileLimits, ResourceLimitsOverlay, ScopeAbortCause, ShadingModel,
     SourceObjectKind, SourceScopeEntityKind, TextureRole, TextureTransform, ValidatedScene,
     postprocess::{
-        PostProcessControl, PostProcessRunDisposition, SpaceConversionOptions, convert_scene_space,
+        LengthRounding, PostProcessControl, PostProcessRunDisposition, SpaceConversionOptions,
+        convert_scene_space,
     },
 };
 use baozi_asset_consumer::{ApplicationAsset, NormalIntent, Options, Result, process};
@@ -200,6 +201,7 @@ fn optional_and_required_unlit_survive_conversion_and_source_owner_destruction()
                 SpaceConversionOptions {
                     target: Options::default().target,
                     source_assumptions: None,
+                    length_rounding: LengthRounding::Allow,
                 },
                 PostProcessControl::default(),
             )?;

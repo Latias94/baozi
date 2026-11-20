@@ -182,6 +182,6 @@ pub use scene_space::{
     UvOrigin,
 };
 pub use space_conversion::{
-    ConventionValue, NumericConversionError, SourceSpaceError, TargetSpace,
+    ConventionValue, LengthRounding, NumericConversionError, SourceSpaceError, TargetSpace,
 };
 pub use validation_control::SceneValidationLimits;

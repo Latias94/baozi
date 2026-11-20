@@ -4,8 +4,8 @@ use baozi::{
     AssetPath, AttributeElement, AttributeSemanticRef, Importer, MemoryAssetIo, MorphDeltaSemantic,
     TargetSpace, ValidatedScene,
     postprocess::{
-        ListVertex, PostProcessControl, SpaceConversionOptions, convert_scene_space,
-        triangle_vertices,
+        LengthRounding, ListVertex, PostProcessControl, SpaceConversionOptions,
+        convert_scene_space, triangle_vertices,
     },
 };
 use baozi_asset_consumer::{
@@ -320,6 +320,7 @@ fn upstream_corners_and_deformations_reconstruct_after_scene_drop() -> Result<()
             SpaceConversionOptions {
                 target: Options::default().target,
                 source_assumptions: None,
+                length_rounding: LengthRounding::Allow,
             },
             PostProcessControl::default(),
         )?;

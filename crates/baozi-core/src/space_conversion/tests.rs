@@ -159,6 +159,46 @@ fn scene_unit_length_is_independent_of_basis_and_keeps_zero_sign_and_numeric_fai
     );
 }
 
+#[test]
+fn exact_length_uses_the_actual_product_at_each_retained_width() {
+    let centimeters = SpaceConversion::try_new(
+        &scene(TargetSpace::STANDARD),
+        with_units(TargetSpace::STANDARD, 0.01),
+        None,
+    )
+    .unwrap()
+    .with_length_rounding(LengthRounding::Exact);
+    assert_eq!(centimeters.length(0.125), Ok(12.5));
+    assert_eq!(
+        centimeters.length(-1_572_864.0 - 0.25),
+        Err(NumericConversionError::RoundedLength)
+    );
+    assert_eq!(centimeters.length_f64(-1_572_864.25), Ok(-157_286_425.0));
+    assert_eq!(
+        centimeters.length_f64(0.1),
+        Err(NumericConversionError::RoundedLength)
+    );
+    assert_eq!(centimeters.length_f64(-0.0).unwrap().to_bits(), 1 << 63);
+
+    let half = SpaceConversion::try_new(
+        &scene(TargetSpace::STANDARD),
+        with_units(TargetSpace::STANDARD, 2.0),
+        None,
+    )
+    .unwrap()
+    .with_length_rounding(LengthRounding::Exact);
+    assert_eq!(half.length(f32::from_bits(2)), Ok(f32::from_bits(1)));
+    assert_eq!(half.length_f64(f64::from_bits(2)), Ok(f64::from_bits(1)));
+    assert_eq!(
+        half.length_f64(f64::from_bits(3)),
+        Err(NumericConversionError::RoundedLength)
+    );
+    assert_eq!(
+        half.length_f64(f64::from_bits(1)),
+        Err(NumericConversionError::UnderflowToZero)
+    );
+}
+
 fn bits(value: [f32; 3]) -> [u32; 3] {
     value.map(f32::to_bits)
 }

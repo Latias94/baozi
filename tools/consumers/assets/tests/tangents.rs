@@ -4,9 +4,9 @@ use baozi::{
     AssetPath, AttributeData, AttributeDomain, AttributeSemanticRef, Importer, TangentBasisRef,
     TangentEncodingRef,
     postprocess::{
-        GeometryFieldEffects, PostProcessControl, PostProcessOperation, PostProcessOutcome,
-        PostProcessRunDisposition, SpaceConversionOptions, TangentOptions, convert_scene_space,
-        generate_tangents,
+        GeometryFieldEffects, LengthRounding, PostProcessControl, PostProcessOperation,
+        PostProcessOutcome, PostProcessRunDisposition, SpaceConversionOptions, TangentOptions,
+        convert_scene_space, generate_tangents,
     },
 };
 use baozi_asset_consumer::{ApplicationAsset, Options, Result};
@@ -62,6 +62,7 @@ fn textured_box_generated_tangents_survive_reflection_and_scene_destruction() ->
         SpaceConversionOptions {
             target: Options::default().target,
             source_assumptions: None,
+            length_rounding: LengthRounding::Allow,
         },
         PostProcessControl::default(),
     )?;

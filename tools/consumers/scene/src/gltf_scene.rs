@@ -220,6 +220,7 @@ fn verify_space_conversion(scene: &mut ValidatedScene) {
         SpaceConversionOptions {
             target,
             source_assumptions: None,
+            ..Default::default()
         },
         PostProcessControl::default(),
     )

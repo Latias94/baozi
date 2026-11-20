@@ -34,9 +34,10 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    ExistingNormals, NormalOptions, PostProcessCause, PostProcessControl, PostProcessOperation,
-    PostProcessResourceEvidence, PostProcessRunDisposition, PostProcessRunError,
-    SpaceConversionIssue, SpaceConversionOptions, convert_scene_space, generate_normals,
+    ExistingNormals, LengthRounding, NormalOptions, PostProcessCause, PostProcessControl,
+    PostProcessOperation, PostProcessResourceEvidence, PostProcessRunDisposition,
+    PostProcessRunError, SpaceConversionIssue, SpaceConversionOptions, convert_scene_space,
+    generate_normals,
 };
 
 const FORMAT: &str = "dev.baozi.test.space-deformation-animation";
@@ -586,6 +587,7 @@ fn mixed_options(units: f64) -> SpaceConversionOptions {
         )
         .unwrap(),
         source_assumptions: None,
+        length_rounding: LengthRounding::Allow,
     }
 }
 
@@ -1272,6 +1274,7 @@ fn winding_only_shares_deformation_and_animation_storage_and_preserves_every_val
         )
         .unwrap(),
         source_assumptions: None,
+        length_rounding: LengthRounding::Allow,
     };
     let report = convert_scene_space(&mut input, options, PostProcessControl::default())
         .expect("winding-only conversion must admit correspondence over both shared owners");

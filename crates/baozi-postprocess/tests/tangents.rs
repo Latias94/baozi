@@ -788,6 +788,7 @@ fn reflection_transports_generated_tangents_using_their_own_sign_encoding() {
         SpaceConversionOptions {
             target,
             source_assumptions: Some(TargetSpace::STANDARD),
+            ..Default::default()
         },
         PostProcessControl::default(),
     )

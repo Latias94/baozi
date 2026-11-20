@@ -330,6 +330,7 @@ fn verify_spatial_conversion(scene: &mut baozi::ValidatedScene) {
         SpaceConversionOptions {
             target,
             source_assumptions: None,
+            ..Default::default()
         },
         PostProcessControl::default(),
     )

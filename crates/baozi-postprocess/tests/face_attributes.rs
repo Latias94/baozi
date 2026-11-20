@@ -18,9 +18,9 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    ExistingNormals, NormalOptions, PostProcessControl, SpaceConversionOptions, TangentOptions,
-    TangentPolicy, TrianglePreparationOptions, convert_scene_space, generate_tangents,
-    list_vertices, prepare_triangles, triangle_vertices,
+    ExistingNormals, LengthRounding, NormalOptions, PostProcessControl, SpaceConversionOptions,
+    TangentOptions, TangentPolicy, TrianglePreparationOptions, convert_scene_space,
+    generate_tangents, list_vertices, prepare_triangles, triangle_vertices,
 };
 
 const FORMAT: &str = "dev.baozi.test.face-attributes";
@@ -408,6 +408,7 @@ fn f64_colors_keep_literal_bits_through_selected_triangulation_and_numeric_space
                 )
                 .unwrap(),
                 source_assumptions: None,
+                length_rounding: LengthRounding::Allow,
             },
             PostProcessControl::default(),
         )
@@ -614,6 +615,7 @@ fn winding_edit_retains_custom_identity_and_face_sampling() {
             )
             .unwrap(),
             source_assumptions: None,
+            length_rounding: LengthRounding::Allow,
         },
         PostProcessControl::default(),
     )
@@ -654,6 +656,7 @@ fn reflection_transports_sparse_face_normals_without_normalizing_or_scaling_them
             )
             .unwrap(),
             source_assumptions: None,
+            length_rounding: LengthRounding::Allow,
         },
         PostProcessControl::default(),
     )

@@ -18,9 +18,9 @@ use baozi::{
     ImportOperationControl, ImportRequest, ImportRequestLayer, Importer, OptionCompileLimits,
     ResourceLimitsOverlay, TargetSpace,
     postprocess::{
-        NormalOrientation, PostProcessBudgets, PostProcessControl, PostProcessOutcome,
-        PostProcessReport, SpaceConversionOptions, TrianglePreparationOptions, convert_scene_space,
-        prepare_scene_triangles,
+        LengthRounding, NormalOrientation, PostProcessBudgets, PostProcessControl,
+        PostProcessOutcome, PostProcessReport, SpaceConversionOptions, TrianglePreparationOptions,
+        convert_scene_space, prepare_scene_triangles,
     },
 };
 use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
@@ -137,6 +137,7 @@ pub fn process(io: &dyn AssetIo, source: AssetPath, options: Options) -> Result<
         SpaceConversionOptions {
             target: options.target,
             source_assumptions: options.source_assumptions,
+            length_rounding: LengthRounding::Allow,
         },
         PostProcessControl::default(),
     )?;

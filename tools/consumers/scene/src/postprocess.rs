@@ -180,6 +180,7 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
         SpaceConversionOptions {
             target,
             source_assumptions: Some(TargetSpace::STANDARD),
+            ..Default::default()
         },
         PostProcessControl::default(),
     )

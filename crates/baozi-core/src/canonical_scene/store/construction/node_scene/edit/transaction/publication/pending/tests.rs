@@ -391,7 +391,11 @@ fn sparse_space_conversion_commits_or_restores_changed_rows_together() {
         });
         let (mut transaction, _, _) = direct_scene_edit_operation(&mut scene, control);
         let candidate = transaction
-            .build_space(target, Some(TargetSpace::STANDARD))
+            .build_space(
+                target,
+                Some(TargetSpace::STANDARD),
+                crate::LengthRounding::Allow,
+            )
             .unwrap()
             .unwrap();
         let work = completed_work(&mut transaction);

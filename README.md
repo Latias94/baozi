@@ -207,8 +207,10 @@ facts and actual assumptions after either Scene is dropped. Camera/light intrins
 with the basis while node hierarchy stays fixed; projection distances and light ranges scale with
 units, and photometric intensity stays unchanged. Supplemental material thickness and signed
 displacement strength scale by the positive unit ratio; unchanged image and text payloads remain
-shared. Present semantics the current operation cannot convert return typed capability errors and
-the original Scene. See the
+shared. By default, every scaled length must be representable at its retained precision.
+Set `length_rounding` to `LengthRounding::Allow` when per-field rounding is acceptable.
+An inexact length or an unsupported spatial semantic returns a typed error and preserves the
+original Scene. See the
 [coordinate contract](docs/model/coordinate-and-render-conventions.md) for the current boundary.
 
 After the required operations, `baozi::postprocess::triangle_vertices(primitive)` borrows one

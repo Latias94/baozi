@@ -5,7 +5,7 @@ use baozi::{
     Importer, MemoryAssetIo, MorphDeltaSemantic, SourceObjectKind, TangentBasisRef,
     TangentEncodingRef, TargetSpace, UvOrigin,
     postprocess::{
-        NormalOptions, PostProcessControl, SpaceConversionOptions, TangentPolicy,
+        LengthRounding, NormalOptions, PostProcessControl, SpaceConversionOptions, TangentPolicy,
         convert_scene_space,
     },
 };
@@ -544,6 +544,7 @@ fn authored_gltf_tangents_reflect_without_claiming_a_construction_algorithm() ->
         SpaceConversionOptions {
             target: Options::default().target,
             source_assumptions: None,
+            length_rounding: LengthRounding::Allow,
         },
         PostProcessControl::default(),
     )?;

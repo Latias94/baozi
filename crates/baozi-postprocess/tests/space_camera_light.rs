@@ -29,9 +29,9 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessResourceEvidence,
-    PostProcessRunDisposition, PostProcessRunError, SpaceConversionIssue, SpaceConversionOptions,
-    convert_scene_space,
+    LengthRounding, PostProcessCause, PostProcessControl, PostProcessOperation,
+    PostProcessResourceEvidence, PostProcessRunDisposition, PostProcessRunError,
+    SpaceConversionIssue, SpaceConversionOptions, convert_scene_space,
 };
 
 const FORMAT: &str = "dev.baozi.test.space-camera-light";
@@ -329,6 +329,7 @@ fn options(units: f64) -> SpaceConversionOptions {
         )
         .unwrap(),
         source_assumptions: None,
+        length_rounding: LengthRounding::Allow,
     }
 }
 

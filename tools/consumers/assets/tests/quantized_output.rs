@@ -936,6 +936,7 @@ fn coordinate_conversion_reuses_the_same_static_skin_and_morph_equations() -> Re
                     FrontFaceWinding::CounterClockwise,
                 )?,
                 source_assumptions: None,
+                ..Default::default()
             },
             PostProcessControl::default(),
         )?;

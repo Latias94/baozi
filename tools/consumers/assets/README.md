@@ -267,7 +267,8 @@ node's world origin locates a point/spot emitter, while the definition's intrins
 reference directions; glTF cameras and directional/spot lights use local -Z before conversion.
 Parent scale affects inherited position, but node scale does not rescale intensity, range, camera
 parameters, or cone angles. Explicit Scene unit conversion scales distances and ranges and converts
-intrinsic axes before extraction; emission and cone bits remain unchanged. These copied transforms
+intrinsic axes before extraction. The Assets workflow enables per-field length rounding for its
+chosen target units. Emission and cone bits remain unchanged. These copied transforms
 can retain scale/shear. A renderer that needs a rigid photometric frame must check it explicitly;
 the copier and position evaluator do not silently orthogonalize it.
 

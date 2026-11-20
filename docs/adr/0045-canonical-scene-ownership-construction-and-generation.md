@@ -261,8 +261,8 @@ operation or mutable transaction.
 
 `build_geometry` and `build_space` stage actual changed tables and complete evidence through short
 source, request, mapping and execution loans. They accept no separate Scene or operation.
-`build_space(target, source_assumptions)` resolves from that same stored source inside its
-output region before collection traversal, preflight and construction. Its resolved value remains
+`build_space(target, source_assumptions, length_rounding)` resolves from that same stored source
+inside its output region before collection traversal, preflight and construction. Its resolved value remains
 private to that short source borrow. No detached public `ResolvedSceneSpaceConversion`, duplicate
 pointer source check, `BoundSourceSeal` or separate `SceneSpacePlan.source` proof participates.
 Generation-qualified targets and actual geometry/domain relationships remain checked.

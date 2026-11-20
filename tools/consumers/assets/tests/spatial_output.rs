@@ -3,7 +3,9 @@ use std::sync::Arc;
 use baozi::{
     AssetPath, Axis, CameraProjection, FrontFaceWinding, Handedness, Importer, LightKindCategory,
     LocalAxes, MemoryAssetIo, SceneSpaceRef, SourceObjectKind, TargetSpace, UvOrigin,
-    postprocess::{PostProcessControl, SpaceConversionOptions, convert_scene_space},
+    postprocess::{
+        LengthRounding, PostProcessControl, SpaceConversionOptions, convert_scene_space,
+    },
 };
 use baozi_asset_consumer::{
     ApplicationAsset, EvaluationLimits, EvaluationRequest, FramePolicy, Result, SampleTime,
@@ -100,6 +102,7 @@ fn copy_document(
             SpaceConversionOptions {
                 target,
                 source_assumptions: None,
+                length_rounding: LengthRounding::Allow,
             },
             PostProcessControl::default(),
         )?;

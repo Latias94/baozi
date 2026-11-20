@@ -8,7 +8,7 @@ pub use baozi_core::__scene_integration::integration::SceneSpaceConversionIssue 
 pub use report::SpaceConversionReport;
 
 use baozi_core::__scene_integration::integration::SceneSpaceConversionEvidence;
-use baozi_core::{TargetSpace, ValidatedScene};
+use baozi_core::{LengthRounding, TargetSpace, ValidatedScene};
 
 use crate::operation::runtime::{EditInvocationError, final_progress, plan_runtime};
 use crate::scene_edit::{EditFailure, EditTerminal, finish_changed, finish_no_output};
@@ -22,6 +22,9 @@ pub struct SpaceConversionOptions {
     /// Explicit source facts used only where the Scene declares an unknown value. Conflicting
     /// known facts reject the operation. The report records which fields were actually filled.
     pub source_assumptions: Option<TargetSpace>,
+    /// Requires exact scaled lengths by default. Allow rounding explicitly when the application
+    /// accepts placement and shape changes caused by independently rounding stored components.
+    pub length_rounding: LengthRounding,
 }
 
 impl Default for SpaceConversionOptions {
@@ -29,6 +32,7 @@ impl Default for SpaceConversionOptions {
         Self {
             target: TargetSpace::STANDARD,
             source_assumptions: None,
+            length_rounding: LengthRounding::Exact,
         }
     }
 }
@@ -41,6 +45,8 @@ impl Default for SpaceConversionOptions {
 /// their direction and handedness, and triangle winding changes together with Corner attributes.
 /// Skin matrices use conjugation; morph deltas and animation values and cubic derivatives follow
 /// their Position, direction, scale, or quaternion semantics without normalization.
+/// Exact length conversion checks representability against the resolved F64 unit ratio. An inexact
+/// component returns a typed numeric error under the corresponding source field or entity.
 /// Unhandled present spatial semantics return a typed capability error before publication.
 /// This operation does not change UV origin, generate tangents, or infer missing source units.
 #[allow(
@@ -86,7 +92,11 @@ fn execute_conversion(
     };
     #[cfg(test)]
     crate::prepare::cleanup_tests::record(crate::prepare::cleanup_tests::Event::BuildStarted);
-    let candidate = match transaction.build_space(options.target, options.source_assumptions) {
+    let candidate = match transaction.build_space(
+        options.target,
+        options.source_assumptions,
+        options.length_rounding,
+    ) {
         Ok(Some(candidate)) => Ok(candidate),
         Ok(None) => return finish_no_output(transaction, None, invocation_error),
         Err(rejection) => Err(rejection),

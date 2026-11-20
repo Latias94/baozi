@@ -211,8 +211,19 @@ intermediates and one final F32 rounding; F64 values use F64 arithmetic directly
 permutation and copy/remap paths preserve admitted bits except the requested sign change.
 Non-finite output or a nonzero component underflowing to zero rejects the transaction.
 
-When changing units, conversion checks triangular faces against their actual rounded positions
-at either width. The F64 check compares scaled area vectors with an absolute error bound. An exact
+`SpaceConversionOptions` defaults to `LengthRounding::Exact`. Each converted length must hold
+the exact product of its source value and the resolved F64 unit ratio at its retained width.
+The existing domain checks report an inexact value with its source field or entity and preserve
+the input Scene. This applies to Position, authored translation, skin and animation translations,
+position morph deltas, and other converted lengths. The unit ratio and subsequent evaluation
+still use F64 arithmetic. Exact retained lengths preserve geometric orientation under the signed
+basis permutation and positive scale.
+
+`LengthRounding::Allow` accepts per-field rounding. Independently rounded positions and
+translations can move a placed mesh, especially when large terms cancel in world coordinates.
+Callers that only need a placed measurement can evaluate in source units and scale the result.
+When allowing rounding, conversion checks triangular faces against their rounded positions at
+either width. The F64 check compares scaled area vectors with an absolute error bound. An exact
 power-of-two rescale with a reversible component shift preserves orientation directly. A reversed,
 collapsed or unresolved nondegenerate triangle reports its primitive and face. F32 polygon rings
 also preserve their total area orientation and distinguish previously distinct adjacent endpoints,
