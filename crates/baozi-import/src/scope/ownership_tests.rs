@@ -127,7 +127,7 @@ fn geometry_binding_moves_original_scalar_and_triple_backings_into_the_published
                 let locator = SourceObjectLocator::indexed(SourceObjectKind::Primitive, 17);
                 let sources = [SourceIdentityAuthoring::new(
                     ResourceIdentityLocalId::new(0),
-                    &format,
+                    format,
                     &locator,
                 )];
                 let origins = [SourceOriginAuthoring::new(

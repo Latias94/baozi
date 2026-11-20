@@ -342,9 +342,9 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         self.primary.source()
     }
 
-    /// Returns the registered format identity selected for this parse invocation.
-    pub fn selected_format_id(&self) -> FormatId {
-        self.descriptor.id().clone()
+    /// Borrows the registered format identity selected for this parse invocation.
+    pub fn selected_format_id(&self) -> &'session FormatId {
+        self.descriptor.id()
     }
 
     pub const fn conformance_policy(&self) -> ConformancePolicy {
@@ -389,12 +389,6 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
             },
         )
     }
-    pub(crate) fn check_execution_running(&self) -> ParseResult<()> {
-        self.store_owner
-            .check_execution_running()
-            .map_err(|cause| latch_abort(self.terminal, cause.into_scope_abort_cause()))
-    }
-
     /// Builds through an exclusive attribute-row loan, consuming reached owned fields.
     ///
     /// Unvisited owners remain in the caller's rows on rejection. Destroy remaining parser
@@ -412,7 +406,9 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         input: SceneAuthoringBatch<'_, '_, '_, E>,
     ) -> ParseResult<()> {
         preflight_terminal(self.terminal)?;
-        self.check_execution_running()?;
+        self.store_owner
+            .check_execution_running()
+            .map_err(|cause| latch_abort(self.terminal, cause.into_scope_abort_cause()))?;
         self.complete_authoring(input)
     }
 
@@ -420,8 +416,6 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         &mut self,
         input: SceneAuthoringBatch<'_, '_, '_, E>,
     ) -> ParseResult<()> {
-        preflight_terminal(self.terminal)?;
-        self.check_execution_running()?;
         self.with_operation(|exec| {
             exec.resource_graph
                 .try_borrow_mut()
@@ -442,7 +436,6 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
                     },
                 )
             })?;
-        self.check_execution_running()?;
         self.store_owner
             .submit_scene(construction)
             .map_err(|cause| {

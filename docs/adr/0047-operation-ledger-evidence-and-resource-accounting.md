@@ -505,12 +505,12 @@ local cause.
 
 ### Closed Ordinal Dimension Rows
 
-The Import vocabulary contains 37 work dimensions, of which 10 also admit live bytes. Remove the unused
-canonical node/primitive/payload mirror rows and speculative archive/compressed/decompressed rows,
-along with their unused parser work classes. Canonical payload limits remain with real Core/output
-admission. The unread `max_include_depth` setting is removed; actual resource recursion uses its
-separate enforced graph-depth limit. Retired numerical names do not provide compatibility aliases
-or imply a guarantee for formats the library does not implement.
+The Import vocabulary contains 37 work dimensions, of which eight also admit live bytes. Data URI
+and canonical string bytes have independent counters. Their backing is admitted through scratch
+and canonical output, respectively. Remove the unused canonical node/primitive/payload mirror rows
+and speculative archive/compressed/decompressed rows, along with their unused parser work classes.
+Canonical payload limits remain with Core's output admission. Resource recursion uses the enforced
+graph-depth limit.
 
 Import and Postprocess supply their own closed dimension rows to the same numerical operation.
 `LedgerLimits<D>::new(live_limit, rows)` and

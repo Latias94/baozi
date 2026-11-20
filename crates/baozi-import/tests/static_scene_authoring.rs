@@ -316,7 +316,7 @@ impl Format for CustomImporter {
             let locator = SourceObjectLocator::indexed(SourceObjectKind::Primitive, 17);
             let sources = [SourceIdentityAuthoring::new(
                 ResourceIdentityLocalId::new(0),
-                &format,
+                format,
                 &locator,
             )];
             let origins = [SourceOriginAuthoring::new(

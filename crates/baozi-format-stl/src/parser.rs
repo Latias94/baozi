@@ -216,7 +216,7 @@ fn scene_from_one_mesh<'input>(
     let locator = SourceObjectLocator::indexed(SourceObjectKind::Mesh, mesh.source_ordinal);
     let source_identities = [SourceIdentityAuthoring::new(
         ResourceIdentityLocalId::new(0),
-        &format,
+        format,
         &locator,
     )];
     let source = SourceIdentityLocalId::new(0);
@@ -360,7 +360,7 @@ fn scene_from_parsed_meshes<'session>(
         let source_index = profile_index(context, index)?;
         context.push(
             &mut source_identities,
-            SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &format, locator),
+            SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), format, locator),
         )?;
         let source = SourceIdentityLocalId::new(source_index);
         for owner in [

@@ -233,7 +233,7 @@ impl ImportDimension {
                 limits.max_live_bytes,
             ),
             Self::TotalAssetBytes => counter(limits.max_total_asset_bytes),
-            Self::DataUriBytes => bytes(limits.max_data_uri_bytes),
+            Self::DataUriBytes => counter(limits.max_data_uri_bytes),
             Self::DiagnosticCount => DimensionPolicy::counter(
                 limits.max_attempted_diagnostics,
                 limits.max_diagnostics.min(limits.max_attempted_diagnostics),
@@ -273,7 +273,7 @@ impl ImportDimension {
             Self::InfluenceCells => counter(count(limits.max_influence_cells)),
             Self::MorphCells => counter(count(limits.max_morph_cells)),
             Self::AnimationCells => counter(count(limits.max_animation_cells)),
-            Self::CanonicalStringBytes => bytes(count(limits.max_canonical_string_bytes)),
+            Self::CanonicalStringBytes => counter(count(limits.max_canonical_string_bytes)),
             Self::CanonicalOutputBytes => bytes(limits.max_canonical_payload_bytes),
         }
     }
