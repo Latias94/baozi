@@ -441,51 +441,27 @@ impl Output<'_> {
         }
     }
 
-    pub(super) fn publish_rows(
-        &mut self,
-        corners: &[usize],
-        normal: [f64; 3],
-    ) -> Result<(), GeometryNumericIssue> {
-        let Some((&first, rest)) = corners.split_first() else {
-            return Ok(());
-        };
-        // Keep the first store before validation to preserve the numeric-error prefix.
+    /// Writes the normalizer's result at the selected width. Core qualifies the completed
+    /// buffer before retaining it as a Scene field.
+    pub(super) fn write_rows(&mut self, rows: &[usize], normal: [f64; 3]) {
         match self {
             Self::F32(values) => {
                 let normal = normal.map(|value| {
                     let value = value as f32;
                     if value == 0.0 { 0.0 } else { value }
                 });
-                values[first] = normal;
-                check_rounded(normal.map(f64::from), f64::from(f32::EPSILON))?;
-                for &corner in rest {
-                    values[corner] = normal;
+                for &row in rows {
+                    values[row] = normal;
                 }
             }
             Self::F64(values) => {
                 let normal = normal.map(|value| if value == 0.0 { 0.0 } else { value });
-                values[first] = normal;
-                check_rounded(normal, f64::EPSILON)?;
-                for &corner in rest {
-                    values[corner] = normal;
+                for &row in rows {
+                    values[row] = normal;
                 }
             }
         }
-        Ok(())
     }
-}
-
-fn check_rounded(rounded: [f64; 3], epsilon: f64) -> Result<(), GeometryNumericIssue> {
-    let length_squared = rounded[0].mul_add(
-        rounded[0],
-        rounded[1].mul_add(rounded[1], rounded[2] * rounded[2]),
-    );
-    if rounded.iter().any(|value| !value.is_finite())
-        || (length_squared - 1.0).abs() > 8.0 * epsilon
-    {
-        return Err(GeometryNumericIssue::InvalidOutput);
-    }
-    Ok(())
 }
 
 #[derive(Debug)]
@@ -656,24 +632,7 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                     workspace.face_crosses[face] = cross;
                 }
                 if let Some(normal) = face_normal {
-                    output.publish_rows(&[face], normal).map_err(|issue| {
-                        if mode == Mode::Smooth {
-                            let base = 3 * face;
-                            let corners = [base, base + 1, base + 2];
-                            let first = *corners
-                                .iter()
-                                .min_by_key(|&&corner| input.vertex(corner))
-                                .expect("a face has three corners");
-                            Error::SmoothNumerical {
-                                vertex: input.vertex(first),
-                                group: input.smoothing_groups.map(|groups| groups[face]),
-                                corner: first,
-                                issue,
-                            }
-                        } else {
-                            Error::Numerical { face, issue }
-                        }
-                    })?;
+                    output.write_rows(&[face], normal);
                 }
             }
             Ok(())
@@ -719,7 +678,7 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                 ))
             },
             |corner| workspace.face_crosses[corner / 3],
-            |rows, normal| output.publish_rows(rows, normal),
+            |rows, normal| output.write_rows(rows, normal),
             |_, cause| Err(cause),
             &mut control,
         )?;
@@ -738,7 +697,7 @@ pub(super) fn finish_smooth_buckets<E, K: Eq>(
     key_at: impl Fn(usize) -> K,
     location: impl Fn(usize) -> Option<(usize, Option<u32>, usize)>,
     cross_at: impl Fn(usize) -> Estimate3,
-    mut publish: impl FnMut(&[usize], [f64; 3]) -> Result<(), GeometryNumericIssue>,
+    mut write: impl FnMut(&[usize], [f64; 3]),
     mut reject: impl FnMut(usize, Error<E>) -> Result<bool, Error<E>>,
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<(), Error<E>> {
@@ -840,7 +799,8 @@ pub(super) fn finish_smooth_buckets<E, K: Eq>(
                 })?;
                 for chunk in order[start..end].chunks(output_action.chunk_len()) {
                     run_action(control, output_action, || {
-                        publish(chunk, normal).map_err(numeric_error)
+                        write(chunk, normal);
+                        Ok(())
                     })?;
                 }
                 Ok(())

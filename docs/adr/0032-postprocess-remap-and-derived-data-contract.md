@@ -430,8 +430,10 @@ reduction. Referenced-only collection changes numerical admissibility and is not
 Complete pre-projection source qualification remains in Core,
 because discarded source values cannot be recovered from the final retained attribute.
 Selector bounds, exact scaling, face/accumulation checks, normalization and output rounding remain
-at their actual use sites. NormalIssue has no NonFinitePosition variant: real nonfinite user input
-is rejected during authoring/import, before this operation can bind its positions.
+at their actual use sites. The normalizer owns numerical rejection. Flat, direct-vertex and grouped
+output writers convert its successful result to the selected width and canonicalize zero signs.
+Core qualifies the completed vector buffer when it adopts the field. Authoring and import reject
+nonfinite positions before the normal generator can borrow them.
 The F64 magnitude query uses the PositionMagnitude action. The qualified F32 source needs no
 whole-domain finite scan or associated charge. The manual normal kernel diagnostic uses the
 separate `bounded-normal-actions/v1` contract for kernel arithmetic and source accesses, including

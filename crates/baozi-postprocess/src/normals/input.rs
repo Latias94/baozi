@@ -183,12 +183,8 @@ impl GeneratedNormals {
         })
     }
 
-    pub(crate) fn publish_shared_row(
-        &mut self,
-        corner: usize,
-        normal: [f64; 3],
-    ) -> Result<(), crate::GeometryNumericIssue> {
-        self.normals.output().publish_rows(&[corner], normal)
+    pub(crate) fn write_shared_row(&mut self, corner: usize, normal: [f64; 3]) {
+        self.normals.output().write_rows(&[corner], normal);
     }
 
     pub(crate) const fn domain(&self) -> AttributeDomain {

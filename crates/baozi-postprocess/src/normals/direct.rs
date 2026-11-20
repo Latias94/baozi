@@ -203,14 +203,7 @@ pub(crate) fn generate_into<E>(
                 let corner = first as usize;
                 let group = input.smoothing_groups.map(|groups| groups[corner / 3]);
                 let normal = states.finish(vertex, group, corner)?;
-                output
-                    .publish_rows(&[vertex], normal)
-                    .map_err(|issue| Error::SmoothNumerical {
-                        vertex,
-                        group,
-                        corner,
-                        issue,
-                    })?;
+                output.write_rows(&[vertex], normal);
             }
             Ok(())
         })?;

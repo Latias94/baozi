@@ -776,7 +776,7 @@ impl<'scene> SharedNormals<'scene> {
                     .normals
                     .as_mut()
                     .expect("shared normal output")
-                    .publish_shared_row(corner, normal)
+                    .write_shared_row(corner, normal);
             })?
             .map(|(member, cause)| {
                 let target = members.values()[member].target;

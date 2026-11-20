@@ -314,7 +314,7 @@ impl SharedContributions {
     pub(crate) fn finish(
         self,
         operation: &mut ActiveRuntime<'_>,
-        mut publish: impl FnMut(usize, usize, [f64; 3]) -> Result<(), GeometryNumericIssue>,
+        mut write: impl FnMut(usize, usize, [f64; 3]),
     ) -> Result<Option<(usize, InputError)>, InputError> {
         let faces = self.faces.values();
         let mut control = |event| observe(operation, event);
@@ -345,13 +345,12 @@ impl SharedContributions {
                     if face.member >= before {
                         break;
                     }
-                    publish(
+                    write(
                         face.member,
                         3 * face.local_face as usize + corner % 3,
                         normal,
-                    )?;
+                    );
                 }
-                Ok(())
             },
             |corner, cause| {
                 // The first corner of the bucket belongs to its earliest selected member.
