@@ -4,7 +4,7 @@ use baozi::postprocess::{
     GeometryFieldEffects, LengthRounding, PostProcessCause, PostProcessControl,
     PostProcessOperation, PostProcessOutcome, PostProcessRunDisposition, PostProcessRunError,
     PrimitiveCorner, PrimitiveFace, SpaceConversionOptions, convert_scene_space, list_vertices,
-    triangulate_primitive,
+    prepare_scene_triangles, triangulate_primitive,
 };
 use baozi::{
     AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef, Axis, FrontFaceWinding,
@@ -84,6 +84,77 @@ const CORNER_UVS: [[f64; 2]; 8] = [
     [5.0, 4.0],
     [3.0, 2.0],
 ];
+
+#[test]
+fn nearly_collinear_convex_ply_ring_keeps_linear_preparation_after_rotation() {
+    use std::fmt::Write as _;
+
+    const REGULAR_CORNERS: usize = 4608;
+    let mut positions: Vec<_> = (0..REGULAR_CORNERS)
+        .map(|index| {
+            let (sin, cos) =
+                (std::f64::consts::TAU * index as f64 / REGULAR_CORNERS as f64).sin_cos();
+            [cos, sin]
+        })
+        .collect();
+    let edge = (positions[1][0] - positions[0][0]).hypot(positions[1][1] - positions[0][1]);
+    let radial = [
+        positions[0][0] + positions[1][0],
+        positions[0][1] + positions[1][1],
+    ];
+    positions.insert(
+        1,
+        radial.map(|value| value * (0.5 + 7.7e-13 / (edge * radial[0].hypot(radial[1])))),
+    );
+    let corners = positions.len();
+    let mut ply = format!(
+        "ply\nformat ascii 1.0\nelement vertex {corners}\nproperty double x\n\
+         property double y\nproperty double z\nelement face 1\n\
+         property list uint uint vertex_indices\nend_header\n"
+    );
+    for [x, y] in &positions {
+        writeln!(ply, "{x:.17e} {y:.17e} 0").unwrap();
+    }
+    let prefix = ply.len();
+    let importer = Importer::new().unwrap();
+    let mut work = [0; 2];
+    for (round, start) in [0, 1 + REGULAR_CORNERS / 8].into_iter().enumerate() {
+        ply.truncate(prefix);
+        write!(ply, "{corners}").unwrap();
+        for ordinal in 0..corners {
+            write!(ply, " {}", (ordinal + start) % corners).unwrap();
+        }
+        ply.push('\n');
+        let (mut scene, _) = importer
+            .read_bytes("convex-ring.ply", ply.as_bytes())
+            .unwrap()
+            .into_parts();
+        let report =
+            prepare_scene_triangles(&mut scene, Default::default(), Default::default()).unwrap();
+        let consumed = report.resources().consumed_work_actions();
+        assert!(consumed < 100_000, "{start}: {consumed} actions");
+        work[round] = consumed;
+        let PostProcessOutcome::Geometry(geometry) = report.outcome() else {
+            panic!("polygon preparation must publish a changed Scene");
+        };
+        let remap = geometry.remaps().next().unwrap();
+        let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+        let indices = primitive.indices().unwrap();
+        assert_eq!(primitive.face_count() as usize, corners - 2);
+        assert_eq!(indices.len(), 3 * (corners - 2));
+        let mut covered = vec![false; corners];
+        for (&vertex, &ordinal) in indices.iter().zip(remap.source_corner_origins()) {
+            assert_eq!(vertex as usize, (ordinal as usize + start) % corners);
+            covered[ordinal as usize] = true;
+        }
+        assert!(covered.into_iter().all(|used| used));
+        for triangle in indices.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(|vertex| positions[vertex as usize]);
+            assert!((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0.0);
+        }
+    }
+    assert_eq!(work[0], work[1]);
+}
 
 fn import_ply(second_face: &str) -> ImportReport {
     let bytes = format!("{PLY_PREFIX}{second_face}");

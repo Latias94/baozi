@@ -302,10 +302,14 @@ fn project<C>(
     control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
 ) -> Result<(), TriangulationError<C>> {
     let mut magnitude = 0.0_f64;
+    let mut origin = positions[0];
     for (index, point) in positions.iter().enumerate() {
         run_action(control, || {
             if !point[0].is_finite() || !point[1].is_finite() || !point[2].is_finite() {
                 return Err(PolygonError::NonFinite { corner: index }.into());
+            }
+            if *point < origin {
+                origin = *point;
             }
             magnitude = magnitude.max(point[0].abs().max(point[1].abs()).max(point[2].abs()));
             Ok(())
@@ -313,14 +317,15 @@ fn project<C>(
     }
 
     // A power-of-two prescale avoids overflowing opposite-sign extreme coordinates.
-    // Otherwise subtract first, preserving small representable offsets at large origins.
+    // Subtract the lexicographic minimum first to preserve small offsets and give
+    // cyclic rotations the same projection.
     let (prescale, origin) = run_action(control, || {
         let prescale = if magnitude > f64::MAX / 4.0 {
             0.25
         } else {
             1.0
         };
-        Ok((prescale, positions[0].map(|value| value * prescale)))
+        Ok((prescale, origin.map(|value| value * prescale)))
     })?;
     let mut extent = 0.0_f64;
     let count = positions.len();
@@ -351,7 +356,7 @@ fn project<C>(
         run_action(control, || {
             corner.point = corner.point.map(|value| value / extent);
             let length = dot3(corner.point, corner.point);
-            if length > longest {
+            if length > longest || length == longest && corner.point < baseline {
                 longest = length;
                 baseline = corner.point;
             }
@@ -366,7 +371,7 @@ fn project<C>(
         run_action(control, || {
             let candidate = cross3(baseline, corner.point);
             let area = dot3(candidate, candidate);
-            if area > widest {
+            if area > widest || area == widest && candidate < normal {
                 widest = area;
                 normal = candidate;
             }
@@ -405,6 +410,7 @@ fn convex_area<C>(
     scratch: &[CornerScratch],
     control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
 ) -> Result<Option<f64>, TriangulationError<C>> {
+    const FAN_TURN_LIMIT: f64 = DETERMINANT_TOLERANCE + 64.0 * f64::EPSILON;
     let mut area = AreaSum::default();
     let mut winding = 0.0;
     let mut wraps = 0_usize;
@@ -417,7 +423,7 @@ fn convex_area<C>(
             if index == 0 {
                 winding = turn.signum();
             }
-            if winding * turn <= 2.0 * DETERMINANT_TOLERANCE {
+            if winding * turn <= FAN_TURN_LIMIT {
                 return Ok(false);
             }
             // After reflecting clockwise rings, every turn advances by less than pi.
@@ -440,9 +446,9 @@ fn convex_area<C>(
         // chain increase then decrease, so all other corners lie on the same side.
         // The least absolute determinant among triples of a convex ring occurs on
         // adjacent turns, by applying the same distance argument to chords. The
-        // doubled turn threshold leaves room for orient's <32-epsilon error in the
-        // [-1, 1] projection and also separates all corners by more than the distance
-        // tolerance. Stars wind more than once and reach the general ring checks.
+        // turn threshold allows two orientation errors of 32 epsilon each in [-1, 1]
+        // and separates all corners by more than the distance tolerance. Stars wind
+        // more than once and reach the general ring checks.
         let area = area.total();
         Ok(
             (wraps == 1 && winding * area > DETERMINANT_TOLERANCE * scratch.len() as f64)
