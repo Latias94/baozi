@@ -211,7 +211,7 @@ fn relation_error(
 }
 
 #[test]
-fn empty_deformation_has_no_backing_or_measurement_scratch() {
+fn empty_deformation_has_no_backing() {
     let geometry = geometry(GeometryAuthoringBatch::empty());
     let limits = SceneValidationLimits::default();
     let mut control = TestControl::default();
@@ -224,12 +224,9 @@ fn empty_deformation_has_no_backing_or_measurement_scratch() {
     )
     .unwrap();
     assert_eq!(construction.semantic_cell_count(), 0);
-    assert_eq!(control.reserves, 0);
-    assert_eq!(control.resizes, 0);
     let (storage, backing_bytes) = construction.build(&mut WriteControl::default()).unwrap();
     assert!(storage.skins.is_empty());
     assert_eq!(backing_bytes, 0);
-    assert_eq!(control.live.get(), 0);
 }
 
 #[test]
@@ -303,10 +300,6 @@ fn skin_writes_preserve_matrix_bits_corrections_and_actual_backing() {
                 + storage.inverse_bind_matrices.capacity() * std::mem::size_of::<Mat4>()
                 + storage.names.capacity()) as u64
         );
-
-        drop(storage);
-        assert_eq!(control.live.get(), 0);
-        assert_eq!(control.current_bytes.get(), 0);
     }
 }
 
@@ -333,15 +326,12 @@ fn zero_measurement_scratch_does_not_qualify_matrix_scalars() {
         &mut control,
     )
     .expect("measurement only needs descriptor lengths and optional-field presence");
-    assert_eq!(control.reserves, 0);
-    assert_eq!(control.resizes, 0);
     assert!(matches!(
         construction.build(&mut WriteControl::default()),
         Err(DeformationStorageBuildError::Semantic(
             DeformationAuthoringSemanticError::NonFiniteInverseBind { skin: 0, joint: 0 }
         ))
     ));
-    assert_eq!(control.live.get(), 0);
 }
 
 #[test]
@@ -611,8 +601,6 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
         DeformationConstruction::measure(input, &geometry, 1, limits, &mut baseline).unwrap();
     assert_eq!(construction.entity_count(), 15);
     assert_eq!(construction.semantic_cell_count(), 3);
-    assert_eq!(baseline.reserves, 0);
-    assert_eq!(baseline.resizes, 0);
     let mut writer = WriteControl::default();
     let (storage, _) = construction.build(&mut writer).unwrap();
     assert_eq!(storage.morph_targets.len(), 3);
@@ -650,8 +638,6 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
             ))
         ));
         assert_eq!(control.work, allowed_work);
-        assert_eq!(control.live.get(), 0);
-        assert_eq!(control.current_bytes.get(), 0);
     }
     for poll in 1..=baseline.polls {
         let mut control = TestControl {
@@ -664,8 +650,6 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
                 TestControlError::Cancelled
             ))
         ));
-        assert_eq!(control.live.get(), 0);
-        assert_eq!(control.current_bytes.get(), 0);
     }
     for prefix in 0..writer.completed {
         for unwind in [false, true] {

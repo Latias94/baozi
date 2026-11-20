@@ -9,6 +9,7 @@ use baozi_operation::{
 
 use crate::SceneValidationLimits;
 use crate::animation::AnimationTimeDomain;
+use crate::canonical_scene::store::construction::node_scene::node_spatial::retain_nodes;
 use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneConstructionRejection, SceneConstructionRejection,
 };
@@ -16,15 +17,15 @@ use crate::canonical_scene::store::construction::{SceneConstructionPhase, SceneC
 use crate::canonical_scene::store::production::control::ScopedAuthoringControl;
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AnimationClipAuthoring, AppearanceAuthoringBatch, AuthoringRange,
-    ImageAuthoring, NodeAuthoringBatch, NodeAuthoringFailure, NodeAuthoringSemanticError,
-    NodeLocalId, Presence,
+    ImageAuthoring, NodeAuthoringBatch, NodeLocalId, Presence,
 };
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
 use crate::canonical_scene::store::typed_storage::appearance::construction::AppearanceConstruction;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     Dimension, FixtureOperation, fixture_operation_with_control,
 };
-use crate::canonical_scene::store::typed_storage::node::build::measure_nodes;
+use crate::canonical_scene::store::typed_storage::spatial::SpatialStorage;
+use crate::{SceneSpace, SceneValidationError};
 
 /// Request cancellation immediately after a designated successful real checkpoint.
 #[derive(Clone)]
@@ -163,7 +164,7 @@ fn descriptor_cancellation_uses_the_original_operation_prefix_without_scratch() 
 }
 
 #[test]
-fn node_periodic_cancellation_releases_real_scratch_at_the_shared_prefix() {
+fn node_periodic_cancellation_releases_pending_rows_at_the_shared_prefix() {
     let count = (MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS / 2) as u32;
     let nodes: Vec<_> = (0..count)
         .map(|local| {
@@ -177,7 +178,7 @@ fn node_periodic_cancellation_releases_real_scratch_at_the_shared_prefix() {
     let roots = [NodeLocalId::new(count - 1)];
     let signal = CancelAfterPoll::new();
     let mut consumed = 0;
-    // Root presence and N descriptors precede the scratch admission checkpoint.
+    // Root presence and N descriptors precede the node writer's admission checkpoint.
     let descriptor_work = 1 + u64::from(count);
     let expected = descriptor_work + MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64;
     let allocations = allocation_counter::measure(|| {
@@ -186,19 +187,23 @@ fn node_periodic_cancellation_releases_real_scratch_at_the_shared_prefix() {
         );
         let rejection = operation
             .with_output_execution::<(), SceneConstructionRejection<Dimension>>(|execution| {
-                // The scratch checkpoint requests cancellation after descriptors complete.
-                // Initialization and graph checks then use the same bounded action debt.
-                signal.arm_after_polls(2);
-                let result = measure_nodes(
-                    NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-                    SceneValidationLimits::default(),
-                    &mut ScopedAuthoringControl::new(execution),
-                );
+                // Request cancellation at the output checkpoint, before any row is written.
+                signal.arm_after_polls(3);
+                let result = execution.with_output_storage(|storage| {
+                    retain_nodes(
+                        storage,
+                        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+                        &SpatialStorage {
+                            space: SceneSpace::UNKNOWN,
+                            cameras: Vec::new(),
+                            lights: Vec::new(),
+                        },
+                        SceneValidationLimits::default(),
+                    )
+                    .map_err(SceneConstructionRejection::from)
+                });
                 consumed = execution.consumed_work().unwrap();
-                result
-                    .map(drop)
-                    .map_err(NodeSceneConstructionRejection::NodeAuthoring)
-                    .map_err(Into::into)
+                result.map(drop)
             })
             .unwrap_err();
         assert!(matches!(
@@ -216,7 +221,13 @@ fn node_periodic_cancellation_releases_real_scratch_at_the_shared_prefix() {
 
 #[test]
 fn completed_node_semantic_error_precedes_unobserved_cancellation_but_not_a_due_runtime_failure() {
-    for count in [254, 255, 256] {
+    let batch = MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
+    let spatial = SpatialStorage {
+        space: SceneSpace::UNKNOWN,
+        cameras: Vec::new(),
+        lights: Vec::new(),
+    };
+    for count in [batch - 2, batch - 1] {
         let nodes = vec![super::trs(Presence::Absent); count];
         let roots = [NodeLocalId::new(count as u32)];
         let signal = CancelAfterPoll::new();
@@ -226,45 +237,34 @@ fn completed_node_semantic_error_precedes_unobserved_cancellation_but_not_a_due_
         let mut consumed = 0;
         let rejection = operation
             .with_output_execution::<(), SceneConstructionRejection<Dimension>>(|execution| {
-                signal.arm_after_polls(2);
-                let result = measure_nodes(
-                    NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-                    SceneValidationLimits::default(),
-                    &mut ScopedAuthoringControl::new(execution),
-                );
-                if count < 256 {
-                    assert!(matches!(
-                        &result,
-                        Err(NodeAuthoringFailure::Semantic(
-                            NodeAuthoringSemanticError::RootOutOfRange { root_index: 0, root, node_count }
-                        )) if *root == count as u32 && *node_count == count
-                    ));
-                } else {
-                    assert!(matches!(
-                        &result,
-                        Err(NodeAuthoringFailure::Control(StoreRuntimeError::Control(
-                            ControlCause::Cancelled { .. }
-                        )))
-                    ));
-                }
+                signal.arm_after_polls(3);
+                let result = execution.with_output_storage(|storage| {
+                    retain_nodes(
+                        storage,
+                        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+                        &spatial,
+                        SceneValidationLimits::default(),
+                    )
+                    .map_err(SceneConstructionRejection::from)
+                });
                 consumed = execution.consumed_work().unwrap();
-                result
-                    .map(drop)
-                    .map_err(NodeSceneConstructionRejection::NodeAuthoring)
-                    .map_err(Into::into)
+                result.map(drop)
             })
             .unwrap_err();
         assert!(signal.is_requested());
-        assert_eq!(rejection.control_cause().is_some(), count == 256);
-        assert_eq!(rejection.scene_validation_error().is_some(), count < 256);
-        // Measurement reads root presence and every node descriptor before scratch admission.
-        // When admission succeeds, N VisitState initializations precede the invalid root read.
-        let descriptor_work = 1 + count as u64;
-        let expected = if count < 256 {
-            descriptor_work + count as u64 + 1
+        if count + 1 < batch {
+            assert!(matches!(
+                rejection.scene_validation_error(),
+                Some(SceneValidationError::RootOutOfRange { root_index: 0, root, node_count })
+                    if root == count as u32 && node_count == count
+            ));
         } else {
-            descriptor_work
-        };
+            assert!(matches!(
+                rejection.control_cause(),
+                Some(ControlCause::Cancelled { .. })
+            ));
+        }
+        let expected = (1 + count + batch) as u64;
         assert_eq!(consumed, expected);
         finish_cancelled(operation, rejection.stable_code(), expected);
     }

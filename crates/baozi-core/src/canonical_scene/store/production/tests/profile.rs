@@ -32,7 +32,6 @@ struct MeasureControl {
 
 impl CanonicalAuthoringControl for MeasureControl {
     type Error = Interrupted;
-    type Reservation = ();
 
     fn poll(&mut self) -> Result<(), Self::Error> {
         self.polls += 1;
@@ -50,18 +49,6 @@ impl CanonicalAuthoringControl for MeasureControl {
         let result = action();
         self.completed += 1;
         Ok(result)
-    }
-
-    fn reserve_scratch(&mut self, _: u64) -> Result<(), Self::Error> {
-        panic!("descriptor measurement must not reserve scratch")
-    }
-
-    fn validate_scratch(&mut self, _: &()) -> Result<(), Self::Error> {
-        panic!("descriptor measurement has no scratch reservation")
-    }
-
-    fn resize_scratch(&mut self, _: &mut (), _: u64) -> Result<(), Self::Error> {
-        panic!("descriptor measurement must not resize scratch")
     }
 }
 

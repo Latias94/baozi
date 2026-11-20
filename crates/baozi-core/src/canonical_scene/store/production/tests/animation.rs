@@ -50,9 +50,6 @@ fn descriptor_measurement_borrows_lengths_without_semantic_prepass_or_scratch() 
     });
     assert_eq!(allocations.count_total, 0);
     assert_eq!(control.work, 2);
-    assert_eq!(control.reserves, 0);
-    assert_eq!(control.resizes, 0);
-    assert_eq!(control.live.get(), 0);
 }
 
 #[test]
@@ -125,8 +122,6 @@ fn f64_times_cubic_pools_and_capacity_metrics_obey_exact_limits() {
                     if limit == expected_limit && actual == expected_actual && maximum + 1 == actual
             )
         );
-        assert_eq!(control.reserves, 0);
-        assert_eq!(control.live.get(), 0);
     }
 }
 
@@ -182,8 +177,6 @@ fn descriptor_denial_leaves_no_live_allocation_or_reservation() {
         ));
     });
     assert_eq!(control.work, 1);
-    assert_eq!(control.reserves, 0);
-    assert_eq!(control.live.get(), 0);
     assert_eq!(allocations.count_current, 0);
     assert_eq!(allocations.count_total, 0);
 }

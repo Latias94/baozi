@@ -81,7 +81,6 @@ fn multiple_node_placements_are_preserved_for_each_actual_spatial_object() {
     assert_eq!(spatial.edge_count(), 0);
     assert_eq!(spatial.reference_count(), 0);
     assert_eq!(spatial.semantic_cell_count(), 8 + 9 + 10);
-    assert_eq!(control.reserves, 0);
     let spatial = spatial
         .build(&mut control)
         .expect("spatial definitions must build")
@@ -100,7 +99,6 @@ fn multiple_node_placements_are_preserved_for_each_actual_spatial_object() {
         .build(&spatial, &mut control)
         .expect("all camera and light references address actual definitions")
         .0;
-    assert_eq!(control.live.get(), 0);
     assert_eq!(spatial.cameras, cameras);
     assert_eq!(spatial.lights, lights);
     for row in &actual.nodes[1..] {
@@ -129,7 +127,7 @@ fn multiple_node_placements_are_preserved_for_each_actual_spatial_object() {
 }
 
 #[test]
-fn spatial_measurement_preserves_the_full_later_node_graph_scratch_allowance() {
+fn spatial_and_node_writers_admit_zero_temporary_bytes() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [node(
         Presence::Absent,
@@ -138,19 +136,6 @@ fn spatial_measurement_preserves_the_full_later_node_graph_scratch_allowance() {
     )];
     let cameras = [camera()];
     let defaults = SceneValidationLimits::default();
-    let mut baseline_control = TestControl::default();
-    measure_node_shape(
-        Presence::Present(&roots),
-        &nodes,
-        defaults,
-        &mut baseline_control,
-    )
-    .expect("the real graph scratch peak must be measurable");
-    let node_peak = baseline_control.peak_bytes();
-    assert!(node_peak > 0);
-    assert_eq!(baseline_control.live.get(), 0);
-    assert_eq!(baseline_control.current_bytes.get(), 0);
-
     let mut control = TestControl::default();
     let spatial = SpatialConstruction::measure(
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &cameras, &[]),
@@ -158,33 +143,24 @@ fn spatial_measurement_preserves_the_full_later_node_graph_scratch_allowance() {
         &mut control,
     )
     .expect("spatial descriptors need no placement scratch or zero-byte reservation");
-    assert_eq!(control.reserves, 0);
-    assert_eq!(control.resizes, 0);
-    assert_eq!(control.live.get(), 0);
     let node_limits = remaining_limits_after(
         spatial_metrics(&spatial),
-        defaults.with_max_scratch_bytes(node_peak),
+        defaults.with_max_scratch_bytes(0),
     )
     .expect("spatial numeric facts fit the shared Scene limits");
-    assert_eq!(node_limits.max_scratch_bytes(), node_peak);
+    assert_eq!(node_limits.max_scratch_bytes(), 0);
     let spatial = spatial
         .build(&mut control)
         .expect("actual camera storage must build")
         .0;
-    assert_eq!(control.reserves, 0);
     let construction =
         measure_node_shape(Presence::Present(&roots), &nodes, node_limits, &mut control)
-            .expect("the full original scratch allowance must remain available to the graph");
-    assert_eq!(control.peak_bytes(), node_peak);
-    assert_eq!(control.live.get(), 0);
-    assert_eq!(control.current_bytes.get(), 0);
+            .expect("nodes need no graph scratch");
     let actual = construction
         .build(&spatial, &mut control)
         .expect("the measured camera placement must build against actual definitions")
         .0;
     assert_eq!(actual.nodes[1].camera, Some(0));
-    assert_eq!(control.live.get(), 0);
-    assert_eq!(control.current_bytes.get(), 0);
 }
 
 #[test]
@@ -227,7 +203,6 @@ fn orphan_camera_is_rejected_after_actual_tables_are_built() {
         Err(SpatialRelationError::OrphanCamera { camera: 1 })
     ));
     assert_eq!(camera_placements, [1, 0]);
-    assert_eq!(control.live.get(), 0);
 }
 
 #[test]
@@ -271,7 +246,6 @@ fn orphan_light_is_rejected_after_actual_tables_are_built() {
         Err(SpatialRelationError::OrphanLight { light: 1 })
     ));
     assert_eq!(light_placements, [1, 0]);
-    assert_eq!(control.live.get(), 0);
 }
 
 #[test]
@@ -313,7 +287,6 @@ fn out_of_range_camera_attachment_keeps_the_original_node_coordinate() {
     });
     assert_eq!(allocations.count_current, 0);
     assert_eq!(allocations.bytes_current, 0);
-    assert_eq!(control.live.get(), 0);
 }
 
 #[test]
@@ -359,5 +332,4 @@ fn out_of_range_light_attachment_keeps_the_original_node_coordinate() {
     });
     assert_eq!(allocations.count_current, 0);
     assert_eq!(allocations.bytes_current, 0);
-    assert_eq!(control.live.get(), 0);
 }

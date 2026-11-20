@@ -399,8 +399,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         .expect("spatial definitions are measurable without node placement input");
     let node_batch = measure_node_shape(Presence::Present(&roots), &nodes, defaults, &mut control)
         .expect("node descriptors and forest are measurable independently");
-    assert_eq!(control.live.get(), 0);
-    assert_eq!(control.current_bytes.get(), 0);
     assert_eq!(spatial_batch.edge_count(), 0);
     assert_eq!(spatial_batch.reference_count(), 0);
     assert_eq!(spatial_batch.semantic_cell_count(), 8 + 9 + 9);
@@ -588,6 +586,4 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
 
     drop(deformation);
     drop(geometry_owner);
-    assert_eq!(control.live.get(), 0);
-    assert_eq!(control.current_bytes.get(), 0);
 }

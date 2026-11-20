@@ -216,11 +216,11 @@ defines concrete forwarding functions once; Core still owns domain order, direct
 and table state, Validate, relation failure recovery and candidate construction. These hidden
 head/tail calls run inside the same pending-root callback. Their intermediate values, including
 geometry directory and primitive captures, stay contained until the complete value returns.
-Node graph scratch is released inside the node domain, before later domains use final addresses.
-Its real capacity is checked against the original scratch allowance at that use, as is central
-relation scratch. Domain output metrics have no cumulative scratch-byte contribution: all seven
-former getters returned zero after their local scratch ended. Aggregate entity, edge, reference
-and payload-cell limits therefore leave the scratch allowance unchanged.
+The node writer checks roots, cycles and depth in the final reserved node rows before publishing
+their child ranges. It accumulates child counts during that traversal and writes validated roots
+directly to the final child table. Central relation scratch uses the original scratch allowance.
+Aggregate entity, edge, reference and payload-cell limits leave that allowance available for
+the stages that actually allocate temporary storage.
 Keeping these concrete forwards prevents format-local instantiation of unrelated node/deformation/profile
 algorithms.
 
@@ -934,13 +934,11 @@ acceptance.
 
 Fresh construction assigns each authored local node its final public index and stored row
 `local + 1`; row zero stays synthetic. Root and child order remain explicit graph semantics,
-independent of node enumeration. One bounded temporary VisitState vector checks arbitrary
-parent graphs, explicit roots, cycles and depth, then drops before final node construction.
-Final rows own child ranges, and the final adjacency vector receives roots and ordinal-addressed
-children directly. The retained BFS permutation, inverse map, child-range scratch and temporary
-ordered-child table are removed. Geometry, skin, animation and profile check the actual final
-node domain and use the same checked local-to-stored offset, with no identity-map replacement.
-The common construction head no longer holds graph scratch or owner/dimension type parameters.
+independent of node enumeration. The final reserved rows hold private visit states and child
+counts until the writer assigns the final ranges. A complete list of distinct parentless roots
+closes a root-only forest during the root writes. A forest with child edges also checks parent
+chains and writes the children at their declared ordinals. Geometry, skin, animation and profile
+check the actual final node domain and use the same checked local-to-stored offset.
 
 This deliberately changes node enumeration, numeric handles and diagnostic snapshot ordering.
 The node-scene diagnostic schema is draft revision 1. Generation qualification, source association,

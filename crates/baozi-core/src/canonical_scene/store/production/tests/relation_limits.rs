@@ -70,7 +70,6 @@ impl TypedStorageBuildControl for RelationControl {
 
 impl CanonicalAuthoringControl for RelationControl {
     type Error = Infallible;
-    type Reservation = ();
 
     fn poll(&mut self) -> Result<(), Self::Error> {
         Ok(())
@@ -78,22 +77,6 @@ impl CanonicalAuthoringControl for RelationControl {
 
     fn run_unit<R>(&mut self, mut action: impl FnMut() -> R) -> Result<R, Self::Error> {
         Ok(action())
-    }
-
-    fn reserve_scratch(&mut self, _bytes: u64) -> Result<Self::Reservation, Self::Error> {
-        Ok(())
-    }
-
-    fn validate_scratch(&mut self, _reservation: &Self::Reservation) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
-    fn resize_scratch(
-        &mut self,
-        _reservation: &mut Self::Reservation,
-        _required_bytes: u64,
-    ) -> Result<(), Self::Error> {
-        Ok(())
     }
 }
 

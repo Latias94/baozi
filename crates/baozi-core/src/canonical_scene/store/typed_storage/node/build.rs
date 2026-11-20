@@ -1,8 +1,8 @@
-//! Numeric node capacities and direct writes into the final local-order forest.
+//! Checked node capacities and construction of the final local-order forest.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
-use crate::canonical_scene::store::production::input::Presence;
+use crate::canonical_scene::store::production::input::{NodeAuthoringNode, NodeLocalId, Presence};
 use crate::canonical_scene::store::typed_storage::build::{
     TypedStorageBuildControl, TypedStorageBuildError, allocate, append_name, backing_bytes,
     capacity, finish, push,
@@ -15,7 +15,8 @@ use crate::canonical_scene::store::typed_storage::{
 };
 use crate::entity::validate_entity_name_str;
 
-use super::NodeAuthoringSemanticError;
+use super::measure::{check_limit, local_index, overflow};
+use super::{NodeAuthoringLimit, NodeAuthoringSemanticError};
 
 pub(in crate::canonical_scene::store) use super::measure::{NodeConstruction, measure_nodes};
 
@@ -27,6 +28,16 @@ pub(in crate::canonical_scene::store) enum NodeStorageBuildError<E> {
     Spatial(#[from] SpatialAuthoringSemanticError),
     #[error(transparent)]
     Storage(#[from] TypedStorageBuildError<E>),
+}
+
+// Until ranges are assigned, an authored row's start stores its visit state or resolved depth.
+const UNSEEN: usize = 0;
+const VISITING: usize = 1;
+const ROOT_DEPTH: usize = 2;
+
+enum ParentStep {
+    Parent(usize),
+    Resolved(usize),
 }
 
 /// Numeric capacity facts shared with source-bound Space conversion.
@@ -80,17 +91,9 @@ impl NodeConstruction<'_> {
     ) -> Result<(NodeStorage, u64), NodeStorageBuildError<C::Error>> {
         let (nodes, roots) = self.source();
         let shape = self.storage_shape();
-        let camera_count =
-            u32::try_from(spatial.cameras.len()).map_err(|_| TypedStorageBuildError::Invariant)?;
-        let light_count =
-            u32::try_from(spatial.lights.len()).map_err(|_| TypedStorageBuildError::Invariant)?;
-        let mut storage = NodeStorage {
-            nodes: allocate(shape.nodes)?,
-            children: allocate(shape.children)?,
-            names: allocate(shape.names)?,
-        };
+        let mut rows = allocate(shape.nodes)?;
         push(
-            &mut storage.nodes,
+            &mut rows,
             shape.nodes,
             StoredNode {
                 children: TableRange::new(0, self.source_root_count()),
@@ -101,14 +104,51 @@ impl NodeConstruction<'_> {
             },
             &mut control,
         )?;
+        for source in nodes {
+            push(
+                &mut rows,
+                shape.nodes,
+                StoredNode {
+                    children: TableRange::new(UNSEEN, 0),
+                    transform: StoredTransform::from_authored(source.authored_transform()),
+                    name: None,
+                    camera: None,
+                    light: None,
+                },
+                &mut control,
+            )?;
+        }
+        let mut children = allocate(shape.children)?;
+        build_graph(
+            &mut rows[1..],
+            nodes,
+            roots,
+            &mut children,
+            self.maximum_depth(),
+            &mut control,
+        )?;
+
+        let camera_count =
+            u32::try_from(spatial.cameras.len()).map_err(|_| TypedStorageBuildError::Invariant)?;
+        let light_count =
+            u32::try_from(spatial.lights.len()).map_err(|_| TypedStorageBuildError::Invariant)?;
+        let mut storage = NodeStorage {
+            nodes: rows,
+            children,
+            names: allocate(shape.names)?,
+        };
+        let child_slots = shape.children.desired_capacity();
+        let mut offset = self.source_root_count();
         for (local, source) in nodes.iter().copied().enumerate() {
-            if storage.nodes.len() >= shape.nodes.desired_capacity()
-                || storage.nodes.len() == storage.nodes.capacity()
-            {
-                return Err(TypedStorageBuildError::Invariant.into());
-            }
             control
                 .run_unit(|| -> Result<(), NodeStorageBuildError<C::Error>> {
+                    let row = &mut storage.nodes[local + 1];
+                    let end = offset
+                        .checked_add(row.children.len())
+                        .ok_or(TypedStorageBuildError::Invariant)?;
+                    if end > child_slots {
+                        return Err(TypedStorageBuildError::Invariant.into());
+                    }
                     let name = match source.name() {
                         Presence::Absent => None,
                         Presence::Present(name) => {
@@ -146,129 +186,22 @@ impl NodeConstruction<'_> {
                             Some(light.index())
                         }
                     };
-                    storage.nodes.push(StoredNode {
-                        children: TableRange::new(0, 0),
-                        transform: StoredTransform::from_authored(source.authored_transform()),
-                        name,
-                        camera,
-                        light,
-                    });
+                    row.children.start = offset;
+                    row.name = name;
+                    row.camera = camera;
+                    row.light = light;
+                    offset = end;
                     Ok(())
                 })
                 .map_err(TypedStorageBuildError::Control)??;
             append_name(&mut storage.names, shape.names, source.name(), &mut control)?;
         }
-
-        for root in roots {
-            push(
-                &mut storage.children,
-                shape.children,
-                StoredNodeIndex(root.index() + 1),
-                &mut control,
-            )?;
-        }
-        while storage.children.len() < shape.children.desired_capacity() {
-            push(
-                &mut storage.children,
-                shape.children,
-                StoredNodeIndex(0),
-                &mut control,
-            )?;
-        }
-        for source in nodes.iter().copied() {
-            control
-                .run_unit(|| -> Result<(), TypedStorageBuildError<C::Error>> {
-                    let Presence::Present(parent) = source.parent() else {
-                        return Ok(());
-                    };
-                    let stored_parent = parent.node().index() as usize + 1;
-                    let row = storage
-                        .nodes
-                        .get_mut(stored_parent)
-                        .ok_or(TypedStorageBuildError::Invariant)?;
-                    let count = row
-                        .children
-                        .len()
-                        .checked_add(1)
-                        .ok_or(TypedStorageBuildError::Invariant)?;
-                    row.children = TableRange::new(0, count);
-                    Ok(())
-                })
-                .map_err(TypedStorageBuildError::Control)??;
-        }
-        let mut offset = 0_usize;
-        let child_slots = storage.children.len();
-        for row in &mut storage.nodes {
-            control
-                .run_unit(|| -> Result<(), TypedStorageBuildError<C::Error>> {
-                    let end = offset
-                        .checked_add(row.children.len())
-                        .ok_or(TypedStorageBuildError::Invariant)?;
-                    if end > child_slots {
-                        return Err(TypedStorageBuildError::Invariant);
-                    }
-                    row.children = TableRange::new(offset, row.children.len());
-                    offset = end;
-                    Ok(())
-                })
-                .map_err(TypedStorageBuildError::Control)??;
-        }
-        if offset != storage.children.len() {
+        if offset != child_slots {
             return Err(TypedStorageBuildError::Invariant.into());
         }
-        for (local, source) in nodes.iter().copied().enumerate() {
-            control
-                .run_unit(|| -> Result<(), NodeStorageBuildError<C::Error>> {
-                    let Presence::Present(parent) = source.parent() else {
-                        return Ok(());
-                    };
-                    let stored_parent = parent.node().index() as usize + 1;
-                    let range = storage
-                        .nodes
-                        .get(stored_parent)
-                        .ok_or(TypedStorageBuildError::Invariant)?
-                        .children;
-                    let child_count = u32::try_from(range.len())
-                        .map_err(|_| TypedStorageBuildError::Invariant)?;
-                    let node =
-                        u32::try_from(local).map_err(|_| TypedStorageBuildError::Invariant)?;
-                    let ordinal = parent.child_ordinal();
-                    if ordinal >= child_count {
-                        return Err(NodeAuthoringSemanticError::ChildOrdinalOutOfRange {
-                            node,
-                            parent: parent.node().index(),
-                            ordinal,
-                            child_count,
-                        }
-                        .into());
-                    }
-                    let slot = range
-                        .start()
-                        .checked_add(
-                            usize::try_from(ordinal)
-                                .map_err(|_| TypedStorageBuildError::Invariant)?,
-                        )
-                        .ok_or(TypedStorageBuildError::Invariant)?;
-                    let assigned = storage
-                        .children
-                        .get_mut(slot)
-                        .ok_or(TypedStorageBuildError::Invariant)?;
-                    if assigned.0 != 0 {
-                        return Err(NodeAuthoringSemanticError::DuplicateChildOrdinal {
-                            parent: parent.node().index(),
-                            ordinal,
-                            first: assigned
-                                .0
-                                .checked_sub(1)
-                                .ok_or(TypedStorageBuildError::Invariant)?,
-                            duplicate: node,
-                        }
-                        .into());
-                    }
-                    *assigned = StoredNodeIndex(node + 1);
-                    Ok(())
-                })
-                .map_err(TypedStorageBuildError::Control)??;
+
+        if storage.children.len() < child_slots {
+            write_children(&mut storage, nodes, shape.children, &mut control)?;
         }
         let bytes = backing_bytes([
             finish(&storage.nodes, shape.nodes)?,
@@ -277,4 +210,190 @@ impl NodeConstruction<'_> {
         ])?;
         Ok((storage, bytes))
     }
+}
+
+fn write_children<C: TypedStorageBuildControl>(
+    storage: &mut NodeStorage,
+    nodes: &[NodeAuthoringNode<'_>],
+    capacity: CapacityPlan,
+    control: &mut C,
+) -> Result<(), NodeStorageBuildError<C::Error>> {
+    let child_slots = capacity.desired_capacity();
+    while storage.children.len() < child_slots {
+        push(&mut storage.children, capacity, StoredNodeIndex(0), control)?;
+    }
+    for (local, source) in nodes.iter().copied().enumerate() {
+        control
+            .run_unit(|| -> Result<(), NodeStorageBuildError<C::Error>> {
+                let Presence::Present(parent) = source.parent() else {
+                    return Ok(());
+                };
+                let stored_parent = parent.node().index() as usize + 1;
+                let range = storage
+                    .nodes
+                    .get(stored_parent)
+                    .ok_or(TypedStorageBuildError::Invariant)?
+                    .children;
+                let child_count =
+                    u32::try_from(range.len()).map_err(|_| TypedStorageBuildError::Invariant)?;
+                let node = u32::try_from(local).map_err(|_| TypedStorageBuildError::Invariant)?;
+                let ordinal = parent.child_ordinal();
+                if ordinal >= child_count {
+                    return Err(NodeAuthoringSemanticError::ChildOrdinalOutOfRange {
+                        node,
+                        parent: parent.node().index(),
+                        ordinal,
+                        child_count,
+                    }
+                    .into());
+                }
+                let slot = range
+                    .start()
+                    .checked_add(
+                        usize::try_from(ordinal).map_err(|_| TypedStorageBuildError::Invariant)?,
+                    )
+                    .ok_or(TypedStorageBuildError::Invariant)?;
+                let assigned = storage
+                    .children
+                    .get_mut(slot)
+                    .ok_or(TypedStorageBuildError::Invariant)?;
+                if assigned.0 != 0 {
+                    return Err(NodeAuthoringSemanticError::DuplicateChildOrdinal {
+                        parent: parent.node().index(),
+                        ordinal,
+                        first: assigned
+                            .0
+                            .checked_sub(1)
+                            .ok_or(TypedStorageBuildError::Invariant)?,
+                        duplicate: node,
+                    }
+                    .into());
+                }
+                *assigned = StoredNodeIndex(node + 1);
+                Ok(())
+            })
+            .map_err(TypedStorageBuildError::Control)??;
+    }
+    Ok(())
+}
+
+fn build_graph<C: TypedStorageBuildControl>(
+    rows: &mut [StoredNode],
+    nodes: &[NodeAuthoringNode<'_>],
+    roots: &[NodeLocalId],
+    children: &mut Vec<StoredNodeIndex>,
+    maximum_depth: u64,
+    control: &mut C,
+) -> Result<(), NodeStorageBuildError<C::Error>> {
+    for (root_index, &root) in roots.iter().enumerate() {
+        control
+            .run_unit(|| {
+                let local = local_index(root)?;
+                let row =
+                    rows.get_mut(local)
+                        .ok_or(NodeAuthoringSemanticError::RootOutOfRange {
+                            root_index,
+                            root: root.index(),
+                            node_count: nodes.len(),
+                        })?;
+                if row.children.start != UNSEEN {
+                    return Err(NodeAuthoringSemanticError::DuplicateRoot {
+                        root: root.index(),
+                        duplicate_index: root_index,
+                    });
+                }
+                if let Presence::Present(parent) = nodes[local].parent() {
+                    return Err(NodeAuthoringSemanticError::RootHasParent {
+                        root: local,
+                        parent: parent.node().index(),
+                    });
+                }
+                check_limit(NodeAuthoringLimit::Depth, ROOT_DEPTH as u64, maximum_depth)?;
+                row.children.start = ROOT_DEPTH;
+                // Each accepted root claims a distinct authored row, and the final child table
+                // already has backing for one entry per authored row.
+                children.push(StoredNodeIndex(root.index() + 1));
+                Ok(())
+            })
+            .map_err(TypedStorageBuildError::Control)??;
+    }
+    if roots.len() == nodes.len() {
+        return Ok(());
+    }
+
+    // Count edges while checking root coverage in local order, before the chain walk.
+    for (local, node) in nodes.iter().enumerate() {
+        control
+            .run_unit(|| {
+                match node.parent() {
+                    // The sizing pass already checked the parent index. Each authored row
+                    // contributes at most one edge, so its parent's count fits in usize.
+                    Presence::Present(parent) => {
+                        rows[parent.node().index() as usize].children.count += 1;
+                    }
+                    Presence::Absent if rows[local].children.start != ROOT_DEPTH => {
+                        return Err(NodeAuthoringSemanticError::MissingRoot { node: local });
+                    }
+                    Presence::Absent => {}
+                }
+                Ok(())
+            })
+            .map_err(TypedStorageBuildError::Control)??;
+    }
+
+    for start in 0..nodes.len() {
+        let mut cursor = start;
+        let mut chain_length = 0_usize;
+        let base_depth = loop {
+            let step = control
+                .run_unit(|| {
+                    let state = &mut rows[cursor].children.start;
+                    match *state {
+                        UNSEEN => {
+                            *state = VISITING;
+                            chain_length += 1;
+                            required_parent(nodes[cursor], cursor).map(ParentStep::Parent)
+                        }
+                        VISITING => Err(NodeAuthoringSemanticError::Cycle { node: cursor }),
+                        depth => Ok(ParentStep::Resolved(depth)),
+                    }
+                })
+                .map_err(TypedStorageBuildError::Control)??;
+            match step {
+                ParentStep::Parent(parent) => cursor = parent,
+                ParentStep::Resolved(depth) => break depth,
+            }
+        };
+        if chain_length == 0 {
+            continue;
+        }
+        let mut depth = base_depth
+            .checked_add(chain_length)
+            .ok_or(overflow("node depth"))?;
+        check_limit(NodeAuthoringLimit::Depth, depth as u64, maximum_depth)?;
+
+        // Resolve every newly visited row once along the same chain without a path stack.
+        cursor = start;
+        while chain_length != 0 {
+            cursor = control
+                .run_unit(|| {
+                    rows[cursor].children.start = depth;
+                    depth -= 1;
+                    chain_length -= 1;
+                    required_parent(nodes[cursor], cursor)
+                })
+                .map_err(TypedStorageBuildError::Control)??;
+        }
+    }
+    Ok(())
+}
+
+fn required_parent(
+    node: NodeAuthoringNode<'_>,
+    local: usize,
+) -> Result<usize, NodeAuthoringSemanticError> {
+    let Presence::Present(parent) = node.parent() else {
+        return Err(NodeAuthoringSemanticError::MissingRoot { node: local });
+    };
+    local_index(parent.node())
 }

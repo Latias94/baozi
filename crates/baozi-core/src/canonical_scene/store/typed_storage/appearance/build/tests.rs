@@ -24,7 +24,6 @@ struct AuthoringControl;
 
 impl CanonicalAuthoringControl for AuthoringControl {
     type Error = Infallible;
-    type Reservation = u64;
 
     fn poll(&mut self) -> Result<(), Self::Error> {
         Ok(())
@@ -32,23 +31,6 @@ impl CanonicalAuthoringControl for AuthoringControl {
 
     fn run_unit<R>(&mut self, mut action: impl FnMut() -> R) -> Result<R, Self::Error> {
         Ok(action())
-    }
-
-    fn reserve_scratch(&mut self, bytes: u64) -> Result<Self::Reservation, Self::Error> {
-        Ok(bytes)
-    }
-
-    fn validate_scratch(&mut self, _reservation: &Self::Reservation) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
-    fn resize_scratch(
-        &mut self,
-        reservation: &mut Self::Reservation,
-        required_bytes: u64,
-    ) -> Result<(), Self::Error> {
-        *reservation = required_bytes;
-        Ok(())
     }
 }
 

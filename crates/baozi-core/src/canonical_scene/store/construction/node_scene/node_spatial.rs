@@ -79,7 +79,6 @@ where
         &mut ScopedAuthoringControl::new(storage.execution()),
     )
     .map_err(NodeSceneConstructionRejection::NodeAuthoring)?;
-    // Measurement has released graph scratch before the final factory borrows output storage.
     let shape = construction.storage_shape();
     let nodes = storage
         .build_inline(

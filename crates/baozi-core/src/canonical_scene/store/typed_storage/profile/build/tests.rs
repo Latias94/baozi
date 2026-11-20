@@ -15,22 +15,12 @@ struct Measure;
 
 impl CanonicalAuthoringControl for Measure {
     type Error = Infallible;
-    type Reservation = ();
 
     fn poll(&mut self) -> Result<(), Infallible> {
         Ok(())
     }
     fn run_unit<R>(&mut self, mut action: impl FnMut() -> R) -> Result<R, Infallible> {
         Ok(action())
-    }
-    fn reserve_scratch(&mut self, _: u64) -> Result<(), Infallible> {
-        panic!("measurement must not allocate scratch")
-    }
-    fn validate_scratch(&mut self, _: &()) -> Result<(), Infallible> {
-        panic!("measurement has no scratch")
-    }
-    fn resize_scratch(&mut self, _: &mut (), _: u64) -> Result<(), Infallible> {
-        panic!("measurement has no scratch")
     }
 }
 

@@ -416,9 +416,6 @@ fn measurement_is_allocation_free_and_writers_report_actual_backing() {
         // Y + X + 6B + present factor cells + authored Mask cutoff.
         assert_eq!(construction.semantic_cell_count(), 6 + 24 + 18 + 9 + 1);
         assert_eq!(control.work, 8);
-        assert_eq!(control.reserves, 0);
-        assert_eq!(control.resizes, 0);
-        assert_eq!(control.current_bytes.get(), 0);
         let mut rows_control = WriteControl::default();
         let mut payload_control = WriteControl::default();
         let mut written = None;
@@ -562,9 +559,6 @@ fn exact_measurement_limits_accept_and_each_one_short_boundary_rejects() {
                 );
             });
             assert_eq!(allocation.count_total, 0);
-            assert_eq!(control.reserves, 0);
-            assert_eq!(control.resizes, 0);
-            assert_eq!(control.current_bytes.get(), 0);
         }
     });
 }
@@ -692,7 +686,6 @@ fn empty_appearance_has_zero_writer_work_and_one_actual_relation_action() {
     assert_eq!(allocation.count_total, 0);
     assert_eq!(control.work, 0);
     assert_eq!(control.polls, 2);
-    assert_eq!(control.reserves, 0);
 }
 
 #[test]
@@ -718,7 +711,6 @@ fn initial_cancellation_and_known_shape_denial_precede_image_resolution() {
         ))
     ));
     assert_eq!(cancelled.work, 0);
-    assert_eq!(cancelled.reserves, 0);
     let mut control = TestControl::default();
     assert!(matches!(
         AppearanceConstruction::measure(
@@ -732,7 +724,6 @@ fn initial_cancellation_and_known_shape_denial_precede_image_resolution() {
         ))
     ));
     assert_eq!(control.work, 0);
-    assert_eq!(control.reserves, 0);
 }
 
 #[test]
@@ -783,7 +774,6 @@ fn resource_row_bounds_and_absent_snapshots_keep_source_coordinates() {
             (_, other) => panic!("wrong outcome for resource {resource}: {other:?}"),
         }
         assert_eq!(control.work, 2);
-        assert_eq!(control.reserves, 0);
     }
     let images = [ImageAuthoring::encoded(&bytes, Presence::Absent)];
     let (rows, payloads) = write(
@@ -943,7 +933,6 @@ fn measurement_control_denial_and_each_poll_preserve_the_exact_prefix_without_sc
                 ));
             });
             assert_eq!(control.work, prefix);
-            assert_eq!(control.reserves, 0);
             assert_eq!(allocation.count_total, 0);
         }
         for poll in 1..=complete.polls {
@@ -963,8 +952,6 @@ fn measurement_control_denial_and_each_poll_preserve_the_exact_prefix_without_sc
                 ))
             ));
             assert_eq!(control.polls, poll);
-            assert_eq!(control.reserves, 0);
-            assert_eq!(control.current_bytes.get(), 0);
         }
     });
 }

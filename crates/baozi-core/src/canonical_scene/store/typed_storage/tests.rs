@@ -371,7 +371,6 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
 
     impl CanonicalAuthoringControl for ConstructionControl {
         type Error = Infallible;
-        type Reservation = u64;
 
         fn poll(&mut self) -> Result<(), Self::Error> {
             Ok(())
@@ -379,19 +378,6 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
 
         fn run_unit<T>(&mut self, mut action: impl FnMut() -> T) -> Result<T, Self::Error> {
             Ok(action())
-        }
-
-        fn reserve_scratch(&mut self, bytes: u64) -> Result<u64, Self::Error> {
-            Ok(bytes)
-        }
-
-        fn validate_scratch(&mut self, _: &u64) -> Result<(), Self::Error> {
-            Ok(())
-        }
-
-        fn resize_scratch(&mut self, reservation: &mut u64, bytes: u64) -> Result<(), Self::Error> {
-            *reservation = bytes;
-            Ok(())
         }
     }
 

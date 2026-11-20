@@ -29,7 +29,6 @@ struct AuthoringControl {
 
 impl CanonicalAuthoringControl for AuthoringControl {
     type Error = Infallible;
-    type Reservation = u64;
 
     fn poll(&mut self) -> Result<(), Self::Error> {
         Ok(())
@@ -39,23 +38,6 @@ impl CanonicalAuthoringControl for AuthoringControl {
         let result = action();
         self.completed += 1;
         Ok(result)
-    }
-
-    fn reserve_scratch(&mut self, bytes: u64) -> Result<Self::Reservation, Self::Error> {
-        panic!("deformation measurement must not reserve scratch: {bytes}")
-    }
-
-    fn validate_scratch(&mut self, _reservation: &Self::Reservation) -> Result<(), Self::Error> {
-        panic!("deformation measurement has no scratch reservation")
-    }
-
-    fn resize_scratch(
-        &mut self,
-        reservation: &mut Self::Reservation,
-        required_bytes: u64,
-    ) -> Result<(), Self::Error> {
-        let _ = (reservation, required_bytes);
-        panic!("deformation measurement must not resize scratch")
     }
 }
 

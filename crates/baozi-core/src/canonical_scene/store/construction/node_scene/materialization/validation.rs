@@ -234,14 +234,11 @@ pub(super) fn node_validation_error(
                 NodeAuthoringLimit::Depth => SceneValidationLimit::Depth,
                 NodeAuthoringLimit::SemanticCells => SceneValidationLimit::SemanticCells,
                 NodeAuthoringLimit::References => SceneValidationLimit::References,
-                NodeAuthoringLimit::ScratchBytes => SceneValidationLimit::ScratchBytes,
             },
             actual: *actual,
             maximum: *maximum,
         },
-        Source::AccountingOverflow { .. }
-        | Source::ScratchCapacity { .. }
-        | Source::ScratchAllocation { .. } => return None,
+        Source::AccountingOverflow { .. } => return None,
     })
 }
 

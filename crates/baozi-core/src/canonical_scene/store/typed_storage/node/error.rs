@@ -2,7 +2,6 @@
 
 use std::error::Error;
 
-use baozi_operation::CapacityPlanError;
 use thiserror::Error;
 
 use crate::entity::EntityNameError;
@@ -14,7 +13,6 @@ pub(in crate::canonical_scene::store) enum NodeAuthoringLimit {
     Depth,
     SemanticCells,
     References,
-    ScratchBytes,
 }
 
 #[derive(Debug, Error, Clone, Copy)]
@@ -82,14 +80,6 @@ pub(in crate::canonical_scene::store) enum NodeAuthoringSemanticError {
         first: u32,
         duplicate: u32,
     },
-    #[error("scratch capacity planning failed for {resource}: {cause}")]
-    ScratchCapacity {
-        resource: &'static str,
-        #[source]
-        cause: CapacityPlanError,
-    },
-    #[error("scratch allocation failed for {resource}")]
-    ScratchAllocation { resource: &'static str },
 }
 
 #[derive(Debug, Error)]

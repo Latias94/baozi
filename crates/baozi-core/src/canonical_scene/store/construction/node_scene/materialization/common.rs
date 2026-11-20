@@ -44,7 +44,7 @@ pub struct SceneCommonInput<'input> {
     pub(super) profile: ProfileAuthoringBatch<'input>,
 }
 
-/// Actual final common owners; graph scratch ends inside node construction.
+/// The final common owners built before geometry.
 pub struct SceneHead<'input> {
     input: SceneCommonInput<'input>,
     pub(super) remaining: SceneValidationLimits,

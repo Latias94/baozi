@@ -6,9 +6,7 @@
 use std::error::Error;
 use std::fmt::Debug;
 
-use baozi_operation::__retained_store_integration::authority::{
-    RetainedStoreReservation, StoreOutputExecution,
-};
+use baozi_operation::__retained_store_integration::authority::StoreOutputExecution;
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
 /// Core-owned control surface for one canonical authoring preflight.
@@ -17,12 +15,11 @@ use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeE
 /// therefore admits attempted work immediately before that action and advances consumed work only
 /// after it returns normally. The trait remains private to canonical Scene construction and
 /// intentionally exposes no raw ledger key, progress channel, or terminal owner.
-/// The operation owns the shared weighted cancellation cadence; callers retain explicit entry,
-/// scratch and completion checkpoints. A completed semantic error precedes a later checkpoint,
+/// The operation owns the shared weighted cancellation cadence. Callers retain explicit
+/// entry and completion checkpoints. A completed semantic error precedes a later checkpoint,
 /// while an already observed runtime failure still prevents the action from returning a value.
 pub(in crate::canonical_scene::store) trait CanonicalAuthoringControl {
     type Error: Error + Send + Sync + 'static;
-    type Reservation;
 
     fn poll(&mut self) -> Result<(), Self::Error>;
 
@@ -31,23 +28,12 @@ pub(in crate::canonical_scene::store) trait CanonicalAuthoringControl {
     fn run_copy_unit<R: Copy>(&mut self, action: impl Fn() -> R + Copy) -> Result<R, Self::Error> {
         self.run_unit(action)
     }
-
-    fn reserve_scratch(&mut self, bytes: u64) -> Result<Self::Reservation, Self::Error>;
-
-    fn validate_scratch(&mut self, reservation: &Self::Reservation) -> Result<(), Self::Error>;
-
-    fn resize_scratch(
-        &mut self,
-        reservation: &mut Self::Reservation,
-        required_bytes: u64,
-    ) -> Result<(), Self::Error>;
 }
 
 /// Action-scoped adapter over the operation's numeric output execution.
 ///
 /// Actions and explicit checkpoints use the operation's same weighted debt. No per-domain work
-/// counter schedules another cadence. The execution borrow stays inside the authoring callback
-/// while reservations remain owned by the resulting private plans.
+/// counter schedules another cadence. The execution borrow stays inside the authoring callback.
 pub(in crate::canonical_scene::store) struct ScopedAuthoringControl<'borrow, 'op, O, PP, U, D>
 where
     O: OperationOwner,
@@ -80,7 +66,6 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     type Error = StoreRuntimeError<D>;
-    type Reservation = RetainedStoreReservation<O, D>;
 
     fn poll(&mut self) -> Result<(), Self::Error> {
         self.execution.checkpoint().map_err(StoreRuntimeError::from)
@@ -95,28 +80,6 @@ where
     fn run_copy_unit<R: Copy>(&mut self, action: impl Fn() -> R + Copy) -> Result<R, Self::Error> {
         self.execution
             .run_copy(1, action)
-            .map_err(StoreRuntimeError::from)
-    }
-
-    fn reserve_scratch(&mut self, bytes: u64) -> Result<Self::Reservation, Self::Error> {
-        self.execution
-            .reserve(bytes)
-            .map_err(StoreRuntimeError::from)
-    }
-
-    fn validate_scratch(&mut self, reservation: &Self::Reservation) -> Result<(), Self::Error> {
-        self.execution
-            .validate_live_owner(reservation)
-            .map_err(StoreRuntimeError::from)
-    }
-
-    fn resize_scratch(
-        &mut self,
-        reservation: &mut Self::Reservation,
-        required_bytes: u64,
-    ) -> Result<(), Self::Error> {
-        self.execution
-            .resize(reservation, required_bytes)
             .map_err(StoreRuntimeError::from)
     }
 }
