@@ -30,7 +30,11 @@ where
         .build_inline(
             construction.capacities().map_err(StoreRuntimeError::Plan)?,
             construction.name_bytes() as u64,
-            |control| construction.build(control).map_err(map_deformation_build),
+            |storage| {
+                construction
+                    .build(storage.execution())
+                    .map_err(map_deformation_build)
+            },
         )
         .map_err(map_rejection)
 }

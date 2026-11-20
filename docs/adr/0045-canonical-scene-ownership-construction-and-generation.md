@@ -469,10 +469,11 @@ observations do not measure allocator-private overhead or RSS. ADR 0044 owns pen
 independent reservation attribution and physical release.
 
 The original output executor lends one `StoreOutputStorage` builder for the contained candidate.
-Before preparation or allocation, each factory extends that root's original reservation by its own
-envelope. Successful settlement replaces only that envelope with actual backing/header bytes,
-preserving nested child contributions. Preparation, semantic-byte charges, actual work admission,
-sticky causes, caught-action-panic ineligibility and capacity reconciliation remain.
+Each field extends the root's original reservation by its own envelope before entering its single
+writer. That writer can admit child fields or move backing into the same root. Successful settlement
+requires completed actions and replaces only the writer's envelope with actual backing/header
+bytes, preserving nested contributions. Semantic-byte charges, actual work admission, sticky
+causes and caught-action-panic ineligibility remain.
 Independent path/evidence leases use `reservation.bind_storage` and `RetainedStorage<T>`.
 Selection evidence keeps its separate reservation in `StoreBuiltOutput<SelectionEvidenceBuffers>`
 through final acceptance, then its public handoff unwraps ordinary buffers. No post-completion

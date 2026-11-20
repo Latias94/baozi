@@ -916,7 +916,8 @@ impl GeometryFixtures {
         let value = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| {
-                    storage.build_unique::<_, Infallible, 1>([plan], 0, |control| {
+                    storage.build_unique::<_, Infallible, 1>([plan], 0, |storage| {
+                        let control = storage.execution();
                         let mut values =
                             GeometryU32Pool::allocate::<StoreRuntimeError<Dimension>>(plan)
                                 .unwrap();
@@ -983,7 +984,8 @@ impl GeometryFixtures {
             let value = operation
                 .with_output_execution(|execution| {
                     execution.with_output_storage(|storage| {
-                        storage.build_unique::<_, Infallible, 1>([plan], 0, |control| {
+                        storage.build_unique::<_, Infallible, 1>([plan], 0, |storage| {
+                            let control = storage.execution();
                             let mut retained =
                                 allocate::<_, StoreRuntimeError<Dimension>>(plan).unwrap();
                             for attribute in secondary_attributes {
@@ -1034,7 +1036,8 @@ impl GeometryFixtures {
         let value = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| {
-                    storage.build_unique::<_, Infallible, 1>([plan], 0, |control| {
+                    storage.build_unique::<_, Infallible, 1>([plan], 0, |storage| {
+                        let control = storage.execution();
                         let mut retained =
                             allocate::<_, StoreRuntimeError<Dimension>>(plan).unwrap();
                         for range in attributes
@@ -1101,65 +1104,52 @@ impl GeometryFixtures {
                         capacity::<StoredPrimitive>(data.primitives.len() as u64).unwrap();
                     let mut stats = PrimitiveTableStats::default();
                     let rows = storage
-                        .build_inline_prepared::<_, _, Infallible, 1>(
-                            [row_plan],
-                            0,
-                            |storage| {
-                                let mut rows = PrimitiveTableBuilder::allocate::<
-                                    StoreRuntimeError<Dimension>,
-                                >(row_plan)
-                                .unwrap();
-                                for source in data.primitives {
-                                    let (row, topology, position, primary, secondary) =
-                                        source.into_parts();
-                                    let (source_attributes, names) = primary.into_parts();
-                                    let plan =
-                                        capacity::<StoredAttribute>(source_attributes.len() as u64)
-                                            .unwrap();
-                                    let primitive = storage
-                                        .build_inline_prepared::<_, _, Infallible, 1>(
-                                            [plan],
-                                            0,
-                                            |storage| {
-                                                let mut attributes =
-                                                    allocate::<_, StoreRuntimeError<Dimension>>(
-                                                        plan,
-                                                    )
-                                                    .unwrap();
-                                                for attribute in source_attributes {
-                                                    push(
-                                                        &mut attributes,
-                                                        plan,
-                                                        attribute,
-                                                        storage.execution(),
-                                                    )
-                                                    .unwrap();
-                                                }
-                                                let bytes =
-                                                    finish::<_, Infallible>(&attributes, plan)
-                                                        .unwrap();
-                                                let primitive = StoredPrimitive::new::<Infallible>(
-                                                    row,
-                                                    topology,
-                                                    position,
-                                                    StoredAttributeBlock::new(attributes, names),
-                                                    secondary,
-                                                )
+                        .build_inline::<_, Infallible, 1>([row_plan], 0, |storage| {
+                            let mut rows = PrimitiveTableBuilder::allocate::<
+                                StoreRuntimeError<Dimension>,
+                            >(row_plan)
+                            .unwrap();
+                            for source in data.primitives {
+                                let (row, topology, position, primary, secondary) =
+                                    source.into_parts();
+                                let (source_attributes, names) = primary.into_parts();
+                                let plan =
+                                    capacity::<StoredAttribute>(source_attributes.len() as u64)
+                                        .unwrap();
+                                let primitive = storage
+                                    .build_inline::<_, Infallible, 1>([plan], 0, |storage| {
+                                        let mut attributes =
+                                            allocate::<_, StoreRuntimeError<Dimension>>(plan)
                                                 .unwrap();
-                                                Ok((primitive, bytes))
-                                            },
-                                            |prepared, _| Ok(prepared),
+                                        for attribute in source_attributes {
+                                            push(
+                                                &mut attributes,
+                                                plan,
+                                                attribute,
+                                                storage.execution(),
+                                            )
+                                            .unwrap();
+                                        }
+                                        let bytes =
+                                            finish::<_, Infallible>(&attributes, plan).unwrap();
+                                        let primitive = StoredPrimitive::new::<Infallible>(
+                                            row,
+                                            topology,
+                                            position,
+                                            StoredAttributeBlock::new(attributes, names),
+                                            secondary,
                                         )
                                         .unwrap();
-                                    rows.push(primitive, row_plan, storage.execution()).unwrap();
-                                }
-                                let (rows, actual_stats, bytes) =
-                                    rows.finish::<Infallible>(row_plan).unwrap();
-                                stats = actual_stats;
-                                Ok((rows, bytes))
-                            },
-                            |prepared, _| Ok(prepared),
-                        )
+                                        Ok((primitive, bytes))
+                                    })
+                                    .unwrap();
+                                rows.push(primitive, row_plan, storage.execution()).unwrap();
+                            }
+                            let (rows, actual_stats, bytes) =
+                                rows.finish::<Infallible>(row_plan).unwrap();
+                            stats = actual_stats;
+                            Ok((rows, bytes))
+                        })
                         .unwrap();
                     Ok::<_, StoreRuntimeError<Dimension>>(GeometryStorage {
                         directory,

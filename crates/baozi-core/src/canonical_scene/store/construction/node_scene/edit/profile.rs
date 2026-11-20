@@ -171,9 +171,9 @@ impl<'view, 'scene> ProfileMetadataRewrite<'view, 'scene> {
                     .build_inline(
                         self.metadata.capacities(),
                         self.metadata.text_bytes() as u64,
-                        |control| {
+                        |storage| {
                             self.metadata
-                                .build_payloads(source, control)
+                                .build_payloads(source, storage.execution())
                                 .map_err(map_storage_build)
                         },
                     )
@@ -183,8 +183,8 @@ impl<'view, 'scene> ProfileMetadataRewrite<'view, 'scene> {
             None
         };
         let metadata_entries = storage
-            .build_inline([self.entries], 0, |control| {
-                self.build_entries(&source.state.metadata_entries, control)
+            .build_inline([self.entries], 0, |storage| {
+                self.build_entries(&source.state.metadata_entries, storage.execution())
                     .map_err(map_storage_build)
             })
             .map_err(StoreOutputStorageBuildError::into_runtime)?;

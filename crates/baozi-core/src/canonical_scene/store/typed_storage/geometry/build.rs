@@ -318,7 +318,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
     {
         let plans = self.capacities().map_err(StoreRuntimeError::Plan)?;
         let name_bytes = self.name_bytes() as u64;
-        storage.build_inline_prepared(
+        storage.build_inline(
             [
                 plans[MESHES],
                 plans[PRIMITIVES],
@@ -331,7 +331,6 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                 self.build(plans, authored_node_count, storage)
                     .map_err(map_geometry_build)
             },
-            |prepared, _| Ok(prepared),
         )
     }
 
@@ -490,25 +489,20 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
             .map_err(StoreRuntimeError::Plan)
             .map_err(TypedStorageBuildError::Control)?;
             let row = storage
-                .build_inline_prepared(
-                    [field_plans[0][0]],
-                    0,
-                    |storage| {
-                        self.build_primitive(
-                            primitive_index,
-                            range.clone(),
-                            shape,
-                            secondary_start,
-                            field_plans,
-                            completed_payloads
-                                .as_mut()
-                                .map(|completed| &mut completed.payloads),
-                            storage,
-                        )
-                        .map_err(map_geometry_build)
-                    },
-                    |prepared, _| Ok(prepared),
-                )
+                .build_inline([field_plans[0][0]], 0, |storage| {
+                    self.build_primitive(
+                        primitive_index,
+                        range.clone(),
+                        shape,
+                        secondary_start,
+                        field_plans,
+                        completed_payloads
+                            .as_mut()
+                            .map(|completed| &mut completed.payloads),
+                        storage,
+                    )
+                    .map_err(map_geometry_build)
+                })
                 .map_err(retained_build_error)?;
             primitives.push(row, plans[PRIMITIVES], storage.execution())?;
             attribute_cursor = range.end;
@@ -671,23 +665,18 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
         } else {
             Some(
                 storage
-                    .build_unique_prepared(
-                        [plans[1][0]],
-                        0,
-                        |storage| {
-                            self.build_attribute_block(
-                                primitive_index,
-                                secondary_start..range.end,
-                                shape,
-                                plans[1],
-                                &mut state,
-                                completed_payloads,
-                                storage,
-                            )
-                            .map_err(map_geometry_build)
-                        },
-                        |prepared, _| Ok(prepared),
-                    )
+                    .build_unique([plans[1][0]], 0, |storage| {
+                        self.build_attribute_block(
+                            primitive_index,
+                            secondary_start..range.end,
+                            shape,
+                            plans[1],
+                            &mut state,
+                            completed_payloads,
+                            storage,
+                        )
+                        .map_err(map_geometry_build)
+                    })
                     .map_err(retained_build_error)?,
             )
         };
@@ -942,12 +931,9 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
         } else {
             Some(
                 storage
-                    .build_unique_prepared(
-                        [plans[1]],
-                        0,
-                        |storage| write_names(storage).map_err(map_geometry_build),
-                        |prepared, _| Ok(prepared),
-                    )
+                    .build_unique([plans[1]], 0, |storage| {
+                        write_names(storage).map_err(map_geometry_build)
+                    })
                     .map_err(retained_build_error)?,
             )
         };
@@ -1662,68 +1648,65 @@ where
             | GeometryAttributePayloadAuthoring::OwnedF32x3 { .. }
     ) {
         return storage
-            .build_shared_prepared(
-                [],
-                0,
-                |storage| {
-                    let values = match payload {
-                        GeometryAttributePayloadAuthoring::OwnedF32 { backing, .. } => backing
-                            .as_ref()
-                            .ok_or(StoreOutputStorageBuildError::Rejected(
-                                GeometryConstructionRejection::Semantic(
-                                    GeometryAuthoringSemanticError::AttributeBackingConsumed {
-                                        attribute,
-                                    },
-                                ),
-                            ))?
-                            .as_ref()
-                            .as_slice(),
-                        GeometryAttributePayloadAuthoring::OwnedF32x3 { backing } => backing
-                            .as_ref()
-                            .ok_or(StoreOutputStorageBuildError::Rejected(
-                                GeometryConstructionRejection::Semantic(
-                                    GeometryAuthoringSemanticError::AttributeBackingConsumed {
-                                        attribute,
-                                    },
-                                ),
-                            ))?
-                            .as_ref()
-                            .as_slice()
-                            .as_flattened(),
-                        _ => return Err(StoreRuntimeError::ConstructionInvariantUnverified.into()),
-                    };
-                    qualify_owned_f32(values, attribute, storage.execution())
-                        .map_err(map_geometry_build)?;
-                    let values = match payload {
-                        GeometryAttributePayloadAuthoring::OwnedF32 { backing, .. } => storage
-                            .adopt_scratch_vec(
-                                backing
-                                    .take()
-                                    .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?,
-                            )?,
-                        GeometryAttributePayloadAuthoring::OwnedF32x3 { backing } => storage
-                            .adopt_scratch_vec(
-                                backing
-                                    .take()
-                                    .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?,
-                            )?
-                            .into_flattened(),
-                        _ => return Err(StoreRuntimeError::ConstructionInvariantUnverified.into()),
-                    };
-                    Ok(StoredAttributePayload::DenseF32(
-                        FiniteScalarPool::from_validated_vec(values),
-                    ))
-                },
-                |prepared, _| Ok((prepared, 0)),
-            )
+            .build_shared([], 0, |storage| {
+                let values = match payload {
+                    GeometryAttributePayloadAuthoring::OwnedF32 { backing, .. } => backing
+                        .as_ref()
+                        .ok_or(StoreOutputStorageBuildError::Rejected(
+                            GeometryConstructionRejection::Semantic(
+                                GeometryAuthoringSemanticError::AttributeBackingConsumed {
+                                    attribute,
+                                },
+                            ),
+                        ))?
+                        .as_ref()
+                        .as_slice(),
+                    GeometryAttributePayloadAuthoring::OwnedF32x3 { backing } => backing
+                        .as_ref()
+                        .ok_or(StoreOutputStorageBuildError::Rejected(
+                            GeometryConstructionRejection::Semantic(
+                                GeometryAuthoringSemanticError::AttributeBackingConsumed {
+                                    attribute,
+                                },
+                            ),
+                        ))?
+                        .as_ref()
+                        .as_slice()
+                        .as_flattened(),
+                    _ => return Err(StoreRuntimeError::ConstructionInvariantUnverified.into()),
+                };
+                qualify_owned_f32(values, attribute, storage.execution())
+                    .map_err(map_geometry_build)?;
+                let values = match payload {
+                    GeometryAttributePayloadAuthoring::OwnedF32 { backing, .. } => storage
+                        .adopt_scratch_vec(
+                            backing
+                                .take()
+                                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?,
+                        )?,
+                    GeometryAttributePayloadAuthoring::OwnedF32x3 { backing } => storage
+                        .adopt_scratch_vec(
+                            backing
+                                .take()
+                                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?,
+                        )?
+                        .into_flattened(),
+                    _ => return Err(StoreRuntimeError::ConstructionInvariantUnverified.into()),
+                };
+                Ok((
+                    StoredAttributePayload::DenseF32(FiniteScalarPool::from_validated_vec(values)),
+                    0,
+                ))
+            })
             .map_err(retained_build_error);
     }
     let plans = payload_capacities(payload, shape)
         .map_err(StoreRuntimeError::Plan)
         .map_err(TypedStorageBuildError::Control)?;
     storage
-        .build_shared(plans, 0, |control| {
-            write_payload(plans, payload, attribute, control).map_err(map_geometry_build)
+        .build_shared(plans, 0, |storage| {
+            write_payload(plans, payload, attribute, storage.execution())
+                .map_err(map_geometry_build)
         })
         .map_err(retained_build_error)
 }
@@ -2132,7 +2115,8 @@ where
         .map_err(TypedStorageBuildError::Control)?;
     let mut boundary_corners = None;
     let topology = storage
-        .build_unique([plan], 0, |control| {
+        .build_unique([plan], 0, |storage| {
+            let control = storage.execution();
             let built = (|| {
                 let mut values = GeometryU32Pool::allocate(plan)?;
                 let polygon_boundaries = if let Some(boundaries) = boundaries {

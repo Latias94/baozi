@@ -88,23 +88,17 @@ fn failed_shared_header_drops_the_complete_value_before_the_root_refund() {
         let source = source.1.bind_storage(source.0);
         execution.with_output_storage::<_, RuntimeError>(|storage| {
             storage
-                .build_shared_prepared::<_, _, Infallible, 0>(
-                    [],
-                    0,
-                    |storage| {
-                        let ledger = ledger_probe(storage.execution());
-                        Ok((storage.adopt_scratch_vec(source)?, ledger))
-                    },
-                    |(bytes, ledger), _| {
-                        let value = Payload {
-                            tag: 9,
-                            bytes,
-                            ledger,
-                            drops: StdArc::clone(&drops),
-                        };
-                        Ok((value, 0))
-                    },
-                )
+                .build_shared::<_, Infallible, 0>([], 0, |storage| {
+                    let ledger = ledger_probe(storage.execution());
+                    let bytes = storage.adopt_scratch_vec(source)?;
+                    let value = Payload {
+                        tag: 9,
+                        bytes,
+                        ledger,
+                        drops: StdArc::clone(&drops),
+                    };
+                    Ok((value, 0))
+                })
                 .map_err(StoreOutputStorageBuildError::into_runtime)
         })
     });
@@ -163,22 +157,17 @@ fn adopted_scratch_preserves_pointer_and_fits_the_exact_aggregate_limit() {
                 let source = source.1.bind_storage(source.0);
                 let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
                     storage
-                        .build_shared_prepared::<_, _, Infallible, 0>(
-                            [],
-                            0,
-                            |storage| {
-                                let ledger = ledger_probe(storage.execution());
-                                assert_eq!(ledger.current_live_bytes(), total);
-                                assert_eq!(ledger.active_reservations(), 2);
-                                let values = storage.adopt_scratch_vec(source)?;
-                                assert_eq!(values.as_ptr().cast::<f32>(), address);
-                                assert_eq!(ledger.current_live_bytes(), total);
-                                assert_eq!(ledger.active_reservations(), 1);
-                                assert_eq!(storage.execution().consumed_work()?, 1);
-                                Ok(values.into_flattened())
-                            },
-                            |values, _| Ok((values, 0)),
-                        )
+                        .build_shared::<_, Infallible, 0>([], 0, |storage| {
+                            let ledger = ledger_probe(storage.execution());
+                            assert_eq!(ledger.current_live_bytes(), total);
+                            assert_eq!(ledger.active_reservations(), 2);
+                            let values = storage.adopt_scratch_vec(source)?;
+                            assert_eq!(values.as_ptr().cast::<f32>(), address);
+                            assert_eq!(ledger.current_live_bytes(), total);
+                            assert_eq!(ledger.active_reservations(), 1);
+                            assert_eq!(storage.execution().consumed_work()?, 1);
+                            Ok((values.into_flattened(), 0))
+                        })
                         .map_err(StoreOutputStorageBuildError::into_runtime)
                 })?;
                 Ok((root, execution.origin(), address))
@@ -239,20 +228,15 @@ fn adoption_rejects_a_source_outside_scratch_even_with_zero_capacity() {
             .bind_storage(Vec::<u8>::new());
         execution.with_output_storage::<_, RuntimeError>(|storage| {
             storage
-                .build_shared_prepared::<_, _, Infallible, 0>(
-                    [],
-                    0,
-                    |storage| {
-                        let ledger = ledger_probe(storage.execution());
-                        assert_eq!(ledger.active_reservations(), 2);
-                        let adopted = storage.adopt_scratch_vec(source);
-                        assert_eq!(ledger.current_live_bytes(), header);
-                        assert_eq!(storage.bytes(), header);
-                        assert_eq!(ledger.active_reservations(), 1);
-                        adopted.map_err(StoreOutputStorageBuildError::from)
-                    },
-                    |values, _| Ok((values, 0)),
-                )
+                .build_shared::<_, Infallible, 0>([], 0, |storage| {
+                    let ledger = ledger_probe(storage.execution());
+                    assert_eq!(ledger.active_reservations(), 2);
+                    let adopted = storage.adopt_scratch_vec(source);
+                    assert_eq!(ledger.current_live_bytes(), header);
+                    assert_eq!(storage.bytes(), header);
+                    assert_eq!(ledger.active_reservations(), 1);
+                    Ok((adopted?, 0))
+                })
                 .map_err(StoreOutputStorageBuildError::into_runtime)
         })
     });
@@ -279,21 +263,16 @@ fn unallocated_empty_scratch_moves_without_a_fabricated_reservation() {
             let source = RetainedStorage::<Vec<u8>>::empty();
             let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
                 storage
-                    .build_shared_prepared::<_, _, Infallible, 0>(
-                        [],
-                        0,
-                        |storage| {
-                            let ledger = ledger_probe(storage.execution());
-                            assert_eq!(ledger.active_reservations(), 1);
-                            assert_eq!(ledger.current_live_bytes(), header);
-                            let values = storage.adopt_scratch_vec(source)?;
-                            assert_eq!(values.capacity(), 0);
-                            assert_eq!(ledger.active_reservations(), 1);
-                            assert_eq!(ledger.current_live_bytes(), header);
-                            Ok(values)
-                        },
-                        |values, _| Ok((values, 0)),
-                    )
+                    .build_shared::<_, Infallible, 0>([], 0, |storage| {
+                        let ledger = ledger_probe(storage.execution());
+                        assert_eq!(ledger.active_reservations(), 1);
+                        assert_eq!(ledger.current_live_bytes(), header);
+                        let values = storage.adopt_scratch_vec(source)?;
+                        assert_eq!(values.capacity(), 0);
+                        assert_eq!(ledger.active_reservations(), 1);
+                        assert_eq!(ledger.current_live_bytes(), header);
+                        Ok((values, 0))
+                    })
                     .map_err(StoreOutputStorageBuildError::into_runtime)
             })?;
             Ok((root, execution.origin()))
@@ -321,12 +300,9 @@ fn missing_attribution_rejects_real_capacity_even_when_length_is_zero() {
         let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
             execution.with_output_storage::<_, RuntimeError>(|storage| {
                 storage
-                    .build_shared_prepared::<_, _, Infallible, 0>(
-                        [],
-                        0,
-                        |storage| storage.adopt_scratch_vec(source).map_err(Into::into),
-                        |values, _| Ok((values, 0)),
-                    )
+                    .build_shared::<_, Infallible, 0>([], 0, |storage| {
+                        Ok((storage.adopt_scratch_vec(source)?, 0))
+                    })
                     .map_err(StoreOutputStorageBuildError::into_runtime)
             })
         });
@@ -356,12 +332,9 @@ fn attributed_empty_scratch_still_requires_the_original_ledger() {
     let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
         execution.with_output_storage::<_, RuntimeError>(|storage| {
             storage
-                .build_shared_prepared::<_, _, Infallible, 0>(
-                    [],
-                    0,
-                    |storage| storage.adopt_scratch_vec(source).map_err(Into::into),
-                    |values, _| Ok((values, 0)),
-                )
+                .build_shared::<_, Infallible, 0>([], 0, |storage| {
+                    Ok((storage.adopt_scratch_vec(source)?, 0))
+                })
                 .map_err(StoreOutputStorageBuildError::into_runtime)
         })
     });
@@ -405,22 +378,17 @@ fn mismatched_scratch_bytes_drop_before_refund_and_keep_the_first_failure_sticky
         charged = source_bytes + header;
         execution.with_output_storage::<_, RuntimeError>(|storage| {
             storage
-                .build_shared_prepared::<_, Vec<Payload>, Infallible, 0>(
-                    [],
-                    0,
-                    |storage| {
-                        let ledger = ledger_probe(storage.execution());
-                        assert_eq!(ledger.current_live_bytes(), charged);
-                        let cause = storage.adopt_scratch_vec(source).err().unwrap();
-                        assert_eq!(cause, RuntimeError::ConstructionInvariantUnverified);
-                        assert_eq!(ledger.current_live_bytes(), header);
-                        assert_eq!(storage.bytes(), header);
-                        assert_eq!(storage.adopt_scratch_vec(spare).err(), Some(cause.clone()));
-                        assert_eq!(ledger.active_reservations(), 1);
-                        Err(cause.into())
-                    },
-                    |values, _| Ok((values, 0)),
-                )
+                .build_shared::<Vec<Payload>, Infallible, 0>([], 0, |storage| {
+                    let ledger = ledger_probe(storage.execution());
+                    assert_eq!(ledger.current_live_bytes(), charged);
+                    let cause = storage.adopt_scratch_vec(source).err().unwrap();
+                    assert_eq!(cause, RuntimeError::ConstructionInvariantUnverified);
+                    assert_eq!(ledger.current_live_bytes(), header);
+                    assert_eq!(storage.bytes(), header);
+                    assert_eq!(storage.adopt_scratch_vec(spare).err(), Some(cause.clone()));
+                    assert_eq!(ledger.active_reservations(), 1);
+                    Err(cause.into())
+                })
                 .map_err(StoreOutputStorageBuildError::into_runtime)
         })
     });
@@ -450,7 +418,8 @@ fn failed_unique_header_drops_the_complete_field_before_the_root_refund() {
     let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
         execution.with_output_storage::<_, RuntimeError>(|storage| {
             storage
-                .build_unique::<_, Infallible, 0>([], 0, |execution| {
+                .build_unique::<_, Infallible, 0>([], 0, |storage| {
+                    let execution = storage.execution();
                     let ledger = ledger_probe(execution);
                     let value = execution.run_unit(|| Payload {
                         tag: 13,
@@ -486,7 +455,8 @@ fn accepted_unique_field_preserves_backing_and_exclusive_mutation() {
         .with_output_execution::<_, RuntimeError>(|execution| {
             let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
                 storage
-                    .build_unique::<_, Infallible, 0>([], 0, |execution| {
+                    .build_unique::<_, Infallible, 0>([], 0, |storage| {
+                        let execution = storage.execution();
                         Ok((execution.run_unit(|| [3_u64, 5, 7])?, 0))
                     })
                     .map_err(StoreOutputStorageBuildError::into_runtime)
@@ -536,49 +506,44 @@ fn nested_fields_keep_the_parent_envelope_and_shrink_only_their_own_contribution
             let independent_bytes = independent.as_ref().capacity() as u64;
             let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
                 storage
-                    .build_inline_prepared::<_, _, Infallible, 1>(
-                        [parent_plan],
-                        0,
-                        |storage| {
-                            let ledger = ledger_probe(storage.execution());
-                            assert_eq!(
-                                ledger.current_live_bytes(),
-                                independent_bytes + parent_envelope
-                            );
-                            let child = storage
-                                .build_inline::<_, Infallible, 1>([child_plan], 0, |execution| {
-                                    assert_eq!(
-                                        ledger.current_live_bytes(),
-                                        independent_bytes + parent_envelope + child_envelope
-                                    );
-                                    let mut bytes = Vec::<u8>::new();
-                                    bytes
-                                        .try_reserve_exact(child_plan.allocator_additional())
-                                        .map_err(|_| RuntimeError::AllocationFailed)?;
-                                    let actual = child_plan.finish(0, bytes.capacity()).unwrap();
-                                    execution.run_unit(|| bytes.push(23))?;
-                                    Ok((bytes, actual))
-                                })
-                                .map_err(StoreOutputStorageBuildError::into_runtime)?;
-                            assert!((child.capacity() as u64) < child_envelope);
-                            assert_eq!(
-                                ledger.current_live_bytes(),
-                                independent_bytes + parent_envelope + child.capacity() as u64
-                            );
-                            Ok(child)
-                        },
-                        |child, execution| {
-                            assert_eq!(execution.consumed_work()?, 2);
-                            let mut parent = Vec::<u8>::new();
-                            parent
-                                .try_reserve_exact(parent_plan.allocator_additional())
-                                .map_err(|_| RuntimeError::AllocationFailed)?;
-                            let actual = parent_plan.finish(0, parent.capacity()).unwrap();
-                            execution.run_unit(|| parent.push(11))?;
-                            execution.run_unit(|| parent.push(17))?;
-                            Ok(((parent, child), actual))
-                        },
-                    )
+                    .build_inline::<_, Infallible, 1>([parent_plan], 0, |storage| {
+                        let ledger = ledger_probe(storage.execution());
+                        assert_eq!(
+                            ledger.current_live_bytes(),
+                            independent_bytes + parent_envelope
+                        );
+                        let child = storage
+                            .build_inline::<_, Infallible, 1>([child_plan], 0, |storage| {
+                                let execution = storage.execution();
+                                assert_eq!(
+                                    ledger.current_live_bytes(),
+                                    independent_bytes + parent_envelope + child_envelope
+                                );
+                                let mut bytes = Vec::<u8>::new();
+                                bytes
+                                    .try_reserve_exact(child_plan.allocator_additional())
+                                    .map_err(|_| RuntimeError::AllocationFailed)?;
+                                let actual = child_plan.finish(0, bytes.capacity()).unwrap();
+                                execution.run_unit(|| bytes.push(23))?;
+                                Ok((bytes, actual))
+                            })
+                            .map_err(StoreOutputStorageBuildError::into_runtime)?;
+                        assert!((child.capacity() as u64) < child_envelope);
+                        assert_eq!(
+                            ledger.current_live_bytes(),
+                            independent_bytes + parent_envelope + child.capacity() as u64
+                        );
+                        let execution = storage.execution();
+                        assert_eq!(execution.consumed_work()?, 2);
+                        let mut parent = Vec::<u8>::new();
+                        parent
+                            .try_reserve_exact(parent_plan.allocator_additional())
+                            .map_err(|_| RuntimeError::AllocationFailed)?;
+                        let actual = parent_plan.finish(0, parent.capacity()).unwrap();
+                        execution.run_unit(|| parent.push(11))?;
+                        execution.run_unit(|| parent.push(17))?;
+                        Ok(((parent, child), actual))
+                    })
                     .map_err(StoreOutputStorageBuildError::into_runtime)
             })?;
             Ok(((root, independent), execution.origin()))
@@ -678,13 +643,13 @@ fn incremental_dimension_and_aggregate_limits_accept_exact_and_deny_one_short_be
                 })
                 .unwrap();
             let ledger = operation.test_shared_probe();
-            let mut prepared = false;
             let mut built = false;
             let mut returned = false;
             let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
                 let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
                     let first = storage
-                        .build_inline::<_, Infallible, 1>([first_plan], 0, |execution| {
+                        .build_inline::<_, Infallible, 1>([first_plan], 0, |storage| {
+                            let execution = storage.execution();
                             let mut bytes = Vec::<u8>::new();
                             bytes
                                 .try_reserve_exact(first_plan.allocator_additional())
@@ -695,38 +660,33 @@ fn incremental_dimension_and_aggregate_limits_accept_exact_and_deny_one_short_be
                         })
                         .map_err(StoreOutputStorageBuildError::into_runtime)?;
                     let second = storage
-                        .build_inline_prepared::<_, _, Infallible, 1>(
-                            [second_plan],
-                            0,
-                            |_| {
-                                prepared = true;
-                                assert_eq!(
-                                    ledger.current_live_bytes(),
-                                    scratch_bytes + retained_envelope
-                                );
-                                Ok(())
-                            },
-                            |(), execution| {
-                                built = true;
-                                let mut bytes = Vec::<u8>::new();
-                                bytes
-                                    .try_reserve_exact(second_plan.allocator_additional())
-                                    .map_err(|_| RuntimeError::AllocationFailed)?;
-                                let actual = second_plan.finish(0, bytes.capacity()).unwrap();
-                                execution.run_unit(|| bytes.push(17))?;
-                                Ok((bytes, actual))
-                            },
-                        )
-                        .map_err(StoreOutputStorageBuildError::into_runtime)?;
+                        .build_inline::<_, Infallible, 1>([second_plan], 0, |storage| {
+                            assert_eq!(
+                                ledger.current_live_bytes(),
+                                scratch_bytes + retained_envelope
+                            );
+                            let execution = storage.execution();
+                            built = true;
+                            let mut bytes = Vec::<u8>::new();
+                            bytes
+                                .try_reserve_exact(second_plan.allocator_additional())
+                                .map_err(|_| RuntimeError::AllocationFailed)?;
+                            let actual = second_plan.finish(0, bytes.capacity()).unwrap();
+                            execution.run_unit(|| bytes.push(17))?;
+                            Ok((bytes, actual))
+                        })
+                        .map_err(StoreOutputStorageBuildError::into_runtime);
+                    if one_short {
+                        assert!(matches!(second, Err(RuntimeError::Ledger(_))));
+                        return Ok((first, Vec::new()));
+                    }
+                    let second = second?;
                     returned = true;
                     Ok((first, second))
                 })?;
                 Ok((root, execution.origin()))
             });
-            assert_eq!(
-                (prepared, built, returned),
-                (!one_short, !one_short, !one_short)
-            );
+            assert_eq!((built, returned), (!one_short, !one_short));
             if one_short {
                 assert_eq!(
                     result.err().expect("the second field must be denied"),
@@ -808,54 +768,48 @@ fn dropping_one_pending_root_preserves_the_other_roots_payload_and_charge() {
         .with_output_execution::<_, RuntimeError>(|execution| {
             let first = execution.with_output_storage::<_, RuntimeError>(|storage| {
                 storage
-                    .build_inline_prepared::<_, _, Infallible, 1>(
-                        [first_plan],
-                        0,
-                        |storage| Ok(ledger_probe(storage.execution())),
-                        |ledger, execution| {
-                            let mut bytes = Vec::<u8>::new();
-                            bytes
-                                .try_reserve_exact(first_plan.allocator_additional())
-                                .map_err(|_| RuntimeError::AllocationFailed)?;
-                            let actual = first_plan.finish(0, bytes.capacity()).unwrap();
-                            execution.run_unit(|| bytes.push(11))?;
-                            Ok((
-                                Payload {
-                                    tag: 1,
-                                    bytes,
-                                    ledger,
-                                    drops: StdArc::clone(&drops),
-                                },
-                                actual,
-                            ))
-                        },
-                    )
+                    .build_inline::<_, Infallible, 1>([first_plan], 0, |storage| {
+                        let execution = storage.execution();
+                        let ledger = ledger_probe(execution);
+                        let mut bytes = Vec::<u8>::new();
+                        bytes
+                            .try_reserve_exact(first_plan.allocator_additional())
+                            .map_err(|_| RuntimeError::AllocationFailed)?;
+                        let actual = first_plan.finish(0, bytes.capacity()).unwrap();
+                        execution.run_unit(|| bytes.push(11))?;
+                        Ok((
+                            Payload {
+                                tag: 1,
+                                bytes,
+                                ledger,
+                                drops: StdArc::clone(&drops),
+                            },
+                            actual,
+                        ))
+                    })
                     .map_err(StoreOutputStorageBuildError::into_runtime)
             })?;
             let second = execution.with_output_storage::<_, RuntimeError>(|storage| {
                 storage
-                    .build_inline_prepared::<_, _, Infallible, 1>(
-                        [second_plan],
-                        0,
-                        |storage| Ok(ledger_probe(storage.execution())),
-                        |ledger, execution| {
-                            let mut bytes = Vec::<u8>::new();
-                            bytes
-                                .try_reserve_exact(second_plan.allocator_additional())
-                                .map_err(|_| RuntimeError::AllocationFailed)?;
-                            let actual = second_plan.finish(0, bytes.capacity()).unwrap();
-                            execution.run_unit(|| bytes.push(17))?;
-                            Ok((
-                                Payload {
-                                    tag: 2,
-                                    bytes,
-                                    ledger,
-                                    drops: StdArc::clone(&drops),
-                                },
-                                actual,
-                            ))
-                        },
-                    )
+                    .build_inline::<_, Infallible, 1>([second_plan], 0, |storage| {
+                        let execution = storage.execution();
+                        let ledger = ledger_probe(execution);
+                        let mut bytes = Vec::<u8>::new();
+                        bytes
+                            .try_reserve_exact(second_plan.allocator_additional())
+                            .map_err(|_| RuntimeError::AllocationFailed)?;
+                        let actual = second_plan.finish(0, bytes.capacity()).unwrap();
+                        execution.run_unit(|| bytes.push(17))?;
+                        Ok((
+                            Payload {
+                                tag: 2,
+                                bytes,
+                                ledger,
+                                drops: StdArc::clone(&drops),
+                            },
+                            actual,
+                        ))
+                    })
                     .map_err(StoreOutputStorageBuildError::into_runtime)
             })?;
             Ok((first, second, execution.origin()))
@@ -926,86 +880,78 @@ fn nested_failures_drop_every_partial_payload_before_root_refund_and_keep_real_w
         let mut returned = false;
         let result = operation.with_output_execution::<_, BuildError>(|execution| {
             execution.with_output_storage::<_, BuildError>(|storage| {
-                let first = storage.build_inline_prepared::<_, _, u8, 1>(
-                    [first_plan],
-                    0,
-                    |storage| Ok(ledger_probe(storage.execution())),
-                    |ledger, execution| {
-                        let mut bytes = Vec::<u8>::new();
-                        bytes
-                            .try_reserve_exact(first_plan.allocator_additional())
-                            .map_err(|_| RuntimeError::AllocationFailed)?;
-                        let actual = first_plan.finish(0, bytes.capacity()).unwrap();
-                        execution.run_unit(|| bytes.push(11))?;
-                        Ok((
-                            Payload {
-                                tag: 1,
-                                bytes,
-                                ledger,
-                                drops: StdArc::clone(&drops),
-                            },
-                            actual,
-                        ))
-                    },
-                )?;
-                storage.build_inline_prepared::<_, (), u8, 1>(
-                    [parent_plan],
-                    0,
-                    |storage| {
-                        let ledger = ledger_probe(storage.execution());
-                        let child = storage
-                            .build_shared::<_, Infallible, 1>([child_plan], 0, |execution| {
-                                let mut bytes = Vec::<u8>::new();
-                                bytes
-                                    .try_reserve_exact(child_plan.allocator_additional())
-                                    .map_err(|_| RuntimeError::AllocationFailed)?;
-                                let actual = child_plan.finish(0, bytes.capacity()).unwrap();
-                                execution.run_unit(|| bytes.push(23))?;
-                                Ok((
-                                    Payload {
-                                        tag: 2,
-                                        bytes,
-                                        ledger,
-                                        drops: StdArc::clone(&drops),
-                                    },
-                                    actual,
-                                ))
-                            })
-                            .map_err(StoreOutputStorageBuildError::into_runtime)?;
-                        assert_eq!(child.as_ref().bytes, [23]);
-                        Ok((child, ledger_probe(storage.execution())))
-                    },
-                    |(_child, ledger), execution| {
-                        built = true;
-                        let mut bytes = Vec::<u8>::new();
-                        bytes
-                            .try_reserve_exact(parent_plan.allocator_additional())
-                            .map_err(|_| RuntimeError::AllocationFailed)?;
-                        let mut partial = Payload {
-                            tag: 3,
+                let first = storage.build_inline::<_, u8, 1>([first_plan], 0, |storage| {
+                    let execution = storage.execution();
+                    let ledger = ledger_probe(execution);
+                    let mut bytes = Vec::<u8>::new();
+                    bytes
+                        .try_reserve_exact(first_plan.allocator_additional())
+                        .map_err(|_| RuntimeError::AllocationFailed)?;
+                    let actual = first_plan.finish(0, bytes.capacity()).unwrap();
+                    execution.run_unit(|| bytes.push(11))?;
+                    Ok((
+                        Payload {
+                            tag: 1,
                             bytes,
                             ledger,
                             drops: StdArc::clone(&drops),
-                        };
-                        for byte in [31, 37] {
-                            execution.run_unit(|| {
-                                partial.bytes.push(byte);
-                                written += 1;
-                            })?;
+                        },
+                        actual,
+                    ))
+                })?;
+                storage.build_inline::<(), u8, 1>([parent_plan], 0, |storage| {
+                    let child = storage
+                        .build_shared::<_, Infallible, 1>([child_plan], 0, |storage| {
+                            let execution = storage.execution();
+                            let ledger = ledger_probe(execution);
+                            let mut bytes = Vec::<u8>::new();
+                            bytes
+                                .try_reserve_exact(child_plan.allocator_additional())
+                                .map_err(|_| RuntimeError::AllocationFailed)?;
+                            let actual = child_plan.finish(0, bytes.capacity()).unwrap();
+                            execution.run_unit(|| bytes.push(23))?;
+                            Ok((
+                                Payload {
+                                    tag: 2,
+                                    bytes,
+                                    ledger,
+                                    drops: StdArc::clone(&drops),
+                                },
+                                actual,
+                            ))
+                        })
+                        .map_err(StoreOutputStorageBuildError::into_runtime)?;
+                    assert_eq!(child.as_ref().bytes, [23]);
+                    let execution = storage.execution();
+                    let ledger = ledger_probe(execution);
+                    built = true;
+                    let mut bytes = Vec::<u8>::new();
+                    bytes
+                        .try_reserve_exact(parent_plan.allocator_additional())
+                        .map_err(|_| RuntimeError::AllocationFailed)?;
+                    let mut partial = Payload {
+                        tag: 3,
+                        bytes,
+                        ledger,
+                        drops: StdArc::clone(&drops),
+                    };
+                    for byte in [31, 37] {
+                        execution.run_unit(|| {
+                            partial.bytes.push(byte);
+                            written += 1;
+                        })?;
+                    }
+                    match failure {
+                        Failure::Semantic => Err(BuildError::Rejected(41)),
+                        Failure::ActionUnwind => {
+                            execution.run_unit::<()>(|| panic!("pending output action panic"))?;
+                            unreachable!()
                         }
-                        match failure {
-                            Failure::Semantic => Err(BuildError::Rejected(41)),
-                            Failure::ActionUnwind => {
-                                execution
-                                    .run_unit::<()>(|| panic!("pending output action panic"))?;
-                                unreachable!()
-                            }
-                            Failure::WorkAdmission(_) => {
-                                panic!("denied work completed every writer action")
-                            }
+                        Failure::WorkAdmission(_) => {
+                            panic!("denied work completed every writer action")
                         }
-                    },
-                )?;
+                    }
+                })?;
                 returned = true;
                 Ok(first)
             })
@@ -1088,7 +1034,8 @@ fn source_read_keeps_its_typed_error_when_only_the_read_is_affordable() {
         let mut writes = 0;
         let result = operation.with_output_execution::<_, BuildError>(|execution| {
             execution.with_output_storage::<_, BuildError>(|storage| {
-                storage.build_inline::<_, u8, 1>([plan], 0, |execution| {
+                storage.build_inline::<_, u8, 1>([plan], 0, |storage| {
+                    let execution = storage.execution();
                     let mut bytes = Vec::<u8>::new();
                     bytes
                         .try_reserve_exact(plan.allocator_additional())
@@ -1171,41 +1118,37 @@ fn caught_writer_failures_cannot_resume_or_publish_an_earlier_root() {
             for tag in [1, 2] {
                 let built = execution.with_output_storage::<_, RuntimeError>(|storage| {
                     storage
-                        .build_inline_prepared::<_, _, Infallible, 1>(
-                            [plan],
-                            0,
-                            |storage| Ok(ledger_probe(storage.execution())),
-                            |ledger, execution| {
-                                let mut bytes = Vec::<u8>::new();
-                                bytes
-                                    .try_reserve_exact(plan.allocator_additional())
-                                    .map_err(|_| RuntimeError::AllocationFailed)?;
-                                let actual = plan.finish(0, bytes.capacity()).unwrap();
-                                let mut payload = Payload {
-                                    tag,
-                                    bytes,
-                                    ledger,
-                                    drops: StdArc::clone(&drops),
-                                };
-                                execution.run_unit(|| payload.bytes.push(tag))?;
-                                if tag == 2 {
-                                    if action_unwinds {
-                                        let unwind = catch_unwind(AssertUnwindSafe(|| {
-                                            execution.run_unit::<()>(|| {
-                                                panic!("caught final writer action panic")
-                                            })
-                                        }));
-                                        assert!(unwind.is_err());
-                                    } else {
-                                        let denied = execution
-                                            .run_unit(|| payload.bytes.push(99))
-                                            .unwrap_err();
-                                        assert_eq!(RuntimeError::from(denied), expected_error);
-                                    }
+                        .build_inline::<_, Infallible, 1>([plan], 0, |storage| {
+                            let execution = storage.execution();
+                            let ledger = ledger_probe(execution);
+                            let mut bytes = Vec::<u8>::new();
+                            bytes
+                                .try_reserve_exact(plan.allocator_additional())
+                                .map_err(|_| RuntimeError::AllocationFailed)?;
+                            let actual = plan.finish(0, bytes.capacity()).unwrap();
+                            let mut payload = Payload {
+                                tag,
+                                bytes,
+                                ledger,
+                                drops: StdArc::clone(&drops),
+                            };
+                            execution.run_unit(|| payload.bytes.push(tag))?;
+                            if tag == 2 {
+                                if action_unwinds {
+                                    let unwind = catch_unwind(AssertUnwindSafe(|| {
+                                        execution.run_unit::<()>(|| {
+                                            panic!("caught final writer action panic")
+                                        })
+                                    }));
+                                    assert!(unwind.is_err());
+                                } else {
+                                    let denied =
+                                        execution.run_unit(|| payload.bytes.push(99)).unwrap_err();
+                                    assert_eq!(RuntimeError::from(denied), expected_error);
                                 }
-                                Ok((payload, actual))
-                            },
-                        )
+                            }
+                            Ok((payload, actual))
+                        })
                         .map_err(StoreOutputStorageBuildError::into_runtime)
                 });
                 if tag == 1 {
@@ -1235,7 +1178,8 @@ fn caught_writer_failures_cannot_resume_or_publish_an_earlier_root() {
         };
         assert!(
             matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
-            if cause.class() == expected_class)
+            if cause.class() == expected_class
+                && (!action_unwinds || cause.code() == crate::retained::UNFINISHED_ACTION_CODE))
         );
         assert_eq!(finished.control_cause, None);
         assert_eq!(
@@ -1246,6 +1190,51 @@ fn caught_writer_failures_cannot_resume_or_publish_an_earlier_root() {
             (3, 2)
         );
         assert!(!ledger.is_available());
+    }
+}
+
+#[test]
+fn caught_copy_unwind_rejects_the_field_and_the_output_root() {
+    for inside_field in [false, true] {
+        let (mut operation, _) = direct_operation(OperationControl::default(), 1);
+        let result = operation.with_output_execution::<(), RuntimeError>(|execution| {
+            let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
+                let abort_copy = |execution: &mut Execution<'_>| {
+                    let unwind = catch_unwind(AssertUnwindSafe(|| {
+                        execution.run_copy::<()>(1, || panic!("caught copy panic"))
+                    }));
+                    assert!(unwind.is_err());
+                };
+                let field = storage.build_shared::<_, Infallible, 0>([], 0, |storage| {
+                    if inside_field {
+                        abort_copy(storage.execution());
+                    }
+                    Ok((37_u64, 0))
+                });
+                if inside_field {
+                    assert_eq!(field.err(), Some(RuntimeError::ExecutionStopped.into()));
+                    return Ok(None);
+                }
+                let field = field.map_err(StoreOutputStorageBuildError::into_runtime)?;
+                abort_copy(storage.execution());
+                Ok(Some(field))
+            });
+            assert_eq!(root.err(), Some(RuntimeError::ExecutionStopped));
+            Ok(())
+        });
+        assert_eq!(result, Err(RuntimeError::ExecutionStopped));
+        assert_eq!(operation.test_shared_probe().current_live_bytes(), 0);
+        let finished = operation
+            .finish_without_output(None, test_final_progress())
+            .unwrap();
+        assert!(finished.output.is_none());
+        assert_eq!(finished.resources.attempted_work(), 1);
+        assert_eq!(finished.resources.consumed_work(), 0);
+        assert!(
+            matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
+            if cause.class() == StorePreparationFailureClass::ProductGraph
+                && cause.code() == crate::retained::StoreExecutionState::ABANDONED)
+        );
     }
 }
 
@@ -1266,25 +1255,19 @@ fn late_cancellation_and_generation_rejection_drop_the_root_without_publication(
                 let source = source.1.bind_storage(source.0);
                 let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
                     storage
-                        .build_shared_prepared::<_, _, Infallible, 0>(
-                            [],
-                            0,
-                            |storage| {
-                                let ledger = ledger_probe(storage.execution());
-                                Ok((storage.adopt_scratch_vec(source)?, ledger))
-                            },
-                            |(bytes, ledger), _| {
-                                Ok((
-                                    Payload {
-                                        tag: 1,
-                                        bytes,
-                                        ledger,
-                                        drops: StdArc::clone(&drops),
-                                    },
-                                    0,
-                                ))
-                            },
-                        )
+                        .build_shared::<_, Infallible, 0>([], 0, |storage| {
+                            let ledger = ledger_probe(storage.execution());
+                            let bytes = storage.adopt_scratch_vec(source)?;
+                            Ok((
+                                Payload {
+                                    tag: 1,
+                                    bytes,
+                                    ledger,
+                                    drops: StdArc::clone(&drops),
+                                },
+                                0,
+                            ))
+                        })
                         .map_err(StoreOutputStorageBuildError::into_runtime)
                 })?;
                 Ok((root, execution.origin()))
@@ -1351,28 +1334,25 @@ fn plain_shared_alias_survives_success_and_root_drop_and_is_not_recharged_by_an_
         .with_output_execution::<_, RuntimeError>(|execution| {
             let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
                 storage
-                    .build_shared_prepared::<_, _, Infallible, 1>(
-                        [plan],
-                        0,
-                        |storage| Ok(ledger_probe(storage.execution())),
-                        |ledger, execution| {
-                            let mut bytes = Vec::<u8>::new();
-                            bytes
-                                .try_reserve_exact(plan.allocator_additional())
-                                .map_err(|_| RuntimeError::AllocationFailed)?;
-                            let actual = plan.finish(0, bytes.capacity()).unwrap();
-                            execution.run_unit(|| bytes.push(23))?;
-                            Ok((
-                                Payload {
-                                    tag: 1,
-                                    bytes,
-                                    ledger,
-                                    drops: StdArc::clone(&drops),
-                                },
-                                actual,
-                            ))
-                        },
-                    )
+                    .build_shared::<_, Infallible, 1>([plan], 0, |storage| {
+                        let execution = storage.execution();
+                        let ledger = ledger_probe(execution);
+                        let mut bytes = Vec::<u8>::new();
+                        bytes
+                            .try_reserve_exact(plan.allocator_additional())
+                            .map_err(|_| RuntimeError::AllocationFailed)?;
+                        let actual = plan.finish(0, bytes.capacity()).unwrap();
+                        execution.run_unit(|| bytes.push(23))?;
+                        Ok((
+                            Payload {
+                                tag: 1,
+                                bytes,
+                                ledger,
+                                drops: StdArc::clone(&drops),
+                            },
+                            actual,
+                        ))
+                    })
                     .map_err(StoreOutputStorageBuildError::into_runtime)
             })?;
             Ok((root, execution.origin()))

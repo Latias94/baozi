@@ -482,7 +482,7 @@ impl<'a> GeometrySelectionPlan<'a> {
             .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
         let mut stats = self.source.primitives().stats();
         if self.reconstructed_primitive_count == self.source.primitives().len() {
-            let fields = storage.build_inline_prepared::<_, _, GeometryIndexOutOfRange, 1>(
+            let fields = storage.build_inline::<_, GeometryIndexOutOfRange, 1>(
                 [capacity],
                 0,
                 |storage| {
@@ -501,14 +501,11 @@ impl<'a> GeometrySelectionPlan<'a> {
                     let bytes = finish(&fields, capacity).map_err(map_build)?;
                     Ok((fields, bytes))
                 },
-                |prepared, _| Ok(prepared),
             )?;
             return Ok(GeometryChanges::Bulk { fields, stats });
         }
-        let rows = storage.build_inline_prepared::<_, _, GeometryIndexOutOfRange, 1>(
-            [capacity],
-            0,
-            |storage| {
+        let rows =
+            storage.build_inline::<_, GeometryIndexOutOfRange, 1>([capacity], 0, |storage| {
                 let mut rows = allocate(capacity).map_err(map_build)?;
                 for index in 0..self.rows.len() {
                     let selection = &self.rows[index];
@@ -533,9 +530,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                 }
                 let bytes = finish(&rows, capacity).map_err(map_build)?;
                 Ok((rows, bytes))
-            },
-            |prepared, _| Ok(prepared),
-        )?;
+            })?;
         Ok(GeometryChanges::Batch { rows, stats })
     }
 

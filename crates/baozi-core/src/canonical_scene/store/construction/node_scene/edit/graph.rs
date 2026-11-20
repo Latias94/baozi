@@ -49,8 +49,10 @@ where
     if nodes.changes_storage() {
         changes.nodes = Some(
             storage
-                .build_inline(nodes.capacities(), nodes.name_bytes() as u64, |control| {
-                    nodes.materialize(control).map_err(map_storage_build)
+                .build_inline(nodes.capacities(), nodes.name_bytes() as u64, |storage| {
+                    nodes
+                        .materialize(storage.execution())
+                        .map_err(map_storage_build)
                 })
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
         );
@@ -67,8 +69,10 @@ where
         let spatial = plan.spatial();
         changes.spatial = Some(
             storage
-                .build_inline(spatial.capacities(), 0, |control| {
-                    spatial.materialize(control).map_err(map_storage_build)
+                .build_inline(spatial.capacities(), 0, |storage| {
+                    spatial
+                        .materialize(storage.execution())
+                        .map_err(map_storage_build)
                 })
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
         );
@@ -80,7 +84,11 @@ where
                 .build_inline(
                     appearance.capacities().map_err(StoreRuntimeError::Plan)?,
                     appearance.name_bytes() as u64,
-                    |control| appearance.materialize(control).map_err(map_storage_build),
+                    |storage| {
+                        appearance
+                            .materialize(storage.execution())
+                            .map_err(map_storage_build)
+                    },
                 )
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
         );
@@ -92,7 +100,11 @@ where
                 .build_inline(
                     deformation.capacities().map_err(StoreRuntimeError::Plan)?,
                     deformation.name_bytes() as u64,
-                    |control| deformation.materialize(control).map_err(map_storage_build),
+                    |storage| {
+                        deformation
+                            .materialize(storage.execution())
+                            .map_err(map_storage_build)
+                    },
                 )
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
         );
@@ -104,7 +116,11 @@ where
                 .build_inline(
                     animation.capacities().map_err(StoreRuntimeError::Plan)?,
                     animation.name_bytes() as u64,
-                    |control| animation.materialize(control).map_err(map_storage_build),
+                    |storage| {
+                        animation
+                            .materialize(storage.execution())
+                            .map_err(map_storage_build)
+                    },
                 )
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
         );

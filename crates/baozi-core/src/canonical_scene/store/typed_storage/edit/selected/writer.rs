@@ -42,24 +42,19 @@ where
         .then_some(None);
         Some(
             storage
-                .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
-                    [capacity],
-                    0,
-                    |storage| {
-                        let mut attributes = super::super::allocate(capacity).map_err(map_build)?;
-                        let mut writer = Writer {
-                            attributes: &mut attributes,
-                            capacity,
-                            storage,
-                        };
-                        for attribute in AttributeOutputs::new(primary.attributes(), edit) {
-                            writer.attribute(attribute, edit).map_err(map_build)?;
-                        }
-                        let bytes = finish(&attributes, capacity).map_err(map_build)?;
-                        Ok((AttributeBlockChanges { attributes, names }, bytes))
-                    },
-                    |built, _| Ok(built),
-                )
+                .build_inline::<_, std::convert::Infallible, 1>([capacity], 0, |storage| {
+                    let mut attributes = super::super::allocate(capacity).map_err(map_build)?;
+                    let mut writer = Writer {
+                        attributes: &mut attributes,
+                        capacity,
+                        storage,
+                    };
+                    for attribute in AttributeOutputs::new(primary.attributes(), edit) {
+                        writer.attribute(attribute, edit).map_err(map_build)?;
+                    }
+                    let bytes = finish(&attributes, capacity).map_err(map_build)?;
+                    Ok((AttributeBlockChanges { attributes, names }, bytes))
+                })
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
         )
     };
@@ -209,26 +204,21 @@ where
     let plan = capacity::<StoredAttribute, StoreRuntimeError<D>>(source.attributes().len())
         .map_err(map_build)?;
     storage
-        .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
-            [plan],
-            0,
-            |storage| {
-                let mut attributes = super::super::allocate(plan).map_err(map_build)?;
-                let mut writer = Writer {
-                    attributes: &mut attributes,
-                    capacity: plan,
-                    storage,
-                };
-                for attribute in source.attributes() {
-                    writer
-                        .attribute(AttributeOutput::Source(attribute), edit)
-                        .map_err(map_build)?;
-                }
-                let bytes = finish(&attributes, plan).map_err(map_build)?;
-                Ok((attributes, bytes))
-            },
-            |built, _| Ok(built),
-        )
+        .build_inline::<_, std::convert::Infallible, 1>([plan], 0, |storage| {
+            let mut attributes = super::super::allocate(plan).map_err(map_build)?;
+            let mut writer = Writer {
+                attributes: &mut attributes,
+                capacity: plan,
+                storage,
+            };
+            for attribute in source.attributes() {
+                writer
+                    .attribute(AttributeOutput::Source(attribute), edit)
+                    .map_err(map_build)?;
+            }
+            let bytes = finish(&attributes, plan).map_err(map_build)?;
+            Ok((attributes, bytes))
+        })
         .map_err(StoreOutputStorageBuildError::into_runtime)
 }
 
@@ -250,7 +240,8 @@ where
         .checked_mul(3)
         .ok_or(StoreRuntimeError::AccountingOverflow)?;
     let plan = capacity::<u32, StoreRuntimeError<D>>(count).map_err(map_build)?;
-    storage.build_unique::<_, GeometryIndexOutOfRange, 1>([plan], 0, |control| {
+    storage.build_unique::<_, GeometryIndexOutOfRange, 1>([plan], 0, |storage| {
+        let control = storage.execution();
         let mut values = GeometryU32Pool::allocate(plan).map_err(map_build)?;
         let indices = values
             .append_indices(
@@ -383,8 +374,8 @@ impl<'a> PayloadProjection<'a> {
         D: Copy + Debug + Send + Sync + 'static,
     {
         storage
-            .build_shared::<_, std::convert::Infallible, 3>(self.capacities, 0, |control| {
-                self.build(control)
+            .build_shared::<_, std::convert::Infallible, 3>(self.capacities, 0, |storage| {
+                self.build(storage.execution())
                     .map_err(|cause| StoreOutputStorageBuildError::Runtime(map_build(cause)))
             })
             .map_err(StoreOutputStorageBuildError::into_runtime)
@@ -696,52 +687,42 @@ where
     use super::super::generated::GeneratedVectorStorage;
 
     storage
-        .build_shared_prepared::<_, _, std::convert::Infallible, 0>(
-            [],
-            0,
-            |storage| {
-                macro_rules! adopt {
-                    ($backing:expr, $width:ident, $payload:ident) => {{
-                        let backing = $backing;
-                        for batch in backing.as_ref().chunks(GENERATED_VECTORS_PER_ACTION) {
-                            let valid = storage
-                                .execution()
-                                .run_bounded(batch.as_flattened().len() as u16, || {
-                                    let tolerance =
-                                        VectorValues::$width(batch).unit_length_tolerance();
-                                    matches!(N, 3 | 4)
-                                        && batch.iter().all(|value| {
-                                            let value = value.map(f64::from);
-                                            (value[..3]
-                                                .iter()
-                                                .map(|value| value * value)
-                                                .sum::<f64>()
-                                                - 1.0)
-                                                .abs()
-                                                <= tolerance
-                                                && (N == 3 || value[3].abs() == 1.0)
-                                        })
-                                })
-                                .map_err(StoreRuntimeError::from)?;
-                            if !valid {
-                                return Err(
-                                    StoreRuntimeError::ConstructionInvariantUnverified.into()
-                                );
-                            }
+        .build_shared::<_, std::convert::Infallible, 0>([], 0, |storage| {
+            macro_rules! adopt {
+                ($backing:expr, $width:ident, $payload:ident) => {{
+                    let backing = $backing;
+                    for batch in backing.as_ref().chunks(GENERATED_VECTORS_PER_ACTION) {
+                        let valid = storage
+                            .execution()
+                            .run_bounded(batch.as_flattened().len() as u16, || {
+                                let tolerance = VectorValues::$width(batch).unit_length_tolerance();
+                                matches!(N, 3 | 4)
+                                    && batch.iter().all(|value| {
+                                        let value = value.map(f64::from);
+                                        (value[..3].iter().map(|value| value * value).sum::<f64>()
+                                            - 1.0)
+                                            .abs()
+                                            <= tolerance
+                                            && (N == 3 || value[3].abs() == 1.0)
+                                    })
+                            })
+                            .map_err(StoreRuntimeError::from)?;
+                        if !valid {
+                            return Err(StoreRuntimeError::ConstructionInvariantUnverified.into());
                         }
-                        let values = storage.adopt_scratch_vec(backing)?;
-                        Payload::$payload(FiniteScalarPool::from_validated_vec(
-                            values.into_flattened(),
-                        ))
-                    }};
-                }
-                Ok(match buffer.storage {
-                    GeneratedVectorStorage::F32(backing) => adopt!(backing, F32, DenseF32),
-                    GeneratedVectorStorage::F64(backing) => adopt!(backing, F64, DenseF64),
-                })
-            },
+                    }
+                    let values = storage.adopt_scratch_vec(backing)?;
+                    Payload::$payload(FiniteScalarPool::from_validated_vec(
+                        values.into_flattened(),
+                    ))
+                }};
+            }
+            let payload = match buffer.storage {
+                GeneratedVectorStorage::F32(backing) => adopt!(backing, F32, DenseF32),
+                GeneratedVectorStorage::F64(backing) => adopt!(backing, F64, DenseF64),
+            };
             // The original backing is already part of the pending root; only its header is new.
-            |payload, _| Ok((payload, 0)),
-        )
+            Ok((payload, 0))
+        })
         .map_err(StoreOutputStorageBuildError::into_runtime)
 }

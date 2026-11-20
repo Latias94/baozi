@@ -76,7 +76,8 @@ their place. Scene generations and the private original-operation identity remai
 `baozi-operation` lends `StoreOutputStorage` from the existing `StoreOutputExecution`. Each pending
 candidate has one incrementally admitted reservation on its original operation. Builders derive and
 consume the same source-bound `CapacityPlan` values. Before preparation or allocation, each factory
-extends that reservation by its own header/backing envelope. Success replaces only that contribution
+extends that reservation by its own header/backing envelope and lends one writer the admitted root.
+The writer can admit nested fields through that root. Success replaces only the writer's envelope
 with qualified actual bytes, preserving nested child contributions to the same total. Parent directory
 admission precedes child preparation and excludes those children's separately calculated contributions.
 An allocator result outside the original envelope rejects the complete root. Aggregate and dimension

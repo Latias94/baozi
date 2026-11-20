@@ -34,7 +34,8 @@ fn build(
     let capacity = CapacityPlan::for_type::<u32>(0, 0, 3).unwrap();
     execution
         .with_output_storage(|storage| {
-            storage.build_shared([capacity], 0, |control| {
+            storage.build_shared([capacity], 0, |storage| {
+                let control = storage.execution();
                 let mut values = Vec::with_capacity(capacity.envelope_capacity());
                 for value in [11, 17, 23] {
                     control.run_unit(|| values.push(value))?;
@@ -524,7 +525,8 @@ fn actual_capacity_releases_headroom_before_the_next_storage_admission() {
                 |storage| {
                     let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
                     let first = storage
-                        .build_inline([capacity], 0, |control| {
+                        .build_inline([capacity], 0, |storage| {
+                            let control = storage.execution();
                             let mut values = Vec::<u8>::with_capacity(capacity.desired_capacity());
                             for value in [1, 2, 3] {
                                 control.run_unit(|| values.push(value))?;
@@ -538,7 +540,8 @@ fn actual_capacity_releases_headroom_before_the_next_storage_admission() {
                         )?;
                     let capacity = CapacityPlan::for_type::<u8>(0, 0, 1).unwrap();
                     let second = storage
-                        .build_inline([capacity], 0, |control| {
+                        .build_inline([capacity], 0, |storage| {
+                            let control = storage.execution();
                             let values = control.run_unit(|| vec![9_u8])?;
                             let bytes = capacity.finish(0, values.capacity()).unwrap();
                             Ok((values, bytes))
@@ -648,7 +651,8 @@ fn retained_names_charge_semantic_bytes_once_and_unconfigured_dimension_skips() 
                 let capacity = CapacityPlan::for_type::<u8>(0, 0, 4).unwrap();
                 let storage = execution
                     .with_output_storage(|storage| {
-                        storage.build_inline([capacity], 4, |control| {
+                        storage.build_inline([capacity], 4, |storage| {
+                            let control = storage.execution();
                             let mut name = Vec::with_capacity(capacity.envelope_capacity());
                             control.run_string_units(4, || name.extend_from_slice(b"name"))?;
                             let bytes = capacity.finish(0, name.capacity()).unwrap();
@@ -680,7 +684,7 @@ fn retained_names_charge_semantic_bytes_once_and_unconfigured_dimension_skips() 
 }
 
 #[test]
-fn retained_names_budget_rejects_before_storage_admission_and_prepare() {
+fn retained_names_budget_rejects_before_storage_admission_and_write() {
     let keys = test_keys();
     let mut policy = execution_policy(keys);
     policy.semantic_bytes_dimension = Some(keys.work_dimension);
@@ -693,20 +697,14 @@ fn retained_names_budget_rejects_before_storage_admission_and_prepare() {
             let capacity = CapacityPlan::for_type::<u8>(0, 0, 4).unwrap();
             execution
                 .with_output_storage(|storage| {
-                    storage.build_inline_prepared(
-                        [capacity],
-                        4,
-                        |_| {
-                            prepared = true;
-                            Ok(())
-                        },
-                        |(), control| {
-                            let mut name = Vec::with_capacity(capacity.envelope_capacity());
-                            control.run_string_units(4, || name.extend_from_slice(b"name"))?;
-                            let bytes = capacity.finish(0, name.capacity()).unwrap();
-                            Ok((name, bytes))
-                        },
-                    )
+                    storage.build_inline([capacity], 4, |storage| {
+                        prepared = true;
+                        let control = storage.execution();
+                        let mut name = Vec::with_capacity(capacity.envelope_capacity());
+                        control.run_string_units(4, || name.extend_from_slice(b"name"))?;
+                        let bytes = capacity.finish(0, name.capacity()).unwrap();
+                        Ok((name, bytes))
+                    })
                 })
                 .map_err(StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime)
         });

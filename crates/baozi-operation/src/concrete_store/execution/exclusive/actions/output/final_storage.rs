@@ -155,7 +155,7 @@ impl<
                 return Err(StoreRuntimeError::from(cause).into());
             }
         };
-        if let Some(cause) = storage.execution.sticky.clone() {
+        if let Err(cause) = storage.check_completed() {
             drop(value);
             return Err(cause.into());
         }
@@ -252,81 +252,69 @@ impl<
     }
 
     fn resize(&mut self, bytes: u64) -> Result<(), StoreRuntimeError<D>> {
-        match self.reservation.as_mut() {
+        let result = match self.reservation.as_mut() {
             Some(reservation) => self.execution.actions.resize(reservation, bytes),
             None if bytes == 0 => Ok(()),
             None => {
                 let ordinary = &mut self.execution.actions.context.parts.ordinary;
-                let raw = runtime_ledger(
+                runtime_ledger(
                     ordinary.failure,
                     ordinary
                         .storage
                         .reserve(self.execution.policy.retained_dimension, bytes),
-                )?;
-                self.reservation = Some(RetainedStoreReservation::live(raw));
-                Ok(())
+                )
+                .map(|raw| self.reservation = Some(RetainedStoreReservation::live(raw)))
             }
-        }
+        };
+        self.execution.preserve(result).map_err(Into::into)
     }
 
+    fn check_no_unfinished_action(&mut self) -> Result<(), StoreRuntimeError<D>> {
+        if self.execution.actions.action_pending.is_some() {
+            let cause = self
+                .execution
+                .actions
+                .reject_event(StoreRuntimeError::ObservedWorkOutstanding);
+            return Err(self.execution.reject(cause).into());
+        }
+        Ok(())
+    }
+
+    fn check_completed(&mut self) -> Result<(), StoreRuntimeError<D>> {
+        if let Some(cause) = &self.execution.sticky {
+            return Err(cause.clone());
+        }
+        self.check_no_unfinished_action()?;
+        let running = self
+            .execution
+            .actions
+            .context
+            .parts
+            .ordinary
+            .running()
+            .map_err(map_execution_error);
+        self.execution.preserve(running).map_err(Into::into)
+    }
+
+    /// Admits the field's backing before its writer can allocate or enter child writers.
     pub fn build_inline<T, R: Copy, const N: usize>(
         &mut self,
         capacities: [CapacityPlan; N],
         semantic_bytes: u64,
-        build: impl FnOnce(
-            &mut StoreOutputExecution<'op, O, PP, U, D>,
-        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
+        build: impl FnOnce(&mut Self) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<T, StoreOutputStorageBuildError<R, D>> {
-        self.build_inline_prepared(
-            capacities,
-            semantic_bytes,
-            |_| Ok(()),
-            |(), control| build(control),
-        )
-    }
-
-    pub fn build_inline_prepared<Prepared, T, R: Copy, const N: usize>(
-        &mut self,
-        capacities: [CapacityPlan; N],
-        semantic_bytes: u64,
-        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreOutputStorageBuildError<R, D>>,
-        build: impl FnOnce(
-            Prepared,
-            &mut StoreOutputExecution<'op, O, PP, U, D>,
-        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
-    ) -> Result<T, StoreOutputStorageBuildError<R, D>> {
-        self.build_common(capacities, semantic_bytes, Ok(0), prepare, build)
+        self.build_common(capacities, semantic_bytes, Ok(0), build)
     }
 
     pub fn build_shared<T: Send + Sync + 'static, R: Copy, const N: usize>(
         &mut self,
         capacities: [CapacityPlan; N],
         semantic_bytes: u64,
-        build: impl FnOnce(
-            &mut StoreOutputExecution<'op, O, PP, U, D>,
-        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
-    ) -> Result<SharedOutputStorage<T>, StoreOutputStorageBuildError<R, D>> {
-        self.build_shared_prepared(
-            capacities,
-            semantic_bytes,
-            |_| Ok(()),
-            |(), control| build(control),
-        )
-    }
-
-    pub fn build_shared_prepared<Prepared, T: Send + Sync + 'static, R: Copy, const N: usize>(
-        &mut self,
-        capacities: [CapacityPlan; N],
-        semantic_bytes: u64,
-        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreOutputStorageBuildError<R, D>>,
-        build: impl FnOnce(
-            Prepared,
-            &mut StoreOutputExecution<'op, O, PP, U, D>,
-        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
+        build: impl FnOnce(&mut Self) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<SharedOutputStorage<T>, StoreOutputStorageBuildError<R, D>> {
         let header_bytes =
             SharedOutputStorage::<T>::header_bytes().ok_or(StoreRuntimeError::AccountingOverflow);
-        let value = self.build_common(capacities, semantic_bytes, header_bytes, prepare, build)?;
+        let value = self.build_common(capacities, semantic_bytes, header_bytes, build)?;
         SharedOutputStorage::try_new(value).map_err(|()| StoreRuntimeError::AllocationFailed.into())
     }
 
@@ -334,48 +322,25 @@ impl<
         &mut self,
         capacities: [CapacityPlan; N],
         semantic_bytes: u64,
-        build: impl FnOnce(
-            &mut StoreOutputExecution<'op, O, PP, U, D>,
-        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
-    ) -> Result<UniqueOutputStorage<T>, StoreOutputStorageBuildError<R, D>> {
-        self.build_unique_prepared(
-            capacities,
-            semantic_bytes,
-            |_| Ok(()),
-            |(), execution| build(execution),
-        )
-    }
-
-    pub fn build_unique_prepared<Prepared, T, R: Copy, const N: usize>(
-        &mut self,
-        capacities: [CapacityPlan; N],
-        semantic_bytes: u64,
-        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreOutputStorageBuildError<R, D>>,
-        build: impl FnOnce(
-            Prepared,
-            &mut StoreOutputExecution<'op, O, PP, U, D>,
-        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
+        build: impl FnOnce(&mut Self) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<UniqueOutputStorage<T>, StoreOutputStorageBuildError<R, D>> {
         let header_bytes =
             SharedOutputStorage::<T>::header_bytes().ok_or(StoreRuntimeError::AccountingOverflow);
-        let value = self.build_common(capacities, semantic_bytes, header_bytes, prepare, build)?;
+        let value = self.build_common(capacities, semantic_bytes, header_bytes, build)?;
         UniqueOutputStorage::try_new(value).map_err(|()| StoreRuntimeError::AllocationFailed.into())
     }
 
-    fn build_common<Prepared, T, R: Copy, const N: usize>(
+    fn build_common<T, R: Copy, const N: usize>(
         &mut self,
         capacities: [CapacityPlan; N],
         semantic_bytes: u64,
         header_bytes: Result<u64, StoreRuntimeError<D>>,
-        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreOutputStorageBuildError<R, D>>,
-        build: impl FnOnce(
-            Prepared,
-            &mut StoreOutputExecution<'op, O, PP, U, D>,
-        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
+        build: impl FnOnce(&mut Self) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<T, StoreOutputStorageBuildError<R, D>> {
         self.execution
             .checkpoint()
             .map_err(StoreRuntimeError::from)?;
+        self.check_no_unfinished_action()?;
         let header_bytes = header_bytes?;
         let mut envelope = header_bytes;
         for capacity in capacities {
@@ -396,36 +361,14 @@ impl<
             .checked_add(envelope)
             .ok_or(StoreRuntimeError::AccountingOverflow)?;
         self.resize(total)?;
-        let prepared = match prepare(self) {
+        let (value, backing) = match build(self) {
             Ok(value) => value,
             Err(StoreOutputStorageBuildError::Runtime(cause)) => {
                 return Err(self.execution.reject(cause).into());
             }
             Err(cause) => return Err(cause),
         };
-        if let Some(cause) = &self.execution.sticky {
-            return Err(StoreOutputStorageBuildError::Runtime(cause.clone()));
-        }
-        if self.execution.actions.action_pending.is_some() {
-            return Err(StoreRuntimeError::ObservedWorkOutstanding.into());
-        }
-        let running = self
-            .execution
-            .actions
-            .context
-            .parts
-            .ordinary
-            .running()
-            .map_err(map_execution_error);
-        self.execution.preserve(running)?;
-        let result = build(prepared, self.execution);
-        let (value, backing) = match result {
-            Ok(value) => value,
-            Err(StoreOutputStorageBuildError::Runtime(cause)) => {
-                return Err(self.execution.reject(cause).into());
-            }
-            Err(cause) => return Err(cause),
-        };
+        self.check_completed()?;
         let actual = header_bytes
             .checked_add(backing)
             .ok_or(StoreRuntimeError::AccountingOverflow);

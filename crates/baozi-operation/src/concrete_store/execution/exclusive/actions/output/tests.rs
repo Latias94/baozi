@@ -29,7 +29,8 @@ fn inline_storage_leaves_the_shared_allocation_failure_armed() {
         operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             execution.with_output_storage::<_, StoreRuntimeError<TestDimension>>(|storage| {
                 let bytes = storage
-                    .build_inline::<_, Infallible, 1>([capacity], 0, |execution| {
+                    .build_inline::<_, Infallible, 1>([capacity], 0, |storage| {
+                        let execution = storage.execution();
                         let mut bytes = Vec::<u8>::new();
                         bytes
                             .try_reserve_exact(capacity.allocator_additional())
@@ -102,40 +103,33 @@ fn inline_storage_destroys_payload_before_refund_and_outlives_the_completed_ledg
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 let storage = execution
                     .with_output_storage(|storage| {
-                        storage.build_inline_prepared::<_, _, Infallible, 1>(
-                            [capacity],
-                            0,
-                            |storage| {
-                                let execution = storage.execution();
-                                execution.run_unit(|| ())?;
-                                Ok(execution
-                                    .actions
-                                    .context
-                                    .parts
-                                    .ordinary
-                                    .storage
-                                    .test_shared_probe()
-                                    .expect("the builder owns real backing admission"))
-                            },
-                            |payload_probe, execution| {
-                                let mut values = Vec::new();
-                                values
-                                    .try_reserve_exact(capacity.allocator_additional())
-                                    .map_err(|_| StoreRuntimeError::AllocationFailed)?;
-                                let actual =
-                                    capacity.finish(values.len(), values.capacity()).unwrap();
-                                execution.run_unit(|| values.push(7))?;
-                                Ok((
-                                    Payload {
-                                        values,
-                                        ledger: payload_probe,
-                                        observed: Arc::clone(&observed),
-                                        drops: Arc::clone(&drops),
-                                    },
-                                    actual,
-                                ))
-                            },
-                        )
+                        storage.build_inline::<_, Infallible, 1>([capacity], 0, |storage| {
+                            let execution = storage.execution();
+                            execution.run_unit(|| ())?;
+                            let payload_probe = execution
+                                .actions
+                                .context
+                                .parts
+                                .ordinary
+                                .storage
+                                .test_shared_probe()
+                                .expect("the builder owns real backing admission");
+                            let mut values = Vec::new();
+                            values
+                                .try_reserve_exact(capacity.allocator_additional())
+                                .map_err(|_| StoreRuntimeError::AllocationFailed)?;
+                            let actual = capacity.finish(values.len(), values.capacity()).unwrap();
+                            execution.run_unit(|| values.push(7))?;
+                            Ok((
+                                Payload {
+                                    values,
+                                    ledger: payload_probe,
+                                    observed: Arc::clone(&observed),
+                                    drops: Arc::clone(&drops),
+                                },
+                                actual,
+                            ))
+                        })
                     })
                     .map_err(StoreOutputStorageBuildError::into_runtime)?;
                 Ok((storage, execution.origin()))
@@ -317,10 +311,9 @@ fn run_builder_case(
 }
 
 #[test]
-fn inline_capacity_budget_rejection_does_not_enter_preparation_or_the_builder() {
+fn inline_capacity_budget_rejection_does_not_enter_the_builder() {
     let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
     let envelope = capacity.envelope_delta_bytes().unwrap();
-    let mut prepared = false;
     let mut built = false;
     let (result, counters) = run_builder_case(8, OperationControl::default(), |storage| {
         let execution = storage.execution();
@@ -329,21 +322,12 @@ fn inline_capacity_budget_rejection_does_not_enter_preparation_or_the_builder() 
             crate::DimensionPolicy::reservable_bytes(0, 0, envelope - 1),
         )?;
         storage
-            .build_inline_prepared::<(), (), Infallible, 1>(
-                [capacity],
-                0,
-                |_| {
-                    prepared = true;
-                    Ok(())
-                },
-                |(), _| {
-                    built = true;
-                    Ok(((), 0))
-                },
-            )
+            .build_inline::<(), Infallible, 1>([capacity], 0, |_| {
+                built = true;
+                Ok(((), 0))
+            })
             .map_err(StoreOutputStorageBuildError::into_runtime)
     });
-    assert!(!prepared);
     assert!(!built);
     assert!(matches!(result, Err(StoreRuntimeError::Ledger(
         crate::LedgerCause::LimitExceeded {
@@ -382,32 +366,26 @@ fn builder_work_rejection_keeps_the_actual_prefix_and_drops_prepared_before_refu
         let dropped_at_bytes = Cell::new(0);
         let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
         let envelope = capacity.envelope_delta_bytes().unwrap();
-        let result = storage.build_inline_prepared::<_, (), Infallible, 1>(
-            [capacity],
-            0,
-            |storage| {
-                let execution = storage.execution();
-                Ok(Prepared {
-                    ledger: execution
-                        .actions
-                        .context
-                        .parts
-                        .ordinary
-                        .storage
-                        .test_shared_probe()
-                        .expect("the builder owns real backing admission"),
-                    dropped_at_bytes: &dropped_at_bytes,
-                })
-            },
-            |prepared, execution| {
-                built = true;
-                for _ in 0..5 {
-                    execution.run_unit(|| completed += 1)?;
-                }
-                drop(prepared);
-                Ok(((), 0))
-            },
-        );
+        let result = storage.build_inline::<(), Infallible, 1>([capacity], 0, |storage| {
+            let execution = storage.execution();
+            let prepared = Prepared {
+                ledger: execution
+                    .actions
+                    .context
+                    .parts
+                    .ordinary
+                    .storage
+                    .test_shared_probe()
+                    .expect("the builder owns real backing admission"),
+                dropped_at_bytes: &dropped_at_bytes,
+            };
+            built = true;
+            for _ in 0..5 {
+                execution.run_unit(|| completed += 1)?;
+            }
+            drop(prepared);
+            Ok(((), 0))
+        });
         assert_eq!(dropped_at_bytes.get(), before + envelope);
         assert_eq!(
             storage
@@ -450,7 +428,8 @@ fn builder_returned_semantic_rejection_counts_the_normally_returned_action() {
         let capacity = CapacityPlan::for_type::<u8>(0, 0, 4).unwrap();
         let envelope = capacity.envelope_delta_bytes().unwrap();
         let error = storage
-            .build_inline::<(), u8, 1>([capacity], 0, |execution| {
+            .build_inline::<(), u8, 1>([capacity], 0, |storage| {
+                let execution = storage.execution();
                 for _ in 0..2 {
                     execution.run_unit(|| completed += 1)?;
                 }
@@ -482,7 +461,7 @@ fn builder_returned_semantic_rejection_counts_the_normally_returned_action() {
 }
 
 #[test]
-fn prepared_construction_rejection_preserves_detail_and_product_graph_over_late_cancellation() {
+fn construction_rejection_preserves_detail_and_product_graph_over_late_cancellation() {
     type BuildError = StoreOutputStorageBuildError<(u8, &'static str), TestDimension>;
 
     let token = CancellationToken::new();
@@ -502,30 +481,25 @@ fn prepared_construction_rejection_preserves_detail_and_product_graph_over_late_
     let mut prefix = Vec::new();
     let result = operation.with_output_execution::<_, BuildError>(|execution| {
         execution.with_output_storage(|storage| {
-            storage.build_unique_prepared::<(), (), _, 0>(
-                [],
-                0,
-                |storage| {
-                    let execution = storage.execution();
-                    execution.run_unit(|| prefix.push(11))?;
-                    let rejected = execution.run_unit(|| {
-                        prefix.push(17);
-                        Err::<(), _>(detail)
-                    })?;
-                    let polls_before_rejection = polls.load(Ordering::SeqCst);
-                    let rejected = rejected.map_err(|detail| execution.reject_construction(detail));
-                    assert_eq!(
-                        execution
-                            .run_unit(|| prefix.push(23))
-                            .map_err(StoreRuntimeError::from),
-                        Err(StoreRuntimeError::ConstructionInvariantUnverified)
-                    );
-                    assert_eq!(polls.load(Ordering::SeqCst), polls_before_rejection);
-                    rejected?;
-                    unreachable!()
-                },
-                |(), _| panic!("a rejected preparation must not enter the builder"),
-            )
+            storage.build_unique::<(), _, 0>([], 0, |storage| {
+                let execution = storage.execution();
+                execution.run_unit(|| prefix.push(11))?;
+                let rejected = execution.run_unit(|| {
+                    prefix.push(17);
+                    Err::<(), _>(detail)
+                })?;
+                let polls_before_rejection = polls.load(Ordering::SeqCst);
+                let rejected = rejected.map_err(|detail| execution.reject_construction(detail));
+                assert_eq!(
+                    execution
+                        .run_unit(|| prefix.push(23))
+                        .map_err(StoreRuntimeError::from),
+                    Err(StoreRuntimeError::ConstructionInvariantUnverified)
+                );
+                assert_eq!(polls.load(Ordering::SeqCst), polls_before_rejection);
+                rejected?;
+                unreachable!()
+            })
         })
     });
     assert_eq!(result.err().unwrap(), BuildError::Rejected(detail));
@@ -566,29 +540,6 @@ fn prepared_construction_rejection_preserves_detail_and_product_graph_over_late_
 }
 
 #[test]
-fn builder_preparation_failure_does_not_attempt_any_writer_actions() {
-    let mut built = false;
-    let (_, counters) = run_builder_case(u64::MAX, OperationControl::default(), |storage| {
-        storage
-            .build_inline_prepared::<(), (), Infallible, 0>(
-                [],
-                0,
-                |storage| {
-                    storage.execution().run_unit(|| ())?;
-                    Err(StoreRuntimeError::SuccessOutcomeRejected.into())
-                },
-                |(), _| {
-                    built = true;
-                    Ok(((), 0))
-                },
-            )
-            .map_err(StoreOutputStorageBuildError::into_runtime)
-    });
-    assert!(!built);
-    assert_eq!(counters, (1, 1));
-}
-
-#[test]
 fn builder_actions_share_original_work_and_stop_before_each_unaffordable_effect() {
     let (result, counters) = run_builder_case(0, OperationControl::default(), |storage| {
         storage
@@ -613,35 +564,29 @@ fn builder_actions_share_original_work_and_stop_before_each_unaffordable_effect(
             storage.execution().run_unit(|| effects.push("outer"))?;
             let effects = &mut effects;
             storage
-                .build_inline_prepared::<_, _, Infallible, 1>(
-                    [capacity],
-                    source.len() as u64,
-                    move |storage| {
-                        storage.execution().run_unit(|| effects.push("prepare"))?;
-                        Ok(effects)
-                    },
-                    |effects, execution| {
-                        assert_eq!(execution.consumed_work()?, 2);
-                        let mut output = String::new();
-                        output
-                            .try_reserve_exact(capacity.allocator_additional())
-                            .map_err(|_| StoreRuntimeError::AllocationFailed)?;
-                        let actual = capacity.finish(0, output.capacity()).unwrap();
-                        let text = execution.run_bounded(17, || {
-                            effects.push("read");
-                            source
-                        })?;
-                        execution.run_string_units(text.len() as u16, || {
-                            output.push_str(text);
-                            effects.push("copy");
-                        })?;
-                        execution.run_unit(|| {
-                            output.push('!');
-                            effects.push("finish");
-                        })?;
-                        Ok((output, actual))
-                    },
-                )
+                .build_inline::<_, Infallible, 1>([capacity], source.len() as u64, move |storage| {
+                    let execution = storage.execution();
+                    execution.run_unit(|| effects.push("prepare"))?;
+                    assert_eq!(execution.consumed_work()?, 2);
+                    let mut output = String::new();
+                    output
+                        .try_reserve_exact(capacity.allocator_additional())
+                        .map_err(|_| StoreRuntimeError::AllocationFailed)?;
+                    let actual = capacity.finish(0, output.capacity()).unwrap();
+                    let text = execution.run_bounded(17, || {
+                        effects.push("read");
+                        source
+                    })?;
+                    execution.run_string_units(text.len() as u16, || {
+                        output.push_str(text);
+                        effects.push("copy");
+                    })?;
+                    execution.run_unit(|| {
+                        output.push('!');
+                        effects.push("finish");
+                    })?;
+                    Ok((output, actual))
+                })
                 .map(|output| assert_eq!(output, "包子!"))
                 .map_err(StoreOutputStorageBuildError::into_runtime)
         });
@@ -686,20 +631,17 @@ fn string_spans_keep_byte_work_and_poll_before_exceeding_shared_control_credit()
         let (result, counters) = run_builder_case(u64::MAX, control, |storage| {
             if storage_builder {
                 storage
-                    .build_inline_prepared::<(), (), Infallible, 0>(
-                        [],
-                        384,
-                        |storage| storage.execution().run_copy(1, || ()).map_err(Into::into),
-                        |(), execution| {
-                            for _ in 0..3 {
-                                execution.run_string_units(128, || {
-                                    copied += 128;
-                                    token.cancel();
-                                })?;
-                            }
-                            Ok(((), 0))
-                        },
-                    )
+                    .build_inline::<(), Infallible, 0>([], 384, |storage| {
+                        let execution = storage.execution();
+                        execution.run_copy(1, || ())?;
+                        for _ in 0..3 {
+                            execution.run_string_units(128, || {
+                                copied += 128;
+                                token.cancel();
+                            })?;
+                        }
+                        Ok(((), 0))
+                    })
                     .map_err(StoreOutputStorageBuildError::into_runtime)
             } else {
                 let execution = storage.execution();
@@ -731,7 +673,8 @@ fn denied_string_span_never_copies_or_invents_a_completed_suffix() {
         let (result, counters) = run_builder_case(3, OperationControl::default(), |storage| {
             if storage_builder {
                 storage
-                    .build_inline::<(), Infallible, 0>([], 4, |execution| {
+                    .build_inline::<(), Infallible, 0>([], 4, |storage| {
+                        let execution = storage.execution();
                         execution.run_string_units(4, || copied = true)?;
                         Ok(((), 0))
                     })
@@ -768,29 +711,23 @@ fn builder_cancellation_uses_the_invocations_shared_256_cost_credit() {
             polls: Arc::clone(&polls),
         });
         let (result, counters) = run_builder_case(u64::MAX, control, |storage| {
-            let result = storage.build_inline_prepared::<(), (), Infallible, 0>(
-                [],
-                0,
-                |storage| {
-                    if cost != 0 {
-                        storage.execution().run_copy(cost, || token.cancel())?;
+            let result = storage.build_inline::<(), Infallible, 0>([], 0, |storage| {
+                let execution = storage.execution();
+                if cost != 0 {
+                    execution.run_copy(cost, || token.cancel())?;
+                }
+                let before = polls.load(Ordering::SeqCst);
+                for _ in 0..600 {
+                    if let Err(cause) = execution.run_unit(|| {
+                        completed += 1;
+                        token.cancel();
+                    }) {
+                        assert_eq!(polls.load(Ordering::SeqCst), before + 1);
+                        return Err(cause.into());
                     }
-                    Ok(())
-                },
-                |(), execution| {
-                    let before = polls.load(Ordering::SeqCst);
-                    for _ in 0..600 {
-                        if let Err(cause) = execution.run_unit(|| {
-                            completed += 1;
-                            token.cancel();
-                        }) {
-                            assert_eq!(polls.load(Ordering::SeqCst), before + 1);
-                            return Err(cause.into());
-                        }
-                    }
-                    panic!("cancelled builder reached every action");
-                },
-            );
+                }
+                panic!("cancelled builder reached every action");
+            });
             result.map_err(StoreOutputStorageBuildError::into_runtime)
         });
         assert!(matches!(
@@ -841,50 +778,43 @@ fn builder_panics_and_cancellation_keep_prefix_and_drop_payload_before_refund() 
         let result =
             operation.with_output_execution::<(), StoreRuntimeError<TestDimension>>(|execution| {
                 let built = execution.with_output_storage(|storage| {
-                    storage.build_inline_prepared::<_, (), Infallible, 1>(
-                        [capacity],
-                        0,
-                        |storage| {
-                            let execution = storage.execution();
-                            if prior_cancellation {
-                                execution.run_copy(256, || token.cancel())?;
-                            }
-                            let mut partial = PartialPayload {
-                                values: Vec::with_capacity(capacity.envelope_capacity()),
-                                ledger: execution
-                                    .actions
-                                    .context
-                                    .parts
-                                    .ordinary
-                                    .storage
-                                    .test_shared_probe()
-                                    .expect("the builder owns real backing admission"),
-                                dropped_at: &dropped_at,
-                            };
-                            if in_preparation {
-                                execution.run_unit(|| partial.values.push(11))?;
-                                execution.run_unit::<()>(|| panic!("prepare action panic"))?;
-                            }
-                            Ok(partial)
-                        },
-                        |mut partial, execution| {
-                            if prior_cancellation {
-                                let cause = execution.run_unit(|| completed += 1).unwrap_err();
-                                assert!(cause.control_cause().is_some());
-                                let cause = StoreRuntimeError::from(cause);
-                                original_control = Some(cause.clone());
-                                return Err(cause.into());
-                            }
-                            for _ in 0..2 {
-                                execution.run_unit(|| {
-                                    partial.values.push(17);
-                                    completed += 1;
-                                })?;
-                            }
-                            execution.run_unit::<()>(|| panic!("builder action panic"))?;
-                            unreachable!()
-                        },
-                    )
+                    storage.build_inline::<(), Infallible, 1>([capacity], 0, |storage| {
+                        let execution = storage.execution();
+                        if prior_cancellation {
+                            execution.run_copy(256, || token.cancel())?;
+                        }
+                        let mut partial = PartialPayload {
+                            values: Vec::with_capacity(capacity.envelope_capacity()),
+                            ledger: execution
+                                .actions
+                                .context
+                                .parts
+                                .ordinary
+                                .storage
+                                .test_shared_probe()
+                                .expect("the builder owns real backing admission"),
+                            dropped_at: &dropped_at,
+                        };
+                        if in_preparation {
+                            execution.run_unit(|| partial.values.push(11))?;
+                            execution.run_unit::<()>(|| panic!("prepare action panic"))?;
+                        }
+                        if prior_cancellation {
+                            let cause = execution.run_unit(|| completed += 1).unwrap_err();
+                            assert!(cause.control_cause().is_some());
+                            let cause = StoreRuntimeError::from(cause);
+                            original_control = Some(cause.clone());
+                            return Err(cause.into());
+                        }
+                        for _ in 0..2 {
+                            execution.run_unit(|| {
+                                partial.values.push(17);
+                                completed += 1;
+                            })?;
+                        }
+                        execution.run_unit::<()>(|| panic!("builder action panic"))?;
+                        unreachable!()
+                    })
                 });
                 counters = execution
                     .actions

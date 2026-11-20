@@ -169,7 +169,7 @@ impl<'a> GeometrySpacePlan<'a> {
             return Err(StoreRuntimeError::ConstructionInvariantUnverified.into());
         };
         if self.changed_primitives == source.len() {
-            let fields = storage.build_inline_prepared::<_, _, GeometryIndexOutOfRange, 1>(
+            let fields = storage.build_inline::<_, GeometryIndexOutOfRange, 1>(
                 [capacity],
                 0,
                 |storage| {
@@ -187,11 +187,10 @@ impl<'a> GeometrySpacePlan<'a> {
                     let bytes = finish(&fields, capacity).map_err(map_build)?;
                     Ok((fields, bytes))
                 },
-                |prepared, _| Ok(prepared),
             )?;
             Ok(GeometryChanges::Bulk { fields, stats })
         } else {
-            let rows = storage.build_inline_prepared::<_, _, GeometryIndexOutOfRange, 1>(
+            let rows = storage.build_inline::<_, GeometryIndexOutOfRange, 1>(
                 [capacity],
                 0,
                 |storage| {
@@ -213,7 +212,6 @@ impl<'a> GeometrySpacePlan<'a> {
                     let bytes = finish(&rows, capacity).map_err(map_build)?;
                     Ok((rows, bytes))
                 },
-                |prepared, _| Ok(prepared),
             )?;
             Ok(GeometryChanges::Batch { rows, stats })
         }
@@ -264,15 +262,10 @@ impl<'a> GeometrySpacePlan<'a> {
             let capacity = capacity::<StoredAttribute>(primary.attributes().len())
                 .map_err(StoreRuntimeError::Plan)?;
             let attributes = storage
-                .build_inline_prepared::<_, _, Infallible, 1>(
-                    [capacity],
-                    0,
-                    |storage| {
-                        self.retain_attributes(primary, capacity, flip, first_changed, storage)
-                            .map_err(StoreOutputStorageBuildError::Runtime)
-                    },
-                    |prepared, _| Ok(prepared),
-                )
+                .build_inline::<_, Infallible, 1>([capacity], 0, |storage| {
+                    self.retain_attributes(primary, capacity, flip, first_changed, storage)
+                        .map_err(StoreOutputStorageBuildError::Runtime)
+                })
                 .map_err(StoreOutputStorageBuildError::into_runtime)?;
             Some(AttributeBlockChanges {
                 attributes,
@@ -371,15 +364,10 @@ impl<'a> GeometrySpacePlan<'a> {
         let capacity = capacity::<StoredAttribute>(source.attributes().len())
             .map_err(StoreRuntimeError::Plan)?;
         storage
-            .build_inline_prepared::<_, _, Infallible, 1>(
-                [capacity],
-                0,
-                |storage| {
-                    self.retain_attributes(source, capacity, flip, None, storage)
-                        .map_err(StoreOutputStorageBuildError::Runtime)
-                },
-                |prepared, _| Ok(prepared),
-            )
+            .build_inline::<_, Infallible, 1>([capacity], 0, |storage| {
+                self.retain_attributes(source, capacity, flip, None, storage)
+                    .map_err(StoreOutputStorageBuildError::Runtime)
+            })
             .map(Some)
             .map_err(StoreOutputStorageBuildError::into_runtime)
     }
@@ -434,8 +422,8 @@ impl<'a> GeometrySpacePlan<'a> {
         let capacities =
             payload_capacities(attribute.payload.as_ref()).map_err(StoreRuntimeError::Plan)?;
         storage
-            .build_shared::<_, Infallible, 3>(capacities, 0, |control| {
-                self.copy_payload(attribute, remap, spatial, capacities, control)
+            .build_shared::<_, Infallible, 3>(capacities, 0, |storage| {
+                self.copy_payload(attribute, remap, spatial, capacities, storage.execution())
                     .map_err(|error| StoreOutputStorageBuildError::Runtime(map_build(error)))
             })
             .map_err(StoreOutputStorageBuildError::into_runtime)
@@ -627,7 +615,8 @@ impl<'a> GeometrySpacePlan<'a> {
         let source = primitive.indices();
         let count = source.map_or(primitive.corner_count as usize, <[u32]>::len);
         let capacity = capacity::<u32>(count).map_err(StoreRuntimeError::Plan)?;
-        storage.build_unique::<_, GeometryIndexOutOfRange, 1>([capacity], 0, |control| {
+        storage.build_unique::<_, GeometryIndexOutOfRange, 1>([capacity], 0, |storage| {
+            let control = storage.execution();
             let mut values = GeometryU32Pool::allocate(capacity).map_err(map_build)?;
             let indices = values
                 .append_indices(

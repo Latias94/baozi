@@ -32,9 +32,9 @@ where
         .build_inline(
             source_plan.capacities(),
             source_plan.text_bytes() as u64,
-            |control| {
+            |storage| {
                 source_plan
-                    .build(&construction, control)
+                    .build(&construction, storage.execution())
                     .map_err(map_profile_build)
             },
         )
@@ -43,20 +43,19 @@ where
         .build_inline(
             metadata_plan.capacities(),
             metadata_plan.text_bytes() as u64,
-            |control| {
+            |storage| {
                 metadata_plan
-                    .build(&construction, control)
+                    .build(&construction, storage.execution())
                     .map_err(map_profile_build)
             },
         )
         .map_err(map_rejection)?;
     let state = storage
-        .build_inline_prepared(
-            state_plan.capacities(),
-            0,
-            |storage| Ok(state_plan.build_fresh(&construction, &metadata, storage.execution())),
-            |prepared, _control| prepared.map_err(map_profile_build),
-        )
+        .build_inline(state_plan.capacities(), 0, |storage| {
+            state_plan
+                .build_fresh(&construction, &metadata, storage.execution())
+                .map_err(map_profile_build)
+        })
         .map_err(map_rejection)?;
     Ok(ProfileStorage {
         sources,

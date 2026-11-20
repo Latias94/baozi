@@ -45,7 +45,8 @@ where
                 text,
             ],
             name_bytes,
-            |control| {
+            |storage| {
+                let control = storage.execution();
                 let (rows, row_bytes) = construction
                     .build_rows(&mut *control)
                     .map_err(map_appearance_build)?;

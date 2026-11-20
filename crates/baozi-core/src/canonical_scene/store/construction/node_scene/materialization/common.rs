@@ -230,13 +230,13 @@ where
         .build_inline(
             animation.capacities().map_err(StoreRuntimeError::Plan)?,
             animation.name_bytes() as u64,
-            |control| {
+            |storage| {
                 animation
                     .build(
                         nodes.authored_node_count(),
                         &geometry,
                         &deformation,
-                        control,
+                        storage.execution(),
                     )
                     .map_err(|cause| match cause {
                         AnimationStorageBuildError::Storage(cause) => {

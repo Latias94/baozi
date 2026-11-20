@@ -47,15 +47,17 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let shape = construction.storage_shape();
-    storage.build_inline(shape.capacities(), 0, |control| {
-        construction.build(control).map_err(|error| match error {
-            SpatialStorageBuildError::Semantic(error) => {
-                StoreOutputStorageBuildError::Rejected(error)
-            }
-            SpatialStorageBuildError::Storage(error) => {
-                StoreOutputStorageBuildError::Runtime(map_build(error))
-            }
-        })
+    storage.build_inline(shape.capacities(), 0, |storage| {
+        construction
+            .build(storage.execution())
+            .map_err(|error| match error {
+                SpatialStorageBuildError::Semantic(error) => {
+                    StoreOutputStorageBuildError::Rejected(error)
+                }
+                SpatialStorageBuildError::Storage(error) => {
+                    StoreOutputStorageBuildError::Runtime(map_build(error))
+                }
+            })
     })
 }
 
@@ -87,9 +89,9 @@ where
                     StoreRuntimeError::AccountingOverflow,
                 )
             })?,
-            |control| {
+            |storage| {
                 construction
-                    .build(spatial, control)
+                    .build(spatial, storage.execution())
                     .map_err(|error| match error {
                         NodeStorageBuildError::Node(error) => {
                             StoreOutputStorageBuildError::Rejected(NodeSpatialSemanticError::Node(
