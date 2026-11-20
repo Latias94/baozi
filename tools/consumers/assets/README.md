@@ -296,6 +296,7 @@ quaternion results return named failures. Inversion tests numerical rank relativ
 3x3 scale, allowing well-conditioned tiny or large uniform scales and affine shear. It checks
 both inverse multiplication residuals and translation cancellation before publishing positions;
 an inverse that cannot meet the F64 reference accuracy limit returns a named numeric failure.
+Rigid point evaluation retains F64 addition residuals through translation cancellation.
 Output owns F64 local/world transforms, effective morph weights and per-instance draw positions.
 `PositionOnly` returns no shading frames. `FrozenWeight` additionally applies retained normal and
 tangent morph deltas to the supplied base fields before the complete per-vertex weighted linear

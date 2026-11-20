@@ -623,13 +623,23 @@ fn transform_point(
     matrix: [[f64; 4]; 4],
     position: [f64; 3],
 ) -> Result<[f64; 3], NumericConversionError> {
+    let point = [position[0], position[1], position[2], 1.0];
     let mut output = [0.0; 3];
     for (row, cell) in output.iter_mut().enumerate() {
-        let mut sum = 0.0;
-        for (column, &value) in position.iter().enumerate() {
-            sum = checked_finite(sum + checked_product(matrix[column][row], value)?)?;
+        let mut sum = 0.0_f64;
+        let mut residual = 0.0;
+        // Neumaier summation retains addition residuals through cancellation with translation.
+        for (column, value) in matrix.iter().zip(point) {
+            let term = checked_product(column[row], value)?;
+            let next = checked_finite(sum + term)?;
+            residual += if sum.abs() >= term.abs() {
+                (sum - next) + term
+            } else {
+                (term - next) + sum
+            };
+            sum = next;
         }
-        *cell = checked_finite(sum + matrix[3][row])?;
+        *cell = checked_finite(sum + residual)?;
     }
     Ok(output)
 }

@@ -579,7 +579,9 @@ pub fn evaluate(
                     positions
                 } else {
                     let point = [position[0], position[1], position[2], 1.0];
-                    let world_point = transform(world, point);
+                    let world_point = std::array::from_fn(|row| {
+                        compensated_sum(std::array::from_fn(|col| world[col][row] * point[col]))
+                    });
                     finite(world_point, "world position evaluation")?;
                     let [x, y, z, _] = world_point;
                     (position, [x, y, z])
@@ -905,6 +907,7 @@ fn sample_channel(
                     h11 * interval * f64::from(incoming[b + lane]),
                 ];
                 *out = if matches!(channel.target, ChannelTarget::Rotation(_)) {
+                    // A tiny nonzero cubic interpolant can still define a rotation.
                     compensated_sum(terms)
                 } else {
                     terms.into_iter().sum()
@@ -939,8 +942,6 @@ fn compensated_sum(terms: [f64; 4]) -> f64 {
         residual += error;
         sum = next;
     }
-    // A tiny cubic quaternion can still define a rotation. Retain its residual without
-    // introducing a length tolerance that would accept an exactly zero interpolant.
     sum + residual
 }
 

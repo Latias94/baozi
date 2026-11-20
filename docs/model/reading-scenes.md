@@ -322,10 +322,11 @@ returns `None`; an actual point returns `Some` with equal minimum and maximum.
 
 Authored `Mat4` and TRS components retain their F32 contract. Query derivation widens those
 components and composes local/world matrices in F64 without a per-node F32 projection. Dense
-and sparse Position elements of either width enter F64 point arithmetic directly. Component dot
-products add terms in increasing column order, with translation last for a point. Nonfinite
-F64 results and nonzero products underflowing to zero are errors during hierarchical composition
-and Position transformation. Closed finite F32 authored components derive finite local F64 matrices
+and sparse Position elements of either width enter F64 point arithmetic directly. Point dot
+products add terms in column order and retain their addition residuals through the translation
+term. Intermediate or final nonfinite F64 results and nonzero products underflowing to zero
+are errors during hierarchical composition and Position transformation. Closed finite F32 authored
+components derive finite local F64 matrices
 through the fixed TRS expression, without repeating a finite-output scan. `Aabb::min` and `max` are
 `[f64; 3]` bounds over the computed F64 world vertices. The result has no certified interval guarantee
 over exact real arithmetic. Negative, nonuniform and zero scales

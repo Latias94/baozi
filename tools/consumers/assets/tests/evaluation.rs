@@ -178,6 +178,54 @@ fn unanimated_owned_positions_keep_f64_values() -> Result<()> {
 }
 
 #[test]
+fn detached_world_positions_retain_affine_residuals_after_translation_cancels() -> Result<()> {
+    let h = 2.0_f32.powi(54);
+    let delta = f64::from(h.recip());
+    let mut asset = asset();
+    asset.nodes[0].transform = AuthoredTransform::try_matrix(Mat4 {
+        cols: [
+            [h, h, 0.0, 0.0],
+            [h, -h, 0.0, 0.0],
+            [0.0, 0.0, h, 0.0],
+            [-h, -h, 0.0, 1.0],
+        ],
+    })?;
+    let positions = [[1.0, 0.0, 0.0], [1.0, delta, 0.0], [1.0, 0.0, delta]];
+    edit_draw(&mut asset, |draw| {
+        draw.topology = TopologyKind::TriangleList;
+        draw.indices = vec![0, 1, 2];
+        draw.vertices = positions
+            .into_iter()
+            .map(|position| Vertex {
+                position,
+                normal: Some([0.0, 0.0, 1.0]),
+                tangent: None,
+                color: None,
+            })
+            .collect();
+    });
+
+    for frames in [FramePolicy::PositionOnly, FramePolicy::FrozenWeight] {
+        let sampled = evaluate(
+            &asset,
+            None,
+            SampleTime::Declared(0.0),
+            EvaluationRequest {
+                frames,
+                ..position_request()
+            },
+        )?;
+        assert_eq!(sampled.draws[0].positions.as_slice(), &positions);
+        assert_eq!(
+            sampled.draws[0].world_positions.as_slice(),
+            &[[0.0; 3], [1.0, -1.0, 0.0], [0.0, 0.0, 1.0]],
+            "{frames:?}",
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn step_linear_and_cubic_translation_use_independent_interval_vectors() -> Result<()> {
     let mut asset = asset();
     set_channel(

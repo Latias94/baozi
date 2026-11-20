@@ -255,6 +255,63 @@ fn precision_contract_public_bounds_retain_f64_derived_values() {
 }
 
 #[test]
+fn public_bounds_retain_affine_point_residuals_after_translation_cancels() {
+    let h = 2.0_f32.powi(54);
+    let delta = h.recip();
+    let matrix = Mat4 {
+        cols: [
+            [h, h, 0.0, 0.0],
+            [h, -h, 0.0, 0.0],
+            [0.0, 0.0, h, 0.0],
+            [-h, -h, 0.0, 1.0],
+        ],
+    };
+    let nodes = [NodeAuthoringNode::new(
+        Presence::Absent,
+        AuthoredTransform::try_matrix(matrix).unwrap(),
+        Presence::Absent,
+        Presence::Absent,
+    )];
+    let positions = [1.0, 0.0, 0.0, 1.0, delta, 0.0, 1.0, 0.0, delta];
+    let mut attributes = [GeometryAttributeAuthoring::f32(
+        AttributeSemantic::Position,
+        AttributeDomain::Vertex,
+        3,
+        &positions,
+        Presence::Absent,
+    )];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::TriangleList,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 1),
+    )];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let instances = [GeometryMeshInstanceAuthoring::new(
+        NodeLocalId::new(0),
+        LogicalMeshLocalId::new(0),
+    )];
+    let scene = publish_static_scene(
+        NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
+    );
+    let table = scene
+        .base_pose_world_transforms(SpatialQueryLimits::new(1, 0), None)
+        .unwrap();
+    let instance = scene.mesh_instances().next().unwrap();
+    let limits = SpatialQueryLimits::new(6, 0);
+    let expected = Some(Aabb {
+        min: [0.0, -1.0, 0.0],
+        max: [1.0, 0.0, 1.0],
+    });
+    assert_eq!(
+        table.instance_bounds(instance, limits, None).unwrap(),
+        expected
+    );
+    assert_eq!(table.scene_bounds(&scene, limits, None).unwrap(), expected);
+}
+
+#[test]
 fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() {
     let translation = |x, y, z| {
         AuthoredTransform::try_trs(Vec3::new(x, y, z), Quat::IDENTITY, Vec3::new(1.0, 1.0, 1.0))

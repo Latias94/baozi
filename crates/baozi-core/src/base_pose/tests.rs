@@ -241,6 +241,12 @@ fn nonfinite_accumulation_rejects_and_exact_cancellation_is_accepted() {
         compose(matrix, local),
         Err(NumericConversionError::NonFiniteOutput)
     );
+    // The first two terms overflow the running sum before translation cancels one of them.
+    matrix[3][0] = -f64::MAX;
+    assert_eq!(
+        transform_point(matrix, [1.0, 1.0, 0.0]),
+        Err(NumericConversionError::NonFiniteOutput)
+    );
 }
 
 #[test]
