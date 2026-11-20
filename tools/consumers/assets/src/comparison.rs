@@ -261,7 +261,7 @@ fn measure_inner(
             "scalar_bytes": scalar_bytes, "computation_scalar_bytes": null,
             "observation_scalar_bytes": 8, "output_scalar_bytes": 8,
             "computation_note": "Observation, copy and base-pose math use F64; native import/preparation have no single global arithmetic width",
-            "stage_ns": stage_ns, "observation": observation.json(),
+            "stage_ns": stage_ns, "observation": observation.json()?,
             "output": output_bytes.map(|(logical, capacity)| json!({"logical_bytes": logical, "capacity_bytes": capacity})),
             "uv_convention": "source", "import_work": import_work,
             "import_budget_enforced": true,
@@ -715,21 +715,50 @@ impl Observation {
                 let [a, b, c] = self.triangle;
                 let u = std::array::from_fn::<_, 3, _>(|i| b[i] - a[i]);
                 let v = std::array::from_fn::<_, 3, _>(|i| c[i] - a[i]);
-                let cross = [
-                    u[1] * v[2] - u[2] * v[1],
-                    u[2] * v[0] - u[0] * v[2],
-                    u[0] * v[1] - u[1] * v[0],
-                ];
-                self.area += cross[0].hypot(cross[1]).hypot(cross[2]) * 0.5;
+                let area = triangle_area(u, v);
+                self.area += if area.is_finite() {
+                    area
+                } else {
+                    rescaled_area(u, v)
+                };
             }
         }
     }
 
-    fn json(&self) -> Value {
-        json!({"draws": self.draws, "placements": self.placements, "tuples": self.tuples,
+    fn json(&self) -> Result<Value> {
+        if !self.area.is_finite() || !self.translation_x_sum.is_finite() {
+            return Err(Unsupported("area or placement translation sum is non-finite").into());
+        }
+        Ok(
+            json!({"draws": self.draws, "placements": self.placements, "tuples": self.tuples,
             "bounds": self.bounds.0, "normal_bounds": self.normal_bounds.0, "uv0_bounds": self.uv0_bounds.0,
-            "area": self.area, "translation_x_sum": self.translation_x_sum})
+            "area": self.area, "translation_x_sum": self.translation_x_sum}),
+        )
     }
+}
+
+fn triangle_area(u: [f64; 3], v: [f64; 3]) -> f64 {
+    let cross = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    cross[0].hypot(cross[1]).hypot(cross[2]) * 0.5
+}
+
+fn rescaled_area(u: [f64; 3], v: [f64; 3]) -> f64 {
+    let power_of_two = |edge: [f64; 3]| {
+        let magnitude = edge.into_iter().map(f64::abs).fold(0.0, f64::max);
+        let exponent = magnitude.to_bits() & f64::INFINITY.to_bits();
+        f64::from_bits(exponent.max(1 << 52))
+    };
+    let (su, sv) = (power_of_two(u), power_of_two(v));
+    let (scaled_u, scaled_v) = (u.map(|x| x / su), v.map(|x| x / sv));
+    if scaled_u.map(|x| x * su) != u || scaled_v.map(|x| x * sv) != v {
+        return f64::NAN;
+    }
+    // Restore the smaller scale first so that a representable area can stay finite.
+    (triangle_area(scaled_u, scaled_v) * su.min(sv)) * su.max(sv)
 }
 
 fn observe_scene(

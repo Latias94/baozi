@@ -402,6 +402,57 @@ fn wide_detached_tuple_bits_include_neighbors_and_negative_zero() {
 }
 
 #[test]
+fn wide_geometry_observation_keeps_large_finite_area() {
+    use baozi_asset_consumer::comparison::{Options, Stage, measure_file};
+
+    let corpus = Corpus::empty();
+    let base = 2.0_f64.powi(520);
+    let adjacent = base + 2.0_f64.powi(497);
+    let asset = "wide-area.ply";
+    let ply = |x, y| {
+        format!(
+            "ply\nformat ascii 1.0\nelement vertex 3\nproperty double x\nproperty double y\nproperty double z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n{base:.17e} {base:.17e} 0\n{x:.17e} {y:.17e} 0\n3 0 1 2\n"
+        )
+    };
+    std::fs::write(corpus.0.join(asset), ply(base, adjacent)).unwrap();
+    for stage in [
+        Stage::Import,
+        Stage::Prepare,
+        Stage::Extract,
+        Stage::Pipeline,
+    ] {
+        let result = measure_file(
+            &corpus.0,
+            asset,
+            Options {
+                stage,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(result.summary["scalar_bytes"], 8);
+        assert_eq!(
+            result.summary["observation"]["area"].as_f64(),
+            Some(2.0_f64.powi(1016)),
+            "{stage:?}"
+        );
+    }
+
+    std::fs::write(corpus.0.join(asset), ply(base, 2.0 * base)).unwrap();
+    let output = probe(&corpus.0, "import", "memory", asset, "position", "preserve");
+    assert!(!output.status.success());
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["status"], "unsupported");
+    assert_eq!(result["failure_stage"], "observe");
+    assert!(
+        result["diagnostic"]
+            .as_str()
+            .unwrap()
+            .contains("non-finite")
+    );
+}
+
+#[test]
 fn rejection_keeps_the_actual_failing_phase_instead_of_requested_endpoint() {
     let corpus = Corpus::new();
     let output = Command::new(env!("CARGO_BIN_EXE_baozi-asset-consumer"))
