@@ -189,11 +189,7 @@ fn measure_inner(
     let import_started = Instant::now();
     let report = if let Some(bytes) = &preload {
         request
-            .read_bytes(
-                AssetPath::new(source)?,
-                bytes,
-                ImportOperationControl::default(),
-            )
+            .read_bytes(source_path, bytes, ImportOperationControl::default())
             .map_err(baozi::Error::from)?
     } else {
         request
