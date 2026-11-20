@@ -17,7 +17,7 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Means:** Use the existing formats and an independent adapter to expose model, interface and ownership problems. Simplify their actual responsibilities, and use complete-workflow measurements against Assimp 6.0.6 to find duplicate work and guard against regressions.
 - **Authority:** The Product Contract owns behavior; the Planning Contract owns implementation decisions; existing ADRs supply constraints where consistent with this plan. Superseded pre-release implementation rules must be updated with their replacement rather than preserved as compatibility obligations.
 - **Execution profile:** One coordinated change set with focused implementation commits in dependency order. This plan does not require a PR, publication or registry action. Normal build/test parallelism is available on the current machine; retained timing runs without competing builds, tests, profiling or another timed worker.
-- **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
+- **Completion:** Finish U1–U9, verify R1–R11, and remove abandoned and superseded implementations. Both original 110-path rounds and all five selected whole-process RSS comparisons must meet the 3× ceiling against Assimp 6.0.6.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
 ## Assimp implementation guidance — 2026-11-18
@@ -2872,3 +2872,19 @@ with 622 exact Rust members. All eight independent-format tests and twelve
 installed feature configurations pass. Both 110-path rounds pass their original
 output checks, with 70 and 68 paths within 1.2× and eight and six exceeding 3×.
 All five RSS cases pass. U9's timing criterion stays open on the exact results.
+
+## Current geometry ownership and package qualification on 20 November
+
+Runtime `fc331836` removes virtual geometry-pool counts, bounds streamed
+snapshot capacity by the remaining input allowance, and moves decoded PLY F32
+triples into their final owner. The convex-ring projection is stable under
+cyclic index rotation. Constant vertex alpha keeps its authored coverage in
+perspective rendering.
+
+The integrated comparison retains all original model and precision checks.
+Both 110-path rounds have 71 paths within 1.2× and ten above 3×. Nine paths
+exceed 3× in both rounds. All five Darwin RSS medians pass, with ratios from
+0.582× to 1.597×. The current workspace and the ten actual archives exercise
+the four built-in formats and the independent format. U9 remains active on
+the timing requirement.
+[Current qualification and absolute medians](../reviews/2026-11-20-geometry-ownership-qualification.md)
