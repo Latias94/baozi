@@ -215,6 +215,13 @@ fn attribute_handles_resolve_by_primitive_and_local_field() {
         first.positions().unwrap().id(),
         primitive.positions().unwrap().id()
     );
+    let mut spatial = primitive.spatial_attributes();
+    assert_eq!(spatial.len(), 1);
+    assert_eq!(
+        spatial.next_back().unwrap().id(),
+        primitive.positions().unwrap().id()
+    );
+    assert!(spatial.next().is_none());
     let mut attributes = primitive.attributes();
     assert_eq!(attributes.len(), 2);
     let last = attributes.next_back().unwrap();

@@ -181,8 +181,8 @@ impl StoredPrimitive {
 
     pub(in crate::canonical_scene::store) fn spatial_attributes(
         &self,
-    ) -> impl Iterator<Item = &StoredAttribute> {
-        self.position().into_iter().chain(self.primary.attributes())
+    ) -> impl ExactSizeIterator<Item = &StoredAttribute> + DoubleEndedIterator + Clone {
+        PrimitiveAttributes::new(self.position(), self.primary.attributes(), &[]).into_iter()
     }
 
     pub(in crate::canonical_scene::store) fn attributes(&self) -> PrimitiveAttributes<'_> {

@@ -724,6 +724,32 @@ fn ordered_unchanged_selection_has_no_backing_or_ledger_scratch() {
 }
 
 #[test]
+fn discovery_charges_only_the_spatial_fields_it_binds() {
+    let report = crate::test_fixtures::import_obj(b"v 0 0 0\nv 1 0 0\nv 0 1 0\ns 1\nf 1 2 3\n");
+    let scene = report.scene();
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    assert!(
+        primitive
+            .attribute(AttributeSemanticRef::SmoothingGroup, AttributeDomain::Face)
+            .is_some()
+    );
+    let options = TrianglePreparationOptions {
+        normals: Some(crate::NormalOptions::default()),
+        ..Default::default()
+    };
+    // Discovery advances the scene cursor, reads topology, and binds Position.
+    let mut host = super::super::lean::Host::new(PostProcessControl::default().into_runtime(), 3);
+    assert!(
+        host.inspect(scene, Selection::Scene, options)
+            .unwrap()
+            .is_some()
+    );
+    let (_, resources) = host.into_parts();
+    assert_eq!(resources.attempted_work_actions(), 3);
+    assert_eq!(resources.consumed_work_actions(), 3);
+}
+
+#[test]
 fn retained_first_binding_preserves_full_selection_count_and_canonical_changed_tail_order() {
     for mode in 0..3 {
         let (mut scene, _) = crate::test_fixtures::import_obj(

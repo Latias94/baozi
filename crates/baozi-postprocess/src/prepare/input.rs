@@ -51,14 +51,11 @@ pub(super) struct SpatialBindings<'scene> {
 }
 
 impl<'scene> SpatialBindings<'scene> {
-    pub(super) fn visit(
+    pub(super) fn bind(
         &mut self,
-        attributes: &mut impl Iterator<Item = AttributeRef<'scene>>,
+        attribute: AttributeRef<'scene>,
         options: TrianglePreparationOptions,
-    ) -> bool {
-        let Some(attribute) = attributes.next() else {
-            return false;
-        };
+    ) {
         match attribute.semantic() {
             AttributeSemanticRef::Position => self.positions = Some(attribute),
             AttributeSemanticRef::Normal => {
@@ -87,10 +84,8 @@ impl<'scene> SpatialBindings<'scene> {
                 self.tangent_count += 1;
                 self.tangent_wide |= is_wide(attribute);
             }
-            // Canonical order puts the bounded spatial prefix before every other field.
-            _ => return false,
+            _ => unreachable!("the spatial attribute reader yields only spatial fields"),
         }
-        true
     }
 
     pub(super) fn changes(&self, options: TrianglePreparationOptions) -> bool {
@@ -167,10 +162,11 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                 Some(spatial) => spatial,
                 None => {
                     let mut spatial = SpatialBindings::default();
-                    let mut attributes = primitive.attributes();
                     #[cfg(test)]
                     selection_tests::binding_started(primitive.id());
-                    while run_unit(operation, || spatial.visit(&mut attributes, options))? {}
+                    for attribute in primitive.spatial_attributes() {
+                        run_unit(operation, || spatial.bind(attribute, options))?;
+                    }
                     spatial
                 }
             };

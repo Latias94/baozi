@@ -552,6 +552,24 @@ impl<'s> PrimitiveRef<'s> {
                 },
             })
     }
+
+    /// Borrows Position, Normal and Tangent fields in their canonical attribute order.
+    pub fn spatial_attributes(
+        self,
+    ) -> impl ExactSizeIterator<Item = AttributeRef<'s>> + DoubleEndedIterator + Clone + 's {
+        let owner = self.read();
+        let names = owner.primary().names();
+        owner
+            .spatial_attributes()
+            .enumerate()
+            .map(move |(local, attribute)| AttributeRef {
+                primitive: self,
+                local,
+                attribute,
+                names,
+            })
+    }
+
     /// Looks up an exact semantic/domain pair without copying its values.
     /// Position is stored directly. Normal and Tangent search the bounded primary block.
     pub fn attribute(

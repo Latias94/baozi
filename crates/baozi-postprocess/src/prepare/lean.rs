@@ -443,10 +443,11 @@ impl Host {
             return Ok(None);
         }
         let mut spatial = SpatialBindings::default();
-        let mut attributes = primitive.attributes();
         #[cfg(test)]
         super::input::selection_tests::binding_started(primitive.id());
-        while self.unit(|| spatial.visit(&mut attributes, options))? {}
+        for attribute in primitive.spatial_attributes() {
+            self.unit(|| spatial.bind(attribute, options))?;
+        }
         let changes = spatial.changes(options);
         bound.spatial = Some(spatial);
         Ok(changes.then_some(bound))
