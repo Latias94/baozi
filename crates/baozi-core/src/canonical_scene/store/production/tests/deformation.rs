@@ -211,25 +211,6 @@ fn relation_error(
 }
 
 #[test]
-fn empty_deformation_has_no_backing() {
-    let geometry = geometry(GeometryAuthoringBatch::empty());
-    let limits = SceneValidationLimits::default();
-    let mut control = TestControl::default();
-    let construction = DeformationConstruction::measure(
-        DeformationAuthoringBatch::empty(),
-        &geometry,
-        1,
-        limits,
-        &mut control,
-    )
-    .unwrap();
-    assert_eq!(construction.semantic_cell_count(), 0);
-    let (storage, backing_bytes) = construction.build(&mut WriteControl::default()).unwrap();
-    assert!(storage.skins.is_empty());
-    assert_eq!(backing_bytes, 0);
-}
-
-#[test]
 fn skin_writes_preserve_matrix_bits_corrections_and_actual_backing() {
     let geometry = geometry(GeometryAuthoringBatch::empty());
     let joints = [NodeLocalId::new(0)];
@@ -772,7 +753,7 @@ fn omitted_tables_write_independent_final_defaults_and_nonempty_wrong_lengths_fa
     let logical = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[]); 2];
     let deformation = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[]); 2];
     let instances = [MeshInstanceDeformationAuthoring::new(Presence::Absent, Presence::Absent); 2];
-    for explicit in 0..8 {
+    for explicit in 1..8 {
         let storage = write(
             DeformationAuthoringBatch::new(
                 &[],
@@ -795,11 +776,9 @@ fn omitted_tables_write_independent_final_defaults_and_nonempty_wrong_lengths_fa
             ),
             &geometry,
         );
-        let physical_count = usize::from(explicit != 0);
-        assert_eq!(storage.logical_morphs.len(), physical_count);
-        assert_eq!(storage.primitives.len(), physical_count);
-        assert_eq!(storage.mesh_instances.len(), physical_count);
-        assert_eq!(storage.is_implicit_default(), explicit == 0);
+        assert_eq!(storage.logical_morphs.len(), 1);
+        assert_eq!(storage.primitives.len(), 1);
+        assert_eq!(storage.mesh_instances.len(), 1);
         let logical = storage.logical_morph(&geometry, 0).unwrap();
         assert!(logical.definitions.is_empty());
         assert!(logical.default_weights.is_empty());
@@ -1088,12 +1067,13 @@ fn actual_retained_deformation_outlives_source_and_releases_its_complete_backing
                 execution.with_output_storage(|storage| retain_deformation(storage, construction))
             })?
         };
-        assert_eq!(retained.as_ref().skins.len(), 1);
-        assert_eq!(retained.as_ref().names, "骨架".as_bytes());
-        assert_eq!(retained.as_ref().joints, [StoredNodeIndex(1)]);
-        assert_eq!(retained.as_ref().inverse_bind_matrices, [Mat4::IDENTITY]);
+        let actual = retained.as_ref().as_ref();
+        assert_eq!(actual.skins.len(), 1);
+        assert_eq!(actual.names, "骨架".as_bytes());
+        assert_eq!(actual.joints, [StoredNodeIndex(1)]);
+        assert_eq!(actual.inverse_bind_matrices, [Mat4::IDENTITY]);
 
-        // Four backing buffers stay charged to the complete pending output until it drops.
+        // The owner and its four buffers stay charged until the pending output drops.
 
         drop(retained);
 

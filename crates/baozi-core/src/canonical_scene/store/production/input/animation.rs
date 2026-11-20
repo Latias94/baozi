@@ -172,6 +172,10 @@ impl<'a> AnimationAuthoringBatch<'a> {
         Self { clips, channels }
     }
 
+    pub(in crate::canonical_scene::store) const fn is_empty(self) -> bool {
+        self.clips.is_empty() && self.channels.is_empty()
+    }
+
     pub const fn clips(self) -> &'a [AnimationClipAuthoring<'a>] {
         self.clips
     }

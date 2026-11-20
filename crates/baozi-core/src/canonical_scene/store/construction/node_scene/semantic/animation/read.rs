@@ -7,17 +7,16 @@ impl<'scene> NodeSceneAnimationTables<'scene> {
         self,
         row: usize,
     ) -> NodeSceneSemanticResult<NodeSceneAnimationClip<'scene>> {
-        let clip = self
+        let (storage, clip) = self
             .storage
-            .clips
-            .get(row)
+            .and_then(|storage| storage.clips.get(row).map(|clip| (storage, clip)))
             .ok_or_else(|| invariant("animation clip is outside its actual table"))?;
         record_row_read();
-        let channels = borrow_range(clip.channels, &self.storage.channels)?;
+        let channels = borrow_range(clip.channels, &storage.channels)?;
         let name = clip
             .name
             .map(|range| {
-                range.get(&self.storage.names).ok_or_else(|| {
+                range.get(&storage.names).ok_or_else(|| {
                     invariant("validated animation clip name range is unavailable or not UTF-8")
                 })
             })
@@ -36,21 +35,20 @@ impl<'scene> NodeSceneAnimationTables<'scene> {
         self,
         row: usize,
     ) -> NodeSceneSemanticResult<NodeSceneAnimationChannel<'scene>> {
-        let channel = self
+        let (storage, channel) = self
             .storage
-            .channels
-            .get(row)
+            .and_then(|storage| storage.channels.get(row).map(|channel| (storage, channel)))
             .ok_or_else(|| invariant("animation channel is outside its actual table"))?;
         record_row_read();
         let target = self.checked_target(channel.target)?;
-        let times = borrow_range(channel.times, &self.storage.times)?;
-        let values = borrow_range(channel.values, &self.storage.values)?;
+        let times = borrow_range(channel.times, &storage.times)?;
+        let values = borrow_range(channel.values, &storage.values)?;
         let value_width = values
             .len()
             .checked_div(times.len())
             .ok_or_else(|| invariant("animation sample width has no key count"))?;
-        let in_tangents = borrow_optional_range(channel.in_tangents, &self.storage.in_tangents)?;
-        let out_tangents = borrow_optional_range(channel.out_tangents, &self.storage.out_tangents)?;
+        let in_tangents = borrow_optional_range(channel.in_tangents, &storage.in_tangents)?;
+        let out_tangents = borrow_optional_range(channel.out_tangents, &storage.out_tangents)?;
         Ok(NodeSceneAnimationChannel {
             source_index: channel.source_index as usize,
             target,

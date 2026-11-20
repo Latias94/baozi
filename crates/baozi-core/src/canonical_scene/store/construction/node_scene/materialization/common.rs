@@ -23,6 +23,7 @@ use crate::canonical_scene::store::typed_storage::animation::build::{
     AnimationConstruction, AnimationStorageBuildError,
 };
 use crate::canonical_scene::store::typed_storage::appearance::AppearanceStorage;
+use crate::canonical_scene::store::typed_storage::deformation::EMPTY_DEFORMATION_READ;
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
 use crate::canonical_scene::store::typed_storage::spatial::SpatialStorage;
 use crate::canonical_scene::store::typed_storage::{GeometryStorage, NodeStorage, SceneTables};
@@ -210,61 +211,76 @@ where
         geometry,
         remaining,
     } = geometry;
-    let deformation = DeformationConstruction::measure(
-        input.deformation,
-        &geometry,
-        nodes.authored_node_count(),
-        remaining,
-        &mut ScopedAuthoringControl::new(execution.execution()),
-    )
-    .map_err(NodeSceneConstructionRejection::DeformationAuthoring)?;
-    let deformation_facts = deformation_metrics(&deformation);
-    let remaining = remaining_limits_after(deformation_facts, remaining)
-        .map_err(NodeSceneConstructionRejection::Aggregate)?;
-    let deformation = retain_deformation(execution, deformation)?;
-    let animation = AnimationConstruction::measure(
-        input.animations,
-        remaining,
-        &mut ScopedAuthoringControl::new(execution.execution()),
-    )
-    .map_err(NodeSceneConstructionRejection::AnimationAuthoring)?;
-    let animation_facts = animation_metrics(&animation);
-    let remaining = remaining_limits_after(animation_facts, remaining)
-        .map_err(NodeSceneConstructionRejection::Aggregate)?;
-    let animation = execution
-        .build_inline(
-            animation.capacities().map_err(StoreRuntimeError::Plan)?,
-            animation.name_bytes() as u64,
-            |storage| {
-                animation
-                    .build(
-                        nodes.authored_node_count(),
-                        &geometry,
-                        &deformation,
-                        storage.execution(),
-                    )
-                    .map_err(|cause| match cause {
-                        AnimationStorageBuildError::Storage(cause) => {
-                            StoreOutputStorageBuildError::Runtime(
-                                super::super::geometry::map_build(cause),
-                            )
-                        }
-                        AnimationStorageBuildError::Semantic(cause) => {
-                            StoreOutputStorageBuildError::Rejected(cause)
-                        }
-                    })
-            },
+    let (deformation, remaining) = if input.deformation.is_empty() {
+        (None, remaining)
+    } else {
+        let construction = DeformationConstruction::measure(
+            input.deformation,
+            &geometry,
+            nodes.authored_node_count(),
+            remaining,
+            &mut ScopedAuthoringControl::new(execution.execution()),
         )
-        .map_err(|cause| match cause {
-            StoreOutputStorageBuildError::Runtime(cause) => {
-                NodeSceneConstructionRejection::Materialization(cause)
-            }
-            StoreOutputStorageBuildError::Rejected(cause) => {
-                NodeSceneConstructionRejection::AnimationAuthoring(
-                    AnimationAuthoringFailure::Semantic(cause),
-                )
-            }
-        })?;
+        .map_err(NodeSceneConstructionRejection::DeformationAuthoring)?;
+        let remaining = remaining_limits_after(deformation_metrics(&construction), remaining)
+            .map_err(NodeSceneConstructionRejection::Aggregate)?;
+        (
+            Some(retain_deformation(execution, construction)?),
+            remaining,
+        )
+    };
+    let deformation_read = deformation
+        .as_ref()
+        .map(AsRef::as_ref)
+        .unwrap_or(&EMPTY_DEFORMATION_READ);
+    let (animation, remaining) = if input.animations.is_empty() {
+        (None, remaining)
+    } else {
+        let construction = AnimationConstruction::measure(
+            input.animations,
+            remaining,
+            &mut ScopedAuthoringControl::new(execution.execution()),
+        )
+        .map_err(NodeSceneConstructionRejection::AnimationAuthoring)?;
+        let remaining = remaining_limits_after(animation_metrics(&construction), remaining)
+            .map_err(NodeSceneConstructionRejection::Aggregate)?;
+        let animation = execution
+            .build_unique(
+                construction.capacities().map_err(StoreRuntimeError::Plan)?,
+                construction.name_bytes() as u64,
+                |storage| {
+                    construction
+                        .build(
+                            nodes.authored_node_count(),
+                            &geometry,
+                            deformation_read,
+                            storage.execution(),
+                        )
+                        .map_err(|cause| match cause {
+                            AnimationStorageBuildError::Storage(cause) => {
+                                StoreOutputStorageBuildError::Runtime(
+                                    super::super::geometry::map_build(cause),
+                                )
+                            }
+                            AnimationStorageBuildError::Semantic(cause) => {
+                                StoreOutputStorageBuildError::Rejected(cause)
+                            }
+                        })
+                },
+            )
+            .map_err(|cause| match cause {
+                StoreOutputStorageBuildError::Runtime(cause) => {
+                    NodeSceneConstructionRejection::Materialization(cause)
+                }
+                StoreOutputStorageBuildError::Rejected(cause) => {
+                    NodeSceneConstructionRejection::AnimationAuthoring(
+                        AnimationAuthoringFailure::Semantic(cause),
+                    )
+                }
+            })?;
+        (Some(animation), remaining)
+    };
+    let animation_read = animation.as_ref().map(AsRef::as_ref);
     let count = |value: usize| {
         u32::try_from(value).map_err(|_| {
             NodeSceneConstructionRejection::ProfileOwnerCatalog(
@@ -285,11 +301,11 @@ where
         primitives: count(geometry.primitives().len())?,
 
         mesh_instances: count(geometry.mesh_instances().len())?,
-        skins: count(deformation.skins.len())?,
-        morph_definitions: count(deformation.morph_definitions.len())?,
-        morph_deltas: count(deformation.morph_deltas.len())?,
-        animation_clips: count(animation.clips.len())?,
-        animation_channels: count(animation.channels.len())?,
+        skins: count(deformation_read.skins.len())?,
+        morph_definitions: count(deformation_read.morph_definitions.len())?,
+        morph_deltas: count(deformation_read.morph_deltas.len())?,
+        animation_clips: count(animation_read.map_or(0, |storage| storage.clips.len()))?,
+        animation_channels: count(animation_read.map_or(0, |storage| storage.channels.len()))?,
     };
     let profile = ProfileConstruction::measure(
         input.profile,

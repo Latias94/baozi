@@ -929,25 +929,17 @@ fn empty_vertex_groups_and_morph_groups_need_no_uniqueness_or_palette_slots() {
 }
 
 #[test]
-fn implicit_defaults_need_no_physical_deformation_actions_on_nonempty_geometry() {
+fn present_deformation_requires_aligned_rows_for_nonempty_geometry() {
     let mut fixture = fixture();
     fixture.storage = empty_storage();
-    assert!(!fixture.geometry.logical_meshes().is_empty());
-    assert!(!fixture.geometry.primitives().is_empty());
-    assert!(!fixture.geometry.mesh_instances().is_empty());
-    let mut control = Control::default();
-    let requirements = fixture
-        .storage
-        .relation_requirements(&mut control)
-        .unwrap()
-        .unwrap();
-    assert_eq!(requirements.palette_maxima, 0);
-    assert_eq!(requirements.uniqueness_marks, 0);
-    assert_eq!(control.completed, 0);
-    assert!(matches!(fixture.validate(&mut control), Ok(Ok(true))));
-    assert_eq!(control.completed, 0);
-
-    // One explicit aligned row is an explicit store, not implicit absence for missing rows.
+    assert!(matches!(
+        semantic(&fixture),
+        DeformationAuthoringSemanticError::GeometryTableCardinality {
+            table: "logical morphs",
+            expected: 2,
+            actual: 0,
+        }
+    ));
     fixture
         .storage
         .mesh_instances

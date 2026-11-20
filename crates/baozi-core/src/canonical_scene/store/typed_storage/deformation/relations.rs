@@ -51,7 +51,7 @@ pub(in crate::canonical_scene::store) struct PaletteJointLocation {
 }
 
 /// Ephemeral lengths for the caller's actual algorithm scratch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) struct DeformationRelationRequirements {
     pub(in crate::canonical_scene::store) palette_maxima: usize,
     pub(in crate::canonical_scene::store) uniqueness_marks: usize,
@@ -176,7 +176,6 @@ impl DeformationStorage {
         geometry: &GeometryStorage,
         scratch: &mut DeformationRelationScratch<'_>,
     ) -> Result<Result<bool, DeformationRelationError>, C::Error> {
-        let implicit_default = self.is_implicit_default();
         for (table, expected, actual_count) in [
             (
                 "logical morphs",
@@ -194,7 +193,7 @@ impl DeformationStorage {
                 self.mesh_instances.len(),
             ),
         ] {
-            if !implicit_default && expected != actual_count {
+            if expected != actual_count {
                 let Ok(expected) = u32::try_from(expected) else {
                     return Ok(Err(DeformationRelationError::Invariant));
                 };

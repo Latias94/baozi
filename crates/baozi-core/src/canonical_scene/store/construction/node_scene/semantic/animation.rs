@@ -34,19 +34,19 @@ fn record_row_read() {
     ROWS_READ.with(|count| count.set(count.get() + 1));
 }
 
-/// A borrowed owner and two scalar target-domain bounds.
+/// An optional borrowed owner and two scalar target-domain bounds.
 /// The closed stored targets already resolve node/instance identity. Actual TRS eligibility and
 /// morph width correspondence belong to the immutable Scene's actual relation closure.
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct NodeSceneAnimationTables<'scene> {
-    storage: &'scene AnimationStorage,
+    storage: Option<&'scene AnimationStorage>,
     source_node_count: usize,
     mesh_instance_count: usize,
 }
 
 impl<'scene> NodeSceneAnimationTables<'scene> {
     pub(in crate::canonical_scene::store) const fn new(
-        storage: &'scene AnimationStorage,
+        storage: Option<&'scene AnimationStorage>,
         source_node_count: usize,
         mesh_instance_count: usize,
     ) -> Self {
@@ -58,11 +58,11 @@ impl<'scene> NodeSceneAnimationTables<'scene> {
     }
 
     pub(super) fn clip_count(&self) -> usize {
-        self.storage.clips.len()
+        self.storage.map_or(0, |storage| storage.clips.len())
     }
 
     pub(super) fn channel_count(&self) -> usize {
-        self.storage.channels.len()
+        self.storage.map_or(0, |storage| storage.channels.len())
     }
 
     pub(super) fn into_cursor(self) -> NodeSceneAnimationCursor<'scene> {

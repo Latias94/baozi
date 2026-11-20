@@ -22,16 +22,18 @@ use super::super::{
     ImageLocalId, LightLocalId, MaterialAuthoring, MaterialBindingAuthoring, NodeAuthoringBatch,
     NodeAuthoringNode, NodeLocalId, Presence, ProfileAuthoringBatch, ProfileOwnerCatalog,
     ProfileOwnerCounts, SamplerAuthoring, SamplerLocalId, SceneAuthoringBatch,
-    SceneInputEnvelopeError, SpatialAuthoringBatch, SpatialConstruction, TextureAuthoring,
-    TextureLocalId, animation_metrics, appearance_metrics, deformation_metrics, geometry_metrics,
-    node_metrics, remaining_limits_after, spatial_metrics, validate_scene_input_envelope,
+    SceneInputEnvelopeError, SkinAuthoring, SpatialAuthoringBatch, SpatialConstruction,
+    TextureAuthoring, TextureLocalId, animation_metrics, appearance_metrics, deformation_metrics,
+    geometry_metrics, node_metrics, remaining_limits_after, spatial_metrics,
+    validate_scene_input_envelope,
 };
 use super::{MetadataAuthoringBatch, TestControl, measure_node_shape, profile_fixture, trs};
 use crate::LocalAxes;
 use crate::animation::AnimationTimeDomain;
+use crate::deform::SkinMatrixSpaces;
 use crate::entity::{AuthoredTransform, CameraProjection, LightDefinition, LightKind};
 use crate::image::SamplerState;
-use crate::math::Color;
+use crate::math::{Color, Mat4};
 use crate::scene_space::SceneSpace;
 
 struct EmptySceneInput<'input> {
@@ -365,7 +367,15 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let node_input = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
     let appearance_input = AppearanceAuthoringBatch::empty();
     let geometry_input = GeometryAuthoringBatch::empty();
-    let deformation_input = DeformationAuthoringBatch::empty();
+    let inverse_binds = [Mat4::IDENTITY];
+    let skins = [SkinAuthoring::new(
+        Presence::Absent,
+        &roots,
+        &inverse_binds,
+        Presence::Absent,
+        SkinMatrixSpaces::canonical(),
+    )];
+    let deformation_input = DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]);
     let times = [0.0_f64, 1.0];
     let values = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0];
     let channels = [AnimationChannelAuthoring::new(
@@ -441,7 +451,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let deformation_semantic_cells = deformation_batch.semantic_cell_count();
     let deformation = deformation_batch
         .build(&mut control)
-        .expect("omitted deformation writes its final defaults directly")
+        .expect("authored deformation writes its palette and inverse bind")
         .0;
     let animation_batch = AnimationConstruction::measure(animation_input, defaults, &mut control)
         .expect("animation construction metrics are representable");

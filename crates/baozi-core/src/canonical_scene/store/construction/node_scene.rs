@@ -189,13 +189,13 @@ impl SceneStorage {
     pub(in crate::canonical_scene::store) fn read_deformation(
         &self,
     ) -> &super::super::typed_storage::deformation::DeformationStorage {
-        &self.tables.deformation
+        self.tables.deformation_read()
     }
 
     pub(in crate::canonical_scene::store) fn read_animation(
         &self,
-    ) -> &super::super::typed_storage::animation::AnimationStorage {
-        &self.tables.animation
+    ) -> Option<&super::super::typed_storage::animation::AnimationStorage> {
+        self.tables.animation.as_ref().map(AsRef::as_ref)
     }
 
     pub(in crate::canonical_scene::store) fn read_appearance(

@@ -28,8 +28,8 @@ use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, DeformationAuthoringBatch,
     GeometryAttributeAuthoring, GeometryAttributeLocalId, GeometryAuthoringBatch,
     GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-    NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence, SceneAuthoringBatch,
-    SourceIdentityLocalId, SpatialAuthoringBatch,
+    LightLocalId, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence,
+    SceneAuthoringBatch, SourceIdentityLocalId, SpatialAuthoringBatch,
 };
 use crate::canonical_scene::store::typed_storage::{SceneTables, StoredAttributePayload};
 use crate::entity::AuthoredTransform;
@@ -50,7 +50,10 @@ type SceneOperation = DirectStoreOperation<
     Dimension,
 >;
 
-fn execution_plan(work_limit: u64) -> (LedgerLimits<Dimension>, StoreExecutionPolicy) {
+fn execution_plan(
+    work_limit: u64,
+    retained_limit: u64,
+) -> (LedgerLimits<Dimension>, StoreExecutionPolicy) {
     let limits = LedgerLimits::new(
         u64::MAX,
         [
@@ -64,7 +67,7 @@ fn execution_plan(work_limit: u64) -> (LedgerLimits<Dimension>, StoreExecutionPo
             ),
             (
                 Dimension::RetainedBytes,
-                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, retained_limit),
             ),
         ]
         .into_iter(),
@@ -89,7 +92,7 @@ fn operation_with_work(
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
     work_limit: u64,
 ) -> SceneOperation {
-    let (limits, policy) = execution_plan(work_limit);
+    let (limits, policy) = execution_plan(work_limit, u64::MAX);
     DirectStoreOperation::try_new(control, limits, policy).unwrap()
 }
 
@@ -115,7 +118,20 @@ fn materialize_geometry<E: Copy>(
     nodes: NodeAuthoringBatch<'_>,
     geometry: GeometryAuthoringBatch<'_, '_, E>,
 ) -> Result<SceneCandidate, SceneConstructionRejection<Dimension, E>> {
-    let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
+    materialize_spatial_geometry(
+        operation,
+        SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+        nodes,
+        geometry,
+    )
+}
+
+fn materialize_spatial_geometry<E: Copy>(
+    operation: &mut SceneOperation,
+    spatial: SpatialAuthoringBatch<'_>,
+    nodes: NodeAuthoringBatch<'_>,
+    geometry: GeometryAuthoringBatch<'_, '_, E>,
+) -> Result<SceneCandidate, SceneConstructionRejection<Dimension, E>> {
     let appearance = AppearanceAuthoringBatch::empty();
     let deformation = DeformationAuthoringBatch::empty();
     let animation = AnimationAuthoringBatch::empty();
@@ -1103,6 +1119,152 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_resources() {
 }
 
 #[test]
+fn optional_motion_owners_charge_their_exact_allocation_and_backing() {
+    use std::alloc::Layout;
+    use std::sync::atomic::AtomicUsize;
+
+    use baozi_operation::{CounterClass, LedgerCause};
+
+    use crate::canonical_scene::store::production::{
+        AnimationClipAuthoring, ProfileAuthoringBatch, SkinAuthoring,
+    };
+    use crate::canonical_scene::store::typed_storage::animation::{
+        AnimationStorage, StoredAnimationClip,
+    };
+    use crate::canonical_scene::store::typed_storage::deformation::{
+        DeformationStorage, StoredSkin,
+    };
+    use crate::{AnimationTimeDomain, SkinMatrixSpaces};
+
+    fn owner_bytes<T>() -> u64 {
+        Layout::new::<AtomicUsize>()
+            .extend(Layout::new::<T>())
+            .unwrap()
+            .0
+            .pad_to_align()
+            .size() as u64
+    }
+
+    let skins = [SkinAuthoring::new(
+        Presence::Absent,
+        &[],
+        &[],
+        Presence::Absent,
+        SkinMatrixSpaces::canonical(),
+    )];
+    let name = "Idle";
+    let duration = 1.0000000000000002_f64;
+    let time_domain = AnimationTimeDomain::Ticks { rate: None };
+    let clips = [
+        AnimationClipAuthoring::new(19, duration, time_domain, AuthoringRange::new(0, 0))
+            .with_name(name),
+    ];
+    let build = |operation: &mut SceneOperation, deformation, animation| {
+        let input = SceneAuthoringBatch::new(
+            SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+            NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
+            AppearanceAuthoringBatch::empty(),
+            GeometryAuthoringBatch::empty(),
+            deformation,
+            animation,
+            ProfileAuthoringBatch::empty(),
+        );
+        operation.with_output_execution(|execution| {
+            SceneConstruction::try_new(input, SceneValidationLimits::default())
+                .unwrap()
+                .materialize(
+                    execution,
+                    SceneCommonFunctions::core(),
+                    SceneConstructionPhase::Validation,
+                    SceneConstructionUnit::WorkUnits,
+                )
+        })
+    };
+    let live_bytes = |operation: &mut SceneOperation| {
+        operation
+            .with_exclusive_execution::<_, StoreRuntimeError<Dimension>>(|execution| {
+                execution
+                    .dimension_state(Dimension::RetainedBytes as usize)
+                    .map(|state| state.live_bytes())
+            })
+            .unwrap()
+    };
+    let empty_deformation = DeformationAuthoringBatch::empty();
+    let empty_animation = AnimationAuthoringBatch::empty();
+    let mut baseline = operation(OperationControl::default());
+    let candidate = build(&mut baseline, empty_deformation, empty_animation).unwrap();
+    let baseline_bytes = live_bytes(&mut baseline);
+    drop(candidate);
+    assert_eq!(live_bytes(&mut baseline), 0);
+
+    let deformation_bytes = owner_bytes::<DeformationStorage>() + size_of::<StoredSkin>() as u64;
+    let animation_bytes =
+        owner_bytes::<AnimationStorage>() + (size_of::<StoredAnimationClip>() + name.len()) as u64;
+    for (has_deformation, has_animation) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let deformation = if has_deformation {
+            DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[])
+        } else {
+            empty_deformation
+        };
+        let animation = if has_animation {
+            AnimationAuthoringBatch::new(&clips, &[])
+        } else {
+            empty_animation
+        };
+        let required = baseline_bytes
+            + deformation_bytes * u64::from(has_deformation)
+            + animation_bytes * u64::from(has_animation);
+        let (limits, policy) = execution_plan(u64::MAX, required);
+        let mut operation =
+            SceneOperation::try_new(OperationControl::default(), limits, policy).unwrap();
+        let candidate = build(&mut operation, deformation, animation).unwrap();
+        assert_eq!(live_bytes(&mut operation), required);
+        let tables = &candidate.candidate.as_ref().tables;
+        assert_eq!(tables.deformation.is_some(), has_deformation);
+        assert_eq!(tables.animation.is_some(), has_animation);
+        let completed = candidate
+            .complete_direct(operation, final_progress())
+            .unwrap();
+        let scene = completed.scene.unwrap();
+        assert_eq!(scene.skin_count(), usize::from(has_deformation));
+        assert_eq!(scene.animation_clip_count(), usize::from(has_animation));
+        if let Some(clip) = scene.animation_clips().next() {
+            assert_eq!(clip.name(), Some(name));
+            assert_eq!(clip.duration().to_bits(), duration.to_bits());
+            assert_eq!(clip.time_domain(), time_domain);
+            assert_eq!(clip.channel_count(), 0);
+        }
+
+        let (limits, policy) = execution_plan(u64::MAX, required - 1);
+        let mut operation =
+            SceneOperation::try_new(OperationControl::default(), limits, policy).unwrap();
+        let rejection = build(&mut operation, deformation, animation).err().unwrap();
+        assert_eq!(
+            rejection.runtime_error(),
+            Some(&StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+                class: CounterClass::Live,
+                dimension: Dimension::RetainedBytes,
+                value: required,
+                limit: required - 1,
+            }))
+        );
+        assert!(!rejection.is_draft_built());
+        let finished = operation
+            .finish_output::<(), ()>(
+                None,
+                Some(rejection.stable_code()),
+                final_progress(),
+                || panic!("a retained byte limit rejection cannot publish a generation"),
+            )
+            .unwrap();
+        assert!(finished.output.is_none());
+        assert_failed_resources(&finished.resources, finished.terminal_cause);
+    }
+}
+
+#[test]
 fn direct_generation_callback_panic_keeps_original_payload_and_burns_generation() {
     #[derive(Debug)]
     struct GenerationFault(u32);
@@ -1272,6 +1434,15 @@ fn direct_foreign_operation_rejects_the_candidate_before_generation() {
 
 #[test]
 fn direct_validate_cancellation_keeps_draft_built_and_original_control() {
+    use crate::{Color, LightDefinition, LightKind, LocalAxes};
+    let lights = [LightDefinition::try_from_scaled_linear_srgb(
+        LightKind::point(None).unwrap(),
+        LocalAxes::STANDARD,
+        Color::WHITE,
+        1.0,
+    )
+    .unwrap()];
+    let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &lights);
     for cancel_at_entry in [true, false] {
         let cancellation = CancelOnSignalPoll::new();
         let arm = cancellation.clone();
@@ -1297,14 +1468,16 @@ fn direct_validate_cancellation_keeps_draft_built_and_original_control() {
                 Presence::Absent,
                 AuthoredTransform::identity_trs(),
                 Presence::Absent,
-                Presence::Absent,
+                Presence::Present(LightLocalId::new(0)),
             );
             1024
         ];
         let roots: Vec<_> = (0..1024).map(NodeLocalId::new).collect();
-        let rejection = match materialize_nodes(
+        let rejection = match materialize_spatial_geometry(
             &mut operation,
+            spatial,
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+            GeometryAuthoringBatch::empty(),
         ) {
             Ok(_) => panic!("Validate cancellation cannot produce a candidate"),
             Err(rejection) => rejection,
@@ -1525,6 +1698,9 @@ fn actual_validation_work(
     let before_sizing = execution.consumed_work()?;
     tables
         .deformation
+        .as_ref()
+        .expect("skinned points retain deformation")
+        .as_ref()
         .relation_requirements(execution)
         .map_err(StoreRuntimeError::from)?
         .expect("the actual skinned points must have valid sizing requirements");
@@ -1670,7 +1846,14 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
                         SceneConstructionUnit::WorkUnits,
                     )?;
                 let scene_consumed = execution.consumed_work()?;
-                let actual = &candidate.candidate.as_ref().tables.deformation;
+                let actual = candidate
+                    .candidate
+                    .as_ref()
+                    .tables
+                    .deformation
+                    .as_ref()
+                    .expect("skinned points retain deformation")
+                    .as_ref();
                 assert_eq!(actual.influence_vertex_offsets.len(), vertex_count + 1);
                 assert_eq!(actual.influence_joints.len(), vertex_count);
                 let (sizing_work, validation_work) =
@@ -1793,7 +1976,14 @@ fn direct_original_work_limit_interrupts_actual_deformation_sizing() {
                         SceneConstructionUnit::WorkUnits,
                     )?;
                 let scene_consumed = execution.consumed_work()?;
-                let actual = &candidate.candidate.as_ref().tables.deformation;
+                let actual = candidate
+                    .candidate
+                    .as_ref()
+                    .tables
+                    .deformation
+                    .as_ref()
+                    .expect("skinned points retain deformation")
+                    .as_ref();
                 assert_eq!(actual.logical_morphs.len(), 1);
                 assert_eq!(actual.primitives.len(), 1);
                 assert_eq!(actual.influence_vertex_offsets.len(), vertex_count + 1);

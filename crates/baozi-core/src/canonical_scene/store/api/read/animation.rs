@@ -192,7 +192,9 @@ impl<'s> AnimationChannelRef<'s> {
 
 impl ValidatedScene {
     pub fn animation_clip_count(&self) -> usize {
-        self.as_node_scene().read_animation().clips.len()
+        self.as_node_scene()
+            .read_animation()
+            .map_or(0, |storage| storage.clips.len())
     }
 
     pub fn animation_clips(

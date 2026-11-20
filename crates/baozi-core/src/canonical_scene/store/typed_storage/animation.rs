@@ -1,7 +1,7 @@
 //! Animation rows and directly borrowed scalar pools in one retained Scene owner.
 //!
-//! Rows contain logical, generation-independent indices and ranges only. The owner can
-//! be shared by later Scene generations without rewriting a concrete-store reference.
+//! Rows contain logical, generation-independent indices and ranges only. Later Scene
+//! generations can keep the owner in place when its animation values are unchanged.
 //! Construction checks local input and numeric validity while writing. Final relations
 //! resolve targets and value shapes against the actual owners with one marks scratch.
 

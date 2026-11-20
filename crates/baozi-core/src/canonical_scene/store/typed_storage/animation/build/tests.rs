@@ -11,6 +11,7 @@ use crate::canonical_scene::store::production::{
     NodeLocalId, PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring,
     ScopedAuthoringControl,
 };
+use crate::canonical_scene::store::typed_storage::deformation::EMPTY_DEFORMATION_READ;
 use crate::canonical_scene::store::typed_storage::deformation::construction::DeformationConstruction;
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
@@ -645,38 +646,6 @@ fn interrupted_writes_release_partial_buffers_on_error_and_unwind() {
 }
 
 #[test]
-fn empty_owner_has_seven_empty_capacities_and_zero_write_actions() {
-    with_empty_targets(|authored_node_count, geometry, deformation| {
-        let construction = measure(AnimationAuthoringBatch::empty());
-        assert_eq!(
-            construction
-                .capacities()
-                .unwrap()
-                .map(|capacity| capacity.desired_capacity()),
-            [0; 7]
-        );
-        assert_eq!(construction.row_counts(), [0; 2]);
-        assert_eq!(construction.name_bytes(), 0);
-        let mut control = Control::default();
-        let allocations = allocation_counter::measure(|| {
-            let (storage, bytes) = construction
-                .build(authored_node_count, geometry, deformation, &mut control)
-                .unwrap();
-            assert_eq!(bytes, 0);
-            assert!(storage.clips.is_empty() && storage.channels.is_empty());
-            assert!(storage.times.is_empty() && storage.values.is_empty());
-            assert!(
-                storage.in_tangents.is_empty()
-                    && storage.out_tangents.is_empty()
-                    && storage.names.is_empty()
-            );
-        });
-        assert_eq!(control.completed, 0);
-        assert_eq!(allocations.count_total, 0);
-    });
-}
-
-#[test]
 fn actual_length_helpers_reject_domain_and_capacity_overflow() {
     assert!(matches!(
         animation_capacities([u64::from(u32::MAX) + 1, 0, 0, 0, 0, 0, 0]),
@@ -724,21 +693,9 @@ fn with_empty_targets<T>(
     action: impl FnOnce(usize, &GeometryStorage, &DeformationStorage) -> T,
 ) -> T {
     let limits = SceneValidationLimits::default();
-    let mut authoring = AuthoringControl;
     let authored_node_count = 1;
     let geometry = retain_geometry(GeometryAuthoringBatch::empty(), authored_node_count, limits);
-    let deformation = DeformationConstruction::measure(
-        DeformationAuthoringBatch::empty(),
-        &geometry,
-        authored_node_count,
-        limits,
-        &mut authoring,
-    )
-    .unwrap()
-    .build(&mut Control::default())
-    .unwrap()
-    .0;
-    action(authored_node_count, &geometry, &deformation)
+    action(authored_node_count, &geometry, &EMPTY_DEFORMATION_READ)
 }
 
 fn channel<'a>(
@@ -1606,20 +1563,6 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
 #[test]
 fn nonfinite_implicit_morph_samples_keep_target_errors_before_shape_and_scalar_errors() {
     with_fixture(|_, authored_node_count, geometry, _| {
-        let deformation = DeformationConstruction::measure(
-            DeformationAuthoringBatch::empty(),
-            geometry,
-            authored_node_count,
-            SceneValidationLimits::default(),
-            &mut AuthoringControl,
-        )
-        .unwrap()
-        .build(&mut Control::default())
-        .unwrap()
-        .0;
-        assert!(deformation.logical_morphs.is_empty());
-        assert!(deformation.primitives.is_empty());
-        assert!(deformation.mesh_instances.is_empty());
         assert_eq!(geometry.mesh_instances().len(), 2);
         let clips = [clip(7, 0, 1), clip(11, 1, 2)];
         let finite = [-0.0, 1.0];
@@ -1671,7 +1614,7 @@ fn nonfinite_implicit_morph_samples_keep_target_errors_before_shape_and_scalar_e
                     let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
                         authored_node_count,
                         geometry,
-                        &deformation,
+                        &EMPTY_DEFORMATION_READ,
                         &mut Control::default(),
                     );
                     if mesh_instance == 1 {

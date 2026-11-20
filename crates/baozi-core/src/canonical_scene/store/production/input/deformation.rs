@@ -339,6 +339,14 @@ impl<'a> DeformationAuthoringBatch<'a> {
         }
     }
 
+    pub(in crate::canonical_scene::store) const fn is_empty(self) -> bool {
+        self.skins.is_empty()
+            && self.morph_target_definitions.is_empty()
+            && self.logical_meshes.is_empty()
+            && self.primitives.is_empty()
+            && self.mesh_instances.is_empty()
+    }
+
     pub const fn skins(self) -> &'a [SkinAuthoring<'a>] {
         self.skins
     }

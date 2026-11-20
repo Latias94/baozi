@@ -1,4 +1,4 @@
-//! Private typed Scene domains owned inline and replaced only when changed.
+//! Private typed Scene domains replaced only when changed.
 //!
 //! Unchanged domain owners stay in the Scene. Numeric payloads retain their independently
 //! shared physical storage when new field descriptors need the same values.
@@ -7,7 +7,9 @@ use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::ops::Range;
 
-use baozi_operation::__retained_store_integration::authority::SharedOutputStorage;
+use baozi_operation::__retained_store_integration::authority::{
+    SharedOutputStorage, UniqueOutputStorage,
+};
 
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::entity::AuthoredTransform;
@@ -33,10 +35,19 @@ pub(super) struct SceneTables {
     pub(super) nodes: NodeStorage,
     pub(super) spatial: spatial::SpatialStorage,
     pub(super) geometry: GeometryStorage,
-    pub(super) deformation: deformation::DeformationStorage,
-    pub(super) animation: animation::AnimationStorage,
+    pub(super) deformation: Option<UniqueOutputStorage<deformation::DeformationStorage>>,
+    pub(super) animation: Option<UniqueOutputStorage<animation::AnimationStorage>>,
     pub(super) appearance: appearance::AppearanceStorage,
     pub(super) profile: profile::ProfileStorage,
+}
+
+impl SceneTables {
+    pub(super) fn deformation_read(&self) -> &deformation::DeformationStorage {
+        self.deformation
+            .as_ref()
+            .map(AsRef::as_ref)
+            .unwrap_or(&deformation::EMPTY_DEFORMATION_READ)
+    }
 }
 
 /// A fixed set of replacement owners, or the retired owners returned by commit.
@@ -44,8 +55,10 @@ pub(super) struct SceneTables {
 pub(in crate::canonical_scene::store) struct SceneTableChanges {
     pub(in crate::canonical_scene::store) nodes: Option<NodeStorage>,
     pub(in crate::canonical_scene::store) spatial: Option<spatial::SpatialStorage>,
-    pub(in crate::canonical_scene::store) deformation: Option<deformation::DeformationStorage>,
-    pub(in crate::canonical_scene::store) animation: Option<animation::AnimationStorage>,
+    pub(in crate::canonical_scene::store) deformation:
+        Option<UniqueOutputStorage<deformation::DeformationStorage>>,
+    pub(in crate::canonical_scene::store) animation:
+        Option<UniqueOutputStorage<animation::AnimationStorage>>,
     pub(in crate::canonical_scene::store) geometry: GeometryChanges,
     pub(in crate::canonical_scene::store) appearance_rows: Option<appearance::AppearanceRows>,
 }
@@ -63,10 +76,10 @@ impl SceneTableChanges {
                 .map(|owner| std::mem::replace(&mut tables.spatial, owner)),
             deformation: self
                 .deformation
-                .map(|owner| std::mem::replace(&mut tables.deformation, owner)),
+                .and_then(|owner| tables.deformation.replace(owner)),
             animation: self
                 .animation
-                .map(|owner| std::mem::replace(&mut tables.animation, owner)),
+                .and_then(|owner| tables.animation.replace(owner)),
             geometry: self.geometry.commit(&mut tables.geometry),
             appearance_rows: self
                 .appearance_rows

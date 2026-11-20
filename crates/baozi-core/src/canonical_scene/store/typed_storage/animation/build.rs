@@ -64,6 +64,7 @@ impl<'input> AnimationConstruction<'input> {
         limits: SceneValidationLimits,
         control: &mut C,
     ) -> Result<Self, AnimationAuthoringFailure<C::Error>> {
+        debug_assert!(!input.is_empty());
         control.poll().map_err(AnimationAuthoringFailure::Control)?;
         let mut lengths = [0; 7];
         lengths[CLIPS] = u64::from(collection_count(input.clips().len(), "animation clips")?);

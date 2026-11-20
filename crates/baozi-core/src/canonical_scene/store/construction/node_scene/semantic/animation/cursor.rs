@@ -27,11 +27,11 @@ impl<'scene> NodeSceneAnimationCursor<'scene> {
     }
 
     pub(in crate::canonical_scene::store) fn clip_count(&self) -> usize {
-        self.tables.storage.clips.len()
+        self.tables.clip_count()
     }
 
     pub(in crate::canonical_scene::store) fn channel_count(&self) -> usize {
-        self.tables.storage.channels.len()
+        self.tables.channel_count()
     }
 
     pub(in crate::canonical_scene::store) fn next_clip(
@@ -69,8 +69,7 @@ impl<'scene> NodeSceneAnimationCursor<'scene> {
 
     /// Every collection phase must have yielded all rows and their borrowed payload slices.
     pub(in crate::canonical_scene::store) fn finish(self) -> NodeSceneSemanticResult<()> {
-        let storage = self.tables.storage;
-        if self.next_clip != storage.clips.len() || self.next_channel != storage.channels.len() {
+        if self.next_clip != self.clip_count() || self.next_channel != self.channel_count() {
             return Err(invariant(
                 "animation cursor ended before all tables were exhausted",
             ));

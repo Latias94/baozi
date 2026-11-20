@@ -30,8 +30,8 @@ pub(in crate::canonical_scene::store) struct SceneSpacePlan<'a> {
     conversion: SpaceConversion,
     nodes: NodeSpacePlan<'a>,
     geometry: GeometrySpacePlan<'a>,
-    deformation: DeformationSpacePlan<'a>,
-    animation: AnimationSpacePlan<'a>,
+    deformation: Option<DeformationSpacePlan<'a>>,
+    animation: Option<AnimationSpacePlan<'a>>,
     spatial: SpatialSpacePlan<'a>,
     appearance: AppearanceSpacePlan<'a>,
 }
@@ -46,9 +46,17 @@ impl<'a> SceneSpacePlan<'a> {
             .map_err(SceneSpacePlanError::Nodes)?;
         let geometry = GeometrySpacePlan::try_new(&source.geometry, conversion, control)
             .map_err(SceneSpacePlanError::Geometry)?;
-        let deformation = DeformationSpacePlan::try_new(&source.deformation, conversion, control)
+        let deformation = source
+            .deformation
+            .as_ref()
+            .map(|owner| DeformationSpacePlan::try_new(owner.as_ref(), conversion, control))
+            .transpose()
             .map_err(SceneSpacePlanError::Deformation)?;
-        let animation = AnimationSpacePlan::try_new(&source.animation, conversion, control)
+        let animation = source
+            .animation
+            .as_ref()
+            .map(|owner| AnimationSpacePlan::try_new(owner.as_ref(), conversion, control))
+            .transpose()
             .map_err(SceneSpacePlanError::Animation)?;
         let spatial = SpatialSpacePlan::try_new(&source.spatial, conversion, control)
             .map_err(SceneSpacePlanError::Spatial)?;
@@ -77,11 +85,15 @@ impl<'a> SceneSpacePlan<'a> {
         self.geometry
     }
 
-    pub(in crate::canonical_scene::store) const fn deformation(self) -> DeformationSpacePlan<'a> {
+    pub(in crate::canonical_scene::store) const fn deformation(
+        self,
+    ) -> Option<DeformationSpacePlan<'a>> {
         self.deformation
     }
 
-    pub(in crate::canonical_scene::store) const fn animation(self) -> AnimationSpacePlan<'a> {
+    pub(in crate::canonical_scene::store) const fn animation(
+        self,
+    ) -> Option<AnimationSpacePlan<'a>> {
         self.animation
     }
 

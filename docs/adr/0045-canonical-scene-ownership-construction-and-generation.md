@@ -335,19 +335,19 @@ owns pending-root admission, independent leases and physical sharing.
 
 ### Private Typed Storage
 
-The private `SceneStorage` root owns `SceneTables`. Nodes, spatial, deformation, animation,
-geometry directory and primitive handles, appearance rows and payloads, and profile sources,
-state and metadata are ordinary inline values owning their Vec backing. The primitive table
-owns rows directly, including the optional Vertex Position descriptor. Normal and Tangent
-descriptors occupy the primary Vec. Names, topology and secondary descriptor blocks have
-fallible unique physical owners. Actual numeric payload aliases use
-ordinary `Arc<T>` sharing, with independent physical lifetime and no per-field ledger attribution.
-Fresh construction builds all actual domains. Readers enumerate Position first when present.
+The private `SceneStorage` root owns `SceneTables`. Nodes, spatial, the geometry directory and
+primitive table, appearance, and Profile are inline values. Deformation and animation each have
+a unique retained owner when the author supplies the domain. Their absence consumes no domain
+allocation. The primitive table owns rows directly, including the optional Vertex Position
+descriptor. Normal and Tangent descriptors occupy the primary Vec. Names, topology and secondary
+descriptor blocks have fallible unique physical owners. Actual numeric payload aliases use ordinary
+`Arc<T>` sharing with independent physical lifetime and no per-field ledger attribution.
+Readers enumerate Position first when present.
 
 Geometry edits own `SelectedSceneChanges`: their actual Geometry changes and the existing
 `ProfileChanges` state/metadata owners. Space edits own `SceneTableChanges`, whose optional owners
-cover changed node, spatial, deformation, animation, appearance-row and profile-state/metadata
-domains. Geometry carries one field-group delta, admitted sparse deltas, dense deltas in
+cover changed node, spatial, deformation, animation and appearance rows. Geometry carries one
+field-group delta, admitted sparse deltas, dense deltas in
 source order, or no change. Normal and Tangent edits keep the Position descriptor and payload
 in place. Space conversion swaps the Position payload when its values change.
 Appearance payloads, profile sources and the mesh directory stay in the Scene; current edits
@@ -379,7 +379,7 @@ definitions. The existing bounded extension identities remain inline values; no 
 pool, offset codec, or publication-local spatial reference is needed. Public borrowed views project
 these actual tables without allocating another model.
 
-Deformation stores seven row tables and ten contiguous payload buffers in one inline value.
+The deformation owner stores seven row tables and ten contiguous payload buffers.
 Skins retain ordered logical node indices, whole inverse-bind matrices, names, skeleton hints,
 and inline matrix-space corrections. Geometry-aligned rows retain logical morph definitions,
 primitive influences and deltas, and instance skin/weight selections. Vertex offsets and the three
@@ -388,18 +388,16 @@ tuple. An explicit empty sparse stream or weight override retains its presence. 
 payload ranges are independent of Scene generations; public lookup qualifies identities at the
 Scene boundary. No deformation directory, scalar codec, or record rewrite is retained.
 
-When all five deformation authoring collections are empty, all seventeen stored columns remain
-empty. This is the existing owner's implicit default value, with no stored flag, geometry count
-mirror or additional owner. Concrete lookups bind the same Scene's actual geometry and return
-default logical-morph, primitive and instance views only for valid geometry indices. The three
-geometry-sized default row backings and their writer/relation actions are absent. Logical readers,
-cursors and snapshots retain their original geometry-sized rows, zero ranges and presence values.
+When all five deformation authoring collections are empty, the Scene borrows one static empty
+view for reads. Concrete lookups bind the Scene's actual geometry and return default logical-morph,
+primitive and instance views for valid geometry indices. Logical readers, cursors and snapshots
+retain their geometry-sized rows, zero ranges and presence values.
 Every other storage value retains explicit alignment; independently omitted collections in a
 nonempty authoring batch still produce their complete defaults. Animation target-width errors
 and Selected dependencies use the same geometry-bound lookup. Full destination closure, actual
 profile owner addresses, independent physical sharing and payload-first release remain.
 
-Animation uses one inline value for clip/channel rows, f64 key times, f32 values and cubic
+The animation owner stores clip/channel rows, f64 key times, f32 values and cubic
 derivatives, and UTF-8 names. A closed target identifies a logical node or mesh instance; no
 separate scalar tag, target-context reference, or cached key/width field duplicates those facts.
 Actual ranges determine key count and shape-derived width; final relations compare that shape with
@@ -667,8 +665,9 @@ retains original clip-local channel and producer target coordinates from the sti
 on the error path. These failures occur after all tables exist and retain `DraftBuilt`; a local
 write failure does not. The real Validate
 event precedes data-sized relation requirements, scratch admission and execution, with an unknown
-progress total when appropriate. Appearance's role authority and binding coverage qualify at the
-writer before Validate. Image size and nonemptiness qualify in the same writer. Byte and cell
+progress total when appropriate. A Scene without spatial declarations, deformation or animation
+finishes this boundary without allocating relation scratch. Appearance's role authority and binding
+coverage qualify at the writer before Validate. Image size and nonemptiness qualify in the same writer. Byte and cell
 admission count the entire image payload, and bounded copies retain its exact bytes.
 
 Typed owners follow the same rejection, publication, and ordinary host-unwind lifecycle as the

@@ -148,7 +148,7 @@ fn fixture() -> AnimationStorage {
 
 // Fixtures isolate checked reads and transcript projection from actual writer validation.
 fn tables(storage: &AnimationStorage) -> NodeSceneAnimationTables<'_> {
-    NodeSceneAnimationTables::new(storage, 2, 1)
+    NodeSceneAnimationTables::new(Some(storage), 2, 1)
 }
 
 fn exhaust(storage: &AnimationStorage) -> NodeSceneSemanticResult<()> {

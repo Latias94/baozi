@@ -40,6 +40,7 @@ impl fmt::Debug for DeformationConstruction<'_, '_> {
 }
 
 impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
+    /// Measures an authored domain, including geometry-aligned defaults for omitted tables.
     pub(in crate::canonical_scene::store) fn measure<C: CanonicalAuthoringControl>(
         input: DeformationAuthoringBatch<'input>,
         geometry: &'tables GeometryStorage,
@@ -47,6 +48,7 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
         limits: SceneValidationLimits,
         control: &mut C,
     ) -> Result<Self, DeformationAuthoringFailure<C::Error>> {
+        debug_assert!(!input.is_empty());
         control
             .poll()
             .map_err(DeformationAuthoringFailure::Control)?;
@@ -65,23 +67,18 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
             geometry.mesh_instances().len(),
             input.mesh_instances().len(),
         )?;
-        let implicit_default = input.skins().is_empty()
-            && input.morph_target_definitions().is_empty()
-            && input.logical_meshes().is_empty()
-            && input.primitives().is_empty()
-            && input.mesh_instances().is_empty();
         let mut facts = Measurement {
             rows: [
                 count(input.skins().len(), "skins")?,
-                if implicit_default { 0 } else { logical_count },
+                logical_count,
                 count(
                     input.morph_target_definitions().len(),
                     "morph target definitions",
                 )?,
-                if implicit_default { 0 } else { primitive_count },
+                primitive_count,
                 0,
                 0,
-                if implicit_default { 0 } else { instance_count },
+                instance_count,
             ],
             payloads: [0; 10],
             correction_count: 0,

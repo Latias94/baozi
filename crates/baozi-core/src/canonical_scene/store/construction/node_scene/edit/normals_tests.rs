@@ -209,10 +209,7 @@ fn source_scene_with_reservation(
         })
         .collect();
     let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
-    let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
-    let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[]); 2];
-    let deformation =
-        DeformationAuthoringBatch::new(&[], &[], &logical_morphs, &primitive_deformations, &[]);
+    let deformation = DeformationAuthoringBatch::empty();
 
     let resource = ResourceIdentity::new("fixtures/normals/two-primitives").expect("resource");
     let format = FormatId::new("org.baozi.fixture").expect("format");
@@ -452,9 +449,9 @@ fn numeric_payload_bits(input: &ValidatedScene) -> Vec<u64> {
 }
 
 fn deformation_animation_bits(input: &ValidatedScene) -> Vec<u64> {
-    let tables = scene_tables(input);
+    let scene = input.as_node_scene();
     let mut bits = Vec::new();
-    let deformation = &tables.deformation;
+    let deformation = scene.read_deformation();
     for matrix in &deformation.inverse_bind_matrices {
         bits.extend(matrix.cols.iter().flatten().map(|v| u64::from(v.to_bits())));
     }
@@ -465,16 +462,24 @@ fn deformation_animation_bits(input: &ValidatedScene) -> Vec<u64> {
     ] {
         bits.extend(values.iter().map(|v| u64::from(v.to_bits())));
     }
-    let animation = &tables.animation;
-    bits.extend(animation.times.iter().map(|v| v.to_bits()));
-    for values in [
-        &animation.values,
-        &animation.in_tangents,
-        &animation.out_tangents,
-    ] {
-        bits.extend(values.iter().map(|v| u64::from(v.to_bits())));
+    if let Some(animation) = scene.read_animation() {
+        bits.extend(animation.times.iter().map(|v| v.to_bits()));
+        for values in [
+            &animation.values,
+            &animation.in_tangents,
+            &animation.out_tangents,
+        ] {
+            bits.extend(values.iter().map(|v| u64::from(v.to_bits())));
+        }
     }
     bits
+}
+
+fn motion_backings(input: &ValidatedScene) -> [*const f32; 2] {
+    let tables = scene_tables(input);
+    let deformation = tables.deformation.as_ref().unwrap().as_ref();
+    let animation = tables.animation.as_ref().unwrap().as_ref();
+    [deformation.morph_values.as_ptr(), animation.values.as_ptr()]
 }
 
 fn metadata_backing(profile: &ProfileStorage) -> [usize; 3] {
@@ -1154,8 +1159,12 @@ fn declaration_only_conversion_preserves_node_geometry_and_metadata_backing() {
     let generation_before = input.generation();
     let metadata_before = metadata_backing(&scene_tables(&input).profile);
     let nodes_before = scene_tables(&input).nodes.nodes.as_ptr();
+    assert!(scene_tables(&input).deformation.is_none());
+    assert!(scene_tables(&input).animation.is_none());
     publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
     let tables = scene_tables(&input);
+    assert!(tables.deformation.is_none());
+    assert!(tables.animation.is_none());
     assert_eq!(scene_tables(&input).nodes.nodes.as_ptr(), nodes_before);
     assert_eq!(
         scene_tables(&input).geometry.logical_meshes().as_ptr(),
@@ -1212,38 +1221,30 @@ fn space_conversion_preserves_actual_deformation_and_curve_values() {
         &mut Control::default(),
     )
     .unwrap();
-    assert!(space.deformation().changes_storage());
-    assert!(space.animation().changes_storage());
+    assert!(space.deformation().unwrap().changes_storage());
+    assert!(space.animation().unwrap().changes_storage());
 
-    let animation_before = scene_tables(&input).animation.values.as_ptr();
+    let [deformation_before, animation_before] = motion_backings(&input);
     let appearance_payloads_before = scene_tables(&input)
         .appearance
         .payloads
         .image_bytes
         .as_ptr();
     let appearance_rows_before = scene_tables(&input).appearance.rows.materials.as_ptr();
-    let deformation_before = scene_tables(&input).deformation.morph_values.as_ptr();
     publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
     let tables = scene_tables(&input);
-    assert_ne!(
-        scene_tables(&input).deformation.morph_values.as_ptr(),
-        deformation_before
-    );
-    assert_ne!(
-        scene_tables(&input).animation.values.as_ptr(),
-        animation_before
-    );
-    let deformation = &tables.deformation;
+    let [deformation_after, animation_after] = motion_backings(&input);
+    assert_ne!(deformation_after, deformation_before);
+    assert_ne!(animation_after, animation_before);
+    let deformation = tables.deformation.as_ref().unwrap().as_ref();
+    let animation = tables.animation.as_ref().unwrap().as_ref();
     assert_eq!(deformation.inverse_bind_matrices[1].cols[3][1], -2.0);
     assert_eq!(
         &deformation.morph_values[..9],
         &[0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0]
     );
     assert_eq!(deformation.morph_sparse_indices, [1, 2]);
-    assert_eq!(
-        &tables.animation.values[..6],
-        &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0]
-    );
+    assert_eq!(&animation.values[..6], &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
     assert_eq!(
         scene_tables(&input).appearance.rows.materials.as_ptr(),
         appearance_rows_before
@@ -1292,23 +1293,15 @@ fn winding_and_declaration_edits_preserve_populated_deformation_and_animation_wi
             &mut Control::default(),
         )
         .unwrap();
-        assert!(!space.deformation().changes_storage());
-        assert!(!space.animation().changes_storage());
+        assert!(!space.deformation().unwrap().changes_storage());
+        assert!(!space.animation().unwrap().changes_storage());
         let numeric_before = numeric_payload_bits(&input);
         let deformation_animation_before = deformation_animation_bits(&input);
-        let animation_before = scene_tables(&input).animation.values.as_ptr();
-        let deformation_before = scene_tables(&input).deformation.morph_values.as_ptr();
+        let backings_before = motion_backings(&input);
         let nodes_before = scene_tables(&input).nodes.nodes.as_ptr();
         publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
         let tables = scene_tables(&input);
-        assert_eq!(
-            scene_tables(&input).deformation.morph_values.as_ptr(),
-            deformation_before
-        );
-        assert_eq!(
-            scene_tables(&input).animation.values.as_ptr(),
-            animation_before
-        );
+        assert_eq!(motion_backings(&input), backings_before);
         assert_eq!(scene_tables(&input).nodes.nodes.as_ptr(), nodes_before);
         assert_eq!(
             deformation_animation_bits(&input),
@@ -1366,10 +1359,7 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
             .iter()
             .map(|node| node.transform.authored())
             .collect();
-        let backing = [
-            scene_tables(&input).deformation.morph_values.as_ptr() as usize,
-            scene_tables(&input).animation.values.as_ptr() as usize,
-        ];
+        let backings_before = motion_backings(&input);
         let metadata = metadata_backing(&scene_tables(&input).profile);
         let polls = Arc::new(AtomicUsize::new(0));
         let result = retain_controlled_space(
@@ -1385,27 +1375,15 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
             assert!(result.completed.evidence.is_some());
             assert_ne!(input.generation(), generation);
             assert_ne!(numeric_payload_bits(&input), bits);
-            assert_ne!(
-                scene_tables(&input).deformation.morph_values.as_ptr() as usize,
-                backing[0]
-            );
-            assert_ne!(
-                scene_tables(&input).animation.values.as_ptr() as usize,
-                backing[1]
-            );
+            let [deformation_after, animation_after] = motion_backings(&input);
+            assert_ne!(deformation_after, backings_before[0]);
+            assert_ne!(animation_after, backings_before[1]);
         } else {
             assert_cancelled_edit(&result);
             assert_eq!(input.generation(), generation);
             assert_eq!(scene_tables(&input).spatial.space, space);
             assert_eq!(numeric_payload_bits(&input), bits);
-            assert_eq!(
-                scene_tables(&input).deformation.morph_values.as_ptr() as usize,
-                backing[0]
-            );
-            assert_eq!(
-                scene_tables(&input).animation.values.as_ptr() as usize,
-                backing[1]
-            );
+            assert_eq!(motion_backings(&input), backings_before);
             assert_eq!(metadata_backing(&scene_tables(&input).profile), metadata);
             for (before, after) in authored
                 .iter()

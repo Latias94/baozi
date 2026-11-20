@@ -1,7 +1,7 @@
 //! Deformation rows and their directly borrowed payloads in one retained Scene owner.
 //!
-//! All indices and ranges are logical. Sharing this owner between Scene generations never
-//! requires rewriting a concrete-store slot or projecting an influence or morph payload.
+//! All indices and ranges are logical. Keeping the owner across Scene generations leaves
+//! the influence and morph payloads in place.
 
 use crate::canonical_scene::store::production::input::deformation::MorphTargetIdentity;
 use crate::deform::{MorphDeltaSemantic, SkinMatrixSpaces};
@@ -104,8 +104,6 @@ pub(in crate::canonical_scene::store) struct StoredMeshInstanceDeformation {
 }
 
 /// Seven row tables and ten compact payload buffers, admitted and retained together.
-/// Storage drops before the enclosing retained-storage reservation; there is no nested owner.
-/// All seventeen columns empty represent default deformation for the Scene's actual geometry.
 pub(in crate::canonical_scene::store) struct DeformationStorage {
     pub(in crate::canonical_scene::store) skins: Vec<StoredSkin>,
     pub(in crate::canonical_scene::store) logical_morphs: Vec<StoredLogicalMorph>,
@@ -128,8 +126,30 @@ pub(in crate::canonical_scene::store) struct DeformationStorage {
     pub(in crate::canonical_scene::store) morph_sparse_indices: Vec<u32>,
 }
 
+// An absent Scene domain borrows this view for logical geometry defaults and empty payloads.
+pub(in crate::canonical_scene::store) static EMPTY_DEFORMATION_READ: DeformationStorage =
+    DeformationStorage {
+        skins: Vec::new(),
+        logical_morphs: Vec::new(),
+        morph_definitions: Vec::new(),
+        primitives: Vec::new(),
+        morph_targets: Vec::new(),
+        morph_deltas: Vec::new(),
+        mesh_instances: Vec::new(),
+        joints: Vec::new(),
+        inverse_bind_matrices: Vec::new(),
+        names: Vec::new(),
+        influence_vertex_offsets: Vec::new(),
+        influence_joints: Vec::new(),
+        influence_weights: Vec::new(),
+        influence_source_orders: Vec::new(),
+        morph_weights: Vec::new(),
+        morph_values: Vec::new(),
+        morph_sparse_indices: Vec::new(),
+    };
+
 impl DeformationStorage {
-    pub(in crate::canonical_scene::store) fn is_implicit_default(&self) -> bool {
+    fn is_implicit_default(&self) -> bool {
         self.skins.is_empty()
             && self.logical_morphs.is_empty()
             && self.morph_definitions.is_empty()

@@ -639,43 +639,6 @@ fn affine_bind_and_inline_correction_preserve_shear_reflection_and_singular_bits
 }
 
 #[test]
-fn empty_deformation_has_seventeen_empty_capacities_and_no_backing() {
-    let limits = SceneValidationLimits::default();
-    let authored_node_count = 0;
-    let geometry = retain_geometry(GeometryAuthoringBatch::empty(), authored_node_count, limits);
-    fn check(geometry: &GeometryStorage, authored_node_count: usize) {
-        let limits = SceneValidationLimits::default();
-        let mut authoring = AuthoringControl::default();
-        let construction = DeformationConstruction::measure(
-            DeformationAuthoringBatch::empty(),
-            geometry,
-            authored_node_count,
-            limits,
-            &mut authoring,
-        )
-        .unwrap();
-        let plan = construction.shape;
-        assert_eq!(
-            plan.capacities()
-                .unwrap()
-                .map(|capacity| capacity.desired_capacity()),
-            [0; 17]
-        );
-        let mut control = Control::default();
-        let (storage, backing) = construction.build(&mut control).unwrap();
-        assert!(storage.is_implicit_default());
-        assert_eq!(backing, 0);
-        assert_eq!(control.completed, 0);
-        assert_eq!(
-            DeformationStorageShape::for_storage(&storage).unwrap(),
-            plan
-        );
-    }
-    check(&geometry, authored_node_count);
-    with_fixture(|geometry, authored_node_count, _| check(geometry, authored_node_count));
-}
-
-#[test]
 fn checked_shapes_reject_unrepresentable_rows_and_capacity_overflow() {
     assert!(
         std::mem::size_of::<DeformationStorageShape>() < std::mem::size_of::<[CapacityPlan; 17]>()

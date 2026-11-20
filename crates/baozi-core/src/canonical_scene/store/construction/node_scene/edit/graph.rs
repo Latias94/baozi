@@ -93,11 +93,10 @@ where
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
         );
     }
-    if plan.deformation().changes_storage() {
-        let deformation = plan.deformation();
+    if let Some(deformation) = plan.deformation().filter(|plan| plan.changes_storage()) {
         changes.deformation = Some(
             storage
-                .build_inline(
+                .build_unique(
                     deformation.capacities().map_err(StoreRuntimeError::Plan)?,
                     deformation.name_bytes() as u64,
                     |storage| {
@@ -109,11 +108,10 @@ where
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
         );
     }
-    if plan.animation().changes_storage() {
-        let animation = plan.animation();
+    if let Some(animation) = plan.animation().filter(|plan| plan.changes_storage()) {
         changes.animation = Some(
             storage
-                .build_inline(
+                .build_unique(
                     animation.capacities().map_err(StoreRuntimeError::Plan)?,
                     animation.name_bytes() as u64,
                     |storage| {
