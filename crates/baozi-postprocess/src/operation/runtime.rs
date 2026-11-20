@@ -196,8 +196,7 @@ impl<T> ScratchVec<T> {
         let bytes = plan
             .envelope_delta_bytes()
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-        let mut reservation =
-            operation.reserve_retained(PostProcessDimension::ScratchBytes as usize, bytes)?;
+        let mut reservation = operation.reserve(bytes)?;
         let mut values = Vec::new();
         if values
             .try_reserve_exact(plan.allocator_additional())
