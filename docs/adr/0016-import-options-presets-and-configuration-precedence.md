@@ -124,7 +124,7 @@ pub trait Format: Send + Sync + RefUnwindSafe + 'static {
         defaults: &Self::Options,
         layers: FormatOptionLayers<'_>,
     ) -> Result<CompiledOptions<Self::Options>, OptionCompileError>;
-    fn parse(&self, options: &Self::Options, context: &mut ParseContext<'_>) -> ParseResult<()>;
+    fn parse(&self, options: &Self::Options, context: &mut ParseContext<'_, '_>) -> ParseResult<()>;
 }
 ```
 

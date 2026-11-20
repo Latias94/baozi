@@ -75,7 +75,7 @@ borrowed capabilities for untrusted format code.
 ### Typed Invocations and Executable Plans
 
 Registration accepts `Format` with an associated `Options` type. The selected invocation calls
-`parse(&self, &Self::Options, &mut ParseContext<'_>) -> ParseResult<()>`. Defaults and submitted layers
+`parse(&self, &Self::Options, &mut ParseContext<'_, '_>) -> ParseResult<()>`. Defaults and submitted layers
 compile to `CompiledOptions<Self::Options>` through the host's bounded `RegistryBuildScope` and
 `OptionCompileScope`. Their `finish` methods check outstanding reservations and account result bytes;
 formats without options use the metered `NoFormatOptions::compile_defaults` helper.

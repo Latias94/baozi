@@ -1739,7 +1739,7 @@ This tranche includes destructive refactoring where it removes a concrete source
 Its limits are deliberate:
 
 - No new supported production format, exporter, dynamic plugin ABI or plugin sandbox. The external format is a test fixture.
-- No automatic source-domain unification, global welding, cross-material smoothing, GPU buffer layout or Phong-to-PBR conversion.
+- No automatic source-domain unification, global welding, GPU buffer layout or Phong-to-PBR conversion. Explicit OBJ normal generation can share contributions across selected draw partitions, including material changes, when the source position and positive smoothing group agree in one source object.
 - No mandatory preservation of internal micro-work totals, role layouts, reservation transcripts or the present generic permit hierarchy. Keep their user-visible behavior and document any revised accounting units.
 - No new validation framework, source-analysis proof system, benchmark supervisor, provider router or arbitrary-list attribute language. Existing compiler/tests, comparison tools and package rehearsal suffice.
 - No new image/texture codec or third-party parser dependency is needed for the accepted slices. Encoded-image retention remains separate from pixel decoding.
@@ -1747,7 +1747,7 @@ Its limits are deliberate:
 ### Deferred to Follow-Up Work
 
 UV/color morph deltas, optical material extensions, Draco decoding/fallback, MikkTSpace generation, mesh optimization and public animation evaluation each need a separate asset-driven slice.
-Cross-material normal smoothing is deferred rather than implied by OBJ object grouping.
+General smoothing across materials without authored source keys remains deferred.
 The old Windows/GNU ordinary/raw-pair/heap gaps remain historical obligations for claims about those sources and hosts; Mac results do not fill them.
 Publication, package uploads and a release decision remain outside this plan.
 
@@ -1757,7 +1757,7 @@ Publication, package uploads and a release decision remain outside this plan.
 
 ### Key Technical Decisions
 
-- KTD1. **Use one explicit 6.0.6 comparator pin.** CMake owns the expected version/revision and supplies runtime/control metadata from that definition. Keep semantic tasks fixed; add only the small Darwin build/memory adaptations established by the baseline. Do not auto-follow a moving upstream branch. Implements R10.
+- KTD1. **Use one explicit 6.0.6 comparator pin.** The maintained release file defines the version and revision for the CMake build and for collector pairing. CMake supplies the runtime and control metadata. Keep semantic tasks fixed and retain the Darwin build and memory adaptations established by the baseline. Implements R10.
 - KTD2. **Simplify `Format` and `ParseContext` in place.** Expose source/dependency snapshots, fallible typed temporary writers, bounded control/diagnostic services and synchronous submission. Keep typed registry/default/options compilation. Migrate real built-in loops and remove the public root/child/lane execution protocol instead of adding another facade. Implements R7, R11.
 - KTD3. **One session owns admission and publication.** Derive bytes/elements from actual reads and typed writes, and use bounded source chunks or semantic batches for cooperative work checks. Latch terminal failures, preserve pre-allocation limits and final control, and validate each necessary semantic invariant at its owning boundary. Replace generic accounting/permit layers when a concrete session/writer suffices. Implements R8–R11.
 - KTD4. **Complete existing authoring data centrally.** Evolve `StaticSceneBuilder` into the common composable authoring path, with only present appearance/metadata/deformation/animation supplied. The host derives truthful document/resource coverage and aligned empty rows; fine locators remain format-owned. Retain the full data-only batch as a bulk input to the same completion/validation path. Implements R2, R5–R8, R11.
@@ -1910,7 +1910,7 @@ Do not delete layered borrowed adapters merely because they are verbose: prove t
 
 **Files:** `tools/consumers/assimp/CMakeLists.txt`, `src/main.cpp`, `src/control.cpp`, `tests/semantic.cpp`, `README.md`, `CONTROL.md`; `docs/testing/assimp-comparison.md`; `scripts/run_asset_profile.py`, `scripts/tests/test_asset_profile.py`.
 
-**Approach:** Implement KTD1. Consolidate version/hash literals into the existing build definition and retain clean-release verification. Use platform zlib on the affected Darwin build and an explicit warnings policy without modifying reference source. Add a small Darwin whole-child memory observation using the existing collector/result shape; keep the platform/method named. Mark 6.0.5 reports historical rather than rewriting them.
+**Approach:** Implement KTD1. Share the release pin between the build and collector and retain clean-release verification. Use platform zlib on Darwin and an explicit warnings policy. Add a small Darwin whole-child memory observation using the existing collector and result shape with the platform and method named. Keep 6.0.5 reports attributed to their original source.
 
 **Test scenarios:**
 
@@ -2055,7 +2055,7 @@ Do not delete layered borrowed adapters merely because they are verbose: prove t
 2. A nonzero selected glTF scene with omitted earlier source objects, two skins, sparse morphs and animation retains every intended final owner through topology-only lowering and copied output. Covers AE3.
 3. Replacing a normal with authored normal morph dependency rejects with the original Scene; a later target failure never publishes an edited subset.
 4. A small deterministic postprocess action/byte denial reports the known postprocess dimension and cap, preserves the original generation and does not advise changing import-work limits.
-5. A known core validation/publication cause remains typed; an unknown transaction rejection explicitly states unavailable detail. The observed large-quad failure is tracked as an unresolved diagnostic observation, not a parser bug or successful performance lane.
+5. A known core validation or publication cause remains typed. An unknown transaction rejection explicitly states when detail is unavailable. The exact historical `static-quads-512.obj` now completes the public Assets workflow with explicit Smooth intent and the original source-space assumption. The 263,169 output vertices and centimetre-space bounds match the authored grid. This verification is separate from the fixed timing corpus.
 
 **Verification:** Joined real-format consumer tests catch cross-layer remapping that isolated feature tests miss. Reuse existing detailed cancellation/budget suites instead of multiplying permutations.
 
