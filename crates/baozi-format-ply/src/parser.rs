@@ -263,6 +263,23 @@ impl<'session, const LANES: usize> GeometryStream<'session, LANES> {
     }
 }
 
+impl<'session> GeometryStream<'session, 3> {
+    fn authoring_triples(
+        &mut self,
+        ctx: &mut ParseContext<'session, '_>,
+        semantic: AttributeSemantic,
+        domain: AttributeDomain,
+    ) -> ParseResult<GeometryAttributeAuthoring<'_>> {
+        match self {
+            Self::F32(values) => {
+                let values = std::mem::replace(values, ctx.vec("ply-transferred-triples"));
+                ctx.geometry_f32x3(semantic, domain, values)
+            }
+            Self::F64(_) => Ok(self.authoring(semantic, domain)),
+        }
+    }
+}
+
 struct CustomAttributeAccumulator<'session> {
     semantic: CustomAttributeSemantic,
     domain: AttributeDomain,
@@ -1524,15 +1541,15 @@ fn scene_from_parsed<'session>(
     parsed: ParsedPly<'session>,
 ) -> ParseResult<()> {
     let ParsedPly {
-        positions,
-        normals,
+        mut positions,
+        mut normals,
         texcoords,
         colors,
         indices,
         face_vertex_counts,
         has_polygon: keep_face_counts,
         custom_attributes,
-        face,
+        mut face,
     } = parsed;
     let limits = ctx.limits();
     preflight_limit(ctx, 2, limits.max_graph_nodes, ImportWorkClass::GraphNodes)?;
@@ -1683,19 +1700,24 @@ fn scene_from_parsed<'session>(
         .ok_or_else(|| ctx.allocation_failure("ply-authoring-attribute-count"))?;
     let mut attributes = ctx.vec("ply-complete-batch-attributes");
     ctx.reserve(&mut attributes, attribute_count)?;
-    attributes.try_push_reserved(
-        positions.authoring(AttributeSemantic::Position, AttributeDomain::Vertex),
-    )?;
+    attributes.try_push_reserved(positions.authoring_triples(
+        ctx,
+        AttributeSemantic::Position,
+        AttributeDomain::Vertex,
+    )?)?;
     if !normals.is_empty() {
-        attributes.try_push_reserved(
-            normals.authoring(AttributeSemantic::Normal, AttributeDomain::Vertex),
-        )?;
+        attributes.try_push_reserved(normals.authoring_triples(
+            ctx,
+            AttributeSemantic::Normal,
+            AttributeDomain::Vertex,
+        )?)?;
     }
     if !face.normals.is_empty() {
-        attributes.try_push_reserved(
-            face.normals
-                .authoring(AttributeSemantic::Normal, AttributeDomain::Face),
-        )?;
+        attributes.try_push_reserved(face.normals.authoring_triples(
+            ctx,
+            AttributeSemantic::Normal,
+            AttributeDomain::Face,
+        )?)?;
     }
     if !texcoords.is_empty() {
         attributes.try_push_reserved(
