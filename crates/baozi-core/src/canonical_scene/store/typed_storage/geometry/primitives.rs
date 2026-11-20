@@ -6,7 +6,7 @@ use super::super::StoredPrimitive;
 use super::super::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, finish, push,
 };
-use super::super::indices::PrimitiveFieldChanges;
+use super::super::indices::{PrimitiveFieldChanges, PrimitiveTopologyChange};
 use crate::PrimitiveTopologies;
 
 #[derive(Clone, Copy, Default)]
@@ -45,15 +45,17 @@ impl PrimitiveTableStats {
         self.attribute_count = self
             .attribute_count
             .checked_add(replacement.attribute_count(original))?;
-        if original.topology != replacement.row.topology {
+        if let Some(PrimitiveTopologyChange::Shape { kind, .. }) = &replacement.topology
+            && original.topology != *kind
+        {
             let count = &mut self.topology_counts[original.topology as usize];
             *count = count.checked_sub(1)?;
             if *count == 0 {
                 self.topologies.remove(original.topology);
             }
-            let count = &mut self.topology_counts[replacement.row.topology as usize];
+            let count = &mut self.topology_counts[*kind as usize];
             *count = count.checked_add(1)?;
-            self.topologies.insert(replacement.row.topology);
+            self.topologies.insert(*kind);
         }
         Some(self)
     }

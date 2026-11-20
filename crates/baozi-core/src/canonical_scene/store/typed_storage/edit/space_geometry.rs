@@ -19,7 +19,7 @@ use super::super::build::{
 use super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::indices::{
     AttributeBlockChanges, GeometryIndexOutOfRange, GeometryIndexWriteError, GeometryU32Pool,
-    PrimitiveFieldChanges, StoredAttributeBlock, StoredTopologyPayload,
+    PrimitiveFieldChanges, PrimitiveTopologyChange, StoredAttributeBlock, StoredTopologyPayload,
 };
 use super::super::{
     GeometryChanges, GeometryStorage, PrimitiveRowChange, StoredAttribute, StoredAttributePayload,
@@ -279,18 +279,17 @@ impl<'a> GeometrySpacePlan<'a> {
             None => None,
         };
         let topology = if flip {
-            Some(Some(self.retain_topology(row, primitive, storage)?))
+            let payload = self.retain_topology(row, primitive, storage)?;
+            Some(PrimitiveTopologyChange::Payload(Some(payload)))
         } else {
             None
         };
-        let fields = storage.execution().run_unit(|| PrimitiveFieldChanges {
-            row: primitive.view(),
+        Ok(Some(PrimitiveFieldChanges {
             position,
             primary,
             secondary,
             topology,
-        })?;
-        Ok(Some(fields))
+        }))
     }
 
     fn retain_attributes<O, PP, U, D>(

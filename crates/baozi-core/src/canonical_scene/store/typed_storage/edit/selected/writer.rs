@@ -5,7 +5,7 @@ use baozi_operation::__retained_store_integration::authority::{
 use super::super::super::build::{backing_bytes, finish};
 use super::super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::super::indices::{
-    GeometryIndexWriteError, GeometryU32Pool, StoredTopologyPayload,
+    GeometryIndexWriteError, GeometryU32Pool, PrimitiveTopologyChange, StoredTopologyPayload,
 };
 use super::*;
 
@@ -64,36 +64,31 @@ where
         }
         _ => None,
     };
-    let mut row = source.view();
     let topology = if let Some(origins) = edit.origins() {
         let count = origins
             .triangles
             .len()
             .checked_mul(3)
             .ok_or_else(|| map_build(overflow()))?;
-        row.topology = TopologyKind::TriangleList;
-        row.corner_count = u32::try_from(count).map_err(|_| map_build(overflow()))?;
-        row.face_count =
-            u32::try_from(origins.triangles.len()).map_err(|_| map_build(overflow()))?;
-        Some(Some(retain_topology(
-            mapping.row,
-            source,
-            origins,
-            storage,
-        )?))
+        Some(PrimitiveTopologyChange::Shape {
+            kind: TopologyKind::TriangleList,
+            corner_count: u32::try_from(count).map_err(|_| map_build(overflow()))?,
+            face_count: u32::try_from(origins.triangles.len())
+                .map_err(|_| map_build(overflow()))?,
+            payload: Some(retain_topology(mapping.row, source, origins, storage)?),
+        })
     } else {
         None
     };
     if edit.normals.is_some() || edit.tangents.is_some() {
         return Err(StoreRuntimeError::ConstructionInvariantUnverified.into());
     }
-    Ok(storage.execution().run_unit(|| PrimitiveFieldChanges {
-        row,
+    Ok(PrimitiveFieldChanges {
         position: None,
         primary,
         secondary,
         topology,
-    })?)
+    })
 }
 
 struct Writer<'borrow, 'storage, 'op, O, PP, U, D>

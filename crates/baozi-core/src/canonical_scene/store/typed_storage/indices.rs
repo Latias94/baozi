@@ -17,6 +17,7 @@ use super::geometry::error::GeometryAuthoringSemanticError;
 use super::{StoredAttribute, StoredAttributePayload, StoredPrimitiveView, TableRange};
 use crate::canonical_scene::store::production::Presence;
 use crate::canonical_scene::store::production::input::geometry::GeometryValueSource;
+use crate::geometry::TopologyKind;
 
 mod attributes;
 
@@ -76,13 +77,22 @@ pub(in crate::canonical_scene::store) struct StoredPrimitive {
 }
 
 pub(in crate::canonical_scene::store) struct PrimitiveFieldChanges {
-    pub(in crate::canonical_scene::store) row: StoredPrimitiveView,
     pub(in crate::canonical_scene::store) position:
         Option<SharedOutputStorage<StoredAttributePayload>>,
     pub(in crate::canonical_scene::store) primary: Option<AttributeBlockChanges>,
     pub(in crate::canonical_scene::store) secondary: Option<Vec<StoredAttribute>>,
-    pub(in crate::canonical_scene::store) topology:
-        Option<Option<UniqueOutputStorage<StoredTopologyPayload>>>,
+    pub(in crate::canonical_scene::store) topology: Option<PrimitiveTopologyChange>,
+}
+
+/// Topology backing can be absent on either side of a reversible swap.
+pub(in crate::canonical_scene::store) enum PrimitiveTopologyChange {
+    Shape {
+        kind: TopologyKind,
+        corner_count: u32,
+        face_count: u32,
+        payload: Option<UniqueOutputStorage<StoredTopologyPayload>>,
+    },
+    Payload(Option<UniqueOutputStorage<StoredTopologyPayload>>),
 }
 
 impl PrimitiveFieldChanges {
@@ -260,7 +270,6 @@ impl StoredPrimitive {
                 .expect("a checked Position delta retains its source descriptor");
             std::mem::swap(&mut position.payload, payload);
         }
-        std::mem::swap(&mut self.row, &mut changes.row);
         if let Some(primary) = &mut changes.primary {
             primary.swap(&mut self.primary);
         }
@@ -268,7 +277,21 @@ impl StoredPrimitive {
             std::mem::swap(values, target);
         }
         if let Some(topology) = &mut changes.topology {
-            std::mem::swap(topology, &mut self.topology);
+            let payload = match topology {
+                PrimitiveTopologyChange::Shape {
+                    kind,
+                    corner_count,
+                    face_count,
+                    payload,
+                } => {
+                    std::mem::swap(&mut self.row.topology, kind);
+                    std::mem::swap(&mut self.row.corner_count, corner_count);
+                    std::mem::swap(&mut self.row.face_count, face_count);
+                    payload
+                }
+                PrimitiveTopologyChange::Payload(payload) => payload,
+            };
+            std::mem::swap(&mut self.topology, payload);
         }
     }
 

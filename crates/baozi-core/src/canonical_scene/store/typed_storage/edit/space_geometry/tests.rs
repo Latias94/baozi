@@ -1009,6 +1009,7 @@ fn indexed_and_nonindexed_reflection_preserve_vertex_identity_and_pair_all_corne
         let source = triangles(indexed);
         let (output, source) = converted(source, reflected());
         let actual = &output;
+        assert_eq!(actual.primitives()[0].topology, TopologyKind::TriangleList);
         assert_eq!(
             actual.primitives()[0].vertex_count,
             if indexed { 4 } else { 6 }
@@ -1602,11 +1603,11 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
     .unwrap();
     let facts = geometry_facts(&source);
     let plan = GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
-    let mut operation = fixture_operation_with_work(54);
+    let mut operation = fixture_operation_with_work(53);
     let changes = operation
         .with_output_execution(|execution| {
             let changes = execution.with_output_storage(|storage| plan.retain(storage))?;
-            assert_eq!(execution.consumed_work()?, 53);
+            assert_eq!(execution.consumed_work()?, 52);
             Ok::<_, GeometryEditBuildError<Dimension>>(changes)
         })
         .unwrap();

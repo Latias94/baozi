@@ -166,6 +166,10 @@ dependency checks and remains fixed through planning, final writes and evidence;
 purity precondition or second transport table supplies that stability. The table and prepared
 owners are destroyed before consuming completion.
 
+Pending primitive changes carry only the fields they will install. A topology lowering carries its
+new kind, corner and face counts, and backing. A winding change replaces only backing. The same
+reversible swaps install those fields and restore their original owners on rejection.
+
 ### Submission and Pending Owner Separation
 
 The public parser contract is `Format::parse(...) -> ParseResult<()>`. The outer

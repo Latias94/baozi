@@ -6,7 +6,9 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     self, GeometryFixture, GeometryFixtureData, GeometryFixtures,
     GeometryReplacementFixture as SceneGeometryReplacement, geometry_fixture_rows,
 };
-use crate::canonical_scene::store::typed_storage::indices::GeometryU32Pool;
+use crate::canonical_scene::store::typed_storage::indices::{
+    GeometryU32Pool, PrimitiveTopologyChange,
+};
 use crate::canonical_scene::store::typed_storage::{
     StoredLogicalMesh, StoredPrimitiveView, TableRange, TextRange,
 };
@@ -240,10 +242,10 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
     let retained = fixtures::apply_geometry_changes(source.data, retained);
     let source = source_facts;
     let output = &retained;
-    // Retention writes the Normal, its payload and the field-group change.
+    // Retention writes the Normal payload and descriptor.
     assert_eq!(
         work,
-        CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION) as u64 + 2
+        CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION) as u64 + 1
     );
     assert!(planning.completed < work);
     assert!(std::ptr::eq(
@@ -351,7 +353,7 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     let retained = fixtures::apply_geometry_changes(source.data, retained);
     let source = source_facts;
     let output = &retained;
-    assert_eq!(work, 3);
+    assert_eq!(work, 2);
     assert_eq!(
         std::ptr::from_ref(output.primitives()[0].attribute(0).unwrap().0),
         position,
@@ -592,8 +594,15 @@ fn generated_face_normals_use_output_faces_while_authored_fields_follow_source_f
         let GeometryChanges::Single { fields, .. } = changes else {
             panic!("one primitive changes")
         };
-        assert_eq!(fields.row.face_count, 4);
-        assert_eq!(fields.row.corner_count, 12);
+        assert!(matches!(
+            fields.topology,
+            Some(PrimitiveTopologyChange::Shape {
+                kind: TopologyKind::TriangleList,
+                corner_count: 12,
+                face_count: 4,
+                payload: Some(_),
+            })
+        ));
         let attributes = fields.primary.unwrap().attributes;
         let generated = &attributes[0];
         assert_eq!(generated.domain, AttributeDomain::Face);
@@ -723,8 +732,8 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
         let output = &retained;
-        // Each change writes the Normal payload, descriptor, change and bulk row.
-        assert_eq!(work, 4 * count as u64);
+        // Each change writes the Normal payload, descriptor and bulk row.
+        assert_eq!(work, 3 * count as u64);
         if let Some(previous_work) = previous {
             assert!(work <= previous_work * 4);
             assert!(work >= previous_work * 4 - 16);
@@ -1115,7 +1124,7 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
             assert_eq!(rows.len(), 2);
             assert_eq!([rows[0].row, rows[1].row], [prefix, prefix + 3]);
             assert_eq!(stats.attribute_count, count + 2);
-            assert_eq!(work, 10 + u64::from(inspect_unchanged));
+            assert_eq!(work, 8 + u64::from(inspect_unchanged));
             let measured = (rows.capacity(), work);
             let baseline = &mut baseline[usize::from(inspect_unchanged)];
             if let Some(baseline) = baseline {
