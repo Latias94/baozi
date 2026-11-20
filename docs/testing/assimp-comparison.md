@@ -21,7 +21,9 @@ Use optimized uninstrumented binaries for timing and ordinary RSS.
 Primary Assimp is v6.0.6, commit `a79ff6bbce54d3e01186a918dc6374ed55317426`, with only OBJ/STL/PLY/glTF importers and no optional postprocess preset.
 Build Assimp's double-precision variant separately for F64 PLY; record matching header/library precision, compiler, CPU flags, link mode, CRT/stdlib and allocator.
 The clean `repo-ref/assimp` checkout at this exact release pin is eligible; do not alter reference source.
-The maintained CMake definition supplies the same expected version/revision to both native executables.
+The maintained release file supplies the version and revision to CMake and the collector.
+CMake uses it for both native executables. The collector retains the file and checks each
+successful Assimp observation against the pin before admitting a pair.
 On Darwin, it uses platform zlib and disables upstream warnings-as-errors for AppleClang while retaining the selected optimization profile.
 Historical 6.0.5 reports remain attributed to their original source and host.
 

@@ -1,8 +1,11 @@
 cmake_minimum_required(VERSION 3.22)
 project(baozi_assimp_comparison LANGUAGES C CXX)
 
-set(assimp_release_version "6.0.6")
-set(assimp_release_revision "a79ff6bbce54d3e01186a918dc6374ed55317426")
+set(assimp_release_file "${CMAKE_CURRENT_SOURCE_DIR}/release.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${assimp_release_file}")
+file(READ "${assimp_release_file}" assimp_release)
+string(JSON assimp_release_version GET "${assimp_release}" version)
+string(JSON assimp_release_revision GET "${assimp_release}" revision)
 string(SUBSTRING "${assimp_release_revision}" 0 8 assimp_release_short_revision)
 string(REPLACE "." ";" assimp_version_components "${assimp_release_version}")
 string(REPLACE "." "\\." assimp_release_version_pattern "${assimp_release_version}")

@@ -19,7 +19,8 @@ The build receipt records both settings.
 `BAOZI_ASSIMP_PRECISION=f32|f64` explicitly controls both Assimp and consumer headers.
 A compile-time assertion checks `sizeof(ai_real)` against that configuration.
 Before import, a runtime check compares it with `aiGetCompileFlags()` and requires version 6.0.6.
-CMake defines the expected version and full revision once and supplies the probe and control metadata.
+`release.json` defines the expected version and full revision. CMake supplies them to the
+probe and control, and the collector verifies them before pairing successful observations.
 A clean Git source must resolve to the full pinned commit, and its runtime revision must match.
 An exported source archive needs no standalone `.git` and is accepted with an `archive-declared-pin` identity.
 `BAOZI_ASSIMP_SOURCE_REVISION` explicitly declares the full pin (defaulting to the required commit); any different declaration is rejected.

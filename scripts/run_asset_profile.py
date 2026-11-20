@@ -20,6 +20,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CONSUMER = ROOT / "tools/consumers/assets"
+ASSIMP_RELEASE_PATH = ROOT / "tools/consumers/assimp/release.json"
+ASSIMP_RELEASE = json.loads(ASSIMP_RELEASE_PATH.read_text(encoding="utf-8"))
 SYSTEM_TIME = Path("/usr/bin/time")
 PROTOCOL = "baozi-assimp-observation/v1"
 STAGES = ("import", "prepare", "extract", "pipeline")
@@ -487,6 +489,11 @@ def validate_observation(record: dict, case: dict, artifact_root: Path) -> None:
         if record["returncode"] != 0:
             record.update(status="crash", failure_reason="success JSON accompanied an unsuccessful exit")
             return
+        if record["engine"] == "assimp" and (
+                response.get("assimp_version") != ASSIMP_RELEASE["version"]
+                or response.get("assimp_expected_revision") != ASSIMP_RELEASE["revision"]):
+            raise ValueError(f"primary control requires Assimp {ASSIMP_RELEASE['version']} "
+                             f"at {ASSIMP_RELEASE['revision']}")
         if type(response.get("scalar_bytes")) is not int or response["scalar_bytes"] != (
                 8 if case["precision"] == "f64" else 4):
             raise ValueError("retained/source scalar_bytes does not match the precision lane")
@@ -595,6 +602,7 @@ def collect_comparison(arguments: argparse.Namespace, artifact_root: Path, repor
     baozi = baozi_executable(arguments, artifact_root, report)
     paths = record_binaries(arguments, artifact_root, report, baozi)
     report["series"] = []
+    report["assimp_release"] = snapshot(ASSIMP_RELEASE_PATH, artifact_root, "assimp-release.json")
     pair_index = 0
     for case in cases:
         input_error = check_input(root, case)

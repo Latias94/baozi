@@ -79,6 +79,9 @@ response = {
     "observation": observation,
     "output": None if stage in ("import", "prepare") else {"logical_bytes": 144, "capacity_bytes": 192},
 }
+if engine == "assimp":
+    response.update(assimp_version="6.0.6",
+                    assimp_expected_revision="a79ff6bbce54d3e01186a918dc6374ed55317426")
 response.update(case.get("overrides", {}).get(engine, {}))
 response.update(case.get("indexed_overrides", {}).get(engine, {}).get(str(index), {}))
 if config.get("checkpoint_report"):
@@ -314,6 +317,23 @@ class AssetProfileCLI(unittest.TestCase):
                 self.assertEqual(checkpoint["checkpoint_comparison_count"], 6)
                 self.assertEqual(checkpoint["checkpoint_cases"], ["first"])
         self.assertEqual([series["matched_pairs"] for series in report["series"]], [2, 2])
+
+    def test_primary_assimp_control_requires_the_pinned_release_identity(self):
+        cases = [
+            self.case("old-assimp", overrides={"assimp": {"assimp_version": "6.0.5"}}),
+            self.case("other-assimp-revision", overrides={"assimp": {
+                "assimp_expected_revision": "392a658f9c271be965271f45e7521a1b80ea4392",
+            }}),
+            self.case("unidentified-assimp", omit_fields=["assimp_expected_revision"]),
+            self.case("pinned-assimp"),
+        ]
+        result, report, _ = self.collect(cases)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual([series["matched_pairs"] for series in report["series"]], [0, 0, 0, 1])
+        for sample in report["commands"]:
+            if sample.get("engine") == "assimp" and sample["case_id"] != "pinned-assimp":
+                self.assertEqual(sample["status"], "semantic_mismatch")
+                self.assertIn("Assimp 6.0.6", sample["validation_error"])
 
     def test_failures_preserve_logs_and_continue_to_later_successful_cases(self):
         bad_facts = {**FACTS, "tuples": 25}
