@@ -46,13 +46,8 @@ use super::{PrimitiveTable, PrimitiveTableBuilder};
 
 const MESHES: usize = 0;
 const PRIMITIVES: usize = 1;
-const ATTRIBUTES: usize = 2;
-const INSTANCES: usize = 3;
-const NAMES: usize = 4;
-const F32: usize = 5;
-const F64: usize = 6;
-const U32: usize = 7;
-const I32: usize = 8;
+const INSTANCES: usize = 2;
+const NAMES: usize = 3;
 const SOURCE_CHECK_SCALARS: usize = 32;
 const FLOAT_WRITE_SCALARS: usize = 64;
 
@@ -131,8 +126,9 @@ struct CompletedPayloads<R> {
 pub(in crate::canonical_scene::store) struct GeometryConstruction<'rows, 'input, E = Infallible> {
     input: GeometryAuthoringBatch<'rows, 'input, E>,
     source_count: usize,
-    lengths: [u64; 9],
+    entities: u64,
     directory_name_bytes: u64,
+    name_bytes: u64,
     relations: u64,
     semantic_cells: u64,
     completion_capacity: Option<CapacityPlan>,
@@ -158,7 +154,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
         control: &mut C,
     ) -> Result<Self, GeometryAuthoringFailure<C::Error>> {
         control.poll().map_err(GeometryAuthoringFailure::Control)?;
-        let rows = control
+        let [meshes, primitives, attributes, instances] = control
             .run_copy_unit(|| {
                 Ok::<_, GeometryAuthoringSemanticError>([
                     u64::from(collection_count(
@@ -174,17 +170,15 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                 ])
             })
             .map_err(GeometryAuthoringFailure::Control)??;
-        let mut lengths = [0; 9];
-        lengths[..NAMES].copy_from_slice(&rows);
-        let mut relations = checked_sum(
-            [
-                rows[PRIMITIVES],
-                rows[ATTRIBUTES],
-                checked_mul(rows[INSTANCES], 2, "geometry relations")?,
-            ],
-            "geometry relations",
+        let entities = meshes + primitives + attributes + instances;
+        enforce_limit(
+            GeometryAuthoringLimit::Entities,
+            entities,
+            limits.max_entities(),
         )?;
-        check_limits(lengths, relations, limits)?;
+        let mut relations = primitives + attributes + 2 * instances;
+        check_relation_limits(relations, limits)?;
+        let mut name_bytes = 0;
         for mesh in input.logical_meshes() {
             let bytes = control
                 .run_copy_unit(|| {
@@ -197,10 +191,11 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                     )
                 })
                 .map_err(GeometryAuthoringFailure::Control)??;
-            lengths[NAMES] = checked_add(lengths[NAMES], bytes, "geometry name bytes")?;
-            check_limits(lengths, relations, limits)?;
+            name_bytes = checked_add(name_bytes, bytes, "geometry name bytes")?;
+            check_cell_limit(name_bytes, limits)?;
         }
-        let directory_name_bytes = lengths[NAMES];
+        let directory_name_bytes = name_bytes;
+        let mut semantic_cells = name_bytes;
         for primitive in input.primitives() {
             let (indices, boundaries, material) = control
                 .run_copy_unit(|| {
@@ -221,19 +216,23 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                     ))
                 })
                 .map_err(GeometryAuthoringFailure::Control)??;
-            lengths[U32] =
-                checked_sum([lengths[U32], indices, boundaries], "geometry u32 scalars")?;
-            relations = checked_add(relations, material, "geometry relations")?;
-            check_limits(lengths, relations, limits)?;
+            semantic_cells = checked_add(
+                semantic_cells,
+                indices + boundaries,
+                "geometry semantic cells",
+            )?;
+            relations += material;
+            check_relation_limits(relations, limits)?;
+            check_cell_limit(semantic_cells, limits)?;
         }
         let mut has_references = false;
         for (index, attribute) in input.attributes().iter().enumerate() {
-            let (shape, name_bytes, source_origin, reference) = control
+            let (attribute_cells, bytes, source_origin, reference) = control
                 .run_copy_unit(|| {
                     let payload = attribute.payload();
                     let recipe = resolve_attribute_payload(index, payload, input.attributes())?;
                     Ok::<_, GeometryAuthoringSemanticError>((
-                        attribute_shape(index, recipe)?,
+                        attribute_shape(index, recipe)?.scalar_cells,
                         attribute_name_bytes(attribute)?,
                         u64::from(attribute.source_origin().is_some()),
                         matches!(payload, GeometryAttributePayloadAuthoring::Reference(_)),
@@ -241,17 +240,18 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                 })
                 .map_err(GeometryAuthoringFailure::Control)??;
             has_references |= reference;
-            for (length, count) in lengths[F32..].iter_mut().zip(shape.scalars) {
-                *length = checked_add(*length, count, "geometry scalar pool")?;
-            }
-            lengths[NAMES] = checked_add(lengths[NAMES], name_bytes, "geometry name bytes")?;
-            relations = checked_add(relations, source_origin, "geometry relations")?;
-            check_limits(lengths, relations, limits)?;
+            name_bytes = checked_add(name_bytes, bytes, "geometry name bytes")?;
+            relations += source_origin;
+            semantic_cells = checked_add(
+                checked_add(semantic_cells, attribute_cells, "geometry semantic cells")?,
+                bytes,
+                "geometry semantic cells",
+            )?;
+            check_relation_limits(relations, limits)?;
+            check_cell_limit(semantic_cells, limits)?;
         }
-        geometry_capacities(lengths).map_err(|_| overflow("typed geometry capacity shape"))?;
-        let semantic_cells = check_limits(lengths, relations, limits)?;
         let completion_capacity = if has_references {
-            let plan = capacity::<SharedOutputStorage<StoredAttributePayload>>(rows[ATTRIBUTES])
+            let plan = capacity::<SharedOutputStorage<StoredAttributePayload>>(attributes)
                 .map_err(|_| overflow("geometry completion prefix capacity"))?;
             enforce_limit(
                 GeometryAuthoringLimit::ScratchBytes,
@@ -267,8 +267,9 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
         Ok(Self {
             input,
             source_count,
-            lengths,
+            entities,
             directory_name_bytes,
+            name_bytes,
             relations,
             semantic_cells,
             completion_capacity,
@@ -276,23 +277,22 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
         })
     }
 
-    pub(in crate::canonical_scene::store) fn capacities(
-        &self,
-    ) -> Result<[CapacityPlan; 5], StorePlanError> {
-        let mut lengths = self.lengths;
-        lengths[NAMES] = self.directory_name_bytes;
-        geometry_capacities(lengths)
+    fn directory_capacities(&self) -> Result<[CapacityPlan; 4], StorePlanError> {
+        Ok([
+            capacity::<StoredLogicalMesh>(self.input.logical_meshes().len() as u64)?,
+            capacity::<StoredPrimitive>(self.input.primitives().len() as u64)?,
+            capacity::<StoredMeshInstance>(self.input.mesh_instances().len() as u64)?,
+            capacity::<u8>(self.directory_name_bytes)?,
+        ])
     }
 
-    pub(in crate::canonical_scene::store) const fn name_bytes(&self) -> usize {
-        self.lengths[NAMES] as usize
+    #[cfg(test)]
+    pub(in crate::canonical_scene::store) const fn name_bytes(&self) -> u64 {
+        self.name_bytes
     }
 
     pub(in crate::canonical_scene::store) const fn entity_count(&self) -> u64 {
-        self.lengths[MESHES]
-            + self.lengths[PRIMITIVES]
-            + self.lengths[ATTRIBUTES]
-            + self.lengths[INSTANCES]
+        self.entities
     }
 
     pub(in crate::canonical_scene::store) const fn edge_count(&self) -> u64 {
@@ -316,28 +316,20 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
         U: ProgressUnit,
         D: Copy + Debug + Send + Sync + 'static,
     {
-        let plans = self.capacities().map_err(StoreRuntimeError::Plan)?;
-        let name_bytes = self.name_bytes() as u64;
-        storage.build_inline(
-            [
-                plans[MESHES],
-                plans[PRIMITIVES],
-                plans[INSTANCES],
-                plans[NAMES],
-            ],
-            0,
-            |storage| {
-                storage.execution().charge_semantic_bytes(name_bytes)?;
-                self.build(plans, authored_node_count, storage)
-                    .map_err(map_geometry_build)
-            },
-        )
+        let plans = self
+            .directory_capacities()
+            .map_err(StoreRuntimeError::Plan)?;
+        storage.build_inline(plans, 0, |storage| {
+            storage.execution().charge_semantic_bytes(self.name_bytes)?;
+            self.build(plans, authored_node_count, storage)
+                .map_err(map_geometry_build)
+        })
     }
 
     /// The directory envelope excludes child fields admitted by the same pending output builder.
     fn build<O, PP, U, D>(
         mut self,
-        plans: [CapacityPlan; 5],
+        plans: [CapacityPlan; 4],
         authored_node_count: usize,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     ) -> GeometryConstructionResult<(GeometryStorage, u64), StoreRuntimeError<D>, E>
@@ -955,7 +947,7 @@ struct AttributeShape {
     kind: GeometryAttributeScalarKind,
     lanes: u8,
     element_count: u32,
-    scalars: [u64; 4],
+    scalar_cells: u64,
 }
 
 fn resolve_attribute_payload<'row, 'input, E>(
@@ -1008,12 +1000,7 @@ fn resolved_attribute_shape<E>(
             kind: GeometryAttributeScalarKind::F32,
             lanes,
             element_count,
-            scalars: [
-                usize_count(values.len(), "geometry attribute scalars")?,
-                0,
-                0,
-                0,
-            ],
+            scalar_cells: usize_count(values.len(), "geometry attribute scalars")?,
         });
     }
     Err(GeometryAuthoringSemanticError::AttributeBackingConsumed { attribute: index })
@@ -1026,15 +1013,13 @@ fn attribute_shape<E>(
 ) -> Result<AttributeShape, GeometryAuthoringSemanticError> {
     use GeometryAttributePayloadAuthoring as Payload;
     use GeometryAttributeScalarKind as Kind;
-    let dense = |kind, lanes, count, pool| {
+    let dense = |kind, lanes, count| {
         let element_count = scalar_element_count(index, lanes, count)?;
-        let mut scalars = [0; 4];
-        scalars[pool] = usize_count(count, "geometry attribute scalars")?;
         Ok::<_, GeometryAuthoringSemanticError>(AttributeShape {
             kind,
             lanes,
             element_count,
-            scalars,
+            scalar_cells: usize_count(count, "geometry attribute scalars")?,
         })
     };
     match payload {
@@ -1046,7 +1031,7 @@ fn attribute_shape<E>(
             let backing = backing.as_ref().ok_or(
                 GeometryAuthoringSemanticError::AttributeBackingConsumed { attribute: index },
             )?;
-            dense(Kind::F32, *lanes, backing.as_ref().len(), 0)
+            dense(Kind::F32, *lanes, backing.as_ref().len())
         }
         Payload::OwnedF32x3 { backing } => {
             let backing = backing.as_ref().ok_or(
@@ -1057,18 +1042,18 @@ fn attribute_shape<E>(
                 .len()
                 .checked_mul(3)
                 .ok_or_else(|| overflow("geometry attribute scalars"))?;
-            dense(Kind::F32, 3, count, 0)
+            dense(Kind::F32, 3, count)
         }
         Payload::DenseF32 {
             lanes,
             source_values,
             source_indices,
         } => {
-            let mut shape = dense(Kind::F32, *lanes, source_values.len(), 0)?;
+            let mut shape = dense(Kind::F32, *lanes, source_values.len())?;
             if let Presence::Present(indices) = source_indices {
                 shape.element_count =
                     collection_count(indices.len(), "attribute source projection elements")?;
-                shape.scalars[0] = checked_mul(
+                shape.scalar_cells = checked_mul(
                     u64::from(shape.element_count),
                     u64::from(*lanes),
                     "projected attribute scalars",
@@ -1076,9 +1061,9 @@ fn attribute_shape<E>(
             }
             Ok(shape)
         }
-        Payload::DenseF64 { lanes, values } => dense(Kind::F64, *lanes, values.len(), 1),
-        Payload::DenseU32 { lanes, values } => dense(Kind::U32, *lanes, values.len(), 2),
-        Payload::DenseI32 { lanes, values } => dense(Kind::I32, *lanes, values.len(), 3),
+        Payload::DenseF64 { lanes, values } => dense(Kind::F64, *lanes, values.len()),
+        Payload::DenseU32 { lanes, values } => dense(Kind::U32, *lanes, values.len()),
+        Payload::DenseI32 { lanes, values } => dense(Kind::I32, *lanes, values.len()),
         Payload::SourceF32 {
             lanes,
             logical_count,
@@ -1090,7 +1075,7 @@ fn attribute_shape<E>(
                 "geometry source scalars",
             )?)
             .map_err(|_| overflow("geometry source scalars"))?;
-            dense(Kind::F32, *lanes, count, 0)
+            dense(Kind::F32, *lanes, count)
         }
         Payload::SourceF64 {
             lanes,
@@ -1103,7 +1088,7 @@ fn attribute_shape<E>(
                 "geometry source scalars",
             )?)
             .map_err(|_| overflow("geometry source scalars"))?;
-            dense(Kind::F64, *lanes, count, 1)
+            dense(Kind::F64, *lanes, count)
         }
         Payload::SourceU32 {
             lanes,
@@ -1116,7 +1101,7 @@ fn attribute_shape<E>(
                 "geometry source scalars",
             )?)
             .map_err(|_| overflow("geometry source scalars"))?;
-            dense(Kind::U32, *lanes, count, 2)
+            dense(Kind::U32, *lanes, count)
         }
         Payload::SourceI32 {
             lanes,
@@ -1129,7 +1114,7 @@ fn attribute_shape<E>(
                 "geometry source scalars",
             )?)
             .map_err(|_| overflow("geometry source scalars"))?;
-            dense(Kind::I32, *lanes, count, 3)
+            dense(Kind::I32, *lanes, count)
         }
         Payload::SparseF32 {
             lanes,
@@ -1140,7 +1125,6 @@ fn attribute_shape<E>(
         } => sparse_shape(
             index,
             Kind::F32,
-            0,
             *lanes,
             *logical_count,
             indices.len(),
@@ -1156,7 +1140,6 @@ fn attribute_shape<E>(
         } => sparse_shape(
             index,
             Kind::F64,
-            1,
             *lanes,
             *logical_count,
             indices.len(),
@@ -1172,7 +1155,6 @@ fn attribute_shape<E>(
         } => sparse_shape(
             index,
             Kind::U32,
-            2,
             *lanes,
             *logical_count,
             indices.len(),
@@ -1188,7 +1170,6 @@ fn attribute_shape<E>(
         } => sparse_shape(
             index,
             Kind::I32,
-            3,
             *lanes,
             *logical_count,
             indices.len(),
@@ -1198,11 +1179,9 @@ fn attribute_shape<E>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn sparse_shape(
     attribute: usize,
     kind: GeometryAttributeScalarKind,
-    pool: usize,
     lanes: u8,
     logical_count: u32,
     index_count: usize,
@@ -1224,22 +1203,12 @@ fn sparse_shape(
             value_elements: explicit as usize,
         });
     }
-    let mut scalars = [0; 4];
-    scalars[pool] = checked_add(
-        usize_count(value_count, "sparse values")?,
-        usize_count(default_count, "sparse default")?,
-        "sparse scalars",
-    )?;
-    scalars[2] = checked_add(
-        scalars[2],
-        usize_count(index_count, "sparse selectors")?,
-        "sparse u32 scalars",
-    )?;
+    let scalar_cells = value_count as u64 + default_count as u64 + index_count as u64;
     Ok(AttributeShape {
         kind,
         lanes,
         element_count: logical_count,
-        scalars,
+        scalar_cells,
     })
 }
 
@@ -1464,61 +1433,28 @@ where
     Ok(inferred)
 }
 
-fn geometry_capacities(lengths: [u64; 9]) -> Result<[CapacityPlan; 5], StorePlanError> {
-    Ok([
-        capacity::<StoredLogicalMesh>(lengths[MESHES])?,
-        capacity::<StoredPrimitive>(lengths[PRIMITIVES])?,
-        capacity::<StoredAttribute>(lengths[ATTRIBUTES])?,
-        capacity::<StoredMeshInstance>(lengths[INSTANCES])?,
-        capacity::<u8>(lengths[NAMES])?,
-    ])
-}
-
-fn check_limits(
-    lengths: [u64; 9],
+fn check_relation_limits(
     relations: u64,
     limits: SceneValidationLimits,
-) -> Result<u64, GeometryAuthoringSemanticError> {
-    let entities = checked_sum(
-        [
-            lengths[MESHES],
-            lengths[PRIMITIVES],
-            lengths[ATTRIBUTES],
-            lengths[INSTANCES],
-        ],
-        "geometry entities",
+) -> Result<(), GeometryAuthoringSemanticError> {
+    enforce_limit(GeometryAuthoringLimit::Edges, relations, limits.max_edges())?;
+    enforce_limit(
+        GeometryAuthoringLimit::References,
+        relations,
+        limits.max_references(),
     )?;
-    let cells = checked_sum(
-        [
-            lengths[NAMES],
-            lengths[F32],
-            lengths[F64],
-            lengths[U32],
-            lengths[I32],
-        ],
-        "geometry semantic cells",
-    )?;
-    for (limit, actual, maximum) in [
-        (
-            GeometryAuthoringLimit::Entities,
-            entities,
-            limits.max_entities(),
-        ),
-        (GeometryAuthoringLimit::Edges, relations, limits.max_edges()),
-        (
-            GeometryAuthoringLimit::References,
-            relations,
-            limits.max_references(),
-        ),
-        (
-            GeometryAuthoringLimit::SemanticCells,
-            cells,
-            limits.max_payload_cells(),
-        ),
-    ] {
-        enforce_limit(limit, actual, maximum)?;
-    }
-    Ok(cells)
+    Ok(())
+}
+
+fn check_cell_limit(
+    cells: u64,
+    limits: SceneValidationLimits,
+) -> Result<(), GeometryAuthoringSemanticError> {
+    enforce_limit(
+        GeometryAuthoringLimit::SemanticCells,
+        cells,
+        limits.max_payload_cells(),
+    )
 }
 
 fn overflow(dimension: &'static str) -> GeometryAuthoringSemanticError {
@@ -1539,15 +1475,6 @@ fn checked_mul(
     dimension: &'static str,
 ) -> Result<u64, GeometryAuthoringSemanticError> {
     left.checked_mul(right).ok_or(overflow(dimension))
-}
-
-fn checked_sum<const N: usize>(
-    values: [u64; N],
-    dimension: &'static str,
-) -> Result<u64, GeometryAuthoringSemanticError> {
-    values
-        .into_iter()
-        .try_fold(0, |sum, value| checked_add(sum, value, dimension))
 }
 
 fn usize_count(
@@ -1752,14 +1679,18 @@ fn payload_capacities<E>(
         Payload::Reference(_) | Payload::OwnedF32 { .. } | Payload::OwnedF32x3 { .. } => {
             return Err(StorePlanError::InvalidStorageShape);
         }
-        Payload::SourceF32 { .. } => [capacity::<f32>(shape.scalars[0])?, empty, empty],
-        Payload::DenseF32 { .. } => [capacity::<f32>(shape.scalars[0])?, empty, empty],
-        Payload::SourceF64 { .. } => [capacity::<f64>(shape.scalars[1])?, empty, empty],
-        Payload::DenseF64 { values, .. } => [capacity::<f64>(values.len() as u64)?, empty, empty],
-        Payload::SourceU32 { .. } => [capacity::<u32>(shape.scalars[2])?, empty, empty],
-        Payload::DenseU32 { values, .. } => [capacity::<u32>(values.len() as u64)?, empty, empty],
-        Payload::SourceI32 { .. } => [capacity::<i32>(shape.scalars[3])?, empty, empty],
-        Payload::DenseI32 { values, .. } => [capacity::<i32>(values.len() as u64)?, empty, empty],
+        Payload::SourceF32 { .. } | Payload::DenseF32 { .. } => {
+            [capacity::<f32>(shape.scalar_cells)?, empty, empty]
+        }
+        Payload::SourceF64 { .. } | Payload::DenseF64 { .. } => {
+            [capacity::<f64>(shape.scalar_cells)?, empty, empty]
+        }
+        Payload::SourceU32 { .. } | Payload::DenseU32 { .. } => {
+            [capacity::<u32>(shape.scalar_cells)?, empty, empty]
+        }
+        Payload::SourceI32 { .. } | Payload::DenseI32 { .. } => {
+            [capacity::<i32>(shape.scalar_cells)?, empty, empty]
+        }
         Payload::SparseF32 {
             indices,
             values,

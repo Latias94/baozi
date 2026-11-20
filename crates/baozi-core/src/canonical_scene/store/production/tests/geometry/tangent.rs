@@ -195,7 +195,7 @@ fn tangent_schema_names_versions_and_mesh_name_presence_are_retained_exactly() {
             Presence::Present(name) => name.len(),
         };
         let bytes = basis.len() + encoding.len() + name_len;
-        assert_eq!(construction.name_bytes(), bytes);
+        assert_eq!(construction.name_bytes(), bytes as u64);
         let mut operation = fixture_operation();
         let retained = operation
             .with_output_execution(|execution| {
