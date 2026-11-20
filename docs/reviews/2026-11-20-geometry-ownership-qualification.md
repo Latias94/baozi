@@ -81,6 +81,56 @@ bytes, with three retained children per engine and model.
 | PLY F64 neighbors | 3,768,320 | 4,472,832 | 0.842 |
 | STL1024 | 3,883,008 | 2,818,048 | 1.378 |
 
+## Rejected direct Normal insertion trial
+
+The traced OBJ Prepare path suggested a narrow Core fast path for one
+TriangleList that has no primary fields and receives one generated Normal.
+An isolated candidate reused the existing output owner, generation admission,
+rollback and metadata checks. The current common plan remained the fallback
+for every other edit.
+
+The two reversed 36-path comparison rounds produced no separated gain or
+regression. On OBJ1 Prepare, file medians moved from **20.9375 to 21.5000 µs**
+and **22.5625 to 20.8960 µs**. Memory medians moved from **21.9795 to
+21.7500 µs** and **22.5625 to 22.4165 µs**. Differences stayed within the
+paired IQRs. The fast path is therefore not part of the production source.
+The observation supports keeping the existing shared edit owner until a
+larger real responsibility is identified.
+
+The tiny Extract tasks in this table each copy one draw. On the earlier
+STL trace, both loaders execute about 2,100 instructions. Baozi touches one
+additional consumer text page and spends 1,252 inclusive instructions on
+vector growth. GLB1 also constructs a temporary 256 B table for its two
+root matrices. A direct placement writer could eliminate this table. STL1,
+OBJ1 and PLY triangle1 already use an inline single-node matrix, so they
+offer a separate test of output ownership and first-use costs.
+[Native Extract attribution](2026-11-20-ply-single-triangle-extraction.md)
+
+## Format follow-up
+
+`6a2b7f85` recognizes JSON glTF by the real root `asset.version` string. The
+bounded probe reads nested levels to skip unrelated values and reuses the
+document's version grammar. The full parser retains syntax and semantic
+validation. Assimp 6.0.6 likewise reads the version from the root asset
+object. The test reproduces a false `Likely` on a 3D Tiles manifest and
+verifies automatic selection for escaped glTF keys and values.
+[Assimp asset metadata](https://github.com/assimp/assimp/blob/a79ff6bbce54d3e01186a918dc6374ed55317426/code/AssetLib/glTF2/glTF2Asset.inl#L1975-L1994)
+
+`51351e00` separates UV draw partitioning from smoothing membership within
+the existing object, topology and material scope. In all three tested face
+orders, the two joined faces produce the same 45-degree shared-edge normal,
+and the disjoint UV face retains its own normal and UV field. Both new cases
+fail on the previous implementation. The glTF, OBJ and Postprocess suites
+then pass 1,159 tests with two skips, and their strict Clippy passes.
+
+The glTF observer at `51351e00` replays the 81 existing Validator/Assimp
+observations. All accepted readbacks and typed rejection details agree.
+Baozi loads 60 of the 66 observations with zero Validator errors, including
+all eight official assets, and rejects all 15 observations with errors. A
+first comparison also required identical work and live peaks inside failure
+debug strings. The corrected comparison keeps these actual counters in the
+raw evidence and matches the other result fields. [Three-way comparison and capability limits](2026-11-20-resolved-reads.md#khronos-assimp-and-baozi)
+
 ## Source and packages
 
 The 607 release inputs and all 1,085 source-qualification inputs match the
