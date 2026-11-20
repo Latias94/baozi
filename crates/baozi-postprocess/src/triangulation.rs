@@ -23,11 +23,11 @@ pub(crate) const PLANAR_TOLERANCE_F32: f64 = 2.0 * f32::EPSILON as f64;
 pub(crate) struct CornerScratch {
     // Normalized 3D point during plane admission; then [projected_x, projected_y, 0].
     point: [f64; 3],
-    // Ear links; postflight reuses previous as a queue entry and next as boundary hits.
+    // Links into the remaining boundary ring.
     previous: usize,
     next: usize,
     turn: f64,
-    // Ear membership / postflight triangle reachability, and ear / vertex coverage.
+    // Membership in the remaining ring and eligibility as an ear.
     active: bool,
     ear: bool,
 }
@@ -141,8 +141,8 @@ pub(crate) fn triangulate_polygon<C>(
         emit_convex_fan(scratch, output, signed_area, control)?;
     } else {
         let signed_area = admit_ring(scratch, control)?;
-        clip_ears(scratch, output, signed_area.signum(), control)?;
-        validate_projected_triangulation(scratch, output, signed_area, control)?;
+        clip_ears(scratch, output, signed_area, control)?;
+        validate_output_geometry(scratch, output, signed_area.signum(), control)?;
     }
     control(WorkEvent::Checkpoint).map_err(TriangulationError::Control)?;
     Ok(output.len())
@@ -151,10 +151,11 @@ pub(crate) fn triangulate_polygon<C>(
 fn clip_ears<C>(
     scratch: &mut [CornerScratch],
     output: &mut [[usize; 3]],
-    winding: f64,
+    signed_area: f64,
     control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
 ) -> Result<(), TriangulationError<C>> {
     let count = scratch.len();
+    let winding = signed_area.signum();
     for index in 0..count {
         let ear = is_ear(index, scratch, winding, control)?;
         run_action(control, || {
@@ -166,6 +167,7 @@ fn clip_ears<C>(
     let mut remaining = count;
     let mut cursor = 0;
     let mut written = 0;
+    let mut area = AreaSum::default();
     while remaining > 3 {
         let mut tip = None;
         for _ in 0..remaining {
@@ -188,6 +190,7 @@ fn clip_ears<C>(
             let previous = scratch[tip].previous;
             let next = scratch[tip].next;
             output[written] = [previous, tip, next];
+            area.add(scratch[tip].turn);
             written += 1;
             scratch[previous].next = next;
             scratch[next].previous = previous;
@@ -212,10 +215,18 @@ fn clip_ears<C>(
             }
         }
     }
+    // Joining the removed ears to this last triangle in reverse order establishes
+    // corner coverage, directed edge incidence and one connected disk.
     run_action(control, || {
+        let last_area = scratch[cursor].turn;
+        if winding * last_area <= DETERMINANT_TOLERANCE {
+            return Err(PolygonError::InvalidTriangulation.into());
+        }
         output[written] = [scratch[cursor].previous, cursor, scratch[cursor].next];
+        area.add(last_area);
         Ok(())
-    })
+    })?;
+    check_area_agreement(area, signed_area, count, control)
 }
 
 fn emit_convex_fan<C>(
@@ -544,6 +555,7 @@ fn is_ear<C>(
 
 /// Uses only projected points and candidate triples, independent of the ear links.
 /// For n slots this phase takes at most `6*n*n + 16*n + 1` bounded actions.
+#[cfg(test)]
 fn validate_projected_triangulation<C>(
     scratch: &mut [CornerScratch],
     triangles: &[[usize; 3]],
@@ -628,9 +640,6 @@ fn validate_output_geometry<C>(
                         }
                     }
                 }
-                if a.iter().all(|index| b.contains(index)) {
-                    return Err(PolygonError::InvalidTriangulation.into());
-                }
                 // Edge tests alone miss strict containment. Skip equal source vertices,
                 // but treat every other near-boundary point conservatively as contact.
                 for (inner, outer) in [(a, b), (b, a)] {
@@ -654,6 +663,7 @@ fn validate_output_geometry<C>(
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_edge_incidence<C>(
     scratch: &mut [CornerScratch],
     triangles: &[[usize; 3]],
@@ -720,6 +730,7 @@ fn validate_edge_incidence<C>(
     Ok(edges)
 }
 
+#[cfg(test)]
 fn validate_disk_connectivity<C>(
     scratch: &mut [CornerScratch],
     triangles: &[[usize; 3]],
@@ -771,6 +782,7 @@ fn triangle_edges([a, b, c]: [usize; 3]) -> [[usize; 2]; 3] {
     [[a, b], [b, c], [c, a]]
 }
 
+#[cfg(test)]
 fn ring_next(index: usize, count: usize) -> usize {
     if index == count - 1 { 0 } else { index + 1 }
 }
@@ -781,7 +793,7 @@ fn edges_improperly_intersect(
     scratch: &[CornerScratch],
 ) -> bool {
     if (a == c && b == d) || (a == d && b == c) {
-        return false; // Incidence separately requires opposite directions exactly once.
+        return false; // Joining the ears establishes the opposite incidence of shared edges.
     }
     let shared = if a == c {
         Some((a, b, d))

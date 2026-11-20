@@ -334,24 +334,14 @@ then emits the triangles in clipping order and checks winding and area as it wri
 construction covers every corner, uses the boundary edges exactly once and joins adjacent triangles
 across opposite interior edges. This route takes linear work and uses the existing scratch slices.
 
-For general rings, source-edge pairs establish simplicity. After clipping, the kernel checks the
-projected geometry and topology of the actual output under the same operation:
-
-- exactly `n - 2` triangles for the simple no-hole ring, with checked arithmetic;
-- every index in range, three distinct corners per triangle, and finite non-zero triangle area;
-- every retained working corner, and therefore every non-repaired source corner, referenced by at
-  least one triangle; repaired-away corners remain visible in loss/remap evidence;
-- every ring boundary edge used exactly once in source direction after reorientation, and every
-  interior edge used exactly twice in opposite directions;
-- the triangulated disk satisfies `V - E + F = 1`, with `F` counting output triangles and excluding
-  the exterior face;
-- no improper crossing or overlap between output edges, no triangle interior outside the projected
-  ring, and no pair of triangle interiors overlapping; and
-- consistent source winding, polygon/triangle area agreement within the declared scale-aware
-  tolerance, and deterministic indices.
-
-Candidate output preserves source face winding before directed-edge checks. Any failed
-postcondition remains a typed triangulation rejection handled by the ADR 0032 transaction.
+For general rings, source-edge pairs establish simplicity. Clipping uses consecutive corners
+from the active ring, removes one ear tip at a time and leaves one closing triangle. Returning
+the ears in reverse to the closing triangle gives a connected disk of exactly `n - 2` triangles,
+covers all source corners and pairs each interior edge in opposite directions. The writer checks
+the last triangle's orientation and accumulates each emitted triangle's signed area. It compares
+the sum with the source area and checks the resulting geometry for crossings, contact and overlap
+under the same operation. A failed numeric predicate returns a typed triangulation rejection
+through the ADR 0032 transaction.
 
 Triangulation leaves vertex-domain attributes unchanged, maps every output corner to its source
 corner, duplicates face-domain values and material binding for each produced triangle, and publishes
@@ -375,10 +365,10 @@ The caller admits checked per-face scratch and output before entry. The kernel p
 same operation before returning success. Partial scratch and output remain private until
 the edit succeeds.
 
-On the general route, postflight reads the projected points and corner triples independently of
-the clipping links. The adapter translates the result into primitive-wide origin ordinals. Core
-checks retained indices and Corner/Face values against that relation. The test-only postflight
-also accepts hand-authored candidate triples and exercises the same geometric checks.
+The output geometry check uses projected points and corner triples. The adapter translates the
+result into primitive-wide origin ordinals. Core checks retained indices and Corner/Face values
+against that relation. Tests also check hand-authored triples for directed edge incidence,
+connectivity, corner coverage and the geometric predicates.
 
 The earlier decision selected GeoRust `earcut` 0.4.10 behind Baozi checks. Its package/source,
 portability, license, and failure analysis remain historical evidence in

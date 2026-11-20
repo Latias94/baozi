@@ -59,3 +59,38 @@ fn triangulation_preserves_source_identity_and_ring_semantics() {
     assert_eq!(postflight_events.first(), Some(&WorkEvent::Checkpoint));
     assert_eq!(postflight_events.last(), Some(&WorkEvent::Checkpoint));
 }
+
+#[test]
+fn rejects_unresolved_final_triangle_and_output_contact() {
+    let h = 2.0_f64.powi(-16);
+    // The first ear is admissible, but the three remaining corners span too little area.
+    let small_final = [
+        [0.0, 0.0, 0.0],
+        [1.0 - 2.0 * h, 0.0, 0.0],
+        [1.0 - h, -h * h, 0.0],
+        [1.0, h * h, 0.0],
+    ];
+    // All emitted areas pass. Two output edges leaving the same point have an
+    // unresolved angle, even though the source boundary passes the pair tests.
+    let close_edges = [
+        [2.0_f64.powi(-14), 0.0, 0.0],
+        [1.0, 2.0_f64.powi(-18), 0.0],
+        [2.0_f64.powi(-14), 2.0_f64.powi(-31), 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0],
+    ];
+    for positions in [&small_final[..], &close_edges[..]] {
+        let mut scratch = [CornerScratch::default(); 5];
+        let mut output = [[usize::MAX; 3]; 3];
+        assert_eq!(
+            triangulate_polygon(
+                positions,
+                PLANAR_TOLERANCE_F64,
+                &mut scratch,
+                &mut output,
+                &mut |_| Ok::<_, ()>(()),
+            ),
+            Err(PolygonError::InvalidTriangulation.into())
+        );
+    }
+}
