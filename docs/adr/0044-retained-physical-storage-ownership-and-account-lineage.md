@@ -112,12 +112,11 @@ reservations remain active, invocation-bound capabilities that can grow. They re
 identity and must be released before completion even when their live byte count is zero.
 They are separate from final closed values.
 
-Primitive-local custom and namespaced tangent text has its own immutable retained backing.
-Nonempty text admits its actual shared header and Vec capacity before writing; an empty text
-domain needs no allocation. Reconstructing attribute descriptors shares unchanged name storage,
-without retaining the retired primitive. Actual removal of named declarations writes compacted
-text with rebased ranges. Coordinate conversion shares the original text because it changes no
-name. The last real alias releases that backing, independently of descriptor and numeric owners.
+Primitive-local custom and namespaced tangent text has a unique retained Vec owner.
+Nonempty text admits the actual owner header and Vec capacity before writing. An empty text
+domain needs no allocation. Reconstructing descriptors leaves an unchanged name owner in place.
+Removing named declarations replaces or removes the corresponding text and remaps surviving
+ranges as needed. Coordinate conversion keeps the original name owner.
 
 Complete immutable fields use `SharedOutputStorage<T>`, an ordinary fallibly allocated `Arc<T>`
 without field attribution or a special destructor protocol. A payload clone shares the real immutable
@@ -209,13 +208,13 @@ cause; later causes remain supplemental. `StoreCompletionError<D>` keeps its sin
 
 Candidates own only actually changed domain storage and complete typed evidence. The nine optional
 `SceneTableChanges` slots exclude appearance payloads and profile sources, which current edits leave
-in the Scene. All construction, relations, real budget checks, terminal progress and final poll,
-extension/control disposal, generation reservation, ledger completion and resource extraction
-finish before Core replaces those staged owners and updates generation. It destroys retired owners
-only after the new root is coherent. These fixed owner replacements require no allocation,
-callback, semantic revalidation or accounting mutation; input-sized construction, remapping and
-validation stay before completion. Retired-owner destruction is separate from the fixed number of
-owner replacements and carries no constant-time or latency guarantee.
+in the Scene. Construction, relation checks and report materialization finish before publication.
+Sparse primitive edits apply bounded reversible swaps while the source Scene is exclusively
+borrowed. The pending owner tracks the applied prefix and restores it if work admission, final
+control, generation reservation or ledger completion rejects. Accepted completion swaps the
+remaining fixed owners and statistics, updates the generation and destroys the retired owners.
+These fixed replacements require no allocation or semantic revalidation. Retired-owner destruction
+has its own cost.
 
 Consuming typed geometry/space completion releases its mutable Scene borrow and returns
 `completion.evidence` for the already updated Scene, without a replacement Scene. PP forms its

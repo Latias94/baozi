@@ -2888,3 +2888,19 @@ exceed 3× in both rounds. All five Darwin RSS medians pass, with ratios from
 the four built-in formats and the independent format. U9 remains active on
 the timing requirement.
 [Current qualification and absolute medians](../reviews/2026-11-20-geometry-ownership-qualification.md)
+
+## 21 November: final node rows and source-object smoothing
+
+The final node writer checks forest relations in the reserved output rows.
+The Assets comparison writes root-only placements directly, with identical
+F64 results and no temporary matrix table for the two-root control. OBJ
+smoothing follows source position and positive group throughout its object.
+The disjoint-grid control finishes in 1,077 actions and 127,756 B of staging.
+The previous writer exhausted 4,096 actions after admitting 558,240 B.
+
+Runtime `20f90881` passes both complete comparisons' original output checks
+and all five RSS cases. Seventy-five and 72 paths meet 1.2×. Seven and five
+exceed 3×, four in both rounds. The same runtime's ten archives contain 622
+verified Rust source files. Twelve installed configurations and all eight
+independent-format tests pass. U9 remains open on ordinary timing.
+[Absolute medians and validation](../reviews/2026-11-21-node-writers-and-obj-smoothing.md)

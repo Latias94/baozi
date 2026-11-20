@@ -616,11 +616,11 @@ it performs no source qualification or invocation restart. Candidate constructio
 still qualifies every actual replacement and its destination dependencies before
 consuming completion. First-item field discovery survives preparation rather than
 being discarded at early transaction creation.
-Primitive-local descriptors have a bounded Position/Normal/Tangent block and a uniquely owned
-remaining block, in the same checked canonical order. Each block resolves text against its
-own separate unique name owner. Normal/Tangent edits without topology origins reconstruct only
-the spatial descriptors and leave the remaining block in place. Relevant dependency and precision
-checks inspect the spatial block and requested UV; unrelated custom fields do not add edit actions.
+Primitive rows hold the optional Vertex Position descriptor directly. A bounded primary block
+holds Normal and Tangent, and a uniquely owned secondary block holds the remaining attributes.
+Each block resolves text against its separate unique name owner. Normal/Tangent edits without
+topology origins reconstruct the primary descriptors. Relevant dependency and precision checks
+inspect the spatial descriptors and the requested UV.
 Real Corner/Face projection still rewrites affected descriptors and numeric payloads. Name-preserving
 edits leave text and its ranges in place; removing a namespaced Tangent compacts only the spatial text. Fresh construction
 retains source attribute/name/numeric error order while separately admitting descriptor blocks and
