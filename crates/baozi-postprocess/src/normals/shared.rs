@@ -20,6 +20,7 @@ struct Face {
     group: u32,
     shared_corners: u8,
     required: bool,
+    wide: bool,
 }
 
 impl Face {
@@ -75,6 +76,7 @@ impl SharedContributions {
                             group,
                             shared_corners: 0,
                             required: false,
+                            wide: false,
                         });
                     }
                 })?;
@@ -109,11 +111,14 @@ impl SharedContributions {
     pub(crate) fn mark_shared(
         &mut self,
         operation: &mut ActiveRuntime<'_>,
-        mut mark: impl FnMut(usize),
+        root_steps: Option<u8>,
+        mut mark: impl FnMut(usize, usize),
     ) -> Result<(), InputError> {
         let faces = self.faces.values_mut();
         let order = self.order.values_mut();
-        let action = Action::SharedCornerScan;
+        let action = root_steps.map_or(Action::SharedCornerScan, |root_steps| {
+            Action::SharedComponentScan { root_steps }
+        });
         let mut previous = None;
         let mut shares = false;
         let mut any_shared = false;
@@ -126,8 +131,7 @@ impl SharedContributions {
                     match previous {
                         Some((prior_key, member)) if prior_key == key => {
                             if member != face.member {
-                                mark(member);
-                                mark(face.member);
+                                mark(member, face.member);
                                 shares = true;
                                 any_shared = true;
                             }
@@ -147,6 +151,7 @@ impl SharedContributions {
 
         let mut following = None;
         let mut refine_local_order = false;
+        let action = Action::SharedCornerScan;
         // Extend a shared key back to its first member. Other keys keep local Vertex identity.
         for chunk in order.rchunks(action.chunk_len()) {
             run_copy_action(operation, action, || {
@@ -213,7 +218,10 @@ impl SharedContributions {
                         Ok(cross)
                     });
                     match cross {
-                        Ok(cross) => face.cross = cross,
+                        Ok(cross) => {
+                            face.cross = cross;
+                            face.wide = wide;
+                        }
                         // A witnessed zero area contributes exactly zero to earlier buckets.
                         Err(cause) if prefix_only && exact_degenerate_face(&cause).is_some() => {}
                         Err(cause) => return Err(cause),
@@ -305,7 +313,6 @@ impl SharedContributions {
 
     pub(crate) fn finish(
         self,
-        wide: bool,
         operation: &mut ActiveRuntime<'_>,
         mut publish: impl FnMut(usize, usize, [f64; 3]) -> Result<(), GeometryNumericIssue>,
     ) -> Result<Option<(usize, InputError)>, InputError> {
@@ -319,7 +326,7 @@ impl SharedContributions {
         }
         kernel::finish_smooth_buckets(
             self.order.values(),
-            wide,
+            |corner| faces[corner / 3].wide,
             true,
             |corner| key(faces, corner),
             |corner| {
@@ -362,32 +369,24 @@ impl SharedContributions {
     }
 }
 
-pub(crate) fn shared_scale<'a>(
-    sources: impl Iterator<Item = Option<NormalInput<'a>>> + Clone,
+impl NormalInput<'_> {
+    pub(crate) fn shared_position_maximum(
+        &self,
+        operation: &mut ActiveRuntime<'_>,
+    ) -> Result<f64, InputError> {
+        self.positions
+            .maximum_magnitude(&mut |event| observe(operation, event))
+            .map_err(InputError::Kernel)
+    }
+}
+
+pub(crate) fn shared_scale(
+    maximum: Option<f64>,
     operation: &mut ActiveRuntime<'_>,
 ) -> Result<Option<Pow2Scale>, InputError> {
-    for source in sources.clone() {
-        if run_unit(operation, || source.is_some_and(|s| s.positions.is_f64()))? {
-            // All shared contributions use the same area units.
-            let mut maximum = 0.0_f64;
-            for source in sources {
-                let Some(source) = run_unit(operation, || source)? else {
-                    continue;
-                };
-                let magnitude = source
-                    .positions
-                    .maximum_magnitude(&mut |event| observe(operation, event))
-                    .map_err(InputError::Kernel)?;
-                maximum = maximum.max(magnitude);
-            }
-            return Ok(Some(run_copy_action(
-                operation,
-                Action::PrimitiveScale,
-                || common_scale(maximum),
-            )?));
-        }
-    }
-    Ok(None)
+    maximum
+        .map(|maximum| run_copy_action(operation, Action::PrimitiveScale, || common_scale(maximum)))
+        .transpose()
 }
 
 fn source_vertex([low, high]: [u32; 2]) -> u64 {

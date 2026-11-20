@@ -51,7 +51,7 @@ struct Fixture {
     owner_metadata: bool,
     point_prefix: bool,
     bad_last_normal: bool,
-    smoothing: Option<[SmoothingSurface; 2]>,
+    smoothing: Option<SmoothingFixture>,
 }
 impl Fixture {
     fn lists(count: usize) -> Self {
@@ -78,50 +78,57 @@ impl Fixture {
 struct Importer(Fixture);
 
 #[derive(Clone, Copy)]
-struct SmoothingSurface {
+enum SmoothingFixture {
+    F32([SmoothingSurface; 2]),
+    F64([SmoothingSurface<f64>; 4]),
+}
+
+#[derive(Clone, Copy)]
+struct SmoothingSurface<Scalar: 'static = f32> {
     topology: GeometryTopologyAuthoring<'static>,
     indices: &'static [u32],
-    positions: &'static [f32],
+    positions: &'static [Scalar],
     source_vertices: &'static [u32],
     groups: &'static [u32],
 }
 
-fn submit_smoothing(
+fn submit_smoothing<Scalar: 'static>(
     context: &mut ParseContext<'_, '_>,
-    surfaces: [SmoothingSurface; 2],
+    surfaces: &[SmoothingSurface<Scalar>],
+    position: impl Fn(&'static [Scalar]) -> GeometryAttributeAuthoring<'static>,
 ) -> ParseResult<()> {
     let mut fields = Vec::new();
-    let primitives = std::array::from_fn::<_, 2, _>(|index| {
-        let surface = surfaces[index];
-        fields.extend([
-            GeometryAttributeAuthoring::f32(
-                AttributeSemantic::Position,
-                AttributeDomain::Vertex,
-                3,
-                surface.positions,
-                Presence::Absent,
-            ),
-            GeometryAttributeAuthoring::u32(
-                AttributeSemantic::SmoothingGroup,
-                AttributeDomain::Face,
-                1,
-                surface.groups,
-            ),
-            GeometryAttributeAuthoring::u32(
-                AttributeSemantic::SmoothingVertex,
-                AttributeDomain::Vertex,
-                2,
-                surface.source_vertices,
-            ),
-        ]);
-        GeometryPrimitiveAuthoring::new(
-            surface.topology,
-            Presence::Present(surface.indices),
-            MaterialAssignment::Unspecified,
-            AuthoringRange::new(index as u32 * 3, 3),
-        )
-    });
-    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
+    let primitives = surfaces
+        .iter()
+        .enumerate()
+        .map(|(index, surface)| {
+            fields.extend([
+                position(surface.positions),
+                GeometryAttributeAuthoring::u32(
+                    AttributeSemantic::SmoothingGroup,
+                    AttributeDomain::Face,
+                    1,
+                    surface.groups,
+                ),
+                GeometryAttributeAuthoring::u32(
+                    AttributeSemantic::SmoothingVertex,
+                    AttributeDomain::Vertex,
+                    2,
+                    surface.source_vertices,
+                ),
+            ]);
+            GeometryPrimitiveAuthoring::new(
+                surface.topology,
+                Presence::Present(surface.indices),
+                MaterialAssignment::Unspecified,
+                AuthoringRange::new(index as u32 * 3, 3),
+            )
+        })
+        .collect::<Vec<_>>();
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(
+        0,
+        primitives.len() as u32,
+    ))];
     context.submit(
         StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
             &meshes,
@@ -163,8 +170,30 @@ impl Format for Importer {
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
         let f = self.0;
-        if let Some(surfaces) = f.smoothing {
-            return submit_smoothing(context, surfaces);
+        if let Some(smoothing) = f.smoothing {
+            return match smoothing {
+                SmoothingFixture::F32(surfaces) => {
+                    submit_smoothing(context, &surfaces, |positions| {
+                        GeometryAttributeAuthoring::f32(
+                            AttributeSemantic::Position,
+                            AttributeDomain::Vertex,
+                            3,
+                            positions,
+                            Presence::Absent,
+                        )
+                    })
+                }
+                SmoothingFixture::F64(surfaces) => {
+                    submit_smoothing(context, &surfaces, |positions| {
+                        GeometryAttributeAuthoring::f64(
+                            AttributeSemantic::Position,
+                            AttributeDomain::Vertex,
+                            3,
+                            positions,
+                        )
+                    })
+                }
+            };
         }
         let ids = if f.degenerate && f.topology != TopologyKind::TriangleList {
             [0, 1, 1, 3]
@@ -486,7 +515,7 @@ fn shared_smooth_normals_follow_lowered_strip_and_fan_surfaces() {
         };
         for (surfaces, list_index) in [([list, quad], 0), ([quad, list], 1)] {
             let fixture = Fixture {
-                smoothing: Some(surfaces),
+                smoothing: Some(SmoothingFixture::F32(surfaces)),
                 ..Fixture::lists(2)
             };
             let (mut combined, _) = import(fixture).into_parts();
@@ -508,6 +537,92 @@ fn shared_smooth_normals_follow_lowered_strip_and_fan_surfaces() {
             }
             let mixed = corner_normals(&combined, list_index)[0];
             assert!(mixed[1] > 0.0 && mixed[2] > 0.0, "{mixed:?}");
+        }
+    }
+}
+
+#[test]
+fn disconnected_f64_shared_strips_keep_independent_area_scales() {
+    const LARGE_EDGE: f64 = f64::from_bits((1023_u64 + 520) << 52);
+    let unit_xy = SmoothingSurface {
+        topology: GeometryTopologyAuthoring::TriangleStrip,
+        indices: &[0, 1, 2, 3],
+        positions: &[0., 0., 0., 1., 0., 0., 0., 1., 0., 1., 1., 0.],
+        source_vertices: &[0, 0, 1, 0, 2, 0, 3, 0],
+        groups: &[1, 1],
+    };
+    let large_xy = SmoothingSurface {
+        positions: &[
+            0., 0., 0., LARGE_EDGE, 0., 0., 0., LARGE_EDGE, 0., LARGE_EDGE, LARGE_EDGE, 0.,
+        ],
+        source_vertices: &[0, 1, 1, 1, 2, 1, 3, 1],
+        ..unit_xy
+    };
+    let unit_xz = SmoothingSurface {
+        positions: &[0., 0., 0., 1., 0., 0., 0., 0., -1., 1., 0., -1., 0., 0., 2.],
+        source_vertices: &[0, 0, 1, 0, 4, 0, 5, 0, 6, 0],
+        ..unit_xy
+    };
+    let large_xz = SmoothingSurface {
+        positions: &[
+            0.,
+            0.,
+            0.,
+            LARGE_EDGE,
+            0.,
+            0.,
+            0.,
+            0.,
+            -LARGE_EDGE,
+            LARGE_EDGE,
+            0.,
+            -LARGE_EDGE,
+            0.,
+            0.,
+            2. * LARGE_EDGE,
+        ],
+        source_vertices: &[0, 1, 1, 1, 4, 1, 5, 1, 6, 1],
+        ..unit_xy
+    };
+    let (mut scene, _) = import(Fixture {
+        smoothing: Some(SmoothingFixture::F64([
+            unit_xy, large_xy, unit_xz, large_xz,
+        ])),
+        ..Fixture::lists(4)
+    })
+    .into_parts();
+    let options = TrianglePreparationOptions {
+        normals: Some(NormalOptions::default()),
+        ..Default::default()
+    };
+    let report = prepare_scene_triangles(&mut scene, options, Default::default()).unwrap();
+    assert_eq!(common::geometry(&report).remaps().len(), 4);
+
+    let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+    let shared = [0.0, diagonal, diagonal];
+    for (index, primitive) in scene.meshes().next().unwrap().primitives().enumerate() {
+        assert_eq!(primitive.topology(), TopologyKind::TriangleList);
+        assert_eq!(primitive.corner_count(), 6);
+        let normals = primitive.normals(AttributeDomain::Corner).unwrap();
+        let local = if index < 2 {
+            [0., 0., 1.]
+        } else {
+            [0., 1., 0.]
+        };
+        for (corner, expected) in [shared, shared, local, shared, local, local]
+            .into_iter()
+            .enumerate()
+        {
+            let AttributeElement::F64(actual) = normals.element(corner).unwrap() else {
+                panic!("the strip normal retains F64");
+            };
+            assert!(
+                actual
+                    .iter()
+                    .zip(expected)
+                    .all(|(&actual, expected)| (actual - expected).abs() <= 2.0 * f64::EPSILON),
+                "primitive {index}, corner {corner}: {actual:?} != {expected:?}"
+            );
         }
     }
 }
@@ -536,7 +651,7 @@ fn sharing_a_distant_source_vertex_keeps_unrelated_local_uv_seams() {
         ..Default::default()
     };
     let fixture = Fixture {
-        smoothing: Some([near_and_far, far]),
+        smoothing: Some(SmoothingFixture::F32([near_and_far, far])),
         ..Fixture::lists(2)
     };
     let (mut single, _) = import(fixture).into_parts();
@@ -558,7 +673,7 @@ fn sharing_a_distant_source_vertex_keeps_unrelated_local_uv_seams() {
         ),
     ] {
         let (mut scene, _) = import(Fixture {
-            smoothing: Some([near_and_far, far]),
+            smoothing: Some(SmoothingFixture::F32([near_and_far, far])),
             ..fixture
         })
         .into_parts();

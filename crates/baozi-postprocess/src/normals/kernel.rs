@@ -41,6 +41,12 @@ pub(crate) enum Action {
     },
     SharedFaceKey,
     SharedCornerScan,
+    SharedComponentScan {
+        root_steps: u8,
+    },
+    SharedComponentRoot {
+        root_steps: u8,
+    },
     DirectFaceAccumulate {
         sparse: bool,
         wide: bool,
@@ -82,6 +88,7 @@ impl Action {
             | Self::SharedFaceEvaluate { .. }
             | Self::SharedFaceKey
             | Self::SharedCornerScan
+            | Self::SharedComponentScan { .. }
             | Self::DirectVertexFinish
             | Self::VertexExpand
             | Self::SmoothCandidate
@@ -128,13 +135,18 @@ impl Action {
                     + 16
             }
             Self::SharedFaceKey | Self::SharedCornerScan => 12,
+            Self::SharedComponentScan { root_steps } => {
+                Self::SharedCornerScan.element_cost() + 2 * root_steps as u16 + 12
+            }
+            Self::SharedComponentRoot { root_steps } => root_steps as u16 + 4,
             Self::DirectFaceAccumulate { sparse, wide } => {
                 9 + if sparse { 99 } else { 0 } + if wide { 10 } else { 0 } + 18
             }
             Self::DirectVertexFinish => 5,
             Self::VertexExpand => 3,
             Self::SmoothCandidate => 3,
-            Self::SharedBucketStart | Self::SharedSmoothCandidate => 7,
+            Self::SharedBucketStart => 8,
+            Self::SharedSmoothCandidate => 7,
             Self::SharedOutputElement => 9,
             Self::ScratchChunk
             | Self::UniformGroupChunk
@@ -696,7 +708,7 @@ pub(crate) fn generate_into<E, P: PositionSource>(
         control(WorkEvent::Checkpoint).map_err(Error::Control)?;
         finish_smooth_buckets(
             workspace.corner_order,
-            wide,
+            |_| wide,
             false,
             |corner| smoothing_key(input, corner),
             |corner| {
@@ -721,7 +733,7 @@ pub(crate) fn generate_into<E, P: PositionSource>(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finish_smooth_buckets<E, K: Eq>(
     order: &[usize],
-    wide: bool,
+    wide_at: impl Fn(usize) -> bool,
     shared: bool,
     key_at: impl Fn(usize) -> K,
     location: impl Fn(usize) -> Option<(usize, Option<u32>, usize)>,
@@ -745,9 +757,9 @@ pub(super) fn finish_smooth_buckets<E, K: Eq>(
     };
     let mut start = 0;
     while start < order.len() {
-        let (first, key, location) = run_action(control, start_action, || {
+        let (first, key, location, wide) = run_action(control, start_action, || {
             let first = order[start];
-            Ok((first, key_at(first), location(first)))
+            Ok((first, key_at(first), location(first), wide_at(first)))
         })?;
         let mut reject_bucket = |cause| match cause {
             Error::Control(_) => Err(cause),

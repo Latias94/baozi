@@ -279,6 +279,10 @@ Within one logical mesh, a positive smoothing group and source vertex ordinal fr
 share a contribution only when that pair occurs in more than one selected primitive receiving
 generated normals. Other pairs retain their primitive-local Vertex identities. Group zero stays
 face-local. Preserved authored normals remain outside the generation request.
+For shared arithmetic with F64 positions, each connected set of participating primitives uses
+its own scale. Primitives are connected by actual shared keys. The scale covers the complete
+logical Position domain of each member, including its used sparse default. Contributions to
+one smoothing bucket therefore have the same area units.
 
 The source-bound selection stores its first actual replacement inline. A second replacement
 admits the heap table against the original operation's scratch budget. Backing owned by a

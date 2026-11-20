@@ -8,6 +8,7 @@ use super::{NormalOrientation, Selection, TangentPolicy, TrianglePreparationOpti
 use crate::normals::input::{
     self as normals_input, GeneratedNormals, NormalInput, SharedContributions,
 };
+use crate::normals::kernel::Action as NormalAction;
 use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
 use crate::operation::{PostProcessDimension, PostProcessOwner};
 use crate::triangulate::input::{self as triangulate_input, Origins};
@@ -534,6 +535,7 @@ impl<'scene> SmoothingBinding<'scene> {
 
     fn project(
         self,
+        index: usize,
         operation: &mut ActiveRuntime<'_>,
     ) -> Result<SharedMember<'scene>, PostProcessCause> {
         let primitive = self.primitive;
@@ -550,12 +552,16 @@ impl<'scene> SmoothingBinding<'scene> {
         let triangles =
             ProjectedTriangles::new(primitive, topology, faces, positions, true, operation)?;
         let groups = triangles.project_groups(self.groups, operation)?;
+        let wide_positions = is_wide(positions);
         Ok(SharedMember {
             target,
             positions,
             vertices: self.vertices,
-            wide: normal_wide || is_wide(positions),
+            wide: normal_wide || wide_positions,
             shared: false,
+            component_parent: index,
+            component_rank: 0,
+            component_maximum: wide_positions.then_some(0.0),
             triangles: Some(triangles),
             groups: Some(groups),
             normals: None,
@@ -579,6 +585,9 @@ struct SharedMember<'scene> {
     vertices: &'scene [[u32; 2]],
     wide: bool,
     shared: bool,
+    component_parent: usize,
+    component_rank: u8,
+    component_maximum: Option<f64>,
     triangles: Option<ProjectedTriangles<'scene>>,
     groups: Option<ProjectedGroups<'scene>>,
     normals: Option<GeneratedNormals>,
@@ -598,6 +607,65 @@ impl SharedMember<'_> {
         );
         (source, self.vertices)
     }
+}
+
+fn shared_component_root(members: &[SharedMember<'_>], mut index: usize) -> usize {
+    loop {
+        let parent = members[index].component_parent;
+        if parent == index {
+            return index;
+        }
+        index = parent;
+    }
+}
+
+fn join_shared_components(members: &mut [SharedMember<'_>], left: usize, right: usize) {
+    let mut root = shared_component_root(members, left);
+    let mut child = shared_component_root(members, right);
+    if root == child {
+        return;
+    }
+    if members[root].component_rank < members[child].component_rank {
+        std::mem::swap(&mut root, &mut child);
+    }
+    if members[root].component_rank == members[child].component_rank {
+        members[root].component_rank += 1;
+    }
+    members[child].component_parent = root;
+    members[root].component_maximum = members[root]
+        .component_maximum
+        .or(members[child].component_maximum);
+}
+
+fn measure_shared_components(
+    members: &mut [SharedMember<'_>],
+    root_steps: u8,
+    operation: &mut ActiveRuntime<'_>,
+) -> Result<(), PostProcessCause> {
+    let action = NormalAction::SharedComponentRoot { root_steps };
+    for index in 0..members.len() {
+        operation.begin_action(action.control_cost())?;
+        let component = if members[index].shared {
+            let root = shared_component_root(members, index);
+            members[index].component_parent = root;
+            members[root]
+                .component_maximum
+                .map(|maximum| (root, maximum))
+        } else {
+            None
+        };
+        operation.complete_action()?;
+        if let Some((root, previous)) = component {
+            let maximum = members[index]
+                .source()
+                .0
+                .shared_position_maximum(operation)?;
+            run_unit(operation, || {
+                members[root].component_maximum = Some(previous.max(maximum));
+            })?;
+        }
+    }
+    Ok(())
 }
 
 struct SharedNormals<'scene> {
@@ -627,11 +695,15 @@ impl<'scene> SharedNormals<'scene> {
             return Ok(None);
         }
         let mut members = ScratchVec::new(operation, count)?;
+        let mut wide_positions = false;
         let mut project = |member: SmoothingBinding<'scene>,
                            operation: &mut ActiveRuntime<'_>|
          -> Result<(), PostProcessCause> {
-            let member = member.project(operation)?;
-            run_unit(operation, || members.values_mut().push(member))?;
+            let member = member.project(members.values().len(), operation)?;
+            run_unit(operation, || {
+                wide_positions |= member.component_maximum.is_some();
+                members.values_mut().push(member);
+            })?;
             Ok(())
         };
         // A failed projection leaves shared inputs incomplete for the mesh.
@@ -643,11 +715,18 @@ impl<'scene> SharedNormals<'scene> {
             operation,
         )?;
         let mut sharing_count = 0;
-        contributions.mark_shared(operation, |index| {
-            let member = &mut members.values_mut()[index];
-            if !member.shared {
-                member.shared = true;
-                sharing_count += 1;
+        let root_steps = wide_positions.then(|| count.ilog2() as u8 + 1);
+        contributions.mark_shared(operation, root_steps, |left, right| {
+            let members = members.values_mut();
+            for index in [left, right] {
+                let member = &mut members[index];
+                if !member.shared {
+                    member.shared = true;
+                    sharing_count += 1;
+                }
+            }
+            if root_steps.is_some() {
+                join_shared_components(members, left, right);
             }
         })?;
         if sharing_count == 0 {
@@ -657,21 +736,22 @@ impl<'scene> SharedNormals<'scene> {
                 failure: None,
             }));
         }
-        let scale = normals_input::shared_scale(
-            members
-                .values()
-                .iter()
-                .map(|member| member.shared.then(|| member.source().0)),
-            operation,
-        )?;
+        if let Some(root_steps) = root_steps {
+            measure_shared_components(members.values_mut(), root_steps, operation)?;
+        }
         let mut face_start = 0;
-        for member in members.values_mut() {
-            let (corners, shares) = run_unit(operation, || {
+        for index in 0..count {
+            let (corners, shares, maximum) = run_unit(operation, || {
+                let members = members.values();
+                let member = &members[index];
                 let triangles = member.triangles.as_ref().expect("projected shared input");
-                (triangles.corners, member.shared)
+                let maximum = members[member.component_parent].component_maximum;
+                (triangles.corners, member.shared, maximum)
             })?;
             let face_end = face_start + corners as usize / 3;
             if shares {
+                let scale = normals_input::shared_scale(maximum, operation)?;
+                let member = &mut members.values_mut()[index];
                 let (source, rows) = member.source();
                 if contributions.evaluate_member(
                     face_start..face_end,
@@ -691,7 +771,7 @@ impl<'scene> SharedNormals<'scene> {
             contributions.retain_shared(operation, |index| members.values()[index].shared)?;
         }
         let failure = contributions
-            .finish(scale.is_some(), operation, |member, corner, normal| {
+            .finish(operation, |member, corner, normal| {
                 members.values_mut()[member]
                     .normals
                     .as_mut()
