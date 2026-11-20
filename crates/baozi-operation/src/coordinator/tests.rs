@@ -22,11 +22,8 @@ impl ProgressUnit for Progress {
 #[test]
 fn terminal_capture_rejects_progress_credit_that_disagrees_with_its_actual_buffer() {
     for overcounted in [false, true] {
-        let limits = LedgerLimits::new(
-            0,
-            [(0_u8, crate::DimensionPolicy::counter(1, 1))].into_iter(),
-        )
-        .unwrap();
+        let limits =
+            LedgerLimits::new(0, &[(0_u8, crate::DimensionPolicy::counter(1, 1))]).unwrap();
         let mut coordinator = OperationCoordinator::<Owner, Progress, Progress, u8>::try_new(
             OperationControl::default().with_progress_observer(|_| ProgressDecision::Continue),
             limits,

@@ -1319,7 +1319,7 @@ fn source_factory_admits_each_read_and_write_and_checks_bytes_before_callbacks()
 
     let limits = LedgerLimits::new(
         u64::MAX,
-        [
+        &[
             (
                 Dimension::Work,
                 DimensionPolicy::counter(u64::MAX, u64::MAX),
@@ -1332,8 +1332,7 @@ fn source_factory_admits_each_read_and_write_and_checks_bytes_before_callbacks()
                 Dimension::Retained,
                 DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, retained_limit),
             ),
-        ]
-        .into_iter(),
+        ],
     )
     .unwrap();
     let mut operation = FixtureOperation::try_new(

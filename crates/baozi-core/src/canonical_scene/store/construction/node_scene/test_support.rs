@@ -26,15 +26,14 @@ fn execution_plan(
     let dimension: usize = 0;
     let ledger = LedgerLimits::new(
         limits.operation_live_bytes,
-        [(
+        &[(
             TestDimension::SceneOutput,
             DimensionPolicy::reservable_bytes(
                 limits.attempted_work,
                 limits.consumed_work,
                 limits.dimension_live_bytes,
             ),
-        )]
-        .into_iter(),
+        )],
     )?;
     Ok((
         ledger,
@@ -306,15 +305,14 @@ pub(in crate::canonical_scene::store) fn publish_space_edit_for_test(
     let ledger = LedgerLimits::with_evidence_byte_limit(
         limits.operation_live_bytes,
         baozi_operation::DEFAULT_LEDGER_EVIDENCE_BYTE_LIMIT,
-        [(
+        &[(
             TestDimension::SceneOutput,
             DimensionPolicy::reservable_bytes(
                 limits.attempted_work,
                 limits.consumed_work,
                 limits.dimension_live_bytes,
             ),
-        )]
-        .into_iter(),
+        )],
     )
     .expect("direct edit execution plan");
     let policy = StoreExecutionPolicy {

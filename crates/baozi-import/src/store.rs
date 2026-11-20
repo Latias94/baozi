@@ -422,9 +422,7 @@ pub(crate) fn try_import_store_plan(
 ) -> Result<ImportStorePlan, ImportStorePlanError> {
     let ledger_limits = LedgerLimits::new(
         limits.max_live_bytes,
-        ImportDimension::ALL
-            .into_iter()
-            .map(|dimension| (dimension, dimension.policy(limits))),
+        &ImportDimension::ALL.map(|dimension| (dimension, dimension.policy(limits))),
     )
     .map_err(ImportStorePlanError::LedgerLimits)?;
     Ok(ImportStorePlan {

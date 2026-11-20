@@ -2,6 +2,7 @@
 
 use super::*;
 mod exclusive;
+use crate::ledger::WorkEntry;
 use crate::retained::{ExecutionError, ExecutionOrdinaryStorage};
 pub(super) use exclusive::execute_store_output_parts;
 pub use exclusive::{
@@ -10,9 +11,10 @@ pub use exclusive::{
     StoreOutputExecution, StoreOutputStorage, UniqueOutputStorage,
 };
 
-/// Ordinary storage and real poll authority, borrowing no numeric work or progress state.
+/// Ordinary storage and real poll authority with read-only access to work-row identities.
 pub struct StoreOrdinaryStorage<'b, 'op: 'b, O, D> {
     raw: &'b mut ExecutionOrdinaryStorage<'op, O, D>,
+    work_rows: &'b [WorkEntry<D>],
 }
 
 /// Runtime failures used by host service and action boundaries.
@@ -60,10 +62,11 @@ fn resize_store_reservation<O: OperationOwner, D: Copy + fmt::Debug + Send + Syn
 impl<'op, O: OperationOwner, D: Copy + fmt::Debug + Send + Sync + 'static>
     StoreOrdinaryStorage<'_, 'op, O, D>
 {
-    /// Shortens only storage/poll fields for a local compound service.
+    /// Shortens the loan for a local compound service.
     pub fn reborrow(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, D> {
         StoreOrdinaryStorage {
             raw: &mut *self.raw,
+            work_rows: self.work_rows,
         }
     }
     /// Uses this invocation's actual ordinary checkpoint without delivering progress.
@@ -73,22 +76,11 @@ impl<'op, O: OperationOwner, D: Copy + fmt::Debug + Send + Sync + 'static>
     /// Ordinary live capacity on the original invocation.
     pub fn reserve(
         &mut self,
-
         dimension: usize,
         bytes: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreRuntimeError<D>> {
         self.raw
-            .storage
-            .validate_position(dimension)
-            .map_err(|cause| {
-                crate::retained::record_terminal_cause_with_precedence(
-                    self.raw.failure,
-                    crate::retained::PreparationFailureCode::ledger(),
-                );
-                StoreRuntimeError::Ledger(cause)
-            })?;
-        self.raw
-            .reserve(dimension, bytes)
+            .reserve(self.work_rows, dimension, bytes)
             .map(RetainedStoreReservation::live)
             .map_err(map_execution_error)
     }

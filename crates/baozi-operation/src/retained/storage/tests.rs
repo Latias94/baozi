@@ -11,7 +11,7 @@ fn ledger(limit: u64) -> Ledger<Owner, u8> {
     Ledger::try_new(
         LedgerLimits::new(
             limit,
-            [(0_u8, DimensionPolicy::reservable_bytes(0, 0, limit))].into_iter(),
+            &[(0_u8, DimensionPolicy::reservable_bytes(0, 0, limit))],
         )
         .unwrap(),
     )
@@ -19,7 +19,7 @@ fn ledger(limit: u64) -> Ledger<Owner, u8> {
 }
 
 struct ObserveDrop {
-    probe: LedgerTestProbe<u8>,
+    probe: LedgerTestProbe,
     observed: Arc<AtomicU64>,
     drops: Arc<AtomicU64>,
 }
@@ -174,7 +174,7 @@ fn payload_drop_barrier_keeps_inline_lease_budget_unavailable_until_cleanup_fini
 #[test]
 fn panicking_payload_poisons_its_mutex_and_still_refunds_the_inline_lease() {
     struct PanicOnDrop {
-        probe: LedgerTestProbe<u8>,
+        probe: LedgerTestProbe,
         observed: Arc<Mutex<u64>>,
     }
     impl Drop for PanicOnDrop {

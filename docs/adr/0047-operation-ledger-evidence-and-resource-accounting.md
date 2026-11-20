@@ -110,10 +110,10 @@ owners may outlive execution. Completed canonical fields have no per-field ledge
 retained evidence owners keep only weak attribution edges. There is no shared-work backend,
 persistent quota account or second mutable accounting copy.
 
-A dimension that accounts for both work and storage is split by field. Work limits accompany local
-work; live-byte limits accompany storage. Tightening a mixed policy observes
-and updates both halves in one joint transaction. Work and storage use the same closed row
-positions; no dimension directory or reusable work-layout binding accompanies an action.
+Work limits and counters occupy rows in the domain's logical order. A dimension with a live-byte
+limit also has a slot in the compact storage backing. Reservations capture that slot for later
+release. Tightening a mixed policy updates both rows together. The byte owner and its attribution
+contain no diagnostic labels.
 
 Private dimension rows track attempted/consumed work and current/peak live bytes. Published
 resource summaries retain only the original work-role values and invocation/scratch peaks.
@@ -505,7 +505,7 @@ local cause.
 
 ### Closed Ordinal Dimension Rows
 
-The Import vocabulary contains 43 dimensions with actual current producers. Remove the unused
+The Import vocabulary contains 37 work dimensions, of which 10 also admit live bytes. Remove the unused
 canonical node/primitive/payload mirror rows and speculative archive/compressed/decompressed rows,
 along with their unused parser work classes. Canonical payload limits remain with real Core/output
 admission. The unread `max_include_depth` setting is removed; actual resource recursion uses its
@@ -514,12 +514,11 @@ or imply a guarantee for formats the library does not implement.
 
 Import and Postprocess supply their own closed dimension rows to the same numerical operation.
 `LedgerLimits<D>::new(live_limit, rows)` and
-`with_evidence_byte_limit(live_limit, evidence_limit, rows)` consume an
-`ExactSizeIterator<Item = (D, DimensionPolicy)>` in the owner's ordinal order. Startup neither
-registers nor sorts labels, checks duplicates, or builds a lookup directory. `D` is the actual
-row's diagnostic label. Import uses `ImportDimension`; edits use
-`PostProcessDimension::{Work,ScratchBytes,SceneOutput,OutcomeEvidence}`. Distinct decoded-text,
-line-index and other existing Import budgets remain distinct.
+`with_evidence_byte_limit(live_limit, evidence_limit, rows)` take a borrowed slice of
+`(D, DimensionPolicy)` pairs in the owner's ordinal order. Startup allocates the two final backings
+at their required lengths under the evidence capacity envelope. Each work row owns its diagnostic
+label and any compact byte slot. Import uses `ImportDimension`. Edits use `PostProcessDimension`
+with four work rows and three byte rows. Decoded text and line indexes keep their own Import budgets.
 
 Import and Postprocess install the actual total work ceilings at operation startup. Geometry
 preparation deducts its attempted discovery work before starting the operation. Fresh Scene

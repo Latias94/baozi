@@ -5,7 +5,7 @@ use super::{
     PreparationFailureClass, PreparationFailureCode, StoreExecutionState, checked_action_debt,
     record_terminal_cause_with_precedence,
 };
-use crate::ledger::ExclusiveStorage;
+use crate::ledger::{ExclusiveStorage, WorkEntry, validate_storage_position};
 use std::{cell::Cell, fmt};
 
 #[derive(Debug)]
@@ -134,12 +134,19 @@ impl<'op, O: OperationOwner, D: Copy + fmt::Debug> ExecutionOrdinaryStorage<'op,
     }
     pub(crate) fn reserve(
         &mut self,
-
+        work_rows: &[WorkEntry<D>],
         dimension: usize,
         bytes: u64,
     ) -> Result<LiveReservation<O, D>, ExecutionError<D>> {
+        preserve_ledger(
+            self.failure,
+            validate_storage_position(work_rows, dimension),
+        )?;
         self.checkpoint()?;
-        preserve_ledger(self.failure, self.storage.reserve(dimension, bytes))
+        preserve_ledger(
+            self.failure,
+            self.storage.reserve(work_rows, dimension, bytes),
+        )
     }
 }
 

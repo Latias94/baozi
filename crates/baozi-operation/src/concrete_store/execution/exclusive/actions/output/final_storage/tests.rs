@@ -17,7 +17,7 @@ type RuntimeError = StoreRuntimeError<TestDimension>;
 type BuildError = StoreOutputStorageBuildError<u8, TestDimension>;
 type DropLog = StdArc<Mutex<Vec<(u8, u64)>>>;
 
-fn ledger_probe(execution: &Execution<'_>) -> LedgerTestProbe<TestDimension> {
+fn ledger_probe(execution: &Execution<'_>) -> LedgerTestProbe {
     execution
         .actions
         .context
@@ -66,7 +66,7 @@ fn scratch_vec_with_classification<T>(
 struct Payload {
     tag: u8,
     bytes: Vec<u8>,
-    ledger: LedgerTestProbe<TestDimension>,
+    ledger: LedgerTestProbe,
     drops: DropLog,
 }
 
@@ -131,7 +131,7 @@ fn adopted_scratch_preserves_pointer_and_fits_the_exact_aggregate_limit() {
         let total = backing + SharedOutputStorage::<Vec<f32>>::header_bytes().unwrap();
         let limits = LedgerLimits::new(
             total,
-            [
+            &[
                 (
                     TestDimension::ScratchBytes,
                     DimensionPolicy::reservable_bytes(0, 0, total),
@@ -141,8 +141,7 @@ fn adopted_scratch_preserves_pointer_and_fits_the_exact_aggregate_limit() {
                     DimensionPolicy::reservable_bytes(0, 0, total),
                 ),
                 (TestDimension::Work, DimensionPolicy::counter(1, 1)),
-            ]
-            .into_iter(),
+            ],
         )
         .unwrap();
         let mut operation =
@@ -222,7 +221,7 @@ fn first_inline_field_adopts_backing_at_the_exact_aggregate_limit() {
         let keys = test_keys();
         let limits = LedgerLimits::new(
             4,
-            [
+            &[
                 (
                     TestDimension::ScratchBytes,
                     DimensionPolicy::reservable_bytes(0, 0, 4),
@@ -232,8 +231,7 @@ fn first_inline_field_adopts_backing_at_the_exact_aggregate_limit() {
                     DimensionPolicy::reservable_bytes(0, 0, 4),
                 ),
                 (TestDimension::Work, DimensionPolicy::counter(1, 1)),
-            ]
-            .into_iter(),
+            ],
         )
         .unwrap();
         let mut operation =
@@ -673,7 +671,7 @@ fn incremental_dimension_and_aggregate_limits_accept_exact_and_deny_one_short_be
             let limit = retained_envelope + (if aggregate { 8 } else { 0 }) - u64::from(one_short);
             let limits = LedgerLimits::new(
                 if aggregate { limit } else { u64::MAX },
-                [
+                &[
                     (
                         TestDimension::ScratchBytes,
                         DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
@@ -687,8 +685,7 @@ fn incremental_dimension_and_aggregate_limits_accept_exact_and_deny_one_short_be
                         ),
                     ),
                     (TestDimension::Work, DimensionPolicy::counter(8, 8)),
-                ]
-                .into_iter(),
+                ],
             )
             .unwrap();
             let mut operation =
@@ -1435,7 +1432,7 @@ fn plain_shared_alias_survives_success_and_root_drop_and_is_not_recharged_by_an_
     let keys = test_keys();
     let limits = LedgerLimits::new(
         0,
-        [
+        &[
             (
                 TestDimension::ScratchBytes,
                 DimensionPolicy::reservable_bytes(0, 0, 0),
@@ -1445,8 +1442,7 @@ fn plain_shared_alias_survives_success_and_root_drop_and_is_not_recharged_by_an_
                 DimensionPolicy::reservable_bytes(0, 0, 0),
             ),
             (TestDimension::Work, DimensionPolicy::counter(0, 0)),
-        ]
-        .into_iter(),
+        ],
     )
     .unwrap();
     let mut edit =

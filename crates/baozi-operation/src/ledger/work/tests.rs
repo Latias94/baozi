@@ -8,6 +8,7 @@ fn owner<const N: usize>(policies: [(u8, u64, u64); N]) -> WorkState<u8> {
         policies
             .into_iter()
             .map(|(dimension, attempted_limit, consumed_limit)| WorkEntry {
+                storage_slot: None,
                 dimension,
                 policy: WorkPolicy {
                     attempted_limit,
@@ -79,6 +80,7 @@ fn direct_admission_checks_all_positions_before_mutating_work() {
 fn construction_transfers_existing_rows_and_preserves_capacity() {
     let mut rows = Vec::with_capacity(5);
     rows.push(WorkEntry {
+        storage_slot: None,
         dimension: 37_u8,
         policy: WorkPolicy {
             attempted_limit: 10,
@@ -629,6 +631,7 @@ fn successful_numeric_helpers_never_resolve_diagnostic_keys() {
     );
     assert_eq!(check_effective(dimension, 5, 5, 5), Ok(()));
     let mut row = WorkEntry {
+        storage_slot: None,
         dimension: 37,
         policy: WorkPolicy {
             attempted_limit: 5,
@@ -701,6 +704,7 @@ fn numeric_helper_errors_resolve_their_exact_key_once() {
     );
     assert_eq!(calls.replace(0), 1);
     let mut row = WorkEntry {
+        storage_slot: None,
         dimension: 37,
         policy: WorkPolicy {
             attempted_limit: 1,
@@ -750,6 +754,7 @@ fn numeric_failures_copy_the_actual_row_label_without_comparison_traits() {
         label: &'static str,
     }
     let mut work = WorkState::new(vec![WorkEntry {
+        storage_slot: None,
         dimension: DiagnosticLabel {
             id: 90,
             label: "actual row",
@@ -783,6 +788,7 @@ fn numeric_interfaces_accept_labels_without_debug_equality_or_ordering() {
     #[derive(Clone, Copy)]
     struct OpaqueLabel;
     let mut work = WorkState::new(vec![WorkEntry {
+        storage_slot: None,
         dimension: OpaqueLabel,
         policy: WorkPolicy {
             attempted_limit: 10,

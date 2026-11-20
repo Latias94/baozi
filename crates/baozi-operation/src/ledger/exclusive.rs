@@ -6,13 +6,13 @@ pub(crate) struct ExclusiveWork<'op, D> {
 }
 
 pub(crate) struct ExclusiveStorage<'op, O, D> {
-    pub(super) state: StorageOwner<'op, D>,
+    pub(super) state: StorageOwner<'op>,
     pub(super) operation_live_byte_limit: u64,
-    owner: PhantomData<fn() -> O>,
+    owner: PhantomData<fn() -> (O, D)>,
 }
 
 impl<'op, O, D> ExclusiveStorage<'op, O, D> {
-    pub(super) fn new(state: StorageOwner<'op, D>, operation_live_byte_limit: u64) -> Self {
+    pub(super) fn new(state: StorageOwner<'op>, operation_live_byte_limit: u64) -> Self {
         Self {
             state,
             operation_live_byte_limit,
@@ -29,7 +29,7 @@ impl<'op, O, D> ExclusiveStorage<'op, O, D> {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_shared_probe(&self) -> Option<LedgerTestProbe<D>> {
+    pub(crate) fn test_shared_probe(&self) -> Option<LedgerTestProbe> {
         self.state.shared().map(|state| LedgerTestProbe {
             state: Arc::downgrade(state),
         })
@@ -66,6 +66,10 @@ impl<O: OperationOwner, D: Copy + fmt::Debug> Ledger<O, D> {
 }
 
 impl<D: Copy + fmt::Debug> ExclusiveWork<'_, D> {
+    pub(crate) fn rows(&self) -> &[WorkEntry<D>] {
+        self.work.rows
+    }
+
     pub(crate) fn validate_positions<const N: usize>(
         &self,
         positions: [usize; N],
@@ -106,10 +110,11 @@ impl<D: Copy + fmt::Debug> ExclusiveWork<'_, D> {
         position: usize,
     ) -> Result<DimensionState, LedgerCause<D>> {
         self.validate_positions([position])?;
+        let work_row = &self.work.rows[position];
         let stored = storage.state.read();
         Ok(DimensionState::join(
-            self.work.rows[position].state,
-            stored.view().dimensions[position].state,
+            work_row.state,
+            stored.view().dimension_state(work_row.storage_slot)?,
         ))
     }
     pub(crate) fn tighten_policy<O: OperationOwner>(
@@ -120,13 +125,11 @@ impl<D: Copy + fmt::Debug> ExclusiveWork<'_, D> {
         outstanding: u64,
     ) -> Result<(), LedgerCause<D>> {
         self.validate_positions([position])?;
-        let dimension = self.work.rows[position].dimension;
         let mut storage = storage.state.write();
         Ledger::<O, D>::tighten_policy_in(
             &mut self.work,
             &mut storage.view_mut(),
             position,
-            dimension,
             policy,
             outstanding,
         )
@@ -148,20 +151,15 @@ impl<'op, O: OperationOwner, D: Copy + fmt::Debug> ExclusiveStorage<'op, O, D> {
             reservation,
         )
     }
-    pub(crate) fn validate_position(&self, position: usize) -> Result<(), LedgerCause<D>> {
-        if position < self.state.read().view().dimensions.len() {
-            Ok(())
-        } else {
-            Err(LedgerCause::UnknownPosition { position })
-        }
-    }
     pub(crate) fn reserve(
         &mut self,
+        work_rows: &[WorkEntry<D>],
         position: usize,
         bytes: u64,
     ) -> Result<LiveReservation<O, D>, LedgerCause<D>> {
         Ledger::<O, D>::reserve_selected_core(
             self.state.reborrow(),
+            work_rows,
             self.operation_live_byte_limit,
             position,
             bytes,
@@ -184,12 +182,14 @@ impl<'op, O: OperationOwner, D: Copy + fmt::Debug> ExclusiveStorage<'op, O, D> {
 
     pub(crate) fn merge_retained_into(
         &self,
+        work_rows: &[WorkEntry<D>],
         source: &mut RetainedStorageAttribution,
         root: &mut Option<LiveReservation<O, D>>,
         position: usize,
     ) -> Result<(), LedgerCause<D>> {
         Ledger::<O, D>::merge_retained_core_in(
             self.state.shared().ok_or(LedgerCause::OwnerMismatch)?,
+            work_rows,
             source,
             root,
             position,

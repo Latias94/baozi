@@ -33,26 +33,26 @@ impl StoreResourceUsage {
 }
 
 pub(super) fn resource_usage<D>(
-    state: &LedgerState<D>,
+    state: &LedgerState,
     work: &WorkState<D>,
     work_dimension: usize,
     scratch_dimension: usize,
 ) -> Result<StoreResourceUsage, LedgerCause<D>> {
-    let work = work
-        .rows
+    let rows = &work.rows;
+    let work = rows
         .get(work_dimension)
         .ok_or(LedgerCause::UnknownPosition {
             position: work_dimension,
         })?;
-    let scratch = state
-        .dimensions
+    let scratch = rows
         .get(scratch_dimension)
         .ok_or(LedgerCause::UnknownPosition {
             position: scratch_dimension,
         })?;
+    let scratch = state.view().dimension_state(scratch.storage_slot)?;
     Ok(StoreResourceUsage {
         peak_live_bytes: state.peak_live_bytes,
-        peak_staging_bytes: scratch.state.peak_live_bytes,
+        peak_staging_bytes: scratch.map_or(0, |state| state.peak_live_bytes),
         attempted_work: work.state.attempted,
         consumed_work: work.state.consumed,
     })

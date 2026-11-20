@@ -890,13 +890,12 @@ fn zero_live_storage_plan() -> RuntimePlan {
         limits: LedgerLimits::with_evidence_byte_limit(
             0,
             MAX_BYTES,
-            [
+            &[
                 PostProcessDimension::Work,
                 PostProcessDimension::ScratchBytes,
                 PostProcessDimension::SceneOutput,
                 PostProcessDimension::OutcomeEvidence,
             ]
-            .into_iter()
             .map(|dimension| {
                 let policy = if dimension == PostProcessDimension::Work {
                     DimensionPolicy::counter(MAX_WORK, MAX_WORK)

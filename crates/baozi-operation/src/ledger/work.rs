@@ -4,6 +4,7 @@
 //! only through its joint work/storage transaction.
 //! Numeric errors use the addressed row's diagnostic label; invalid positions have no label.
 
+use super::storage::StorageSlot;
 use super::{CounterClass, DimensionPolicy, LedgerCause};
 
 mod kernel;
@@ -38,10 +39,23 @@ pub(super) struct WorkDimensionState {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct WorkEntry<D> {
-    pub dimension: D,
-    pub policy: WorkPolicy,
-    pub state: WorkDimensionState,
+pub(crate) struct WorkEntry<D> {
+    pub(super) dimension: D,
+    // Only reservable dimensions have an entry in the byte backing.
+    pub(super) storage_slot: Option<StorageSlot>,
+    pub(super) policy: WorkPolicy,
+    pub(super) state: WorkDimensionState,
+}
+
+pub(crate) fn validate_storage_position<D>(
+    rows: &[WorkEntry<D>],
+    position: usize,
+) -> Result<(), LedgerCause<D>> {
+    if position < rows.len() {
+        Ok(())
+    } else {
+        Err(LedgerCause::UnknownPosition { position })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

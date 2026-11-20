@@ -56,7 +56,7 @@ fn execution_plan(
 ) -> (LedgerLimits<Dimension>, StoreExecutionPolicy) {
     let limits = LedgerLimits::new(
         u64::MAX,
-        [
+        &[
             (
                 Dimension::Work,
                 DimensionPolicy::counter(work_limit, work_limit),
@@ -69,8 +69,7 @@ fn execution_plan(
                 Dimension::RetainedBytes,
                 DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, retained_limit),
             ),
-        ]
-        .into_iter(),
+        ],
     )
     .unwrap();
     let policy = StoreExecutionPolicy {

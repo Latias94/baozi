@@ -211,7 +211,7 @@ pub(in crate::canonical_scene::store) fn geometry_fixture_rows<'a>(
 fn limits(work_limit: u64) -> LedgerLimits<Dimension> {
     LedgerLimits::new(
         u64::MAX,
-        [
+        &[
             (
                 Dimension::Work,
                 DimensionPolicy::counter(work_limit, work_limit),
@@ -224,8 +224,7 @@ fn limits(work_limit: u64) -> LedgerLimits<Dimension> {
                 Dimension::Retained,
                 DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
             ),
-        ]
-        .into_iter(),
+        ],
     )
     .unwrap()
 }

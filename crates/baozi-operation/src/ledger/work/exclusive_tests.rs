@@ -11,11 +11,10 @@ fn ledger() -> Ledger<Owner, u8> {
     Ledger::try_new(
         LedgerLimits::new(
             0,
-            [
+            &[
                 (1, DimensionPolicy::counter(8, 8)),
                 (2, DimensionPolicy::counter(8, 8)),
-            ]
-            .into_iter(),
+            ],
         )
         .unwrap(),
     )
@@ -24,6 +23,7 @@ fn ledger() -> Ledger<Owner, u8> {
 
 fn row(dimension: u8, attempted: u64, consumed: u64) -> WorkEntry<u8> {
     WorkEntry {
+        storage_slot: None,
         dimension,
         policy: WorkPolicy {
             attempted_limit: attempted,
@@ -50,6 +50,7 @@ fn diagnostic_work() -> WorkState<DiagnosticLabel> {
     WorkState::new(
         [1, 37, 90]
             .map(|id| WorkEntry {
+                storage_slot: None,
                 dimension: DiagnosticLabel {
                     id,
                     label: "actual row",

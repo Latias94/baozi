@@ -8,7 +8,7 @@ where
     /// Checks terminal obligations without changing the ledger.
     /// Completion repeats these checks under its own storage guard after final callbacks.
     pub(crate) fn check_direct_output(&self) -> Result<(), LedgerCause<D>> {
-        check_direct_output_state(&self.state.read(), &self.work)
+        check_direct_output_state(&self.state.read())
     }
 
     /// Completes the numerical owner after final control and generation reservation.
@@ -18,7 +18,7 @@ where
     /// Published makes a delayed classified release inert under the same storage lock.
     pub(crate) fn finish_direct_output(&mut self) -> Result<(), LedgerCause<D>> {
         let mut state = self.state.write();
-        check_direct_output_state(&state, &self.work)?;
+        check_direct_output_state(&state)?;
         release_retained_output_attributions(&mut state.view_mut());
         state.publication = PublicationState::Published;
         self.work.header.mode = WorkMode::Closed;
@@ -26,11 +26,7 @@ where
     }
 }
 
-fn check_direct_output_state<D: Copy>(
-    state: &LedgerState<D>,
-    work: &WorkState<D>,
-) -> Result<(), LedgerCause<D>> {
-    validate_rows(&work.rows, state.dimensions.len())?;
+fn check_direct_output_state<D>(state: &LedgerState) -> Result<(), LedgerCause<D>> {
     match state.publication {
         PublicationState::Open | PublicationState::Closing => {}
         PublicationState::Published => return Err(LedgerCause::PublicationAlreadyCompleted),
@@ -53,7 +49,7 @@ fn check_direct_output_state<D: Copy>(
             count: temporary_reservations,
         });
     }
-    for entry in &state.dimensions {
+    for entry in &state.rows {
         if entry.state.current_live_bytes != entry.state.retained_output_bytes {
             return Err(LedgerCause::StateShapeMismatch);
         }
@@ -77,11 +73,10 @@ mod tests {
         Ledger::try_new(
             LedgerLimits::new(
                 4096,
-                [
+                &[
                     (BYTES, DimensionPolicy::reservable_bytes(8, 8, 4096)),
                     (WORK, DimensionPolicy::counter(8, 8)),
-                ]
-                .into_iter(),
+                ],
             )
             .unwrap(),
         )
@@ -130,7 +125,7 @@ mod tests {
             ),
             header
         );
-        assert_eq!(state.dimensions[0].state.retained_output_bytes, 7);
+        assert_eq!(state.rows[0].state.retained_output_bytes, 7);
     }
 
     #[test]
@@ -188,7 +183,7 @@ mod tests {
 
         {
             let state = lock(&strong_probe);
-            assert_eq!(state.dimensions.len(), 2);
+            assert_eq!(state.rows.len(), 1);
             assert_eq!(state.current_live_bytes, 7);
             assert_eq!(state.active_reservations, 1);
         }
@@ -196,7 +191,7 @@ mod tests {
         let state = lock(&strong_probe);
         assert_eq!(state.current_live_bytes, 0);
         assert_eq!(state.active_reservations, 0);
-        assert_eq!(state.dimensions[BYTES].state.current_live_bytes, 0);
+        assert_eq!(state.rows[0].state.current_live_bytes, 0);
     }
 
     #[test]
@@ -219,7 +214,7 @@ mod tests {
             LedgerLimits::with_evidence_byte_limit(
                 4096,
                 0,
-                [(WORK, DimensionPolicy::counter(8, 8))].into_iter(),
+                &[(WORK, DimensionPolicy::counter(8, 8))],
             ),
             Err(LedgerLimitsError::Evidence {
                 cause: LedgerEvidenceError::LimitExceeded {
@@ -243,32 +238,6 @@ mod tests {
             assert_eq!(output.as_ref(), &[42; 7]);
             drop(ledger);
             drop(output);
-        }
-    }
-
-    #[test]
-    fn resource_usage_completion_rejects_incomplete_real_rows() {
-        for missing_work in [false, true] {
-            let mut ledger = ledger();
-            if missing_work {
-                ledger.work.rows.pop();
-            } else {
-                ledger.state.write().dimensions.pop();
-            }
-            let before = format!("{:?}", *ledger.state.read());
-            assert_eq!(
-                ledger.check_direct_output(),
-                Err(LedgerCause::StateShapeMismatch)
-            );
-            assert_eq!(
-                ledger.finish_direct_output(),
-                Err(LedgerCause::StateShapeMismatch)
-            );
-            let (_, cause) = ledger
-                .take_terminal_resource_usage(0, BYTES, BYTES)
-                .unwrap();
-            assert_eq!(cause, Some(LedgerCause::StateShapeMismatch));
-            assert_eq!(format!("{:?}", *ledger.state.read()), before);
         }
     }
 }

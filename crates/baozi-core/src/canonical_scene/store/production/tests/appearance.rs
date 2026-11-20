@@ -139,7 +139,7 @@ fn retained_operation(
 ) -> RetainedAppearanceOperation {
     let limits = LedgerLimits::new(
         u64::MAX,
-        [
+        &[
             (
                 RetainedDimension::Work,
                 DimensionPolicy::counter(work, work),
@@ -156,8 +156,7 @@ fn retained_operation(
                 RetainedDimension::Text,
                 DimensionPolicy::counter(text, text),
             ),
-        ]
-        .into_iter(),
+        ],
     )
     .unwrap();
     RetainedAppearanceOperation::try_new(
@@ -213,11 +212,10 @@ fn with_direct_execution<R>(
     let dimension: usize = 0;
     let limits = LedgerLimits::new(
         maximum,
-        [(
+        &[(
             TestDimension::SceneOutput,
             DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, maximum),
-        )]
-        .into_iter(),
+        )],
     )
     .unwrap();
     let policy = StoreExecutionPolicy {

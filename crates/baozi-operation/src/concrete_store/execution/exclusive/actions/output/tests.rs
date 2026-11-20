@@ -78,7 +78,7 @@ fn inline_storage_leaves_the_shared_allocation_failure_armed() {
 fn inline_storage_destroys_payload_before_refund_and_outlives_the_completed_ledger() {
     struct Payload {
         values: Vec<u8>,
-        ledger: LedgerTestProbe<TestDimension>,
+        ledger: LedgerTestProbe,
         observed: Arc<AtomicU64>,
         drops: Arc<AtomicUsize>,
     }
@@ -343,7 +343,7 @@ fn inline_capacity_budget_rejection_does_not_enter_the_builder() {
 #[test]
 fn builder_work_rejection_keeps_the_actual_prefix_and_drops_prepared_before_refund() {
     struct Prepared<'a> {
-        ledger: LedgerTestProbe<TestDimension>,
+        ledger: LedgerTestProbe,
         dropped_at_bytes: &'a Cell<u64>,
     }
     impl Drop for Prepared<'_> {
@@ -749,7 +749,7 @@ fn builder_cancellation_uses_the_invocations_shared_256_cost_credit() {
 fn builder_panics_and_cancellation_keep_prefix_and_drop_payload_before_refund() {
     struct PartialPayload<'a> {
         values: Vec<u8>,
-        ledger: LedgerTestProbe<TestDimension>,
+        ledger: LedgerTestProbe,
         dropped_at: &'a Cell<Option<(usize, u64)>>,
     }
     impl Drop for PartialPayload<'_> {

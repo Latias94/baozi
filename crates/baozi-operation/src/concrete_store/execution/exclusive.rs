@@ -1,7 +1,7 @@
 //! Exclusive numeric execution and host-owned service/action regions over one invocation.
 
 use super::*;
-use crate::ledger::ObservedWork;
+use crate::ledger::{ObservedWork, validate_storage_position};
 use crate::retained::{
     ExclusiveOperationParts, PreparationFailureCode, StoreExecutionState,
     record_terminal_cause_with_precedence,
@@ -231,10 +231,11 @@ impl<
         .map_err(map_execution_error)
     }
 
-    /// Borrows ordinary storage and poll fields, excluding work and progress.
+    /// Borrows ordinary storage, poll fields, and the work-row identities used for reservation.
     pub fn ordinary_storage(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, D> {
         StoreOrdinaryStorage {
             raw: &mut self.parts.ordinary,
+            work_rows: self.parts.work.rows(),
         }
     }
 
@@ -298,6 +299,13 @@ impl<
         )
     }
 
+    fn validate_storage_position(&self, dimension: usize) -> Result<(), StoreRuntimeError<D>> {
+        runtime_ledger(
+            self.parts.ordinary.failure,
+            validate_storage_position(self.parts.work.rows(), dimension),
+        )
+    }
+
     fn reserve_backing(
         &mut self,
 
@@ -307,7 +315,10 @@ impl<
         let failure = self.parts.ordinary.failure;
         let raw = runtime_ledger(
             failure,
-            self.parts.ordinary.storage.reserve(dimension, bytes),
+            self.parts
+                .ordinary
+                .storage
+                .reserve(self.parts.work.rows(), dimension, bytes),
         )?;
         Ok(RetainedStoreReservation::admitted(raw, bytes))
     }
@@ -325,10 +336,7 @@ impl<
             || self.parts.ordinary.poll.recorded_control_cause(),
         )
         .map_err(map_execution_error)?;
-        runtime_ledger(
-            self.parts.ordinary.failure,
-            self.parts.ordinary.storage.validate_position(dimension),
-        )?;
+        self.validate_storage_position(dimension)?;
         self.parts.ordinary.poll.poll().map_err(|cause| {
             record(
                 self.parts.ordinary.failure,
@@ -444,10 +452,7 @@ impl<
     ) -> Result<RetainedStoreReservation<O, D>, StoreRuntimeError<D>> {
         let parts = self.exclusive_parts().map_err(map_execution_error)?;
         let mut context = bind_invocation_context(parts, None);
-        runtime_ledger(
-            context.parts.ordinary.failure,
-            context.parts.ordinary.storage.validate_position(dimension),
-        )?;
+        context.validate_storage_position(dimension)?;
         context.retain_backing(dimension, bytes)
     }
 

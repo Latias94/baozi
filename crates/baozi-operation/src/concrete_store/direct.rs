@@ -201,7 +201,7 @@ where
     }
 
     #[cfg(test)]
-    pub(super) fn test_shared_probe(&self) -> crate::ledger::LedgerTestProbe<D> {
+    pub(super) fn test_shared_probe(&self) -> crate::ledger::LedgerTestProbe {
         self.coordinator
             .as_ref()
             .expect("live direct operation")

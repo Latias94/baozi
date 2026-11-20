@@ -136,14 +136,7 @@ impl<
         dimension: usize,
         bytes: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreRuntimeError<D>> {
-        runtime_ledger(
-            self.context.parts.ordinary.failure,
-            self.context
-                .parts
-                .ordinary
-                .storage
-                .validate_position(dimension),
-        )?;
+        self.validate_dimension(dimension)?;
         self.checkpoint()?;
         let mut reservation = self.context.reserve_backing(dimension, bytes)?;
         if let Err(cause) = runtime_ledger(
@@ -171,14 +164,7 @@ impl<
     }
 
     fn validate_dimension(&self, dimension: usize) -> Result<(), StoreRuntimeError<D>> {
-        runtime_ledger(
-            self.context.parts.ordinary.failure,
-            self.context
-                .parts
-                .ordinary
-                .storage
-                .validate_position(dimension),
-        )
+        self.context.validate_storage_position(dimension)
     }
 
     fn reject_event(&self, cause: StoreRuntimeError<D>) -> StoreRuntimeError<D> {

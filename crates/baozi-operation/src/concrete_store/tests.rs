@@ -65,7 +65,7 @@ pub(super) const fn test_keys() -> TestKeys {
 pub(super) fn direct_limits(work_limit: u64) -> LedgerLimits<TestDimension> {
     LedgerLimits::new(
         u64::MAX,
-        [
+        &[
             (
                 TestDimension::ScratchBytes,
                 DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
@@ -78,8 +78,7 @@ pub(super) fn direct_limits(work_limit: u64) -> LedgerLimits<TestDimension> {
                 TestDimension::Work,
                 DimensionPolicy::counter(work_limit, work_limit),
             ),
-        ]
-        .into_iter(),
+        ],
     )
     .unwrap()
 }

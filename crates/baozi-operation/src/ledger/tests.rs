@@ -10,31 +10,30 @@ enum Dimension {
     Bytes,
     Records,
 }
-const BYTES: usize = 0;
-const RECORDS: usize = 1;
+const RECORDS: usize = 0;
+const BYTES: usize = 1;
 fn limits() -> LedgerLimits<Dimension> {
     LedgerLimits::new(
         16,
-        [
+        &[
+            (Dimension::Records, DimensionPolicy::counter(16, 16)),
             (
                 Dimension::Bytes,
                 DimensionPolicy::reservable_bytes(16, 16, 16),
             ),
-            (Dimension::Records, DimensionPolicy::counter(16, 16)),
-        ]
-        .into_iter(),
+        ],
     )
     .unwrap()
 }
 fn test_ledger(limits: LedgerLimits<Dimension>) -> Ledger<Owner, Dimension> {
     Ledger::try_new(limits).unwrap()
 }
-fn storage_backing<D>(storage: &DynamicStorage<D>) -> (usize, usize, usize) {
+fn storage_backing(storage: &DynamicStorage) -> (usize, usize, usize) {
     let state = storage.read();
     (
-        state.dimensions.as_ptr() as usize,
-        state.dimensions.len(),
-        state.dimensions.capacity(),
+        state.rows.as_ptr() as usize,
+        state.rows.len(),
+        state.rows.capacity(),
     )
 }
 
@@ -59,7 +58,7 @@ fn zero_byte_tokens_admit_one_shared_payload_and_preserve_existing_backing() {
     let mut ledger = test_ledger(limits());
     let before = ledger.state.read().current_administrative_bytes;
     let backing = storage_backing(&ledger.state);
-    let shared_bytes = size_of::<Mutex<Option<LedgerState<Dimension>>>>() as u64;
+    let shared_bytes = size_of::<Mutex<Option<LedgerState>>>() as u64;
     ledger.state.write().evidence_byte_limit = before + shared_bytes - 1;
     assert_eq!(
         ledger.reserve(BYTES, 0).unwrap_err(),
@@ -80,14 +79,9 @@ fn zero_byte_tokens_admit_one_shared_payload_and_preserve_existing_backing() {
     let first = ledger.reserve(BYTES, 0).unwrap();
     assert_eq!(ledger.state.read().active_reservations, 1);
     let second = ledger.reserve(BYTES, 0).unwrap();
-    assert!(Arc::ptr_eq(
-        first.core.owner.as_ref().unwrap(),
-        second.core.owner.as_ref().unwrap()
-    ));
-    assert!(Arc::ptr_eq(
-        ledger.state.shared().unwrap(),
-        first.core.owner.as_ref().unwrap()
-    ));
+    let owner = ledger.state.shared().unwrap();
+    assert!(first.core.attribution.is_owned_by(owner));
+    assert!(second.core.attribution.is_owned_by(owner));
     assert_eq!(storage_backing(&ledger.state), backing);
     assert_eq!(ledger.state.read().current_live_bytes, 0);
     assert_eq!(ledger.state.read().active_reservations, 2);
@@ -168,115 +162,91 @@ fn dimension_policy_tightening_is_monotonic_and_preserves_existing_evidence() {
 }
 
 #[test]
-fn injected_allocator_failure_releases_its_current_evidence_admission() {
-    let _guard = EVIDENCE_ALLOCATION_TEST_LOCK
-        .lock()
-        .expect("allocation test lock");
-    let mut values = Vec::<u64>::new();
-    let mut current = 0;
-    test_set_evidence_allocation_failure(true);
-    let error = try_grow_evidence_vec(
-        &mut values,
-        1,
-        &mut current,
-        1024,
-        LedgerEvidencePurpose::Dimensions,
-    )
-    .expect_err("injected allocation failure");
-    assert!(matches!(
-        error,
-        LedgerEvidenceError::AllocationFailed {
-            purpose: LedgerEvidencePurpose::Dimensions,
-            requested_bytes: 8,
-        }
-    ));
-    assert_eq!(values.capacity(), 0);
-    assert_eq!(current, 0);
+fn startup_reports_allocation_failure_for_each_real_backing() {
+    let _guard = test_evidence_allocation_guard();
+    for (rows, requested_bytes) in [
+        (
+            [(Dimension::Records, DimensionPolicy::counter(0, 0))],
+            size_of::<WorkEntry<Dimension>>() as u64,
+        ),
+        (
+            [(Dimension::Bytes, DimensionPolicy::reservable_bytes(0, 0, 0))],
+            size_of::<StorageEntry>() as u64,
+        ),
+    ] {
+        test_fail_next_evidence_allocation();
+        assert_eq!(
+            LedgerLimits::new(0, &rows).unwrap_err(),
+            LedgerLimitsError::Evidence {
+                cause: LedgerEvidenceError::AllocationFailed {
+                    purpose: LedgerEvidencePurpose::Dimensions,
+                    requested_bytes,
+                },
+            }
+        );
+        assert!(!test_evidence_allocation_failure_is_armed());
+        LedgerLimits::new(0, &rows).expect("fresh startup after allocation failure");
+    }
 }
 
 #[test]
-fn injected_over_envelope_failure_preserves_non_empty_local_vec_and_accounting() {
-    let _guard = EVIDENCE_ALLOCATION_TEST_LOCK
-        .lock()
-        .expect("allocation test lock");
-    let mut values = Vec::with_capacity(2);
-    values.extend([11_u64, 22]);
-    let original_values = values.clone();
-    let original_len = values.len();
-    let original_capacity = values.capacity();
-    let original_bytes = capacity_bytes(&values).expect("test capacity bytes");
-    let mut current = original_bytes;
-
+fn startup_rejects_actual_storage_capacity_outside_the_envelope() {
+    let _guard = test_evidence_allocation_guard();
+    let rows = [(Dimension::Bytes, DimensionPolicy::reservable_bytes(0, 0, 0))];
     test_fail_next_evidence_over_envelope();
-    let error = try_grow_evidence_vec(
-        &mut values,
-        original_capacity.saturating_add(1),
-        &mut current,
-        u64::MAX,
-        LedgerEvidencePurpose::Dimensions,
-    )
-    .expect_err("injected post-allocation envelope violation");
-
     assert!(matches!(
-        error,
-        LedgerEvidenceError::Capacity {
-            purpose: LedgerEvidencePurpose::Dimensions,
-            cause: CapacityPlanError::CapacityEnvelopeViolated { .. },
-        }
+        LedgerLimits::new(0, &rows),
+        Err(LedgerLimitsError::Evidence {
+            cause: LedgerEvidenceError::Capacity {
+                purpose: LedgerEvidencePurpose::Dimensions,
+                cause: CapacityPlanError::CapacityEnvelopeViolated {
+                    desired_capacity: 1,
+                    envelope_capacity: 1,
+                    actual_capacity: 2,
+                    ..
+                },
+            },
+        })
     ));
-    assert_eq!(values, original_values);
-    assert_eq!(values.len(), original_len);
-    assert_eq!(values.capacity(), original_capacity);
-    assert_eq!(current, original_bytes);
+    LedgerLimits::new(0, &rows).expect("fresh startup after over-envelope allocation");
 }
 
 #[test]
-fn replacement_growth_accounts_the_complete_transient_candidate() {
-    let mut values = Vec::with_capacity(2);
-    values.extend([11_u64, 22]);
-    let original_values = values.clone();
-    let original_bytes = capacity_bytes(&values).expect("test capacity bytes");
-    let desired_capacity = values.capacity().saturating_add(1);
-    let replacement_plan =
-        CapacityPlan::for_type::<u64>(0, 0, desired_capacity).expect("replacement capacity plan");
-    let replacement_envelope_bytes = replacement_plan
-        .envelope_delta_bytes()
-        .expect("replacement envelope bytes");
-    let mut current = original_bytes;
-
-    let limit = original_bytes + replacement_envelope_bytes;
-    let error = try_grow_evidence_vec(
-        &mut values,
-        desired_capacity,
-        &mut current,
-        limit - 1,
-        LedgerEvidencePurpose::Dimensions,
-    )
-    .unwrap_err();
+fn startup_admits_only_the_original_work_rows_and_reservable_storage_rows() {
+    let rows = [
+        (10_u8, DimensionPolicy::counter(4, 3)),
+        (20, DimensionPolicy::reservable_bytes(0, 0, 0)),
+        (30, DimensionPolicy::counter(8, 7)),
+    ];
+    let envelope = size_of::<StorageEntry>() as u64 + 4 * size_of::<WorkEntry<u8>>() as u64;
     assert_eq!(
-        error,
-        LedgerEvidenceError::LimitExceeded {
-            purpose: LedgerEvidencePurpose::Dimensions,
-            value: limit,
-            limit: limit - 1,
+        LedgerLimits::with_evidence_byte_limit(0, envelope - 1, &rows).unwrap_err(),
+        LedgerLimitsError::Evidence {
+            cause: LedgerEvidenceError::LimitExceeded {
+                purpose: LedgerEvidencePurpose::Dimensions,
+                value: envelope,
+                limit: envelope - 1,
+            },
         }
     );
-    assert_eq!(values, original_values);
-    assert_eq!(current, original_bytes);
-    try_grow_evidence_vec(
-        &mut values,
-        desired_capacity,
-        &mut current,
-        u64::MAX,
-        LedgerEvidencePurpose::Dimensions,
-    )
-    .expect("replacement growth");
-
-    assert_eq!(values, original_values);
-    assert!(values.capacity() >= desired_capacity);
+    let limits = LedgerLimits::with_evidence_byte_limit(0, envelope, &rows).unwrap();
+    assert_eq!(limits.storage_rows.len(), 1);
+    assert_eq!(limits.storage_rows.capacity(), 1);
+    assert_eq!(limits.storage_rows[0].live_byte_limit, 0);
+    assert_eq!(limits.work_dimensions.len(), 3);
+    assert!((3..=4).contains(&limits.work_dimensions.capacity()));
+    assert_eq!(limits.work_dimensions[0].storage_slot, None);
     assert_eq!(
-        current,
-        capacity_bytes(&values).expect("replacement capacity bytes")
+        limits.work_dimensions[1]
+            .storage_slot
+            .map(StorageSlot::index),
+        Some(0)
+    );
+    assert_eq!(limits.work_dimensions[2].storage_slot, None);
+    assert_eq!(
+        limits.current_administrative_bytes,
+        capacity_bytes(&limits.storage_rows).unwrap()
+            + capacity_bytes(&limits.work_dimensions).unwrap(),
     );
 }
 
@@ -409,7 +379,7 @@ fn reservation_resize_is_atomic_at_both_live_limits_and_keeps_original_owner() {
     let mut reservation = ledger.reserve(BYTES, 8).unwrap();
     let zero = ledger.reserve(BYTES, 0).unwrap();
     let before = ledger.dimension_state(BYTES).unwrap();
-    let original = Arc::clone(reservation.core.owner.as_ref().unwrap());
+    let original = Arc::clone(ledger.state.shared().unwrap());
     assert!(matches!(
         ledger.resize_reservation(&mut reservation, 17),
         Err(LedgerCause::LimitExceeded {
@@ -424,10 +394,7 @@ fn reservation_resize_is_atomic_at_both_live_limits_and_keeps_original_owner() {
     assert_eq!(ledger.state.read().active_reservations, 2);
     ledger.resize_reservation(&mut reservation, 16).unwrap();
     assert_eq!(reservation.bytes(), 16);
-    assert!(Arc::ptr_eq(
-        reservation.core.owner.as_ref().unwrap(),
-        &original
-    ));
+    assert!(reservation.core.attribution.is_owned_by(&original));
     let foreign = test_ledger(limits());
     assert!(matches!(
         foreign.resize_reservation(&mut reservation, 1),
@@ -466,17 +433,16 @@ fn aggregate_limit_rejects_a_second_dimension_without_mutation() {
     let mut ledger = Ledger::<Owner, Dimension>::try_new(
         LedgerLimits::new(
             10,
-            [
-                (
-                    Dimension::Bytes,
-                    DimensionPolicy::reservable_bytes(0, 0, 10),
-                ),
+            &[
                 (
                     Dimension::Records,
                     DimensionPolicy::reservable_bytes(0, 0, 10),
                 ),
-            ]
-            .into_iter(),
+                (
+                    Dimension::Bytes,
+                    DimensionPolicy::reservable_bytes(0, 0, 10),
+                ),
+            ],
         )
         .unwrap(),
     )

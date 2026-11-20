@@ -121,14 +121,7 @@ impl<
         dimension: usize,
         bytes: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreInvocationError<D>> {
-        runtime_ledger(
-            self.context.parts.ordinary.failure,
-            self.context
-                .parts
-                .ordinary
-                .storage
-                .validate_position(dimension),
-        )?;
+        self.context.validate_storage_position(dimension)?;
         self.context.running()?;
         self.context.checkpoint()?;
         self.context.retain_backing(dimension, bytes)

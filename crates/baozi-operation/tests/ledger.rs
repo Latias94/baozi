@@ -59,7 +59,7 @@ fn direct_operation(control: OperationControl<ObserverPhase, Unit>) -> Direct {
         control,
         LedgerLimits::new(
             16_384,
-            [
+            &[
                 (
                     Dimension::AssetBytes,
                     DimensionPolicy::reservable_bytes(0, 0, 16_384),
@@ -69,8 +69,7 @@ fn direct_operation(control: OperationControl<ObserverPhase, Unit>) -> Direct {
                     DimensionPolicy::reservable_bytes(0, 0, 128),
                 ),
                 (Dimension::Records, DimensionPolicy::counter(256, 256)),
-            ]
-            .into_iter(),
+            ],
         )
         .unwrap(),
         StoreExecutionPolicy {

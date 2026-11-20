@@ -57,13 +57,11 @@ impl<O: OperationOwner, D: Copy + fmt::Debug> LedgerView<'_, O, D> {
         upper_bound: DimensionPolicy,
     ) -> Result<(), LedgerCause<D>> {
         self.work.validate_positions([position])?;
-        let dimension = self.work.rows[position].dimension;
         let mut storage = self.storage.state.write();
         Ledger::<O, D>::tighten_policy_in(
             &mut self.work,
             &mut storage.view_mut(),
             position,
-            dimension,
             upper_bound,
             0,
         )
@@ -83,6 +81,6 @@ impl<O: OperationOwner, D: Copy + fmt::Debug> LedgerView<'_, O, D> {
         position: usize,
         bytes: u64,
     ) -> Result<LiveReservation<O, D>, LedgerCause<D>> {
-        self.storage.reserve(position, bytes)
+        self.storage.reserve(self.work.rows, position, bytes)
     }
 }

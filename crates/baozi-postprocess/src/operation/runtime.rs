@@ -135,7 +135,7 @@ pub(crate) fn plan_selected_runtime(
     let limits = match LedgerLimits::with_evidence_byte_limit(
         budgets.storage_bytes,
         budgets.storage_bytes,
-        policies.into_iter(),
+        &policies,
     ) {
         Ok(limits) => limits,
         Err(cause) => return Err(EditInvocationError::limits(cause)),

@@ -214,11 +214,10 @@ fn try_operation_with_evidence_limit(
     let limits = LedgerLimits::with_evidence_byte_limit(
         u64::MAX,
         evidence_limit,
-        [
+        &[
             (0, DimensionPolicy::reservable_bytes(0, 0, u64::MAX)),
             (1, DimensionPolicy::counter(u64::MAX, u64::MAX)),
-        ]
-        .into_iter(),
+        ],
     )
     .map_err(|cause| match cause {
         LedgerLimitsError::Evidence { cause } => cause,

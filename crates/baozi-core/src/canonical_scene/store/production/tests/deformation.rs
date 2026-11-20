@@ -995,11 +995,10 @@ fn with_direct_execution<R>(
     let dimension: usize = 0;
     let limits = LedgerLimits::new(
         maximum,
-        [(
+        &[(
             TestDimension::SceneOutput,
             DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, maximum),
-        )]
-        .into_iter(),
+        )],
     )
     .unwrap();
     let policy = StoreExecutionPolicy {

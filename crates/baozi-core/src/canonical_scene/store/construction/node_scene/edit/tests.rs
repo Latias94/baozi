@@ -272,7 +272,7 @@ pub(super) fn direct_scene_edit_runtime(
     let limits = LedgerLimits::with_evidence_byte_limit(
         8 << 20,
         baozi_operation::DEFAULT_LEDGER_EVIDENCE_BYTE_LIMIT,
-        dimensions.into_iter().map(|dimension| {
+        &dimensions.map(|dimension| {
             let limit = if dimension == TestDimension::Work {
                 work_limit
             } else {

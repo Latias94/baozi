@@ -222,11 +222,13 @@ impl<
             if attribution.bytes() != bytes {
                 return Err(StoreRuntimeError::ConstructionInvariantUnverified);
             }
-            let ordinary = &self.execution.actions.context.parts.ordinary;
-            ordinary.running().map_err(map_execution_error)?;
-            ordinary
+            let parts = &self.execution.actions.context.parts;
+            parts.ordinary.running().map_err(map_execution_error)?;
+            parts
+                .ordinary
                 .storage
                 .merge_retained_into(
+                    parts.work.rows(),
                     attribution,
                     &mut self.reservation,
                     self.execution.policy.retained_dimension,
@@ -247,13 +249,18 @@ impl<
     }
 
     fn resize(&mut self, bytes: u64) -> Result<(), StoreRuntimeError<D>> {
-        let ordinary = &mut self.execution.actions.context.parts.ordinary;
+        let parts = &mut self.execution.actions.context.parts;
+        let ordinary = &mut parts.ordinary;
         let reserved = match self.reservation.as_mut() {
             Some(reservation) => ordinary.storage.resize(reservation, bytes),
             None if bytes == 0 => return Ok(()),
             None => ordinary
                 .storage
-                .reserve(self.execution.policy.retained_dimension, bytes)
+                .reserve(
+                    parts.work.rows(),
+                    self.execution.policy.retained_dimension,
+                    bytes,
+                )
                 .map(|reservation| self.reservation = Some(reservation)),
         };
         let result = runtime_ledger(ordinary.failure, reserved);

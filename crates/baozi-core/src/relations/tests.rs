@@ -71,11 +71,10 @@ fn test_owner() -> DirectStoreOperation<TestOwner, Phase, Unit, Dimension> {
     let dimension: usize = 0;
     let limits = LedgerLimits::new(
         u64::MAX,
-        [(
+        &[(
             Dimension::Storage,
             DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
-        )]
-        .into_iter(),
+        )],
     )
     .unwrap();
     let policy = StoreExecutionPolicy {

@@ -1,11 +1,13 @@
-use crate::{CapacityPlan, CapacityPlanError, OperationOwner, ReplacementCapacityPlan};
+use crate::{CapacityPlanError, OperationOwner};
 use std::fmt;
 use std::marker::PhantomData;
 use std::mem::size_of;
 use std::num::NonZeroU64;
 #[cfg(test)]
+use std::sync::MutexGuard;
+#[cfg(test)]
 use std::sync::Weak;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 mod borrowed;
 mod direct;
@@ -18,10 +20,13 @@ mod storage;
 mod usage;
 mod work;
 pub(crate) use storage::LedgerIdentity;
-use storage::{DynamicStorage, StorageGuard, StorageOwner, StorageView, StorageViewMut};
+use storage::{
+    DynamicStorage, SharedStorage, StorageOwner, StorageSlot, StorageView, StorageViewMut,
+    lock_storage as lock,
+};
 
-pub(crate) use work::{ObservedWork, WorkView};
-use work::{WorkDimensionState, WorkEntry, WorkMode, WorkPolicy, WorkState};
+pub(crate) use work::{ObservedWork, WorkEntry, WorkView, validate_storage_position};
+use work::{WorkDimensionState, WorkMode, WorkPolicy, WorkState};
 
 pub(crate) use reservation::LiveReservation;
 use reservation::ReservationCore;
@@ -254,27 +259,6 @@ impl DimensionPolicy {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct StoragePolicy {
-    live_byte_limit: Option<u64>,
-}
-
-impl StoragePolicy {
-    const fn from_policy(policy: DimensionPolicy) -> Self {
-        Self {
-            live_byte_limit: policy.live_byte_limit,
-        }
-    }
-
-    const fn with_work(self, work: WorkPolicy) -> DimensionPolicy {
-        DimensionPolicy {
-            attempted_limit: work.attempted_limit,
-            consumed_limit: work.consumed_limit,
-            live_byte_limit: self.live_byte_limit,
-        }
-    }
-}
-
 /// A failure while freezing central ledger policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -315,16 +299,15 @@ impl<D: fmt::Debug + 'static> std::error::Error for LedgerLimitsError<D> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct DimensionEntry<D> {
-    dimension: D,
-    policy: StoragePolicy,
+struct StorageEntry {
+    live_byte_limit: u64,
     state: StorageDimensionState,
 }
 
 /// Frozen aggregate limits for one ledger instance.
 #[derive(Debug, PartialEq, Eq)]
 pub struct LedgerLimits<D> {
-    dimensions: Vec<DimensionEntry<D>>,
+    storage_rows: Vec<StorageEntry>,
     work_dimensions: Vec<WorkEntry<D>>,
     operation_live_byte_limit: u64,
     evidence_byte_limit: u64,
@@ -349,7 +332,7 @@ impl<D: Copy> LedgerLimits<D> {
     /// Builds the closed owner's rows in its ordinal order without a key directory.
     pub fn new(
         operation_live_byte_limit: u64,
-        dimensions: impl ExactSizeIterator<Item = (D, DimensionPolicy)>,
+        dimensions: &[(D, DimensionPolicy)],
     ) -> Result<Self, LedgerLimitsError<D>> {
         Self::with_evidence_byte_limit(
             operation_live_byte_limit,
@@ -362,42 +345,44 @@ impl<D: Copy> LedgerLimits<D> {
     pub fn with_evidence_byte_limit(
         operation_live_byte_limit: u64,
         evidence_byte_limit: u64,
-        dimensions: impl ExactSizeIterator<Item = (D, DimensionPolicy)>,
+        dimensions: &[(D, DimensionPolicy)],
     ) -> Result<Self, LedgerLimitsError<D>> {
-        let count = dimensions.len();
-        let mut frozen = Vec::new();
-        let mut work_dimensions = Vec::new();
+        let storage_count = dimensions
+            .iter()
+            .filter(|(_, policy)| policy.live_byte_limit.is_some())
+            .count();
         let mut current_administrative_bytes = 0;
-        // The same owned rows become the ledger. No immutable policy copy is constructed.
-        macro_rules! admit {
-            ($rows:expr) => {
-                try_grow_evidence_vec(
-                    $rows,
-                    count,
-                    &mut current_administrative_bytes,
-                    evidence_byte_limit,
-                    LedgerEvidencePurpose::Dimensions,
-                )
-                .map_err(|cause| LedgerLimitsError::Evidence { cause })?
-            };
-        }
-        admit!(&mut frozen);
-        admit!(&mut work_dimensions);
-        for (dimension, policy) in dimensions {
+        let mut storage_rows = evidence::try_allocate_dimension_rows(
+            storage_count,
+            &mut current_administrative_bytes,
+            evidence_byte_limit,
+        )
+        .map_err(|cause| LedgerLimitsError::Evidence { cause })?;
+        let mut work_dimensions = evidence::try_allocate_dimension_rows(
+            dimensions.len(),
+            &mut current_administrative_bytes,
+            evidence_byte_limit,
+        )
+        .map_err(|cause| LedgerLimitsError::Evidence { cause })?;
+        for &(dimension, policy) in dimensions {
             validate_dimension_policy(dimension, policy)?;
-            frozen.push(DimensionEntry {
-                dimension,
-                policy: StoragePolicy::from_policy(policy),
-                state: StorageDimensionState::default(),
+            let storage_slot = policy.live_byte_limit.map(|live_byte_limit| {
+                let slot = StorageSlot::from_index(storage_rows.len());
+                storage_rows.push(StorageEntry {
+                    live_byte_limit,
+                    state: StorageDimensionState::default(),
+                });
+                slot
             });
             work_dimensions.push(WorkEntry {
                 dimension,
+                storage_slot,
                 policy: WorkPolicy::from(policy),
                 state: WorkDimensionState::default(),
             });
         }
         Ok(Self {
-            dimensions: frozen,
+            storage_rows,
             work_dimensions,
             operation_live_byte_limit,
             evidence_byte_limit,
@@ -406,11 +391,7 @@ impl<D: Copy> LedgerLimits<D> {
     }
 
     pub(crate) fn validate_position(&self, position: usize) -> Result<(), LedgerCause<D>> {
-        if position < self.dimensions.len() {
-            Ok(())
-        } else {
-            Err(LedgerCause::UnknownPosition { position })
-        }
+        validate_storage_position(&self.work_dimensions, position)
     }
 }
 
@@ -563,7 +544,8 @@ impl DimensionState {
         self.peak_live_bytes
     }
 
-    const fn join(work: WorkDimensionState, storage: StorageDimensionState) -> Self {
+    fn join(work: WorkDimensionState, storage: Option<StorageDimensionState>) -> Self {
+        let storage = storage.unwrap_or_default();
         Self {
             attempted: work.attempted,
             consumed: work.consumed,
@@ -575,8 +557,8 @@ impl DimensionState {
 }
 
 #[derive(Debug)]
-pub(crate) struct LedgerState<D> {
-    dimensions: Vec<DimensionEntry<D>>,
+pub(crate) struct LedgerState {
+    rows: Vec<StorageEntry>,
     header: LedgerHeader,
 }
 
@@ -593,9 +575,8 @@ pub(crate) struct LedgerHeader {
 }
 
 #[derive(Clone, Copy)]
-struct ReservationProjection<D> {
-    dimension: D,
-    dimension_position: usize,
+struct ReservationProjection {
+    storage_slot: StorageSlot,
     dimension_live: u64,
     operation_live: u64,
     active_reservations: u64,
@@ -612,19 +593,19 @@ enum PublicationState {
 pub(crate) struct Ledger<O, D> {
     identity: LedgerIdentity,
     work: WorkState<D>,
-    state: DynamicStorage<D>,
+    state: DynamicStorage,
     operation_live_byte_limit: u64,
     operation_owner: PhantomData<fn() -> O>,
 }
 
 /// Test-only scalar observation of one ledger's live reservation state.
 #[cfg(test)]
-pub(crate) struct LedgerTestProbe<D> {
-    state: Weak<Mutex<Option<LedgerState<D>>>>,
+pub(crate) struct LedgerTestProbe {
+    state: Weak<Mutex<Option<LedgerState>>>,
 }
 
 #[cfg(test)]
-impl<D> LedgerTestProbe<D> {
+impl LedgerTestProbe {
     pub(crate) fn is_available(&self) -> bool {
         self.state.strong_count() != 0
     }
@@ -660,7 +641,7 @@ where
     /// Consumes the closed owner's actual rows, with no registration or phase attribution.
     pub(crate) fn try_new(limits: LedgerLimits<D>) -> Result<Self, LedgerCause<D>> {
         let LedgerLimits {
-            dimensions,
+            storage_rows,
             work_dimensions,
             operation_live_byte_limit,
             evidence_byte_limit,
@@ -671,7 +652,7 @@ where
             identity,
             work: WorkState::new(work_dimensions),
             state: DynamicStorage::Inline(Some(LedgerState {
-                dimensions,
+                rows: storage_rows,
                 header: LedgerHeader {
                     current_live_bytes: 0,
                     peak_live_bytes: 0,
@@ -689,7 +670,7 @@ where
     }
 
     #[cfg(test)]
-    pub(crate) fn test_shared_probe(&self) -> LedgerTestProbe<D> {
+    pub(crate) fn test_shared_probe(&self) -> LedgerTestProbe {
         LedgerTestProbe {
             state: Arc::downgrade(
                 self.state
@@ -722,9 +703,8 @@ where
 
     fn tighten_policy_in(
         work: &mut work::WorkView<'_, D>,
-        storage: &mut StorageViewMut<'_, D>,
+        storage: &mut StorageViewMut<'_>,
         position: usize,
-        dimension: D,
         upper_bound: DimensionPolicy,
         outstanding: u64,
     ) -> Result<(), LedgerCause<D>> {
@@ -733,26 +713,37 @@ where
             return Err(LedgerCause::PublicationAlreadyCompleted);
         }
         let work_row = &mut work.rows[position];
-        let storage_row = &mut storage.dimensions[position];
-        let policy = storage_row
-            .policy
-            .with_work(work_row.policy)
+        let dimension = work_row.dimension;
+        let mut storage_row = work_row
+            .storage_slot
+            .map(|slot| {
+                storage
+                    .rows
+                    .get_mut(slot.index())
+                    .ok_or(LedgerCause::StateShapeMismatch)
+            })
+            .transpose()?;
+        let current = DimensionPolicy {
+            attempted_limit: work_row.policy.attempted_limit,
+            consumed_limit: work_row.policy.consumed_limit,
+            live_byte_limit: storage_row.as_ref().map(|row| row.live_byte_limit),
+        };
+        let policy = current
             .tighten_with(upper_bound)
             .ok_or(LedgerCause::DimensionPolicyShapeMismatch { dimension })?;
-        work_row.policy = WorkPolicy {
-            attempted_limit: policy.attempted_limit,
-            consumed_limit: policy.consumed_limit,
-        };
-        storage_row.policy = StoragePolicy::from_policy(policy);
+        work_row.policy = WorkPolicy::from(policy);
+        if let (Some(row), Some(limit)) = (&mut storage_row, policy.live_byte_limit) {
+            row.live_byte_limit = limit;
+        }
         work::validate_work_state(dimension, work_row.policy, work_row.state, outstanding)?;
-        if let Some(limit) = policy.live_byte_limit
-            && storage_row.state.current_live_bytes > limit
+        if let Some(row) = storage_row
+            && row.state.current_live_bytes > row.live_byte_limit
         {
             return Err(LedgerCause::LimitExceeded {
                 class: CounterClass::Live,
                 dimension,
-                value: storage_row.state.current_live_bytes,
-                limit,
+                value: row.state.current_live_bytes,
+                limit: row.live_byte_limit,
             });
         }
         Ok(())
@@ -776,67 +767,64 @@ where
     }
 
     fn reserve_selected_core(
-        mut storage: StorageOwner<'_, D>,
+        mut storage: StorageOwner<'_>,
+        work_rows: &[WorkEntry<D>],
         operation_live_byte_limit: u64,
         position: usize,
         bytes: u64,
     ) -> Result<ReservationCore<O, D>, LedgerCause<D>> {
-        if storage.shared().is_none() {
+        let work_row = work_rows
+            .get(position)
+            .ok_or(LedgerCause::UnknownPosition { position })?;
+        let (shared, projection) = if storage.shared().is_none() {
             let projection = Self::project_reservation_in(
                 operation_live_byte_limit,
                 &storage.read().view(),
-                position,
+                work_row,
                 bytes,
             )?;
             let shared = storage
                 .ensure_shared()
                 .map_err(|cause| LedgerCause::Evidence { cause })?;
             Self::apply_reservation(&mut lock(shared).view_mut(), &projection);
-            Ok(ReservationCore::new(
-                Arc::clone(shared),
-                projection.dimension,
-                position,
-                bytes,
-            ))
+            (shared, projection)
         } else {
             let shared = storage.shared().expect("selected shared storage");
             let mut state = lock(shared);
             let projection = Self::project_reservation_in(
                 operation_live_byte_limit,
                 &state.view(),
-                position,
+                work_row,
                 bytes,
             )?;
             Self::apply_reservation(&mut state.view_mut(), &projection);
-            drop(state);
-            Ok(ReservationCore::new(
-                Arc::clone(shared),
-                projection.dimension,
-                position,
-                bytes,
-            ))
-        }
+            (shared, projection)
+        };
+        Ok(ReservationCore::new(
+            Arc::clone(shared),
+            work_row.dimension,
+            position,
+            projection.storage_slot,
+            bytes,
+        ))
     }
 
     fn project_reservation_in(
         operation_live_byte_limit: u64,
-        state: &StorageView<'_, D>,
-        dimension_position: usize,
+        state: &StorageView<'_>,
+        work_row: &WorkEntry<D>,
         bytes: u64,
-    ) -> Result<ReservationProjection<D>, LedgerCause<D>> {
-        let entry =
-            state
-                .dimensions
-                .get(dimension_position)
-                .ok_or(LedgerCause::UnknownPosition {
-                    position: dimension_position,
-                })?;
+    ) -> Result<ReservationProjection, LedgerCause<D>> {
         Self::ensure_open_header(state.header)?;
-        let dimension = entry.dimension;
-        let limit = entry
-            .policy
-            .live_byte_limit
+        let dimension = work_row.dimension;
+        let storage_slot = work_row
+            .storage_slot
             .ok_or(LedgerCause::DimensionNotReservable { dimension })?;
+        let entry = state
+            .rows
+            .get(storage_slot.index())
+            .ok_or(LedgerCause::StateShapeMismatch)?;
+        let limit = entry.live_byte_limit;
         let overflow = || LedgerCause::ArithmeticOverflow {
             class: CounterClass::Live,
             dimension,
@@ -871,16 +859,15 @@ where
             .checked_add(1)
             .ok_or_else(overflow)?;
         Ok(ReservationProjection {
-            dimension,
-            dimension_position,
+            storage_slot,
             dimension_live,
             operation_live,
             active_reservations,
         })
     }
 
-    fn apply_reservation(state: &mut StorageViewMut<'_, D>, projection: &ReservationProjection<D>) {
-        let row = &mut state.dimensions[projection.dimension_position].state;
+    fn apply_reservation(state: &mut StorageViewMut<'_>, projection: &ReservationProjection) {
+        let row = &mut state.rows[projection.storage_slot.index()].state;
         row.current_live_bytes = projection.dimension_live;
         row.peak_live_bytes = row.peak_live_bytes.max(projection.dimension_live);
         state.current_live_bytes = projection.operation_live;
@@ -904,26 +891,24 @@ where
     }
 
     fn resize_core_in(
-        storage: &Arc<Mutex<Option<LedgerState<D>>>>,
+        storage: &SharedStorage,
         operation_live_byte_limit: u64,
         reservation: &mut ReservationCore<O, D>,
         bytes: u64,
     ) -> Result<(), LedgerCause<D>> {
         let mut state = lock(storage);
         Self::ensure_open_header(&state.header)?;
+        let dimension = reservation.dimension;
+        let reservation = &mut reservation.attribution;
         if bytes == reservation.bytes {
             return Ok(());
         }
-        let dimension = reservation.dimension;
-        let position = reservation.dimension_position;
+        let index = reservation.storage_slot.index();
         let row = state
-            .dimensions
-            .get(position)
+            .rows
+            .get(index)
             .ok_or(LedgerCause::StateShapeMismatch)?;
-        let limit = row
-            .policy
-            .live_byte_limit
-            .ok_or(LedgerCause::DimensionNotReservable { dimension })?;
+        let limit = row.live_byte_limit;
         let project = |current: u64| {
             current
                 .checked_sub(reservation.bytes)
@@ -961,9 +946,9 @@ where
         };
         if let Some((operation, dimension)) = retained {
             state.retained_output_bytes = operation;
-            state.dimensions[position].state.retained_output_bytes = dimension;
+            state.rows[index].state.retained_output_bytes = dimension;
         }
-        let row = &mut state.dimensions[position].state;
+        let row = &mut state.rows[index].state;
         row.current_live_bytes = dimension_live;
         row.peak_live_bytes = row.peak_live_bytes.max(dimension_live);
         state.current_live_bytes = operation_live;
@@ -973,14 +958,15 @@ where
     }
 
     fn merge_retained_core_in(
-        storage: &Arc<Mutex<Option<LedgerState<D>>>>,
+        storage: &SharedStorage,
+        work_rows: &[WorkEntry<D>],
         source: &mut RetainedStorageAttribution,
         destination: &mut Option<LiveReservation<O, D>>,
         position: usize,
     ) -> Result<(), LedgerCause<D>> {
         let mut state = lock(storage);
         Self::ensure_open_header(&state.header)?;
-        let root = destination.as_ref().map(|root| &root.core);
+        let root = destination.as_ref().map(|root| &root.core.attribution);
         if !source.is_owned_by(storage) || root.is_some_and(|root| !root.is_owned_by(storage)) {
             return Err(LedgerCause::OwnerMismatch);
         }
@@ -988,22 +974,27 @@ where
             return Err(LedgerCause::InactiveReservation);
         }
         let position = root.map_or(position, |root| root.dimension_position);
-        if source.dimension_position == position {
+        if source.is_at(position) {
             return Err(LedgerCause::StateShapeMismatch);
         }
+        let source_index = source.storage_slot.index();
         let source_row = state
-            .dimensions
-            .get(source.dimension_position)
+            .rows
+            .get(source_index)
             .ok_or(LedgerCause::StateShapeMismatch)?;
-        let root_row = state
-            .dimensions
+        let work_row = work_rows
             .get(position)
             .ok_or(LedgerCause::StateShapeMismatch)?;
-        let dimension = root_row.dimension;
-        let limit = root_row
-            .policy
-            .live_byte_limit
+        let dimension = work_row.dimension;
+        let root_slot = work_row
+            .storage_slot
             .ok_or(LedgerCause::DimensionNotReservable { dimension })?;
+        let root_index = root_slot.index();
+        let root_row = state
+            .rows
+            .get(root_index)
+            .ok_or(LedgerCause::StateShapeMismatch)?;
+        let limit = root_row.live_byte_limit;
         let overflow = || LedgerCause::ArithmeticOverflow {
             class: CounterClass::Live,
             dimension,
@@ -1064,10 +1055,10 @@ where
             .ok_or(LedgerCause::StateShapeMismatch)?;
 
         // Move attribution only: the backing remains live under the same aggregate charge.
-        let source_row = &mut state.dimensions[source.dimension_position].state;
+        let source_row = &mut state.rows[source_index].state;
         source_row.current_live_bytes = source_live;
         source_row.retained_output_bytes = source_retained_bytes;
-        let root_row = &mut state.dimensions[position].state;
+        let root_row = &mut state.rows[root_index].state;
         root_row.current_live_bytes = root_live;
         root_row.peak_live_bytes = root_row.peak_live_bytes.max(root_live);
         root_row.retained_output_bytes = root_retained_bytes;
@@ -1075,10 +1066,16 @@ where
         state.retained_output_bytes = retained_bytes;
         state.retained_output_reservations = retained_reservations;
         match destination {
-            Some(root) => root.core.bytes = root_bytes,
+            Some(root) => root.core.attribution.bytes = root_bytes,
             None => {
                 *destination = Some(LiveReservation {
-                    core: ReservationCore::new(Arc::clone(storage), dimension, position, bytes),
+                    core: ReservationCore::new(
+                        Arc::clone(storage),
+                        dimension,
+                        position,
+                        root_slot,
+                        bytes,
+                    ),
                 });
             }
         }
@@ -1086,13 +1083,13 @@ where
         Ok(())
     }
 
-    fn administrative_bytes(&self, storage: &LedgerState<D>, progress_bytes: u64) -> Option<u64> {
+    fn administrative_bytes(&self, storage: &LedgerState, progress_bytes: u64) -> Option<u64> {
         let buffers = [
             capacity_bytes(&self.work.rows).ok()?,
-            capacity_bytes(&storage.dimensions).ok()?,
+            capacity_bytes(&storage.rows).ok()?,
             progress_bytes,
             if self.state.shared().is_some() {
-                u64::try_from(size_of::<Mutex<Option<LedgerState<D>>>>()).ok()?
+                u64::try_from(size_of::<Mutex<Option<LedgerState>>>()).ok()?
             } else {
                 0
             },
@@ -1117,11 +1114,8 @@ where
             .get(position)
             .ok_or(LedgerCause::UnknownPosition { position })?;
         let storage = self.state.read();
-        let stored = storage
-            .dimensions
-            .get(position)
-            .ok_or(LedgerCause::StateShapeMismatch)?;
-        Ok(DimensionState::join(work.state, stored.state))
+        let stored = storage.view().dimension_state(work.storage_slot)?;
+        Ok(DimensionState::join(work.state, stored))
     }
 
     pub(crate) fn take_terminal_resource_usage(
@@ -1131,12 +1125,9 @@ where
         scratch_dimension: usize,
     ) -> Result<(StoreResourceUsage, Option<LedgerCause<D>>), LedgerCause<D>> {
         let storage = self.state.read();
-        let cause = validate_rows(&self.work.rows, storage.dimensions.len())
-            .err()
-            .or_else(|| {
-                (storage.current_live_bytes != 0).then_some(LedgerCause::LiveReservationsRemain {
-                    bytes: storage.current_live_bytes,
-                })
+        let cause = (storage.current_live_bytes != 0)
+            .then_some(LedgerCause::LiveReservationsRemain {
+                bytes: storage.current_live_bytes,
             })
             .or_else(|| {
                 (storage.active_reservations != 0).then_some(
@@ -1164,163 +1155,18 @@ where
     }
 
     fn check_reservation_in(
-        storage: &Arc<Mutex<Option<LedgerState<D>>>>,
+        storage: &SharedStorage,
         reservation: &LiveReservation<O, D>,
     ) -> Result<(), LedgerCause<D>> {
-        if !reservation.core.is_owned_by(storage) {
+        let attribution = &reservation.core.attribution;
+        if !attribution.is_owned_by(storage) {
             return Err(LedgerCause::OwnerMismatch);
         }
-        if !reservation.core.active {
+        if !attribution.active {
             return Err(LedgerCause::InactiveReservation);
         }
         Ok(())
     }
-}
-
-fn lock<D>(state: &Arc<Mutex<Option<LedgerState<D>>>>) -> StorageGuard<'_, D> {
-    storage::lock_storage(state)
-}
-
-fn release_positioned_locked<D>(state: &mut LedgerState<D>, dimension_position: usize, bytes: u64) {
-    state.active_reservations = state.active_reservations.saturating_sub(1);
-    state.current_live_bytes = state.current_live_bytes.saturating_sub(bytes);
-    if let Some(entry) = state.dimensions.get_mut(dimension_position) {
-        entry.state.current_live_bytes = entry.state.current_live_bytes.saturating_sub(bytes);
-    }
-}
-
-fn validate_rows<D>(rows: &[WorkEntry<D>], dimensions: usize) -> Result<(), LedgerCause<D>> {
-    if rows.len() != dimensions {
-        return Err(LedgerCause::StateShapeMismatch);
-    }
-    Ok(())
-}
-
-fn try_grow_evidence_vec<T>(
-    values: &mut Vec<T>,
-    desired_capacity: usize,
-    current_administrative_bytes: &mut u64,
-    evidence_byte_limit: u64,
-    purpose: LedgerEvidencePurpose,
-) -> Result<(), LedgerEvidenceError> {
-    let original_len = values.len();
-    let original_capacity = values.capacity();
-    let original_current = *current_administrative_bytes;
-    let source_plan =
-        CapacityPlan::for_type::<T>(original_len, original_capacity, desired_capacity)
-            .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
-    source_plan
-        .verify_preflight(original_len, original_capacity)
-        .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
-
-    // Existing spare capacity already satisfies the request. Keep the original owner untouched;
-    // in particular, do not enter the allocator or change any accounting state.
-    if source_plan.desired_capacity() <= original_capacity {
-        source_plan
-            .finish(original_len, original_capacity)
-            .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
-        return Ok(());
-    }
-
-    // A replacement backing is live alongside the old backing until the owner swap completes.
-    // Admit the complete candidate envelope, not merely the eventual capacity delta, so a failed
-    // allocation cannot create an uncharged transient peak.
-    let original_bytes =
-        capacity_bytes(values).map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
-    let current_without_original =
-        original_current
-            .checked_sub(original_bytes)
-            .ok_or(LedgerEvidenceError::Capacity {
-                purpose,
-                cause: CapacityPlanError::CapacityOverflow,
-            })?;
-    let replacement_plan = ReplacementCapacityPlan::for_type::<T>(
-        original_len,
-        original_capacity,
-        source_plan.desired_capacity(),
-    )
-    .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
-    replacement_plan
-        .verify_source(original_len, original_capacity)
-        .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
-    let candidate_plan = replacement_plan.candidate();
-    candidate_plan
-        .verify_preflight(0, 0)
-        .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
-    let replacement_envelope_bytes = replacement_plan
-        .candidate_envelope_bytes()
-        .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
-    let admitted = original_current
-        .checked_add(replacement_envelope_bytes)
-        .ok_or(LedgerEvidenceError::Capacity {
-            purpose,
-            cause: CapacityPlanError::CapacityOverflow,
-        })?;
-    if admitted > evidence_byte_limit {
-        return Err(LedgerEvidenceError::LimitExceeded {
-            purpose,
-            value: admitted,
-            limit: evidence_byte_limit,
-        });
-    }
-    let final_current_upper_bound = current_without_original
-        .checked_add(replacement_envelope_bytes)
-        .ok_or(LedgerEvidenceError::Capacity {
-            purpose,
-            cause: CapacityPlanError::CapacityOverflow,
-        })?;
-
-    *current_administrative_bytes = admitted;
-
-    let mut replacement = Vec::new();
-    #[cfg(test)]
-    if test_take_evidence_allocation_failure() {
-        drop(replacement);
-        *current_administrative_bytes = original_current;
-        return Err(LedgerEvidenceError::AllocationFailed {
-            purpose,
-            requested_bytes: replacement_envelope_bytes,
-        });
-    }
-    if replacement
-        .try_reserve_exact(candidate_plan.allocator_additional())
-        .is_err()
-    {
-        drop(replacement);
-        *current_administrative_bytes = original_current;
-        return Err(LedgerEvidenceError::AllocationFailed {
-            purpose,
-            requested_bytes: replacement_envelope_bytes,
-        });
-    }
-
-    #[cfg(test)]
-    let observed_capacity = if test_take_evidence_over_envelope_failure() {
-        candidate_plan.envelope_capacity().saturating_add(1)
-    } else {
-        replacement.capacity()
-    };
-    #[cfg(not(test))]
-    let observed_capacity = replacement.capacity();
-    let actual_bytes = match candidate_plan.finish(0, observed_capacity) {
-        Ok(bytes) => bytes,
-        Err(cause) => {
-            drop(replacement);
-            *current_administrative_bytes = original_current;
-            return Err(LedgerEvidenceError::Capacity { purpose, cause });
-        }
-    };
-    debug_assert!(actual_bytes <= replacement_envelope_bytes);
-    let unused_envelope_bytes = replacement_envelope_bytes - actual_bytes;
-    let final_current = final_current_upper_bound - unused_envelope_bytes;
-
-    // `replacement` has been fully admitted and qualified. Moving elements and swapping owners
-    // are allocation-free; dropping the old backing happens before any accounting is reduced.
-    replacement.append(values);
-    std::mem::swap(values, &mut replacement);
-    drop(replacement);
-    *current_administrative_bytes = final_current;
-    Ok(())
 }
 
 pub(crate) fn capacity_bytes<T>(values: &Vec<T>) -> Result<u64, CapacityPlanError> {
@@ -1338,10 +1184,10 @@ fn release_evidence(state: &mut LedgerHeader, bytes: u64) {
 /// Retires output attribution after admissions have closed; real storage stays in its actual
 /// allocation owners. Classification is accumulated in the existing dimension rows,
 /// so terminal storage grows with neither dependency count nor path count.
-fn release_retained_output_attributions<D>(state: &mut StorageViewMut<'_, D>) {
+fn release_retained_output_attributions(state: &mut StorageViewMut<'_>) {
     state.current_live_bytes -= state.retained_output_bytes;
     state.active_reservations -= state.retained_output_reservations;
-    for entry in state.dimensions.iter_mut() {
+    for entry in state.rows.iter_mut() {
         entry.state.current_live_bytes -= entry.state.retained_output_bytes;
         entry.state.retained_output_bytes = 0;
     }

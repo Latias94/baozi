@@ -10,6 +10,7 @@ enum TestDimension {
     ScratchBytes,
     RetainedBytes,
     Work,
+    SemanticBytes,
 }
 
 type TestOperation = DirectStoreOperation<TestOwner, TestProgress, TestUnit, TestDimension>;
@@ -29,7 +30,7 @@ fn try_operation(
 }
 
 fn limits(retained_byte_limit: u64) -> LedgerLimits<TestDimension> {
-    LedgerLimits::new(4096, dimensions(retained_byte_limit).into_iter()).unwrap()
+    LedgerLimits::new(4096, &dimensions(retained_byte_limit)).unwrap()
 }
 
 fn dimensions(retained_byte_limit: u64) -> [(TestDimension, DimensionPolicy); 3] {
@@ -52,12 +53,8 @@ fn operation_with_byte_limit(
 ) -> TestOperation {
     TestOperation::try_new(
         control,
-        LedgerLimits::with_evidence_byte_limit(
-            operation_byte_limit,
-            4096,
-            dimensions(4096).into_iter(),
-        )
-        .unwrap(),
+        LedgerLimits::with_evidence_byte_limit(operation_byte_limit, 4096, &dimensions(4096))
+            .unwrap(),
         policy(),
     )
     .unwrap()
@@ -725,7 +722,11 @@ fn consuming_failure_keeps_raw_scratch_attribution_until_release() {
         };
         let scratch = {
             let mut parts = owner.exclusive_parts().unwrap();
-            parts.ordinary.storage.reserve(bytes, 7).unwrap()
+            parts
+                .ordinary
+                .storage
+                .reserve(parts.work.rows(), bytes, 7)
+                .unwrap()
         };
         let probe = owner.test_shared_probe();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -767,33 +768,41 @@ fn startup_and_no_output_completion_need_no_resource_byte_budget() {
 
 #[test]
 fn zero_backing_inline_output_uses_no_storage_admission_or_shared_ledger() {
-    let probe = operation_with_byte_limit(OperationControl::default(), 0);
-    let evidence = probe
-        .coordinator
-        .as_ref()
-        .unwrap()
-        .known_administrative_bytes()
-        .unwrap();
-    drop(probe);
     for counter_only in [false, true] {
-        let mut rows = dimensions(0);
+        // Power-of-two row counts let the construction envelope equal the retained bytes.
+        let [scratch, retained, work] = dimensions(0);
+        let mut rows = [
+            scratch,
+            retained,
+            work,
+            (TestDimension::SemanticBytes, DimensionPolicy::counter(0, 0)),
+        ];
         if counter_only {
             rows[1].1 = DimensionPolicy::counter(0, 0);
         }
-        let mut operation = TestOperation::try_new(
+        let policy = StoreExecutionPolicy {
+            semantic_bytes_dimension: Some(TestDimension::SemanticBytes as usize),
+            ..policy()
+        };
+        let probe = TestOperation::try_new(
             OperationControl::default(),
-            LedgerLimits::with_evidence_byte_limit(0, evidence, rows.into_iter()).unwrap(),
-            policy(),
+            LedgerLimits::new(0, &rows).unwrap(),
+            policy,
         )
         .unwrap();
-        assert_eq!(
-            operation
-                .coordinator
-                .as_ref()
-                .unwrap()
-                .known_administrative_bytes(),
-            Some(evidence)
-        );
+        let evidence = probe
+            .coordinator
+            .as_ref()
+            .unwrap()
+            .known_administrative_bytes()
+            .unwrap();
+        drop(probe);
+        let mut operation = TestOperation::try_new(
+            OperationControl::default(),
+            LedgerLimits::with_evidence_byte_limit(0, evidence, &rows).unwrap(),
+            policy,
+        )
+        .unwrap();
         let (value, origin) = operation
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 let value = execution
