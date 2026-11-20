@@ -6,9 +6,9 @@ use baozi_operation::CancellationToken;
 use thiserror::Error;
 
 use crate::{
-    Aabb, AttributeData, AttributeSemanticRef, AuthoredTransform, MeshInstanceId, MeshInstanceRef,
-    NodeId, NumericConversionError, PrimitiveId, SceneEntityKind, SceneGenerationId,
-    SceneLookupError, ValidatedScene,
+    Aabb, AttributeData, AttributeSemanticRef, MeshInstanceId, MeshInstanceRef, NodeId,
+    NumericConversionError, PrimitiveId, SceneEntityKind, SceneGenerationId, SceneLookupError,
+    ValidatedScene,
 };
 
 const IDENTITY: [[f64; 4]; 4] = [
@@ -426,7 +426,8 @@ impl ValidatedScene {
         // The validated forest fixes the work count before allocation. Traversal only polls.
         if count == 1 {
             query.poll()?;
-            let transforms = WorldTransforms::Single(local_columns(self.base_pose_transform(0)));
+            let transforms =
+                WorldTransforms::Single(self.base_pose_transform(0).local_columns_f64());
             query.poll()?;
             return Ok(BasePoseWorldTransforms {
                 generation: self.generation(),
@@ -453,7 +454,7 @@ impl ValidatedScene {
             for root in self.base_pose_children(None) {
                 query.poll()?;
                 let index = root.index() as usize;
-                transforms[index] = local_columns(self.base_pose_transform(index));
+                transforms[index] = self.base_pose_transform(index).local_columns_f64();
                 queue.push(index);
             }
             let mut next = 0;
@@ -464,11 +465,12 @@ impl ValidatedScene {
                 for child in self.base_pose_children(Some(node)) {
                     query.poll()?;
                     let index = child.index() as usize;
-                    let world = compose(parent, local_columns(self.base_pose_transform(index)))
-                        .map_err(|source| SpatialQueryError::TransformNumeric {
-                            node: child,
-                            source,
-                        })?;
+                    let world =
+                        compose(parent, self.base_pose_transform(index).local_columns_f64())
+                            .map_err(|source| SpatialQueryError::TransformNumeric {
+                                node: child,
+                                source,
+                            })?;
                     transforms[index] = world;
                     queue.push(index);
                 }
@@ -476,7 +478,7 @@ impl ValidatedScene {
         } else {
             for index in 0..count {
                 query.poll()?;
-                transforms.push(local_columns(self.base_pose_transform(index)));
+                transforms.push(self.base_pose_transform(index).local_columns_f64());
             }
         }
         query.poll()?;
@@ -597,19 +599,6 @@ fn checked_product(left: f64, right: f64) -> Result<f64, NumericConversionError>
         return Err(NumericConversionError::UnderflowToZero);
     }
     Ok(product)
-}
-
-fn local_columns(transform: AuthoredTransform) -> [[f64; 4]; 4] {
-    if let Some(matrix) = transform.authored_matrix() {
-        return matrix.cols.map(|column| column.map(f64::from));
-    }
-    let trs = transform
-        .authored_trs()
-        .expect("authored transform is matrix or TRS");
-    // AuthoredTransform admits finite F32 components and a nonzero rotation.
-    // Temporary normalization keeps local TRS arithmetic within F64 range, including
-    // nonzero products below F32 range. Hierarchy and Position arithmetic remain checked.
-    crate::math::trs_columns_f64(trs.translation(), trs.rotation(), trs.scale())
 }
 
 fn compose(

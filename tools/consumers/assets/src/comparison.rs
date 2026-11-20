@@ -5,8 +5,8 @@ use std::{collections::HashMap, fmt, path::Path, time::Instant};
 use baozi::{
     AssetPath, AttributeData, AttributeDomain, AttributeElement, AttributeRef,
     AttributeSemanticRef, ImportConfigOverlay, ImportOperationControl, ImportRequest,
-    ImportRequestLayer, Importer, OptionCompileLimits, PrimitiveRef, ResourceLimitsOverlay,
-    SpatialQueryLimits, TopologyKind, ValidatedScene,
+    ImportRequestLayer, Importer, MeshInstanceRef, OptionCompileLimits, PrimitiveRef,
+    ResourceLimitsOverlay, SpatialQueryError, SpatialQueryLimits, TopologyKind, ValidatedScene,
     postprocess::{
         NormalOptions, PostProcessControl, TriangleLowering, TrianglePreparationOptions,
         prepare_scene_triangles,
@@ -619,8 +619,6 @@ fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
             draws.push(draw);
         }
     }
-    let transforms =
-        scene.base_pose_world_transforms(SpatialQueryLimits::new(200_000_000, 256 << 20), None)?;
     let mut placements = Vec::new();
     let placement_count = if let Some(first_draw) = &first_draw {
         scene
@@ -631,8 +629,7 @@ fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
         draws.len() * scene.mesh_instance_count()
     };
     placements.try_reserve_exact(placement_count)?;
-    for instance in scene.mesh_instances() {
-        let world = transforms.node_transform(instance.node().id())?;
+    visit_placements(scene, |instance, world| {
         let range = first_draw.as_ref().map_or_else(
             || 0..draws.len(),
             |first_draw| first_draw[&instance.mesh().id()].clone(),
@@ -640,8 +637,31 @@ fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
         for draw in range {
             placements.push(Placement { draw, world });
         }
-    }
+    })?;
     Ok(Output { draws, placements })
+}
+
+fn visit_placements(
+    scene: &ValidatedScene,
+    mut visit: impl FnMut(MeshInstanceRef<'_>, [[f64; 4]; 4]),
+) -> std::result::Result<(), SpatialQueryError> {
+    let nodes = scene.node_count();
+    if scene.root_count() == nodes && scene.mesh_instance_count() <= nodes {
+        for instance in scene.mesh_instances() {
+            visit(
+                instance,
+                instance.node().authored_transform().local_columns_f64(),
+            );
+        }
+    } else {
+        // Reuse each composed transform when walking a hierarchy or revisiting many nodes.
+        let transforms = scene
+            .base_pose_world_transforms(SpatialQueryLimits::new(200_000_000, 256 << 20), None)?;
+        for instance in scene.mesh_instances() {
+            visit(instance, transforms.node_transform(instance.node().id())?);
+        }
+    }
+    Ok(())
 }
 
 fn reserved<T>(count: usize) -> Result<Vec<T>> {
@@ -737,14 +757,11 @@ fn observe_scene(
             Ok(())
         })?;
     }
-    let transforms =
-        scene.base_pose_world_transforms(SpatialQueryLimits::new(200_000_000, 256 << 20), None)?;
-    for instance in scene.mesh_instances() {
+    visit_placements(scene, |instance, world| {
         let count = instance.mesh().primitive_count();
         observation.placements += count;
-        observation.translation_x_sum +=
-            transforms.node_transform(instance.node().id())?[3][0] * count as f64;
-    }
+        observation.translation_x_sum += world[3][0] * count as f64;
+    })?;
     Ok(observation)
 }
 
@@ -1151,6 +1168,45 @@ mod reader_adoption_tests {
         for (actual, expected) in actual.iter().zip(expected) {
             assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
         }
+    }
+
+    #[cfg(feature = "allocation-metrics")]
+    #[test]
+    fn root_placements_write_exact_matrices_without_a_world_table() -> Result<()> {
+        let scene = Importer::new()?
+            .read_bytes(
+                "placements.gltf",
+                br#"{
+                    "asset":{"version":"2.0"},
+                    "buffers":[{
+                        "uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA",
+                        "byteLength":36
+                    }],
+                    "bufferViews":[{"buffer":0,"byteLength":36}],
+                    "accessors":[{
+                        "bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+                        "min":[0,0,0],"max":[1,1,0]
+                    }],
+                    "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+                    "nodes":[{"mesh":0,"translation":[1,2,3]},{"mesh":0,"scale":[2,3,4]}],
+                    "scenes":[{"nodes":[1,0]}],"scene":0
+                }"#,
+            )?
+            .into_parts()
+            .0;
+        let table = scene.base_pose_world_transforms(SpatialQueryLimits::new(2, 256), None)?;
+        assert_eq!(table.allocated_bytes(), 256);
+        let allocations = allocation_counter::measure(|| {
+            let mut expected = scene.mesh_instances();
+            visit_placements(&scene, |instance, world| {
+                assert_eq!(instance.id(), expected.next().unwrap().id());
+                assert_field_bits(&world, &table.node_transform(instance.node().id()).unwrap());
+            })
+            .unwrap();
+            assert_eq!(expected.len(), 0);
+        });
+        assert_eq!(allocations.count_total, 0);
+        Ok(())
     }
 
     #[test]

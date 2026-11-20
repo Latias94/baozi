@@ -172,6 +172,19 @@ impl AuthoredTransform {
         }
     }
 
+    /// Returns the column-major local-to-parent matrix with F64 components.
+    /// Authored matrix components widen exactly. TRS composes directly in F64.
+    pub fn local_columns_f64(self) -> [[f64; 4]; 4] {
+        match self.representation {
+            AuthoredTransformRepresentation::Matrix(matrix) => {
+                matrix.cols.map(|column| column.map(f64::from))
+            }
+            AuthoredTransformRepresentation::Trs(trs) => {
+                crate::math::trs_columns_f64(trs.translation, trs.rotation, trs.scale)
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn has_same_authored_bits(self, other: Self) -> bool {
         match (self.representation, other.representation) {
