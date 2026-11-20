@@ -151,9 +151,6 @@ impl Selection<'_> {
     }
 
     fn detect(&mut self, entry: &RegistryEntry, total: Option<u64>) -> Result<(), ImportCause> {
-        self.store
-            .with_root_execution(|exec| exec.poll())
-            .map_err(store_cause)?;
         let outcome = self.store.with_root_execution(|exec| {
             let mut scope = DetectionScope::new(exec, self.terminal);
             let outcome = entry.detect(&self.probe, &self.hint, &mut scope);
@@ -162,31 +159,29 @@ impl Selection<'_> {
             }
             Ok(outcome)
         })?;
-        self.store
-            .with_root_execution(|exec| exec.poll())
-            .map_err(store_cause)?;
-        let outcome = outcome.map_err(|_| {
-            scope_cause(ScopeAbortCause::DescriptorContract {
-                code: "detection-abort-without-terminal-cause",
-            })
-        })?;
-        self.evidence
-            .try_push_reserved(DetectionEvidence::new(entry.format_id().clone(), outcome))
-            .map_err(|_| {
+        // Reenter after the detector boundary has settled any caught callback unwind.
+        // Admission polls before recording the outcome. Progress polls again before delivery.
+        self.store.with_root_execution(|exec| {
+            let outcome = outcome.map_err(|_| {
                 scope_cause(ScopeAbortCause::DescriptorContract {
-                    code: "detection-evidence-slots-not-admitted",
+                    code: "detection-abort-without-terminal-cause",
                 })
             })?;
-        self.store
-            .with_root_execution(|exec| {
-                exec.report_progress(
-                    ImportProgressPhase::Detect,
-                    ImportProgressUnit::Candidates,
-                    self.evidence.len() as u64,
-                    total,
-                )
-            })
+            self.evidence
+                .try_push_reserved(DetectionEvidence::new(entry.format_id().clone(), outcome))
+                .map_err(|_| {
+                    scope_cause(ScopeAbortCause::DescriptorContract {
+                        code: "detection-evidence-slots-not-admitted",
+                    })
+                })?;
+            exec.report_progress(
+                ImportProgressPhase::Detect,
+                ImportProgressUnit::Candidates,
+                self.evidence.len() as u64,
+                total,
+            )
             .map_err(store_cause)
+        })
     }
 
     fn format_matches_extension(&self, id: &FormatId) -> bool {
