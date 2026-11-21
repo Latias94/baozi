@@ -87,7 +87,10 @@ fn try_write(
         &mut TestControl::default(),
     )
     .expect("descriptor measurement must preserve this source shape");
-    construction.build(control).map(|(storage, _)| storage)
+    let capacities = construction.storage_plan().capacities().unwrap();
+    construction
+        .build(&capacities, control)
+        .map(|(storage, _)| storage)
 }
 
 fn write(
@@ -378,10 +381,11 @@ fn measurement_is_allocation_free_and_writer_reports_actual_backing() {
         // Y + X + 6B + present factor cells + authored Mask cutoff.
         assert_eq!(construction.semantic_cell_count(), 6 + 24 + 18 + 9 + 1);
         assert_eq!(control.work, 8);
+        let capacities = construction.storage_plan().capacities().unwrap();
         let mut writer = WriteControl::default();
         let mut written = None;
         let allocation = allocation_counter::measure(|| {
-            written = Some(construction.build(&mut writer).unwrap());
+            written = Some(construction.build(&capacities, &mut writer).unwrap());
         });
         let (AppearanceStorage { rows, payloads }, actual_bytes) = written.unwrap();
         assert_eq!(writer.completed, 11 + 6 + 24);
@@ -577,7 +581,10 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
                 AppearanceConstruction::measure(input, &[], exact, &mut TestControl::default())
                     .unwrap();
             assert_eq!(construction.semantic_cell_count(), cells);
-            let (storage, _) = construction.build(&mut WriteControl::default()).unwrap();
+            let capacities = construction.storage_plan().capacities().unwrap();
+            let (storage, _) = construction
+                .build(&capacities, &mut WriteControl::default())
+                .unwrap();
             let row = storage.rows.materials[0];
             assert!(
                 row.factors.same_bits(factors),
@@ -625,9 +632,10 @@ fn empty_appearance_requires_no_writer_work_or_allocation() {
         )
         .unwrap();
         assert_eq!(construction.semantic_cell_count(), 0);
+        let capacities = construction.storage_plan().capacities().unwrap();
         let mut writer = WriteControl::default();
         let (AppearanceStorage { rows, payloads }, bytes) =
-            construction.build(&mut writer).unwrap();
+            construction.build(&capacities, &mut writer).unwrap();
         assert_eq!(bytes, 0);
         assert!(rows.images.is_empty() && rows.samplers.is_empty() && rows.textures.is_empty());
         assert!(rows.bindings.is_empty() && rows.materials.is_empty());
@@ -806,10 +814,11 @@ fn encoded_and_snapshotted_empty_payloads_fail_at_actual_image_writes() {
         )
         .expect("present empty bytes have a measurable length and are not an absent snapshot");
         assert_eq!(measured.work, 2);
+        let capacities = construction.storage_plan().capacities().unwrap();
         let mut control = WriteControl::default();
         let allocation = allocation_counter::measure(|| {
             assert!(matches!(
-                construction.build(&mut control),
+                construction.build(&capacities, &mut control),
                 Err(AppearanceStorageBuildError::Semantic(
                     AppearanceAuthoringSemanticError::EmptyEncodedPayload { image: 1 }
                 ))
@@ -844,8 +853,9 @@ fn opaque_encoded_bytes_change_capacity_and_copy_work_without_a_measurement_scan
         .expect("opaque contents contribute copy work, not a semantic byte scan");
         assert_eq!(control.work, 1);
         assert_eq!(construction.semantic_cell_count(), size as u64);
+        let capacities = construction.storage_plan().capacities().unwrap();
         let mut writer = WriteControl::default();
-        let (storage, _) = construction.build(&mut writer).unwrap();
+        let (storage, _) = construction.build(&capacities, &mut writer).unwrap();
         assert_eq!(writer.completed, size as u64 + 1);
         assert_eq!(writer.copied_bytes, size as u64);
         assert_eq!(storage.payloads.image_bytes, payload);
@@ -1303,8 +1313,9 @@ fn material_name_errors_belong_to_original_material_writes() {
                 &mut TestControl::default(),
             )
             .expect("measurement only reads material name length and numeric presence");
+            let capacities = construction.storage_plan().capacities().unwrap();
             let mut control = WriteControl::default();
-            match (case, construction.build(&mut control)) {
+            match (case, construction.build(&capacities, &mut control)) {
                 (
                     1,
                     Err(AppearanceStorageBuildError::Semantic(

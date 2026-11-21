@@ -27,30 +27,15 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let shape = construction.storage_plan();
-    let plan_error = StoreRuntimeError::<D>::Plan;
-    let [images, samplers, textures, bindings, materials] =
-        shape.rows_capacities().map_err(plan_error)?;
-    let [image_bytes, text] = shape.payload_capacities().map_err(plan_error)?;
+    let capacities = shape.capacities().map_err(StoreRuntimeError::<D>::Plan)?;
     let name_bytes = u64::try_from(shape.name_bytes())
         .map_err(|_| StoreRuntimeError::<D>::AccountingOverflow)?;
     let appearance = storage
-        .build_inline(
-            [
-                images,
-                samplers,
-                textures,
-                bindings,
-                materials,
-                image_bytes,
-                text,
-            ],
-            name_bytes,
-            |storage| {
-                construction
-                    .build(storage.execution())
-                    .map_err(map_appearance_build)
-            },
-        )
+        .build_inline(capacities, name_bytes, |storage| {
+            construction
+                .build(&capacities, storage.execution())
+                .map_err(map_appearance_build)
+        })
         .map_err(map_rejection)?;
     Ok(appearance)
 }

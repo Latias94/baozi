@@ -114,6 +114,22 @@ impl AppearanceStoragePlan {
         Ok([capacity::<u8>(payloads[0])?, capacity::<u8>(payloads[1])?])
     }
 
+    pub(in crate::canonical_scene::store) fn capacities(
+        self,
+    ) -> Result<[CapacityPlan; 7], StorePlanError> {
+        let [images, samplers, textures, bindings, materials] = self.rows_capacities()?;
+        let [image_bytes, text] = self.payload_capacities()?;
+        Ok([
+            images,
+            samplers,
+            textures,
+            bindings,
+            materials,
+            image_bytes,
+            text,
+        ])
+    }
+
     pub(in crate::canonical_scene::store) fn row_counts(self) -> [u64; 5] {
         self.rows.map(u64::from)
     }
@@ -131,16 +147,10 @@ impl AppearanceConstruction<'_> {
     /// Writes each checked row and its bytes into the same admitted pending owner.
     pub(in crate::canonical_scene::store) fn build<C: TypedStorageBuildControl>(
         &self,
+        capacities: &[CapacityPlan; 7],
         mut control: C,
     ) -> AppearanceBuildResult<(AppearanceStorage, u64), C::Error> {
-        let capacities = self
-            .shape
-            .rows_capacities()
-            .map_err(|_| TypedStorageBuildError::Invariant)?;
-        let [image_capacity, text_capacity] = self
-            .shape
-            .payload_capacities()
-            .map_err(|_| TypedStorageBuildError::Invariant)?;
+        let [.., image_capacity, text_capacity] = *capacities;
         let mut rows = AppearanceRows {
             images: allocate(capacities[IMAGES])?,
             samplers: allocate(capacities[SAMPLERS])?,

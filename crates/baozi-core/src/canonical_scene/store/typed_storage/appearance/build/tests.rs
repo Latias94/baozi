@@ -364,10 +364,11 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
                 .map(|capacity| capacity.desired_capacity()),
             [9, 45]
         );
+        let capacities = plan.capacities().unwrap();
         let mut control = Control::default();
         let mut built = None;
         let observed = allocation_counter::measure(|| {
-            built = Some(batch.build(&mut control).unwrap());
+            built = Some(batch.build(&capacities, &mut control).unwrap());
         });
         let (storage, bytes) = built.unwrap();
         assert_eq!(bytes, u64::try_from(observed.bytes_current).unwrap());
@@ -616,8 +617,9 @@ fn encoded_payload_uses_bounded_byte_admissions_and_keeps_exact_work() {
         &mut AuthoringControl,
     )
     .unwrap();
+    let capacities = batch.storage_plan().capacities().unwrap();
     let mut control = ByteControl::default();
-    let (storage, _) = batch.build(&mut control).unwrap();
+    let (storage, _) = batch.build(&capacities, &mut control).unwrap();
     assert_eq!(storage.payloads.image_bytes, encoded);
     assert_eq!(control.scalar_actions, 1, "one image row write");
     assert_eq!(control.byte_spans.len(), 5);
@@ -639,7 +641,7 @@ fn encoded_payload_uses_bounded_byte_admissions_and_keeps_exact_work() {
     };
     let allocations = allocation_counter::measure(|| {
         assert!(matches!(
-            batch.build(&mut denied),
+            batch.build(&capacities, &mut denied),
             Err(AppearanceStorageBuildError::Storage(
                 TypedStorageBuildError::Control(Interrupted(1))
             ))
@@ -657,8 +659,9 @@ fn encoded_payload_uses_bounded_byte_admissions_and_keeps_exact_work() {
 #[test]
 fn each_writer_action_releases_partial_rows_and_pools_on_error_and_unwind() {
     with_fixture(|batch| {
+        let capacities = batch.storage_plan().capacities().unwrap();
         let mut completed = Control::default();
-        batch.build(&mut completed).unwrap();
+        batch.build(&capacities, &mut completed).unwrap();
         for before in 0..completed.actions {
             for unwind in [false, true] {
                 let mut control = Control {
@@ -667,7 +670,8 @@ fn each_writer_action_releases_partial_rows_and_pools_on_error_and_unwind() {
                     ..Control::default()
                 };
                 let allocations = allocation_counter::measure(|| {
-                    let result = catch_unwind(AssertUnwindSafe(|| batch.build(&mut control)));
+                    let result =
+                        catch_unwind(AssertUnwindSafe(|| batch.build(&capacities, &mut control)));
                     match result {
                         Err(payload) if unwind => {
                             assert_eq!(
@@ -693,7 +697,8 @@ fn each_writer_action_releases_partial_rows_and_pools_on_error_and_unwind() {
 fn row_and_payload_shapes_preserve_lengths_with_spare_capacity() {
     with_fixture(|batch| {
         let plan = batch.storage_plan();
-        let (mut storage, _) = batch.build(Control::default()).unwrap();
+        let capacities = plan.capacities().unwrap();
+        let (mut storage, _) = batch.build(&capacities, Control::default()).unwrap();
         storage.rows.images.reserve(100);
         storage.rows.materials.reserve(20);
         storage.payloads.image_bytes.reserve(200);
@@ -731,9 +736,10 @@ fn empty_owners_have_zero_backing_and_work() {
         [0; 2]
     );
     assert_eq!(plan.name_bytes(), 0);
+    let capacities = plan.capacities().unwrap();
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
-        let (storage, bytes) = batch.build(&mut control).unwrap();
+        let (storage, bytes) = batch.build(&capacities, &mut control).unwrap();
         assert_eq!(bytes, 0);
         assert!(
             storage.rows.images.is_empty()
@@ -770,10 +776,11 @@ fn absent_and_empty_names_preserve_presence_with_zero_payload_backing() {
     .unwrap();
     let plan = batch.storage_plan();
     assert_eq!(plan.name_bytes(), 0);
+    let capacities = plan.capacities().unwrap();
     let mut control = Control::default();
     let mut built = None;
     let allocations = allocation_counter::measure(|| {
-        built = Some(batch.build(&mut control).unwrap());
+        built = Some(batch.build(&capacities, &mut control).unwrap());
     });
     let (AppearanceStorage { rows, payloads }, bytes) = built.unwrap();
     assert_eq!(rows.materials[0].name, None);
