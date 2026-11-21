@@ -23,18 +23,23 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 ## Current acceptance on 21 November
 
 The [acceptance report](../reviews/2026-11-21-format-depth-acceptance.md) maps
-U1–U8 and AE1–AE4 to the public tests, the maintained Assimp controls, and the
-independent crate running from actual archives. The 512-cell OBJ grid passes
-with explicit Smooth intent. Ten archives contain 618 byte-matched Rust files.
-Rust 1.95.0 verification covers the workspace, public consumers, strict Clippy,
-and formatting. The measured source is `31d9ba67`.
+U1–U8 and AE1–AE4 to public tests, the maintained Assimp controls and the
+independent format. The 512-cell OBJ grid passes with explicit Smooth intent.
+The measured source is `2b513460`. Its 606 release inputs match `87a5b197`, which
+passes 3,100 workspace tests and 31 doctests. Ten archives match 619 Rust source
+files byte for byte and run twelve offline consumer configurations.
+
+Shared animation curves now retain one payload across compatible target
+bindings. The 32-binding glTF control reduces import peak from 8,605,360 B to
+459,008 B and frame work from 525,248 to 784 units. The official RiggedSimple
+and CesiumMan samples retain identical vertex positions at the three checked times.
 
 Both original 110-path rounds pass their model and precision checks. There are
-74 and 75 paths within 1.2× and six and three above 3×. OBJ1 Prepare in both IO
-modes and STL1 memory Import exceed the limit twice. All five RSS ratios are
-between 0.581 and 1.591. U9 remains open on the 3× timing criterion. The
-[220-row export](../reviews/2026-11-21-format-depth-acceptance-lanes.csv) retains
-both engines' absolute medians and IQRs.
+64 and 65 paths within 1.2×, with four and seven above 3×. OBJ1 Prepare in both
+IO modes and STL1 memory Import exceed the limit twice. All five RSS ratios
+are between 0.581 and 1.551. U9 remains open on the 3× timing criterion.
+[Current results](../reviews/2026-11-21-shared-animation-qualification.md)
+· [Absolute timings and IQRs](../reviews/2026-11-21-shared-animation-ordinary-lanes.csv)
 
 ## Assimp implementation guidance — 2026-11-18
 
