@@ -96,14 +96,17 @@ impl ReplacementCapacityPlan {
 
 impl CapacityPlan {
     /// Plans a new vector with exactly the known element count as its capacity envelope.
+    /// Zero-sized elements use the empty vector's existing capacity and require no backing.
     pub fn for_exact_type<T>(count: usize) -> Result<Self, CapacityPlanError> {
         let element_size = size_of::<T>();
-        validate_capacity(count, element_size)?;
+        let original_capacity = Vec::<T>::new().capacity();
+        let envelope_capacity = count.max(original_capacity);
+        validate_capacity(envelope_capacity, element_size)?;
         Ok(Self {
             original_len: 0,
-            original_capacity: 0,
+            original_capacity,
             desired_capacity: count,
-            envelope_capacity: count,
+            envelope_capacity,
             element_size,
         })
     }

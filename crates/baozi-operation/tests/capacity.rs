@@ -137,10 +137,16 @@ fn plan_rejects_stale_overflow_and_envelope_violation() {
 #[test]
 fn zero_sized_values_need_no_allocator_or_live_byte_admission() {
     let values = Vec::<()>::new();
-    let plan = CapacityPlan::for_type::<()>(values.len(), values.capacity(), 1024).unwrap();
-    assert_eq!(plan.allocator_additional(), 0);
-    assert_eq!(plan.envelope_delta_bytes().unwrap(), 0);
-    assert_eq!(plan.finish(values.len(), values.capacity()).unwrap(), 0);
+    for plan in [
+        CapacityPlan::for_type::<()>(values.len(), values.capacity(), 1024).unwrap(),
+        CapacityPlan::for_exact_type::<()>(1024).unwrap(),
+    ] {
+        plan.verify_preflight(values.len(), values.capacity())
+            .unwrap();
+        assert_eq!(plan.allocator_additional(), 0);
+        assert_eq!(plan.envelope_delta_bytes().unwrap(), 0);
+        assert_eq!(plan.finish(values.len(), values.capacity()).unwrap(), 0);
+    }
 }
 
 #[test]
