@@ -358,6 +358,51 @@ fn step_linear_and_cubic_translation_use_independent_interval_vectors() -> Resul
 }
 
 #[test]
+fn cubic_translation_preserves_reversal_and_cancelling_derivatives() -> Result<()> {
+    let mut asset = asset();
+    edit_draw(&mut asset, |draw| draw.vertices[0].position = [0.0; 3]);
+    let target = ChannelTarget::Translation(0);
+    let u = 2_f64.powi(-40);
+    let large = 2_f32.powi(78);
+    for (time, derivatives) in [
+        (u, [vec![0.0, 0.0, 0.0, large, 0.0, 0.0], vec![0.0; 6]]),
+        (
+            1.0 - u,
+            [vec![0.0; 6], vec![-large, 0.0, 0.0, 0.0, 0.0, 0.0]],
+        ),
+    ] {
+        set_channels(
+            &mut asset,
+            vec![0.0, 1.0],
+            [cubic_channel(target, &[0.0; 6], derivatives)],
+        )?;
+        assert_eq!(
+            at(&asset, time)?.draws[0].world_positions[0],
+            [-(1.0 - u) * 0.25, 0.0, 0.0],
+        );
+    }
+
+    let tangent = 2_f32.powi(56);
+    set_channels(
+        &mut asset,
+        vec![0.0, 1.0],
+        [cubic_channel(
+            target,
+            &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [
+                vec![0.0, 0.0, 0.0, tangent, 0.0, 0.0],
+                vec![tangent, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ],
+        )],
+    )?;
+    assert_eq!(
+        at(&asset, 0.5)?.draws[0].world_positions[0],
+        [0.5, 0.0, 0.0]
+    );
+    Ok(())
+}
+
+#[test]
 fn scale_and_morph_curves_cover_each_interpolation_without_clamping() -> Result<()> {
     let mut asset = asset();
     add_morph(&mut asset, 0.25);

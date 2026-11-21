@@ -883,14 +883,12 @@ fn sample_curve(
             let incoming = curve.in_tangents().expect("validated cubic derivatives");
             let outgoing = curve.out_tangents().expect("validated cubic derivatives");
             budget.work(1)?;
+            let v = (times[upper] - time) / interval;
             let u2 = u * u;
-            let u3 = u2 * u;
-            let [h00, h10, h01, h11] = [
-                2.0 * u3 - 3.0 * u2 + 1.0,
-                u3 - 2.0 * u2 + u,
-                -2.0 * u3 + 3.0 * u2,
-                u3 - u2,
-            ];
+            let v2 = v * v;
+            // Factored bases keep the contribution from the opposite endpoint near a key.
+            let [h00, h10, h01, h11] =
+                [v2 * (1.0 + 2.0 * u), u * v2, u2 * (1.0 + 2.0 * v), -u2 * v];
             for (lane, out) in output.iter_mut().enumerate() {
                 budget.work(1)?;
                 // Tangents are raw component derivatives in declared time units, including
@@ -901,12 +899,7 @@ fn sample_curve(
                     h01 * f64::from(values[b + lane]),
                     h11 * interval * f64::from(incoming[b + lane]),
                 ];
-                *out = if rotation {
-                    // A tiny nonzero cubic interpolant can still define a rotation.
-                    compensated_sum(terms)
-                } else {
-                    terms.into_iter().sum()
-                };
+                *out = compensated_sum(terms);
             }
         }
     }
