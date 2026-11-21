@@ -51,7 +51,7 @@ Status values: `Supported`, `Partial`, `ParsedLossy`, `IgnoredWithDiagnostic`, `
   generation uses those keys among the selected partitions receiving generated normals.
   `Preserve` leaves authored normals in place. Joint generation writes Corner normals on
   participating partitions. Source groups and Corner attributes remain readable on all
-  partitions. `obj:smoothing_vertex` is an opaque custom key.
+  partitions.
 - Post-process boundary: raw OBJ parsing preserves polygon topology. Call
   `baozi::postprocess::triangulate_primitive` with the optional `postprocess` feature for an explicit
   single-primitive edit. The operation preserves winding and authored Corner/Face attributes,

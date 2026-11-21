@@ -16,6 +16,10 @@ pub(super) struct Mapping<'session> {
 }
 
 type SourceKey = (u32, usize);
+type SourceUse = (SourceKey, usize);
+
+// Only positive groups enter the intersection, so group zero denotes an empty slot.
+const EMPTY_SOURCE_USE: SourceUse = ((0, 0), 0);
 
 struct Bounds {
     primitive: usize,
@@ -138,8 +142,32 @@ fn inspect_candidates<'session>(
     if candidate_corners == 0 {
         return Ok(sharing);
     }
-    let mut occurrences =
-        context.vec_with_capacity("obj-smoothing-source-occurrences", candidate_corners)?;
+
+    mark_sharing(context, parsed, bounds, candidate_corners)?;
+    for_rows(
+        context,
+        bounds.len(),
+        "obj-smoothing-shared-partition-work",
+        |context, index| {
+            let row = &bounds[index];
+            if row.shares {
+                context.push(&mut sharing, row.primitive)?;
+            }
+            Ok(())
+        },
+    )?;
+    interruptible_sort_by(context, &mut sharing, |work, left, right| {
+        compare(work, || right.cmp(left))
+    })?;
+    Ok(sharing)
+}
+
+fn for_candidate_uses(
+    context: &mut ParseContext<'_, '_>,
+    parsed: &ParsedObj<'_>,
+    bounds: &mut [Bounds],
+    mut visit: impl FnMut(&mut [Bounds], SourceUse) -> ParseResult<()>,
+) -> ParseResult<()> {
     for_rows(
         context,
         bounds.len(),
@@ -151,22 +179,79 @@ fn inspect_candidates<'session>(
             }
             for record in &parsed.primitives.as_slice()[row.records.clone()] {
                 context.charge(ImportWorkClass::WorkUnits, 1)?;
-                if let ObjSmoothing::Group(group) = record.smoothing {
-                    let vertices = &parsed.vertex_references.as_slice()[record.vertices.clone()];
-                    for_rows(
-                        context,
-                        vertices.len(),
-                        "obj-smoothing-source-occurrence-work",
-                        |_, index| {
-                            let key = (group.get(), vertices[index].position);
-                            occurrences.try_push_reserved((key, partition))
-                        },
-                    )?;
-                }
+                let ObjSmoothing::Group(group) = record.smoothing else {
+                    continue;
+                };
+                let vertices = &parsed.vertex_references.as_slice()[record.vertices.clone()];
+                for_rows(
+                    context,
+                    vertices.len(),
+                    "obj-smoothing-source-occurrence-work",
+                    |_, index| {
+                        let key = (group.get(), vertices[index].position);
+                        visit(bounds, (key, partition))
+                    },
+                )?;
             }
             Ok(())
         },
+    )
+}
+
+fn mark_sharing(
+    context: &mut ParseContext<'_, '_>,
+    parsed: &ParsedObj<'_>,
+    bounds: &mut [Bounds],
+    candidate_corners: usize,
+) -> ParseResult<()> {
+    let slot_count = parsed.positions.len().min(candidate_corners);
+    let mut first_uses =
+        context.vec_with_capacity("obj-smoothing-first-source-uses", slot_count)?;
+    for_rows(
+        context,
+        slot_count,
+        "obj-smoothing-first-source-use-init",
+        |_, _| first_uses.try_push_reserved(EMPTY_SOURCE_USE),
     )?;
+    let mut deferred = 0;
+    for_candidate_uses(context, parsed, bounds, |bounds, (key, partition)| {
+        let slot = &mut first_uses.as_mut_slice()[key.1 % slot_count];
+        let (first_key, first_partition) = *slot;
+        if first_key.0 == 0 {
+            *slot = (key, partition);
+        } else if first_key != key {
+            deferred += 1;
+        } else if first_partition != partition {
+            bounds[first_partition].shares = true;
+            bounds[partition].shares = true;
+        }
+        Ok(())
+    })?;
+    if deferred == 0 {
+        return Ok(());
+    }
+
+    // The first key owns its slot throughout the scan. Replay other keys for exact matching.
+    // Keep at most one row per candidate corner across the slots and the replay buffer.
+    let first_uses = if deferred <= candidate_corners - slot_count {
+        Some(first_uses)
+    } else {
+        drop(first_uses);
+        deferred = candidate_corners;
+        None
+    };
+    let mut occurrences =
+        context.vec_with_capacity("obj-smoothing-source-occurrences", deferred)?;
+    for_candidate_uses(context, parsed, bounds, |_, (key, partition)| {
+        if first_uses
+            .as_ref()
+            .is_none_or(|slots| slots.as_slice()[key.1 % slot_count].0 != key)
+        {
+            occurrences.try_push_reserved((key, partition))?;
+        }
+        Ok(())
+    })?;
+    drop(first_uses);
     interruptible_sort_by(context, &mut occurrences, |work, left, right| {
         compare(work, || left.cmp(right))
     })?;
@@ -175,27 +260,17 @@ fn inspect_candidates<'session>(
         context,
         rows.len().saturating_sub(1),
         "obj-smoothing-source-intersection",
-        |context, index| {
+        |_, index| {
             let (key, left) = rows[index];
             let (next_key, right) = rows[index + 1];
             // An equal-key run has a boundary for every partition participating in sharing.
             if key == next_key && left != right {
-                for partition in [left, right] {
-                    let row = &mut bounds[partition];
-                    if !row.shares {
-                        context.push(&mut sharing, row.primitive)?;
-                        row.shares = true;
-                    }
-                }
+                bounds[left].shares = true;
+                bounds[right].shares = true;
             }
             Ok(())
         },
-    )?;
-    drop(occurrences);
-    interruptible_sort_by(context, &mut sharing, |work, left, right| {
-        compare(work, || right.cmp(left))
-    })?;
-    Ok(sharing)
+    )
 }
 
 pub(super) fn collect_vertices<'session>(

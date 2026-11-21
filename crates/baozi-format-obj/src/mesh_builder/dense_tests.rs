@@ -517,6 +517,80 @@ fn disconnected_obj_partitions_do_not_split_a_shared_edge() {
 }
 
 #[test]
+fn shared_smoothing_considers_each_group_at_a_source_vertex() {
+    let header = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nvt 0 0\ns 1\nf 1 2 3\ns 2\nf 1 3 4\n";
+    for (group, shares) in [(2, true), (3, false)] {
+        let document = format!("{header}s {group}\nf 1/1 4/1 2/1\n");
+        let report = read(document.as_bytes(), None, CancellationToken::new()).unwrap();
+        let primitives = report.scene().meshes().next().unwrap().primitives();
+        assert_eq!(primitives.len(), 2);
+        for primitive in primitives {
+            assert_eq!(smoothing_vertices(primitive).is_some(), shares);
+        }
+    }
+}
+
+#[test]
+fn shared_boundary_grid_fits_import_work_budget() {
+    const SIDE: usize = 128;
+    const WIDTH: usize = SIDE + 1;
+    const HALF: usize = SIDE / 2;
+    let mut document = String::from("vt 0 0\nvn 0 0 1\ns 1\n");
+    for row in 0..WIDTH {
+        for column in 0..WIDTH {
+            writeln!(document, "v {column} {row} 0").unwrap();
+        }
+    }
+    for (columns, channel) in [(0..HALF, "//1"), (HALF..SIDE, "/1/1")] {
+        for row in 0..SIDE {
+            for column in columns.clone() {
+                let first = 1 + row * WIDTH + column;
+                let right = first + 1;
+                let above = first + WIDTH;
+                let diagonal = above + 1;
+                writeln!(
+                    document,
+                    "f {first}{channel} {right}{channel} {diagonal}{channel}\nf {first}{channel} {diagonal}{channel} {above}{channel}"
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    let report = read(
+        document.as_bytes(),
+        Some(8_000_000),
+        CancellationToken::new(),
+    )
+    .unwrap();
+    let primitives = report.scene().meshes().next().unwrap().primitives();
+    assert_eq!(primitives.len(), 2);
+    for (partition, primitive) in primitives.enumerate() {
+        let sources = smoothing_vertices(primitive).unwrap();
+        let indices = primitive.indices().unwrap();
+        assert_eq!(sources.len(), WIDTH * (HALF + 1));
+        assert_eq!(indices.len(), SIDE * HALF * 6);
+        assert_eq!(&indices[..6], &[0, 1, 2, 0, 2, 3]);
+        for (cell, corners) in indices.as_chunks::<6>().0.iter().enumerate() {
+            let first = (cell / HALF * WIDTH + partition * HALF + cell % HALF) as u32;
+            let above = first + WIDTH as u32;
+            let source_indices = corners.map(|index| sources[index as usize]);
+            assert_eq!(
+                source_indices,
+                [first, first + 1, above + 1, first, above + 1, above].map(|source| [source, 0])
+            );
+        }
+        let normals = primitive.normals(AttributeDomain::Corner).unwrap();
+        assert_eq!(normals.len(), indices.len());
+        let uv = primitive.texcoords(0, AttributeDomain::Corner);
+        assert_eq!(
+            uv.map(|attribute| attribute.len()),
+            (partition == 1).then_some(indices.len())
+        );
+    }
+}
+
+#[test]
 fn disjoint_positive_grids_fit_independent_attribute_and_preparation_budgets() {
     const SIDE: usize = 32;
     const WIDTH: usize = SIDE + 1;
