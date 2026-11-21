@@ -2,7 +2,7 @@ struct Frame { view_projection: mat4x4<f32>, camera: vec4<f32>, counts: vec4<u32
 struct Light { position_range: vec4<f32>, direction_kind: vec4<f32>, tint_intensity: vec4<f32>, cone_units: vec4<f32> }
 struct BindingParams { row0_strength: vec4<f32>, row1_pad: vec4<f32>, select: vec4<u32> }
 struct Material { base: vec4<f32>, emission_metallic: vec4<f32>, roughness_coat: vec3<f32>, mask_cutoff_bits: u32, sheen: vec4<f32>, flags: vec4<u32>, slots: array<BindingParams,10> }
-struct Chunk { counts: vec3<u32>, mask_vertex_alpha: u32, uv_ordinals: vec4<u32> }
+struct Chunk { counts: vec4<u32>, uv_ordinals: vec4<u32> }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage,read> lights: array<Light>;
 @group(0) @binding(2) var sheen_lut: texture_2d<f32>;
@@ -37,20 +37,21 @@ struct VertexOutput {
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
-    // Five user locations leave room for FrontFacing within the requested eight.
+    // Six user locations leave room for FrontFacing within the requested eight.
     // Each UV pair retains full F32 precision and the same perspective interpolation.
     @location(3) uv01: vec4<f32>,
     @location(4) uv23: vec4<f32>,
+    @location(5) @interpolate(flat, first) mask_vertex_alpha: u32,
 }
 fn vertex_uv(vertex: u32,ordinal: u32) -> vec2<f32> {
     if ordinal==0xffffffffu { return vec2(0.0); }
     return uv_values[vertex*chunk.counts.y+ordinal];
 }
-@vertex fn vs_main(@builtin(vertex_index) vertex: u32,@location(0) position: vec3<f32>,@location(1) normal: vec3<f32>,@location(2) tangent: vec4<f32>,@location(3) color: vec4<f32>) -> VertexOutput {
+@vertex fn vs_main(@builtin(vertex_index) vertex: u32,@location(0) position: vec3<f32>,@location(1) normal: vec3<f32>,@location(2) mask_vertex_alpha: u32,@location(3) color: vec4<f32>) -> VertexOutput {
     var out: VertexOutput;
     out.clip=frame.view_projection*vec4(position,1.0);
-    // Tangent provenance remains in the vertex buffer; shading uses derivative frames.
     out.world=position;out.normal=normal;out.color=color;
+    out.mask_vertex_alpha=mask_vertex_alpha;
     out.uv01=vec4(vertex_uv(vertex,chunk.uv_ordinals.x),vertex_uv(vertex,chunk.uv_ordinals.y));
     out.uv23=vec4(vertex_uv(vertex,chunk.uv_ordinals.z),vertex_uv(vertex,chunk.uv_ordinals.w));
     return out;
@@ -167,8 +168,8 @@ fn finish(color: vec4<f32>,failure: u32) -> FragmentOutput {
     let base_covered=covered(material.slots[0],uv0);
     if material.flags.y==1u {
         var vertex_alpha=v.color.a;
-        if chunk.mask_vertex_alpha!=0xffffffffu {
-            vertex_alpha=bitcast<f32>(chunk.mask_vertex_alpha);
+        if v.mask_vertex_alpha!=0xffffffffu {
+            vertex_alpha=bitcast<f32>(v.mask_vertex_alpha);
         }
         let coverage_alpha=vertex_alpha*select(1.0,s0.a,base_covered);
         // Nonnegative F32 bits sort by value, so the packed cutoff can be subnormal.

@@ -80,6 +80,9 @@ rows is the default; bounded palette planning can fail or explicitly use
 `source_draw`, `source_morph` and `source_influence_row` expose the original
 complete rows/streams; unused source vertices remain in the borrowed authority.
 Morph correspondence is a source map, not a second packed morph authority.
+A masked draw can use two local vertices for the same source ordinal when it
+is the first corner of both a constant-alpha triangle and a gradient triangle.
+Both local vertices retain the same source mapping and count toward geometry limits.
 
 ## Shading and frame contract
 
@@ -88,11 +91,11 @@ Clearcoat, ClearcoatRoughness, ClearcoatNormal, SheenColor and SheenRoughness.
 Active bindings independently retain public swizzles, color interpretation,
 UV set, `offset + rotation*(scale*uv)`, strength and sampler. Up to four distinct
 active sets interpolate; all retained sets upload. UV1-only needs no UV0.
-The stage interface uses five user locations: world position, normal, color and
-two full-F32 UV pairs. Including the `FrontFacing` budget slot, it fits the
-requested eight inter-stage variables. Tangent provenance remains in the
-retained vertex stream; the fragment shader does not interpolate an unused
-tangent. Packing preserves all four active UV sets and their interpolation.
+The stage interface uses six user locations for world position, normal, color,
+two full-F32 UV pairs and the flat mask alpha word. The interface fits the
+requested eight inter-stage variables, including the `FrontFacing` budget slot.
+The packed vertex stream retains tangent provenance. Packing preserves all four
+active UV sets and their interpolation.
 Lower-left origin conversion follows the binding transform. Unknown sampled UV
 origin fails. Decal disables the binding outside transformed unit coordinates;
 ClampToBorder is unsupported. Unlit only activates base/alpha/sidedness and does
@@ -172,7 +175,10 @@ not clamp output RGB to one.
 Opaque/Mask precede Blend. The mask compiler uses the retained F64 base alpha and
 cutoff to find the least F32 vertex and texture alpha product that covers the cutoff.
 Cutoff zero covers all fragments, and cutoffs above the base factor cover none.
-The shader compares packed threshold bits, which distinguish a positive subnormal
+For MASK draws, byte offset 12 in the 64-byte vertex stores raw F32 alpha bits
+for a constant triangle's first corner. `0xffffffff` selects perspective-interpolated
+vertex alpha. The shader multiplies the selected alpha by the sampled base texture
+alpha when present and compares packed bits, which distinguish a positive subnormal
 cutoff from zero. Blend uses straight RGB SrcAlpha/OneMinusSrcAlpha and alpha
 One/OneMinusSrcAlpha, depth test on,
 depth writes off, stable application triangle order. This is submission-order

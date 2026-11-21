@@ -8,6 +8,7 @@ use baozi_asset_consumer::{ApplicationAsset, DrawBuffer, EvaluatedAsset, MorphSt
 use std::{mem::size_of, ops::Range};
 
 pub const VERTEX_STRIDE: u64 = 64;
+pub(crate) const MASK_ALPHA_OFFSET: usize = 12;
 pub const SOURCE_NORMAL: u32 = 1;
 pub const SOURCE_TANGENT: u32 = 2;
 pub const SOURCE_COLOR: u32 = 4;
@@ -179,8 +180,6 @@ pub struct Chunk {
     pub uv_bytes: Vec<u8>,
     pub uv_sets: Vec<u32>,
     pub active_uv_ordinals: [u32; 4],
-    /// Constant packed vertex alpha for a masked chunk, when all its vertices agree.
-    pub mask_vertex_alpha: Option<f32>,
     /// Source Normal/Tangent/Color presence, plus WORLD_TANGENT when the packed
     /// tangent is evaluated world data. A normals-only frame packs the source tangent.
     /// Orientation-only draws leave both shading attributes zeroed.
@@ -198,7 +197,7 @@ impl Chunk {
             self.vertex_sources.len() as u32,
             self.uv_sets.len() as u32,
             self.field_flags,
-            self.mask_vertex_alpha.map_or(u32::MAX, f32::to_bits),
+            0,
         ]
         .into_iter()
         .chain(self.active_uv_ordinals)
@@ -224,6 +223,54 @@ impl Chunk {
             }
         }
         Ok(out)
+    }
+}
+
+// A source vertex can be the first corner of a gradient and a flat-alpha triangle.
+// Equal entries share an unclaimed local vertex. A chunk has at most u32::MAX
+// indices, leaving u32::MAX free to mark a missing local vertex.
+#[derive(Clone, Copy)]
+struct LocalVertices {
+    interpolated: u32,
+    flat: u32,
+}
+
+impl LocalVertices {
+    const UNMAPPED: Self = Self::shared(u32::MAX);
+
+    const fn shared(local: u32) -> Self {
+        Self {
+            interpolated: local,
+            flat: local,
+        }
+    }
+
+    fn any_corner(self) -> u32 {
+        self.interpolated.min(self.flat)
+    }
+
+    fn first_corner(self, flat_alpha: bool) -> u32 {
+        if flat_alpha {
+            self.flat
+        } else {
+            self.interpolated
+        }
+    }
+
+    fn set_first_corner(&mut self, flat_alpha: bool, local: u32) {
+        if self.interpolated == self.flat {
+            *self = Self::UNMAPPED;
+        }
+        if flat_alpha {
+            self.flat = local;
+        } else {
+            self.interpolated = local;
+        }
+    }
+
+    fn has_later(self, local: u32) -> bool {
+        (self.interpolated != u32::MAX && self.interpolated > local)
+            || (self.flat != u32::MAX && self.flat > local)
     }
 }
 
@@ -634,28 +681,30 @@ impl<'a> DevicePlan<'a> {
                     } else {
                         0
                     };
+                let masked = material.alpha_mode.mask_cutoff().is_some();
+                let mask_with_colors = masked && flags & SOURCE_COLOR != 0;
                 // One dense lookup per draw has an exact, observable Vec capacity. Only the
                 // chunk's used entries are reset; forced splits never clear the whole table.
-                let mut lookup = Vec::<usize>::new();
+                let mut lookup = Vec::<LocalVertices>::new();
                 planning.reserve(&mut lookup, source.vertices.len())?;
                 while lookup.len() < source.vertices.len() {
                     let next = lookup.len() + 256.min(source.vertices.len() - lookup.len());
                     planning.charge((next - lookup.len()) as u64)?;
-                    lookup.resize(next, usize::MAX);
+                    lookup.resize(next, LocalVertices::UNMAPPED);
                 }
                 for indices in source.indices.chunks(256) {
                     planning.charge(indices.len() as u64)?;
                     for &v in indices {
-                        if lookup[v as usize] == usize::MAX {
+                        if lookup[v as usize].any_corner() == u32::MAX {
                             source_vertices = add(source_vertices, 1)?;
-                            lookup[v as usize] = 0;
+                            lookup[v as usize] = LocalVertices::shared(0);
                         }
                     }
                 }
                 for indices in source.indices.chunks(256) {
                     planning.charge(indices.len() as u64)?;
                     for &v in indices {
-                        lookup[v as usize] = usize::MAX;
+                        lookup[v as usize] = LocalVertices::UNMAPPED;
                     }
                 }
                 let mut cursor = 0usize;
@@ -680,7 +729,6 @@ impl<'a> DevicePlan<'a> {
                         uv_bytes: Vec::new(),
                         uv_sets: Vec::new(),
                         active_uv_ordinals: [u32::MAX; 4],
-                        mask_vertex_alpha: None,
                         field_flags: flags,
                         orientation: 0,
                         palette_policy: limits.palette,
@@ -689,10 +737,13 @@ impl<'a> DevicePlan<'a> {
                     };
                     let remaining = source.indices.len() - cursor * 3;
                     let max_indices = remaining.min(limits.max_indices_per_chunk as usize) as u64;
-                    let max_vertices = (source.vertices.len() as u64)
-                        .min(max_indices)
-                        .min(limits.max_vertices_per_chunk)
-                        .min(limits.index_width.vertices());
+                    let max_vertices = mul(
+                        source.vertices.len() as u64,
+                        1 + u64::from(mask_with_colors),
+                    )?
+                    .min(max_indices)
+                    .min(limits.max_vertices_per_chunk)
+                    .min(limits.index_width.vertices());
                     let mut row_count = 0u64;
                     while cursor < source.indices.len() / 3 {
                         planning.charge(32)?;
@@ -711,10 +762,24 @@ impl<'a> DevicePlan<'a> {
                         if chunk.orientation != 0 && chunk.orientation != parity {
                             break;
                         }
-                        let mut new = [0; 3];
-                        let mut new_count = 0usize;
-                        for &v in element {
-                            if lookup[v as usize] == usize::MAX && !new[..new_count].contains(&v) {
+                        let flat_alpha = if mask_with_colors {
+                            planning.charge(3)?;
+                            // Test equality at the same F32 precision used by vertex packing.
+                            let packed_alpha =
+                                |v: u32| source.vertices[v as usize].color.unwrap()[3] as f32;
+                            let [a, b, c] = [element[0], element[1], element[2]].map(packed_alpha);
+                            a == b && a == c
+                        } else {
+                            masked
+                        };
+                        let first = element[0] as usize;
+                        let first_local = lookup[first].first_corner(flat_alpha);
+                        let mut new = [element[0], 0, 0];
+                        let mut new_count = usize::from(first_local == u32::MAX);
+                        for &v in &element[1..] {
+                            if lookup[v as usize].any_corner() == u32::MAX
+                                && !new[..new_count].contains(&v)
+                            {
                                 new[new_count] = v;
                                 new_count += 1;
                             }
@@ -768,6 +833,10 @@ impl<'a> DevicePlan<'a> {
                             'rows: for &v in &new[..new_count] {
                                 let range = rows.offsets[v as usize]..rows.offsets[v as usize + 1];
                                 added_rows = add(added_rows, range.len() as u64)?;
+                                // A second local copy reuses this source vertex's palette slots.
+                                if lookup[v as usize].any_corner() != u32::MAX {
+                                    continue;
+                                }
                                 for &joint in &rows.joints[range] {
                                     planning.charge(1)?;
                                     if joint_slot(
@@ -824,15 +893,22 @@ impl<'a> DevicePlan<'a> {
                             max_vertices,
                         )?;
                         planning.grow(&mut chunk.indices, indices as usize, max_indices)?;
+                        let first_local = if first_local == u32::MAX {
+                            chunk.vertex_sources.len() as u32
+                        } else {
+                            first_local
+                        };
+                        lookup[first].set_first_corner(flat_alpha, first_local);
                         for &v in &new[..new_count] {
-                            lookup[v as usize] = chunk.vertex_sources.len();
+                            if v as usize != first {
+                                lookup[v as usize] =
+                                    LocalVertices::shared(chunk.vertex_sources.len() as u32);
+                            }
                             chunk.vertex_sources.push(v);
                         }
-                        for &v in element {
-                            chunk.indices.push(
-                                u32::try_from(lookup[v as usize])
-                                    .map_err(|_| Error::InvalidLimit("local vertex index"))?,
-                            );
+                        chunk.indices.push(first_local);
+                        for &v in &element[1..] {
+                            chunk.indices.push(lookup[v as usize].any_corner());
                         }
                         chunk.orientation = parity;
                         row_count = add(row_count, added_rows)?;
@@ -879,10 +955,11 @@ impl<'a> DevicePlan<'a> {
                         rows.offsets.push(0);
                         chunk.influences = Some(rows);
                     }
-                    let masked = material.alpha_mode.mask_cutoff().is_some();
+                    let stride = VERTEX_STRIDE as usize;
                     for (local, &v) in chunk.vertex_sources.iter().enumerate() {
-                        planning.charge(16)?;
+                        planning.charge(16 + u64::from(masked))?;
                         let vertex = v as usize;
+                        let packed = &mut chunk.vertices[local * stride..(local + 1) * stride];
                         let location = |stream, lane| ScalarLocation {
                             instance,
                             draw,
@@ -911,8 +988,8 @@ impl<'a> DevicePlan<'a> {
                             evaluated.world_positions[vertex].into_iter().enumerate()
                         {
                             f32_at(
-                                &mut chunk.vertices,
-                                local * 64 + lane * 4,
+                                packed,
+                                lane * 4,
                                 narrow(
                                     value,
                                     limits.position_tolerance,
@@ -932,14 +1009,15 @@ impl<'a> DevicePlan<'a> {
                                     limits.attribute_tolerance,
                                     location(stream, lane),
                                 )?;
-                                f32_at(&mut chunk.vertices, local * 64 + offset + lane * 4, value);
-                                if masked && offset == 48 && lane == 3 {
-                                    if local == 0 {
-                                        chunk.mask_vertex_alpha = Some(value);
-                                    } else if chunk.mask_vertex_alpha != Some(value) {
-                                        chunk.mask_vertex_alpha = None;
-                                    }
-                                }
+                                f32_at(packed, offset + lane * 4, value);
+                            }
+                        }
+                        let locals = lookup[vertex];
+                        if masked {
+                            if locals.flat == local as u32 && locals.interpolated != locals.flat {
+                                packed.copy_within(60..64, MASK_ALPHA_OFFSET);
+                            } else {
+                                u32_at(packed, MASK_ALPHA_OFFSET, u32::MAX);
                             }
                         }
                         for (set, stream) in source.uv_streams.iter().enumerate() {
@@ -967,7 +1045,9 @@ impl<'a> DevicePlan<'a> {
                                 &mut planning,
                             )?;
                         }
-                        lookup[vertex] = usize::MAX;
+                        if !locals.has_later(local as u32) {
+                            lookup[vertex] = LocalVertices::UNMAPPED;
+                        }
                     }
                     for (slot, &set) in material.active_uv_sets.iter().enumerate() {
                         chunk.active_uv_ordinals[slot] =
@@ -982,7 +1062,10 @@ impl<'a> DevicePlan<'a> {
                     check_normal_map_triangles(source, &chunk, material, &mut planning)?;
                     out.chunks.push(chunk);
                 }
-                planning.release(mul(lookup.capacity() as u64, size_of::<usize>() as u64)?);
+                planning.release(mul(
+                    lookup.capacity() as u64,
+                    size_of::<LocalVertices>() as u64,
+                )?);
                 drop(lookup);
             }
         }

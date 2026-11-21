@@ -1,6 +1,8 @@
 //! Native, named-adapter headless upload and finite-deadline readback.
 
-use crate::device::{DevicePlan, IndexWidth, ScalarError, ScalarLocation};
+use crate::device::{
+    DevicePlan, IndexWidth, MASK_ALPHA_OFFSET, ScalarError, ScalarLocation, VERTEX_STRIDE,
+};
 use crate::images::{ImageLimits, PreparedImages, sampler_descriptor};
 use crate::material::{MATERIAL_BYTES, SLOT_COUNT, linear_to_srgb, sheen_albedo, uniform_scalar};
 use crate::spatial::{self, CameraInput, LightFrame};
@@ -167,7 +169,7 @@ impl Renderer {
             max_uniform_buffer_binding_size: 560,
             max_vertex_buffers: 1,
             max_vertex_attributes: 4,
-            max_vertex_buffer_array_stride: 64,
+            max_vertex_buffer_array_stride: VERTEX_STRIDE as u32,
             max_color_attachments: 2,
             max_color_attachment_bytes_per_sample: 12,
             ..wgpu::Limits::downlevel_defaults()
@@ -1144,8 +1146,8 @@ fn pipeline(
             shader_location: 1,
         },
         wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x4,
-            offset: 32,
+            format: wgpu::VertexFormat::Uint32,
+            offset: MASK_ALPHA_OFFSET as u64,
             shader_location: 2,
         },
         wgpu::VertexAttribute {
@@ -1162,7 +1164,7 @@ fn pipeline(
             entry_point: Some("vs_main"),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: 64,
+                array_stride: VERTEX_STRIDE,
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &attributes,
             })],

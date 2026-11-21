@@ -210,6 +210,97 @@ fn gltf_mask_preserves_constant_vertex_alpha_on_perspective_triangles() {
 
 #[test]
 #[ignore = "requires explicit named adapter; run the documented qualification command"]
+fn gltf_mixed_mask_pixels_are_invariant_under_chunk_splits() {
+    use baozi_render_wgpu::{
+        device::IndexWidth,
+        spatial::{CameraInput, IDENTITY},
+    };
+
+    let renderer = renderer();
+    let camera = CameraInput::Explicit {
+        projection: CameraProjection::perspective(
+            LocalAxes::STANDARD,
+            std::f64::consts::FRAC_PI_2,
+            Some(1.0),
+            0.1,
+            Some(10.0),
+        )
+        .unwrap(),
+        world: IDENTITY,
+    };
+    let render = |asset: &ApplicationAsset, limits| {
+        render_with_camera(&renderer, asset, limits, &[], camera)
+    };
+    let mut asset = common::gltf_unlit_asset(0.683, Some(0.51225));
+    let mut draws = asset.take_draws();
+    let draw = &mut draws[0];
+    let vertex = draw.vertices[0].clone();
+    draw.vertices.resize(6, vertex);
+    let points = [
+        ([-0.75_f64, -0.75], 1.1),
+        ([0.75, -0.75], 2.7),
+        ([-0.75, 0.75], 6.3),
+        ([0.25, 0.25], 1.0),
+        ([0.875, 0.25], 1.0),
+        ([0.25, 0.875], 1.0),
+    ];
+    for (vertex, ([x, y], depth)) in draw.vertices.iter_mut().zip(points) {
+        vertex.position = [x * depth, y * depth, -depth].map(|lane| f64::from(lane as f32));
+        vertex.color = Some([1.0, 1.0, 1.0, 0.75]);
+    }
+    asset.replace_draws(draws).unwrap();
+    let mask = asset.materials[0].alpha_mode;
+    asset.materials[0].alpha_mode = AlphaMode::Opaque;
+    let opaque = render(&asset, DeviceLimits::default());
+    assert!(opaque.linear_rgba.iter().any(|pixel| pixel[0] > 0.0));
+    asset.materials[0].alpha_mode = mask;
+
+    for (alphas, gradient_pixels) in [([0.25; 3], 0), ([1.0, 0.25, 0.25], 21)] {
+        let mut draws = asset.take_draws();
+        draws[0].indices = vec![0, 1, 2, 3, 4, 5];
+        for (vertex, alpha) in draws[0].vertices[3..].iter_mut().zip(alphas) {
+            vertex.color.as_mut().unwrap()[3] = alpha;
+        }
+        asset.replace_draws(draws).unwrap();
+        for index_width in [IndexWidth::U16, IndexWidth::U32] {
+            let limits = DeviceLimits {
+                index_width,
+                ..DeviceLimits::default()
+            };
+            let split = render(
+                &asset,
+                DeviceLimits {
+                    max_indices_per_chunk: 3,
+                    ..limits
+                },
+            );
+            let joined = render(&asset, limits);
+            assert_eq!(
+                joined.linear_rgba, split.linear_rgba,
+                "{index_width:?} {alphas:?}"
+            );
+            assert!(
+                joined
+                    .diagnostics
+                    .iter()
+                    .chain(&split.diagnostics)
+                    .all(|&code| code == 0)
+            );
+            let mut added = 0;
+            for (actual, reference) in joined.linear_rgba.iter().zip(&opaque.linear_rgba) {
+                if actual != reference {
+                    assert_eq!(*reference, [0.0, 0.0, 0.0, 1.0]);
+                    assert!(actual[0] > 0.0);
+                    added += 1;
+                }
+            }
+            assert_eq!(added, gradient_pixels);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires explicit named adapter; run the documented qualification command"]
 fn gpu_index_roundtrip_includes_65535_and_forced_split_agrees() {
     let renderer = renderer();
     for width in [

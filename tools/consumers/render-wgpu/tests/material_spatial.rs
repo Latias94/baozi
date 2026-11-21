@@ -1,9 +1,9 @@
 mod common;
 use baozi::*;
-use baozi_asset_consumer::{Binding, Image, Sampler, Texture};
+use baozi_asset_consumer::{Binding, Image, Influences, Sampler, Texture, UvStream};
 use baozi_render_wgpu::{
     Control, Error,
-    device::{DeviceLimits, DevicePlan, ScalarError},
+    device::{Chunk, DeviceLimits, DevicePlan, IndexWidth, ScalarError, VERTEX_STRIDE},
     material::*,
     spatial::*,
 };
@@ -71,35 +71,113 @@ fn gltf_mask_cutoff_reaches_device_plan_after_detachment() {
         assert_eq!(compiled.alpha_mode.mask_cutoff(), Some(cutoff));
         let cutoff_bits = u32::from_le_bytes(compiled.bytes[44..48].try_into().unwrap());
         assert_eq!(cutoff_bits, expected.to_bits());
-        assert_eq!(plan.chunks()[0].mask_vertex_alpha, Some(1.0));
+        let chunk = &plan.chunks()[0];
+        assert_eq!(mask_alpha_bits(chunk, chunk.indices[0]), 1.0_f32.to_bits());
     }
 }
 
+fn mask_alpha_bits(chunk: &Chunk, local: u32) -> u32 {
+    let offset = local as usize * VERTEX_STRIDE as usize + 12;
+    u32::from_le_bytes(chunk.vertices[offset..offset + 4].try_into().unwrap())
+}
+
 #[test]
-fn masked_chunks_preserve_constant_alpha_and_leave_gradients_interpolated() {
-    let mut asset = common::asset(3);
+fn mixed_mask_triangles_pack_alpha_at_the_first_corner() {
+    let mut asset = common::asset(6);
     asset.materials[0].alpha_mode = AlphaMode::mask(0.51225).unwrap();
-    for (alpha, expected) in [([0.75; 3], Some(0.75)), ([0.75, 0.25, 0.75], None)] {
-        let mut draws = asset.take_draws();
-        for (vertex, alpha) in draws[0].vertices.iter_mut().zip(alpha) {
-            vertex.color = Some([1.0, 1.0, 1.0, alpha]);
-        }
-        asset.replace_draws(draws).unwrap();
-        let evaluation = common::evaluated(&asset);
-        let plan = DevicePlan::prepare(
-            &asset,
-            &evaluation,
-            &[],
-            DeviceLimits::default(),
-            Control::default(),
-        )
-        .unwrap();
-        let chunk = &plan.chunks()[0];
-        assert_eq!(chunk.mask_vertex_alpha, expected);
+    let mut draws = asset.take_draws();
+    let draw = &mut draws[0];
+    let source_indices = [0, 1, 2, 3, 4, 5, 0, 4, 5, 0, 5, 4, 1, 2, 0];
+    draw.indices = source_indices.to_vec();
+    let alphas = [0.75_f64, 0.75_f64.next_up(), 0.75, 0.25, 0.25, 0.25];
+    for (vertex, alpha) in draw.vertices.iter_mut().zip(alphas) {
+        vertex.color = Some([1.0, 1.0, 1.0, alpha]);
+    }
+    draw.uv_streams = vec![UvStream {
+        set: 3,
+        domain: AttributeDomain::Vertex,
+        values: (0..6).map(|i| [f64::from(i) / 8.0, -0.0]).collect(),
+    }];
+    draw.influences = Some(Influences {
+        offsets: (0..=6).collect(),
+        joints: (0..6).collect(),
+        weights: vec![1.0; 6],
+    });
+    asset.replace_draws(draws).unwrap();
+    let evaluation = common::evaluated(&asset);
+    let tags = [
+        0.75_f32.to_bits(),
+        0.25_f32.to_bits(),
+        u32::MAX,
+        u32::MAX,
+        0.75_f32.to_bits(),
+    ];
+    for index_width in [IndexWidth::U16, IndexWidth::U32] {
+        let limits = DeviceLimits {
+            index_width,
+            ..DeviceLimits::default()
+        };
+        let prepare =
+            |limits| DevicePlan::prepare(&asset, &evaluation, &[], limits, Control::default());
+        let joined = prepare(limits).unwrap();
+        assert_eq!(joined.chunks().len(), 1);
+        let chunk = &joined.chunks()[0];
+        assert_eq!(chunk.vertex_sources, [0, 1, 2, 3, 4, 5, 0]);
+        assert_eq!(chunk.indices, [0, 1, 2, 3, 4, 5, 6, 4, 5, 6, 5, 4, 1, 2, 0]);
+        let stride = VERTEX_STRIDE as usize;
+        let duplicate = &chunk.vertices[6 * stride..7 * stride];
+        assert_eq!(&chunk.vertices[..12], &duplicate[..12]);
+        assert_eq!(&chunk.vertices[16..stride], &duplicate[16..]);
+        assert_eq!(&chunk.uv_bytes[..8], &chunk.uv_bytes[48..56]);
+        let rows = chunk.influences.as_ref().unwrap();
+        assert_eq!(rows.offsets, [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(rows.joints[0], rows.joints[6]);
+        assert_eq!(rows.weights[0], rows.weights[6]);
+        let index_bytes = (source_indices.len() as u64 * index_width.bytes() + 3) & !3;
         assert_eq!(
-            u32::from_le_bytes(chunk.uniform_bytes()[12..16].try_into().unwrap()),
-            expected.map_or(u32::MAX, f32::to_bits)
+            joined.gpu_bytes(),
+            7 * (VERTEX_STRIDE + 8) + index_bytes + 32
         );
+        assert!(matches!(
+            prepare(DeviceLimits {
+                max_output_vertices: 6,
+                ..limits
+            }),
+            Err(Error::Limit {
+                dimension: "output vertices",
+                requested: 7,
+                limit: 6,
+            })
+        ));
+
+        let split = prepare(DeviceLimits {
+            max_vertices_per_chunk: 6,
+            ..limits
+        })
+        .unwrap();
+        assert_eq!(split.chunks().len(), 2);
+        assert_eq!(split.chunks()[0].elements, 0..2);
+        assert_eq!(split.chunks()[1].elements, 2..5);
+        for plan in [&joined, &split] {
+            for chunk in plan.chunks() {
+                assert_eq!(
+                    chunk
+                        .indices
+                        .iter()
+                        .map(|&i| chunk.vertex_sources[i as usize])
+                        .collect::<Vec<_>>(),
+                    source_indices[chunk.elements.start * 3..chunk.elements.end * 3]
+                );
+                assert_eq!(
+                    chunk
+                        .indices
+                        .chunks_exact(3)
+                        .map(|triangle| mask_alpha_bits(chunk, triangle[0]))
+                        .collect::<Vec<_>>(),
+                    tags[chunk.elements.clone()]
+                );
+            }
+        }
     }
 }
 

@@ -453,7 +453,7 @@ fn large_palette_rejects_at_growth_after_material_and_chunk_headers_are_admitted
     let resident = std::mem::size_of_val(&material)
         + material.active_uv_sets.capacity() * 4
         + std::mem::size_of::<Chunk>()
-        + 3 * std::mem::size_of::<usize>();
+        + 3 * std::mem::size_of::<[u32; 2]>();
     let expected_request = (resident + (1024 + 2048) * 4) as u64;
     let limits = DeviceLimits {
         max_plan_bytes: expected_request - 1,
