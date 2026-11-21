@@ -1566,7 +1566,14 @@ fn degenerate_face_returns_one_completed_semantic_invocation() {
             Ok::<_, Infallible>(())
         },
         kind,
-        || super::read_face_cross(indexed(&POSITIONS, &[0, 0, 1], None), 0, None),
+        || {
+            super::read_face_cross(
+                indexed(&POSITIONS, &[0, 0, 1], None),
+                0,
+                None,
+                std::convert::identity,
+            )
+        },
     );
     assert!(matches!(result, Err(Error::DegenerateFace { face: 0 })));
     assert_eq!(events, [WorkEvent::Begin(kind), WorkEvent::Complete]);

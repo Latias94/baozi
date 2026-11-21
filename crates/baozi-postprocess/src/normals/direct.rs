@@ -178,7 +178,7 @@ pub(crate) fn generate_into<E>(
         run_action(&mut control, face_action, || {
             let end = start + (faces - start).min(face_action.chunk_len());
             for face in start..end {
-                let cross = read_face_cross(input, face, scale)?;
+                let cross = read_face_cross(input, face, scale, std::convert::identity)?;
                 finish_face(cross, face, wide, false)?;
                 let group = input.smoothing_groups.map(|groups| groups[face]);
                 for corner in 3 * face..3 * face + 3 {

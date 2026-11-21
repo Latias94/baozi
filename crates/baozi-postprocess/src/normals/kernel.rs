@@ -105,7 +105,7 @@ impl Action {
     }
 
     const fn element_cost(self) -> u16 {
-        // Face: IDs1 + canonicalization3 + tuples3 + cross1; sparse adds3*33,
+        // Face: IDs1 + three fixed compare-swaps + tuples3 + cross1; sparse adds3*33,
         // wide adds9 scales and1 unit check; narrow emission adds1 unit.
         // Every face stores one cross for grouping or publishes one Face row.
         // Candidate: membership1 + stored face-cross1 + one three-axis accumulation.
@@ -626,7 +626,7 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                 reason = "Flat evaluates every face without cross slots to iterate"
             )]
             for face in start..end {
-                let cross = read_face_cross(input, face, scale)?;
+                let cross = read_face_cross(input, face, scale, std::convert::identity)?;
                 let face_normal = finish_face(cross, face, wide, !grouping)?;
                 if grouping {
                     workspace.face_crosses[face] = cross;
@@ -955,22 +955,14 @@ fn check_length<E>(buffer: Buffer, expected: usize, actual: usize) -> Result<(),
 
 #[cfg(test)]
 fn face_cross<E>(input: Input<'_>, face: usize) -> Result<[f64; 3], Error<E>> {
-    read_face_cross(input, face, None).map(|cross| cross.value)
+    read_face_cross(input, face, None, std::convert::identity).map(|cross| cross.value)
 }
 
-fn read_face_cross<E, P: PositionSource>(
+pub(super) fn read_face_cross<E, P: PositionSource, K: Ord>(
     input: Input<'_, P>,
     face: usize,
     scale: Option<Pow2Scale>,
-) -> Result<Estimate3, Error<E>> {
-    read_keyed_face_cross(input, face, scale, |vertex| vertex)
-}
-
-pub(super) fn read_keyed_face_cross<E, P: PositionSource, K: Ord>(
-    input: Input<'_, P>,
-    face: usize,
-    scale: Option<Pow2Scale>,
-    key: impl Fn(usize) -> K,
+    wide_key: impl Fn(usize) -> K,
 ) -> Result<Estimate3, Error<E>> {
     let first = 3 * face;
     let mut vertices = {
@@ -990,16 +982,11 @@ pub(super) fn read_keyed_face_cross<E, P: PositionSource, K: Ord>(
         }
         vertices
     };
-    // One exact determinant can have different floating expansion estimates under permutation.
-    // Fix the product order by Vertex identity, then restore winding with an exact sign change.
-    // Opposite faces must cancel bit-for-bit instead of normalizing a rounding residual.
-    let mut reversed = false;
-    for (left, right) in [(0, 1), (1, 2), (0, 1)] {
-        if key(vertices[left]) > key(vertices[right]) {
-            vertices.swap(left, right);
-            reversed = !reversed;
-        }
-    }
+    // Keep the wide path's identity order for exact scaling and bounded cross evaluation.
+    let mut reversed = scale.is_some()
+        && sort_triangle(&mut vertices, |&left, &right| {
+            wide_key(left) > wide_key(right)
+        });
     let mut positions = [[0.0; 3]; 3];
     for (row, vertex) in positions.iter_mut().zip(vertices) {
         *row = input.positions.read(vertex)?;
@@ -1018,8 +1005,10 @@ pub(super) fn read_keyed_face_cross<E, P: PositionSource, K: Ord>(
     let mut cross = if scale.is_some() {
         precision::face_cross_f64(positions).map_err(|issue| Error::Numerical { face, issue })?
     } else {
+        // Equivalent geometric triangles need the same product order even when their Vertex
+        // identities differ. Sort finite positions lexicographically and restore the winding.
+        reversed = sort_triangle(&mut positions, |left, right| left > right);
         // Two finite F32 coordinate factors multiply exactly in F64 at every exponent.
-        // Preserve the original six-product expansion, including its operation order.
         let [a, b, c] = positions;
         let value = [
             determinant(a, b, c, 1, 2),
@@ -1041,6 +1030,17 @@ pub(super) fn read_keyed_face_cross<E, P: PositionSource, K: Ord>(
         cross.value = cross.value.map(|value| -value);
     }
     Ok(cross)
+}
+
+fn sort_triangle<T>(rows: &mut [T; 3], out_of_order: impl Fn(&T, &T) -> bool) -> bool {
+    let mut reversed = false;
+    for (left, right) in [(0, 1), (1, 2), (0, 1)] {
+        if out_of_order(&rows[left], &rows[right]) {
+            rows.swap(left, right);
+            reversed = !reversed;
+        }
+    }
+    reversed
 }
 
 fn determinant(a: [f64; 3], b: [f64; 3], c: [f64; 3], i: usize, j: usize) -> f64 {

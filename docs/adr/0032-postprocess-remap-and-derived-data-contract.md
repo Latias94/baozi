@@ -409,9 +409,10 @@ expansion retains cancellation residuals before estimating each component. This 
 direction when rounded edge differences erase a small coordinate. If all six products are zero,
 their original-order sum returns the identical signed-zero result directly; no nonzero residual
 exists to expand. Nonzero products retain the same expansion and final estimate. Normalization scales before
-computing length, and smoothing uses compensated sums of unnormalized face crosses. Determinant
-products use a fixed Vertex-ID order, restoring the input winding by an exact sign change, so
-cyclic permutations have identical estimates and opposite faces cancel bit-for-bit.
+computing length, and smoothing uses compensated sums of unnormalized face crosses. F32 determinant
+products use a fixed lexicographic Position order and restore the input winding by an exact sign
+change. Triangles with the same positions therefore have matching estimates under cyclic
+permutation and opposite estimates under reversed winding, regardless of Vertex identity.
 Canonical `(semantic, domain)` keys may legally provide multiple authored Normal or Tangent fields.
 When generation would need to select, merge, or remove multiple such fields, this increment returns
 an explicit capability error before replacement. It does not silently select a domain or merge

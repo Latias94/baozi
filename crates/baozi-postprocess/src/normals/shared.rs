@@ -210,7 +210,7 @@ impl SharedContributions {
                         continue;
                     }
                     let local = face.local_face as usize;
-                    let cross = kernel::read_keyed_face_cross(input, local, scale, |vertex| {
+                    let cross = kernel::read_face_cross(input, local, scale, |vertex| {
                         source_vertex(rows[vertex])
                     })
                     .and_then(|cross| {
