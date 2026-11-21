@@ -23,28 +23,32 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 ## Current acceptance on 21 November
 
 The [acceptance report](../reviews/2026-11-21-format-depth-acceptance.md) maps
-U1–U8 and AE1–AE4 to public tests, the maintained Assimp controls and the
-independent format. The 512-cell OBJ grid passes with explicit Smooth intent.
-The integrated `bc1701cd` source passes 3,100 workspace tests, 31 doctests,
-strict Clippy, formatting, and all configured consumer suites. Ten archives
-match 619 Rust source files byte for byte and run twelve offline consumer
+R1–R11, U1–U8 and AE1–AE4 to public tests, the maintained Assimp controls and
+the independent format. The 512-cell OBJ grid passes with explicit Smooth
+intent. The `0aa310b9` qualification passes 3,100 workspace tests, 31 doctests,
+strict Clippy, formatting, and the configured consumer suites. Ten archives
+match 619 Rust files byte for byte and run twelve offline consumer
 configurations. The [review follow-up](../reviews/2026-11-21-animation-placement-findings-closure.md)
 records the OBJ, PLY, renderer and sparse-placement cases.
 
-Shared animation curves now retain one payload across compatible target
-bindings. The 32-binding glTF control reduces import peak from 8,605,360 B to
-459,008 B and frame work from 525,248 to 784 units. The official RiggedSimple
-and CesiumMan samples retain identical vertex positions at the three checked times.
+The glTF adapter now shares one decoded curve across equivalent sampler
+declarations and clips. On the 32-binding, 4,097-key control, it reduces
+import peak from 4,537,948 to 459,020 B, and median import from 3.696/3.701
+to 0.761/0.759 ms. Assimp takes 1.110/1.098 ms in the same rounds. The
+source channel bindings and their origins retain their logical admission.
+Exact reservations for the four PLY custom columns save 976,336 B of peak
+storage on `pond.0.ply` with the same Scene lifetime and six field hashes.
+[Targeted measurements](../reviews/2026-11-21-equivalent-animation-curves.md)
 
-The remap report takes ownership of the same corner and face arrays used by
-the edit. Format detection visits the indexed suffix candidates of a frozen
-registry and retains content confirmation. Both original 110-path rounds
-pass their model and precision checks. There are 69 and 65 paths within 1.2×,
-with seven and four above 3×. OBJ1 Prepare in both IO modes and PLY1 memory
-Extract exceed the limit twice. The five RSS ratios are between 0.581 and
-1.554. U9 remains open on the timing criterion.
-[Integrated results](../reviews/2026-11-21-integrated-format-depth-qualification.md)
-· [Absolute timings and IQRs](../reviews/2026-11-21-integrated-format-depth-lanes.csv)
+The remap report owns the same corner and face arrays used by the edit.
+Format detection visits indexed suffix candidates and retains content
+confirmation. Both original 110-path rounds pass model and precision checks
+and have 67 paths within 1.2×. Three and four exceed 3×. OBJ1 Prepare in
+file and memory mode and STL1 memory Import repeat. Five RSS ratios are
+between 0.580 and 1.535. U9 remains open on the timing criterion.
+[Current results](../reviews/2026-11-21-curve-placement-qualification.md)
+· [Absolute timings and IQRs](../reviews/2026-11-21-curve-placement-lanes.csv)
+· [Earlier integrated results](../reviews/2026-11-21-integrated-format-depth-qualification.md)
 
 ## Assimp implementation guidance — 2026-11-18
 
