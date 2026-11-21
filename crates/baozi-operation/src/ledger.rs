@@ -409,8 +409,6 @@ pub enum LedgerCause<D> {
     OwnerMismatch,
     /// The process exhausted fresh ledger owner identities without reusing one.
     OwnerIdentityExhausted,
-    /// A consumed or otherwise inactive reservation was reused.
-    InactiveReservation,
     /// Another atomic publication transaction is already pending.
     PublicationAlreadyPending,
     /// This ledger already published its one durable output batch.
@@ -465,7 +463,6 @@ impl<D: fmt::Debug> fmt::Display for LedgerCause<D> {
             Self::OwnerIdentityExhausted => {
                 formatter.write_str("ledger owner identities exhausted")
             }
-            Self::InactiveReservation => formatter.write_str("reservation is no longer active"),
             Self::PublicationAlreadyPending => {
                 formatter.write_str("a publication transaction is already pending")
             }
@@ -912,7 +909,7 @@ where
                 limit: operation_live_byte_limit,
             });
         }
-        if reservation.retained_output {
+        if reservation.is_retained_output() {
             state.retained_output_bytes = project(state.retained_output_bytes)?;
         }
         let row = &mut state.rows[index].state;
@@ -936,9 +933,6 @@ where
         let root = destination.as_ref().map(|root| &root.core.attribution);
         if !source.is_owned_by(storage) || root.is_some_and(|root| !root.is_owned_by(storage)) {
             return Err(LedgerCause::OwnerMismatch);
-        }
-        if !source.active || root.is_some_and(|root| !root.active) {
-            return Err(LedgerCause::InactiveReservation);
         }
         let position = root.map_or(position, |root| root.dimension_position);
         if source.is_at(position) {
@@ -989,17 +983,13 @@ where
                 limit,
             });
         }
-        let source_retained = if source.retained_output { bytes } else { 0 };
-        let root_retained = if root.is_some_and(|root| root.retained_output) {
-            bytes
-        } else {
-            0
-        };
+        let source_retained = source.is_retained_output();
+        let root_retained = root.is_some_and(RetainedStorageAttribution::is_retained_output);
         let retained_bytes = state
             .retained_output_bytes
-            .checked_sub(source_retained)
+            .checked_sub(if source_retained { bytes } else { 0 })
             .ok_or(LedgerCause::StateShapeMismatch)?
-            .checked_add(root_retained)
+            .checked_add(if root_retained { bytes } else { 0 })
             .ok_or_else(overflow)?;
         let active_reservations = state
             .active_reservations
@@ -1008,7 +998,7 @@ where
             + u64::from(root.is_none());
         let retained_reservations = state
             .retained_output_reservations
-            .checked_sub(u64::from(source.retained_output))
+            .checked_sub(u64::from(source_retained))
             .ok_or(LedgerCause::StateShapeMismatch)?;
 
         // Move attribution only: the backing remains live under the same aggregate charge.
@@ -1082,13 +1072,11 @@ where
         storage: &SharedStorage,
         attribution: &RetainedStorageAttribution,
     ) -> Result<(), LedgerCause<D>> {
-        if !attribution.is_owned_by(storage) {
-            return Err(LedgerCause::OwnerMismatch);
+        if attribution.is_owned_by(storage) {
+            Ok(())
+        } else {
+            Err(LedgerCause::OwnerMismatch)
         }
-        if !attribution.active {
-            return Err(LedgerCause::InactiveReservation);
-        }
-        Ok(())
     }
 }
 

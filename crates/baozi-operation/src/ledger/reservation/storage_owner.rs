@@ -1,17 +1,20 @@
-use crate::ledger::PublicationState;
 use crate::ledger::storage::{SharedStorage, StorageSlot, WeakStorage, lock_storage};
-use std::sync::{Arc, Weak};
+use crate::ledger::{LedgerCause, PublicationState};
+use std::sync::Arc;
+
+enum StorageEdge {
+    Live(SharedStorage),
+    RetainedOutput(WeakStorage),
+    Empty,
+}
 
 /// The original ledger edge and positioned attribution, independent of producer labels.
 #[must_use = "storage attribution must remain coupled to its physical owner"]
 pub(crate) struct RetainedStorageAttribution {
-    pub(super) owner: Option<SharedStorage>,
-    pub(super) retained_output_owner: Option<WeakStorage>,
+    edge: StorageEdge,
     pub(in crate::ledger) dimension_position: usize,
     pub(in crate::ledger) storage_slot: StorageSlot,
     pub(in crate::ledger) bytes: u64,
-    pub(in crate::ledger) retained_output: bool,
-    pub(in crate::ledger) active: bool,
 }
 
 impl RetainedStorageAttribution {
@@ -22,13 +25,10 @@ impl RetainedStorageAttribution {
         bytes: u64,
     ) -> Self {
         Self {
-            owner: Some(owner),
-            retained_output_owner: None,
+            edge: StorageEdge::Live(owner),
             dimension_position,
             storage_slot,
             bytes,
-            retained_output: false,
-            active: true,
         }
     }
 
@@ -40,67 +40,89 @@ impl RetainedStorageAttribution {
         self.dimension_position == dimension_position
     }
 
+    pub(super) const fn is_active(&self) -> bool {
+        !matches!(self.edge, StorageEdge::Empty)
+    }
+
+    pub(in crate::ledger) const fn is_retained_output(&self) -> bool {
+        matches!(self.edge, StorageEdge::RetainedOutput(_))
+    }
+
     pub(in crate::ledger) fn is_owned_by(&self, owner: &SharedStorage) -> bool {
-        // The Arc or Weak keeps the allocation available for identity comparison.
-        self.owner
-            .as_ref()
-            .is_some_and(|candidate| Arc::ptr_eq(candidate, owner))
-            || self
-                .retained_output_owner
-                .as_ref()
-                .is_some_and(|candidate| candidate.as_ptr() == Arc::as_ptr(owner))
+        match &self.edge {
+            StorageEdge::Live(candidate) => Arc::ptr_eq(candidate, owner),
+            StorageEdge::RetainedOutput(candidate) => candidate.as_ptr() == Arc::as_ptr(owner),
+            StorageEdge::Empty => false,
+        }
+    }
+
+    pub(super) fn retain_for_output<D>(&mut self) -> Result<(), LedgerCause<D>> {
+        let owner = match &self.edge {
+            StorageEdge::Live(owner) => owner,
+            StorageEdge::RetainedOutput(_) => return Ok(()),
+            StorageEdge::Empty => return Err(LedgerCause::OwnerMismatch),
+        };
+        let mut state = lock_storage(owner);
+        if !matches!(
+            state.publication,
+            PublicationState::Open | PublicationState::Closing
+        ) {
+            return Err(LedgerCause::OwnerMismatch);
+        }
+        let retained_bytes = state
+            .retained_output_bytes
+            .checked_add(self.bytes)
+            .ok_or(LedgerCause::LiveReservationsRemain { bytes: u64::MAX })?;
+        let count = state
+            .retained_output_reservations
+            .checked_add(1)
+            .ok_or(LedgerCause::LiveReservationsRemain { bytes: u64::MAX })?;
+        state.retained_output_bytes = retained_bytes;
+        state.retained_output_reservations = count;
+        let retained_owner = Arc::downgrade(owner);
+        drop(state);
+        self.edge = StorageEdge::RetainedOutput(retained_owner);
+        Ok(())
     }
 
     pub(in crate::ledger) fn disarm_after_merge(&mut self) {
-        self.active = false;
         self.bytes = 0;
-        self.retained_output = false;
-        self.owner = None;
-        self.retained_output_owner = None;
+        self.edge = StorageEdge::Empty;
     }
 
     pub(super) fn take(&mut self) -> Self {
-        let attribution = Self {
-            owner: self.owner.take(),
-            retained_output_owner: self.retained_output_owner.take(),
+        Self {
+            edge: std::mem::replace(&mut self.edge, StorageEdge::Empty),
             dimension_position: self.dimension_position,
             storage_slot: self.storage_slot,
             bytes: self.bytes,
-            retained_output: self.retained_output,
-            active: self.active,
-        };
-        self.active = false;
-        attribution
+        }
     }
 }
 
 impl Drop for RetainedStorageAttribution {
     fn drop(&mut self) {
-        if !self.active {
-            return;
-        }
         let retained_owner;
-        let owner = match self.owner.as_ref() {
-            Some(owner) => owner,
-            None => {
-                retained_owner = self.retained_output_owner.as_ref().and_then(Weak::upgrade);
-                let Some(owner) = retained_owner.as_ref() else {
+        let mut state = match &self.edge {
+            StorageEdge::Live(owner) => lock_storage(owner),
+            StorageEdge::RetainedOutput(owner) => {
+                let Some(upgraded) = owner.upgrade() else {
                     return;
                 };
-                owner
+                retained_owner = upgraded;
+                let mut state = lock_storage(&retained_owner);
+                // Completion retires classified contributions under this same lock. An earlier
+                // Weak upgrade can keep the retired state alive until this release acquires it.
+                if state.publication == PublicationState::Published {
+                    return;
+                }
+                state.retained_output_bytes -= self.bytes;
+                state.retained_output_reservations -= 1;
+                state
             }
+            StorageEdge::Empty => return,
         };
-        let mut state = lock_storage(owner);
         let index = self.storage_slot.index();
-        if self.retained_output {
-            // Completion retires classified contributions under this same lock. An earlier Weak
-            // upgrade can keep the retired state alive until this delayed release acquires it.
-            if state.publication == PublicationState::Published {
-                return;
-            }
-            state.retained_output_bytes -= self.bytes;
-            state.retained_output_reservations -= 1;
-        }
         state.active_reservations = state.active_reservations.saturating_sub(1);
         state.current_live_bytes = state.current_live_bytes.saturating_sub(self.bytes);
         if let Some(entry) = state.rows.get_mut(index) {
@@ -114,9 +136,7 @@ impl Drop for RetainedStorageAttribution {
 mod tests {
     use super::*;
     use crate::OperationOwner;
-    use crate::ledger::{
-        CounterClass, DimensionPolicy, Ledger, LedgerCause, LedgerLimits, LiveReservation,
-    };
+    use crate::ledger::{CounterClass, DimensionPolicy, Ledger, LedgerLimits, LiveReservation};
     use crate::retained::RetainedStorage;
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -203,14 +223,10 @@ mod tests {
             drop(payload);
             assert!(payload_dropped.get());
             // A release can upgrade Weak before completion and acquire the lock afterward.
-            let upgraded = reservation
-                .core
-                .attribution
-                .retained_output_owner
-                .as_ref()
-                .unwrap()
-                .upgrade()
-                .unwrap();
+            let StorageEdge::RetainedOutput(owner) = &reservation.core.attribution.edge else {
+                panic!("classified reservation must have a weak edge");
+            };
+            let upgraded = owner.upgrade().unwrap();
             ledger.seal_direct_output().unwrap();
             ledger.finish_direct_output(OUTPUT, OUTPUT).unwrap();
             assert_retired_balances(&upgraded, bytes);
@@ -243,12 +259,10 @@ mod tests {
 
             drop(payload);
             assert!(payload_dropped.get());
-            let upgraded = attribution
-                .retained_output_owner
-                .as_ref()
-                .unwrap()
-                .upgrade()
-                .unwrap();
+            let StorageEdge::RetainedOutput(owner) = &attribution.edge else {
+                panic!("classified attribution must have a weak edge");
+            };
+            let upgraded = owner.upgrade().unwrap();
             let observed = Arc::downgrade(ledger.state.shared().unwrap());
             ledger.seal_direct_output().unwrap();
             ledger.finish_direct_output(OUTPUT, OUTPUT).unwrap();
@@ -305,14 +319,12 @@ mod tests {
                 assert_eq!(state.rows[1].state.peak_live_bytes, bytes + 2);
             }
             assert_eq!(root.as_ref().unwrap().bytes(), bytes + 2);
-            assert_eq!(
-                root.as_ref().unwrap().core.attribution.retained_output,
-                root_retained
-            );
+            assert!(matches!(
+                (&root.as_ref().unwrap().core.attribution.edge, root_retained),
+                (StorageEdge::Live(_), false) | (StorageEdge::RetainedOutput(_), true)
+            ));
             let attribution = source.1.as_ref().unwrap();
-            assert!(!attribution.active);
-            assert!(attribution.owner.is_none());
-            assert!(attribution.retained_output_owner.is_none());
+            assert!(matches!(attribution.edge, StorageEdge::Empty));
             assert_eq!(
                 merge_retained(&mut ledger, source.1.as_mut().unwrap(), &mut root),
                 Err(LedgerCause::OwnerMismatch)
@@ -368,9 +380,14 @@ mod tests {
                 (attribution.bytes(), root.as_ref().unwrap().bytes()),
                 (7, 2)
             );
-            assert!(attribution.active && root.as_ref().unwrap().core.attribution.active);
-            assert_eq!(attribution.retained_output, retained);
-            assert!(root.as_ref().unwrap().core.attribution.retained_output);
+            assert!(matches!(
+                (&attribution.edge, retained),
+                (StorageEdge::Live(_), false) | (StorageEdge::RetainedOutput(_), true)
+            ));
+            assert!(matches!(
+                root.as_ref().unwrap().core.attribution.edge,
+                StorageEdge::RetainedOutput(_)
+            ));
 
             let mut empty_root = None;
             assert_eq!(
@@ -436,7 +453,10 @@ mod tests {
             let mut ledger = ledger();
             let mut reservation = ledger.reserve(OUTPUT, bytes).unwrap();
             let zero = ledger.reserve(SCRATCH, 0).unwrap();
-            let original = Arc::downgrade(reservation.core.attribution.owner.as_ref().unwrap());
+            let StorageEdge::Live(owner) = &reservation.core.attribution.edge else {
+                panic!("fresh reservation must have a strong edge");
+            };
+            let original = Arc::downgrade(owner);
             assert_eq!(original.strong_count(), 3);
             assert_eq!(reservation.core.attribution.dimension_position, OUTPUT);
             if classify_before_transfer {
@@ -445,20 +465,16 @@ mod tests {
             let attribution = reservation.take_storage_owner();
             assert!(attribution.is_at(OUTPUT));
             assert!(!attribution.is_at(attribution.storage_slot.index()));
-            assert!(reservation.core.attribution.owner.is_none());
-            assert!(reservation.core.attribution.retained_output_owner.is_none());
-            assert!(!reservation.core.attribution.active);
-            let transferred_pointer = if classify_before_transfer {
-                attribution.retained_output_owner.as_ref().unwrap().as_ptr()
-            } else {
-                Arc::as_ptr(attribution.owner.as_ref().unwrap())
+            assert!(matches!(
+                reservation.core.attribution.edge,
+                StorageEdge::Empty
+            ));
+            let transferred_pointer = match (&attribution.edge, classify_before_transfer) {
+                (StorageEdge::Live(owner), false) => Arc::as_ptr(owner),
+                (StorageEdge::RetainedOutput(owner), true) => owner.as_ptr(),
+                _ => panic!("transfer must preserve the original edge kind"),
             };
             assert_eq!(transferred_pointer, original.as_ptr());
-            assert_eq!(
-                original.strong_count(),
-                if classify_before_transfer { 2 } else { 3 }
-            );
-            assert_eq!(attribution.owner.is_none(), classify_before_transfer);
             assert_eq!(
                 original.strong_count(),
                 if classify_before_transfer { 2 } else { 3 }
@@ -518,10 +534,8 @@ mod tests {
             state.retained_output_bytes = 0;
             state.retained_output_reservations = 0;
         }
-        assert!(typed.core.attribution.owner.is_some());
-        assert!(!typed.core.attribution.retained_output);
-        assert!(attribution.owner.is_some());
-        assert!(!attribution.retained_output);
+        assert!(matches!(typed.core.attribution.edge, StorageEdge::Live(_)));
+        assert!(matches!(attribution.edge, StorageEdge::Live(_)));
         drop((attribution, typed));
         assert_eq!(ledger.state.read().current_live_bytes, 0);
         assert_eq!(ledger.state.read().active_reservations, 0);

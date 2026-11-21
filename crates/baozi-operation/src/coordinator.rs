@@ -10,6 +10,9 @@ use std::fmt;
 mod borrowed;
 pub(crate) use borrowed::CoordinatorView;
 
+#[cfg(test)]
+mod tests;
+
 /// The one final progress event delivered immediately before durable publication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FinalProgress<P, U> {

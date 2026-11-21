@@ -1,9 +1,8 @@
+use super::LedgerCause;
 use super::storage::{SharedStorage, StorageSlot};
-use super::{LedgerCause, LedgerHeader, lock};
 use crate::OperationOwner;
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::Arc;
 
 mod storage_owner;
 pub(crate) use storage_owner::RetainedStorageAttribution;
@@ -53,32 +52,6 @@ where
     }
 }
 
-fn retain_output_locked<D>(
-    header: &mut LedgerHeader,
-    bytes: u64,
-    active: bool,
-) -> Result<(), LedgerCause<D>> {
-    if !active
-        || !matches!(
-            header.publication,
-            super::PublicationState::Open | super::PublicationState::Closing
-        )
-    {
-        return Err(LedgerCause::OwnerMismatch);
-    }
-    let retained_bytes = header
-        .retained_output_bytes
-        .checked_add(bytes)
-        .ok_or(LedgerCause::LiveReservationsRemain { bytes: u64::MAX })?;
-    let count = header
-        .retained_output_reservations
-        .checked_add(1)
-        .ok_or(LedgerCause::LiveReservationsRemain { bytes: u64::MAX })?;
-    header.retained_output_bytes = retained_bytes;
-    header.retained_output_reservations = count;
-    Ok(())
-}
-
 impl<O, D> fmt::Debug for LiveReservation<O, D>
 where
     O: OperationOwner,
@@ -89,7 +62,7 @@ where
             .debug_struct("LiveReservation")
             .field("dimension", &self.core.dimension)
             .field("bytes", &self.core.attribution.bytes)
-            .field("active", &self.core.attribution.active)
+            .field("active", &self.core.attribution.is_active())
             .finish_non_exhaustive()
     }
 }
@@ -117,20 +90,6 @@ where
     /// Consuming completion seals admissions before retiring output attribution; actual payloads
     /// remain owned independently of the completed invocation.
     pub(crate) fn retain_for_output(&mut self) -> Result<(), LedgerCause<D>> {
-        let attribution = &mut self.core.attribution;
-        if attribution.retained_output {
-            return Ok(());
-        }
-        let owner = attribution
-            .owner
-            .as_ref()
-            .ok_or(LedgerCause::OwnerMismatch)?;
-        let mut state = lock(owner);
-        retain_output_locked(&mut state.header, attribution.bytes, attribution.active)?;
-        attribution.retained_output = true;
-        attribution.retained_output_owner = Some(Arc::downgrade(owner));
-        drop(state);
-        drop(attribution.owner.take());
-        Ok(())
+        self.core.attribution.retain_for_output()
     }
 }
