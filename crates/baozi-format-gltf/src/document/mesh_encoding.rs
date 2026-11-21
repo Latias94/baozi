@@ -64,7 +64,7 @@ pub(crate) fn mesh_attribute_encoding(
         (Base(Joints(_)), C::U8 | C::U16, false) => Core,
         (Base(Joints(_)), _, _) => return None,
         (_, C::F32, false) => Core,
-        (Base(Custom(_)), C::U8 | C::U16, _) => Core,
+        (Base(Custom(_)), C::I8 | C::U8 | C::I16 | C::U16, _) => Core,
         (Base(Positions), C::I8 | C::U8 | C::I16 | C::U16, _) => Quantization,
         (Morph(Positions), C::I8 | C::I16, _) => Quantization,
         (Base(Normals | Tangents) | Morph(Normals | Tangents), C::I8 | C::I16, true) => {

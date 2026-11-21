@@ -7,7 +7,7 @@ use baozi_import::{ImportWorkClass, MeteredVec, ParseContext};
 
 use super::{MeshAccessorDeclaration, MeshAccessorObserved, SourceResult, bind};
 use crate::GltfFailure;
-use crate::document::read::{Bound, Indices, Raw, Samples};
+use crate::document::read::{Bound, Indices, Integers, Samples};
 use crate::document::schema::accessor::{ComponentType, Type};
 use crate::document::{Accessor, Semantic};
 use crate::parser::Result;
@@ -16,6 +16,7 @@ use crate::parser::model::BufferData;
 pub(in crate::parser) enum AttributeSource<'bytes> {
     F32(FloatAttributeSource<'bytes>),
     U32(IntegerAttributeSource<'bytes>),
+    I32(IntegerAttributeSource<'bytes>),
 }
 
 pub(in crate::parser) struct BindingSet<'scope, 'bytes> {
@@ -169,10 +170,14 @@ impl<'scope, 'bytes> BindingBuilder<'scope, 'bytes> {
             expected,
             self.active,
         )?;
+        let source = match accessor.row().component_type {
+            ComponentType::I8 | ComponentType::I16 => AttributeSource::I32(source),
+            _ => AttributeSource::U32(source),
+        };
         let index = self.values.attributes.len();
         self.values
             .attributes
-            .try_push_reserved((AttributeSource::U32(source), attribute))?;
+            .try_push_reserved((source, attribute))?;
         self.insert(insertion, key, index)?;
         Ok(index)
     }
@@ -464,10 +469,10 @@ impl<'bytes> IntegerAttributeSource<'bytes> {
     ) -> SourceResult<Self> {
         let invalid = |reason| GltfFailure::invalid_accessor(Some(accessor.index()), reason);
         let (lanes, count) = match accessor.row().type_ {
-            Type::Scalar => (1, bound.unsigned::<1>().map(|values| values.len())),
-            Type::Vec2 => (2, bound.unsigned::<2>().map(|values| values.len())),
-            Type::Vec3 => (3, bound.unsigned::<3>().map(|values| values.len())),
-            Type::Vec4 => (4, bound.unsigned::<4>().map(|values| values.len())),
+            Type::Scalar => (1, bound.integers::<1>().map(|values| values.len())),
+            Type::Vec2 => (2, bound.integers::<2>().map(|values| values.len())),
+            Type::Vec3 => (3, bound.integers::<3>().map(|values| values.len())),
+            Type::Vec4 => (4, bound.integers::<4>().map(|values| values.len())),
             _ => return Err(invalid("invalid custom attribute shape")),
         };
         let count = count
@@ -497,16 +502,16 @@ impl<'bytes> IntegerAttributeSource<'bytes> {
 
     fn activate(&self) -> SourceResult<ActiveRead<'bytes>> {
         let bound = self.0.bound;
-        if let Some(values) = bound.unsigned::<1>() {
+        if let Some(values) = bound.integers::<1>() {
             return Ok(ActiveRead::IntegerOne(IntegerCursor::new(self, values)));
         }
-        if let Some(values) = bound.unsigned::<2>() {
+        if let Some(values) = bound.integers::<2>() {
             return Ok(ActiveRead::IntegerTwo(IntegerCursor::new(self, values)));
         }
-        if let Some(values) = bound.unsigned::<3>() {
+        if let Some(values) = bound.integers::<3>() {
             return Ok(ActiveRead::IntegerThree(IntegerCursor::new(self, values)));
         }
-        if let Some(values) = bound.unsigned::<4>() {
+        if let Some(values) = bound.integers::<4>() {
             return Ok(ActiveRead::IntegerFour(IntegerCursor::new(self, values)));
         }
         Err(GltfFailure::invalid_accessor(
@@ -514,10 +519,13 @@ impl<'bytes> IntegerAttributeSource<'bytes> {
             "custom integer accessor differs from its checked contract",
         ))
     }
-}
 
-impl GeometryValueSource<u32, GltfFailure> for IntegerAttributeSource<'_> {
-    fn read(&self, offset: usize, output: &mut [u32]) -> SourceResult<usize> {
+    fn read_as<T>(
+        &self,
+        offset: usize,
+        output: &mut [T],
+        convert: impl Fn(i32) -> T,
+    ) -> SourceResult<usize> {
         let mut active = self
             .0
             .active
@@ -527,10 +535,10 @@ impl GeometryValueSource<u32, GltfFailure> for IntegerAttributeSource<'_> {
             *active = self.activate()?;
         }
         match &mut *active {
-            ActiveRead::IntegerOne(cursor) => cursor.read(self, offset, output),
-            ActiveRead::IntegerTwo(cursor) => cursor.read(self, offset, output),
-            ActiveRead::IntegerThree(cursor) => cursor.read(self, offset, output),
-            ActiveRead::IntegerFour(cursor) => cursor.read(self, offset, output),
+            ActiveRead::IntegerOne(cursor) => cursor.read(self, offset, output, convert),
+            ActiveRead::IntegerTwo(cursor) => cursor.read(self, offset, output, convert),
+            ActiveRead::IntegerThree(cursor) => cursor.read(self, offset, output, convert),
+            ActiveRead::IntegerFour(cursor) => cursor.read(self, offset, output, convert),
             _ => Err(GltfFailure::internal(
                 "glTF attribute source offset is out of sequence",
             )),
@@ -538,17 +546,29 @@ impl GeometryValueSource<u32, GltfFailure> for IntegerAttributeSource<'_> {
     }
 }
 
+impl GeometryValueSource<u32, GltfFailure> for IntegerAttributeSource<'_> {
+    fn read(&self, offset: usize, output: &mut [u32]) -> SourceResult<usize> {
+        self.read_as(offset, output, |value| value as u32)
+    }
+}
+
+impl GeometryValueSource<i32, GltfFailure> for IntegerAttributeSource<'_> {
+    fn read(&self, offset: usize, output: &mut [i32]) -> SourceResult<usize> {
+        self.read_as(offset, output, std::convert::identity)
+    }
+}
+
 pub(in crate::parser) struct IntegerCursor<'bytes, const N: usize> {
     index: usize,
-    values: Raw<'bytes, N>,
+    values: Integers<'bytes, N>,
     observed: MeshAccessorObserved<N>,
-    tuple: [u32; N],
+    tuple: [i32; N],
     offset: usize,
     scalar_count: usize,
 }
 
 impl<'bytes, const N: usize> IntegerCursor<'bytes, N> {
-    fn new(source: &IntegerAttributeSource<'bytes>, values: Raw<'bytes, N>) -> Self {
+    fn new(source: &IntegerAttributeSource<'bytes>, values: Integers<'bytes, N>) -> Self {
         let scalar_count = values.len() * N;
         Self {
             index: source.0.index,
@@ -560,11 +580,12 @@ impl<'bytes, const N: usize> IntegerCursor<'bytes, N> {
         }
     }
 
-    fn read(
+    fn read<T>(
         &mut self,
         source: &IntegerAttributeSource<'_>,
         offset: usize,
-        output: &mut [u32],
+        output: &mut [T],
+        convert: impl Fn(i32) -> T,
     ) -> SourceResult<usize> {
         let binding = &source.0;
         let invalid = |reason| GltfFailure::invalid_accessor(Some(binding.index), reason);
@@ -582,7 +603,7 @@ impl<'bytes, const N: usize> IntegerCursor<'bytes, N> {
                 let tuple = self.values.next().ok_or_else(|| {
                     invalid("custom integer accessor is shorter than its admitted count")
                 })?;
-                // U8/U16 bounds are exact in F32; final payloads stay in the integer domain.
+                // All admitted integer components are exact in the F32 bounds check.
                 binding.declaration.observe_stored(
                     binding.index,
                     &mut self.observed,
@@ -590,7 +611,7 @@ impl<'bytes, const N: usize> IntegerCursor<'bytes, N> {
                 )?;
                 self.tuple = tuple;
             }
-            *value = self.tuple[lane];
+            *value = convert(self.tuple[lane]);
             self.offset += 1;
         }
         if self.offset == self.scalar_count {

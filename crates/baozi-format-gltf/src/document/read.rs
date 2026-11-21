@@ -262,6 +262,26 @@ impl<const N: usize> Iterator for Floats<'_, N> {
 }
 impl<const N: usize> ExactSizeIterator for Floats<'_, N> {}
 
+pub(crate) struct Integers<'bytes, const N: usize>(Raw<'bytes, N>);
+
+impl<const N: usize> Iterator for Integers<'_, N> {
+    type Item = [i32; N];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let raw = self.0.next()?;
+        Some(match self.0.bound.component {
+            C::I8 => raw.map(|lane| i32::from(lane as i8)),
+            C::I16 => raw.map(|lane| i32::from(lane as i16)),
+            _ => raw.map(|lane| lane as i32),
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+impl<const N: usize> ExactSizeIterator for Integers<'_, N> {}
+
 pub(crate) struct Sample<const N: usize> {
     pub(crate) stored: [f32; N],
     pub(crate) decoded: [f32; N],
@@ -305,11 +325,11 @@ impl<'bytes> Bound<'bytes> {
         }
         self.raw().map(Samples)
     }
-    pub(crate) fn unsigned<const N: usize>(self) -> Option<Raw<'bytes, N>> {
-        if self.normalized || !matches!(self.component, C::U8 | C::U16) {
+    pub(crate) fn integers<const N: usize>(self) -> Option<Integers<'bytes, N>> {
+        if self.normalized || !matches!(self.component, C::I8 | C::U8 | C::I16 | C::U16) {
             return None;
         }
-        self.raw()
+        self.raw().map(Integers)
     }
     pub(crate) fn scalars(self) -> Option<impl ExactSizeIterator<Item = f32> + 'bytes> {
         self.vectors::<1>()

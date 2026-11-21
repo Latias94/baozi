@@ -186,6 +186,13 @@ pub(super) fn submit<'session>(
                             attribute.logical_count,
                             source,
                         ),
+                        AttributeSource::I32(source) => GeometryAttributeAuthoring::i32_source(
+                            attribute.semantic.clone(),
+                            AttributeDomain::Vertex,
+                            attribute.lanes,
+                            attribute.logical_count,
+                            source,
+                        ),
                     }
                 };
                 if let Some(source_origin) = attribute.source_origin {

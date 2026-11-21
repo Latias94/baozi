@@ -470,14 +470,15 @@ count:
 | Accessor component and normalization | Canonical scalar representation | Retained values |
 | --- | --- | --- |
 | F32, not normalized | F32 | Exact finite source bits, including signed zero |
+| I8 (BYTE) or I16 (SHORT), not normalized | I32 | Exact signed source integers |
 | U8 or U16, not normalized | U32 | Exact unsigned source integers |
+| I8 (BYTE) or I16 (SHORT), normalized | F32 | Common nearest, ties-to-even SNORM conversion with signed minima clamped to −1 |
 | U8 or U16, normalized | F32 | Common nearest, ties-to-even normalized conversion |
 
-F32 with `normalized: true`, signed integer components, U32 components and matrix shapes are
-outside this custom-attribute profile. A custom name does not make a field a position, direction,
-UV or color: no direction validation, color alpha padding or spatial interpretation is inferred
-from its spelling. Ordinary morph target semantics remain POSITION/NORMAL/TANGENT; this profile
-does not add custom, UV or color morph deltas.
+The custom-attribute profile supports scalar and vector shapes. U32 vertex components and
+F32 accessors with `normalized: true` produce typed accessor errors under the glTF rules.
+Custom values retain their authored lane counts and carry opaque application semantics.
+Ordinary morph target semantics remain POSITION, NORMAL and TANGENT.
 
 Explicit coordinate or unit conversion preserves these opaque custom values and their exact
 types, even for VEC3 fields. Only known spatial semantics receive numeric transforms. The joined

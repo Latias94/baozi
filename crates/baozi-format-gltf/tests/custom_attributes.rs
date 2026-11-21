@@ -1,8 +1,13 @@
 mod common;
 
 use baozi_core::{AttributeElement, AttributeSemanticRef};
+use baozi_format_gltf::GltfFailureCode;
 use baozi_import::SourceObjectKind;
-use common::{TestResult, import_assets, sidecar_options, source_coordinates, structural_locator};
+use common::{
+    GltfTestOptions, TestResult, append_glb_chunk, assert_gltf_failure, expected_error,
+    glb_with_json, import_assets, import_assets_result, sidecar_options, source_coordinates,
+    structural_locator,
+};
 use serde_json::{Value, json};
 
 const SOURCE: &str = "models/custom.gltf";
@@ -344,4 +349,156 @@ fn selected_dense_and_sparse_custom_fields_keep_values_and_accessor_sources() ->
         }
     }
     Ok(())
+}
+
+#[test]
+fn signed_custom_attributes_keep_exact_integer_and_normalized_values() -> TestResult<()> {
+    let (mut document, mut binary) = fixture();
+    let temperatures = [-750_i16, 0, 1_000]
+        .into_iter()
+        .flat_map(|value| {
+            let [low, high] = value.to_le_bytes();
+            [low, high, 0xa5, 0xa5]
+        })
+        .collect::<Vec<_>>();
+    append_attribute(
+        &mut document,
+        &mut binary,
+        "_TEMPERATURE",
+        5122,
+        "SCALAR",
+        &temperatures,
+    );
+    document["accessors"][1]["min"] = json!([-750]);
+    document["accessors"][1]["max"] = json!([1_000]);
+
+    let normalized_bytes = [i8::MIN, -9, i8::MAX]
+        .into_iter()
+        .flat_map(|value| [value as u8, 0xa5, 0xa5, 0xa5])
+        .collect::<Vec<_>>();
+    append_attribute(
+        &mut document,
+        &mut binary,
+        "_NormalizedByte",
+        5120,
+        "SCALAR",
+        &normalized_bytes,
+    );
+    document["accessors"][2]["normalized"] = json!(true);
+    document["accessors"][2]["min"] = json!([-128]);
+    document["accessors"][2]["max"] = json!([127]);
+
+    let indices_offset = binary.len();
+    binary.extend_from_slice(&[1, 0, 0, 0]);
+    let byte_offset = binary.len();
+    binary.extend_from_slice(&[i8::MIN as u8, i8::MAX as u8, 0, 0]);
+    let short_offset = binary.len();
+    binary.extend([i16::MIN, -513].into_iter().flat_map(i16::to_le_bytes));
+    document["bufferViews"].as_array_mut().unwrap().extend([
+        json!({"buffer": 0, "byteOffset": indices_offset, "byteLength": 1}),
+        json!({"buffer": 0, "byteOffset": byte_offset, "byteLength": 2}),
+        json!({"buffer": 0, "byteOffset": short_offset, "byteLength": 4}),
+    ]);
+    document["accessors"].as_array_mut().unwrap().extend([
+        json!({"componentType": 5120, "count": 3, "type": "VEC2",
+            "min": [-128, 0], "max": [0, 127],
+            "sparse": {"count": 1, "indices": {"bufferView": 3, "componentType": 5121},
+                "values": {"bufferView": 4}}}),
+        json!({"componentType": 5122, "count": 3, "type": "VEC2", "normalized": true,
+            "min": [-32_768, -513], "max": [0, 0],
+            "sparse": {"count": 1, "indices": {"bufferView": 3, "componentType": 5121},
+                "values": {"bufferView": 5}}}),
+    ]);
+    document["meshes"][0]["primitives"][0]["attributes"]["_SparseByte"] = json!(3);
+    document["meshes"][0]["primitives"][0]["attributes"]["_NormalizedShort"] = json!(4);
+    document["buffers"][0] = json!({"byteLength": binary.len()});
+
+    let glb = append_glb_chunk(
+        glb_with_json(&serde_json::to_vec(&document)?),
+        b"BIN\0",
+        &binary,
+    );
+    let (report, diagnostics) = import_assets(
+        "signed-custom.glb",
+        [("signed-custom.glb", glb)],
+        GltfTestOptions::memory(),
+    )?;
+    assert!(diagnostics.is_empty());
+    let scene = report.scene();
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    let attribute = |name| {
+        primitive
+            .attributes()
+            .find(|attribute| attribute.semantic() == AttributeSemanticRef::Custom(name))
+            .unwrap()
+    };
+    for (name, rows) in [
+        ("gltf:_TEMPERATURE", [&[-750][..], &[0], &[1_000]]),
+        ("gltf:_SparseByte", [&[0, 0][..], &[-128, 127], &[0, 0]]),
+    ] {
+        let field = attribute(name);
+        for (vertex, expected) in rows.into_iter().enumerate() {
+            assert_eq!(field.element(vertex), Some(AttributeElement::I32(expected)));
+        }
+    }
+    // The interior values are the rounded binary32 encodings of -9/127 and -513/32767.
+    for (name, rows) in [
+        (
+            "gltf:_NormalizedByte",
+            [&[0xbf80_0000_u32][..], &[0xbd91_2245], &[0x3f80_0000]],
+        ),
+        (
+            "gltf:_NormalizedShort",
+            [&[0, 0][..], &[0xbf80_0000, 0xbc80_4101], &[0, 0]],
+        ),
+    ] {
+        let field = attribute(name);
+        for (vertex, expected) in rows.into_iter().enumerate() {
+            let Some(AttributeElement::F32(values)) = field.element(vertex) else {
+                panic!("expected F32 values for {name} vertex {vertex}");
+            };
+            assert!(
+                values
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .eq(expected.iter().copied()),
+                "unexpected bits for {name} vertex {vertex}: {values:?}"
+            );
+        }
+    }
+    let source = scene
+        .source_origin(attribute("gltf:_SparseByte").metadata_owner())?
+        .unwrap();
+    assert_eq!(
+        structural_locator(source.locator()).map(source_coordinates),
+        Some((SourceObjectKind::Accessor, None, 3))
+    );
+    Ok(())
+}
+
+#[test]
+fn unsigned_int_custom_attributes_still_fail_as_invalid_accessors() -> TestResult<()> {
+    let (mut document, mut binary) = fixture();
+    let values = [0_u32, 1, 2]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    append_attribute(
+        &mut document,
+        &mut binary,
+        "_TEMPERATURE",
+        5125,
+        "SCALAR",
+        &values,
+    );
+    let (result, _) = import_assets_result(
+        SOURCE,
+        [(SOURCE, serde_json::to_vec(&document)?), (BASE, binary)],
+        sidecar_options(),
+    )?;
+    assert_gltf_failure(
+        &expected_error(result)?,
+        GltfFailureCode::InvalidAccessor,
+        Some("custom accessor type, component or normalization is unsupported"),
+    )
 }
