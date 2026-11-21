@@ -18,7 +18,7 @@ pub use report::{GeometryFieldEffects, GeometryPreparationReport};
 #[cfg(test)]
 use crate::PostProcessDimension;
 use crate::operation::runtime::{REJECTION_CODE, final_progress};
-use crate::scene_edit::{EditFailure, EditTerminal, finish_edit, finish_no_output};
+use crate::scene_edit::{EditFailure, EditResult, EditSuccess, finish_edit, finish_no_output};
 use crate::{
     PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessReport,
     PostProcessResourceEvidence, PostProcessRunError,
@@ -237,8 +237,7 @@ fn run_prepared(
             Err(cause) => Err(EditFailure::invocation(cause, &mut invocation_error)),
         };
         match &mut result {
-            Ok(EditTerminal::Unchanged { resources } | EditTerminal::Changed { resources, .. })
-            | Err(EditFailure::Rejected { resources, .. }) => {
+            Ok(EditSuccess { resources, .. }) | Err(EditFailure::Rejected { resources, .. }) => {
                 resources.prepend_preparation(&prefix);
             }
             Err(EditFailure::Invocation) => {}
@@ -263,7 +262,7 @@ fn execute_prepared(
     operation: crate::operation::runtime::DirectEditOperation,
     prepared: Result<input::PreparedSelection, PostProcessCause>,
     invocation_error: &mut Option<crate::operation::runtime::EditInvocationError>,
-) -> Result<EditTerminal<SceneGeometrySelectionEvidence>, EditFailure> {
+) -> EditResult<SceneGeometrySelectionEvidence> {
     let transaction =
         crate::operation::runtime::DirectEditTransaction::from_operation(source, operation);
     let prepared = match prepared {
@@ -286,25 +285,19 @@ fn execute_prepared(
 fn finish_preparation(
     output_generation: baozi_core::SceneGenerationId,
     operation: PostProcessOperation,
-    result: Result<EditTerminal<SceneGeometrySelectionEvidence>, EditFailure>,
+    result: EditResult<SceneGeometrySelectionEvidence>,
     invocation_failure: Option<crate::PostProcessInvocationFailure>,
     selected_count: usize,
 ) -> Result<PostProcessReport, PostProcessRunError> {
     match result {
-        Ok(EditTerminal::Unchanged { resources }) => Ok(PostProcessReport::geometry(
-            operation,
-            output_generation,
-            resources,
-            None,
-        )),
-        Ok(EditTerminal::Changed {
+        Ok(EditSuccess {
             evidence,
             resources,
         }) => Ok(PostProcessReport::geometry(
             operation,
             output_generation,
             resources,
-            Some(GeometryPreparationReport::new(evidence, selected_count)),
+            evidence.map(|evidence| GeometryPreparationReport::new(evidence, selected_count)),
         )),
         Err(error) => Err(error.into_error(operation, invocation_failure)),
     }

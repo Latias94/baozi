@@ -11,7 +11,7 @@ use baozi_core::__scene_integration::integration::SceneSpaceConversionEvidence;
 use baozi_core::{LengthRounding, TargetSpace, ValidatedScene};
 
 use crate::operation::runtime::{EditInvocationError, final_progress, plan_runtime};
-use crate::scene_edit::{EditFailure, EditTerminal, finish_edit, finish_no_output};
+use crate::scene_edit::{EditFailure, EditResult, EditSuccess, finish_edit, finish_no_output};
 use crate::{PostProcessControl, PostProcessOperation, PostProcessReport, PostProcessRunError};
 
 /// Spatial conventions requested for the complete Scene.
@@ -85,7 +85,7 @@ fn execute_conversion(
     control: PostProcessControl,
     plan: crate::operation::runtime::RuntimePlan,
     invocation_error: &mut Option<EditInvocationError>,
-) -> Result<EditTerminal<SceneSpaceConversionEvidence>, EditFailure> {
+) -> EditResult<SceneSpaceConversionEvidence> {
     let mut transaction = match plan.start(source, control.into_runtime()) {
         Ok(transaction) => transaction,
         Err(cause) => return Err(EditFailure::invocation(cause, invocation_error)),
@@ -119,28 +119,19 @@ fn execute_conversion(
 fn finish_conversion(
     output_generation: baozi_core::SceneGenerationId,
     operation: PostProcessOperation,
-    result: Result<EditTerminal<SceneSpaceConversionEvidence>, EditFailure>,
+    result: EditResult<SceneSpaceConversionEvidence>,
     invocation_error: Option<EditInvocationError>,
 ) -> Result<PostProcessReport, PostProcessRunError> {
     match result {
-        Ok(EditTerminal::Unchanged { resources }) => {
-            let report =
-                PostProcessReport::space_conversion(operation, output_generation, resources, None);
-            Ok(report)
-        }
-        Ok(EditTerminal::Changed {
+        Ok(EditSuccess {
             evidence,
             resources,
-        }) => {
-            let effects = SpaceConversionReport::new(evidence);
-            let report = PostProcessReport::space_conversion(
-                operation,
-                output_generation,
-                resources,
-                Some(effects),
-            );
-            Ok(report)
-        }
+        }) => Ok(PostProcessReport::space_conversion(
+            operation,
+            output_generation,
+            resources,
+            evidence.map(SpaceConversionReport::new),
+        )),
         Err(error) => Err(error.into_error(operation, invocation_error)),
     }
 }

@@ -59,21 +59,12 @@ impl EditFailure {
     }
 }
 
-#[allow(
-    clippy::large_enum_variant,
-    reason = "changed completion moves its concrete evidence without another physical allocation"
-)]
-pub(crate) enum EditTerminal<E> {
-    Unchanged {
-        resources: PostProcessResourceEvidence,
-    },
-    Changed {
-        evidence: E,
-        resources: PostProcessResourceEvidence,
-    },
+pub(crate) struct EditSuccess<E> {
+    pub(crate) evidence: Option<E>,
+    pub(crate) resources: PostProcessResourceEvidence,
 }
 
-type EditResult<E> = Result<EditTerminal<E>, EditFailure>;
+pub(crate) type EditResult<E> = Result<EditSuccess<E>, EditFailure>;
 
 #[allow(
     clippy::result_large_err,
@@ -109,12 +100,9 @@ pub(crate) fn finish_edit<E>(
             resources,
         });
     }
-    Ok(match completed.evidence {
-        Some(evidence) => EditTerminal::Changed {
-            evidence,
-            resources,
-        },
-        None => EditTerminal::Unchanged { resources },
+    Ok(EditSuccess {
+        resources,
+        evidence: completed.evidence,
     })
 }
 
@@ -134,9 +122,9 @@ pub(crate) fn finish_no_output<E>(
         requested.map(|(_, cause)| cause),
         invocation_error,
     )
-    .map(|terminal| match terminal {
-        EditTerminal::Unchanged { resources } => EditTerminal::Unchanged { resources },
-        EditTerminal::Changed { evidence, .. } => match evidence {},
+    .map(|result| EditSuccess {
+        evidence: result.evidence.map(|never| match never {}),
+        resources: result.resources,
     })
 }
 
