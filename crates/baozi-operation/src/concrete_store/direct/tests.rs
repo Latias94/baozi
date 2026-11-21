@@ -790,12 +790,7 @@ fn zero_backing_inline_output_uses_no_storage_admission_or_shared_ledger() {
             policy,
         )
         .unwrap();
-        let evidence = probe
-            .coordinator
-            .as_ref()
-            .unwrap()
-            .known_administrative_bytes()
-            .unwrap();
+        let evidence = probe.coordinator.known_administrative_bytes().unwrap();
         drop(probe);
         let mut operation = TestOperation::try_new(
             OperationControl::default(),
@@ -817,11 +812,7 @@ fn zero_backing_inline_output_uses_no_storage_admission_or_shared_ledger() {
             })
             .expect("a zero-backing value creates no storage or shared-ledger evidence");
         assert_eq!(
-            operation
-                .coordinator
-                .as_ref()
-                .unwrap()
-                .known_administrative_bytes(),
+            operation.coordinator.known_administrative_bytes(),
             Some(evidence)
         );
         let completed = operation

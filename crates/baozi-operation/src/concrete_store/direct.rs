@@ -16,7 +16,7 @@ where
     U: ProgressUnit,
     D: Copy + fmt::Debug + Send + Sync + 'static,
 {
-    coordinator: Option<OperationCoordinator<O, PP, U, D>>,
+    coordinator: OperationCoordinator<O, PP, U, D>,
     lifecycle: InvocationLifecycle,
     pub(super) policy: StoreExecutionPolicy,
 }
@@ -44,7 +44,7 @@ where
         let coordinator =
             OperationCoordinator::try_new(control, limits).map_err(StoreRuntimeError::Ledger)?;
         Ok(Self {
-            coordinator: Some(coordinator),
+            coordinator,
             lifecycle: InvocationLifecycle::new(),
             policy,
         })
@@ -72,8 +72,6 @@ where
 
     pub fn poll(&mut self) -> Result<(), StoreRuntimeError<D>> {
         self.coordinator
-            .as_mut()
-            .expect("live direct operation")
             .poll()
             .inspect_err(|cause| {
                 record_terminal_cause_with_precedence(
@@ -88,12 +86,7 @@ where
         check_execution_state(
             &self.lifecycle.sticky_terminal_cause,
             &self.lifecycle.execution_state,
-            || {
-                self.coordinator
-                    .as_ref()
-                    .expect("live direct operation")
-                    .recorded_control_cause()
-            },
+            || self.coordinator.recorded_control_cause(),
         )
         .map_err(execution::map_execution_error)
     }
@@ -123,11 +116,7 @@ where
     }
 
     pub(super) fn identity(&self) -> crate::ledger::LedgerIdentity {
-        self.coordinator
-            .as_ref()
-            .expect("live direct operation")
-            .retained_ledger()
-            .identity()
+        self.coordinator.retained_ledger().identity()
     }
 
     /// Qualifies an existing pending root before its host performs reversible output work.
@@ -139,11 +128,10 @@ where
     pub(super) fn exclusive_parts(
         &mut self,
     ) -> Result<ExclusiveOperationParts<'_, O, PP, U, D>, ExecutionError<D>> {
-        let coordinator = self.coordinator.as_ref().expect("live direct operation");
         check_execution_state(
             &self.lifecycle.sticky_terminal_cause,
             &self.lifecycle.execution_state,
-            || coordinator.recorded_control_cause(),
+            || self.coordinator.recorded_control_cause(),
         )?;
         self.view().into_execution_parts()
     }
@@ -154,12 +142,7 @@ where
         check_service_state(
             &self.lifecycle.sticky_terminal_cause,
             &self.lifecycle.execution_state,
-            || {
-                self.coordinator
-                    .as_ref()
-                    .expect("live direct operation")
-                    .recorded_control_cause()
-            },
+            || self.coordinator.recorded_control_cause(),
         )?;
         self.view().into_execution_parts()
     }
@@ -170,31 +153,18 @@ where
         check_failure_storage_state(
             &self.lifecycle.sticky_terminal_cause,
             &self.lifecycle.execution_state,
-            || {
-                self.coordinator
-                    .as_ref()
-                    .expect("live direct operation")
-                    .recorded_control_cause()
-            },
+            || self.coordinator.recorded_control_cause(),
         )?;
         self.view().into_execution_parts()
     }
 
     fn view(&mut self) -> OperationInvocationView<'_, O, PP, U, D> {
-        OperationInvocationView::new(
-            self.coordinator
-                .as_mut()
-                .expect("live direct operation")
-                .view(),
-            &mut self.lifecycle,
-        )
+        OperationInvocationView::new(self.coordinator.view(), &mut self.lifecycle)
     }
 
     #[cfg(test)]
     pub(super) fn dimension(&self, dimension: usize) -> Option<crate::ledger::DimensionState> {
         self.coordinator
-            .as_ref()
-            .expect("live direct operation")
             .retained_ledger()
             .dimension_state(dimension)
             .ok()
@@ -202,11 +172,7 @@ where
 
     #[cfg(test)]
     pub(super) fn test_shared_probe(&self) -> crate::ledger::LedgerTestProbe {
-        self.coordinator
-            .as_ref()
-            .expect("live direct operation")
-            .retained_ledger()
-            .test_shared_probe()
+        self.coordinator.retained_ledger().test_shared_probe()
     }
 
     #[cfg(test)]
@@ -300,11 +266,7 @@ where
         if self.lifecycle.sticky_terminal_cause.get().is_some() {
             drop(candidate.take());
         }
-        let ledger = self
-            .coordinator
-            .as_mut()
-            .expect("live direct operation")
-            .retained_ledger_mut();
+        let ledger = self.coordinator.retained_ledger_mut();
         ledger.seal_ordinary_work();
         let admission = ledger.check_direct_output();
         if admission.is_err() {
@@ -316,17 +278,10 @@ where
         }
         let control = self
             .coordinator
-            .as_mut()
-            .expect("live direct operation")
             .view()
             .try_prepare_terminal_control(progress);
         let control_cause = self.lifecycle.record_terminal_gate(control);
-        self.coordinator
-            .as_mut()
-            .expect("live direct operation")
-            .retained_ledger_mut()
-            .view()
-            .close_work();
+        self.coordinator.retained_ledger_mut().view().close_work();
         if self.lifecycle.sticky_terminal_cause.get().is_some() {
             drop(candidate.take());
         }
@@ -345,8 +300,6 @@ where
             };
         let committed = self
             .coordinator
-            .as_mut()
-            .expect("live direct operation")
             .retained_ledger_mut()
             .finish_direct_output();
         if let Err(cause) = committed {
@@ -357,8 +310,6 @@ where
             drop(candidate.take());
             if self
                 .coordinator
-                .as_mut()
-                .expect("live direct operation")
                 .retained_ledger_mut()
                 .finish_direct_output()
                 .is_err()
@@ -366,17 +317,13 @@ where
                 return Err(StoreCompletionError::Ledger(cause));
             }
         }
-        let resources = self
-            .coordinator
-            .as_ref()
-            .expect("live direct operation")
-            .take_terminal_resource_usage(
-                self.policy.work_dimension,
-                self.policy.scratch_dimension,
-            );
+        let resources = self.coordinator.take_terminal_resource_usage(
+            self.policy.work_dimension,
+            self.policy.scratch_dimension,
+        );
         // Committed allocation owners keep only weak attribution edges into this ledger.
         // Destroy it before a candidate can drop or the domain can expose those owners.
-        drop(self.coordinator.take());
+        drop(self.coordinator);
         let (resources, residue) = match resources {
             Ok(resources) => resources,
             Err(cause) => {
