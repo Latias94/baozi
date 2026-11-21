@@ -606,14 +606,9 @@ fn compose(
     local: [[f64; 4]; 4],
 ) -> Result<[[f64; 4]; 4], NumericConversionError> {
     let mut world = IDENTITY;
-    for (column, output) in world.iter_mut().enumerate() {
+    for (column, output) in local.into_iter().zip(&mut world) {
         for (row, cell) in output.iter_mut().take(3).enumerate() {
-            let mut sum = 0.0;
-            for inner in 0..4 {
-                let product = checked_product(parent[inner][row], local[column][inner])?;
-                sum = checked_finite(sum + product)?;
-            }
-            *cell = sum;
+            *cell = checked_affine_row(&parent, column, row)?;
         }
     }
     Ok(world)
@@ -626,22 +621,30 @@ fn transform_point(
     let point = [position[0], position[1], position[2], 1.0];
     let mut output = [0.0; 3];
     for (row, cell) in output.iter_mut().enumerate() {
-        let mut sum = 0.0_f64;
-        let mut residual = 0.0;
-        // Neumaier summation retains addition residuals through cancellation with translation.
-        for (column, value) in matrix.iter().zip(point) {
-            let term = checked_product(column[row], value)?;
-            let next = checked_finite(sum + term)?;
-            residual += if sum.abs() >= term.abs() {
-                (sum - next) + term
-            } else {
-                (term - next) + sum
-            };
-            sum = next;
-        }
-        *cell = checked_finite(sum + residual)?;
+        *cell = checked_affine_row(&matrix, point, row)?;
     }
     Ok(output)
+}
+
+fn checked_affine_row(
+    matrix: &[[f64; 4]; 4],
+    values: [f64; 4],
+    row: usize,
+) -> Result<f64, NumericConversionError> {
+    let mut sum = 0.0_f64;
+    let mut residual = 0.0;
+    // Neumaier summation retains addition residuals through cancellation with translation.
+    for (column, value) in matrix.iter().zip(values) {
+        let term = checked_product(column[row], value)?;
+        let next = checked_finite(sum + term)?;
+        residual += if sum.abs() >= term.abs() {
+            (sum - next) + term
+        } else {
+            (term - next) + sum
+        };
+        sum = next;
+    }
+    checked_finite(sum + residual)
 }
 
 fn include_point(bounds: &mut Option<Aabb>, point: [f64; 3]) {

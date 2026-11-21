@@ -15,6 +15,28 @@ fn precision_contract_composed_translations_retain_f64_residual() {
     .unwrap();
 
     assert_eq!(world[3][0], 1.0 + 2.0_f64.powi(-30));
+
+    for exponent in [52, 53, 54] {
+        let h = 2.0_f64.powi(exponent);
+        let parent = [
+            [h, h, 0.0, 0.0],
+            [h, -h, 0.0, 0.0],
+            [0.0, 0.0, h, 0.0],
+            [-h, -h, 0.0, 1.0],
+        ];
+        let local = [
+            [h.recip(), 0.0, 0.0, 0.0],
+            [0.0, h.recip(), 0.0, 0.0],
+            [0.0, 0.0, h.recip(), 0.0],
+            [1.0, h.recip(), 0.0, 1.0],
+        ];
+        let world = compose(parent, local).unwrap();
+        assert_eq!(world[3], [1.0, -1.0, 0.0, 1.0]);
+        assert_eq!(
+            transform_point(world, [0.0, 1.0, 0.0]).unwrap(),
+            [2.0, -2.0, 0.0]
+        );
+    }
 }
 
 #[test]

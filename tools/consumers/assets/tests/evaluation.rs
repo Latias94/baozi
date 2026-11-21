@@ -226,6 +226,39 @@ fn detached_world_positions_retain_affine_residuals_after_translation_cancels() 
 }
 
 #[test]
+fn detached_parent_and_child_composition_keeps_the_world_translation() -> Result<()> {
+    let h = 2.0_f32.powi(54);
+    let mut asset = asset();
+    asset.nodes[0].transform = AuthoredTransform::try_matrix(Mat4 {
+        cols: [
+            [h, h, 0.0, 0.0],
+            [h, -h, 0.0, 0.0],
+            [0.0, 0.0, h, 0.0],
+            [-h, -h, 0.0, 1.0],
+        ],
+    })?;
+    asset.nodes[0].children.push(1);
+    let mut child = node(0.0);
+    child.transform = AuthoredTransform::try_trs(
+        Vec3::new(1.0, h.recip(), 0.0),
+        Quat::IDENTITY,
+        Vec3::new(h.recip(), h.recip(), h.recip()),
+    )?;
+    asset.nodes.push(child);
+    asset.instances[0].node = 1;
+    edit_draw(&mut asset, |draw| {
+        draw.vertices[0].position = [0.0; 3];
+    });
+
+    let sampled = evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?;
+    assert_eq!(
+        sampled.draws[0].world_positions.as_slice(),
+        &[[1.0, -1.0, 0.0]]
+    );
+    Ok(())
+}
+
+#[test]
 fn step_linear_and_cubic_translation_use_independent_interval_vectors() -> Result<()> {
     let mut asset = asset();
     set_channel(

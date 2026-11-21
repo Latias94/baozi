@@ -1377,7 +1377,13 @@ fn transform(matrix: EvaluationMatrix, value: [f64; 4]) -> [f64; 4] {
 }
 
 fn multiply(left: EvaluationMatrix, right: EvaluationMatrix) -> EvaluationMatrix {
-    right.map(|column| transform(left, column))
+    right.map(|column| {
+        std::array::from_fn(|row| {
+            compensated_sum(std::array::from_fn(|index| {
+                left[index][row] * column[index]
+            }))
+        })
+    })
 }
 
 fn inverse_affine(matrix: EvaluationMatrix, instance: usize) -> Result<EvaluationMatrix> {
