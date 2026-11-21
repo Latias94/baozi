@@ -70,14 +70,9 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
         dimension: ImportDimension,
         bytes: u64,
     ) -> Result<ImportStoreReservation, ImportStoreHostError> {
-        let raw = self
-            .raw
+        self.raw
             .reserve_retained(dimension as usize, bytes)
-            .map_err(ImportStoreHostError::from)?;
-        Ok(ImportStoreReservation {
-            raw: Some(raw),
-            bytes,
-        })
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn resize(
@@ -86,16 +81,8 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
         bytes: u64,
     ) -> Result<(), ImportStoreHostError> {
         self.raw
-            .resize(
-                reservation
-                    .raw
-                    .as_mut()
-                    .expect("a live import reservation owns its backing"),
-                bytes,
-            )
-            .map_err(ImportStoreHostError::from)?;
-        reservation.bytes = bytes;
-        Ok(())
+            .resize(reservation, bytes)
+            .map_err(ImportStoreHostError::from)
     }
 
     pub(crate) fn charge_attempted(
@@ -160,14 +147,9 @@ impl<'b, 'op: 'b> ImportOrdinaryStorage<'b, 'op> {
         dimension: ImportDimension,
         bytes: u64,
     ) -> Result<ImportStoreReservation, ImportStoreHostError> {
-        let raw = self
-            .raw
+        self.raw
             .reserve(dimension as usize, bytes)
-            .map_err(ImportStoreHostError::from)?;
-        Ok(ImportStoreReservation {
-            raw: Some(raw),
-            bytes,
-        })
+            .map_err(ImportStoreHostError::from)
     }
     pub(crate) fn resize(
         &self,
@@ -175,16 +157,8 @@ impl<'b, 'op: 'b> ImportOrdinaryStorage<'b, 'op> {
         bytes: u64,
     ) -> Result<(), ImportStoreHostError> {
         self.raw
-            .resize(
-                reservation
-                    .raw
-                    .as_mut()
-                    .expect("a live import reservation owns its backing"),
-                bytes,
-            )
-            .map_err(ImportStoreHostError::from)?;
-        reservation.bytes = bytes;
-        Ok(())
+            .resize(reservation, bytes)
+            .map_err(ImportStoreHostError::from)
     }
 }
 
@@ -195,49 +169,6 @@ pub(crate) enum ImportExecutionFailure<E> {
 impl<E> From<StoreInvocationError<ImportDimension>> for ImportExecutionFailure<E> {
     fn from(cause: StoreInvocationError<ImportDimension>) -> Self {
         Self::Runtime(cause)
-    }
-}
-
-impl ImportStoreReservation {
-    pub(crate) fn reserve_failure_storage(
-        storage: &mut StoreFailureStorage<
-            '_,
-            '_,
-            ImportOperationOwner,
-            ImportProgressPhase,
-            ImportProgressUnit,
-            ImportDimension,
-        >,
-        dimension: ImportDimension,
-        bytes: u64,
-    ) -> Result<Self, StoreInvocationError<ImportDimension>> {
-        let raw = storage.reserve(dimension as usize, bytes)?;
-        Ok(Self {
-            raw: Some(raw),
-            bytes,
-        })
-    }
-
-    pub(crate) fn resize_failure_storage(
-        &mut self,
-        storage: &StoreFailureStorage<
-            '_,
-            '_,
-            ImportOperationOwner,
-            ImportProgressPhase,
-            ImportProgressUnit,
-            ImportDimension,
-        >,
-        bytes: u64,
-    ) -> Result<(), StoreInvocationError<ImportDimension>> {
-        storage.resize(
-            self.raw
-                .as_mut()
-                .expect("a live import reservation owns its backing"),
-            bytes,
-        )?;
-        self.bytes = bytes;
-        Ok(())
     }
 }
 

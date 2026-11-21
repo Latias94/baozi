@@ -55,13 +55,9 @@ impl<'session, T> SessionVec<'session, T> {
         );
         self.values
             .try_reserve_capacity(required_capacity, "p4-execution-gate", |bytes| {
-                let raw = services
+                Ok(services
                     .reserve_retained(dimension as usize, bytes)
-                    .expect("the same invocation must admit the real retained backing");
-                Ok(ImportStoreReservation {
-                    raw: Some(raw),
-                    bytes,
-                })
+                    .expect("the same invocation must admit the real retained backing"))
             })
             .expect("the existing allocator must admit and qualify the real backing capacity");
     }

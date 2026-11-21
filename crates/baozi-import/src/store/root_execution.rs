@@ -135,10 +135,6 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
         self.raw
             .ordinary_storage()
             .reserve(dimension as usize, bytes)
-            .map(|raw| ImportStoreReservation {
-                raw: Some(raw),
-                bytes,
-            })
             .map_err(ImportStoreHostError::from)
     }
 
@@ -150,10 +146,6 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
         self.raw
             .services()
             .reserve_retained(dimension as usize, bytes)
-            .map(|raw| ImportStoreReservation {
-                raw: Some(raw),
-                bytes,
-            })
             .map_err(ImportStoreHostError::from)
     }
 
@@ -164,15 +156,7 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
     ) -> Result<(), ImportStoreHostError> {
         self.raw
             .services()
-            .resize(
-                reservation
-                    .raw
-                    .as_mut()
-                    .expect("a live import reservation owns its backing"),
-                bytes,
-            )
-            .map_err(ImportStoreHostError::from)?;
-        reservation.bytes = bytes;
-        Ok(())
+            .resize(reservation, bytes)
+            .map_err(ImportStoreHostError::from)
     }
 }

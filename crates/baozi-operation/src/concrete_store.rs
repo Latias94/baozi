@@ -93,6 +93,11 @@ impl<O: OperationOwner, D: Copy> RetainedStoreReservation<O, D> {
         }
     }
 
+    /// Returns the byte capacity currently charged to this reservation.
+    pub const fn bytes(&self) -> u64 {
+        self.raw.bytes()
+    }
+
     /// Destroys actual host-owned backing before releasing its original reservation.
     pub fn release_storage<T>(self, value: T) {
         drop(value);
@@ -115,6 +120,15 @@ impl<O: OperationOwner, D: Copy> RetainedStoreReservation<O, D> {
         D: Send + Sync + 'static,
     {
         StoreBuiltOutput::new(value, Some(self.raw.take_storage_owner()))
+    }
+}
+
+impl<O: OperationOwner, D: Copy> fmt::Debug for RetainedStoreReservation<O, D> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RetainedStoreReservation")
+            .field("bytes", &self.bytes())
+            .finish_non_exhaustive()
     }
 }
 

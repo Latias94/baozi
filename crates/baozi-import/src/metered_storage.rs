@@ -19,6 +19,7 @@ pub(crate) struct AccountedVec<T> {
 }
 
 pub(crate) struct AccountedVecIntoIter<T> {
+    // Keep the backing charge while dropping unvisited elements and freeing the allocation.
     values: std::vec::IntoIter<T>,
     _capacity: Option<ImportStoreReservation>,
 }
@@ -438,25 +439,14 @@ impl<T> AccountedVec<T> {
         std::mem::take(self)
     }
 
-    pub(crate) fn into_parts(mut self) -> (Vec<T>, Option<ImportStoreReservation>) {
-        (std::mem::take(&mut self.values), self.capacity.take())
+    pub(crate) fn into_parts(self) -> (Vec<T>, Option<ImportStoreReservation>) {
+        (self.values, self.capacity)
     }
 
     pub(crate) fn into_vec(self) -> Vec<T> {
         let (values, capacity) = self.into_parts();
         drop(capacity);
         values
-    }
-}
-
-impl<T> Drop for AccountedVec<T> {
-    fn drop(&mut self) {
-        let values = std::mem::take(&mut self.values);
-        if let Some(capacity) = self.capacity.take() {
-            capacity.release_storage(values);
-        } else {
-            drop(values);
-        }
     }
 }
 
@@ -574,23 +564,11 @@ impl<T> IntoIterator for AccountedVec<T> {
     type Item = T;
     type IntoIter = AccountedVecIntoIter<T>;
 
-    fn into_iter(mut self) -> Self::IntoIter {
-        let values = std::mem::take(&mut self.values);
-        let capacity = self.capacity.take();
+    fn into_iter(self) -> Self::IntoIter {
+        let (values, capacity) = self.into_parts();
         AccountedVecIntoIter {
             values: values.into_iter(),
             _capacity: capacity,
-        }
-    }
-}
-
-impl<T> Drop for AccountedVecIntoIter<T> {
-    fn drop(&mut self) {
-        let values = std::mem::replace(&mut self.values, Vec::new().into_iter());
-        if let Some(capacity) = self._capacity.take() {
-            capacity.release_storage(values);
-        } else {
-            drop(values);
         }
     }
 }

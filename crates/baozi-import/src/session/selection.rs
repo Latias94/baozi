@@ -21,26 +21,13 @@ use super::{ImportSessionData, ReadHint, reserve_retained_bytes, store_cause};
 
 pub(super) fn select<'plan>(
     request: &'plan ImportPlan,
-    data: &mut ImportSessionData<'plan, '_>,
+    data: &mut ImportSessionData<'plan>,
+    bytes: &[u8],
     store: &mut ImportStoreSessionOwner,
 ) -> Result<RegistryEntry<'plan>, ImportCause> {
-    let bytes = data
-        .primary
-        .as_ref()
-        .ok_or_else(|| {
-            scope_cause(ScopeAbortCause::DescriptorContract {
-                code: "primary-snapshot-missing",
-            })
-        })?
-        .bytes();
     let probe_len = usize::try_from(request.config().detection_options().max_probe_bytes())
         .unwrap_or(usize::MAX)
         .min(bytes.len());
-    if !data.detection.is_empty() || data.detection.capacity_bytes() != 0 {
-        return Err(scope_cause(ScopeAbortCause::DescriptorContract {
-            code: "detection-storage-reserved-more-than-once",
-        }));
-    }
     Selection {
         request,
         hint: ReadHint::from_source(&data.source),

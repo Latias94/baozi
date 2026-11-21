@@ -292,8 +292,8 @@ impl<'b, 'op> FormatFailureHost<'b, 'op> {
         class: ImportStorageClass,
         bytes: u64,
     ) -> Result<ImportStoreReservation, ScopeAbortCause> {
-        let dimension = class.dimension();
-        ImportStoreReservation::reserve_failure_storage(&mut self.storage, dimension, bytes)
+        self.storage
+            .reserve(class.dimension() as usize, bytes)
             .map_err(|cause| ImportStoreHostError::from(cause).into_scope_abort_cause())
     }
     fn resize_live(
@@ -302,9 +302,9 @@ impl<'b, 'op> FormatFailureHost<'b, 'op> {
         bytes: u64,
     ) -> ParseResult<()> {
         self.preflight_active()?;
-        let result = reservation
-            .reservation
-            .resize_failure_storage(&self.storage, bytes)
+        let result = self
+            .storage
+            .resize(&mut reservation.reservation, bytes)
             .map_err(|cause| ImportStoreHostError::from(cause).into_scope_abort_cause());
         result.map_err(|cause| self.abort(cause))?;
         Ok(())

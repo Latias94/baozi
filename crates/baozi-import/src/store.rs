@@ -9,7 +9,7 @@ use std::fmt;
 
 use baozi_core::{SceneValidationLimits, ValidatedScene as CanonicalValidatedScene};
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStorage, RetainedStoreDimensionState, RetainedStoreReservation,
+    DirectStoreOperation, RetainedStoreDimensionState, RetainedStoreReservation,
     StoreExecutionPolicy, StoreImporterBoundary,
 };
 use baozi_operation::{
@@ -80,50 +80,8 @@ impl ImportStoreTerminalOutcome {
     }
 }
 
-pub(crate) struct ImportStoreReservation {
-    raw: Option<RetainedStoreReservation<ImportOperationOwner, ImportDimension>>,
-    bytes: u64,
-}
-
-impl fmt::Debug for ImportStoreReservation {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ImportStoreReservation")
-            .field("bytes", &self.bytes)
-            .finish_non_exhaustive()
-    }
-}
-
-impl ImportStoreReservation {
-    pub(crate) const fn bytes(&self) -> u64 {
-        self.bytes
-    }
-
-    pub(crate) fn bind_storage<T>(mut self, value: T) -> RetainedStorage<T> {
-        self.raw
-            .take()
-            .expect("a live import reservation owns its backing")
-            .bind_storage(value)
-    }
-
-    pub(crate) fn release_storage<T>(mut self, value: T) {
-        if let Some(raw) = self.raw.take() {
-            raw.release_storage(value);
-        } else {
-            drop(value);
-        }
-    }
-}
-
-impl Drop for ImportStoreReservation {
-    fn drop(&mut self) {
-        if let Some(raw) = self.raw.take() {
-            // The private adapters declare inert payload fields before their reservation. Owners
-            // with generic payload destructors call `release_storage` with that actual payload.
-            raw.release_storage(());
-        }
-    }
-}
+pub(crate) type ImportStoreReservation =
+    RetainedStoreReservation<ImportOperationOwner, ImportDimension>;
 
 pub(crate) struct ImportStorePlan {
     limits: LedgerLimits<ImportDimension>,
@@ -198,10 +156,6 @@ impl ImportStoreSessionOwner {
             .try_reserve_capacity(1, "import-session-state", |bytes| {
                 operation
                     .reserve_initial_storage(ImportDimension::ScratchBytes as usize, bytes)
-                    .map(|raw| ImportStoreReservation {
-                        raw: Some(raw),
-                        bytes,
-                    })
                     .map_err(|cause| ImportStoreHostError::from(cause).into_scope_abort_cause())
             })
             .map_err(ImportStoreSessionStartError::Storage)?;

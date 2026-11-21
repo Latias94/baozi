@@ -163,64 +163,52 @@ fn run_import_session<'io, 'input>(
         ImportRunError::retained_store_initialization("direct-operation-start-rejected")
     })?;
     let mut data = ImportSessionData::new(request, source);
-    let finish = {
+    let (finish, staging, report) = {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("baozi.import").entered();
         let mut session = ImportSession::new(request, resolver, &mut data, store);
         let execution = session.execute(input);
-        let (store, outcome) = session.stage(execution);
-        store.into_finish(outcome)
+        let store = session.store;
+        let staging = data.stage_execution(execution);
+        let outcome = match &staging {
+            ImportSessionStaging::Success { .. } => ImportParserOutcome::Accepted,
+            ImportSessionStaging::Failure { .. } => ImportParserOutcome::Rejected,
+        };
+        let report = data.into_terminal_report();
+        (store.into_finish(outcome), staging, report)
     };
     let terminal = finish_scene(finish).map_err(ImportRunError::finalization)?;
-    let ImportSessionData {
-        source,
-        report,
-        staging,
-        last_completed,
-        ..
-    } = data;
-    let report = report.expect("the body staged retained report evidence");
-    match staging.expect("the import body staged its outcome before terminal completion") {
+    match staging {
         ImportSessionStaging::Success { format, resources } => {
-            finish_success(terminal, format, resources, report, source, last_completed)
+            finish_success(terminal, format, resources, report)
         }
         ImportSessionStaging::Failure {
             selected_format,
             cause,
-        } => finish_failure(
-            terminal,
-            selected_format,
-            cause,
-            report,
-            source,
-            last_completed,
-        ),
+        } => finish_failure(terminal, selected_format, cause, report),
     }
 }
 
-struct ImportSession<'a, 'input, 'session> {
+struct ImportSession<'a, 'session> {
     request: &'a ImportPlan,
     resolver: ResolverBinding<'a>,
-    data: &'session mut ImportSessionData<'a, 'input>,
+    data: &'session mut ImportSessionData<'a>,
     store: ImportStoreSessionOwner,
 }
 
-struct ImportSessionData<'io, 'input> {
+struct ImportSessionData<'plan> {
     source: AssetPath,
     dependency_origin_issuer: DependencyOriginIssuer,
-    diagnostics: Option<RefCell<DiagnosticSink>>,
-    resource_graph: Option<RefCell<ResourceGraph>>,
+    diagnostics: RefCell<DiagnosticSink>,
+    resource_graph: RefCell<ResourceGraph>,
     optional_dependency_evidence: RefCell<AccountedVec<crate::OptionalDependencyEvidence>>,
     loss_evidence: RefCell<AccountedVec<ImportLossEvidence>>,
     source_scope_record: RefCell<Option<PendingSourceScopeRecord>>,
     terminal: RefCell<Option<ScopeAbortCause>>,
-    primary: Option<BoundPrimary<'io, 'input>>,
     format_failure_storage: RefCell<FailureEvidenceStorage>,
-    selected: Option<RegistryEntry<'io>>,
+    selected: Option<&'plan Arc<crate::FormatDescriptor>>,
     detection: AccountedVec<DetectionEvidence>,
     last_completed: ImportPhaseEvidence,
-    report: Option<TerminalReportEvidence>,
-    staging: Option<ImportSessionStaging>,
 }
 
 #[allow(
@@ -238,38 +226,35 @@ enum ImportSessionStaging {
     },
 }
 
-impl ImportSessionData<'_, '_> {
+impl ImportSessionData<'_> {
     fn new(request: &ImportPlan, source: AssetPath) -> Self {
         Self {
             source,
             dependency_origin_issuer: DependencyOriginIssuer::new(),
-            diagnostics: Some(RefCell::new(DiagnosticSink::new(
+            diagnostics: RefCell::new(DiagnosticSink::new(
                 request.limits().max_diagnostics,
                 request.limits().max_diagnostic_bytes,
                 request.limits().max_diagnostic_message_bytes,
                 request.limits().max_attempted_diagnostic_bytes,
-            ))),
-            resource_graph: Some(RefCell::new(ResourceGraph::new(request.limits()))),
+            )),
+            resource_graph: RefCell::new(ResourceGraph::new(request.limits())),
             optional_dependency_evidence: RefCell::new(AccountedVec::new()),
             loss_evidence: RefCell::new(AccountedVec::new()),
             source_scope_record: RefCell::new(None),
             terminal: RefCell::new(None),
-            primary: None,
             format_failure_storage: RefCell::new(FailureEvidenceStorage::default()),
             selected: None,
             detection: AccountedVec::new(),
             last_completed: ImportPhaseEvidence::new(ImportPhase::SessionCreated),
-            report: None,
-            staging: None,
         }
     }
 }
 
-impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
+impl<'a, 'session> ImportSession<'a, 'session> {
     fn new(
         request: &'a ImportPlan,
         resolver: ResolverBinding<'a>,
-        data: &'session mut ImportSessionData<'a, 'input>,
+        data: &'session mut ImportSessionData<'a>,
         store: ImportStoreSessionOwner,
     ) -> Self {
         Self {
@@ -280,24 +265,24 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
         }
     }
 
-    fn stage(
-        self,
-        execution: Result<(), ImportCause>,
-    ) -> (ImportStoreSessionOwner, ImportParserOutcome) {
-        let outcome = self.data.stage_execution(execution);
-        (self.store, outcome)
-    }
-
-    fn execute(&mut self, input: PrimaryInput<'a, 'input>) -> Result<(), ImportCause> {
-        match input {
+    fn execute(
+        &mut self,
+        input: PrimaryInput<'a, '_>,
+    ) -> Result<&'a Arc<crate::FormatDescriptor>, ImportCause> {
+        let primary = match input {
             PrimaryInput::Asset(io) => self.bind_primary(io)?,
             PrimaryInput::Borrowed(bytes) => self.bind_primary_bytes(bytes)?,
-        }
-        self.select_format()?;
-        self.parse_selected()
+        };
+        let entry = self.select_format(primary.bytes())?;
+        self.data.selected = Some(entry.descriptor());
+        self.parse_selected(&primary, &entry)?;
+        Ok(entry.descriptor())
     }
 
-    fn bind_primary(&mut self, io: &'a dyn AssetIo) -> Result<(), ImportCause> {
+    fn bind_primary(
+        &mut self,
+        io: &'a dyn AssetIo,
+    ) -> Result<BoundPrimary<'a, 'static>, ImportCause> {
         self.poll_boundary()?;
         self.charge_open_attempt()?;
         let expected_domain =
@@ -347,24 +332,24 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
             .with_root_execution(|exec| {
                 self.data
                     .resource_graph
-                    .as_mut()
-                    .expect("session is active")
                     .get_mut()
                     .bind_primary(exec, &self.data.source, snapshot.bytes().len())
                     .map_err(|cause| cause.into_scope_cause())
             })
             .map_err(Self::scope_cause)?;
-        self.data.primary = Some(BoundPrimary::Asset {
+        self.data.last_completed = ImportPhaseEvidence::new(ImportPhase::PrimaryBound);
+        Ok(BoundPrimary::Asset {
             io,
             authority: expected_domain,
             snapshot,
             backend_hard_limit,
-        });
-        self.data.last_completed = ImportPhaseEvidence::new(ImportPhase::PrimaryBound);
-        Ok(())
+        })
     }
 
-    fn bind_primary_bytes(&mut self, bytes: &'input [u8]) -> Result<(), ImportCause> {
+    fn bind_primary_bytes<'input>(
+        &mut self,
+        bytes: &'input [u8],
+    ) -> Result<BoundPrimary<'a, 'input>, ImportCause> {
         let byte_count = u64::try_from(bytes.len()).map_err(|_| {
             Self::scope_cause(ScopeAbortCause::ResourceLimit {
                 resource: "asset-bytes",
@@ -387,12 +372,9 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
             .map_err(store_cause)?;
             self.data
                 .resource_graph
-                .as_mut()
-                .expect("session is active")
                 .get_mut()
                 .bind_primary(exec, &self.data.source, bytes.len())
                 .map_err(|cause| Self::scope_cause(cause.into_scope_cause()))?;
-            self.data.primary = Some(BoundPrimary::Borrowed(bytes));
             exec.report_progress(
                 ImportProgressPhase::AcquirePrimary,
                 ImportProgressUnit::Bytes,
@@ -402,36 +384,31 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
             .map_err(store_cause)
         })?;
         self.data.last_completed = ImportPhaseEvidence::new(ImportPhase::PrimaryBound);
-        Ok(())
+        Ok(BoundPrimary::Borrowed(bytes))
     }
 
-    fn select_format(&mut self) -> Result<(), ImportCause> {
+    fn select_format(&mut self, bytes: &[u8]) -> Result<RegistryEntry<'a>, ImportCause> {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("baozi.detect").entered();
 
         self.poll_boundary()?;
-        let selected = selection::select(self.request, self.data, &mut self.store)?;
-        self.data.selected = Some(selected);
+        let selected = selection::select(self.request, self.data, bytes, &mut self.store)?;
         self.data.last_completed = ImportPhaseEvidence::new(ImportPhase::SelectionCompleted);
-        Ok(())
+        Ok(selected)
     }
 
-    fn parse_selected(&mut self) -> Result<(), ImportCause> {
+    fn parse_selected(
+        &mut self,
+        primary: &BoundPrimary<'a, '_>,
+        entry: &RegistryEntry<'a>,
+    ) -> Result<(), ImportCause> {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("baozi.parse").entered();
 
         self.poll_boundary()?;
-        let entry = self.data.selected.as_ref().ok_or_else(|| {
-            Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                code: "selected-entry-missing",
-            })
-        })?;
         let effective_limits = self.request.limits().effective_for_selected_format(
             entry.descriptor().text_profile(),
-            self.data
-                .primary
-                .as_ref()
-                .and_then(BoundPrimary::backend_hard_limit),
+            primary.backend_hard_limit(),
         );
         self.store
             .with_root_execution(|exec| tighten_selected_format_limits(exec, &effective_limits))
@@ -442,11 +419,6 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
             })
         })?;
         let (parsed, latched) = {
-            let primary = self.data.primary.as_ref().ok_or_else(|| {
-                Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                    code: "primary-snapshot-missing",
-                })
-            })?;
             let mut context = ParseContext::new(ParseContextParts {
                 descriptor: entry.descriptor(),
                 primary: primary.view(&self.data.source),
@@ -456,12 +428,8 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                 loss_policy: self.request.config().loss_policy(),
                 limits: &effective_limits,
                 store_owner: &mut self.store,
-                diagnostics: self.data.diagnostics.as_ref().expect("session is active"),
-                resource_graph: self
-                    .data
-                    .resource_graph
-                    .as_ref()
-                    .expect("session is active"),
+                diagnostics: &self.data.diagnostics,
+                resource_graph: &self.data.resource_graph,
                 optional_dependency_evidence: &self.data.optional_dependency_evidence,
                 loss_evidence: &self.data.loss_evidence,
                 source_scope_record: &self.data.source_scope_record,
@@ -562,80 +530,55 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
     }
 }
 
-impl ImportSessionData<'_, '_> {
-    fn stage_execution(&mut self, execution: Result<(), ImportCause>) -> ImportParserOutcome {
-        let staging = match execution.and_then(|()| self.stage_success()) {
+impl ImportSessionData<'_> {
+    fn stage_execution(
+        &mut self,
+        execution: Result<&Arc<crate::FormatDescriptor>, ImportCause>,
+    ) -> ImportSessionStaging {
+        let result = execution.and_then(|format| {
+            let resources = self
+                .resource_graph
+                .get_mut()
+                .take_resources()
+                .map_err(|cause| ImportCause::Scope(ScopeAbort::new(cause.into_scope_cause())))?;
+            Ok(ImportSessionStaging::Success {
+                format: Arc::clone(format),
+                resources,
+            })
+        });
+        match result {
             Ok(staging) => staging,
             Err(cause) => ImportSessionStaging::Failure {
-                selected_format: self
-                    .selected
-                    .as_ref()
-                    .map(|entry| entry.format_id().clone()),
+                selected_format: self.selected.map(|format| format.id().clone()),
                 cause: self.take_failure_cause(cause),
             },
-        };
-        let outcome = match &staging {
-            ImportSessionStaging::Success { .. } => ImportParserOutcome::Accepted,
-            ImportSessionStaging::Failure { .. } => ImportParserOutcome::Rejected,
-        };
-        self.staging = Some(staging);
-        let report = self.take_report_staging();
-        self.release_transient_live();
-        self.report = Some(report.into_terminal());
-        outcome
-    }
-
-    fn stage_success(&mut self) -> Result<ImportSessionStaging, ImportCause> {
-        if self.format_failure_storage.get_mut().is_active() {
-            return Err(ImportCause::Scope(ScopeAbort::new(
-                ScopeAbortCause::DescriptorContract {
-                    code: "format-failure-was-swallowed",
-                },
-            )));
         }
-        let format = self
-            .selected
-            .as_ref()
-            .map(|entry| Arc::clone(entry.descriptor()))
-            .ok_or(ImportCause::TrustedExtension {
-                boundary: TrustedExtensionBoundary::Importer,
-                code: "scene-without-selected-format",
-            })?;
-        let resources = self
-            .resource_graph
-            .as_mut()
-            .ok_or(ScopeAbortCause::DescriptorContract {
-                code: "resource-graph-missing-at-success",
-            })
-            .and_then(|graph| {
-                graph
-                    .get_mut()
-                    .take_resources()
-                    .map_err(|cause| cause.into_scope_cause())
-            })
-            .map_err(|cause| ImportCause::Scope(ScopeAbort::new(cause)))?;
-        Ok(ImportSessionStaging::Success { format, resources })
     }
 
-    fn release_transient_live(&mut self) {
-        drop(self.primary.take());
-        drop(self.resource_graph.take());
-    }
-
-    fn take_report_staging(&mut self) -> LiveReportStaging {
-        let diagnostics = self
-            .diagnostics
-            .take()
-            .map(RefCell::into_inner)
-            .unwrap_or_else(|| DiagnosticSink::new(0, 0, 0, 0));
-        LiveReportStaging {
-            detection: self.detection.take(),
+    fn into_terminal_report(self) -> TerminalReportEvidence {
+        let Self {
+            source,
+            last_completed,
+            resource_graph,
             diagnostics,
-            optional_dependency_evidence: std::mem::take(
-                self.optional_dependency_evidence.get_mut(),
-            ),
-            loss_evidence: std::mem::take(self.loss_evidence.get_mut()),
-            source_scope_record: self.source_scope_record.get_mut().take(),
+            detection,
+            optional_dependency_evidence,
+            loss_evidence,
+            source_scope_record,
+            ..
+        } = self;
+        drop(resource_graph);
+        let (diagnostics, diagnostic_summary) =
+            diagnostics.into_inner().into_terminal().into_parts();
+        TerminalReportEvidence {
+            source,
+            last_completed,
+            detection,
+            diagnostics,
+            diagnostic_summary,
+            optional_dependency_evidence: optional_dependency_evidence.into_inner(),
+            loss_evidence: loss_evidence.into_inner(),
+            source_scope_record: source_scope_record.into_inner(),
         }
     }
 
@@ -656,13 +599,12 @@ fn finish_success(
     format: Arc<crate::FormatDescriptor>,
     resources: PendingImportResources,
     staging: TerminalReportEvidence,
-    source: AssetPath,
-    mut last_completed: ImportPhaseEvidence,
 ) -> ImportResult<ImportReport> {
     match terminal {
         ImportStoreTerminalOutcome::Success { scene, evidence } => {
-            last_completed = ImportPhaseEvidence::new(ImportPhase::Validated);
             let TerminalReportEvidence {
+                source,
+                last_completed,
                 detection,
                 diagnostics,
                 diagnostic_summary,
@@ -700,11 +642,9 @@ fn finish_success(
             );
             Err(ImportRunError::operation(terminal_failure(
                 cause,
-                source,
                 Some(format.id().clone()),
                 staging,
                 evidence,
-                last_completed,
             )))
         }
     }
@@ -719,8 +659,6 @@ fn finish_failure(
     selected_format: Option<FormatId>,
     cause: TerminalFailureCause,
     staging: TerminalReportEvidence,
-    source: AssetPath,
-    last_completed: ImportPhaseEvidence,
 ) -> ImportResult<ImportReport> {
     let failure = match terminal {
         ImportStoreTerminalOutcome::Success { .. } => {
@@ -733,47 +671,15 @@ fn finish_failure(
         } => {
             let cause =
                 select_terminal_failure_cause(cause, &evidence, control_cause, cause_authority);
-            terminal_failure(
-                cause,
-                source,
-                selected_format,
-                staging,
-                evidence,
-                last_completed,
-            )
+            terminal_failure(cause, selected_format, staging, evidence)
         }
     };
     Err(ImportRunError::operation(failure))
 }
 
-struct LiveReportStaging {
-    detection: AccountedVec<DetectionEvidence>,
-    diagnostics: DiagnosticSink,
-    optional_dependency_evidence: AccountedVec<crate::OptionalDependencyEvidence>,
-    loss_evidence: AccountedVec<ImportLossEvidence>,
-    source_scope_record: Option<PendingSourceScopeRecord>,
-}
-
-impl LiveReportStaging {
-    fn into_terminal(self) -> TerminalReportEvidence {
-        let detection = self.detection;
-        let diagnostics = self.diagnostics.into_terminal();
-        let optional_dependency_evidence = self.optional_dependency_evidence;
-        let loss_evidence = self.loss_evidence;
-        let source_scope_record = self.source_scope_record;
-        let (diagnostics, diagnostic_summary) = diagnostics.into_parts();
-        TerminalReportEvidence {
-            detection,
-            diagnostics,
-            diagnostic_summary,
-            optional_dependency_evidence,
-            loss_evidence,
-            source_scope_record,
-        }
-    }
-}
-
 struct TerminalReportEvidence {
+    source: AssetPath,
+    last_completed: ImportPhaseEvidence,
     detection: AccountedVec<DetectionEvidence>,
     diagnostics: crate::diagnostic::RetainedDiagnostics,
     diagnostic_summary: crate::DiagnosticSummary,
@@ -839,17 +745,17 @@ fn select_terminal_failure_cause(
 
 fn terminal_failure(
     cause: TerminalFailureCause,
-    source: AssetPath,
     selected_format: Option<FormatId>,
     report: TerminalReportEvidence,
     resource_usage: crate::ImportResourceUsage,
-    last_completed: ImportPhaseEvidence,
 ) -> ImportFailure {
     let TerminalFailureCause {
         context: cause,
         terminal_control_cause,
     } = cause;
     let TerminalReportEvidence {
+        source,
+        last_completed,
         detection,
         diagnostics,
         diagnostic_summary,
@@ -1151,14 +1057,14 @@ mod tests {
                 &request,
                 AssetPath::new("asset.direct-reservation").expect("valid test path"),
             );
-            let store = {
+            let (store, snapshot) = {
                 let mut session = ImportSession::new(
                     &request,
                     ResolverBinding::custom(&DenyDependencies),
                     &mut data,
                     store,
                 );
-                session
+                let snapshot = session
                     .bind_primary_bytes(&payload)
                     .expect("caller-owned input does not consume the live allocation budget");
                 session
@@ -1176,14 +1082,12 @@ mod tests {
                         Ok::<(), crate::store::ImportStoreHostError>(())
                     })
                     .unwrap();
-                session.store
+                (session.store, snapshot)
             };
-            let snapshot = data.primary.as_ref().expect("bound primary input");
             assert!(matches!(snapshot, BoundPrimary::Borrowed(_)));
             assert!(std::ptr::eq(snapshot.bytes(), payload.as_slice()));
             assert_eq!(data.last_completed.phase(), ImportPhase::PrimaryBound);
-            data.release_transient_live();
-            assert!(data.primary.is_none());
+            drop(data);
             store.into_finish(ImportParserOutcome::Rejected)
         };
         drop(finish);
