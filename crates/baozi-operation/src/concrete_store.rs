@@ -112,15 +112,6 @@ impl<O: OperationOwner, D: Copy> RetainedStoreReservation<O, D> {
     {
         crate::retained::RetainedStorage::new(value, Some(self.raw.take_storage_owner()))
     }
-
-    /// Keeps independently admitted output intact until its owning host completes the operation.
-    /// The host unwraps the ordinary value only after accepted consuming completion.
-    pub fn bind_output_storage<T>(mut self, value: T) -> StoreBuiltOutput<T>
-    where
-        D: Send + Sync + 'static,
-    {
-        StoreBuiltOutput::new(value, Some(self.raw.take_storage_owner()))
-    }
 }
 
 impl<O: OperationOwner, D: Copy> fmt::Debug for RetainedStoreReservation<O, D> {

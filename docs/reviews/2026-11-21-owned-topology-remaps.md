@@ -53,5 +53,10 @@ three entries require a four-entry envelope, giving the actual 40 B peak. The co
 fixture passes at the original three denial points. Strict Core and Postprocess Clippy
 and repository formatting pass.
 
+The separate reservation entry points for pending output had no remaining production caller.
+Operation removes them and retains ordinary independent storage leases. The nested writer test
+still overlaps a separate live lease with parent and child capacity admission. All 242 Operation
+tests and strict lint pass.
+
 The machine-local release builds, address test and raw observations are under
 `target/review/format-depth-execution/owned-selection-remaps-20261121-probe`.

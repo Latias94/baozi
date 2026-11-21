@@ -561,7 +561,7 @@ fn nested_fields_keep_the_parent_envelope_and_shrink_only_their_own_contribution
             let actual = independent_plan.finish(0, bytes.capacity()).unwrap();
             execution.actions.resize(&mut reservation, actual)?;
             execution.run_unit(|| bytes.push(7))?;
-            let independent = reservation.bind_output_storage(bytes);
+            let independent = reservation.bind_storage(bytes);
             let independent_bytes = independent.as_ref().capacity() as u64;
             let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
                 storage
@@ -656,7 +656,7 @@ fn nested_fields_keep_the_parent_envelope_and_shrink_only_their_own_contribution
     let (parent, child) = root.into_inner();
     assert_eq!(parent, [11, 17]);
     assert_eq!(child, [23]);
-    assert_eq!(independent.into_inner(), [7]);
+    assert_eq!(independent.as_ref(), &[7]);
 }
 
 #[test]

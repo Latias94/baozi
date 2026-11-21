@@ -25,6 +25,14 @@ All twelve STL comparison paths pass the existing observations in both rounds. N
 timing change clears the stated threshold. The candidate also grows the main instruction
 section by 8,692 B. The original bounded writer stays in production.
 
+A separate STL-only trial decodes each binary facet once into exact-capacity Position, Face Normal
+and optional Color arrays, then transfers them to the checked Core writer. This matches Assimp's
+record traversal more closely and changes how long those arrays are live before publication.
+Against `be1839c3`, STL1 memory Import is 43.5420 / 44.9580 µs with the shipped writer and
+48.2705 / 47.0205 µs with the trial. The matched Assimp medians are 13.3335 / 13.4165 µs.
+All twelve paths pass the ordinary model checks, with zero repeated timing changes beyond the
+threshold. The facet trial stays isolated, with the other `stl-facet-writer-20261121` receipts.
+
 ## Edit success handoff
 
 Core already returns optional edit evidence after consuming the original transaction. The

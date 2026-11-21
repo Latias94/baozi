@@ -57,8 +57,8 @@ disposal boundaries; arbitrary escaped builder allocations have no containment c
 
 Independent leases still use actual reservations and infallible `reservation.bind_storage` to form
 `RetainedStorage<T>`. Ordinary Rust field destruction drops its value before its attribution.
-An owning host uses `reservation.bind_output_storage` for independently admitted pending output,
-such as selection evidence, and unwraps its `StoreBuiltOutput<T>` only after accepted completion.
+Final Scene edits and their selection evidence share one pending `StoreBuiltOutput<T>`. The host
+unwraps that value after accepted completion.
 Retained-output classification happens on the raw reservation before handoff; erased attribution
 is release-only. Classification replaces the strong ledger edge with a `Weak` edge without
 refunding active live bytes. Completion checks work-row shape and physical storage residue, retires
