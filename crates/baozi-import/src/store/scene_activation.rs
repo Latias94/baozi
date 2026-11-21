@@ -3,7 +3,7 @@ use baozi_core::__scene_integration::integration::{
     SceneConstructionRejection, SceneGeometryOutput, SceneHead, finish_scene_tail,
 };
 use baozi_operation::__retained_store_integration::authority::StoreOutputStorage;
-use baozi_operation::{ControlCause, FinalProgress, StoreCompletionError};
+use baozi_operation::{ControlCause, FinalProgress, LedgerCause};
 
 use crate::ledger::{
     ImportDimension, ImportOperationOwner, ImportProgressPhase, ImportProgressUnit,
@@ -198,7 +198,7 @@ impl ImportStoreSessionOwner {
 #[allow(clippy::result_large_err)]
 pub(crate) fn finish_scene(
     finish: ImportStoreFinish,
-) -> Result<ImportStoreTerminalOutcome, StoreCompletionError<ImportDimension>> {
+) -> Result<ImportStoreTerminalOutcome, LedgerCause<ImportDimension>> {
     let ImportStoreFinish {
         operation,
         pending,

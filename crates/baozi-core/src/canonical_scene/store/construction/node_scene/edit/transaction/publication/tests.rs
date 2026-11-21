@@ -359,7 +359,7 @@ fn foreign_space_candidate_is_rejected_without_updating_either_actual_source() {
 
 #[test]
 fn final_ledger_failure_releases_staged_domains_and_preserves_source_and_generation() {
-    use baozi_operation::{LedgerCause, StoreCompletionError};
+    use baozi_operation::LedgerCause;
     for geometry in [false, true] {
         let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
         let mut input = ValidatedScene::from_node_scene(original.scene);
@@ -392,7 +392,7 @@ fn final_ledger_failure_releases_staged_domains_and_preserves_source_and_generat
                 .expect("escaped scratch must reject finalization")
         };
         assert!(
-            matches!(failure, StoreCompletionError::Ledger(LedgerCause::LiveReservationsRemain { bytes }) if bytes == scratch_bytes)
+            matches!(failure, LedgerCause::LiveReservationsRemain { bytes } if bytes == scratch_bytes)
         );
         assert_original_source(&input, generation);
         drop(scratch);

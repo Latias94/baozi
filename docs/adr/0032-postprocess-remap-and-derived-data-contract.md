@@ -175,7 +175,7 @@ unavailable. Its `cause()` preserves the original source chain.
 | --- | --- |
 | `Limits(LedgerLimitsError<PostProcessDimension>)` | Original typed resource policy rejection |
 | `Runtime(StoreRuntimeError<PostProcessDimension>)` | Original startup/runtime cause |
-| `Finalization(StoreCompletionError<PostProcessDimension>)` | Exact local Ledger cause |
+| `Finalization(LedgerCause<PostProcessDimension>)` | Exact local Ledger cause |
 
 `control_cause()` retains detailed startup or unstarted-control cleanup rejection when available.
 `preparation_resources()` retains a real earlier discovery prefix. Failure to obtain a qualified

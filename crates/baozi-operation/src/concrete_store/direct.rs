@@ -199,7 +199,7 @@ where
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
         reserve_generation: impl FnOnce() -> Result<G, u32>,
-    ) -> Result<DirectStoreFinished<T, G>, StoreCompletionError<D>> {
+    ) -> Result<DirectStoreFinished<T, G>, LedgerCause<D>> {
         self.finish(candidate, requested, progress, Some(reserve_generation))
     }
 
@@ -208,7 +208,7 @@ where
         self,
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
-    ) -> Result<DirectStoreFinished<Infallible, Infallible>, StoreCompletionError<D>> {
+    ) -> Result<DirectStoreFinished<Infallible, Infallible>, LedgerCause<D>> {
         self.finish(
             None,
             requested,
@@ -223,7 +223,7 @@ where
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
         reserve_generation: Option<impl FnOnce() -> Result<G, u32>>,
-    ) -> Result<DirectStoreFinished<T, G>, StoreCompletionError<D>> {
+    ) -> Result<DirectStoreFinished<T, G>, LedgerCause<D>> {
         let mut candidate = match candidate {
             Some((origin, value)) if self.owns_output_origin(&origin) => Some(value),
             Some((_, value)) => {
@@ -266,10 +266,12 @@ where
         if self.lifecycle.sticky_terminal_cause.get().is_some() {
             drop(candidate.take());
         }
-        let ledger = self.coordinator.retained_ledger_mut();
-        ledger.seal_ordinary_work();
-        let admission = ledger.check_direct_output();
-        if admission.is_err() {
+        if self
+            .coordinator
+            .retained_ledger_mut()
+            .seal_direct_output()
+            .is_err()
+        {
             record_terminal_cause_with_precedence(
                 &self.lifecycle.sticky_terminal_cause,
                 PreparationFailureCode::ledger(),
@@ -281,7 +283,7 @@ where
             .view()
             .try_prepare_terminal_control(progress);
         let control_cause = self.lifecycle.record_terminal_gate(control);
-        self.coordinator.retained_ledger_mut().view().close_work();
+        self.coordinator.retained_ledger_mut().close_work();
         if self.lifecycle.sticky_terminal_cause.get().is_some() {
             drop(candidate.take());
         }
@@ -298,43 +300,24 @@ where
             } else {
                 None
             };
-        let committed = self
-            .coordinator
-            .retained_ledger_mut()
-            .finish_direct_output();
-        if let Err(cause) = committed {
-            record_terminal_cause_with_precedence(
-                &self.lifecycle.sticky_terminal_cause,
-                PreparationFailureCode::ledger(),
-            );
-            drop(candidate.take());
-            if self
-                .coordinator
-                .retained_ledger_mut()
-                .finish_direct_output()
-                .is_err()
-            {
-                return Err(StoreCompletionError::Ledger(cause));
+        let work = self.policy.work_dimension;
+        let scratch = self.policy.scratch_dimension;
+        let resources = match self.coordinator.finish_direct_output(work, scratch) {
+            Ok(resources) => resources,
+            Err(cause) => {
+                record_terminal_cause_with_precedence(
+                    &self.lifecycle.sticky_terminal_cause,
+                    PreparationFailureCode::ledger(),
+                );
+                drop(candidate.take());
+                self.coordinator
+                    .finish_direct_output(work, scratch)
+                    .map_err(|_| cause)?
             }
-        }
-        let resources = self.coordinator.take_terminal_resource_usage(
-            self.policy.work_dimension,
-            self.policy.scratch_dimension,
-        );
+        };
         // Committed allocation owners keep only weak attribution edges into this ledger.
         // Destroy it before a candidate can drop or the domain can expose those owners.
         drop(self.coordinator);
-        let (resources, residue) = match resources {
-            Ok(resources) => resources,
-            Err(cause) => {
-                drop(candidate.take());
-                return Err(StoreCompletionError::Ledger(cause));
-            }
-        };
-        if let Some(cause) = residue {
-            drop(candidate.take());
-            return Err(StoreCompletionError::Ledger(cause));
-        }
         let cause = self.lifecycle.sticky_terminal_cause.get();
         let output = candidate.zip(generation);
         let terminal_cause = cause.map_or(StoreTerminalCause::Success, |cause| {

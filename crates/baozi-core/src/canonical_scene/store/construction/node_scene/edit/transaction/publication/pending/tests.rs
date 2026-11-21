@@ -13,7 +13,6 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
 };
 use baozi_operation::{
     CounterClass, DimensionPolicy, LedgerCause, OperationControl, ProgressDecision,
-    StoreCompletionError,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
@@ -496,7 +495,7 @@ fn sparse_final_scratch_rejection_restores_all_applied_rows() {
         .unwrap();
     assert!(matches!(
         failure,
-        StoreCompletionError::Ledger(LedgerCause::LiveReservationsRemain { .. })
+        LedgerCause::LiveReservationsRemain { .. }
     ));
     assert_eq!(original(&scene), before);
     drop(scratch);

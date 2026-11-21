@@ -483,14 +483,19 @@ fn finalization_never_enters_the_evidence_allocator() {
             ledger.dimension_state(BYTES).unwrap().current_live_bytes(),
             u64::from(retain)
         );
-        let (usage, cause) = ledger
-            .take_terminal_resource_usage(0, RECORDS, BYTES)
-            .unwrap();
-        assert_eq!(usage.peak_live_bytes(), 1);
-        assert_eq!(usage.peak_staging_bytes(), 1);
+        let result = ledger.finish_direct_output(Some(0), RECORDS, BYTES);
+        if retain {
+            assert_eq!(
+                result,
+                Err(LedgerCause::LiveReservationsRemain { bytes: 1 })
+            );
+        } else {
+            let usage = result.unwrap();
+            assert_eq!(usage.peak_live_bytes(), 1);
+            assert_eq!(usage.peak_staging_bytes(), 1);
+        }
         assert_eq!(ledger.known_administrative_bytes(0), Some(expected));
         assert!(test_evidence_allocation_failure_is_armed());
-        assert_eq!(cause.is_some(), retain);
         test_set_evidence_allocation_failure(false);
         drop(reservation);
     }
@@ -589,9 +594,6 @@ fn actual_progress_growth_failure_restores_owned_capacity_and_latches_control() 
         }
         assert_eq!(coordinator.poll(), Err(error));
         assert_eq!(coordinator.known_administrative_bytes(), Some(before));
-        let (_, cause) = coordinator
-            .take_terminal_resource_usage(RECORDS, BYTES)
-            .unwrap();
-        assert!(cause.is_none());
+        coordinator.finish_direct_output(RECORDS, BYTES).unwrap();
     }
 }

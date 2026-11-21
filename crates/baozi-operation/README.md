@@ -74,17 +74,16 @@ account leases and publication-lineage IDs are removed. Each import or edit keep
 invocation work, live-byte and private evidence-storage limits. Completed results may together exceed any one invocation's
 budget: Baozi no longer governs aggregate retained memory across operations. No dummy account,
 optional fast mode, replacement proof token or registry supplies that policy. Expected capacity,
-allocation and ledger failures remain typed; `StoreCompletionError<D>` retains the original typed
-`Ledger(LedgerCause<D>)` detail. See [storage ownership](https://github.com/Latias94/baozi/blob/main/docs/adr/0044-retained-physical-storage-ownership-and-account-lineage.md).
+allocation and ledger failures remain typed. Completion returns the original `LedgerCause<D>`.
+See [storage ownership](https://github.com/Latias94/baozi/blob/main/docs/adr/0044-retained-physical-storage-ownership-and-account-lineage.md).
 
 `DirectStoreFinished<T, G>` carries `StoreResourceUsage`: the invocation peak, scratch peak,
 attempted work and completed work from the original numeric roles. Both output and no-output
 completion return these same four scalar facts. Import and Postprocess expose those facts without
 allocating, projecting or retaining a dimension report backing. The ledger keeps its actual work
 and storage rows, administrative admission, row-shape and physical-residue checks.
-Terminal sealing and closing are infallible mode transitions; final control reports
-`ControlCause` directly, while ledger completion and resource extraction preserve typed
-`LedgerCause<D>` details through `StoreCompletionError<D>`.
+Terminal sealing checks for remaining temporary reservations. Final control reports `ControlCause`.
+Ledger completion and resource capture share a storage guard and return `LedgerCause<D>` on rejection.
 Numerical phase byte accounting, reusable work layouts, general checkpoints,
 generic finish and reservation relabel/split
 protocols are removed. Observer progress phases and Import's session-owned `last_completed()`

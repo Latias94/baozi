@@ -442,9 +442,9 @@ fn consuming_failure_preserves_escaped_scratch_until_its_owner_drops() {
             match &result {
                 Ok(Err(cause)) => assert_eq!(
                     cause,
-                    &StoreCompletionError::Ledger(LedgerCause::LiveReservationsRemain {
+                    &LedgerCause::LiveReservationsRemain {
                         bytes: scratch_bytes,
-                    })
+                    }
                 ),
                 _ => panic!("live scratch must reject completion with its original ledger cause"),
             }
@@ -742,9 +742,7 @@ fn consuming_failure_keeps_raw_scratch_attribution_until_release() {
         } else {
             assert!(matches!(
                 result.unwrap(),
-                Err(StoreCompletionError::Ledger(
-                    LedgerCause::LiveReservationsRemain { bytes: 7 }
-                ))
+                Err(LedgerCause::LiveReservationsRemain { bytes: 7 })
             ));
         }
         assert!(probe.is_available());

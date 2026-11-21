@@ -289,7 +289,7 @@ Local completion failures that cannot produce qualified terminal evidence return
 failure report or quarantine independently owned sibling storage.
 `ScopeAbortCause::Ledger` keeps detailed `LedgerCause<ImportDimension>` errors from body admission;
 `ImportRunError::Finalization` preserves the original
-`StoreCompletionError<ImportDimension>::Ledger` source when terminal completion fails.
+`LedgerCause<ImportDimension>` source when terminal completion fails.
 
 Requested semantic rejection is provisional. The first trusted Control, Ledger or ProductGraph
 cause may supersede it; later trusted causes cannot replace that cause. Faults may strengthen

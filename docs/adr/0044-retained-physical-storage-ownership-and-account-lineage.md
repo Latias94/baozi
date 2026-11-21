@@ -205,8 +205,8 @@ it, even for the same source. Its checked identity sequence never wraps. Core se
 generation reservation and exhaustion. No-output completion checks work, scratch and final control
 without reserving a generation. Changed completion closes control owners before reserving one
 generation. Requested remains provisional under the first trusted Control, Ledger or ProductGraph
-cause; later causes remain supplemental. `StoreCompletionError<D>` keeps its single typed
-`Ledger(LedgerCause<D>)` form and preserves the original local Ledger detail.
+cause, with later causes retained as supplemental. Completion returns the original typed
+`LedgerCause<D>`.
 
 Candidates own only actually changed domain storage and complete typed evidence. The nine optional
 `SceneTableChanges` slots exclude appearance payloads and profile sources, which current edits leave

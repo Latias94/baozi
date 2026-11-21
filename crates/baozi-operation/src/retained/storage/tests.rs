@@ -93,9 +93,7 @@ fn classified_inline_output_keeps_only_a_weak_ledger_edge_before_and_after_compl
         assert_eq!(probe.current_live_bytes(), 7);
         assert_eq!(probe.active_reservations(), 1);
         if complete {
-            ledger.finish_direct_output().unwrap();
-            let (usage, cause) = ledger.take_terminal_resource_usage(0, 0, 0).unwrap();
-            assert_eq!(cause, None);
+            let usage = ledger.finish_direct_output(Some(0), 0, 0).unwrap();
             assert_eq!(usage.peak_live_bytes(), 7);
             assert_eq!(probe.current_live_bytes(), 0);
             assert_eq!(probe.active_reservations(), 0);
@@ -202,7 +200,7 @@ fn panicking_payload_poisons_its_mutex_and_still_refunds_the_inline_lease() {
     assert_eq!(*observed.lock().unwrap_err().into_inner(), 7);
     assert_eq!(probe.current_live_bytes(), 0);
     assert_eq!(probe.active_reservations(), 0);
-    ledger.finish_direct_output().unwrap();
+    ledger.finish_direct_output(Some(0), 0, 0).unwrap();
     drop(ledger);
     assert!(!probe.is_available());
 }

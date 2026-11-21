@@ -11,7 +11,7 @@ use crate::resource_graph::ImportResources;
 use crate::source_scope::{PendingSourceScopeRecord, SourceScopeRecord};
 use baozi_core::{FormatId, SceneGenerationId, ValidatedScene};
 use baozi_io::AssetPath;
-use baozi_operation::{LedgerLimitsError, StoreCompletionError, StoreRuntimeError};
+use baozi_operation::{LedgerCause, LedgerLimitsError, StoreRuntimeError};
 use std::fmt;
 use std::sync::Arc;
 
@@ -90,7 +90,7 @@ pub enum ImportRunError {
 
     /// Terminal completion failed before import evidence could be produced.
     Finalization {
-        source: StoreCompletionError<ImportDimension>,
+        source: LedgerCause<ImportDimension>,
     },
 }
 
@@ -103,7 +103,7 @@ impl ImportRunError {
         Self::Operation { failure }
     }
 
-    pub(crate) const fn finalization(source: StoreCompletionError<ImportDimension>) -> Self {
+    pub(crate) const fn finalization(source: LedgerCause<ImportDimension>) -> Self {
         Self::Finalization { source }
     }
 
@@ -638,7 +638,7 @@ mod tests {
             value: 17,
             limit: 16,
         };
-        let run_error = ImportRunError::finalization(StoreCompletionError::Ledger(cause.clone()));
+        let run_error = ImportRunError::finalization(cause.clone());
         assert!(run_error.operation_failure().is_none());
         let run_error = run_error
             .into_operation_failure()
@@ -646,15 +646,11 @@ mod tests {
         let ImportRunError::Finalization { source } = &run_error else {
             panic!("a completion failure must retain its original cause");
         };
-        let completion = std::error::Error::source(&run_error)
+        let ledger = std::error::Error::source(&run_error)
             .unwrap()
-            .downcast_ref::<StoreCompletionError<ImportDimension>>()
-            .expect("the run error keeps the product's typed completion cause");
-        assert!(std::ptr::eq(source, completion));
-        let ledger = std::error::Error::source(completion)
-            .unwrap()
-            .downcast_ref::<baozi_operation::LedgerCause<ImportDimension>>()
-            .expect("completion keeps the original detailed Ledger cause");
+            .downcast_ref::<LedgerCause<ImportDimension>>()
+            .expect("the run error keeps the original detailed Ledger cause");
+        assert!(std::ptr::eq(source, ledger));
         assert_eq!(ledger, &cause);
     }
 }

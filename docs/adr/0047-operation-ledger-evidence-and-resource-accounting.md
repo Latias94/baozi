@@ -166,13 +166,14 @@ per-action work admission, source bytes and final backing checks remain in force
 Storage synchronization guards do not cross allocator entry, extension calls or payload
 destruction. The generic public numerical checkpoint, interim full snapshot, generic numerical
 finish API and its old error wrapper, and reservation transition/split/relabel protocols are
-retired. Bounded action and service control polls and domain consuming completion remain. Terminal
-capture reads scalar facts from the original live rows after actual metadata/backing checks; it
-neither creates dimension staging nor restores an earlier counter baseline.
+retired. Bounded action and service control polls and domain consuming completion remain.
 
-Terminal work sealing and closing are infallible mode transitions. Final progress delivery and
-control disposal report `ControlCause` directly; ledger completion and resource extraction retain
-their typed `LedgerCause<D>` detail through `StoreCompletionError<D>`.
+Sealing ordinary work and checking temporary reservations share one storage guard. Final progress,
+control disposal and generation admission run outside the guard. Finalization rechecks outstanding
+reservations, qualifies the actual administrative backing, captures the original resource rows
+and retires retained attribution under one guard. Closing work is an infallible mode transition.
+Final control failures retain `ControlCause`, and ledger completion retains its typed
+`LedgerCause<D>`.
 
 ### Parser Admission and Storage Identity
 
@@ -499,9 +500,8 @@ local completion failures expose original causes and do not fabricate normal res
 Persistent physical accounts, their snapshots and limits, membership, account leases and
 publication-lineage IDs are removed under [ADR0044](0044-retained-physical-storage-ownership-and-account-lineage.md).
 Private callback-free ledger invariants retain ordinary Rust failure semantics.
-`StoreCompletionError<D>` directly preserves the original typed local Ledger cause; Core separately
-owns generation exhaustion. Counter budgets and actual storage ownership remain independent of that
-local cause.
+Completion returns the original typed `LedgerCause<D>`. Core owns generation exhaustion. Counter
+budgets and actual storage ownership remain independent of that local cause.
 
 ### Closed Ordinal Dimension Rows
 

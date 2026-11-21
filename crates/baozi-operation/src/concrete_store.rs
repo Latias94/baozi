@@ -150,28 +150,5 @@ impl RetainedStoreDimensionState {
     }
 }
 
-/// The original local cause when an operation cannot complete its output or resource usage.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum StoreCompletionError<D> {
-    Ledger(LedgerCause<D>),
-}
-
-impl<D: fmt::Debug> fmt::Display for StoreCompletionError<D> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Ledger(cause) => cause.fmt(formatter),
-        }
-    }
-}
-
-impl<D: fmt::Debug + 'static> std::error::Error for StoreCompletionError<D> {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Ledger(cause) => Some(cause),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests;

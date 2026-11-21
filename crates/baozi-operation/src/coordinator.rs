@@ -491,22 +491,16 @@ where
         &mut self.ledger
     }
 
-    pub(crate) fn take_terminal_resource_usage(
-        &self,
+    pub(crate) fn finish_direct_output(
+        &mut self,
         work_dimension: usize,
         scratch_dimension: usize,
-    ) -> Result<(StoreResourceUsage, Option<LedgerCause<D>>), LedgerCause<D>> {
-        let actual_progress_bytes = crate::ledger::capacity_bytes(&self.progress).ok();
-        let progress_covered = actual_progress_bytes == Some(self.progress_evidence_bytes);
-        let (usage, cause) = self.ledger.take_terminal_resource_usage(
-            actual_progress_bytes.unwrap_or(self.progress_evidence_bytes),
-            work_dimension,
-            scratch_dimension,
-        )?;
-        if !progress_covered {
-            return Ok((usage, cause.or(Some(LedgerCause::StateShapeMismatch))));
-        }
-        Ok((usage, cause))
+    ) -> Result<StoreResourceUsage, LedgerCause<D>> {
+        let progress_bytes = crate::ledger::capacity_bytes(&self.progress)
+            .ok()
+            .filter(|&bytes| bytes == self.progress_evidence_bytes);
+        self.ledger
+            .finish_direct_output(progress_bytes, work_dimension, scratch_dimension)
     }
 
     #[cfg(test)]

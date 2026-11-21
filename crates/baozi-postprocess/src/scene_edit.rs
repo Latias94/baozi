@@ -11,7 +11,7 @@ use baozi_core::__scene_integration::integration::{
     SceneEditDirectCompletion, SceneEditGenerationRejection, SceneEditRejection,
 };
 use baozi_operation::{
-    ControlCause, StoreCompletionError, StorePreparationFailure, StorePreparationFailureClass,
+    ControlCause, LedgerCause, StorePreparationFailure, StorePreparationFailureClass,
     StoreTerminalCause,
 };
 
@@ -73,7 +73,7 @@ pub(crate) type EditResult<E> = Result<EditSuccess<E>, EditFailure>;
 pub(crate) fn finish_edit<E>(
     completed: Result<
         SceneEditDirectCompletion<PostProcessDimension, E>,
-        StoreCompletionError<PostProcessDimension>,
+        LedgerCause<PostProcessDimension>,
     >,
     requested: Option<PostProcessCause>,
     invocation_error: &mut Option<EditInvocationError>,

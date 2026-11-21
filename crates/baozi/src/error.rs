@@ -3,7 +3,7 @@ use baozi_import::{
     RegistryRegistrationError, RequestError,
 };
 use baozi_io::{ImmutableMemoryAssetBuildError, MemoryAssetInsertError, PathError};
-use baozi_operation::StoreCompletionError;
+use baozi_operation::LedgerCause;
 use thiserror::Error;
 
 /// A facade-owned failure that preserves the typed lower-layer cause.
@@ -41,7 +41,7 @@ pub enum Error {
     #[error("import terminal completion failed: {source}")]
     ImportFinalization {
         #[source]
-        source: StoreCompletionError<ImportDimension>,
+        source: LedgerCause<ImportDimension>,
     },
 
     #[error(transparent)]
@@ -67,21 +67,21 @@ mod tests {
 
     #[test]
     fn terminal_finalization_survives_the_facade_conversion() {
-        let cause = baozi_operation::LedgerCause::LiveReservationsRemain { bytes: 17 };
+        let cause = LedgerCause::LiveReservationsRemain { bytes: 17 };
         let error = Error::from(ImportRunError::Finalization {
-            source: StoreCompletionError::Ledger(cause.clone()),
+            source: cause.clone(),
         });
 
         assert!(matches!(
             &error,
             Error::ImportFinalization {
-                source: StoreCompletionError::Ledger(actual)
+                source: actual
             } if actual == &cause
         ));
         let completion = std::error::Error::source(&error)
             .unwrap()
-            .downcast_ref::<StoreCompletionError<ImportDimension>>()
+            .downcast_ref::<LedgerCause<ImportDimension>>()
             .unwrap();
-        assert_eq!(completion, &StoreCompletionError::Ledger(cause));
+        assert_eq!(completion, &cause);
     }
 }

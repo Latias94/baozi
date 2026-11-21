@@ -33,7 +33,7 @@ use baozi_operation::__retained_store_integration::authority::{
     DirectStoreFinished, DirectStoreOperation, StoreOutputOrigin,
 };
 use baozi_operation::{
-    ControlCause, FinalProgress, OperationOwner, ProgressPhase, ProgressUnit, StoreCompletionError,
+    ControlCause, FinalProgress, LedgerCause, OperationOwner, ProgressPhase, ProgressUnit,
     StoreResourceUsage, StoreTerminalCause,
 };
 use thiserror::Error;
@@ -51,8 +51,7 @@ where
         self,
         selection: SceneGeometryPlanStorage<O, D>,
         progress: FinalProgress<PP, U>,
-    ) -> Result<SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>, StoreCompletionError<D>>
-    {
+    ) -> Result<SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>, LedgerCause<D>> {
         self.edit_geometry_with_generation_source(selection, progress, SceneGenerationId::reserve)
     }
 
@@ -61,8 +60,7 @@ where
         selection: SceneGeometryPlanStorage<O, D>,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
-    ) -> Result<SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>, StoreCompletionError<D>>
-    {
+    ) -> Result<SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>, LedgerCause<D>> {
         let Self {
             input,
             mut operation,
@@ -101,8 +99,7 @@ where
         self,
         candidate: SceneSpaceEditCandidate,
         progress: FinalProgress<PP, U>,
-    ) -> Result<SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>, StoreCompletionError<D>>
-    {
+    ) -> Result<SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>, LedgerCause<D>> {
         self.complete_space_with_generation_source(candidate, progress, SceneGenerationId::reserve)
     }
 
@@ -111,8 +108,7 @@ where
         candidate: SceneSpaceEditCandidate,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
-    ) -> Result<SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>, StoreCompletionError<D>>
-    {
+    ) -> Result<SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>, LedgerCause<D>> {
         let Self {
             input,
             mut operation,
@@ -148,7 +144,7 @@ where
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
         handoff: impl FnOnce(Draft, SceneGenerationId) -> Evidence,
-    ) -> Result<SceneEditDirectCompletion<D, Evidence>, StoreCompletionError<D>> {
+    ) -> Result<SceneEditDirectCompletion<D, Evidence>, LedgerCause<D>> {
         let finished = operation.finish_output(Some((origin, pending)), None, progress, || {
             reserve().map_err(|_| SceneEditGenerationRejection.stable_code())
         })?;
@@ -169,7 +165,7 @@ where
         self,
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
-    ) -> Result<SceneEditDirectCompletion<D>, StoreCompletionError<D>> {
+    ) -> Result<SceneEditDirectCompletion<D>, LedgerCause<D>> {
         let finished = self.operation.finish_without_output(requested, progress)?;
         Ok(SceneEditDirectCompletion::without_output(finished, None))
     }

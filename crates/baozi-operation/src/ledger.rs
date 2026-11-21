@@ -680,15 +680,9 @@ where
         }
     }
 
-    /// Irreversibly revokes ordinary work before any terminal callback is delivered.
-    pub(crate) fn seal_ordinary_work(&mut self) {
-        self.view().seal_ordinary_work()
-    }
-
     /// Closes the invocation after its terminal control owners have been retired.
-    #[cfg(test)]
     pub(crate) fn close_work(&mut self) {
-        self.view().close_work()
+        self.work.header.mode = WorkMode::Closed;
     }
 
     /// Installs both halves of a tighter mixed policy at one coherent observation point.
@@ -1083,12 +1077,17 @@ where
         Ok(())
     }
 
-    fn administrative_bytes(&self, storage: &LedgerState, progress_bytes: u64) -> Option<u64> {
+    fn administrative_bytes(
+        work: &WorkState<D>,
+        storage: &LedgerState,
+        progress_bytes: u64,
+        shared_storage: bool,
+    ) -> Option<u64> {
         let buffers = [
-            capacity_bytes(&self.work.rows).ok()?,
+            capacity_bytes(&work.rows).ok()?,
             capacity_bytes(&storage.rows).ok()?,
             progress_bytes,
-            if self.state.shared().is_some() {
+            if shared_storage {
                 u64::try_from(size_of::<Mutex<Option<LedgerState>>>()).ok()?
             } else {
                 0
@@ -1099,7 +1098,12 @@ where
 
     #[cfg(test)]
     pub(crate) fn known_administrative_bytes(&self, progress_bytes: u64) -> Option<u64> {
-        self.administrative_bytes(&self.state.read(), progress_bytes)
+        Self::administrative_bytes(
+            &self.work,
+            &self.state.read(),
+            progress_bytes,
+            self.state.shared().is_some(),
+        )
     }
 
     /// Reads one dimension's actual work and storage state.
@@ -1116,34 +1120,6 @@ where
         let storage = self.state.read();
         let stored = storage.view().dimension_state(work.storage_slot)?;
         Ok(DimensionState::join(work.state, stored))
-    }
-
-    pub(crate) fn take_terminal_resource_usage(
-        &self,
-        progress_bytes: u64,
-        work_dimension: usize,
-        scratch_dimension: usize,
-    ) -> Result<(StoreResourceUsage, Option<LedgerCause<D>>), LedgerCause<D>> {
-        let storage = self.state.read();
-        let cause = (storage.current_live_bytes != 0)
-            .then_some(LedgerCause::LiveReservationsRemain {
-                bytes: storage.current_live_bytes,
-            })
-            .or_else(|| {
-                (storage.active_reservations != 0).then_some(
-                    LedgerCause::ActiveReservationsRemain {
-                        count: storage.active_reservations,
-                    },
-                )
-            })
-            .or_else(|| {
-                (self.administrative_bytes(&storage, progress_bytes)
-                    != Some(storage.current_administrative_bytes))
-                .then_some(LedgerCause::StateShapeMismatch)
-            });
-        let usage = usage::resource_usage(&storage, &self.work, work_dimension, scratch_dimension)
-            .map_err(|fallback| cause.clone().unwrap_or(fallback))?;
-        Ok((usage, cause))
     }
 
     #[cfg(test)]
@@ -1178,20 +1154,6 @@ pub(crate) fn capacity_bytes<T>(values: &Vec<T>) -> Result<u64, CapacityPlanErro
 
 fn release_evidence(state: &mut LedgerHeader, bytes: u64) {
     state.current_administrative_bytes = state.current_administrative_bytes.saturating_sub(bytes);
-}
-
-/// Retires output attribution after admissions have closed; real storage stays in its actual
-/// allocation owners. Classification is accumulated in the existing dimension rows,
-/// so terminal storage grows with neither dependency count nor path count.
-fn release_retained_output_attributions(state: &mut StorageViewMut<'_>) {
-    state.current_live_bytes -= state.retained_output_bytes;
-    state.active_reservations -= state.retained_output_reservations;
-    for entry in state.rows.iter_mut() {
-        entry.state.current_live_bytes -= entry.state.retained_output_bytes;
-        entry.state.retained_output_bytes = 0;
-    }
-    state.retained_output_bytes = 0;
-    state.retained_output_reservations = 0;
 }
 
 #[cfg(test)]

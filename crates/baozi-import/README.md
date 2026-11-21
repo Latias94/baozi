@@ -69,10 +69,9 @@ completed work, and the original terminal cause. Parser admissions do not claim 
 arbitrary parser body completed. No full numerical report is allocated or retained; actual
 dimension/value/limit details remain in typed budget failures.
 
-`ImportRunError::Finalization` retains the original `StoreCompletionError<ImportDimension>`:
-`Ledger(LedgerCause<ImportDimension>)`. The complete typed Ledger cause remains available through
-the error source chain when terminal evidence could not be produced. Core generation failure and
-local Ledger completion failures reject the current output while independent Scenes remain usable.
+`ImportRunError::Finalization` retains the original `LedgerCause<ImportDimension>` in its error
+source chain. Core generation failure and local Ledger completion failures reject the current
+output while independent Scenes remain usable.
 
 Conformed text borrows unchanged source bytes. Only actual UTF-8 replacements acquire decoded
 storage; the logical decoded and line limits apply to both. `ConformedTextInput::lines()` returns

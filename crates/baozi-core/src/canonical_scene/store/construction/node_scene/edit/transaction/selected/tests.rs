@@ -283,7 +283,7 @@ fn foreign_heap_selection_rejects_before_building_the_receiving_scene() {
 
 #[test]
 fn live_heap_selection_prevents_no_output_completion() {
-    use baozi_operation::{LedgerCause, StoreCompletionError, StoreTerminalCause};
+    use baozi_operation::{LedgerCause, StoreTerminalCause};
 
     let mut input = ValidatedScene::from_node_scene(source(true, false).scene);
     let generation = input.generation();
@@ -317,7 +317,7 @@ fn live_heap_selection_prevents_no_output_completion() {
             let result = operation.finish_without_output(None, final_progress());
             assert!(matches!(
                 result,
-                Err(StoreCompletionError::Ledger(LedgerCause::LiveReservationsRemain { bytes }))
+                Err(LedgerCause::LiveReservationsRemain { bytes })
                     if bytes > 0
             ));
             drop(selection);

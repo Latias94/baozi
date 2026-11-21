@@ -33,20 +33,6 @@ impl<'loan, O, D> LedgerView<'loan, O, D> {
     ) -> Result<(), LedgerCause<D>> {
         self.work.validate_positions(positions)
     }
-
-    pub(crate) fn seal_ordinary_work(&mut self) {
-        let mut storage = self.storage.state.write();
-        if self.work.header.mode == WorkMode::Ordinary {
-            if storage.publication == PublicationState::Open {
-                storage.publication = PublicationState::Closing;
-            }
-            self.work.header.mode = WorkMode::OrdinarySealed;
-        }
-    }
-
-    pub(crate) fn close_work(&mut self) {
-        self.work.header.mode = WorkMode::Closed;
-    }
 }
 
 impl<O: OperationOwner, D: Copy + fmt::Debug> LedgerView<'_, O, D> {

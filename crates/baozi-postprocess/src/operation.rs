@@ -1,6 +1,6 @@
 use baozi_operation::{
-    CancellationToken, ControlCause, LedgerLimitsError, OperationControl, OperationOwner,
-    ProgressPhase, ProgressUnit, StoreCompletionError, StoreRuntimeError,
+    CancellationToken, ControlCause, LedgerCause, LedgerLimitsError, OperationControl,
+    OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
 };
 use std::fmt;
 use std::time::Instant;
@@ -31,7 +31,7 @@ pub enum PostProcessInvocationCause {
     #[error("Scene edit startup failed: {0}")]
     Runtime(#[source] StoreRuntimeError<PostProcessDimension>),
     #[error("Scene edit completion failed: {0}")]
-    Finalization(#[source] StoreCompletionError<PostProcessDimension>),
+    Finalization(#[source] LedgerCause<PostProcessDimension>),
 }
 
 /// Owns the original cause when qualified terminal resource facts are unavailable.
@@ -59,7 +59,7 @@ impl PostProcessInvocationFailure {
         }
     }
 
-    pub(crate) fn finalization(cause: StoreCompletionError<PostProcessDimension>) -> Self {
+    pub(crate) fn finalization(cause: LedgerCause<PostProcessDimension>) -> Self {
         Self {
             cause: PostProcessInvocationCause::Finalization(cause),
             cleanup_control: None,

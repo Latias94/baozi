@@ -1004,9 +1004,7 @@ fn completion_classification_preserves_the_original_typed_ledger_cause() {
         value: 17,
         limit: 16,
     };
-    let failure = PostProcessInvocationFailure::finalization(
-        baozi_operation::StoreCompletionError::Ledger(cause.clone()),
-    );
+    let failure = PostProcessInvocationFailure::finalization(cause.clone());
     let mut destination = None;
     {
         let status = crate::scene_edit::EditFailure::invocation(failure, &mut destination);
@@ -1018,15 +1016,11 @@ fn completion_classification_preserves_the_original_typed_ledger_cause() {
     let crate::PostProcessInvocationCause::Finalization(source) = failure.cause() else {
         panic!("the invocation must retain its original completion failure");
     };
-    let completion = std::error::Error::source(failure.cause())
-        .unwrap()
-        .downcast_ref::<baozi_operation::StoreCompletionError<PostProcessDimension>>()
-        .expect("the invocation keeps the product's typed completion cause");
-    assert!(std::ptr::eq(source, completion));
-    let ledger = std::error::Error::source(completion)
+    let ledger = std::error::Error::source(failure.cause())
         .unwrap()
         .downcast_ref::<LedgerCause<PostProcessDimension>>()
-        .expect("completion keeps the original detailed Ledger cause");
+        .expect("the invocation keeps the original detailed Ledger cause");
+    assert!(std::ptr::eq(source, ledger));
     assert_eq!(ledger, &cause);
     assert!(failure.control_cause().is_none());
     assert!(failure.preparation_resources().is_none());

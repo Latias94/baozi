@@ -709,9 +709,9 @@ ledger. Only the original owning host then unwraps the candidate into ordinary S
 values. Their shared fields release at the last physical owner without an operation token.
 Import and Postprocess retain only work and peak scalars, without creating a dimension snapshot owner.
 Table and evidence backing remain owned until their last real owners release storage. Startup or completion failure retains its
-original typed cause without fabricating a terminal snapshot. `StoreCompletionError<D>` carries the
-exact local Ledger cause. Core separately preserves generation exhaustion; neither failure
-quarantines sibling storage.
+original typed cause without fabricating a terminal snapshot. Completion returns the exact
+`LedgerCause<D>`. Core separately preserves generation exhaustion. Sibling storage keeps its
+independent ownership.
 
 The draft-v1 semantic snapshot uses the core-owned encoder consumed through `ValidatedScene`.
 It retains assignment presence, material groups/emission, lights, tangent conventions, exact source

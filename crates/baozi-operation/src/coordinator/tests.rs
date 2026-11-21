@@ -47,8 +47,10 @@ fn terminal_capture_rejects_progress_credit_that_disagrees_with_its_actual_buffe
         assert_eq!(coordinator.progress_evidence_bytes, actual);
         let expected_administration = coordinator.known_administrative_bytes().unwrap();
         coordinator.progress_evidence_bytes = if overcounted { actual + 1 } else { actual - 1 };
-        let (_, cause) = coordinator.take_terminal_resource_usage(0, 0).unwrap();
-        assert_eq!(cause, Some(LedgerCause::StateShapeMismatch));
+        assert_eq!(
+            coordinator.finish_direct_output(0, 0),
+            Err(LedgerCause::StateShapeMismatch)
+        );
         assert_eq!(
             coordinator.ledger.known_administrative_bytes(actual),
             Some(expected_administration)

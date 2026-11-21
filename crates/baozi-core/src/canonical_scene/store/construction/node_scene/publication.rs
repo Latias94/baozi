@@ -11,7 +11,7 @@ use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, StoreBuiltOutput, StoreOutputOrigin,
 };
 use baozi_operation::{
-    ControlCause, FinalProgress, OperationOwner, ProgressPhase, ProgressUnit, StoreCompletionError,
+    ControlCause, FinalProgress, LedgerCause, OperationOwner, ProgressPhase, ProgressUnit,
     StoreResourceUsage, StoreTerminalCause,
 };
 
@@ -36,7 +36,7 @@ impl SceneCandidate {
         self,
         operation: DirectStoreOperation<O, PP, U, D>,
         progress: FinalProgress<PP, U>,
-    ) -> Result<SceneDirectCompletion, StoreCompletionError<D>>
+    ) -> Result<SceneDirectCompletion, LedgerCause<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -51,7 +51,7 @@ impl SceneCandidate {
         operation: DirectStoreOperation<O, PP, U, D>,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
-    ) -> Result<SceneDirectCompletion, StoreCompletionError<D>>
+    ) -> Result<SceneDirectCompletion, LedgerCause<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,

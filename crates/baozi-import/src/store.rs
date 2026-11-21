@@ -371,7 +371,7 @@ mod tests {
     use crate::store::ImportParserOutcome;
     use baozi_core::__scene_integration::integration::SceneConstruction;
     use baozi_core::SceneValidationLimits;
-    use baozi_operation::{CancellationOrigin, CancellationSignal, StoreCompletionError};
+    use baozi_operation::{CancellationOrigin, CancellationSignal, LedgerCause};
 
     use crate::ledger::{
         ImportOperationControl, ImportTerminalCause, ImportTerminalFailure,
@@ -428,7 +428,7 @@ mod tests {
         control: ImportOperationControl,
         outcome: ImportParserOutcome,
         body: impl FnOnce(&mut ImportStoreSessionOwner),
-    ) -> Result<ImportStoreTerminalOutcome, StoreCompletionError<ImportDimension>> {
+    ) -> Result<ImportStoreTerminalOutcome, LedgerCause<ImportDimension>> {
         let finish = request_scene_body(limits, control, outcome, body);
         scene_activation::finish_scene(finish)
     }

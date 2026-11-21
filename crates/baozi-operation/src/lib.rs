@@ -14,8 +14,8 @@ pub use capacity::{
     CAPACITY_POLICY_REVISION, CapacityPlan, CapacityPlanError, ReplacementCapacityPlan,
 };
 pub use concrete_store::{
-    StoreCompletionError, StorePlanError, StorePreparationFailure, StorePreparationFailureClass,
-    StoreRuntimeError, StoreTerminalCause, StoreWorkError,
+    StorePlanError, StorePreparationFailure, StorePreparationFailureClass, StoreRuntimeError,
+    StoreTerminalCause, StoreWorkError,
 };
 
 /// Internal authority over the original numeric invocation and typed output owners.
