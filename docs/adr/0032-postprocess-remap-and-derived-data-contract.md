@@ -320,12 +320,12 @@ Old Normal/Tangent payloads can therefore be released independently of surviving
 data when their last real owner drops. This follows Assimp's separately replaceable mesh arrays
 without adopting its destructive exception behavior. Fresh import and Space use the same storage.
 
-Selected profile planning uses the existing owner-sorted metadata rows to locate only Attribute
-owners within selected primitives. Each actual binary-search comparison and matching owner read
-uses the operation's work/control lane. When no owner changes, the original state and payload
-owners stay in the Scene. A true owner remap or removal enters the complete compact-array
-planner/writer, retaining its range checks, payload sharing or compaction and destination closure.
-No persistent metadata index or whole-Scene no-change planning pass is required.
+Selected profile planning finds the first existing slot that the edit can move or remove.
+An appended field beyond the existing slots leaves every metadata owner in place. For an edit
+that can change a slot, the owner-sorted metadata rows let the reader start at that slot.
+Each actual binary-search comparison and matching owner read uses the operation's work/control
+lane. A true owner remap or removal enters the compact-array planner and writer, which share or
+compact the existing payloads and qualify the changed destination owners.
 
 Read-only effect discovery resolves the selection before starting a canonical invocation. An
 entirely unchanged selection preserves the original root without creating a candidate, canonical

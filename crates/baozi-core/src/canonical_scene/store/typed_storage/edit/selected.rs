@@ -541,14 +541,33 @@ impl<'a> GeometrySelectionPlan<'a> {
         }
     }
 
-    pub(in crate::canonical_scene::store) fn changes_attribute_slots(&self, index: usize) -> bool {
+    /// Existing slots before this bound keep their metadata owner.
+    pub(in crate::canonical_scene::store) fn first_affected_attribute_slot(
+        &self,
+        index: usize,
+    ) -> Option<u32> {
         let row = &self.rows[index];
         let mapping = row.mapping;
-        (mapping.generated_normal && mapping.normal != mapping.output_normal)
-            || (mapping.generated_tangent && mapping.tangent != mapping.output_tangent)
-            || (row.replacement.remove_tangents
-                && !mapping.generated_tangent
-                && mapping.tangent.is_some())
+        let mut first = None;
+        for (changed, old, new) in [
+            (
+                mapping.generated_normal,
+                mapping.normal,
+                mapping.output_normal,
+            ),
+            (
+                mapping.generated_tangent || row.replacement.remove_tangents,
+                mapping.tangent,
+                mapping.output_tangent,
+            ),
+        ] {
+            if changed && old != new {
+                first = first.into_iter().chain(old).chain(new).min();
+            }
+        }
+        first.filter(|&local| {
+            (local as usize) < self.source.primitives()[mapping.row].attributes().len()
+        })
     }
 
     pub(in crate::canonical_scene::store) fn output_attribute(

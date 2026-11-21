@@ -38,15 +38,13 @@ fn changes_attribute_metadata<C: TypedStorageBuildControl>(
         return Ok(false);
     }
     for index in 0..geometry.len() {
-        if !geometry.changes_attribute_slots(index) {
+        let Some(local) = geometry.first_affected_attribute_slot(index) else {
             continue;
-        }
+        };
         let primitive = u32::try_from(geometry.mapping(index).row)
             .map_err(|_| TypedStorageBuildError::Invariant)?;
-        let first_owner = CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
-            primitive,
-            local: 0,
-        });
+        let first_owner =
+            CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute { primitive, local });
         let mut start = 0;
         let mut end = entries.len();
         while start < end {

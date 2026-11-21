@@ -7,11 +7,12 @@ use crate::space_conversion::TargetSpace;
 const JSON: &[u8] = br#" { "array": [1e+02, null, {"escaped":"\u0061"}] } "#;
 
 fn source_scene(polygon: bool) -> NodeSceneSuccessParts {
-    source_scene_with_position_metadata(polygon, 0)
+    source_scene_with_position_metadata(polygon, true, 0)
 }
 
 fn source_scene_with_position_metadata(
     polygon: bool,
+    authored_directions: bool,
     position_entries: usize,
 ) -> NodeSceneSuccessParts {
     let positions = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0];
@@ -61,14 +62,20 @@ fn source_scene_with_position_metadata(
     } else {
         GeometryTopologyAuthoring::TriangleList
     };
+    let attribute_count = if authored_directions { 3 } else { 1 };
     let primitives = [GeometryPrimitiveAuthoring::new(
         topology,
         Presence::Present(indices),
         crate::MaterialAssignment::Unspecified,
-        AuthoringRange::new(0, 3),
+        AuthoringRange::new(0, attribute_count as u32),
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-    let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]);
+    let geometry = GeometryAuthoringBatch::new(
+        &meshes,
+        &primitives,
+        &mut attributes[..attribute_count],
+        &[],
+    );
     let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
     let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[])];
     let deformation =
@@ -126,6 +133,7 @@ fn source_scene_with_position_metadata(
         .collect::<Vec<_>>();
     let metadata = metadata
         .into_iter()
+        .take(if authored_directions { 3 } else { 2 })
         .chain(position_keys.iter().enumerate().map(|(index, key)| {
             MetadataAuthoringEntry::new(
                 ProfileOwner::Attribute {
@@ -381,7 +389,7 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
 fn topology_only_edit_keeps_metadata_without_visiting_unchanged_slots() {
     let run = |entries| {
         let NodeSceneSuccessParts { scene, .. } =
-            source_scene_with_position_metadata(true, entries);
+            source_scene_with_position_metadata(true, true, entries);
         let mut input = ValidatedScene::from_node_scene(scene);
         let source = input
             .meshes()
@@ -401,6 +409,58 @@ fn topology_only_edit_keeps_metadata_without_visiting_unchanged_slots() {
         let primitive = input.meshes().next().unwrap().primitives().next().unwrap();
         assert_eq!(primitive.indices(), Some(&[0, 1, 2, 0, 2, 3][..]));
         assert_eq!(input.metadata_count(), 3 + entries);
+        assert_eq!(
+            scene_tables(&input).profile.state.metadata_entries.as_ptr(),
+            before
+        );
+        output.resources.consumed_work()
+    };
+    assert_eq!(run(4096), run(0));
+}
+
+#[test]
+fn appending_normals_never_visits_metadata_at_unchanged_attribute_slots() {
+    let run = |entries| {
+        let NodeSceneSuccessParts { scene, .. } =
+            source_scene_with_position_metadata(false, false, entries);
+        let mut input = ValidatedScene::from_node_scene(scene);
+        let source = input
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
+        let mut replacement = SceneGeometryReplacement::new(source);
+        replacement.normals = Some(VectorValues::F32(&GENERATED_NORMALS));
+        let before = scene_tables(&input).profile.state.metadata_entries.as_ptr();
+        let output = publish_selected_edit(&mut input, &[replacement]);
+        let primitive = input.meshes().next().unwrap().primitives().next().unwrap();
+        let position = primitive
+            .attribute(
+                crate::AttributeSemanticRef::Position,
+                AttributeDomain::Vertex,
+            )
+            .unwrap();
+        let normal = primitive
+            .attribute(crate::AttributeSemanticRef::Normal, AttributeDomain::Corner)
+            .unwrap();
+        let position_owner = crate::MetadataOwnerRef::Entity(position.metadata_owner());
+        let normal_owner = crate::MetadataOwnerRef::Entity(normal.metadata_owner());
+        assert_eq!(input.metadata_count(), 2 + entries);
+        assert_eq!(
+            input
+                .metadata_entries()
+                .filter(|entry| entry.owner() == position_owner)
+                .count(),
+            entries
+        );
+        assert!(
+            !input
+                .metadata_entries()
+                .any(|entry| entry.owner() == normal_owner)
+        );
         assert_eq!(
             scene_tables(&input).profile.state.metadata_entries.as_ptr(),
             before
