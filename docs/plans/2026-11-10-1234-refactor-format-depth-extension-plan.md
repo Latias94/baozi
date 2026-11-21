@@ -25,21 +25,26 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 The [acceptance report](../reviews/2026-11-21-format-depth-acceptance.md) maps
 U1–U8 and AE1–AE4 to public tests, the maintained Assimp controls and the
 independent format. The 512-cell OBJ grid passes with explicit Smooth intent.
-The measured source is `2b513460`. Its 606 release inputs match `87a5b197`, which
-passes 3,100 workspace tests and 31 doctests. Ten archives match 619 Rust source
-files byte for byte and run twelve offline consumer configurations.
+The integrated `bc1701cd` source passes 3,100 workspace tests, 31 doctests,
+strict Clippy, formatting, and all configured consumer suites. Ten archives
+match 619 Rust source files byte for byte and run twelve offline consumer
+configurations. The [review follow-up](../reviews/2026-11-21-animation-placement-findings-closure.md)
+records the OBJ, PLY, renderer and sparse-placement cases.
 
 Shared animation curves now retain one payload across compatible target
 bindings. The 32-binding glTF control reduces import peak from 8,605,360 B to
 459,008 B and frame work from 525,248 to 784 units. The official RiggedSimple
 and CesiumMan samples retain identical vertex positions at the three checked times.
 
-Both original 110-path rounds pass their model and precision checks. There are
-64 and 65 paths within 1.2×, with four and seven above 3×. OBJ1 Prepare in both
-IO modes and STL1 memory Import exceed the limit twice. All five RSS ratios
-are between 0.581 and 1.551. U9 remains open on the 3× timing criterion.
-[Current results](../reviews/2026-11-21-shared-animation-qualification.md)
-· [Absolute timings and IQRs](../reviews/2026-11-21-shared-animation-ordinary-lanes.csv)
+The remap report takes ownership of the same corner and face arrays used by
+the edit. Format detection visits the indexed suffix candidates of a frozen
+registry and retains content confirmation. Both original 110-path rounds
+pass their model and precision checks. There are 69 and 65 paths within 1.2×,
+with seven and four above 3×. OBJ1 Prepare in both IO modes and PLY1 memory
+Extract exceed the limit twice. The five RSS ratios are between 0.581 and
+1.554. U9 remains open on the timing criterion.
+[Integrated results](../reviews/2026-11-21-integrated-format-depth-qualification.md)
+· [Absolute timings and IQRs](../reviews/2026-11-21-integrated-format-depth-lanes.csv)
 
 ## Assimp implementation guidance — 2026-11-18
 
