@@ -22,17 +22,16 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 22 November
 
-The source through `3791ef8b` passes all original model and precision checks
-in both 110-path rounds. Seventy and sixty-nine paths are within 1.2×. Four
-and five paths exceed 3×. OBJ1 Prepare in both modes and STL1 memory Import
-exceed it twice. All five same-method whole-process RSS ratios are 0.465–1.568.
-Workspace nextest passes 3,106 tests, all 31 doctests pass, and ten exact
-archives run twelve offline consumer configurations. The independent format
-and direct glTF each pass eight tests from those archives. U9 remains open on
-per-path timing. Full strict lint and standalone consumer checks belong to
-the final source.
-[Qualification](../reviews/2026-11-22-summary-and-obj-qualification.md)
-· [220 medians and IQRs](../reviews/2026-11-22-summary-and-obj-lanes.csv)
+The source through `65ac38b8` passes all original model and precision checks
+in both 14-case, 110-path rounds. Sixty-seven and sixty-eight paths are within
+1.2×. OBJ1 file Prepare, OBJ1 memory Prepare and STL1 memory Import exceed 3×
+in both rounds. All five same-method whole-process RSS ratios are 0.463–1.568.
+Workspace nextest passes 3,115 tests and all 31 doctests pass. Strict checks,
+formatting and the public consumers pass. Ten exact archives run twelve
+offline configurations. The independent format and direct glTF each pass
+eight tests from those archives. U9 remains open on per-path timing.
+[Qualification](../reviews/2026-11-22-animation-interval-and-smoothing-qualification.md)
+· [220 medians and IQRs](../reviews/2026-11-22-animation-interval-and-smoothing-lanes.csv)
 
 ## Acceptance on 21 November
 
