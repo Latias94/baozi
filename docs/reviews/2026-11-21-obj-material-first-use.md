@@ -37,6 +37,18 @@ Both original memory Extract workers produce 98,304 tuples, 6,291,592 logical by
 
 An isolated trial releases the parsed position, color, vertex-reference and primitive buffers after segment construction. It reduces Grid128 memory Extract from 242.563 / 243.834 to 191.250 / 189.771 µs in that trial's reversed pair. The actual whole-import ledger peaks stay at 19,138,622 B for Grid128 and 7,800,943 B for OBJ16384. Grid128 Pipeline slows from 9.866 / 10.040 to 10.455 / 10.485 ms, with a repeated Import regression as well. The production source retains `73db1eeb`. Allocation lifetimes can move costs between stages. The two observed captures establish the extra page materialization on this host. They leave the reason for the allocator's different page reuse and the exact share of the ordinary timing gap unresolved. [Earlier same-code allocator identity control](2026-11-16-allocator-code-identity.md)
 
+### Current small-file traces
+
+Four Processor Trace captures use the final `73db1eeb` and pinned F32 Assimp executables with the original memory requests. The worker results pass model and precision checks. The qualified function intervals contain zero trace gaps.
+
+| Qualified interval | Baozi instructions | Assimp instructions | Baozi / Assimp main code pages with cache-hit events |
+| --- | ---: | ---: | ---: |
+| OBJ1 Prepare function | 18,735 | 7,794 | 17 / 2 |
+| OBJ1 normal generator subtree | 3,460 | 4,343 | — |
+| STL1 Baozi import session and Assimp import wrapper | 57,142 | 85,356 | 34 / 3 |
+
+Within Baozi's OBJ1 Prepare function, the Core edit materialization subtree retires 4,739 instructions. Its field-retention writer accounts for 2,949 of those. Assimp's generator writes the mesh's final normal field in its own interval. The STL counts use the captured function boundaries. Baozi's caller also performs storage-policy setup before the session within the Import clock. These counts and fault locations establish where the profiled calls execute. Ordinary medians measure the endpoints separately. The raw captures and UUID-qualified summaries use the `obj-materials-small-endpoints-20261121` prefix.
+
 ## Complete current timing and memory
 
 `73db1eeb` uses ordinary Baozi worker SHA-256 `6ae670fb0e6d201e3ebd7334dfce22aca0ebaa96ea297ada00938a8e5f93b492`. Both rounds pass all original model and precision checks across 14 cases and 110 paths. Each has **69 paths within 1.2×**, with **four and two above 3×**. Only OBJ1 Prepare in file and memory mode exceeds 3× twice. [All 220 medians and IQRs](2026-11-21-obj-material-first-use-complete.csv)
