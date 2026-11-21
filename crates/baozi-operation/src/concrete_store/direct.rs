@@ -266,12 +266,12 @@ where
         if self.lifecycle.sticky_terminal_cause.get().is_some() {
             drop(candidate.take());
         }
-        if self
+        let seal_cause = self
             .coordinator
             .retained_ledger_mut()
             .seal_direct_output()
-            .is_err()
-        {
+            .err();
+        if seal_cause.is_some() {
             record_terminal_cause_with_precedence(
                 &self.lifecycle.sticky_terminal_cause,
                 PreparationFailureCode::ledger(),
@@ -312,7 +312,7 @@ where
                 drop(candidate.take());
                 self.coordinator
                     .finish_direct_output(work, scratch)
-                    .map_err(|_| cause)?
+                    .map_err(|_| seal_cause.unwrap_or(cause))?
             }
         };
         // Committed allocation owners keep only weak attribution edges into this ledger.

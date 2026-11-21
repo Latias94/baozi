@@ -459,6 +459,52 @@ fn consuming_failure_preserves_escaped_scratch_until_its_owner_drops() {
 }
 
 #[test]
+fn terminal_cleanup_cannot_change_the_first_live_reservation_rejection() {
+    use crate::retained::RetainedStorage;
+    use std::sync::Mutex;
+
+    let observation_count = Arc::new(AtomicUsize::new(0));
+    let observer_storage = Arc::new(Mutex::new(None::<RetainedStorage<[u8; 24]>>));
+    let control = OperationControl::default().with_progress_observer({
+        let storage = Arc::clone(&observer_storage);
+        let calls = Arc::clone(&observation_count);
+        move |_| {
+            assert!(storage.lock().unwrap().is_some());
+            calls.fetch_add(1, Ordering::Relaxed);
+            crate::ProgressDecision::Continue
+        }
+    });
+    let (mut operation, _, _) = operation(control);
+    let (origin, outside_storage) = operation
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            *observer_storage.lock().unwrap() =
+                Some(execution.reserve(24)?.bind_storage([0_u8; 24]));
+            let outside_storage = execution.reserve(8)?.bind_storage([0_u8; 8]);
+            Ok((execution.origin(), outside_storage))
+        })
+        .unwrap();
+    let probe = operation.test_shared_probe();
+    drop(observer_storage);
+    let finished = operation.finish_output(
+        Some((origin, ())),
+        None,
+        progress(),
+        || -> Result<(), u32> {
+            panic!("an operation with live scratch cannot reserve a generation")
+        },
+    );
+    match finished {
+        Err(cause) => assert_eq!(cause, LedgerCause::LiveReservationsRemain { bytes: 32 }),
+        Ok(_) => panic!("the original live reservations must reject completion"),
+    }
+    assert_eq!(observation_count.load(Ordering::Relaxed), 1);
+    assert_eq!(probe.current_live_bytes(), 8);
+    assert_eq!(outside_storage.as_ref(), &[0; 8]);
+    drop(outside_storage);
+    assert!(!probe.is_available());
+}
+
+#[test]
 fn caught_extension_panic_rejects_a_previously_staged_candidate() {
     let (mut operation, _, _) = operation(OperationControl::default());
     let (candidate, origin) = operation
