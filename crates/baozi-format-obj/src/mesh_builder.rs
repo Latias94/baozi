@@ -3,8 +3,7 @@ use crate::mtl::{
     ParsedTexture,
 };
 use crate::obj::{
-    MaterialNameId, ParsedObj, ParsedTexcoord, PrimitiveKind, PrimitiveRecord, StateNameId,
-    VertexReference,
+    ParsedObj, ParsedTexcoord, PrimitiveKind, PrimitiveRecord, StateNameId, VertexReference,
 };
 use crate::parser::usize_amount;
 use crate::{FORMAT_ID, ObjFailure, material_texture_role};
@@ -37,7 +36,7 @@ mod dense_tests;
 struct SegmentKey {
     object: usize,
     kind: PrimitiveKind,
-    material: Option<MaterialNameId>,
+    material: Option<MaterialLocalId>,
     texcoord: CornerChannelState,
     normal: CornerChannelState,
     texcoord_lanes: u8,
@@ -792,7 +791,6 @@ impl<'session> SegmentBuilder<'session> {
         self,
         context: &mut ParseContext<'session, '_>,
         parsed: &ParsedObj<'_>,
-        material: Option<MaterialLocalId>,
         retain_smoothing_vertices: bool,
     ) -> ParseResult<(
         BuiltSegment<'session>,
@@ -828,7 +826,6 @@ impl<'session> SegmentBuilder<'session> {
                 face_vertex_counts,
                 smoothing_groups,
                 attribute_stream_count,
-                material,
                 groups,
                 colors,
             },
@@ -866,7 +863,6 @@ struct BuiltSegment<'session> {
     face_vertex_counts: MeteredVec<'session, u32>,
     smoothing_groups: Option<MeteredVec<'session, u32>>,
     attribute_stream_count: usize,
-    material: Option<MaterialLocalId>,
     groups: MeteredVec<'session, GroupRun>,
     colors: Option<BuiltColors<'session>>,
 }
@@ -879,7 +875,7 @@ pub(crate) fn scene_from_parsed<'session>(
     if parsed.primitives.is_empty() {
         return Err(context.format_failure(ObjFailure::empty_geometry()));
     }
-    let projection = prepare_material_bindings(context, library, &parsed)?;
+    let materials = build_materials(context, library, parsed.material_names.as_slice())?;
     let mut segments = context.vec("obj-complete-batch-segments");
     let mut smoothing_mappings = context.vec("obj-smoothing-vertex-mappings");
     let mut current: Option<SegmentBuilder<'session>> = None;
@@ -912,7 +908,6 @@ pub(crate) fn scene_from_parsed<'session>(
                 flush_segment(
                     context,
                     &mut segments,
-                    projection.bindings.as_slice(),
                     &parsed,
                     segment,
                     retain_smoothing_vertices,
@@ -951,7 +946,6 @@ pub(crate) fn scene_from_parsed<'session>(
         flush_segment(
             context,
             &mut segments,
-            projection.bindings.as_slice(),
             &parsed,
             segment,
             retain_smoothing_vertices,
@@ -962,7 +956,7 @@ pub(crate) fn scene_from_parsed<'session>(
     submit_complete_batch(
         context,
         &parsed,
-        &projection.materials,
+        &materials,
         &mut segments,
         smoothing_mappings.as_slice(),
     )
@@ -971,7 +965,6 @@ pub(crate) fn scene_from_parsed<'session>(
 fn flush_segment<'session>(
     context: &mut ParseContext<'session, '_>,
     segments: &mut MeteredVec<'session, BuiltSegment<'session>>,
-    material_bindings: &[Option<MaterialLocalId>],
     parsed: &ParsedObj<'_>,
     segment: SegmentBuilder<'session>,
     retain_smoothing_vertices: bool,
@@ -983,24 +976,8 @@ fn flush_segment<'session>(
         segment.key.texcoord.is_partial(),
         segment.key.normal.is_partial(),
     )?;
-    let material = if let Some(id) = segment.key.material {
-        Some(
-            material_bindings
-                .get(id.index())
-                .copied()
-                .flatten()
-                .ok_or_else(|| {
-                    context.format_failure(ObjFailure::internal(
-                        "segment-material-missing-from-prepared-bindings",
-                    ))
-                })?,
-        )
-    } else {
-        None
-    };
     context.charge(ImportWorkClass::Primitives, 1)?;
-    let (built, smoothing_vertices) =
-        segment.finish(context, parsed, material, retain_smoothing_vertices)?;
+    let (built, smoothing_vertices) = segment.finish(context, parsed, retain_smoothing_vertices)?;
     if let Some(rows) = smoothing_vertices {
         context.push(
             smoothing_mappings,
@@ -1026,57 +1003,25 @@ struct BuiltTexture<'input, 'session> {
     resource: ResourceIdentityLocalId,
 }
 
-struct MaterialProjection<'session, 'input> {
-    bindings: MeteredVec<'session, Option<MaterialLocalId>>,
-    materials: MeteredVec<'session, BuiltMaterial<'input, 'session>>,
-}
-
-fn prepare_material_bindings<'session, 'input>(
+fn build_materials<'session, 'input>(
     context: &mut ParseContext<'session, '_>,
     library: &'input MaterialLibrary<'session>,
-    parsed: &'input ParsedObj<'session>,
-) -> ParseResult<MaterialProjection<'session, 'input>> {
-    let faces = parsed.primitives.as_slice();
-    let mut bindings = context.vec("obj-material-bindings");
-    context.reserve(&mut bindings, parsed.material_names.len())?;
-    mtl::for_work_chunks(
-        context,
-        parsed.material_names.len(),
-        "obj-material-binding-init-work",
-        |context, range| context.resize(&mut bindings, range.end, None),
-    )?;
+    names: &'input [baozi_import::MeteredString<'session>],
+) -> ParseResult<MeteredVec<'session, BuiltMaterial<'input, 'session>>> {
     let mut materials = context.vec("obj-complete-batch-materials");
     mtl::for_work_chunks(
         context,
-        faces.len(),
-        "obj-material-binding-scan-work",
+        names.len(),
+        "obj-used-materials-work",
         |work, range| {
-            for index in range {
-                if let Some(id) = faces[index].material {
-                    let binding = bindings.as_mut_slice().get_mut(id.index()).ok_or_else(|| {
-                        work.format_failure(ObjFailure::internal("material-name-id-out-of-range"))
-                    })?;
-                    if binding.is_none() {
-                        let name = parsed.material_name(id).ok_or_else(|| {
-                            work.format_failure(ObjFailure::internal(
-                                "material-name-id-out-of-range",
-                            ))
-                        })?;
-                        let material = build_material(work, library, name)?;
-                        let local = canonical_u32(work, materials.len(), "obj-material-local-id")?;
-                        work.push(&mut materials, material)?;
-                        *binding = Some(MaterialLocalId::new(local));
-                    }
-                }
+            for name in &names[range] {
+                let material = build_material(work, library, name.as_str())?;
+                work.push(&mut materials, material)?;
             }
             Ok(())
         },
     )?;
-
-    Ok(MaterialProjection {
-        bindings,
-        materials,
-    })
+    Ok(materials)
 }
 
 fn build_material<'input, 'session>(
@@ -1491,7 +1436,7 @@ fn submit_complete_batch<'session>(
                     primitives.try_push_reserved(GeometryPrimitiveAuthoring::new(
                         topology,
                         Presence::Present(segment.indices.as_slice()),
-                        segment.material.map_or(
+                        segment.key.material.map_or(
                             baozi_import::authoring::MaterialAssignment::Unspecified,
                             baozi_import::authoring::MaterialAssignment::Authored,
                         ),

@@ -1,5 +1,5 @@
 use crate::{ObjFailure, mtl, parser};
-use baozi_import::authoring::Vec3;
+use baozi_import::authoring::{MaterialLocalId, Vec3};
 use baozi_import::{
     ConformedTextInput, ImportWorkClass, MeteredString, MeteredVec, ParseContext, ParseResult,
     TextInputLine, TextInputRecoveryTracker,
@@ -38,15 +38,6 @@ pub(crate) struct ParsedTexcoord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct StateNameId(usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct MaterialNameId(usize);
-
-impl MaterialNameId {
-    pub(crate) const fn index(self) -> usize {
-        self.0
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct ParsedVertexColor {
     pub values: [f32; 4],
@@ -77,7 +68,7 @@ pub(crate) struct PrimitiveRecord {
     pub vertices: Range<usize>,
     pub object: usize,
     pub group: Option<StateNameId>,
-    pub material: Option<MaterialNameId>,
+    pub material: Option<MaterialLocalId>,
     pub smoothing: ObjSmoothing,
     pub channels: RecordChannels,
 }
@@ -139,10 +130,10 @@ impl ParsedObj<'_> {
             .map(MeteredString::as_str)
     }
 
-    pub(crate) fn material_name(&self, id: MaterialNameId) -> Option<&str> {
+    pub(crate) fn material_name(&self, id: MaterialLocalId) -> Option<&str> {
         self.material_names
             .as_slice()
-            .get(id.index())
+            .get(id.index() as usize)
             .map(MeteredString::as_str)
     }
 }
@@ -167,7 +158,7 @@ pub(crate) fn parse<'session>(
         },
         object: None,
         group: None,
-        material: None,
+        material: ActiveMaterial::Unspecified,
         material_index: None,
         smoothing: ObjSmoothing::Unspecified,
         #[cfg(test)]
@@ -192,11 +183,18 @@ pub(crate) fn parse<'session>(
     Ok(parser.parsed)
 }
 
-struct ObjParser<'session> {
+#[derive(Clone, Copy)]
+enum ActiveMaterial<'input> {
+    Unspecified,
+    Pending(&'input str),
+    Bound(MaterialLocalId),
+}
+
+struct ObjParser<'session, 'input> {
     parsed: ParsedObj<'session>,
     object: Option<usize>,
     group: Option<StateNameId>,
-    material: Option<MaterialNameId>,
+    material: ActiveMaterial<'input>,
     material_index: Option<MaterialNameIndex<'session>>,
     smoothing: ObjSmoothing,
     #[cfg(test)]
@@ -225,8 +223,8 @@ struct TokenBuffer<'session, 'input> {
     batch: [Token<'input>; 64],
 }
 
-impl<'session> ObjParser<'session> {
-    fn parse_line<'input>(
+impl<'session, 'input> ObjParser<'session, 'input> {
+    fn parse_line(
         &mut self,
         context: &mut ParseContext<'session, '_>,
         recoveries: &mut TextInputRecoveryTracker<'_, 'session>,
@@ -282,13 +280,18 @@ impl<'session> ObjParser<'session> {
                 Ok(())
             }
             "usemtl" => {
-                self.material = parse_material_name(
-                    context,
-                    &mut self.parsed.material_names,
-                    &mut self.material_index,
-                    self.material,
-                    trailing_text_after_first_token(raw_line, token_values),
-                )?;
+                self.material = match trailing_text_after_first_token(raw_line, token_values) {
+                    Some(name) => {
+                        let name = name.trim();
+                        parser::enforce_text_value_limit(
+                            context,
+                            name.len(),
+                            "obj-material-name-bytes",
+                        )?;
+                        ActiveMaterial::Pending(name)
+                    }
+                    None => ActiveMaterial::Unspecified,
+                };
                 Ok(())
             }
             "s" => {
@@ -367,6 +370,19 @@ impl<'session> ObjParser<'session> {
         vertices: Range<usize>,
         channels: RecordChannels,
     ) -> ParseResult<()> {
+        // Assign canonical material ordinals in first geometry use order.
+        let material = match self.material {
+            ActiveMaterial::Unspecified => None,
+            ActiveMaterial::Bound(id) => Some(id),
+            ActiveMaterial::Pending(name) => {
+                let index = self
+                    .material_index
+                    .get_or_insert_with(|| MaterialNameIndex::new(context));
+                let id = index.get_or_insert(context, &mut self.parsed.material_names, name)?;
+                self.material = ActiveMaterial::Bound(id);
+                Some(id)
+            }
+        };
         let object = if let Some(ordinal) = self.object {
             ordinal
         } else {
@@ -382,7 +398,7 @@ impl<'session> ObjParser<'session> {
                 vertices,
                 object,
                 group: self.group,
-                material: self.material,
+                material,
                 smoothing: self.smoothing,
                 channels,
             },
@@ -404,30 +420,6 @@ impl<'session> ObjParser<'session> {
         }
         Ok(())
     }
-}
-
-fn parse_material_name<'session>(
-    context: &mut ParseContext<'session, '_>,
-    names: &mut MeteredVec<'session, MeteredString<'session>>,
-    index: &mut Option<MaterialNameIndex<'session>>,
-    current: Option<MaterialNameId>,
-    text: Option<&str>,
-) -> ParseResult<Option<MaterialNameId>> {
-    let Some(text) = text.map(str::trim) else {
-        return Ok(None);
-    };
-    parser::enforce_text_value_limit(context, text.len(), "obj-material-name-bytes")?;
-    if let Some(current) = current {
-        let name = names.as_slice().get(current.index()).ok_or_else(|| {
-            context.format_failure(ObjFailure::internal("material-name-id-out-of-range"))
-        })?;
-        if mtl::interruptible_str_eq(context, name.as_str(), text, "obj-material-name-comparison")?
-        {
-            return Ok(Some(current));
-        }
-    }
-    let index = index.get_or_insert_with(|| MaterialNameIndex::new(context));
-    index.get_or_insert(context, names, text).map(Some)
 }
 
 fn parse_state_name<'session>(
@@ -756,6 +748,5 @@ mod tests {
 
         assert_send_sync::<VertexReference>();
         assert_send_sync::<StateNameId>();
-        assert_send_sync::<MaterialNameId>();
     }
 }

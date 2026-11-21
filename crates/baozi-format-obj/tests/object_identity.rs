@@ -66,6 +66,36 @@ fn red_blue_red_stays_ordered_under_one_logical_mesh() -> TestResult<()> {
 }
 
 #[test]
+fn an_empty_material_directive_clears_the_active_binding() -> TestResult<()> {
+    for clear in ["usemtl", "usemtl # comment"] {
+        let obj = format!(
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\n\
+             usemtl red\nf 1 2 3\n{clear}\nf 1 2 3\nusemtl red\nf 1 2 3\nmtllib palette.mtl\n"
+        );
+        let report = import_assets(
+            "cleared.obj",
+            [
+                ("cleared.obj", obj.as_bytes()),
+                ("palette.mtl", b"newmtl red\nKd 1 0 0\n".as_slice()),
+            ],
+            ResourceLimits::default(),
+        )?;
+        assert!(report.diagnostics().is_empty());
+        assert_eq!(report.scene().material_count(), 1);
+        let material = report.scene().materials().next().unwrap();
+        assert_eq!(material.name(), Some("red"));
+        let mesh = report.scene().meshes().next().unwrap();
+        assert_eq!(
+            mesh.primitives()
+                .map(|primitive| primitive.authored_material().map(|material| material.id()))
+                .collect::<Vec<_>>(),
+            [Some(material.id()), None, Some(material.id())]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn group_memberships_are_metadata_and_do_not_split_geometry() -> TestResult<()> {
     let report = import_bytes("groups.obj", b"o shape\nv 0 0 0\nv 1 0 0\nv 0 1 0\ng front shared\nf 1 2 3\ng back shared\nf 3 2 1\ng\nf 2 1 3\n")?;
     assert_eq!(report.scene().mesh_count(), 1);
@@ -282,7 +312,7 @@ fn fixed_material_count_adds_no_per_face_name_sorting_work() -> TestResult<()> {
 }
 
 #[test]
-fn material_reference_work_is_bounded_as_distinct_names_grow() -> TestResult<()> {
+fn unused_material_switches_do_not_intern_or_resolve_names() -> TestResult<()> {
     for material_count in [64_usize, 128, 256, 512] {
         let names = (0..material_count / 2)
             .flat_map(|low| [material_count - 1 - low, low])
@@ -294,9 +324,9 @@ fn material_reference_work_is_bounded_as_distinct_names_grow() -> TestResult<()>
             writeln!(obj, "usemtl {name}\nf 1 2 3")?;
             writeln!(mtl, "newmtl {name}\nKd 1 0 0")?;
         }
-        let import_tail = |tail: [&str; 2]| -> TestResult<u64> {
+        let import_tail = |tail: &[&str]| -> TestResult<u64> {
             let mut input = obj.clone();
-            for name in tail.into_iter().cycle().take(material_count) {
+            for name in tail.iter().cycle().take(material_count) {
                 writeln!(input, "usemtl {name}")?;
             }
             let report = import_assets(
@@ -331,17 +361,17 @@ fn material_reference_work_is_bounded_as_distinct_names_grow() -> TestResult<()>
             Ok(report.resource_usage().attempted_work())
         };
 
-        let early_work = import_tail([&names[0], &names[1]])?;
-        let late_work = import_tail([&names[material_count - 2], &names[material_count - 1]])?;
-
-        // Each lookup visits at most twice the bit width of the name count. Each visit
-        // charges the fixed-width name bytes and up to two units for the node and length checks.
-        let max_levels = 2 * u64::from(material_count.ilog2() + 1);
-        let max_lookup_work = max_levels * (names[0].len() as u64 + 2);
-        let max_difference = material_count as u64 * max_lookup_work;
-        assert!(
-            early_work.abs_diff(late_work) <= max_difference,
-            "material count {material_count}: early={early_work}, late={late_work}, bound={max_difference}"
+        let early_work = import_tail(&[&names[0], &names[1]])?;
+        let late_work = import_tail(&[&names[material_count - 2], &names[material_count - 1]])?;
+        let unused_names = (0..material_count)
+            .map(|index| format!("material-{:04}", 1000 + index))
+            .collect::<Vec<_>>();
+        let unused_work =
+            import_tail(&unused_names.iter().map(String::as_str).collect::<Vec<_>>())?;
+        assert_eq!(early_work, late_work, "{material_count} already used names");
+        assert_eq!(
+            early_work, unused_work,
+            "{material_count} new names without geometry"
         );
     }
     Ok(())

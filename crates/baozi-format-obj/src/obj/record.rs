@@ -7,7 +7,7 @@ use super::{
     Vec3, VertexReference, enforce_vertex_reference, parse_f32, resolve_index,
 };
 
-impl<'session> ObjParser<'session> {
+impl<'session> ObjParser<'session, '_> {
     pub(super) fn parse_point_or_line(
         &mut self,
         context: &mut ParseContext<'session, '_>,
