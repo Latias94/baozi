@@ -51,7 +51,7 @@ struct ProgressState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProgressDelivery {
+pub(crate) enum ProgressDelivery {
     Transient,
     Terminal,
 }
@@ -118,31 +118,12 @@ where
     PP: ProgressPhase,
     U: ProgressUnit,
 {
-    pub(crate) fn report_progress<O: OperationOwner, D: Copy + fmt::Debug>(
-        &mut self,
-        poll: &mut OperationPollControl,
-        storage: &mut ExclusiveStorage<'_, O, D>,
-        phase: PP,
-        unit: U,
-        completed: u64,
-        total: Option<u64>,
-    ) -> Result<(), ControlCause> {
-        self.report_progress_with_delivery(
-            poll,
-            storage,
-            phase,
-            unit,
-            completed,
-            total,
-            ProgressDelivery::Transient,
-        )
-    }
-
+    /// Delivers progress after the caller has polled control at this boundary.
     #[expect(
         clippy::too_many_arguments,
         reason = "progress attributes and its temporary storage authority remain explicit at this boundary"
     )]
-    fn report_progress_with_delivery<O: OperationOwner, D: Copy + fmt::Debug>(
+    pub(crate) fn deliver_after_poll<O: OperationOwner, D: Copy + fmt::Debug>(
         &mut self,
         poll: &mut OperationPollControl,
         storage: &mut ExclusiveStorage<'_, O, D>,
@@ -152,7 +133,6 @@ where
         total: Option<u64>,
         delivery: ProgressDelivery,
     ) -> Result<(), ControlCause> {
-        poll.poll()?;
         if self.observer.is_none() {
             return Ok(());
         }
@@ -329,16 +309,18 @@ impl<PP: ProgressPhase, U: ProgressUnit> CoordinatorControlState<PP, U> {
     ) -> Result<(), ControlCause> {
         let delivery = {
             let (poll, mut progress) = self.split_progress(rows);
-            progress
-                .report_progress_with_delivery(
-                    poll,
-                    &mut ledger.storage_view(),
-                    final_progress.phase,
-                    final_progress.unit,
-                    final_progress.total,
-                    Some(final_progress.total),
-                    ProgressDelivery::Terminal,
-                )
+            poll.poll()
+                .and_then(|()| {
+                    progress.deliver_after_poll(
+                        poll,
+                        &mut ledger.storage_view(),
+                        final_progress.phase,
+                        final_progress.unit,
+                        final_progress.total,
+                        Some(final_progress.total),
+                        ProgressDelivery::Terminal,
+                    )
+                })
                 .and_then(|()| poll.poll())
         };
         let disposal = self.control.dispose_extensions();

@@ -509,7 +509,7 @@ impl crate::ProgressUnit for Unit {
 
 #[test]
 fn actual_progress_growth_failure_restores_owned_capacity_and_latches_control() {
-    use crate::coordinator::OperationCoordinator;
+    use crate::coordinator::{OperationCoordinator, ProgressDelivery};
     use crate::{ControlCause, OperationControl, ProgressStorageError};
     let _guard = test_evidence_allocation_guard();
     fn report(
@@ -518,7 +518,16 @@ fn actual_progress_growth_failure_restores_owned_capacity_and_latches_control() 
     ) -> Result<(), ControlCause> {
         let (poll, mut progress, ledger) = coordinator.view().into_exclusive_progress_and_ledger();
         let (_, mut storage) = ledger.into_service().unwrap();
-        progress.report_progress(poll, &mut storage, phase, Unit, 1, None)
+        poll.poll()?;
+        progress.deliver_after_poll(
+            poll,
+            &mut storage,
+            phase,
+            Unit,
+            1,
+            None,
+            ProgressDelivery::Transient,
+        )
     }
     for over_envelope in [false, true] {
         let mut coordinator = OperationCoordinator::<Owner, Progress, Unit, Dimension>::try_new(

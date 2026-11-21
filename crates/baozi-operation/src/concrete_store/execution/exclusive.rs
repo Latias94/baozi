@@ -1,6 +1,7 @@
 //! Exclusive numeric execution and host-owned service/action regions over one invocation.
 
 use super::*;
+use crate::coordinator::ProgressDelivery;
 use crate::ledger::{ObservedWork, validate_storage_position};
 use crate::retained::{
     ExclusiveOperationParts, PreparationFailureCode, StoreExecutionState,
@@ -204,13 +205,14 @@ impl<
         self.checkpoint()?;
         self.parts
             .progress
-            .report_progress(
+            .deliver_after_poll(
                 self.parts.ordinary.poll,
                 &mut self.parts.ordinary.storage,
                 phase,
                 unit,
                 completed,
                 total,
+                ProgressDelivery::Transient,
             )
             .map_err(|cause| {
                 record(
