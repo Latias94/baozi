@@ -107,16 +107,15 @@ void binary32(std::string &bytes, float value) {
     little(bytes, bits, 4);
 }
 
-std::string neighbor_ply(double next) {
+std::string binary_triangle_ply(const std::array<Position, 3> &points, unsigned int start = 0) {
     std::string bytes = "ply\nformat binary_little_endian 1.0\nelement vertex 3\n"
                         "property double x\nproperty double y\nproperty double z\n"
                         "element face 1\nproperty list uchar uint vertex_indices\nend_header\n";
-    const std::array<Position, 3> points{{{1, -0.0, 0}, {next, 0, 0}, {1, 1, 0}}};
     for (const auto &point : points) {
         for (double component : point) { binary64(bytes, component); }
     }
     little(bytes, 3, 1);
-    for (unsigned int i = 0; i < 3; ++i) { little(bytes, i, 4); }
+    for (unsigned int i = 0; i < 3; ++i) { little(bytes, (start + i) % 3, 4); }
     return bytes;
 }
 
@@ -319,7 +318,7 @@ void test_precision(const std::filesystem::path &corpus) {
     Fixtures fixtures;
     const double adjacent = std::nextafter(1.0, 2.0);
     expect(adjacent > 1 && static_cast<float>(adjacent) == 1, "Independently selected adjacent binary64 values collide in binary32");
-    fixtures.write("adjacent.ply", neighbor_ply(adjacent));
+    fixtures.write("adjacent.ply", binary_triangle_ply({{{1, -0.0, 0}, {adjacent, 0, 0}, {1, 1, 0}}}));
     for (IoMode io : {IoMode::File, IoMode::Memory}) {
         for (const auto &entry : {std::make_pair(corpus, "ply-f64-neighbors.ply"), std::make_pair(fixtures.path, "adjacent.ply")}) {
             const double next = entry.first == corpus ? 1 + std::ldexp(1.0, -30) : adjacent;
@@ -343,6 +342,16 @@ void test_precision(const std::filesystem::path &corpus) {
                     }
                 } else { expect(!report.output, "Precision native endpoint has no output"); }
             }
+        }
+    }
+
+    const auto base = std::ldexp(1.0, sizeof(ai_real) == 8 ? 27 : 22);
+    const std::array<Position, 3> points{{{0, 0, 0}, {base, base - 1, 0}, {base + 1, base, 0}}};
+    for (unsigned int start = 0; start < 3; ++start) {
+        fixtures.write("cancelling.ply", binary_triangle_ply(points, start));
+        for (Stage stage : {Stage::Import, Stage::Prepare, Stage::Extract, Stage::Pipeline}) {
+            const auto report = run(request(fixtures.path, "cancelling.ply", Fields::Position, NormalPolicy::Preserve, stage));
+            close(report.observation->area, 0.5, "Cyclic corner order preserves cancelling finite area", 0);
         }
     }
 }

@@ -402,6 +402,34 @@ fn wide_detached_tuple_bits_include_neighbors_and_negative_zero() {
 }
 
 #[test]
+fn wide_geometry_observation_preserves_cancelling_area_for_each_cyclic_start() {
+    let corpus = Corpus::empty();
+    let base = 1_i64 << 27;
+    let asset = "cancelling-area.ply";
+    for corner in 0..3 {
+        let source = format!(
+            "ply\nformat ascii 1.0\nelement vertex 3\nproperty double x\nproperty double y\nproperty double z\n\
+             element face 1\nproperty list uchar int vertex_indices\nend_header\n\
+             0 0 0\n{base} {} 0\n{} {base} 0\n3 {corner} {} {}\n",
+            base - 1,
+            base + 1,
+            (corner + 1) % 3,
+            (corner + 2) % 3,
+        );
+        std::fs::write(corpus.0.join(asset), source).unwrap();
+        for stage in ["import", "prepare", "extract", "pipeline"] {
+            let result = run(&corpus.0, stage, "memory", asset, "position", "preserve");
+            assert_eq!(result["scalar_bytes"], 8);
+            assert_eq!(
+                result["observation"]["area"].as_f64(),
+                Some(0.5),
+                "{stage}, first corner {corner}"
+            );
+        }
+    }
+}
+
+#[test]
 fn wide_geometry_observation_keeps_large_finite_area() {
     use baozi_asset_consumer::comparison::{Options, Stage, measure_file};
 

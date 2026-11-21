@@ -240,8 +240,12 @@ void extend(std::optional<Bounds<N>> &bounds, const std::array<double, N> &value
 double triangle_area(const Position &a, const Position &b, const Position &c) {
     const Position ab{b[0] - a[0], b[1] - a[1], b[2] - a[2]};
     const Position ac{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
-    return 0.5 * std::hypot(ab[1] * ac[2] - ab[2] * ac[1],
-            ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]);
+    const auto determinant = [](double left_x, double right_y, double left_y, double right_x) {
+        const double product = left_y * right_x;
+        return std::fma(left_x, right_y, -product) + std::fma(-left_y, right_x, product);
+    };
+    return 0.5 * std::hypot(determinant(ab[1], ac[2], ab[2], ac[1]),
+            determinant(ab[2], ac[0], ab[0], ac[2]), determinant(ab[0], ac[1], ab[1], ac[0]));
 }
 
 struct Accumulator {

@@ -752,10 +752,14 @@ impl Observation {
 }
 
 fn triangle_area(u: [f64; 3], v: [f64; 3]) -> f64 {
+    let determinant = |left_x: f64, right_y: f64, left_y: f64, right_x: f64| {
+        let product = left_y * right_x;
+        left_x.mul_add(right_y, -product) + (-left_y).mul_add(right_x, product)
+    };
     let cross = [
-        u[1] * v[2] - u[2] * v[1],
-        u[2] * v[0] - u[0] * v[2],
-        u[0] * v[1] - u[1] * v[0],
+        determinant(u[1], v[2], u[2], v[1]),
+        determinant(u[2], v[0], u[0], v[2]),
+        determinant(u[0], v[1], u[1], v[0]),
     ];
     cross[0].hypot(cross[1]).hypot(cross[2]) * 0.5
 }

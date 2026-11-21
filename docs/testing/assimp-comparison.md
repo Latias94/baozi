@@ -125,6 +125,8 @@ F64 observation or output storage does not imply F64 native parsing or preparati
 `draws` counts primitive definitions (Assimp's primitive meshes), and `placements` counts draw placements; no count is multiplied into the unique draw payload.
 `tuples` counts expanded triangle corners or points.
 Draw positions remain mesh-local; separate column-major F64 world transforms identify placements.
+`area` sums mesh-local triangle areas using a compensated difference of products for each cross component.
+Independent precision tests check the analytic area at every cyclic start of a cancellation-sensitive triangle.
 `translation_x_sum` sums each draw placement's world X translation.
 UV0 bounds after preparation use the source convention; import observations label the native convention.
 If selected fields are absent before preparation, import observation reports null for those fields; that absence is not filled by an unmeasured generation pass.
