@@ -20,6 +20,22 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** Finish U1–U9, verify R1–R11, and remove abandoned and superseded implementations. Both original 110-path rounds and all five selected whole-process RSS comparisons must meet the 3× ceiling against Assimp 6.0.6.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+## Current acceptance on 21 November
+
+The [acceptance report](../reviews/2026-11-21-format-depth-acceptance.md) maps
+U1–U8 and AE1–AE4 to the public tests, the maintained Assimp controls, and the
+independent crate running from actual archives. The 512-cell OBJ grid passes
+with explicit Smooth intent. Ten archives contain 618 byte-matched Rust files.
+Rust 1.95.0 verification covers the workspace, public consumers, strict Clippy,
+and formatting. The measured source is `31d9ba67`.
+
+Both original 110-path rounds pass their model and precision checks. There are
+74 and 75 paths within 1.2× and six and three above 3×. OBJ1 Prepare in both IO
+modes and STL1 memory Import exceed the limit twice. All five RSS ratios are
+between 0.581 and 1.591. U9 remains open on the 3× timing criterion. The
+[220-row export](../reviews/2026-11-21-format-depth-acceptance-lanes.csv) retains
+both engines' absolute medians and IQRs.
+
 ## Assimp implementation guidance — 2026-11-18
 
 The user makes Assimp's actual implementation the primary reference when Baozi's
