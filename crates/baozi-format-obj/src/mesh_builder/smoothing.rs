@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use crate::mtl::{compare, interruptible_sort_by};
 use baozi_import::{ImportWorkClass, MeteredVec, ParseContext, ParseResult};
 
@@ -17,30 +19,27 @@ type SourceKey = (u32, usize);
 
 struct Bounds {
     primitive: usize,
+    records: Range<usize>,
+    corner_count: usize,
     minimum: SourceKey,
     maximum: SourceKey,
     overlaps: bool,
+    shares: bool,
 }
 
 pub(super) struct Partitions<'session> {
     pub(super) record_end: usize,
-    bounds: MeteredVec<'session, Bounds>,
+    sharing: MeteredVec<'session, usize>,
 }
 
 impl Partitions<'_> {
     pub(super) fn take_sharing(&mut self, primitive: usize) -> bool {
-        match self.bounds.as_slice().last() {
-            Some(row) if row.primitive == primitive => {
-                self.bounds.pop().is_some_and(|row| row.overlaps)
-            }
-            _ => false,
-        }
+        self.sharing.as_slice().last() == Some(&primitive) && self.sharing.pop().is_some()
     }
 }
 
-/// Inspect the rest of an object once, starting at its first split positive partition.
-/// Disjoint intervals cannot share a positive group and source vertex. Actual sharing in
-/// overlapping intervals is resolved by the normal generator for its requested selection.
+/// Inspect the rest of an object starting at its first split positive partition.
+/// Only overlapping intervals need an exact comparison of positive group and source vertex.
 pub(super) fn inspect_object<'session>(
     context: &mut ParseContext<'session, '_>,
     parsed: &ParsedObj<'_>,
@@ -68,18 +67,26 @@ pub(super) fn inspect_object<'session>(
             && let ObjSmoothing::Group(group) = record.smoothing
         {
             let vertices = &parsed.vertex_references.as_slice()[record.vertices.clone()];
+            let row = partition.get_or_insert_with(|| {
+                let first = (group.get(), vertices[0].position);
+                Bounds {
+                    primitive,
+                    records: record_end..record_end,
+                    corner_count: 0,
+                    minimum: first,
+                    maximum: first,
+                    overlaps: false,
+                    shares: false,
+                }
+            });
+            row.records.end = record_end + 1;
+            row.corner_count += vertices.len();
             for_rows(
                 context,
                 vertices.len(),
                 "obj-smoothing-source-bounds",
                 |_, index| {
                     let key = (group.get(), vertices[index].position);
-                    let row = partition.get_or_insert(Bounds {
-                        primitive,
-                        minimum: key,
-                        maximum: key,
-                        overlaps: false,
-                    });
                     row.minimum = row.minimum.min(key);
                     row.maximum = row.maximum.max(key);
                     Ok(())
@@ -95,6 +102,7 @@ pub(super) fn inspect_object<'session>(
         compare(work, || left.minimum.cmp(&right.minimum))
     })?;
     let mut previous_maximum = None;
+    let mut candidate_corners = 0;
     for_rows(
         context,
         bounds.len(),
@@ -106,13 +114,88 @@ pub(super) fn inspect_object<'session>(
             row.overlaps = previous_maximum.is_some_and(|maximum| row.minimum <= maximum)
                 || next.is_some_and(|minimum| minimum <= row.maximum);
             previous_maximum = previous_maximum.max(Some(row.maximum));
+            if row.overlaps {
+                // Parsed records own disjoint ranges of vertex references.
+                candidate_corners += row.corner_count;
+            }
             Ok(())
         },
     )?;
-    interruptible_sort_by(context, &mut bounds, |work, left, right| {
-        compare(work, || right.primitive.cmp(&left.primitive))
+    let sharing = inspect_candidates(context, parsed, bounds.as_mut_slice(), candidate_corners)?;
+    Ok(Partitions {
+        record_end,
+        sharing,
+    })
+}
+
+fn inspect_candidates<'session>(
+    context: &mut ParseContext<'session, '_>,
+    parsed: &ParsedObj<'_>,
+    bounds: &mut [Bounds],
+    candidate_corners: usize,
+) -> ParseResult<MeteredVec<'session, usize>> {
+    let mut sharing = context.vec("obj-smoothing-shared-partitions");
+    if candidate_corners == 0 {
+        return Ok(sharing);
+    }
+    let mut occurrences =
+        context.vec_with_capacity("obj-smoothing-source-occurrences", candidate_corners)?;
+    for_rows(
+        context,
+        bounds.len(),
+        "obj-smoothing-partition-candidates",
+        |context, partition| {
+            let row = &bounds[partition];
+            if !row.overlaps {
+                return Ok(());
+            }
+            for record in &parsed.primitives.as_slice()[row.records.clone()] {
+                context.charge(ImportWorkClass::WorkUnits, 1)?;
+                if let ObjSmoothing::Group(group) = record.smoothing {
+                    let vertices = &parsed.vertex_references.as_slice()[record.vertices.clone()];
+                    for_rows(
+                        context,
+                        vertices.len(),
+                        "obj-smoothing-source-occurrence-work",
+                        |_, index| {
+                            let key = (group.get(), vertices[index].position);
+                            occurrences.try_push_reserved((key, partition))
+                        },
+                    )?;
+                }
+            }
+            Ok(())
+        },
+    )?;
+    interruptible_sort_by(context, &mut occurrences, |work, left, right| {
+        compare(work, || left.cmp(right))
     })?;
-    Ok(Partitions { record_end, bounds })
+    let rows = occurrences.as_slice();
+    for_rows(
+        context,
+        rows.len().saturating_sub(1),
+        "obj-smoothing-source-intersection",
+        |context, index| {
+            let (key, left) = rows[index];
+            let (next_key, right) = rows[index + 1];
+            // An equal-key run has a boundary for every partition participating in sharing.
+            if key == next_key && left != right {
+                for partition in [left, right] {
+                    let row = &mut bounds[partition];
+                    if !row.shares {
+                        context.push(&mut sharing, row.primitive)?;
+                        row.shares = true;
+                    }
+                }
+            }
+            Ok(())
+        },
+    )?;
+    drop(occurrences);
+    interruptible_sort_by(context, &mut sharing, |work, left, right| {
+        compare(work, || right.cmp(left))
+    })?;
+    Ok(sharing)
 }
 
 pub(super) fn collect_vertices<'session>(

@@ -419,6 +419,7 @@ fn smoothing_vertex_rows_require_positive_groups_in_multiple_width_partitions() 
         "s 1\nf 3/1 1/1 2/1\nf 3/1 5/1 1/1\n",
         "s 1\no same\nf 3/1 1/1 2/1\no same\nf 3/2 5/2 1/2\n",
         "s 1\nf 3/1 1/1 2/1\ns 2\nf 3/2 1/2 2/2 5/2\n",
+        "s 1\nf 3/1 1/1 2/1\ns 3\nf 3/1 1/1 2/1\ns 2\nf 3/2 1/2 2/2\n",
         "s 1\nl 3/1 1/1\nl 3/2 5/2\n",
     ];
     for faces in cases {
@@ -519,28 +520,7 @@ fn disconnected_obj_partitions_do_not_split_a_shared_edge() {
 fn disjoint_positive_grids_fit_independent_attribute_and_preparation_budgets() {
     const SIDE: usize = 32;
     const WIDTH: usize = SIDE + 1;
-    let mut document = String::from("vn 0 0 1\ns 1\n");
-    for grid in 0..2 {
-        for row in 0..WIDTH {
-            for column in 0..WIDTH {
-                writeln!(document, "v {} {row} 0", column + grid * 100).unwrap();
-            }
-        }
-    }
-    for grid in 0..2 {
-        let normal = if grid == 0 { "" } else { "//1" };
-        for row in 0..SIDE {
-            for column in 0..SIDE {
-                let first = 1 + grid * WIDTH * WIDTH + row * WIDTH + column;
-                let [right, above, diagonal] = [first + 1, first + WIDTH, first + WIDTH + 1];
-                writeln!(
-                    document,
-                    "f {first}{normal} {right}{normal} {diagonal}{normal}\nf {first}{normal} {diagonal}{normal} {above}{normal}"
-                )
-                .unwrap();
-            }
-        }
-    }
+    const GRID_VERTICES: usize = WIDTH * WIDTH;
     let options = TrianglePreparationOptions {
         normals: Some(NormalOptions {
             existing: ExistingNormals::Replace,
@@ -552,32 +532,68 @@ fn disjoint_positive_grids_fit_independent_attribute_and_preparation_budgets() {
         },
         ..Default::default()
     };
-    let report = read(document.as_bytes(), None, CancellationToken::new()).unwrap();
-    let (mut scene, _) = report.into_parts();
-    let prepared = prepare_scene_triangles(&mut scene, options, Default::default()).unwrap();
-    assert!(prepared.resources().peak_staging_bytes() < 256 * 1024);
-    let primitives = scene.meshes().next().unwrap().primitives();
-    assert_eq!(primitives.len(), 2);
-    for primitive in primitives {
-        assert!(smoothing_vertices(primitive).is_none());
-        let normals = primitive.normals(AttributeDomain::Vertex).unwrap();
-        assert_eq!(normals.len(), WIDTH * WIDTH);
-        let AttributeData::DenseF32 { lanes: 3, values } = normals.data() else {
-            panic!("expected generated Vertex normals");
+    let [contiguous, interleaved] = [false, true].map(|interleaved| {
+        let mut document = String::from("vn 0 0 1\ns 1\n");
+        for index in 0..2 * GRID_VERTICES {
+            let (grid, vertex) = if interleaved {
+                (index % 2, index / 2)
+            } else {
+                (index / GRID_VERTICES, index % GRID_VERTICES)
+            };
+            let row = vertex / WIDTH;
+            let column = vertex % WIDTH;
+            writeln!(document, "v {} {row} 0", column + grid * 100).unwrap();
+        }
+        let (stride, grid_offset) = if interleaved {
+            (2, 1)
+        } else {
+            (1, GRID_VERTICES)
         };
-        assert!(
-            values
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .all(|normal| *normal == [0.0, 0.0, 1.0])
-        );
-    }
-    let mut limits = ResourceLimits::default();
-    limits.max_vertex_attribute_streams_per_mesh = 3;
-    let constrained =
-        read_with_limits(document.as_bytes(), limits, CancellationToken::new()).unwrap();
-    assert_eq!(constrained.scene().attribute_count(), 5);
+        for grid in 0..2 {
+            let normal = if grid == 0 { "" } else { "//1" };
+            for row in 0..SIDE {
+                for column in 0..SIDE {
+                    let first = 1 + grid * grid_offset + (row * WIDTH + column) * stride;
+                    let right = first + stride;
+                    let above = first + WIDTH * stride;
+                    let diagonal = above + stride;
+                    writeln!(
+                        document,
+                        "f {first}{normal} {right}{normal} {diagonal}{normal}\nf {first}{normal} {diagonal}{normal} {above}{normal}"
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        let mut limits = ResourceLimits::default();
+        limits.max_vertex_attribute_streams_per_mesh = 3;
+        let report = read_with_limits(document.as_bytes(), limits, CancellationToken::new())
+            .unwrap_or_else(|error| panic!("grid import with interleaved={interleaved}: {error:?}"));
+        assert_eq!(report.scene().attribute_count(), 5);
+        let (mut scene, _) = report.into_parts();
+        let prepared = prepare_scene_triangles(&mut scene, options, Default::default())
+            .unwrap_or_else(|error| {
+                panic!("grid preparation with interleaved={interleaved}: {error:?}")
+            });
+        assert!(prepared.resources().peak_staging_bytes() < 256 * 1024);
+        let primitives = scene.meshes().next().unwrap().primitives();
+        assert_eq!(primitives.len(), 2);
+        let mut normal_bits = Vec::new();
+        for primitive in primitives {
+            assert!(smoothing_vertices(primitive).is_none());
+            let normals = primitive.normals(AttributeDomain::Vertex).unwrap();
+            assert_eq!(normals.len(), GRID_VERTICES);
+            let AttributeData::DenseF32 { lanes: 3, values } = normals.data() else {
+                panic!("expected generated Vertex normals");
+            };
+            for normal in values.as_chunks::<3>().0 {
+                assert_eq!(*normal, [0.0, 0.0, 1.0]);
+                normal_bits.push(normal.map(f32::to_bits));
+            }
+        }
+        normal_bits
+    });
+    assert_eq!(contiguous, interleaved);
 }
 
 fn wide_document(count: usize) -> String {
