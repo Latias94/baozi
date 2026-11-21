@@ -89,7 +89,14 @@ fn mixed_mask_triangles_pack_alpha_at_the_first_corner() {
     let draw = &mut draws[0];
     let source_indices = [0, 1, 2, 3, 4, 5, 0, 4, 5, 0, 5, 4, 1, 2, 0];
     draw.indices = source_indices.to_vec();
-    let alphas = [0.75_f64, 0.75_f64.next_up(), 0.75, 0.25, 0.25, 0.25];
+    let alphas = [
+        0.75,
+        f64::from(0.75_f32.next_up()),
+        0.75,
+        0.25,
+        f64::from(0.25_f32.next_down()),
+        0.25,
+    ];
     for (vertex, alpha) in draw.vertices.iter_mut().zip(alphas) {
         vertex.color = Some([1.0, 1.0, 1.0, alpha]);
     }
@@ -110,7 +117,7 @@ fn mixed_mask_triangles_pack_alpha_at_the_first_corner() {
         0.25_f32.to_bits(),
         u32::MAX,
         u32::MAX,
-        0.75_f32.to_bits(),
+        0.75_f32.next_up().to_bits(),
     ];
     for index_width in [IndexWidth::U16, IndexWidth::U32] {
         let limits = DeviceLimits {

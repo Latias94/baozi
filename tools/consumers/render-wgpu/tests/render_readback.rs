@@ -187,6 +187,36 @@ fn gltf_mask_preserves_constant_vertex_alpha_on_perspective_triangles() {
         let opaque = render(&asset);
         assert_eq!(uniform.linear_rgba, opaque.linear_rgba);
         asset.materials[0].alpha_mode = mask;
+        let threshold = 0.75_f32;
+        for (alphas, visible) in [
+            ([threshold, threshold.next_up(), threshold], true),
+            (
+                [
+                    threshold.next_down(),
+                    threshold.next_down().next_down(),
+                    threshold.next_down(),
+                ],
+                false,
+            ),
+        ] {
+            let mut draws = asset.take_draws();
+            for (vertex, alpha) in draws[0].vertices.iter_mut().zip(alphas) {
+                vertex.color.as_mut().unwrap()[3] = f64::from(alpha);
+            }
+            asset.replace_draws(draws).unwrap();
+            let result = render(&asset);
+            if visible {
+                assert_eq!(result.linear_rgba, opaque.linear_rgba);
+            } else {
+                assert!(
+                    result
+                        .linear_rgba
+                        .iter()
+                        .all(|&pixel| pixel == [0.0, 0.0, 0.0, 1.0])
+                );
+            }
+            assert!(result.diagnostics.iter().all(|&code| code == 0));
+        }
         let mut draws = asset.take_draws();
         for (vertex, alpha) in draws[0].vertices.iter_mut().zip([1.0, 0.0, 0.0]) {
             vertex.color.as_mut().unwrap()[3] = alpha;

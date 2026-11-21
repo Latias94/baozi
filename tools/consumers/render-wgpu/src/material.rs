@@ -20,6 +20,7 @@ pub const COAT_ROUGHNESS: usize = 6;
 pub const COAT_NORMAL: usize = 7;
 pub const SHEEN: usize = 8;
 pub const SHEEN_ROUGHNESS: usize = 9;
+const MASK_CUTOFF_OFFSET: usize = 44;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Slot {
@@ -53,6 +54,17 @@ pub struct CompiledMaterial {
 }
 
 impl CompiledMaterial {
+    pub(crate) fn untextured_mask_cutoff(&self) -> Option<f32> {
+        if self.slots[BASE].is_some() || self.alpha_mode.mask_cutoff().is_none() {
+            return None;
+        }
+        Some(f32::from_le_bytes(
+            self.bytes[MASK_CUTOFF_OFFSET..MASK_CUTOFF_OFFSET + 4]
+                .try_into()
+                .expect("fixed mask cutoff field"),
+        ))
+    }
+
     pub fn compile(asset: &ApplicationAsset, source: Option<usize>) -> Result<Self> {
         let material = source
             .map(|i| {
@@ -147,7 +159,7 @@ impl CompiledMaterial {
         if let AlphaMode::Mask(cutoff) = m.alpha_mode {
             u32_at(
                 &mut out.bytes,
-                44,
+                MASK_CUTOFF_OFFSET,
                 mask_cutoff_bits(base_alpha, cutoff.get()),
             );
         }

@@ -683,6 +683,7 @@ impl<'a> DevicePlan<'a> {
                     };
                 let masked = material.alpha_mode.mask_cutoff().is_some();
                 let mask_with_colors = masked && flags & SOURCE_COLOR != 0;
+                let untextured_cutoff = material.untextured_mask_cutoff();
                 // One dense lookup per draw has an exact, observable Vec capacity. Only the
                 // chunk's used entries are reset; forced splits never clear the whole table.
                 let mut lookup = Vec::<LocalVertices>::new();
@@ -764,11 +765,17 @@ impl<'a> DevicePlan<'a> {
                         }
                         let flat_alpha = if mask_with_colors {
                             planning.charge(3)?;
-                            // Test equality at the same F32 precision used by vertex packing.
+                            // Classify at the precision used by vertex packing. Perspective
+                            // interpolation stays inside the vertex alpha interval in real arithmetic.
                             let packed_alpha =
                                 |v: u32| source.vertices[v as usize].color.unwrap()[3] as f32;
                             let [a, b, c] = [element[0], element[1], element[2]].map(packed_alpha);
                             a == b && a == c
+                                || untextured_cutoff.is_some_and(|cutoff| {
+                                    let covers = |alpha: f32| alpha.clamp(0.0, 1.0) >= cutoff;
+                                    let first_covers = covers(a);
+                                    first_covers == covers(b) && first_covers == covers(c)
+                                })
                         } else {
                             masked
                         };

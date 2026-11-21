@@ -81,7 +81,7 @@ rows is the default; bounded palette planning can fail or explicitly use
 complete rows/streams; unused source vertices remain in the borrowed authority.
 Morph correspondence is a source map, not a second packed morph authority.
 A masked draw can use two local vertices for the same source ordinal when it
-is the first corner of both a constant-alpha triangle and a gradient triangle.
+provides both a flat alpha and an interpolated alpha for different triangles.
 Both local vertices retain the same source mapping and count toward geometry limits.
 
 ## Shading and frame contract
@@ -176,8 +176,10 @@ Opaque/Mask precede Blend. The mask compiler uses the retained F64 base alpha an
 cutoff to find the least F32 vertex and texture alpha product that covers the cutoff.
 Cutoff zero covers all fragments, and cutoffs above the base factor cover none.
 For MASK draws, byte offset 12 in the 64-byte vertex stores raw F32 alpha bits
-for a constant triangle's first corner. `0xffffffff` selects perspective-interpolated
-vertex alpha. The shader multiplies the selected alpha by the sampled base texture
+for a triangle's first corner when its vertex alpha is constant, or when an untextured
+triangle's entire vertex-alpha interval lies on the same side of the cutoff.
+`0xffffffff` selects perspective-interpolated vertex alpha. The shader multiplies
+the selected alpha by the sampled base texture
 alpha when present and compares packed bits, which distinguish a positive subnormal
 cutoff from zero. Blend uses straight RGB SrcAlpha/OneMinusSrcAlpha and alpha
 One/OneMinusSrcAlpha, depth test on,
