@@ -212,13 +212,12 @@ bind/attach assembly, fallback, encoded evidence root or detached publication pr
 cancellation, source precision, first trusted runtime cause and storage-first physical release
 remain part of the same completion contract.
 
-Accounting uses four fixed rows on the original operation, in
-`PostProcessDimension::{Work, ScratchBytes, SceneOutput, OutcomeEvidence}` order. Work records attempted
-and consumed semantic actions, including delegated Core work. Sharing retained storage
-adds no work actions or new capacity charge for existing source backing. ScratchBytes owns staging,
-mapping and execution scratch; SceneOutput owns the candidate's new storage root; OutcomeEvidence
-owns retained outcome buffers. Internal calls use row positions, and typed diagnostics retain the
-public dimension labels.
+Accounting uses `Work`, `ScratchBytes` and `SceneOutput` on the original operation. `Work`
+records attempted and consumed semantic actions, including delegated Core work. Sharing retained
+storage adds no actions or capacity charge for existing source backing. `ScratchBytes` owns
+staging and execution buffers. `SceneOutput` owns the candidate's new storage and the topology
+remaps that the report will retain. Typed diagnostics identify the dimension that denied work
+or capacity.
 
 Each edit admits simultaneous staging, new Scene output and outcome evidence under its own byte
 budget, alongside its work limit. Published Scenes and reports retain their storage independently;
@@ -226,8 +225,9 @@ later edits use their own budgets without inheriting the original import quota. 
 across completed results belongs to the application. A rejected or unwinding candidate destroys
 all its new storage before its root reservation is refunded. Only successful consuming completion
 of its original operation unwraps the changed values. Completed shared fields live until their
-last physical owner ends, without retaining a ledger or control owner. Selection evidence keeps
-its own reservation until accepted completion, then publishes ordinary owned remap buffers.
+last physical owner ends, without retaining a ledger or control owner. Topology lowering moves
+the original triangle and face-origin arrays from scratch to pending output. The report takes
+ownership of those arrays on acceptance.
 Independent scratch leases keep their actual reservations; `RetainedStorage<T>` drops its value
 before attribution through ordinary Rust destruction.
 Expected overflow and capacity rejections remain typed;

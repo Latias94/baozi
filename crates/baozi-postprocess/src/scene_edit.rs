@@ -488,7 +488,7 @@ mod error_tests {
     }
 
     #[test]
-    fn topology_report_storage_rejection_keeps_the_original_scene_and_completed_usage() {
+    fn topology_output_rejection_keeps_the_original_scene_and_completed_usage() {
         use baozi_operation::{CounterClass, DimensionPolicy, LedgerCause};
 
         let (mut scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
@@ -511,7 +511,7 @@ mod error_tests {
         let selection = transaction
             .with_action_execution(|_, runtime| {
                 runtime.tighten_dimension_policy(
-                    PostProcessDimension::OutcomeEvidence as usize,
+                    PostProcessDimension::SceneOutput as usize,
                     DimensionPolicy::reservable_bytes(0, 0, 0),
                 )?;
                 let mut replacement = Some(SceneGeometryReplacement {
@@ -526,16 +526,12 @@ mod error_tests {
                 })
             })
             .unwrap();
-        let completed = transaction.edit_geometry(
-            selection,
-            PostProcessDimension::OutcomeEvidence as usize,
-            final_progress(),
-        );
+        let completed = transaction.edit_geometry(selection, final_progress());
         let mut invocation_error = None;
         let result = finish_edit(completed, None, &mut invocation_error);
         let (cause, resources) = match result {
             Err(EditFailure::Rejected { cause, resources }) => (cause, resources),
-            _ => panic!("real report storage rejection must retain its original ledger cause"),
+            _ => panic!("real Scene output rejection must retain its original ledger cause"),
         };
         assert!(invocation_error.is_none());
         assert_eq!(scene.generation(), generation);
@@ -549,7 +545,7 @@ mod error_tests {
             &cause,
             PostProcessCause::Runtime(StoreRuntimeError::Ledger(
                 LedgerCause::LimitExceeded {
-                    dimension: PostProcessDimension::OutcomeEvidence,
+                    dimension: PostProcessDimension::SceneOutput,
                     class: CounterClass::Live,
                     value,
                     limit: 0,
@@ -571,7 +567,7 @@ mod error_tests {
     fn topology_mapping_requires_receiving_operation() {
         use crate::PostProcessBudgets;
         use crate::operation::runtime::DirectEditOperation;
-        use PostProcessDimension::{OutcomeEvidence, SceneOutput, ScratchBytes, Work};
+        use PostProcessDimension::{SceneOutput, ScratchBytes, Work};
         use baozi_core::SceneSnapshotLimits;
         use baozi_operation::__retained_store_integration::authority::StoreExecutionPolicy;
         use baozi_operation::{CounterClass, DimensionPolicy, LedgerCause, LedgerLimits};
@@ -581,12 +577,7 @@ mod error_tests {
             let bytes = DimensionPolicy::reservable_bytes(0, 0, u64::MAX);
             let limits = LedgerLimits::new(
                 budgets.storage_bytes,
-                &[
-                    (Work, work),
-                    (ScratchBytes, bytes),
-                    (SceneOutput, bytes),
-                    (OutcomeEvidence, bytes),
-                ],
+                &[(Work, work), (ScratchBytes, bytes), (SceneOutput, bytes)],
             )
             .unwrap();
             DirectEditOperation::try_new(
@@ -645,7 +636,7 @@ mod error_tests {
                 })
                 .unwrap();
             let completed = DirectEditTransaction::from_operation(&mut scene, receiver)
-                .edit_geometry(selection, OutcomeEvidence as usize, final_progress())
+                .edit_geometry(selection, final_progress())
                 .unwrap();
             let paid = payer.finish_without_output(None, final_progress()).unwrap();
             assert_eq!(paid.terminal_cause, StoreTerminalCause::Success);
@@ -669,9 +660,10 @@ mod error_tests {
         assert_eq!(accepted.terminal_cause, StoreTerminalCause::Success);
         assert!(accepted.evidence.is_some());
         let staging = accepted.resources.peak_staging_bytes();
+        let peak = accepted.resources.peak_live_bytes();
         assert_eq!(staging, 32);
         let budgets = PostProcessBudgets {
-            storage_bytes: accepted.resources.peak_live_bytes() - staging / 2,
+            storage_bytes: peak - staging / 2,
             ..PostProcessBudgets::default()
         };
 
@@ -680,11 +672,12 @@ mod error_tests {
             limited.rejection,
             Some(SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
                 LedgerCause::LimitExceeded {
+                    dimension: SceneOutput,
                     class: CounterClass::Live,
+                    value,
                     limit,
-                    ..
                 }
-            ))) if limit == budgets.storage_bytes
+            ))) if value == peak && limit == budgets.storage_bytes
         ));
         assert!(limited.evidence.is_none());
 

@@ -143,11 +143,10 @@ fn capture_targets(
 
 fn accepted_edit_work(ordinals: &[usize]) -> u64 {
     let mut input = scene();
-    let (mut transaction, _, dimension) =
-        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let (mut transaction, _) = direct_scene_edit_operation(&mut input, OperationControl::default());
     let selection = capture_targets(&mut transaction, ordinals);
     let completed = transaction
-        .edit_geometry(selection, dimension, final_progress())
+        .edit_geometry(selection, final_progress())
         .unwrap();
     assert!(completed.evidence.is_some());
     completed.resources.consumed_work()
@@ -169,22 +168,17 @@ fn single_and_bulk_publication_keep_unchanged_groups_and_restore_on_late_rejecti
                     ProgressDecision::Continue
                 }
             });
-            let (mut transaction, _, dimension) = direct_scene_edit_operation(&mut scene, control);
+            let (mut transaction, _) = direct_scene_edit_operation(&mut scene, control);
             let selection = capture_targets(&mut transaction, ordinals);
             armed.store(outcome == 1, Ordering::Relaxed);
             let completed = transaction
-                .edit_geometry_with_generation_source(
-                    selection,
-                    dimension,
-                    final_progress(),
-                    || {
-                        if outcome == 2 {
-                            Err(crate::identity::SceneGenerationError::Exhausted)
-                        } else {
-                            SceneGenerationId::reserve()
-                        }
-                    },
-                )
+                .edit_geometry_with_generation_source(selection, final_progress(), || {
+                    if outcome == 2 {
+                        Err(crate::identity::SceneGenerationError::Exhausted)
+                    } else {
+                        SceneGenerationId::reserve()
+                    }
+                })
                 .unwrap();
             let after = original(&scene);
             if outcome != 0 {
@@ -224,11 +218,11 @@ fn bulk_second_field_group_swap_denial_restores_the_first_row() {
     let before = original(&scene);
     let ordinals = &[0, 1, 2, 3, 4];
     let work = accepted_edit_work(ordinals) - ordinals.len() as u64;
-    let (runtime, _, dimension) = direct_scene_edit_runtime(OperationControl::default(), work + 1);
+    let (runtime, _) = direct_scene_edit_runtime(OperationControl::default(), work + 1);
     let mut transaction = EditOperation::from_operation(&mut scene, runtime);
     let selection = capture_targets(&mut transaction, ordinals);
     let completed = transaction
-        .edit_geometry_with_generation_source(selection, dimension, final_progress(), || {
+        .edit_geometry_with_generation_source(selection, final_progress(), || {
             panic!("rejected Bulk publication cannot reserve a generation")
         })
         .unwrap();
@@ -258,12 +252,11 @@ fn completed_work(operation: &mut EditOperation<'_>) -> u64 {
 fn sparse_acceptance_keeps_directory_and_sibling_owners_and_detaches_evidence() {
     let mut scene = scene();
     let before = original(&scene);
-    let (mut transaction, _, dimension) =
-        direct_scene_edit_operation(&mut scene, OperationControl::default());
+    let (mut transaction, _) = direct_scene_edit_operation(&mut scene, OperationControl::default());
     let selection = capture_targets(&mut transaction, BATCH_TARGETS);
     let work = completed_work(&mut transaction);
     let completed = transaction
-        .edit_geometry(selection, dimension, final_progress())
+        .edit_geometry(selection, final_progress())
         .unwrap();
     assert_eq!(
         completed.terminal_cause,
@@ -308,11 +301,11 @@ fn sparse_second_swap_work_denial_restores_first_owner_and_retains_exact_ledger_
     let before = original(&scene);
     let ordinals = BATCH_TARGETS;
     let work = accepted_edit_work(ordinals) - ordinals.len() as u64;
-    let (runtime, _, dimension) = direct_scene_edit_runtime(OperationControl::default(), work + 1);
+    let (runtime, _) = direct_scene_edit_runtime(OperationControl::default(), work + 1);
     let mut transaction = EditOperation::from_operation(&mut scene, runtime);
     let selection = capture_targets(&mut transaction, ordinals);
     let completed = transaction
-        .edit_geometry_with_generation_source(selection, dimension, final_progress(), || {
+        .edit_geometry_with_generation_source(selection, final_progress(), || {
             panic!("rejected sparse work cannot reserve a generation")
         })
         .unwrap();
@@ -338,11 +331,11 @@ fn sparse_final_observer_cancellation_restores_all_applied_rows() {
             ProgressDecision::Continue
         }
     });
-    let (mut transaction, _, dimension) = direct_scene_edit_operation(&mut scene, control);
+    let (mut transaction, _) = direct_scene_edit_operation(&mut scene, control);
     let selection = capture_targets(&mut transaction, BATCH_TARGETS);
     armed.store(true, Ordering::Relaxed);
     let completed = transaction
-        .edit_geometry_with_generation_source(selection, dimension, final_progress(), || {
+        .edit_geometry_with_generation_source(selection, final_progress(), || {
             panic!("final cancellation precedes generation admission")
         })
         .unwrap();
@@ -381,7 +374,7 @@ fn sparse_space_conversion_commits_or_restores_changed_rows_together() {
                 ProgressDecision::Continue
             }
         });
-        let (mut transaction, _, _) = direct_scene_edit_operation(&mut scene, control);
+        let (mut transaction, _) = direct_scene_edit_operation(&mut scene, control);
         let candidate = transaction
             .build_space(
                 target,
@@ -457,21 +450,16 @@ fn sparse_generation_rejection_and_unwind_restore_all_applied_rows() {
     for unwind in [false, true] {
         let mut scene = scene();
         let before = original(&scene);
-        let (mut transaction, _, dimension) =
+        let (mut transaction, _) =
             direct_scene_edit_operation(&mut scene, OperationControl::default());
         let selection = capture_targets(&mut transaction, BATCH_TARGETS);
         let result = catch_unwind(AssertUnwindSafe(|| {
-            transaction.edit_geometry_with_generation_source(
-                selection,
-                dimension,
-                final_progress(),
-                || {
-                    if unwind {
-                        panic!("generation source panicked after reversible work")
-                    }
-                    Err(crate::identity::SceneGenerationError::Exhausted)
-                },
-            )
+            transaction.edit_geometry_with_generation_source(selection, final_progress(), || {
+                if unwind {
+                    panic!("generation source panicked after reversible work")
+                }
+                Err(crate::identity::SceneGenerationError::Exhausted)
+            })
         }));
         if unwind {
             assert!(result.is_err());
@@ -488,7 +476,7 @@ fn sparse_generation_rejection_and_unwind_restore_all_applied_rows() {
 fn sparse_final_scratch_rejection_restores_all_applied_rows() {
     let mut scene = scene();
     let before = original(&scene);
-    let (mut transaction, policy, dimension) =
+    let (mut transaction, policy) =
         direct_scene_edit_operation(&mut scene, OperationControl::default());
     let selection = capture_targets(&mut transaction, BATCH_TARGETS);
     let scratch = transaction
@@ -501,7 +489,7 @@ fn sparse_final_scratch_rejection_restores_all_applied_rows() {
         })
         .unwrap();
     let failure = transaction
-        .edit_geometry_with_generation_source(selection, dimension, final_progress(), || {
+        .edit_geometry_with_generation_source(selection, final_progress(), || {
             panic!("outstanding scratch precedes generation admission")
         })
         .err()

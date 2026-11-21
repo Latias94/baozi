@@ -246,13 +246,9 @@ pub(super) const DEFAULT_EDIT_WORK_LIMIT: u64 = 8 << 20;
 pub(super) fn direct_scene_edit_operation<'scene>(
     input: &'scene mut crate::ValidatedScene,
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
-) -> (EditOperation<'scene>, StoreExecutionPolicy, usize) {
-    let (operation, policy, evidence) = direct_scene_edit_runtime(control, DEFAULT_EDIT_WORK_LIMIT);
-    (
-        EditOperation::from_operation(input, operation),
-        policy,
-        evidence,
-    )
+) -> (EditOperation<'scene>, StoreExecutionPolicy) {
+    let (operation, policy) = direct_scene_edit_runtime(control, DEFAULT_EDIT_WORK_LIMIT);
+    (EditOperation::from_operation(input, operation), policy)
 }
 
 pub(super) fn direct_scene_edit_runtime(
@@ -261,13 +257,11 @@ pub(super) fn direct_scene_edit_runtime(
 ) -> (
     crate::canonical_scene::store::construction::SceneDirectOperation,
     StoreExecutionPolicy,
-    usize,
 ) {
     let dimensions = [
         TestDimension::ScratchBytes,
         TestDimension::SceneOutput,
         TestDimension::Work,
-        TestDimension::OutcomeEvidence,
     ];
     let limits = LedgerLimits::with_evidence_byte_limit(
         8 << 20,
@@ -295,7 +289,7 @@ pub(super) fn direct_scene_edit_runtime(
         control, limits, policy,
     )
     .unwrap();
-    (operation, policy, dimensions[3] as usize)
+    (operation, policy)
 }
 
 pub(super) struct PublishedEdit<E> {
@@ -319,8 +313,7 @@ pub(super) fn try_publish_selected_edit(
 > {
     use crate::canonical_scene::store::typed_storage::geometry::fixtures::capture_geometry_fixtures;
 
-    let (mut operation, policy, evidence_dimension) =
-        direct_scene_edit_operation(input, OperationControl::default());
+    let (mut operation, policy) = direct_scene_edit_operation(input, OperationControl::default());
     let mappings = operation
         .with_action_execution(|_, execution| {
             capture_geometry_fixtures(
@@ -330,9 +323,7 @@ pub(super) fn try_publish_selected_edit(
             )
         })
         .unwrap();
-    let mut completion = operation
-        .edit_geometry(mappings, evidence_dimension, final_progress())
-        .unwrap();
+    let mut completion = operation.edit_geometry(mappings, final_progress()).unwrap();
     if let Some(rejection) = completion.rejection.take() {
         return Err(rejection);
     }
@@ -344,7 +335,7 @@ pub(super) fn publish_space_edit(
     target: crate::space_conversion::TargetSpace,
     assumptions: Option<crate::space_conversion::TargetSpace>,
 ) -> PublishedEdit<super::transaction::SceneSpaceConversionEvidence> {
-    let (mut operation, _, _) = direct_scene_edit_operation(input, OperationControl::default());
+    let (mut operation, _) = direct_scene_edit_operation(input, OperationControl::default());
     let candidate = operation
         .build_space(target, assumptions, crate::LengthRounding::Allow)
         .unwrap()

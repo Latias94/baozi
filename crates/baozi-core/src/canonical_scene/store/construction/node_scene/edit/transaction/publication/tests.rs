@@ -109,7 +109,7 @@ fn late_scene_attachment_keeps_original_work_and_live_scratch() {
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
-    let (mut original, policy, evidence_dimension) =
+    let (mut original, policy) =
         direct_scene_edit_runtime(OperationControl::default(), DEFAULT_EDIT_WORK_LIMIT);
     let target = original
         .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
@@ -164,7 +164,7 @@ fn late_scene_attachment_keeps_original_work_and_live_scratch() {
         .unwrap();
     let selection = capture_geometry(&mut transaction);
     let finished = transaction
-        .edit_geometry(selection, evidence_dimension, final_progress())
+        .edit_geometry(selection, final_progress())
         .unwrap();
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     let evidence = finished.evidence.unwrap();
@@ -184,8 +184,7 @@ fn inline_space_facts_survive_scene() {
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let input_generation = input.generation();
-    let (mut operation, _, _) =
-        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let (mut operation, _) = direct_scene_edit_operation(&mut input, OperationControl::default());
     let candidate = build_space(&mut operation);
     let completed = operation
         .complete_space(candidate, final_progress())
@@ -223,8 +222,7 @@ fn space_resolution_observes_the_actual_mutable_source_and_unchanged_keeps_gener
         crate::SceneSpace::STANDARD_TARGET
     );
 
-    let (mut operation, _, _) =
-        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let (mut operation, _) = direct_scene_edit_operation(&mut input, OperationControl::default());
     let candidate = operation
         .build_space(TargetSpace::STANDARD, None, crate::LengthRounding::Allow)
         .unwrap();
@@ -258,19 +256,16 @@ fn cancellation_after_selection_capture_keeps_source_and_prevents_generation_res
     let generation = input.generation();
 
     let stop = Arc::new(AtomicBool::new(false));
-    let (mut operation, _, evidence_dimension) = direct_scene_edit_operation(
+    let (mut operation, _) = direct_scene_edit_operation(
         &mut input,
         OperationControl::default().with_cancellation(Cancel(Arc::clone(&stop))),
     );
     let selection = capture_geometry(&mut operation);
     stop.store(true, Ordering::Relaxed);
     let completed = operation
-        .edit_geometry_with_generation_source(
-            selection,
-            evidence_dimension,
-            final_progress(),
-            || panic!("final cancellation precedes generation reservation"),
-        )
+        .edit_geometry_with_generation_source(selection, final_progress(), || {
+            panic!("final cancellation precedes generation reservation")
+        })
         .unwrap();
     assert!(completed.evidence.is_none());
     assert!(matches!(
@@ -292,7 +287,7 @@ fn space_final_cancellation_preserves_the_actual_source_and_generation() {
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
     let stop = Arc::new(AtomicBool::new(false));
-    let (mut operation, _, _) = direct_scene_edit_operation(
+    let (mut operation, _) = direct_scene_edit_operation(
         &mut input,
         OperationControl::default().with_cancellation(Cancel(Arc::clone(&stop))),
     );
@@ -324,7 +319,7 @@ fn foreign_space_candidate_is_rejected_without_updating_either_actual_source() {
     let first_generation = first_input.generation();
     let second_generation = second_input.generation();
     assert_eq!(first_generation, second_generation);
-    let (mut operation, _, _) =
+    let (mut operation, _) =
         direct_scene_edit_operation(&mut first_input, OperationControl::default());
     let baseline = live_output_bytes(&mut operation);
     let target = TargetSpace::try_new(
@@ -345,8 +340,7 @@ fn foreign_space_candidate_is_rejected_without_updating_either_actual_source() {
         .unwrap()
         .expect("unit conversion changes the source geometry");
     assert!(live_output_bytes(&mut operation) > baseline);
-    let (foreign, _, _) =
-        direct_scene_edit_operation(&mut second_input, OperationControl::default());
+    let (foreign, _) = direct_scene_edit_operation(&mut second_input, OperationControl::default());
     let completed = foreign.complete_space(candidate, final_progress()).unwrap();
     assert!(completed.evidence.is_none());
     assert!(
@@ -370,7 +364,7 @@ fn final_ledger_failure_releases_staged_domains_and_preserves_source_and_generat
         let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
         let mut input = ValidatedScene::from_node_scene(original.scene);
         let generation = input.generation();
-        let (mut operation, policy, evidence_dimension) =
+        let (mut operation, policy) =
             direct_scene_edit_operation(&mut input, OperationControl::default());
         let selected = geometry.then(|| capture_geometry(&mut operation));
         let space = (!geometry).then(|| build_space(&mut operation));
@@ -386,12 +380,9 @@ fn final_ledger_failure_releases_staged_domains_and_preserves_source_and_generat
             .unwrap();
         let failure = if let Some(selection) = selected {
             operation
-                .edit_geometry_with_generation_source(
-                    selection,
-                    evidence_dimension,
-                    final_progress(),
-                    || panic!("terminal ledger failure precedes generation reservation"),
-                )
+                .edit_geometry_with_generation_source(selection, final_progress(), || {
+                    panic!("terminal ledger failure precedes generation reservation")
+                })
                 .err()
                 .expect("escaped scratch must reject finalization")
         } else {
@@ -414,7 +405,7 @@ fn caught_extension_panic_rejects_captured_selection_without_changing_the_source
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
-    let (mut operation, policy, evidence_dimension) =
+    let (mut operation, policy) =
         direct_scene_edit_operation(&mut input, OperationControl::default());
     let selection = capture_geometry(&mut operation);
     let result: Result<(), StoreRuntimeError<TestDimension>> =
@@ -432,12 +423,9 @@ fn caught_extension_panic_rejects_captured_selection_without_changing_the_source
         });
     assert!(result.is_err());
     let completed = operation
-        .edit_geometry_with_generation_source(
-            selection,
-            evidence_dimension,
-            final_progress(),
-            || panic!("a caught extension panic cannot reserve a generation"),
-        )
+        .edit_geometry_with_generation_source(selection, final_progress(), || {
+            panic!("a caught extension panic cannot reserve a generation")
+        })
         .unwrap();
     assert!(completed.evidence.is_none());
     assert!(
@@ -453,16 +441,12 @@ fn generation_exhaustion_returns_the_typed_code_and_restores_the_source() {
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
 
-    let (mut operation, _, evidence_dimension) =
-        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let (mut operation, _) = direct_scene_edit_operation(&mut input, OperationControl::default());
     let selection = capture_geometry(&mut operation);
     let completed = operation
-        .edit_geometry_with_generation_source(
-            selection,
-            evidence_dimension,
-            final_progress(),
-            || Err(SceneGenerationError::Exhausted),
-        )
+        .edit_geometry_with_generation_source(selection, final_progress(), || {
+            Err(SceneGenerationError::Exhausted)
+        })
         .unwrap();
     assert!(completed.evidence.is_none());
     assert!(
@@ -490,19 +474,13 @@ fn generation_callback_panic_preserves_source_and_burns_only_its_actual_reservat
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
 
-    let (mut operation, _, evidence_dimension) =
-        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let (mut operation, _) = direct_scene_edit_operation(&mut input, OperationControl::default());
     let selection = capture_geometry(&mut operation);
     let panic = catch_unwind(AssertUnwindSafe(|| {
-        let _ = operation.edit_geometry_with_generation_source(
-            selection,
-            evidence_dimension,
-            final_progress(),
-            || {
-                let _generation = SceneGenerationId::reserve_from(&generations).unwrap();
-                panic!("edit generation callback")
-            },
-        );
+        let _ = operation.edit_geometry_with_generation_source(selection, final_progress(), || {
+            let _generation = SceneGenerationId::reserve_from(&generations).unwrap();
+            panic!("edit generation callback")
+        });
     }))
     .expect_err("generation callback unwind must resume");
     assert_eq!(
@@ -512,16 +490,12 @@ fn generation_callback_panic_preserves_source_and_burns_only_its_actual_reservat
     assert_eq!(generations.load(Ordering::Relaxed), 2);
     assert_original_source(&input, generation);
 
-    let (mut sibling, _, evidence_dimension) =
-        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let (mut sibling, _) = direct_scene_edit_operation(&mut input, OperationControl::default());
     let selection = capture_geometry(&mut sibling);
     let completed = sibling
-        .edit_geometry_with_generation_source(
-            selection,
-            evidence_dimension,
-            final_progress(),
-            || SceneGenerationId::reserve_from(&generations),
-        )
+        .edit_geometry_with_generation_source(selection, final_progress(), || {
+            SceneGenerationId::reserve_from(&generations)
+        })
         .unwrap();
     assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
     assert!(completed.control_cause.is_none());
@@ -561,7 +535,7 @@ fn generation_capture_drop_panic_burns_once_and_unwind_adds_no_control_polls() {
     let generation = input.generation();
 
     let polls = Arc::new(AtomicUsize::new(0));
-    let (mut operation, _, evidence_dimension) = direct_scene_edit_operation(
+    let (mut operation, _) = direct_scene_edit_operation(
         &mut input,
         OperationControl::default().with_cancellation(PollCounter(Arc::clone(&polls))),
     );
@@ -574,15 +548,10 @@ fn generation_capture_drop_panic_burns_once_and_unwind_adds_no_control_polls() {
         polls: &polls,
     };
     let panic = catch_unwind(AssertUnwindSafe(|| {
-        let _ = operation.edit_geometry_with_generation_source(
-            selection,
-            evidence_dimension,
-            final_progress(),
-            || {
-                let _capture = capture;
-                SceneGenerationId::reserve_from(&generations)
-            },
-        );
+        let _ = operation.edit_geometry_with_generation_source(selection, final_progress(), || {
+            let _capture = capture;
+            SceneGenerationId::reserve_from(&generations)
+        });
     }))
     .expect_err("generation capture unwind must resume");
     assert_eq!(
@@ -595,16 +564,12 @@ fn generation_capture_drop_panic_burns_once_and_unwind_adds_no_control_polls() {
     assert_eq!(polls.load(Ordering::Relaxed), polls_at_drop.get());
 
     assert_original_source(&input, generation);
-    let (mut sibling, _, evidence_dimension) =
-        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let (mut sibling, _) = direct_scene_edit_operation(&mut input, OperationControl::default());
     let selection = capture_geometry(&mut sibling);
     let completed = sibling
-        .edit_geometry_with_generation_source(
-            selection,
-            evidence_dimension,
-            final_progress(),
-            || SceneGenerationId::reserve_from(&generations),
-        )
+        .edit_geometry_with_generation_source(selection, final_progress(), || {
+            SceneGenerationId::reserve_from(&generations)
+        })
         .unwrap();
     assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
     assert!(completed.control_cause.is_none());
@@ -625,17 +590,13 @@ fn dropping_completion_preserves_the_published_source_owner() {
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
 
-    let (mut operation, _, evidence_dimension) =
-        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let (mut operation, _) = direct_scene_edit_operation(&mut input, OperationControl::default());
     let selection = capture_geometry(&mut operation);
     assert_eq!(generations.load(Ordering::Relaxed), 1);
     let completion = operation
-        .edit_geometry_with_generation_source(
-            selection,
-            evidence_dimension,
-            final_progress(),
-            || SceneGenerationId::reserve_from(&generations),
-        )
+        .edit_geometry_with_generation_source(selection, final_progress(), || {
+            SceneGenerationId::reserve_from(&generations)
+        })
         .unwrap();
     assert!(completion.evidence.is_some());
     assert_eq!(generations.load(Ordering::Relaxed), 2);
@@ -657,7 +618,7 @@ fn direct_edit_keeps_the_cumulative_preflight_and_actual_write_work_limit() {
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
-    let (mut probe, _, _) = direct_scene_edit_operation(&mut input, OperationControl::default());
+    let (mut probe, _) = direct_scene_edit_operation(&mut input, OperationControl::default());
     let candidate = build_space(&mut probe);
     drop(candidate);
     let completed = probe
@@ -671,8 +632,7 @@ fn direct_edit_keeps_the_cumulative_preflight_and_actual_write_work_limit() {
     for prefix in [0, 3] {
         for maximum in [0, total, total - 1] {
             let work_limit = prefix + maximum;
-            let (runtime, _, _) =
-                direct_scene_edit_runtime(OperationControl::default(), work_limit);
+            let (runtime, _) = direct_scene_edit_runtime(OperationControl::default(), work_limit);
             let mut operation = EditOperation::from_operation(&mut input, runtime);
             operation
                 .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {

@@ -180,7 +180,7 @@ pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
     reconstructed_primitive_count: usize,
     first_reconstructed: usize,
     field_effects: GeometryFieldEffects,
-    remap_counts: (usize, usize, usize),
+    remap_count: usize,
 }
 
 impl<'a> GeometrySelectionPlan<'a> {
@@ -195,8 +195,6 @@ impl<'a> GeometrySelectionPlan<'a> {
         let has_morph_targets = !deformation.morph_targets.is_empty();
         let mut previous = None;
         let mut remap_count = 0_usize;
-        let mut corner_count = 0_usize;
-        let mut face_count = 0_usize;
         let mut field_effects = GeometryFieldEffects::default();
         let mut output_attribute_count = source.attribute_count();
         let mut reconstructed_primitive_count = 0_usize;
@@ -373,7 +371,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                 .checked_sub(mapping.source_count)
                 .and_then(|count| count.checked_add(mapping.output_count))
                 .ok_or_else(overflow)?;
-            if edit.origins.is_some() || mapping.primary_changed {
+            if remap_fields || mapping.primary_changed {
                 if reconstructed_primitive_count == 0 {
                     first_reconstructed = index;
                 }
@@ -389,21 +387,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                     capacity::<StoredAttribute, C::Error>(secondary.as_ref().attributes().len())?;
                 }
             }
-            if let Some(origins) = edit.origins() {
-                remap_count += 1;
-                corner_count = corner_count
-                    .checked_add(
-                        origins
-                            .triangles
-                            .len()
-                            .checked_mul(3)
-                            .ok_or_else(overflow)?,
-                    )
-                    .ok_or_else(overflow)?;
-                face_count = face_count
-                    .checked_add(origins.face_offsets.len())
-                    .ok_or_else(overflow)?;
-            }
+            remap_count += usize::from(remap_fields);
         }
         u32::try_from(output_attribute_count).map_err(|_| overflow())?;
         let full_replacement = reconstructed_primitive_count == source.primitives().len();
@@ -425,7 +409,7 @@ impl<'a> GeometrySelectionPlan<'a> {
             reconstructed_primitive_count,
             first_reconstructed,
             field_effects,
-            remap_counts: (remap_count, corner_count, face_count),
+            remap_count,
         })
     }
 
@@ -441,14 +425,14 @@ impl<'a> GeometrySelectionPlan<'a> {
     pub(in crate::canonical_scene::store) const fn field_effects(&self) -> GeometryFieldEffects {
         self.field_effects
     }
-    pub(in crate::canonical_scene::store) const fn remap_counts(&self) -> (usize, usize, usize) {
-        self.remap_counts
+    pub(in crate::canonical_scene::store) const fn remap_count(&self) -> usize {
+        self.remap_count
     }
-    pub(in crate::canonical_scene::store) fn replacement(
-        &self,
+    pub(in crate::canonical_scene::store) fn replacement_mut(
+        &mut self,
         index: usize,
-    ) -> Option<&SceneGeometryReplacement> {
-        self.rows.get(index).map(|row| &row.replacement)
+    ) -> &mut SceneGeometryReplacement {
+        &mut self.rows[index].replacement
     }
     pub(in crate::canonical_scene::store) fn mapping(&self, index: usize) -> LocalMapping {
         self.rows[index].mapping

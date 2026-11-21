@@ -18,10 +18,8 @@ pub enum PostProcessDimension {
     Work,
     /// Temporary staging, execution and snapshot capacity in bytes.
     ScratchBytes,
-    /// Retained Scene output capacity in bytes.
+    /// Retained Scene edit output capacity, including topology evidence, in bytes.
     SceneOutput,
-    /// Retained outcome evidence capacity in bytes.
-    OutcomeEvidence,
 }
 
 /// The original startup or completion failure of a direct Scene edit.

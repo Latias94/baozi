@@ -125,7 +125,7 @@ fn numeric_aliases_outlive_the_scene_and_unchanged_topology_stays_in_place() {
         .next()
         .unwrap()
         .id();
-    let (operation, _, _) = direct_scene_edit_operation(&mut scene, OperationControl::default());
+    let (operation, _) = direct_scene_edit_operation(&mut scene, OperationControl::default());
     let input = &*operation.input;
     let geometry = input.as_node_scene().read_geometry();
     let positions = geometry.primitives()[0].attributes()[0].payload.share();

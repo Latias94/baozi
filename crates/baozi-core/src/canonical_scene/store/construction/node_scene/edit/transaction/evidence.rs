@@ -1,21 +1,22 @@
 //! Edit summaries and owned topology correspondence.
 
-use std::{fmt::Debug, ops::Range};
+use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    StoreBuiltOutput, StoreOutputExecution,
+    StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
 };
 
-use crate::identity::{PrimitiveId, SceneGenerationId};
+use crate::identity::SceneGenerationId;
 use crate::space_conversion::TargetSpace;
 
-use super::SceneEditRejection;
 use super::selected::GeometryFieldEffects;
 use crate::canonical_scene::store::construction::node_scene::SceneStorage;
+use crate::canonical_scene::store::construction::node_scene::geometry::map_storage_build;
 use crate::canonical_scene::store::typed_storage::SelectedSceneChanges;
+use crate::canonical_scene::store::typed_storage::build::{allocate, finish, push};
 use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan;
 
 #[derive(Clone, Copy)]
@@ -68,25 +69,19 @@ impl SpaceConversionFacts {
 }
 
 pub(super) struct TopologyRemapRow {
-    pub(super) input_target: PrimitiveId,
+    pub(super) logical_mesh_index: u32,
+    pub(super) primitive_index: u32,
     pub(super) vertex_count: u32,
     pub(super) source_corner_count: u32,
     pub(super) preserves_source_fields: bool,
-    pub(super) corner_range: Range<usize>,
-    pub(super) face_range: Range<usize>,
-}
-
-#[derive(Default)]
-pub(super) struct SelectionRemaps {
-    pub(super) rows: Vec<TopologyRemapRow>,
-    pub(super) corners: Vec<u32>,
-    pub(super) faces: Vec<u32>,
+    pub(super) triangles: Vec<[u32; 3]>,
+    pub(super) face_offsets: Vec<u32>,
 }
 
 pub(super) struct SelectionEvidenceDraft {
     pub(super) input_generation: SceneGenerationId,
     pub(super) facts: SelectionFacts,
-    pub(super) remaps: Option<StoreBuiltOutput<SelectionRemaps>>,
+    pub(super) remaps: Vec<TopologyRemapRow>,
 }
 
 pub(super) struct SpaceConversionEvidenceDraft {
@@ -95,103 +90,86 @@ pub(super) struct SpaceConversionEvidenceDraft {
 }
 
 pub(super) fn build_selection_remaps<O, PP, U, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
-    plan: &GeometrySelectionPlan<'_>,
-    dimension: usize,
-) -> Result<StoreBuiltOutput<SelectionRemaps>, SceneEditRejection<D>>
+    storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
+    plan: &mut GeometrySelectionPlan<'_>,
+) -> Result<Vec<TopologyRemapRow>, StoreRuntimeError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    execution.checkpoint()?;
-    let (remap_count, corner_count, face_count) = plan.remap_counts();
-    let capacities = [
-        CapacityPlan::for_type::<TopologyRemapRow>(0, 0, remap_count),
-        CapacityPlan::for_type::<u32>(0, 0, corner_count),
-        CapacityPlan::for_type::<u32>(0, 0, face_count),
-    ]
-    .map(|plan| plan.map_err(|cause| StoreRuntimeError::Plan(cause.into())));
-    let [rows, corners, faces] = capacities;
-    let capacities = [rows?, corners?, faces?];
-    let bytes = capacities
-        .iter()
-        .try_fold(0_u64, |total, plan| {
-            total
-                .checked_add(plan.envelope_delta_bytes()?)
-                .ok_or(baozi_operation::CapacityPlanError::CapacityOverflow)
-        })
-        .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-    let mut reservation = execution.reserve_retained(dimension, bytes)?;
-    let mut buffers = SelectionRemaps::default();
-    let result: Result<(), StoreRuntimeError<D>> = (|| {
-        buffers
-            .rows
-            .try_reserve_exact(capacities[0].allocator_additional())
-            .map_err(|_| StoreRuntimeError::AllocationFailed)?;
-        buffers
-            .corners
-            .try_reserve_exact(capacities[1].allocator_additional())
-            .map_err(|_| StoreRuntimeError::AllocationFailed)?;
-        buffers
-            .faces
-            .try_reserve_exact(capacities[2].allocator_additional())
-            .map_err(|_| StoreRuntimeError::AllocationFailed)?;
-        let actual = capacities
-            .into_iter()
-            .zip([
-                buffers.rows.capacity(),
-                buffers.corners.capacity(),
-                buffers.faces.capacity(),
-            ])
-            .try_fold(0_u64, |total, (plan, capacity)| {
-                total
-                    .checked_add(plan.finish(0, capacity)?)
-                    .ok_or(baozi_operation::CapacityPlanError::CapacityOverflow)
-            })
-            .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-        execution.resize(&mut reservation, actual)?;
-        for index in 0..plan.len() {
-            let edit = plan.replacement(index).expect("checked selection index");
-            if edit.origins.is_some() {
-                execution.checkpoint()?;
-            }
-            let origins = execution.run_unit(|| {
-                let origins = edit.origins()?;
-                let mapping = plan.mapping(index);
-                let primitive = &plan.source_geometry().primitives()[mapping.row];
-                let corner_start = buffers.corners.len();
-                let face_start = buffers.faces.len();
-                buffers.rows.push(TopologyRemapRow {
-                    input_target: edit.target,
-                    vertex_count: primitive.vertex_count,
-                    source_corner_count: primitive.corner_count,
-                    preserves_source_fields: !(mapping.generated_normal
-                        && mapping.normal.is_some()
-                        || (mapping.generated_tangent || edit.remove_tangents)
-                            && mapping.tangent.is_some()),
-                    corner_range: corner_start..corner_start + origins.triangles.len() * 3,
-                    face_range: face_start..face_start + origins.face_offsets.len(),
-                });
-                Some(origins)
-            })?;
-            let Some(origins) = origins else { continue };
-            for triangle in origins.triangles {
-                for &corner in triangle {
-                    execution.run_unit(|| buffers.corners.push(corner))?;
-                }
-            }
-            for &offset in origins.face_offsets {
-                execution.run_unit(|| buffers.faces.push(offset))?;
-            }
-        }
-        execution.checkpoint()?;
-        Ok(())
-    })();
-    if let Err(cause) = result {
-        reservation.release_storage(buffers);
-        return Err(cause.into());
+    let remap_count = plan.remap_count();
+    if remap_count == 0 {
+        return Ok(Vec::new());
     }
-    Ok(reservation.bind_output_storage(buffers))
+    let capacity = CapacityPlan::for_type::<TopologyRemapRow>(0, 0, remap_count)
+        .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
+    storage
+        .build_inline([capacity], 0, |storage| {
+            let mut rows = allocate(capacity).map_err(map_storage_build)?;
+            let primitives = plan.source_geometry().primitives();
+            for index in 0..plan.len() {
+                let mapping = plan.mapping(index);
+                let edit = plan.replacement_mut(index);
+                if edit.origins.is_some() {
+                    storage
+                        .execution()
+                        .checkpoint()
+                        .map_err(StoreRuntimeError::from)?;
+                }
+                let remap = storage
+                    .execution()
+                    .run_unit(|| {
+                        let origins = edit.origins.take()?;
+                        let primitive = &primitives[mapping.row];
+                        let preserves_source_fields = !(mapping.generated_normal
+                            && mapping.normal.is_some()
+                            || (mapping.generated_tangent || edit.remove_tangents)
+                                && mapping.tangent.is_some());
+                        Some((
+                            origins,
+                            edit.target,
+                            primitive.vertex_count,
+                            primitive.corner_count,
+                            preserves_source_fields,
+                        ))
+                    })
+                    .map_err(StoreRuntimeError::from)?;
+                let Some((
+                    origins,
+                    input_target,
+                    vertex_count,
+                    source_corner_count,
+                    preserves_source_fields,
+                )) = remap
+                else {
+                    continue;
+                };
+                let triangles = storage.adopt_scratch_vec(origins.triangles)?;
+                let face_offsets = storage.adopt_scratch_vec(origins.face_offsets)?;
+                storage
+                    .execution()
+                    .checkpoint()
+                    .map_err(StoreRuntimeError::from)?;
+                let row = TopologyRemapRow {
+                    logical_mesh_index: input_target.logical_mesh().index(),
+                    primitive_index: input_target.local(),
+                    vertex_count,
+                    source_corner_count,
+                    preserves_source_fields,
+                    triangles,
+                    face_offsets,
+                };
+                push(&mut rows, capacity, row, storage.execution()).map_err(map_storage_build)?;
+            }
+            storage
+                .execution()
+                .checkpoint()
+                .map_err(StoreRuntimeError::from)?;
+            // The transferred backing is already charged to this root.
+            let bytes = finish(&rows, capacity).map_err(map_storage_build)?;
+            Ok((rows, bytes))
+        })
+        .map_err(StoreOutputStorageBuildError::into_runtime)
 }

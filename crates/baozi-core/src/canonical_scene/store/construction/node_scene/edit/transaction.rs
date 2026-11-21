@@ -246,9 +246,8 @@ where
 /// Changed spatial owners and the facts of their exact source-bound conversion.
 #[must_use = "a validated space edit must be completed or dropped"]
 pub struct SceneSpaceEditCandidate {
-    changes: StoreBuiltOutput<SceneTableChanges>,
+    output: StoreBuiltOutput<(SceneTableChanges, evidence::SpaceConversionEvidenceDraft)>,
     origin: StoreOutputOrigin,
-    evidence: evidence::SpaceConversionEvidenceDraft,
 }
 
 impl<'scene, O, PP, U, D> SceneEditTransaction<'scene, O, PP, U, D>
@@ -305,16 +304,18 @@ where
             let source = &input.as_node_scene().tables;
             let conversion = resolved.conversion.with_length_rounding(length_rounding);
             let plan = SceneSpacePlan::try_new(source, conversion, semantic).map_err(map_space)?;
-            let changes = semantic.with_output_storage(|storage| {
-                super::graph::construct_space_edit(storage, &source.spatial.space, &plan)
-            })?;
-            Ok(Some(SceneSpaceEditCandidate {
-                changes,
-                origin: semantic.origin(),
-                evidence: evidence::SpaceConversionEvidenceDraft {
+            let output = semantic.with_output_storage(|storage| {
+                let changes =
+                    super::graph::construct_space_edit(storage, &source.spatial.space, &plan)?;
+                let evidence = evidence::SpaceConversionEvidenceDraft {
                     input_generation: input.generation(),
                     facts: evidence::SpaceConversionFacts::from_resolved(resolved),
-                },
+                };
+                Ok::<_, GeometryEditBuildError<D>>((changes, evidence))
+            })?;
+            Ok(Some(SceneSpaceEditCandidate {
+                output,
+                origin: semantic.origin(),
             }))
         })
     }
@@ -323,13 +324,9 @@ where
 fn materialize_geometry<O, PP, U, D>(
     input: &ValidatedScene,
     mut selection: SceneGeometryPlanStorage<O, D>,
-    evidence_dimension: usize,
     execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
 ) -> Result<
-    Option<(
-        StoreBuiltOutput<SelectedSceneChanges>,
-        evidence::SelectionEvidenceDraft,
-    )>,
+    Option<StoreBuiltOutput<(SelectedSceneChanges, evidence::SelectionEvidenceDraft)>>,
     SceneEditRejection<D>,
 >
 where
@@ -347,35 +344,26 @@ where
         return Ok(None);
     }
     let before_retention = execution.consumed_work()?;
-    let changes = execution.with_output_storage(|storage| {
-        super::graph::construct_selected_edit(storage, &mut pending)
-    })?;
-    let reconstruction_work_items = execution.consumed_work()? - before_retention;
-    let plan = pending.geometry;
-    let facts = evidence::SelectionFacts::from_changes(
-        input.as_node_scene(),
-        &plan,
-        changes.as_ref(),
-        reconstruction_work_items,
-    )
-    .ok_or_else(SceneEditRejection::construction_invariant)?;
-    let remaps = if plan.remap_counts().0 == 0 {
-        None
-    } else {
-        Some(evidence::build_selection_remaps(
-            execution,
-            &plan,
-            evidence_dimension,
-        )?)
-    };
-    let evidence = evidence::SelectionEvidenceDraft {
-        input_generation: input.generation(),
-        facts,
-        remaps,
-    };
-    // The plan and its captured selection are local to materialization. The caller can now
-    // swap rows on the mutable Scene without a live source loan or temporary selection owner.
-    Ok(Some((changes, evidence)))
+    execution
+        .with_output_storage(|storage| {
+            let changes = super::graph::construct_selected_edit(storage, &mut pending)?;
+            let reconstruction_work_items = storage.execution().consumed_work()? - before_retention;
+            let facts = evidence::SelectionFacts::from_changes(
+                input.as_node_scene(),
+                &pending.geometry,
+                &changes,
+                reconstruction_work_items,
+            )
+            .ok_or_else(SceneEditRejection::construction_invariant)?;
+            let remaps = evidence::build_selection_remaps(storage, &mut pending.geometry)?;
+            let evidence = evidence::SelectionEvidenceDraft {
+                input_generation: input.generation(),
+                facts,
+                remaps,
+            };
+            Ok((changes, evidence))
+        })
+        .map(Some)
 }
 
 impl<D> From<StoreWorkError<D>> for SceneEditRejection<D> {
@@ -517,7 +505,7 @@ mod tests {
         assert_eq!(allocation.count_total, 0);
         let first_address = &first_scene as *const ValidatedScene;
         let second_address = &second_scene as *const ValidatedScene;
-        let (mut transaction, _, _) = super::super::tests::direct_scene_edit_operation(
+        let (mut transaction, _) = super::super::tests::direct_scene_edit_operation(
             &mut first_scene,
             baozi_operation::OperationControl::default(),
         );

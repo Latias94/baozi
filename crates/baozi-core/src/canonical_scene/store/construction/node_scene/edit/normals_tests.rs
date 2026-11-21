@@ -308,7 +308,7 @@ fn retain_controlled_space(
     before_build: impl FnOnce(),
 ) -> RetainedEdit {
     use crate::canonical_scene::store::construction::final_progress;
-    let (mut operation, _, _) = direct_scene_edit_operation(input, control);
+    let (mut operation, _) = direct_scene_edit_operation(input, control);
     before_build();
     let built = operation.build_space(
         conversion.target(),

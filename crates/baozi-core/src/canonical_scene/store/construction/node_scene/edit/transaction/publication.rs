@@ -16,22 +16,21 @@ use pending::{EditChanges, PendingGeometryEdit};
 use std::{convert::Infallible, fmt::Debug};
 
 use super::evidence::{
-    SelectionEvidenceDraft, SelectionFacts, SelectionRemaps, SpaceConversionEvidenceDraft,
-    TopologyRemapRow,
+    SelectionEvidenceDraft, SelectionFacts, SpaceConversionEvidenceDraft, TopologyRemapRow,
 };
 use super::{
     GeometryFieldEffects, SceneEditRejection, SceneEditTransaction, SceneGeometryPlanStorage,
     SceneSpaceEditCandidate, materialize_geometry,
 };
 use crate::identity::{
-    PrimitiveId, ReservedSceneGeneration, SceneEntityKind, SceneGenerationError, SceneGenerationId,
-    SceneLookupError,
+    LogicalMeshId, PrimitiveId, ReservedSceneGeneration, SceneEntityKind, SceneGenerationError,
+    SceneGenerationId, SceneLookupError,
 };
 use crate::scene_space::SceneSpaceField;
 use crate::space_conversion::TargetSpace;
 use crate::{PrimitiveRef, ValidatedScene};
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreFinished, DirectStoreOperation, StoreBuiltOutput, StoreOutputOrigin,
+    DirectStoreFinished, DirectStoreOperation, StoreOutputOrigin,
 };
 use baozi_operation::{
     ControlCause, FinalProgress, OperationOwner, ProgressPhase, ProgressUnit, StoreCompletionError,
@@ -51,22 +50,15 @@ where
     pub fn edit_geometry(
         self,
         selection: SceneGeometryPlanStorage<O, D>,
-        evidence_dimension: usize,
         progress: FinalProgress<PP, U>,
     ) -> Result<SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>, StoreCompletionError<D>>
     {
-        self.edit_geometry_with_generation_source(
-            selection,
-            evidence_dimension,
-            progress,
-            SceneGenerationId::reserve,
-        )
+        self.edit_geometry_with_generation_source(selection, progress, SceneGenerationId::reserve)
     }
 
     fn edit_geometry_with_generation_source(
         self,
         selection: SceneGeometryPlanStorage<O, D>,
-        evidence_dimension: usize,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
     ) -> Result<SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>, StoreCompletionError<D>>
@@ -76,23 +68,20 @@ where
             mut operation,
         } = self;
         let applied = operation.with_output_execution(move |execution| {
-            let Some((changes, evidence)) =
-                materialize_geometry(&*input, selection, evidence_dimension, execution)?
-            else {
+            let Some(output) = materialize_geometry(&*input, selection, execution)? else {
                 return Ok(None);
             };
             execution.checkpoint()?;
-            let mut pending = PendingGeometryEdit::new(input, changes);
+            let mut pending = PendingGeometryEdit::new(input, output);
             pending.apply(execution)?;
-            Ok::<_, SceneEditRejection<D>>(Some((execution.origin(), pending, evidence)))
+            Ok::<_, SceneEditRejection<D>>(Some((execution.origin(), pending)))
         });
         let rejection = match applied {
-            Ok(Some((origin, pending, evidence))) => {
+            Ok(Some((origin, pending))) => {
                 return Self::finish_applied_edit(
                     operation,
                     origin,
                     pending,
-                    evidence,
                     progress,
                     reserve,
                     handoff_selection_evidence,
@@ -128,12 +117,8 @@ where
             input,
             mut operation,
         } = self;
-        let SceneSpaceEditCandidate {
-            changes,
-            origin,
-            evidence,
-        } = candidate;
-        let mut pending = PendingGeometryEdit::new(input, changes);
+        let SceneSpaceEditCandidate { output, origin } = candidate;
+        let mut pending = PendingGeometryEdit::new(input, output);
         if pending.has_geometry_changes()
             && operation.owns_output_origin(&origin)
             && let Err(cause) =
@@ -150,7 +135,6 @@ where
             operation,
             origin,
             pending,
-            evidence,
             progress,
             reserve,
             handoff_space_evidence,
@@ -160,21 +144,17 @@ where
     fn finish_applied_edit<Changes: EditChanges, Draft, Evidence>(
         operation: DirectStoreOperation<O, PP, U, D>,
         origin: StoreOutputOrigin,
-        pending: PendingGeometryEdit<'_, Changes>,
-        evidence: Draft,
+        pending: PendingGeometryEdit<'_, Changes, Draft>,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
         handoff: impl FnOnce(Draft, SceneGenerationId) -> Evidence,
     ) -> Result<SceneEditDirectCompletion<D, Evidence>, StoreCompletionError<D>> {
-        let finished =
-            operation.finish_output(Some((origin, (pending, evidence))), None, progress, || {
-                reserve().map_err(|_| SceneEditGenerationRejection.stable_code())
-            })?;
-        let evidence = finished.output.map(|((pending, evidence), generation)| {
+        let finished = operation.finish_output(Some((origin, pending)), None, progress, || {
+            reserve().map_err(|_| SceneEditGenerationRejection.stable_code())
+        })?;
+        let evidence = finished.output.map(|(pending, generation)| {
             let generation = generation.into_id();
-            let evidence = handoff(evidence, generation);
-            pending.commit(generation);
-            evidence
+            handoff(pending.commit(generation), generation)
         });
         Ok(SceneEditDirectCompletion {
             evidence,
@@ -282,10 +262,7 @@ fn handoff_selection_evidence(
     generation: SceneGenerationId,
 ) -> SceneGeometrySelectionEvidence {
     SceneGeometrySelectionEvidence {
-        remaps: evidence
-            .remaps
-            .map(StoreBuiltOutput::into_inner)
-            .unwrap_or_default(),
+        remaps: evidence.remaps,
         input_generation: evidence.input_generation,
         output_generation: generation,
         facts: evidence.facts,
@@ -308,7 +285,7 @@ fn handoff_space_evidence(
 
 /// Actual field counts and topology correspondence owned after completion.
 pub struct SceneGeometrySelectionEvidence {
-    remaps: SelectionRemaps,
+    remaps: Vec<TopologyRemapRow>,
     input_generation: SceneGenerationId,
     output_generation: SceneGenerationId,
     facts: SelectionFacts,
@@ -354,28 +331,26 @@ impl SceneGeometrySelectionEvidence {
         scene.primitive(input.rebind(self.output_generation))
     }
     pub fn remaps(&self) -> impl ExactSizeIterator<Item = SceneGeometryTopologyEvidence<'_>> {
-        self.remaps
-            .rows
-            .iter()
-            .map(|row| SceneGeometryTopologyEvidence {
-                row,
-                output_generation: self.output_generation,
-                corners: &self.remaps.corners[row.corner_range.clone()],
-                faces: &self.remaps.faces[row.face_range.clone()],
-            })
+        self.remaps.iter().map(|row| SceneGeometryTopologyEvidence {
+            row,
+            input_generation: self.input_generation,
+            output_generation: self.output_generation,
+        })
     }
 }
 
 #[derive(Clone, Copy)]
 pub struct SceneGeometryTopologyEvidence<'a> {
     row: &'a TopologyRemapRow,
+    input_generation: SceneGenerationId,
     output_generation: SceneGenerationId,
-    corners: &'a [u32],
-    faces: &'a [u32],
 }
 impl<'a> SceneGeometryTopologyEvidence<'a> {
     pub fn input_target(self) -> PrimitiveId {
-        self.row.input_target
+        PrimitiveId::new(
+            LogicalMeshId::new(self.input_generation, self.row.logical_mesh_index),
+            self.row.primitive_index,
+        )
     }
     pub fn output_target(self) -> PrimitiveId {
         self.input_target().rebind(self.output_generation)
@@ -390,9 +365,9 @@ impl<'a> SceneGeometryTopologyEvidence<'a> {
         self.row.preserves_source_fields
     }
     pub fn corner_origins(self) -> &'a [u32] {
-        self.corners
+        self.row.triangles.as_flattened()
     }
     pub fn face_offsets(self) -> &'a [u32] {
-        self.faces
+        &self.row.face_offsets
     }
 }

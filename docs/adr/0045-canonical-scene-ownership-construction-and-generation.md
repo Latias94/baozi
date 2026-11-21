@@ -265,10 +265,11 @@ and storage. There is no separate transaction-starting constructor. `with_action
 action execution capability; neither short borrow escapes that callback. It exposes no raw
 operation or mutable transaction.
 
-`edit_geometry(selection, evidence_dimension, progress)` consumes the captured selection and the
+`edit_geometry(selection, progress)` consumes the captured selection and the
 transaction. It checks the heap selection's original scratch reservation before reading its rows.
-One output execution builds the changed tables, writes any topology remaps, releases selection
-scratch and applies reversible swaps under the original operation. Empty or unchanged selections
+One output execution builds the changed tables, moves used topology origins into the report rows,
+releases selection scratch and applies reversible swaps under the original operation. The tables
+and report rows share the original pending output reservation. Empty or unchanged selections
 complete without output. These operations use the Scene stored in the transaction.
 `build_space(target, source_assumptions, length_rounding)` resolves from that same stored source
 inside its output region before collection traversal, preflight and construction. Its resolved value remains

@@ -15,11 +15,13 @@ pub use options::{
 };
 pub use report::{GeometryFieldEffects, GeometryPreparationReport};
 
+#[cfg(test)]
+use crate::PostProcessDimension;
 use crate::operation::runtime::{REJECTION_CODE, final_progress};
 use crate::scene_edit::{EditFailure, EditTerminal, finish_edit, finish_no_output};
 use crate::{
-    PostProcessCause, PostProcessControl, PostProcessDimension, PostProcessOperation,
-    PostProcessReport, PostProcessResourceEvidence, PostProcessRunError,
+    PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessReport,
+    PostProcessResourceEvidence, PostProcessRunError,
 };
 use baozi_core::__scene_integration::integration::SceneGeometrySelectionEvidence;
 use baozi_core::{PrimitiveId, TopologyKind, ValidatedScene};
@@ -272,11 +274,7 @@ fn execute_prepared(
     };
     #[cfg(test)]
     cleanup_tests::record(cleanup_tests::Event::BuildStarted);
-    let completed = transaction.edit_geometry(
-        prepared.changed,
-        PostProcessDimension::OutcomeEvidence as usize,
-        final_progress(),
-    );
+    let completed = transaction.edit_geometry(prepared.changed, final_progress());
     finish_edit(completed, None, invocation_error)
 }
 

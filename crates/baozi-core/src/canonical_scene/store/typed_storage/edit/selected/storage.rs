@@ -24,8 +24,8 @@ use baozi_operation::{
 /// ) where O: OperationOwner, PP: ProgressPhase, U: ProgressUnit,
 ///     D: Copy + std::fmt::Debug + Send + Sync + 'static,
 /// {
-///     let _ = first.edit_geometry(selection, 0, progress);
-///     let _ = second.edit_geometry(selection, 0, progress);
+///     let _ = first.edit_geometry(selection, progress);
+///     let _ = second.edit_geometry(selection, progress);
 /// }
 /// ```
 pub struct SceneGeometryPlanStorage<O: OperationOwner, D: Copy>(SelectionRows<O, D>);

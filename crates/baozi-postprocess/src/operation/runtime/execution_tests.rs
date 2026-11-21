@@ -894,7 +894,6 @@ fn zero_live_storage_plan() -> RuntimePlan {
                 PostProcessDimension::Work,
                 PostProcessDimension::ScratchBytes,
                 PostProcessDimension::SceneOutput,
-                PostProcessDimension::OutcomeEvidence,
             ]
             .map(|dimension| {
                 let policy = if dimension == PostProcessDimension::Work {

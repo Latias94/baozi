@@ -64,7 +64,6 @@ pub(in crate::canonical_scene::store) enum TestDimension {
     ScratchBytes,
     SceneOutput,
     Work,
-    OutcomeEvidence,
 }
 
 #[cfg(test)]

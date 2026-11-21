@@ -468,6 +468,23 @@ fn changed_selection_preserves_generated_backing_and_drops_temporary_scratch_bef
         assert_eq!(remap.input_target(), input_target);
         assert_eq!(remap.source_corner_origins(), trace.corner_origins);
         assert_eq!(remap.source_face_triangle_offsets(), &[0, 2]);
+        for (name, address) in [
+            ("triangles", remap.source_corner_origins().as_ptr() as usize),
+            (
+                "face_offsets",
+                remap.source_face_triangle_offsets().as_ptr() as usize,
+            ),
+        ] {
+            let captured = trace
+                .buffers
+                .iter()
+                .find(|buffer| buffer.name == name)
+                .unwrap();
+            assert_eq!(
+                address, captured.address,
+                "{name} retains its captured backing"
+            );
+        }
     })
     .join()
     .unwrap();
