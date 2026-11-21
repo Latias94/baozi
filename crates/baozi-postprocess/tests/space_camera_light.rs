@@ -6,19 +6,19 @@ use baozi_core::{
 };
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
-    AnimationExtrapolation, AnimationInterpolation, AnimationTargetAuthoring, AnimationTimeDomain,
-    AppearanceAuthoringBatch, AttributeDomain, AttributeSemantic, AuthoredTransform,
-    AuthoringRange, Axis, CameraLocalId, CameraProjection, Color, ContentDigest,
-    DeformationAuthoringBatch, FormatId, FrontFaceWinding, GeometryAttributeAuthoring,
-    GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
-    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, Handedness, LightDefinition, LightKind,
-    LightLocalId, LocalAxes, LogicalMeshLocalId, LogicalMorphAuthoring,
-    MeshInstanceDeformationAuthoring, MetadataAuthoringBatch, NodeAuthoringBatch,
-    NodeAuthoringNode, NodeLocalId, NodeParent, ObservedResourceAuthoring, Presence,
-    PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner, Quat, ResourceIdentity,
-    ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace, SessionOpaqueReason,
-    SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
-    SourceOriginAuthoring, SpatialAuthoringBatch, Vec3,
+    AnimationCurveAuthoring, AnimationCurveKind, AnimationExtrapolation, AnimationInterpolation,
+    AnimationTargetAuthoring, AnimationTimeDomain, AppearanceAuthoringBatch, AttributeDomain,
+    AttributeSemantic, AuthoredTransform, AuthoringRange, Axis, CameraLocalId, CameraProjection,
+    Color, ContentDigest, DeformationAuthoringBatch, FormatId, FrontFaceWinding,
+    GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
+    GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
+    Handedness, LightDefinition, LightKind, LightLocalId, LocalAxes, LogicalMeshLocalId,
+    LogicalMorphAuthoring, MeshInstanceDeformationAuthoring, MetadataAuthoringBatch,
+    NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, ObservedResourceAuthoring,
+    Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner, Quat,
+    ResourceIdentity, ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace,
+    SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind,
+    SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch, Vec3,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -236,16 +236,21 @@ impl Format for CameraLightImporter {
             Presence::Absent,
             Presence::Absent,
         )];
-        let channels = [AnimationChannelAuthoring::new(
+        let time_tracks: [&[f64]; 1] = [&[0.0, 1.0]];
+        let curves = [AnimationCurveAuthoring::new(
             0,
-            AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+            AnimationCurveKind::Translation,
             AnimationInterpolation::Linear,
-            AnimationExtrapolation::Constant,
-            AnimationExtrapolation::Repeat,
-            &[0.0, 1.0],
             &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
             Presence::Absent,
             Presence::Absent,
+        )];
+        let channels = [AnimationChannelAuthoring::new(
+            0,
+            AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+            0,
+            AnimationExtrapolation::Constant,
+            AnimationExtrapolation::Repeat,
         )];
         let clips = [AnimationClipAuthoring::new(
             0,
@@ -284,7 +289,7 @@ impl Format for CameraLightImporter {
                 &primitive_deformation,
                 &instance_deformation,
             ),
-            AnimationAuthoringBatch::new(&clips, &channels),
+            AnimationAuthoringBatch::new(&clips, &channels, &curves, &time_tracks),
             ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty())
                 .with_source_origins(&origins),
         ))
