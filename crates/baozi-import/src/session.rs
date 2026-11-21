@@ -166,9 +166,11 @@ fn run_import_session<'io, 'input>(
     };
     let terminal = finish_scene(finish).map_err(ImportRunError::finalization)?;
     match staging {
-        ImportSessionStaging::Success { format, resources } => {
-            finish_success(terminal, format, resources, report)
-        }
+        ImportSessionStaging::Success {
+            format,
+            observation,
+            resources,
+        } => finish_success(terminal, format, observation, resources, report),
         ImportSessionStaging::Failure {
             selected_format,
             cause,
@@ -205,6 +207,7 @@ struct ImportSessionData<'plan> {
 enum ImportSessionStaging {
     Success {
         format: Arc<crate::FormatDescriptor>,
+        observation: usize,
         resources: PendingImportResources,
     },
     Failure {
@@ -255,15 +258,16 @@ impl<'a, 'session> ImportSession<'a, 'session> {
     fn execute(
         &mut self,
         input: PrimaryInput<'a, '_>,
-    ) -> Result<&'a Arc<crate::FormatDescriptor>, ImportCause> {
+    ) -> Result<(&'a Arc<crate::FormatDescriptor>, usize), ImportCause> {
         let primary = match input {
             PrimaryInput::Asset(io) => self.bind_primary(io)?,
             PrimaryInput::Borrowed(bytes) => self.bind_primary_bytes(bytes)?,
         };
-        let entry = self.select_format(primary.bytes())?;
+        let selection::DetectedEntry { entry, observation } =
+            self.select_format(primary.bytes())?;
         self.data.selected = Some(entry.descriptor());
         self.parse_selected(&primary, &entry)?;
-        Ok(entry.descriptor())
+        Ok((entry.descriptor(), observation))
     }
 
     fn bind_primary(
@@ -374,7 +378,7 @@ impl<'a, 'session> ImportSession<'a, 'session> {
         Ok(BoundPrimary::Borrowed(bytes))
     }
 
-    fn select_format(&mut self, bytes: &[u8]) -> Result<RegistryEntry<'a>, ImportCause> {
+    fn select_format(&mut self, bytes: &[u8]) -> Result<selection::DetectedEntry<'a>, ImportCause> {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("baozi.detect").entered();
 
@@ -520,9 +524,9 @@ impl<'a, 'session> ImportSession<'a, 'session> {
 impl ImportSessionData<'_> {
     fn stage_execution(
         &mut self,
-        execution: Result<&Arc<crate::FormatDescriptor>, ImportCause>,
+        execution: Result<(&Arc<crate::FormatDescriptor>, usize), ImportCause>,
     ) -> ImportSessionStaging {
-        let result = execution.and_then(|format| {
+        let result = execution.and_then(|(format, observation)| {
             let resources = self
                 .resource_graph
                 .get_mut()
@@ -530,6 +534,7 @@ impl ImportSessionData<'_> {
                 .map_err(|cause| ImportCause::Scope(ScopeAbort::new(cause.into_scope_cause())))?;
             Ok(ImportSessionStaging::Success {
                 format: Arc::clone(format),
+                observation,
                 resources,
             })
         });
@@ -584,6 +589,7 @@ impl ImportSessionData<'_> {
 fn finish_success(
     terminal: ImportStoreTerminalOutcome,
     format: Arc<crate::FormatDescriptor>,
+    observation: usize,
     resources: PendingImportResources,
     staging: TerminalReportEvidence,
 ) -> ImportResult<ImportReport> {
@@ -602,7 +608,10 @@ fn finish_success(
             Ok(ImportReport::from_parts(ImportReportParts {
                 scene,
                 format,
-                detection,
+                selected_detection: detection
+                    .into_iter()
+                    .nth(observation)
+                    .expect("the selector recorded the accepted detector outcome"),
                 diagnostics,
                 diagnostic_summary,
                 optional_dependency_evidence,

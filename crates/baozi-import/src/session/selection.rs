@@ -3,8 +3,6 @@
 use std::cell::RefCell;
 use std::ops::Range;
 
-use baozi_core::FormatId;
-
 use crate::config::FormatSelection;
 use crate::detection::DetectionScope;
 use crate::error::{DetectionFailure, ImportCause, ScopeAbort, ScopeAbortCause};
@@ -23,7 +21,7 @@ pub(super) fn select<'plan>(
     data: &mut ImportSessionData<'plan>,
     bytes: &[u8],
     store: &mut ImportStoreSessionOwner,
-) -> Result<RegistryEntry<'plan>, ImportCause> {
+) -> Result<DetectedEntry<'plan>, ImportCause> {
     let probe_len = usize::try_from(request.config().detection_options().max_probe_bytes())
         .unwrap_or(usize::MAX)
         .min(bytes.len());
@@ -38,6 +36,17 @@ pub(super) fn select<'plan>(
     .run()
 }
 
+pub(super) struct DetectedEntry<'plan> {
+    pub entry: RegistryEntry<'plan>,
+    pub observation: usize,
+}
+
+struct CohortMatch<'plan> {
+    selected: DetectedEntry<'plan>,
+    confidence: ReadConfidence,
+    count: usize,
+}
+
 struct Selection<'a, 'plan> {
     request: &'plan ImportPlan,
     hint: ReadHint<'a>,
@@ -48,15 +57,17 @@ struct Selection<'a, 'plan> {
 }
 
 impl<'plan> Selection<'_, 'plan> {
-    fn run(&mut self) -> Result<RegistryEntry<'plan>, ImportCause> {
+    fn run(&mut self) -> Result<DetectedEntry<'plan>, ImportCause> {
         let request = self.request;
         let preferred = match request.config().format_selection() {
             FormatSelection::Forced(id) => {
                 let entry = request.entry(id).ok_or(ImportCause::UnsupportedFormat)?;
                 self.reserve(1)?;
-                self.detect(&entry, Some(1))?;
-                return match self.evidence[0].outcome() {
-                    DetectionOutcome::Match(_) | DetectionOutcome::Inconclusive(_) => Ok(entry),
+                let observation = self.detect(&entry, Some(1))?;
+                return match self.evidence[observation].outcome() {
+                    DetectionOutcome::Match(_) | DetectionOutcome::Inconclusive(_) => {
+                        Ok(DetectedEntry { entry, observation })
+                    }
                     DetectionOutcome::NoMatch => Err(ImportCause::Detection(
                         DetectionFailure::ForcedFormatContradiction { format: id.clone() },
                     )),
@@ -68,60 +79,89 @@ impl<'plan> Selection<'_, 'plan> {
             FormatSelection::Preferred(id) => Some(id),
             FormatSelection::Automatic => None,
         };
-        let preferred_index = if let Some(entry) = preferred.and_then(|id| request.entry(id)) {
-            self.reserve(1)?;
-            self.detect(&entry, None)?;
-            if self.strongest(0..1).is_some_and(is_confirmation) {
-                return Ok(entry);
-            }
-            Some(entry.index())
-        } else {
-            None
-        };
+        let (preferred_index, preferred_match) =
+            if let Some(entry) = preferred.and_then(|id| request.entry(id)) {
+                self.reserve(1)?;
+                let observation = self.detect(&entry, None)?;
+                let index = entry.index();
+                let selected = match self.evidence[observation].outcome() {
+                    DetectionOutcome::Match(confidence) if is_confirmation(*confidence) => {
+                        return Ok(DetectedEntry { entry, observation });
+                    }
+                    DetectionOutcome::Match(_) => Some(DetectedEntry { entry, observation }),
+                    _ => None,
+                };
+                (Some(index), selected)
+            } else {
+                (None, None)
+            };
 
         let registry = request.snapshot();
         let extension_candidates = registry
             .extension_candidates(self.hint.extension())
             .filter(|&index| Some(index) != preferred_index);
         let extension_count = extension_candidates.clone().count();
-        let extension_range =
+        let extension_start = self.evidence.len();
+        let extension_match =
             self.detect_candidates(extension_candidates.clone(), extension_count)?;
-        if let Some(strongest) = self.strongest(extension_range.clone())
-            && is_confirmation(strongest)
-        {
-            let mut matches = self.evidence[extension_range.clone()]
-                .iter()
-                .filter(|evidence| is_match(evidence, strongest));
-            let first = matches.next().expect("a strongest outcome exists");
-            let count = 1 + matches.count();
-            if count == 1 {
-                return Ok(self.entry(first.format()));
+        let extension_range = extension_start..self.evidence.len();
+        let extension_match = match extension_match {
+            Some(best) if is_confirmation(best.confidence) => {
+                return self.resolve_cohort(best, extension_range);
             }
-            return self.ambiguous(extension_range, strongest);
-        }
+            other => other,
+        };
 
+        let content_start = self.evidence.len();
         let mut detected_extensions = extension_candidates.peekable();
         let content_candidates = (0..registry.len()).filter(|&index| {
             Some(index) != preferred_index && detected_extensions.next_if_eq(&index).is_none()
         });
         let content_count =
             registry.len() - extension_count - usize::from(preferred_index.is_some());
-        self.detect_candidates(content_candidates, content_count)?;
-        self.choose_content_match(preferred_index, extension_range)
+        if let Some(best) = self.detect_candidates(content_candidates, content_count)?
+            && is_confirmation(best.confidence)
+        {
+            return self.resolve_cohort(best, content_start..self.evidence.len());
+        }
+
+        // The hints that did not confirm and any remaining content matches are all Maybe.
+        if let Some(preferred) = preferred_match {
+            return Ok(preferred);
+        }
+        if let Some(best) = extension_match {
+            return self.resolve_cohort(best, extension_range);
+        }
+        Err(self.no_selection_cause())
     }
 
     fn detect_candidates(
         &mut self,
         candidates: impl Iterator<Item = usize>,
         count: usize,
-    ) -> Result<Range<usize>, ImportCause> {
+    ) -> Result<Option<CohortMatch<'plan>>, ImportCause> {
         let registry = self.request.snapshot();
-        let start = self.evidence.len();
+        let mut best: Option<CohortMatch<'plan>> = None;
         self.reserve(count)?;
         for index in candidates {
-            self.detect(&registry.entry_at(index), None)?;
+            let entry = registry.entry_at(index);
+            let observation = self.detect(&entry, None)?;
+            let DetectionOutcome::Match(confidence) = *self.evidence[observation].outcome() else {
+                continue;
+            };
+            match &mut best {
+                Some(best) if best.confidence > confidence => {}
+                Some(best) if best.confidence == confidence => best.count += 1,
+                _ => {
+                    best = Some(CohortMatch {
+                        selected: DetectedEntry { entry, observation },
+                        confidence,
+                        count: 1,
+                    });
+                }
+            }
         }
-        Ok(start..self.evidence.len())
+        Ok(best)
     }
 
     fn reserve(&mut self, additional: usize) -> Result<(), ImportCause> {
@@ -138,7 +178,12 @@ impl<'plan> Selection<'_, 'plan> {
             .map_err(scope_cause)
     }
 
-    fn detect(&mut self, entry: &RegistryEntry<'_>, total: Option<u64>) -> Result<(), ImportCause> {
+    fn detect(
+        &mut self,
+        entry: &RegistryEntry<'_>,
+        total: Option<u64>,
+    ) -> Result<usize, ImportCause> {
+        let observation = self.evidence.len();
         let outcome = self.store.with_root_execution(|exec| {
             let mut scope = DetectionScope::new(exec, self.terminal);
             let outcome = entry.detect(&self.probe, &self.hint, &mut scope);
@@ -169,64 +214,20 @@ impl<'plan> Selection<'_, 'plan> {
                 total,
             )
             .map_err(store_cause)
-        })
+        })?;
+        Ok(observation)
     }
 
-    fn strongest(&self, range: Range<usize>) -> Option<ReadConfidence> {
-        self.evidence[range]
-            .iter()
-            .filter_map(|evidence| match evidence.outcome() {
-                DetectionOutcome::Match(confidence) => Some(*confidence),
-                _ => None,
-            })
-            .max()
-    }
-
-    fn entry(&self, id: &FormatId) -> RegistryEntry<'plan> {
-        self.request
-            .entry(id)
-            .expect("detector evidence belongs to the original frozen registry")
-    }
-
-    fn choose_content_match(
+    fn resolve_cohort(
         &mut self,
-        preferred_index: Option<usize>,
-        extension_range: Range<usize>,
-    ) -> Result<RegistryEntry<'plan>, ImportCause> {
-        let Some(strongest) = self.strongest(0..self.evidence.len()) else {
-            return Err(self.no_selection_cause());
-        };
-        let candidates = || {
-            self.evidence
-                .iter()
-                .filter(|evidence| is_match(evidence, strongest))
-        };
-        let count = candidates().count();
-        let unique_unhinted_allowed = is_confirmation(strongest);
-        if count == 1 && unique_unhinted_allowed {
-            return Ok(self.entry(candidates().next().expect("one matching detector").format()));
-        }
-        if let Some(index) = preferred_index
-            && is_match(&self.evidence[0], strongest)
-        {
-            return Ok(self.request.snapshot().entry_at(index));
-        }
-        let mut extension_matches = self.evidence[extension_range.clone()]
-            .iter()
-            .filter(|evidence| is_match(evidence, strongest));
-        if let Some(evidence) = extension_matches.next() {
-            if extension_matches.next().is_none() {
-                return Ok(self.entry(evidence.format()));
-            }
-        } else if !unique_unhinted_allowed {
-            return Err(self.no_selection_cause());
-        }
-        let ambiguous_range = if unique_unhinted_allowed {
-            0..self.evidence.len()
+        best: CohortMatch<'plan>,
+        range: Range<usize>,
+    ) -> Result<DetectedEntry<'plan>, ImportCause> {
+        if best.count > 1 {
+            self.ambiguous(range, best.confidence, best.count)
         } else {
-            extension_range
-        };
-        self.ambiguous(ambiguous_range, strongest)
+            Ok(best.selected)
+        }
     }
 
     fn no_selection_cause(&self) -> ImportCause {
@@ -257,9 +258,9 @@ impl<'plan> Selection<'_, 'plan> {
         &mut self,
         range: Range<usize>,
         strongest: ReadConfidence,
-    ) -> Result<RegistryEntry<'plan>, ImportCause> {
+        count: usize,
+    ) -> Result<DetectedEntry<'plan>, ImportCause> {
         let eligible = |evidence: &&DetectionEvidence| is_match(evidence, strongest);
-        let count = self.evidence[range.clone()].iter().filter(eligible).count();
         let mut format_ids = AccountedVec::new();
         self.store
             .with_root_execution(|exec| {

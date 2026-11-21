@@ -230,7 +230,7 @@ pub struct ImportEvidence {
 pub(crate) struct ImportReportParts {
     pub scene: ValidatedScene,
     pub format: Arc<FormatDescriptor>,
-    pub detection: AccountedVec<DetectionEvidence>,
+    pub selected_detection: DetectionEvidence,
     pub diagnostics: RetainedDiagnostics,
     pub diagnostic_summary: DiagnosticSummary,
     pub optional_dependency_evidence: AccountedVec<OptionalDependencyEvidence>,
@@ -244,17 +244,12 @@ pub(crate) struct ImportReportParts {
 impl ImportReport {
     pub(crate) fn from_parts(parts: ImportReportParts) -> Self {
         let scene_generation = parts.scene.generation();
-        let selected_detection = parts
-            .detection
-            .into_iter()
-            .find(|evidence| evidence.format() == parts.format.id())
-            .expect("a successful selected format has a detector outcome");
         Self {
             scene: parts.scene,
             evidence: ImportEvidence {
                 scene_generation,
                 format: parts.format,
-                selected_detection,
+                selected_detection: parts.selected_detection,
                 diagnostics: parts.diagnostics.into_diagnostics(),
                 diagnostic_summary: parts.diagnostic_summary,
                 optional_dependency_evidence: parts.optional_dependency_evidence.into_vec(),
