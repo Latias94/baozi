@@ -233,7 +233,6 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
         panic!("one changed row retains its field groups")
     };
     assert_eq!(*row, 0);
-    assert_eq!(fields.attribute_count(&source.primitives()[0]), 2);
     assert!(fields.primary.is_some());
     assert!(fields.secondary.is_none());
     assert!(fields.topology.is_none());
@@ -242,6 +241,7 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
     let retained = fixtures::apply_geometry_changes(source.data, retained);
     let source = source_facts;
     let output = &retained;
+    assert_eq!(output.primitives()[0].attributes().len(), 2);
     // Retention writes the Normal payload and descriptor.
     assert_eq!(
         work,
@@ -1589,7 +1589,7 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         &mut Control::default(),
     )
     .unwrap();
-    let output_fields: Vec<_> = (0..plan.mapping(0).source_count as u32)
+    let output_fields: Vec<_> = (0..source.primitives()[0].attributes().len() as u32)
         .map(|local| plan.output_attribute(0, local))
         .collect();
     let source_facts = fixtures::geometry_facts(&source);

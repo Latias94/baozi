@@ -668,11 +668,15 @@ fn assert_converted(scene: &ValidatedScene) {
 fn shared_definitions_convert_frames_and_distances_without_changing_placements_or_photometry() {
     let (mut input, evidence) = import_fixture(Fixture::Valid).into_parts();
     let generation = input.generation();
+    let attribute_count = input.attribute_count();
+    let topologies = input.topologies();
     let report =
         convert_scene_space(&mut input, options(0.5), PostProcessControl::default()).unwrap();
     let scene = input;
     assert_converted(&scene);
     assert_ne!(scene.generation(), generation);
+    assert_eq!(scene.attribute_count(), attribute_count);
+    assert_eq!(scene.topologies(), topologies);
     assert!(report.matches_scene(&scene));
     assert!(!evidence.matches_scene(&scene));
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);

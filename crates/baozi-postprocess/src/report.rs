@@ -73,7 +73,6 @@ pub enum PostProcessRunDisposition {
 #[derive(Debug)]
 pub struct PostProcessReport {
     operation: PostProcessOperation,
-    output_generation: SceneGenerationId,
     resources: PostProcessResourceEvidence,
     result: PostProcessOutcome,
 }
@@ -90,34 +89,15 @@ pub enum PostProcessOutcome {
 }
 
 impl PostProcessReport {
-    pub(crate) fn geometry(
+    pub(crate) const fn new(
         operation: PostProcessOperation,
-        output_generation: SceneGenerationId,
         resources: PostProcessResourceEvidence,
-        effects: Option<GeometryPreparationReport>,
+        result: PostProcessOutcome,
     ) -> Self {
         Self {
             operation,
-            output_generation,
             resources,
-            result: effects.map_or(PostProcessOutcome::Unchanged, PostProcessOutcome::Geometry),
-        }
-    }
-
-    pub(crate) fn space_conversion(
-        operation: PostProcessOperation,
-        output_generation: SceneGenerationId,
-        resources: PostProcessResourceEvidence,
-        effects: Option<SpaceConversionReport>,
-    ) -> Self {
-        Self {
-            operation,
-            output_generation,
-            resources,
-            result: effects.map_or(
-                PostProcessOutcome::Unchanged,
-                PostProcessOutcome::SpaceConversion,
-            ),
+            result,
         }
     }
 
@@ -146,12 +126,16 @@ impl PostProcessReport {
 
     /// Returns the generation of the caller's Scene after the successful operation.
     pub const fn output_generation(&self) -> SceneGenerationId {
-        self.output_generation
+        match &self.result {
+            PostProcessOutcome::Unchanged => self.input_generation(),
+            PostProcessOutcome::Geometry(geometry) => geometry.evidence.output_generation(),
+            PostProcessOutcome::SpaceConversion(space) => space.output_generation(),
+        }
     }
 
     /// Returns whether the report is generation-bound to the provided Scene.
     pub fn matches_scene(&self, scene: &ValidatedScene) -> bool {
-        self.output_generation == scene.generation()
+        self.output_generation() == scene.generation()
     }
 
     /// Returns bounded resource evidence without exposing ledger keys or phases.

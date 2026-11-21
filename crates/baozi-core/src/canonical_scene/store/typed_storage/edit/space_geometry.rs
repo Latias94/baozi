@@ -153,16 +153,13 @@ impl<'a> GeometrySpacePlan<'a> {
         D: Copy + Debug + Send + Sync + 'static,
     {
         let source = self.source.primitives();
-        let mut stats = source.stats();
+        let stats = source.stats();
         let Some(capacity) = self.row_capacity else {
             if self.changed_primitives == 0 {
                 return Ok(GeometryChanges::Unchanged);
             }
             for (row, primitive) in source.iter().enumerate() {
                 if let Some(fields) = self.retain_if_changed(row, primitive, storage)? {
-                    stats = stats
-                        .with_changed(primitive, &fields)
-                        .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
                     return Ok(GeometryChanges::Single { row, fields, stats });
                 }
             }
@@ -177,9 +174,6 @@ impl<'a> GeometrySpacePlan<'a> {
                     for (row, primitive) in source.iter().enumerate() {
                         let changed = self
                             .retain_if_changed(row, primitive, storage)?
-                            .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-                        stats = stats
-                            .with_changed(primitive, &changed)
                             .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
                         push(&mut fields, capacity, changed, storage.execution())
                             .map_err(map_build)?;
@@ -197,9 +191,6 @@ impl<'a> GeometrySpacePlan<'a> {
                     let mut rows = allocate(capacity).map_err(map_build)?;
                     for (row, primitive) in source.iter().enumerate() {
                         if let Some(fields) = self.retain_if_changed(row, primitive, storage)? {
-                            stats = stats
-                                .with_changed(primitive, &fields)
-                                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
                             push(
                                 &mut rows,
                                 capacity,

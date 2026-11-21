@@ -12,7 +12,10 @@ use baozi_core::{LengthRounding, TargetSpace, ValidatedScene};
 
 use crate::operation::runtime::{EditInvocationError, final_progress, plan_runtime};
 use crate::scene_edit::{EditFailure, EditResult, EditSuccess, finish_edit, finish_no_output};
-use crate::{PostProcessControl, PostProcessOperation, PostProcessReport, PostProcessRunError};
+use crate::{
+    PostProcessControl, PostProcessOperation, PostProcessOutcome, PostProcessReport,
+    PostProcessRunError,
+};
 
 /// Spatial conventions requested for the complete Scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -75,7 +78,7 @@ pub fn convert_scene_space(
     };
     let mut invocation_error = None;
     let result = execute_conversion(input, options, control, plan, &mut invocation_error);
-    finish_conversion(input.generation(), operation, result, invocation_error)
+    finish_conversion(operation, result, invocation_error)
 }
 
 #[allow(clippy::result_large_err)]
@@ -117,7 +120,6 @@ fn execute_conversion(
     reason = "the public error owns its original invocation failure without allocating"
 )]
 fn finish_conversion(
-    output_generation: baozi_core::SceneGenerationId,
     operation: PostProcessOperation,
     result: EditResult<SceneSpaceConversionEvidence>,
     invocation_error: Option<EditInvocationError>,
@@ -126,11 +128,12 @@ fn finish_conversion(
         Ok(EditSuccess {
             evidence,
             resources,
-        }) => Ok(PostProcessReport::space_conversion(
+        }) => Ok(PostProcessReport::new(
             operation,
-            output_generation,
             resources,
-            evidence.map(SpaceConversionReport::new),
+            evidence.map_or(PostProcessOutcome::Unchanged, |evidence| {
+                PostProcessOutcome::SpaceConversion(SpaceConversionReport::new(evidence))
+            }),
         )),
         Err(error) => Err(error.into_error(operation, invocation_error)),
     }

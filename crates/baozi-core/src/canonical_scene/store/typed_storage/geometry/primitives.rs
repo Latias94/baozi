@@ -6,8 +6,8 @@ use super::super::StoredPrimitive;
 use super::super::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, finish, push,
 };
-use super::super::indices::{PrimitiveFieldChanges, PrimitiveTopologyChange};
-use crate::PrimitiveTopologies;
+use super::super::indices::PrimitiveFieldChanges;
+use crate::{PrimitiveTopologies, TopologyKind};
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::canonical_scene::store) struct PrimitiveTableStats {
@@ -34,30 +34,22 @@ impl PrimitiveTableStats {
         Some(self)
     }
 
-    pub(in crate::canonical_scene::store) fn with_changed(
-        mut self,
-        original: &StoredPrimitive,
-        replacement: &PrimitiveFieldChanges,
-    ) -> Option<Self> {
-        self.attribute_count = self
-            .attribute_count
-            .checked_sub(original.attributes().len())?;
-        self.attribute_count = self
-            .attribute_count
-            .checked_add(replacement.attribute_count(original))?;
-        if let Some(PrimitiveTopologyChange::Shape { kind, .. }) = &replacement.topology
-            && original.topology != *kind
-        {
-            let count = &mut self.topology_counts[original.topology as usize];
+    pub(in crate::canonical_scene::store) fn replace_topology(
+        &mut self,
+        original: TopologyKind,
+        replacement: TopologyKind,
+    ) -> Option<()> {
+        if original != replacement {
+            let count = &mut self.topology_counts[original as usize];
             *count = count.checked_sub(1)?;
             if *count == 0 {
-                self.topologies.remove(original.topology);
+                self.topologies.remove(original);
             }
-            let count = &mut self.topology_counts[*kind as usize];
+            let count = &mut self.topology_counts[replacement as usize];
             *count = count.checked_add(1)?;
-            self.topologies.insert(*kind);
+            self.topologies.insert(replacement);
         }
-        Some(self)
+        Some(())
     }
 }
 

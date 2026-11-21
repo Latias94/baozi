@@ -762,6 +762,7 @@ fn one_changed_triangle_after_4095_points_fits_the_fixed_storage_budget() {
     let (mut scene, import) = import(fixture).into_parts();
     let ids = targets(&scene);
     let generation = scene.generation();
+    let attribute_count = scene.attribute_count();
     let options = TrianglePreparationOptions {
         normals: Some(NormalOptions {
             mode: NormalMode::Flat,
@@ -776,6 +777,7 @@ fn one_changed_triangle_after_4095_points_fits_the_fixed_storage_budget() {
     let report = prepare_scene_triangles(&mut scene, options, PostProcessControl::default())
         .expect("compact unchanged records must admit one field write within the fixed budget");
     assert_ne!(scene.generation(), generation);
+    assert_eq!(scene.attribute_count(), attribute_count + 1);
     assert!(!import.matches_scene(&scene));
     assert!(report.matches_scene(&scene));
     assert!(report.resources().peak_live_bytes() <= 512);
@@ -2036,6 +2038,7 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
         };
         let (mut batch, _) = import(fixture).into_parts();
         let (mut singles, _) = import(fixture).into_parts();
+        let attribute_count = batch.attribute_count();
         let inputs = targets(&batch);
         let selected = inputs.iter().rev().copied().collect::<Vec<_>>();
         let report = prepare_triangles(
@@ -2047,6 +2050,7 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
         .unwrap();
         let effects = common::geometry(&report);
         assert_eq!(effects.selected_target_count(), 4);
+        assert_eq!(batch.attribute_count(), attribute_count + 8);
         assert_eq!(
             effects.field_effects(),
             GeometryFieldEffects {
@@ -2100,6 +2104,7 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
             .unwrap();
         }
         assert_eq!(field_bits(&batch), field_bits(&singles));
+        assert_eq!(batch.attribute_count(), singles.attribute_count());
         for (batch, single) in batch
             .meshes()
             .flat_map(|m| m.primitives())

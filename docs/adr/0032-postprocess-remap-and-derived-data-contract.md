@@ -71,6 +71,8 @@ Space conversion retains its source/target declarations and conversion effects i
 Common `operation()`, `resources()`, `input_generation()`, `output_generation()`, `disposition()`
 and `matches_scene()` remain on the report. The concrete operation describes the request; callers
 match actual outcomes and inspect field counts.
+An unchanged outcome derives its output generation from the input operation. Changed outcomes
+read the committed generation from their geometry or space evidence.
 
 `GeometryPreparationReport::field_effects()` counts actual Normal and Tangent writes,
 replacements and removals. A replacement counts as a write. A Tangent-only edit reports zero
@@ -96,6 +98,8 @@ builds a `SceneSpaceEditCandidate` with its original operation origin and `Scene
 The latter carries optional changed nodes, spatial, deformation, animation and appearance rows.
 Geometry carries one field-group delta or the actual sparse or dense edit rows. A pending edit
 applies reversible swaps under control and commits the remaining owners after acceptance.
+Selected geometry updates primitive-table counts while mapping the edited fields and topology.
+Space conversion reuses the original counts because it preserves field cardinality and topology kinds.
 Appearance payloads, profile sources and the mesh directory stay in the Scene.
 No complete replacement Scene or artificially shared unchanged domain headers are constructed.
 The private `LedgerIdentity` rejects

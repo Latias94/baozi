@@ -28,6 +28,7 @@ use crate::identity::{PrimitiveId, SceneGenerationId};
 
 use super::super::build::{allocate, finish, push};
 use super::super::deformation::DeformationStorage;
+use super::super::geometry::PrimitiveTableStats;
 use super::super::indices::{
     AttributeBlockChanges, GeometryIndexOutOfRange, PrimitiveFieldChanges, StoredAttributeBlock,
 };
@@ -109,7 +110,6 @@ pub struct GeometryFieldEffects {
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct LocalMapping {
     pub row: usize,
-    pub source_count: usize,
     pub output_count: usize,
     pub primary_output_count: usize,
     pub primary_changed: bool,
@@ -125,7 +125,6 @@ pub(in crate::canonical_scene::store) struct LocalMapping {
 impl LocalMapping {
     pub(super) const EMPTY: Self = Self {
         row: 0,
-        source_count: 0,
         output_count: 0,
         primary_output_count: 0,
         primary_changed: false,
@@ -176,6 +175,7 @@ impl SelectionRow {
 pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
     source: &'a GeometryStorage,
     rows: &'a mut [SelectionRow],
+    stats: PrimitiveTableStats,
     row_capacity: Option<CapacityPlan>,
     reconstructed_primitive_count: usize,
     first_reconstructed: usize,
@@ -196,7 +196,7 @@ impl<'a> GeometrySelectionPlan<'a> {
         let mut previous = None;
         let mut remap_count = 0_usize;
         let mut field_effects = GeometryFieldEffects::default();
-        let mut output_attribute_count = source.attribute_count();
+        let mut stats = source.primitives().stats();
         let mut reconstructed_primitive_count = 0_usize;
         let mut first_reconstructed = 0;
         for (index, selection) in rows.iter_mut().enumerate() {
@@ -367,10 +367,17 @@ impl<'a> GeometrySelectionPlan<'a> {
                 usize::from(writes_tangent && mapping.tangent.is_some());
             field_effects.tangent_removals +=
                 usize::from(!writes_tangent && edit.remove_tangents && mapping.tangent.is_some());
-            output_attribute_count = output_attribute_count
-                .checked_sub(mapping.source_count)
+            stats.attribute_count = stats
+                .attribute_count
+                .checked_sub(primitive.attributes().len())
                 .and_then(|count| count.checked_add(mapping.output_count))
                 .ok_or_else(overflow)?;
+            if remap_fields {
+                stats
+                    .replace_topology(primitive.topology, TopologyKind::TriangleList)
+                    .ok_or_else(overflow)?;
+                remap_count += 1;
+            }
             if remap_fields || mapping.primary_changed {
                 if reconstructed_primitive_count == 0 {
                     first_reconstructed = index;
@@ -387,9 +394,8 @@ impl<'a> GeometrySelectionPlan<'a> {
                     capacity::<StoredAttribute, C::Error>(secondary.as_ref().attributes().len())?;
                 }
             }
-            remap_count += usize::from(remap_fields);
         }
-        u32::try_from(output_attribute_count).map_err(|_| overflow())?;
+        u32::try_from(stats.attribute_count).map_err(|_| overflow())?;
         let full_replacement = reconstructed_primitive_count == source.primitives().len();
         let row_capacity = if reconstructed_primitive_count <= 1 {
             None
@@ -405,6 +411,7 @@ impl<'a> GeometrySelectionPlan<'a> {
         Ok(Self {
             source,
             rows,
+            stats,
             row_capacity,
             reconstructed_primitive_count,
             first_reconstructed,
@@ -454,18 +461,15 @@ impl<'a> GeometrySelectionPlan<'a> {
             let index = self.first_reconstructed;
             let row = self.mapping(index).row;
             let fields = retain_fields(self, index, storage)?;
-            let stats = self
-                .source
-                .primitives()
-                .stats()
-                .with_changed(&self.source.primitives()[row], &fields)
-                .ok_or_else(|| map_build(overflow()))?;
-            return Ok(GeometryChanges::Single { row, fields, stats });
+            return Ok(GeometryChanges::Single {
+                row,
+                fields,
+                stats: self.stats,
+            });
         }
         let capacity = self
             .row_capacity
             .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-        let mut stats = self.source.primitives().stats();
         if self.reconstructed_primitive_count == self.source.primitives().len() {
             let fields = storage.build_inline::<_, GeometryIndexOutOfRange, 1>(
                 [capacity],
@@ -474,12 +478,6 @@ impl<'a> GeometrySelectionPlan<'a> {
                     let mut fields = allocate(capacity).map_err(map_build)?;
                     for index in 0..self.len() {
                         let changed = retain_fields(self, index, storage)?;
-                        stats = stats
-                            .with_changed(
-                                &self.source.primitives()[self.mapping(index).row],
-                                &changed,
-                            )
-                            .ok_or_else(|| map_build(overflow()))?;
                         push(&mut fields, capacity, changed, storage.execution())
                             .map_err(map_build)?;
                     }
@@ -487,7 +485,10 @@ impl<'a> GeometrySelectionPlan<'a> {
                     Ok((fields, bytes))
                 },
             )?;
-            return Ok(GeometryChanges::Bulk { fields, stats });
+            return Ok(GeometryChanges::Bulk {
+                fields,
+                stats: self.stats,
+            });
         }
         let rows =
             storage.build_inline::<_, GeometryIndexOutOfRange, 1>([capacity], 0, |storage| {
@@ -502,9 +503,6 @@ impl<'a> GeometrySelectionPlan<'a> {
                     }
                     let row = selection.mapping.row;
                     let fields = retain_fields(self, index, storage)?;
-                    stats = stats
-                        .with_changed(&self.source.primitives()[row], &fields)
-                        .ok_or_else(|| map_build(overflow()))?;
                     push(
                         &mut rows,
                         capacity,
@@ -516,7 +514,10 @@ impl<'a> GeometrySelectionPlan<'a> {
                 let bytes = finish(&rows, capacity).map_err(map_build)?;
                 Ok((rows, bytes))
             })?;
-        Ok(GeometryChanges::Batch { rows, stats })
+        Ok(GeometryChanges::Batch {
+            rows,
+            stats: self.stats,
+        })
     }
 
     pub(in crate::canonical_scene::store) fn contains_output_attribute(
@@ -754,7 +755,6 @@ fn plan_local<C: TypedStorageBuildControl>(
 ) -> EditResult<(), C::Error> {
     let primary = source.primary();
     let attributes = primary.attributes();
-    mapping.source_count = source.attributes().len();
     let removes_tangent =
         (edit.remove_tangents || mapping.generated_tangent) && mapping.tangent.is_some();
     let removed = usize::from(mapping.generated_normal && mapping.normal.is_some())

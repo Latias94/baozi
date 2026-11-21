@@ -327,6 +327,8 @@ fn preserved_surface_summary_keeps_initial_and_final_control() {
         if stop_at == 3 {
             let report = result.expect("initial, final-event entry and final-event exit accept");
             assert_eq!(polls.load(Ordering::Relaxed), 3);
+            assert_eq!(report.output_generation(), generation);
+            assert!(report.matches_scene(&scene));
             assert_eq!(report.resources().attempted_work_actions(), 0);
             assert_eq!(report.resources().consumed_work_actions(), 0);
             assert_eq!(report.resources().peak_staging_bytes(), 0);

@@ -95,30 +95,6 @@ pub(in crate::canonical_scene::store) enum PrimitiveTopologyChange {
     Payload(Option<UniqueOutputStorage<StoredTopologyPayload>>),
 }
 
-impl PrimitiveFieldChanges {
-    pub(in crate::canonical_scene::store) fn attribute_count(
-        &self,
-        source: &StoredPrimitive,
-    ) -> usize {
-        let primary = self
-            .primary
-            .as_ref()
-            .map_or(source.primary.attributes().len(), |block| {
-                block.attributes.len()
-            });
-        let secondary = self.secondary.as_ref().map_or_else(
-            || {
-                source
-                    .secondary
-                    .as_ref()
-                    .map_or(0, |block| block.as_ref().attributes().len())
-            },
-            Vec::len,
-        );
-        usize::from(source.position.is_some()) + primary + secondary
-    }
-}
-
 /// Both optional topology streams belong to this primitive, independently of all attributes.
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]

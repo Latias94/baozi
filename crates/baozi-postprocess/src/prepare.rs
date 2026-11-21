@@ -20,8 +20,8 @@ use crate::PostProcessDimension;
 use crate::operation::runtime::{REJECTION_CODE, final_progress};
 use crate::scene_edit::{EditFailure, EditResult, EditSuccess, finish_edit, finish_no_output};
 use crate::{
-    PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessReport,
-    PostProcessResourceEvidence, PostProcessRunError,
+    PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessOutcome,
+    PostProcessReport, PostProcessResourceEvidence, PostProcessRunError,
 };
 use baozi_core::__scene_integration::integration::SceneGeometrySelectionEvidence;
 use baozi_core::{PrimitiveId, TopologyKind, ValidatedScene};
@@ -167,11 +167,10 @@ pub(crate) fn run(
                         resources: prefix,
                     });
                 }
-                return Ok(PostProcessReport::geometry(
+                return Ok(PostProcessReport::new(
                     operation,
-                    scene.generation(),
                     prefix,
-                    None,
+                    PostProcessOutcome::Unchanged,
                 ));
             }
         }
@@ -247,13 +246,7 @@ fn run_prepared(
             invocation_error.map(|error| error.with_preparation_resources(prefix)),
         )
     };
-    finish_preparation(
-        input.generation(),
-        operation,
-        result,
-        invocation_failure,
-        selected_count,
-    )
+    finish_preparation(operation, result, invocation_failure, selected_count)
 }
 
 #[allow(clippy::result_large_err)]
@@ -283,7 +276,6 @@ fn execute_prepared(
     reason = "the public error owns its original invocation failure without allocating"
 )]
 fn finish_preparation(
-    output_generation: baozi_core::SceneGenerationId,
     operation: PostProcessOperation,
     result: EditResult<SceneGeometrySelectionEvidence>,
     invocation_failure: Option<crate::PostProcessInvocationFailure>,
@@ -293,11 +285,15 @@ fn finish_preparation(
         Ok(EditSuccess {
             evidence,
             resources,
-        }) => Ok(PostProcessReport::geometry(
+        }) => Ok(PostProcessReport::new(
             operation,
-            output_generation,
             resources,
-            evidence.map(|evidence| GeometryPreparationReport::new(evidence, selected_count)),
+            evidence.map_or(PostProcessOutcome::Unchanged, |evidence| {
+                PostProcessOutcome::Geometry(GeometryPreparationReport::new(
+                    evidence,
+                    selected_count,
+                ))
+            }),
         )),
         Err(error) => Err(error.into_error(operation, invocation_failure)),
     }
