@@ -14,7 +14,7 @@ where
             }
             self.work.header.mode = WorkMode::OrdinarySealed;
         }
-        check_direct_output_state(&state)
+        check_direct_output_state(&state.header)
     }
 
     /// Completes the numerical owner and reads its resource observations under the same guard.
@@ -30,7 +30,7 @@ where
     ) -> Result<StoreResourceUsage, LedgerCause<D>> {
         let shared_storage = self.state.shared().is_some();
         let mut state = self.state.write();
-        check_direct_output_state(&state)?;
+        check_direct_output_state(&state.header)?;
         let administration = progress_bytes.and_then(|bytes| {
             Self::administrative_bytes(&self.work, &state, bytes, shared_storage)
         });
@@ -43,7 +43,6 @@ where
         // leaving the actual output storage in those owners.
         for entry in &mut state.rows {
             entry.state.current_live_bytes = 0;
-            entry.state.retained_output_bytes = 0;
         }
         state.current_live_bytes = 0;
         state.active_reservations = 0;
@@ -55,33 +54,28 @@ where
     }
 }
 
-fn check_direct_output_state<D>(state: &LedgerState) -> Result<(), LedgerCause<D>> {
-    match state.publication {
+fn check_direct_output_state<D>(header: &LedgerHeader) -> Result<(), LedgerCause<D>> {
+    match header.publication {
         PublicationState::Open | PublicationState::Closing => {}
         PublicationState::Published => return Err(LedgerCause::PublicationAlreadyCompleted),
     }
-    let temporary_bytes = state
+    let temporary_bytes = header
         .current_live_bytes
-        .checked_sub(state.retained_output_bytes)
+        .checked_sub(header.retained_output_bytes)
         .ok_or(LedgerCause::StateShapeMismatch)?;
     if temporary_bytes != 0 {
         return Err(LedgerCause::LiveReservationsRemain {
             bytes: temporary_bytes,
         });
     }
-    let temporary_reservations = state
+    let temporary_reservations = header
         .active_reservations
-        .checked_sub(state.retained_output_reservations)
+        .checked_sub(header.retained_output_reservations)
         .ok_or(LedgerCause::StateShapeMismatch)?;
     if temporary_reservations != 0 {
         return Err(LedgerCause::ActiveReservationsRemain {
             count: temporary_reservations,
         });
-    }
-    for entry in &state.rows {
-        if entry.state.current_live_bytes != entry.state.retained_output_bytes {
-            return Err(LedgerCause::StateShapeMismatch);
-        }
     }
     Ok(())
 }
@@ -156,7 +150,8 @@ mod tests {
             ),
             header
         );
-        assert_eq!(state.rows[0].state.retained_output_bytes, 7);
+        assert_eq!(state.retained_output_bytes, 7);
+        assert_eq!(state.retained_output_reservations, 1);
     }
 
     #[test]
@@ -185,19 +180,37 @@ mod tests {
 
     #[test]
     fn temporary_live_bytes_and_zero_byte_capabilities_reject_without_mutation() {
-        for bytes in [0, 1] {
-            let mut ledger = ledger();
-            let retained = retained_output(&mut ledger);
-            let temporary = ledger.reserve(BYTES, bytes).unwrap();
-            let cause = if bytes == 0 {
-                LedgerCause::ActiveReservationsRemain { count: 1 }
-            } else {
-                LedgerCause::LiveReservationsRemain { bytes: 1 }
-            };
-            assert_rejected_unchanged(&mut ledger, cause);
-            drop(temporary);
-            drop(retained);
-        }
+        let mut ledger = Ledger::try_new(
+            LedgerLimits::new(
+                4096,
+                &[
+                    (BYTES, DimensionPolicy::reservable_bytes(8, 8, 4096)),
+                    (WORK, DimensionPolicy::reservable_bytes(8, 8, 4096)),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let retained = retained_output(&mut ledger);
+        let temporary = ledger.reserve(WORK, 1).unwrap();
+        let zero = ledger.reserve(BYTES, 0).unwrap();
+
+        assert_rejected_unchanged(
+            &mut ledger,
+            LedgerCause::LiveReservationsRemain { bytes: 1 },
+        );
+        drop(temporary);
+        assert_rejected_unchanged(
+            &mut ledger,
+            LedgerCause::ActiveReservationsRemain { count: 1 },
+        );
+        drop(zero);
+
+        ledger.seal_direct_output().unwrap();
+        let usage = ledger.finish_direct_output(Some(0), WORK, BYTES).unwrap();
+        assert_eq!(usage.peak_live_bytes(), 8);
+        assert_eq!(usage.peak_staging_bytes(), 7);
+        assert_eq!(retained.as_ref(), &[42; 7]);
     }
 
     #[test]

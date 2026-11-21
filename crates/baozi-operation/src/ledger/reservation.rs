@@ -1,5 +1,5 @@
 use super::storage::{SharedStorage, StorageSlot};
-use super::{LedgerCause, LedgerState, lock};
+use super::{LedgerCause, LedgerHeader, lock};
 use crate::OperationOwner;
 use std::fmt;
 use std::marker::PhantomData;
@@ -53,36 +53,29 @@ where
     }
 }
 
-fn retain_storage_positioned_locked<D>(
-    state: &mut LedgerState,
-    storage_slot: StorageSlot,
+fn retain_output_locked<D>(
+    header: &mut LedgerHeader,
     bytes: u64,
     active: bool,
 ) -> Result<(), LedgerCause<D>> {
     if !active
         || !matches!(
-            state.publication,
+            header.publication,
             super::PublicationState::Open | super::PublicationState::Closing
         )
     {
         return Err(LedgerCause::OwnerMismatch);
     }
-    let retained_bytes = state
+    let retained_bytes = header
         .retained_output_bytes
         .checked_add(bytes)
         .ok_or(LedgerCause::LiveReservationsRemain { bytes: u64::MAX })?;
-    let count = state
+    let count = header
         .retained_output_reservations
         .checked_add(1)
         .ok_or(LedgerCause::LiveReservationsRemain { bytes: u64::MAX })?;
-    let row = &mut state.rows[storage_slot.index()].state;
-    let dimension_bytes = row
-        .retained_output_bytes
-        .checked_add(bytes)
-        .ok_or(LedgerCause::LiveReservationsRemain { bytes: u64::MAX })?;
-    row.retained_output_bytes = dimension_bytes;
-    state.retained_output_bytes = retained_bytes;
-    state.retained_output_reservations = count;
+    header.retained_output_bytes = retained_bytes;
+    header.retained_output_reservations = count;
     Ok(())
 }
 
@@ -119,7 +112,7 @@ where
     /// Classifies an allocation-bound output owner without refunding live bytes.
     ///
     /// Host construction couples this reservation to its actual storage before exposing the owner.
-    /// Output attribution accumulates in the existing dimension rows. The weak edge to that same
+    /// The ledger header tracks output attribution for the invocation. The weak edge to the same
     /// ledger allocation supports exact rollback before publication without another shared header.
     /// Consuming completion seals admissions before retiring output attribution; actual payloads
     /// remain owned independently of the completed invocation.
@@ -133,12 +126,7 @@ where
             .as_ref()
             .ok_or(LedgerCause::OwnerMismatch)?;
         let mut state = lock(owner);
-        retain_storage_positioned_locked(
-            &mut state,
-            attribution.storage_slot,
-            attribution.bytes,
-            attribution.active,
-        )?;
+        retain_output_locked(&mut state.header, attribution.bytes, attribution.active)?;
         attribution.retained_output = true;
         attribution.retained_output_owner = Some(Arc::downgrade(owner));
         drop(state);

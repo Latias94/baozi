@@ -168,10 +168,16 @@ destruction. The generic public numerical checkpoint, interim full snapshot, gen
 finish API and its old error wrapper, and reservation transition/split/relabel protocols are
 retired. Bounded action and service control polls and domain consuming completion remain.
 
-Sealing ordinary work and checking temporary reservations share one storage guard. Final progress,
-control disposal and generation admission run outside the guard. Finalization rechecks outstanding
-reservations, qualifies the actual administrative backing, captures the original resource rows
-and retires retained attribution under one guard. Closing work is an infallible mode transition.
+Sealing ordinary work and checking temporary reservations share one storage guard. Each reservation
+contributes live bytes to exactly one storage slot. Retained reservations are a subset of live
+reservations, and the ledger tracks their bytes and count at invocation scope. Equal aggregate live
+and retained byte totals exclude temporary reservations with positive byte charges. Equal active
+and retained counts then exclude zero-byte temporary reservations.
+
+Final progress, control disposal and generation admission run outside the guard. Finalization
+rechecks outstanding reservations, qualifies the actual administrative backing, captures the
+original resource rows and retires retained attribution under one guard. Closing work is an
+infallible mode transition.
 Final control failures retain `ControlCause`, and ledger completion retains its typed
 `LedgerCause<D>`.
 

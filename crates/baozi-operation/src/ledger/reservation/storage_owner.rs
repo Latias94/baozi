@@ -100,7 +100,6 @@ impl Drop for RetainedStorageAttribution {
             }
             state.retained_output_bytes -= self.bytes;
             state.retained_output_reservations -= 1;
-            state.rows[index].state.retained_output_bytes -= self.bytes;
         }
         state.active_reservations = state.active_reservations.saturating_sub(1);
         state.current_live_bytes = state.current_live_bytes.saturating_sub(self.bytes);
@@ -186,7 +185,6 @@ mod tests {
         assert_eq!(state.peak_live_bytes, peak);
         for row in &state.rows {
             assert_eq!(row.state.current_live_bytes, 0);
-            assert_eq!(row.state.retained_output_bytes, 0);
         }
     }
 
@@ -306,14 +304,9 @@ mod tests {
                     if root_retained { bytes + 2 } else { 0 }
                 );
                 assert_eq!(state.rows[0].state.current_live_bytes, 0);
-                assert_eq!(state.rows[0].state.retained_output_bytes, 0);
                 assert_eq!(state.rows[0].state.peak_live_bytes, bytes);
                 assert_eq!(state.rows[1].state.current_live_bytes, bytes + 2);
                 assert_eq!(state.rows[1].state.peak_live_bytes, bytes + 2);
-                assert_eq!(
-                    state.rows[1].state.retained_output_bytes,
-                    state.retained_output_bytes
-                );
             }
             assert_eq!(root.as_ref().unwrap().bytes(), bytes + 2);
             assert_eq!(
@@ -502,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn classification_preserves_owner_mismatch_and_overflow_without_partial_updates() {
+    fn classification_preserves_owner_mismatch_and_aggregate_overflow_without_partial_updates() {
         let mut ledger = ledger();
         let mut typed = ledger.reserve(OUTPUT, 1).unwrap();
         let mut reservation = ledger.reserve(OUTPUT, 1).unwrap();
@@ -510,24 +503,27 @@ mod tests {
         let owner = ledger.state.shared().unwrap();
         lock_storage(owner).publication = PublicationState::Published;
         assert_eq!(typed.retain_for_output(), Err(LedgerCause::OwnerMismatch));
-        {
-            let mut state = lock_storage(owner);
-            state.publication = PublicationState::Open;
-            state.rows[1].state.retained_output_bytes = u64::MAX;
-        }
-        assert_eq!(
-            typed.retain_for_output(),
-            Err(LedgerCause::LiveReservationsRemain { bytes: u64::MAX })
-        );
-        {
+        lock_storage(owner).publication = PublicationState::Open;
+        for (retained_bytes, retained_count) in [(u64::MAX, 0), (0, u64::MAX)] {
+            {
+                let mut state = lock_storage(owner);
+                state.retained_output_bytes = retained_bytes;
+                state.retained_output_reservations = retained_count;
+            }
+            assert_eq!(
+                typed.retain_for_output(),
+                Err(LedgerCause::LiveReservationsRemain { bytes: u64::MAX })
+            );
             let mut state = lock_storage(owner);
             assert_eq!(state.current_live_bytes, 2);
             assert_eq!(state.active_reservations, 2);
-            assert_eq!(state.retained_output_bytes, 0);
-            assert_eq!(state.retained_output_reservations, 0);
-            assert_eq!(state.rows[1].state.retained_output_bytes, u64::MAX);
-            state.rows[1].state.retained_output_bytes = 0;
+            assert_eq!(state.retained_output_bytes, retained_bytes);
+            assert_eq!(state.retained_output_reservations, retained_count);
+            state.retained_output_bytes = 0;
+            state.retained_output_reservations = 0;
         }
+        assert!(typed.core.attribution.owner.is_some());
+        assert!(!typed.core.attribution.retained_output);
         assert!(attribution.owner.is_some());
         assert!(!attribution.retained_output);
         drop((attribution, typed));

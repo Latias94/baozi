@@ -519,14 +519,12 @@ pub(crate) struct DimensionState {
     consumed: u64,
     current_live_bytes: u64,
     peak_live_bytes: u64,
-    retained_output_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct StorageDimensionState {
     current_live_bytes: u64,
     peak_live_bytes: u64,
-    retained_output_bytes: u64,
 }
 
 impl DimensionState {
@@ -551,7 +549,6 @@ impl DimensionState {
             consumed: work.consumed,
             current_live_bytes: storage.current_live_bytes,
             peak_live_bytes: storage.peak_live_bytes,
-            retained_output_bytes: storage.retained_output_bytes,
         }
     }
 }
@@ -930,17 +927,8 @@ where
                 limit: operation_live_byte_limit,
             });
         }
-        let retained = if reservation.retained_output {
-            Some((
-                project(state.retained_output_bytes)?,
-                project(row.state.retained_output_bytes)?,
-            ))
-        } else {
-            None
-        };
-        if let Some((operation, dimension)) = retained {
-            state.retained_output_bytes = operation;
-            state.rows[index].state.retained_output_bytes = dimension;
+        if reservation.retained_output {
+            state.retained_output_bytes = project(state.retained_output_bytes)?;
         }
         let row = &mut state.rows[index].state;
         row.current_live_bytes = dimension_live;
@@ -1022,16 +1010,6 @@ where
         } else {
             0
         };
-        let source_retained_bytes = source_row
-            .state
-            .retained_output_bytes
-            .checked_sub(source_retained)
-            .ok_or(LedgerCause::StateShapeMismatch)?;
-        let root_retained_bytes = root_row
-            .state
-            .retained_output_bytes
-            .checked_add(root_retained)
-            .ok_or_else(overflow)?;
         let retained_bytes = state
             .retained_output_bytes
             .checked_sub(source_retained)
@@ -1051,11 +1029,9 @@ where
         // Move attribution only: the backing remains live under the same aggregate charge.
         let source_row = &mut state.rows[source_index].state;
         source_row.current_live_bytes = source_live;
-        source_row.retained_output_bytes = source_retained_bytes;
         let root_row = &mut state.rows[root_index].state;
         root_row.current_live_bytes = root_live;
         root_row.peak_live_bytes = root_row.peak_live_bytes.max(root_live);
-        root_row.retained_output_bytes = root_retained_bytes;
         state.active_reservations = active_reservations;
         state.retained_output_bytes = retained_bytes;
         state.retained_output_reservations = retained_reservations;
