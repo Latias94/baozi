@@ -1650,6 +1650,79 @@ fn corner_attribute_cell_limit_precedes_projection_allocation() -> TestResult<()
 }
 
 #[test]
+fn smoothing_candidate_extent_ignores_another_objects_points() -> TestResult<()> {
+    use baozi_core::{AttributeDomain, AttributeSemanticRef, TopologyKind};
+    use std::fmt::Write as _;
+
+    const SIZE: usize = 32;
+    const WIDTH: usize = SIZE + 1;
+    const CLOUD_POINTS: usize = 5053;
+    let mut obj = String::from("o sheet\ns 1\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n");
+    for x in 0..WIDTH {
+        for y in 0..WIDTH {
+            writeln!(obj, "v {x} {y} 0")?;
+        }
+    }
+    for x in 0..SIZE {
+        for y in 0..SIZE {
+            let a = 1 + x * WIDTH + y;
+            let b = a + WIDTH;
+            let (c, d) = (b + 1, a + 1);
+            if x < SIZE / 2 {
+                writeln!(obj, "f {a} {b} {c}")?;
+                if (x, y) == (SIZE / 4, SIZE / 4) {
+                    writeln!(obj, "s 2\nf {a} {c} {d}\ns 1")?;
+                } else {
+                    writeln!(obj, "f {a} {c} {d}")?;
+                }
+            } else {
+                writeln!(obj, "f {a}/1 {b}/2 {c}/3\nf {a}/1 {c}/3 {d}/4")?;
+            }
+        }
+    }
+    obj.push_str("o survey\n");
+    for point in 0..CLOUD_POINTS {
+        writeln!(obj, "v {} {} 1", point % (2 * SIZE), point / (2 * SIZE))?;
+    }
+    for first in (0..CLOUD_POINTS).step_by(32) {
+        obj.push('p');
+        for point in first..(first + 32).min(CLOUD_POINTS) {
+            write!(obj, " {}", WIDTH * WIDTH + point + 1)?;
+        }
+        obj.push('\n');
+    }
+
+    let mut limits = ResourceLimits::default();
+    limits.max_work_units = 970_000;
+    let report = expected_success(import_bytes_result(
+        "grid-and-cloud.obj",
+        obj.as_bytes(),
+        limits,
+    )?);
+    let mut meshes = report.scene().meshes();
+    let sheet = meshes.next().expect("sheet mesh");
+    assert_eq!(sheet.primitive_count(), 2);
+    for surface in sheet.primitives() {
+        assert_eq!(surface.topology(), TopologyKind::TriangleList);
+        assert_eq!(surface.face_count(), (SIZE * SIZE) as u32);
+        let identities = surface
+            .attribute(
+                AttributeSemanticRef::SmoothingVertex,
+                AttributeDomain::Vertex,
+            )
+            .expect("both ordered draws share source identities");
+        assert_eq!(identities.len(), WIDTH * (SIZE / 2 + 1));
+    }
+    let mut cloud = meshes.next().expect("survey mesh").primitives();
+    let points = cloud.next().unwrap();
+    assert_eq!(points.topology(), TopologyKind::Points);
+    assert_eq!(points.vertex_count() as usize, CLOUD_POINTS);
+    assert!(cloud.next().is_none());
+    assert!(meshes.next().is_none());
+    Ok(())
+}
+
+#[test]
 fn smoothing_attribute_cells_are_charged_at_the_exact_boundary() -> TestResult<()> {
     let bytes = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\ns 7\nf 1 3 2\n";
 

@@ -27,6 +27,8 @@ struct Bounds {
     corner_count: usize,
     minimum: SourceKey,
     maximum: SourceKey,
+    // The position range spans all positive groups in this partition.
+    positions: Range<usize>,
     overlaps: bool,
     shares: bool,
 }
@@ -72,13 +74,15 @@ pub(super) fn inspect_object<'session>(
         {
             let vertices = &parsed.vertex_references.as_slice()[record.vertices.clone()];
             let row = partition.get_or_insert_with(|| {
-                let first = (group.get(), vertices[0].position);
+                let position = vertices[0].position;
+                let first = (group.get(), position);
                 Bounds {
                     primitive,
                     records: record_end..record_end,
                     corner_count: 0,
                     minimum: first,
                     maximum: first,
+                    positions: position..position + 1,
                     overlaps: false,
                     shares: false,
                 }
@@ -90,9 +94,12 @@ pub(super) fn inspect_object<'session>(
                 vertices.len(),
                 "obj-smoothing-source-bounds",
                 |_, index| {
-                    let key = (group.get(), vertices[index].position);
+                    let position = vertices[index].position;
+                    let key = (group.get(), position);
                     row.minimum = row.minimum.min(key);
                     row.maximum = row.maximum.max(key);
+                    row.positions.start = row.positions.start.min(position);
+                    row.positions.end = row.positions.end.max(position + 1);
                     Ok(())
                 },
             )?;
@@ -107,6 +114,8 @@ pub(super) fn inspect_object<'session>(
     })?;
     let mut previous_maximum = None;
     let mut candidate_corners = 0;
+    let mut candidate_position_start = usize::MAX;
+    let mut candidate_position_end = 0;
     for_rows(
         context,
         bounds.len(),
@@ -121,11 +130,19 @@ pub(super) fn inspect_object<'session>(
             if row.overlaps {
                 // Parsed records own disjoint ranges of vertex references.
                 candidate_corners += row.corner_count;
+                candidate_position_start = candidate_position_start.min(row.positions.start);
+                candidate_position_end = candidate_position_end.max(row.positions.end);
             }
             Ok(())
         },
     )?;
-    let sharing = inspect_candidates(context, parsed, bounds.as_mut_slice(), candidate_corners)?;
+    let sharing = inspect_candidates(
+        context,
+        parsed,
+        bounds.as_mut_slice(),
+        candidate_corners,
+        candidate_position_start..candidate_position_end,
+    )?;
     Ok(Partitions {
         record_end,
         sharing,
@@ -137,13 +154,20 @@ fn inspect_candidates<'session>(
     parsed: &ParsedObj<'_>,
     bounds: &mut [Bounds],
     candidate_corners: usize,
+    candidate_positions: Range<usize>,
 ) -> ParseResult<MeteredVec<'session, usize>> {
     let mut sharing = context.vec("obj-smoothing-shared-partitions");
     if candidate_corners == 0 {
         return Ok(sharing);
     }
 
-    mark_sharing(context, parsed, bounds, candidate_corners)?;
+    mark_sharing(
+        context,
+        parsed,
+        bounds,
+        candidate_corners,
+        candidate_positions,
+    )?;
     for_rows(
         context,
         bounds.len(),
@@ -203,8 +227,10 @@ fn mark_sharing(
     parsed: &ParsedObj<'_>,
     bounds: &mut [Bounds],
     candidate_corners: usize,
+    candidate_positions: Range<usize>,
 ) -> ParseResult<()> {
-    let slot_count = parsed.positions.len().min(candidate_corners);
+    let slot_count = candidate_positions.len().min(candidate_corners);
+    let slot_index = |position: usize| (position - candidate_positions.start) % slot_count;
     let mut first_uses =
         context.vec_with_capacity("obj-smoothing-first-source-uses", slot_count)?;
     for_rows(
@@ -215,7 +241,7 @@ fn mark_sharing(
     )?;
     let mut deferred = 0;
     for_candidate_uses(context, parsed, bounds, |bounds, (key, partition)| {
-        let slot = &mut first_uses.as_mut_slice()[key.1 % slot_count];
+        let slot = &mut first_uses.as_mut_slice()[slot_index(key.1)];
         let (first_key, first_partition) = *slot;
         if first_key.0 == 0 {
             *slot = (key, partition);
@@ -245,7 +271,7 @@ fn mark_sharing(
     for_candidate_uses(context, parsed, bounds, |_, (key, partition)| {
         if first_uses
             .as_ref()
-            .is_none_or(|slots| slots.as_slice()[key.1 % slot_count].0 != key)
+            .is_none_or(|slots| slots.as_slice()[slot_index(key.1)].0 != key)
         {
             occurrences.try_push_reserved((key, partition))?;
         }
