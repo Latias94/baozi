@@ -5,7 +5,6 @@ use std::error::Error;
 use thiserror::Error;
 
 use crate::deform::{MorphDeltaSemantic, SkinMatrixSpace};
-use crate::entity::EntityNameError;
 
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildError;
 
@@ -33,19 +32,6 @@ pub(in crate::canonical_scene::store) enum DeformationAuthoringSemanticError {
         table: &'static str,
         expected: u32,
         actual: usize,
-    },
-    #[error("skin {skin} has an invalid name: {source}")]
-    InvalidSkinName {
-        skin: usize,
-        #[source]
-        source: EntityNameError,
-    },
-    #[error("logical mesh {logical_mesh} morph target {target} has an invalid name: {source}")]
-    InvalidMorphTargetName {
-        logical_mesh: usize,
-        target: usize,
-        #[source]
-        source: EntityNameError,
     },
     #[error("skin {skin} uses a non-canonical matrix-space contract")]
     NonCanonicalSkinMatrixSpaces { skin: usize },

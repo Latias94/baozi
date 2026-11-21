@@ -771,9 +771,9 @@ fn semantic_error(input: AnimationAuthoringBatch<'_>) -> AnimationAuthoringSeman
 }
 
 #[test]
-fn writer_preserves_absent_empty_unicode_and_maximum_length_names() {
-    let maximum = "x".repeat(MAX_ENTITY_NAME_BYTES);
-    for name in [None, Some(""), Some("步行 α"), Some(maximum.as_str())] {
+fn writer_preserves_clip_names_verbatim() {
+    let long = "步".repeat(400);
+    for name in [None, Some(""), Some("步行\n\0\u{85}α"), Some(long.as_str())] {
         let mut authored = clip(17, 0, 0);
         if let Some(name) = name {
             authored = authored.with_name(name);
@@ -794,37 +794,6 @@ fn writer_preserves_absent_empty_unicode_and_maximum_length_names() {
         );
         assert_eq!(storage.names, name.unwrap_or("").as_bytes());
         assert_eq!(control.string_completed, name.map_or(0, str::len));
-    }
-}
-
-#[test]
-fn writer_rejects_names_with_original_utf8_offsets_and_releases_the_prefix() {
-    let oversized = "x".repeat(MAX_ENTITY_NAME_BYTES + 1);
-    for (name, expected) in [
-        ("步\n", EntityNameError::ControlCharacter { offset: 3 }),
-        (
-            "步\u{0085}",
-            EntityNameError::ControlCharacter { offset: 3 },
-        ),
-        (
-            oversized.as_str(),
-            EntityNameError::TooLong {
-                actual: MAX_ENTITY_NAME_BYTES + 1,
-                maximum: MAX_ENTITY_NAME_BYTES,
-            },
-        ),
-    ] {
-        let clips = [clip(11, 0, 0).with_name(name)];
-        let allocations = allocation_counter::measure(|| {
-            match semantic_error(AnimationAuthoringBatch::new(&clips, &[], &[], &[])) {
-                AnimationAuthoringSemanticError::InvalidClipName { clip: 0, source } => {
-                    assert_eq!(source, expected)
-                }
-                error => panic!("expected the exact clip name failure, got {error:?}"),
-            }
-        });
-        assert_eq!(allocations.count_current, 0);
-        assert_eq!(allocations.bytes_current, 0);
     }
 }
 

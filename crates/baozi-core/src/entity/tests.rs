@@ -321,19 +321,3 @@ fn light_emission_rejects_noncanonical_alpha_and_unrepresentable_intensity() {
         Err(LightEmissionError::NonCanonicalZero)
     );
 }
-
-#[test]
-fn entity_name_bounds_and_sanitizes_display_text() {
-    assert_eq!(
-        EntityName::try_new("bad\nname"),
-        Err(EntityNameError::ControlCharacter { offset: 3 })
-    );
-    let oversized = "x".repeat(MAX_ENTITY_NAME_BYTES + 1);
-    assert_eq!(
-        EntityName::try_new(oversized),
-        Err(EntityNameError::TooLong {
-            actual: MAX_ENTITY_NAME_BYTES + 1,
-            maximum: MAX_ENTITY_NAME_BYTES,
-        })
-    );
-}

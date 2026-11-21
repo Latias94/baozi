@@ -428,7 +428,7 @@ fn write_materials(
             }
         }
         preview.end_geometry_leaf(render);
-        preview.geometry_field_word(render, "name", material.name().unwrap_or("absent"));
+        preview.geometry_field_name(render, material.name());
         preview.end_geometry_item(render);
     }
     transcript.tagged_usize(TAG_COLLECTION_TOTAL, count)?;

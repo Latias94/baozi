@@ -10,12 +10,11 @@ use crate::canonical_scene::store::production::{
     Presence,
 };
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes,
-    capacity, finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append_name,
+    backing_bytes, capacity, finish, push,
 };
 use crate::canonical_scene::store::typed_storage::deformation::DeformationStorage;
 use crate::canonical_scene::store::typed_storage::{GeometryStorage, authoring_node_index};
-use crate::entity::{EntityNameError, MAX_ENTITY_NAME_BYTES};
 use crate::math::Quat;
 
 use super::*;
@@ -244,10 +243,9 @@ impl<'input> AnimationConstruction<'input> {
                     Ok(channel_start..end)
                 })
                 .map_err(TypedStorageBuildError::Control)??;
-            write_name(
+            append_name(
                 &mut storage.names,
                 capacities[NAMES],
-                clip_index,
                 clip.name(),
                 &mut control,
             )?;
@@ -502,17 +500,6 @@ fn validate_clip_header(
     clip: usize,
     input: AnimationClipAuthoring<'_>,
 ) -> Result<(), AnimationAuthoringSemanticError> {
-    if let Presence::Present(name) = input.name()
-        && name.len() > MAX_ENTITY_NAME_BYTES
-    {
-        return Err(AnimationAuthoringSemanticError::InvalidClipName {
-            clip,
-            source: EntityNameError::TooLong {
-                actual: name.len(),
-                maximum: MAX_ENTITY_NAME_BYTES,
-            },
-        });
-    }
     if !input.duration().is_finite() || input.duration() < 0.0 {
         return Err(AnimationAuthoringSemanticError::InvalidDuration { clip });
     }
@@ -667,39 +654,6 @@ fn stored_target(
         }
         AnimationTargetAuthoring::MeshInstanceMorphWeights(_) => unreachable!(),
     })
-}
-
-fn write_name<C: TypedStorageBuildControl>(
-    output: &mut Vec<u8>,
-    plan: CapacityPlan,
-    clip: usize,
-    name: Presence<&str>,
-    control: &mut C,
-) -> Result<(), AnimationStorageBuildError<C::Error>> {
-    let Presence::Present(name) = name else {
-        return Ok(());
-    };
-    for (offset, character) in name.char_indices() {
-        for (component, &byte) in name.as_bytes()[offset..offset + character.len_utf8()]
-            .iter()
-            .enumerate()
-        {
-            ensure_room(output, plan)?;
-            control
-                .run_string_unit(|| {
-                    if component == 0 && character.is_control() {
-                        return Err(AnimationAuthoringSemanticError::InvalidClipName {
-                            clip,
-                            source: EntityNameError::ControlCharacter { offset },
-                        });
-                    }
-                    output.push(byte);
-                    Ok(())
-                })
-                .map_err(TypedStorageBuildError::Control)??;
-        }
-    }
-    Ok(())
 }
 
 fn write_times<C: TypedStorageBuildControl>(

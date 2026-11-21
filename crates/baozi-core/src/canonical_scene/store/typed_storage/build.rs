@@ -32,10 +32,6 @@ pub(in crate::canonical_scene::store) trait TypedStorageBuildControl {
         action: impl FnOnce() -> R,
     ) -> Result<R, Self::Error>;
 
-    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
-        self.run_string_units(1, action)
-    }
-
     fn run_bounded_unit<R>(
         &mut self,
         _max_cost: u16,

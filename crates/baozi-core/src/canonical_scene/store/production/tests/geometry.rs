@@ -1359,7 +1359,7 @@ fn missing_position_reconstructs_attempted_vertices_only_on_the_failure_path() {
 }
 
 #[test]
-fn actual_writer_rejects_unowned_ranges_bad_names_and_duplicate_keys() {
+fn actual_writer_rejects_unowned_ranges_and_duplicate_keys() {
     let values = [0.0_f32; 3];
     let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
@@ -1388,21 +1388,6 @@ fn actual_writer_rejects_unowned_ranges_bad_names_and_duplicate_keys() {
             0
         ),
         GeometryAuthoringSemanticError::UnownedAttributes { unowned: 1 }
-    ));
-    assert!(matches!(
-        reject_geometry(
-            GeometryAuthoringBatch::new(
-                &[mesh.with_name("bad\tname")],
-                &primitives,
-                &mut attributes,
-                &[]
-            ),
-            0
-        ),
-        GeometryAuthoringSemanticError::InvalidLogicalMeshName {
-            logical_mesh: 0,
-            ..
-        }
     ));
     assert!(matches!(
         reject_geometry(

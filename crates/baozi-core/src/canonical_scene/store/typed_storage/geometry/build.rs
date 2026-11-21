@@ -24,7 +24,6 @@ use crate::canonical_scene::store::production::input::geometry::{
     GeometryIndicesAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
     GeometryValueSource,
 };
-use crate::entity::validate_entity_name_str;
 use crate::geometry::TopologyKind;
 
 use super::super::build::{
@@ -540,14 +539,6 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                                 primitive_count: primitives.len(),
                             },
                         )?;
-                    if let Presence::Present(name) = mesh.name() {
-                        validate_entity_name_str(name).map_err(|source| {
-                            GeometryAuthoringSemanticError::InvalidLogicalMeshName {
-                                logical_mesh: mesh_index,
-                                source,
-                            }
-                        })?;
-                    }
                     Ok::<_, GeometryAuthoringSemanticError>(end)
                 })
                 .map_err(StoreRuntimeError::from)

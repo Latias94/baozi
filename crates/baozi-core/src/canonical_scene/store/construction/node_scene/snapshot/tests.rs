@@ -1777,10 +1777,17 @@ fn known_vector_is_stable_and_human_reviewable() {
 
 #[test]
 fn node_name_publishes_as_canonical_semantics() {
-    let parts = named_point_geometry_scene(Some("Root"), None, None);
+    let name = "Root\nÉtage\t\"A\"\\\u{1b}";
+    let parts = named_point_geometry_scene(Some(name), None, None);
     let snapshot = capture_node_scene(&parts.scene, snapshot_limits(16_384, 64), None)
         .expect("node-name snapshot");
-    assert!(snapshot.preview.text.contains("Root"));
+    assert!(
+        snapshot
+            .preview
+            .text
+            .contains(r#"name=Root\nÉtage\t\"A\"\\\u{1b}"#)
+    );
+    assert!(!snapshot.preview.text.contains(name));
 }
 
 #[test]

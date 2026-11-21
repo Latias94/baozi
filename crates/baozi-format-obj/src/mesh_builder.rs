@@ -13,14 +13,14 @@ use baozi_import::authoring::{
     DeformationAuthoringBatch, ExtensionValueRef, FormatId, GeometryAttributeAuthoring,
     GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
     GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, GeometryValueSource, ImageAuthoring,
-    ImageLocalId, LegacyMaterialFactors, LogicalMeshLocalId, MAX_ENTITY_NAME_BYTES,
-    MaterialAuthoring, MaterialBindingAuthoring, MaterialFactors, MaterialLocalId,
-    MetadataAuthoringBatch, MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch,
-    NodeAuthoringNode, NodeLocalId, Presence, ProfileAuthoringBatch, ProfileOwner,
-    ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId, SceneAuthoringBatch, SceneSpace,
-    ShadingModel as CanonicalShadingModel, SourceIdentityAuthoring, SourceIdentityLocalId,
-    SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch,
-    TextureAuthoring, TextureBlendOperation, TextureLocalId, Vec3,
+    ImageLocalId, LegacyMaterialFactors, LogicalMeshLocalId, MaterialAuthoring,
+    MaterialBindingAuthoring, MaterialFactors, MaterialLocalId, MetadataAuthoringBatch,
+    MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
+    Presence, ProfileAuthoringBatch, ProfileOwner, ResourceIdentityLocalId, SamplerAuthoring,
+    SamplerLocalId, SceneAuthoringBatch, SceneSpace, ShadingModel as CanonicalShadingModel,
+    SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
+    SourceOriginAuthoring, SpatialAuthoringBatch, TextureAuthoring, TextureBlendOperation,
+    TextureLocalId, Vec3,
 };
 use baozi_import::{
     DiagnosticCode, ImportWorkClass, MeteredVec, ParseContext, ParseResult, SourceScopeEntityKind,
@@ -40,10 +40,6 @@ struct SegmentKey {
     texcoord: CornerChannelState,
     normal: CornerChannelState,
     texcoord_lanes: u8,
-}
-
-fn bounded_entity_name(name: &str) -> Option<&str> {
-    (name.len() <= MAX_ENTITY_NAME_BYTES).then_some(name)
 }
 
 impl SegmentKey {
@@ -1460,8 +1456,7 @@ fn submit_complete_batch<'session>(
                     let name = parsed.objects.as_slice()[source.object]
                         .name
                         .map(|id| state_name(context, parsed, id))
-                        .transpose()?
-                        .and_then(bounded_entity_name);
+                        .transpose()?;
                     roots.try_push_reserved(node_id)?;
                     let mut node = NodeAuthoringNode::new(
                         Presence::Absent,

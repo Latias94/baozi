@@ -93,7 +93,7 @@ newmtl blue\n{padding}Kd 0.125 0.5 1\nd 0.5"
             0,
         ),
     ] {
-        assert_eq!(mesh.name(), (object == "short").then_some(object));
+        assert_eq!(mesh.name(), Some(object));
         let metadata = scene
             .metadata_entries()
             .filter(|entry| entry.owner() == MetadataOwnerRef::Entity(mesh.metadata_owner()))

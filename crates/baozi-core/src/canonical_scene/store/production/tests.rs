@@ -416,35 +416,6 @@ fn local_node_array_reordering_changes_rows_and_preserves_source_associations() 
 }
 
 #[test]
-fn invalid_node_names_are_checked_by_the_writer_with_original_local_indices() {
-    let roots = [NodeLocalId::new(2)];
-    let nodes = [
-        trs(parent(2, 1)).with_name("bad\nname"),
-        trs(parent(2, 0)),
-        trs(Presence::Absent),
-    ];
-    let mut control = TestControl::default();
-    let shape = measure_node_shape(
-        Presence::Present(&roots),
-        &nodes,
-        SceneValidationLimits::default(),
-        &mut control,
-    )
-    .expect("node measurement counts names without scanning their contents");
-    let spatial = empty_spatial(&mut control);
-    let allocations = allocation_counter::measure(|| {
-        assert!(matches!(
-            shape.build(&spatial, &mut control),
-            Err(NodeStorageBuildError::Node(
-                NodeAuthoringSemanticError::InvalidName { node: 0, .. }
-            ))
-        ));
-    });
-    assert_eq!(allocations.count_current, 0);
-    assert_eq!(allocations.bytes_current, 0);
-}
-
-#[test]
 fn invalid_child_ordinals_are_rejected_by_the_final_adjacency_writer() {
     let single_roots = [NodeLocalId::new(0)];
     let single_nodes = [trs(Presence::Absent), trs(parent(0, 1))];

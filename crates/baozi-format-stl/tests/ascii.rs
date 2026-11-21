@@ -163,26 +163,24 @@ fn empty_solids_match_embedded_tabs_before_emitting_their_warning() -> TestResul
 }
 
 #[test]
-fn matching_embedded_name_tabs_still_reach_canonical_name_validation() {
-    let document = ascii_triangle("part\tone");
-    let failure = import_bytes_with_limits(
-        "embedded-name-tab.stl",
-        document.as_bytes(),
-        ResourceLimits::default(),
-    )
-    .expect_err("canonical entity names continue to reject embedded control characters");
+fn ascii_solid_names_preserve_matching_tabs_and_long_text() -> TestResult {
+    let long_name = "part ".repeat(256) + "end";
+    for name in ["part\tone", long_name.as_str()] {
+        let document = ascii_triangle(name);
+        let report = import_bytes("solid-display-name.stl", document.as_bytes())?;
+        let scene = report.scene();
 
-    assert!(matches!(
-        failure.scene_validation_error(),
-        Some(baozi_import::SceneValidationError::InvalidName {
-            node: 0,
-            cause: baozi_import::EntityNameError::ControlCharacter { offset: 4 },
-        })
-    ));
-    let ImportTerminalCause::Failure(terminal) = failure.resource_usage().terminal_cause() else {
-        panic!("expected canonical name rejection");
-    };
-    assert_eq!(terminal.class(), ImportTerminalFailureClass::Requested);
+        assert_eq!(scene.node_count(), 1);
+        assert_eq!(scene.mesh_count(), 1);
+        assert_eq!(scene.nodes().next().unwrap().name(), Some(name));
+        assert_eq!(scene.meshes().next().unwrap().name(), Some(name));
+        assert!(report.diagnostics().is_empty());
+        assert_eq!(
+            report.resource_usage().terminal_cause(),
+            ImportTerminalCause::Success
+        );
+    }
+    Ok(())
 }
 
 #[test]

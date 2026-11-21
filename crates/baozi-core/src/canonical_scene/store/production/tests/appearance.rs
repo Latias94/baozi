@@ -35,7 +35,6 @@ use crate::canonical_scene::store::typed_storage::appearance::{
     StoredMaterial, StoredSampler, StoredTexture,
 };
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
-use crate::entity::{EntityNameError, MAX_ENTITY_NAME_BYTES};
 use crate::extension::ExtensionMediaType;
 use crate::image::{MAX_ENCODED_IMAGE_BYTES, SamplerState};
 use crate::math::{Color, Vec2, Vec3};
@@ -1281,18 +1280,22 @@ fn material_factor_requirements_are_checked_at_construction() {
 }
 
 #[test]
-fn material_name_errors_belong_to_original_material_writes() {
+fn material_display_names_preserve_literal_utf8_with_exact_byte_work() {
     with_input(|input, resources| {
-        let exact_name = "名".repeat(MAX_ENTITY_NAME_BYTES / 3) + "a";
-        assert_eq!(exact_name.len(), MAX_ENTITY_NAME_BYTES);
-        let too_long = String::from("\n") + &"x".repeat(MAX_ENTITY_NAME_BYTES);
-        for case in 1..4 {
-            let material = match case {
-                1 => input.materials()[1].with_name("invalid\nname"),
-                2 => input.materials()[1].with_name(&too_long),
-                _ => input.materials()[1].with_name(&exact_name),
-            };
-            let materials = [input.materials()[0], material, input.materials()[2]];
+        let exact_name = "名".repeat(341) + "a";
+        let long_name = exact_name.clone() + "字";
+        assert_eq!(exact_name.len(), 1024);
+        assert_eq!(long_name.len(), 1027);
+        for name in [
+            "  literal\n\t\0名  ",
+            exact_name.as_str(),
+            long_name.as_str(),
+        ] {
+            let materials = [
+                input.materials()[0],
+                input.materials()[1].with_name(name),
+                input.materials()[2],
+            ];
             let construction = AppearanceConstruction::measure(
                 AppearanceAuthoringBatch::new(
                     input.images(),
@@ -1306,40 +1309,19 @@ fn material_name_errors_belong_to_original_material_writes() {
                 &mut TestControl::default(),
             )
             .expect("measurement only reads material name length and numeric presence");
-            let capacities = construction.storage_plan().capacities().unwrap();
+            let plan = construction.storage_plan();
+            assert_eq!(plan.name_bytes(), 24 + name.len());
             let mut control = WriteControl::default();
-            match (case, construction.build(&capacities, &mut control)) {
-                (
-                    1,
-                    Err(AppearanceStorageBuildError::Semantic(
-                        AppearanceAuthoringSemanticError::InvalidMaterialName {
-                            material: 1,
-                            source: EntityNameError::ControlCharacter { offset: 7 },
-                        },
-                    )),
-                ) => {}
-                (
-                    2,
-                    Err(AppearanceStorageBuildError::Semantic(
-                        AppearanceAuthoringSemanticError::InvalidMaterialName {
-                            material: 1,
-                            source: EntityNameError::TooLong { actual, maximum },
-                        },
-                    )),
-                ) => {
-                    assert_eq!(actual, MAX_ENTITY_NAME_BYTES + 1);
-                    assert_eq!(maximum, MAX_ENTITY_NAME_BYTES);
-                }
-                (3, Ok((AppearanceStorage { rows, payloads }, _))) => {
-                    assert_eq!(
-                        rows.materials[1].name.unwrap().get(&payloads.text),
-                        Some(exact_name.as_str())
-                    );
-                    continue;
-                }
-                _ => panic!("wrong actual material action outcome for case {case}"),
-            }
-            assert_eq!(control.completed, 33);
+            let (AppearanceStorage { rows, payloads }, _) = construction
+                .build(&plan.capacities().unwrap(), &mut control)
+                .unwrap();
+            assert_eq!(
+                rows.materials[1].name.unwrap().get(&payloads.text),
+                Some(name)
+            );
+            let copied_bytes = (6 + 24 + name.len()) as u64;
+            assert_eq!(control.copied_bytes, copied_bytes);
+            assert_eq!(control.completed, 11 + copied_bytes);
         }
     });
 }
@@ -1958,7 +1940,12 @@ fn retained_row_admission_and_semantic_rejection_preserve_the_first_actual_cause
         let materials = [
             input.materials()[0],
             input.materials()[1],
-            input.materials()[2].with_name("bad\nname"),
+            MaterialAuthoring::try_from_semantics(
+                AuthoringRange::new(1, 1),
+                input.materials()[2].semantics(),
+            )
+            .unwrap()
+            .with_name("bad\nname"),
         ];
         let batch = AppearanceAuthoringBatch::new(
             input.images(),
@@ -1974,7 +1961,7 @@ fn retained_row_admission_and_semantic_rejection_preserve_the_first_actual_cause
                 SceneValidationLimits::default(),
                 &mut TestControl::default(),
             )
-            .expect("the actual row writer owns local material name validation");
+            .expect("binding ranges are checked by the actual writer");
             assert_eq!(construction.storage_plan().name_bytes(), 32);
             let mut operation =
                 retained_operation(OperationControl::default(), [work, 8, u64::MAX, text]);
@@ -2020,9 +2007,10 @@ fn retained_row_admission_and_semantic_rejection_preserve_the_first_actual_cause
                     assert!(error.runtime_error().is_none());
                     assert!(matches!(
                         error.scene_validation_error(),
-                        Some(crate::SceneValidationError::InvalidMaterialName {
+                        Some(crate::SceneValidationError::MaterialBindingRangeOrder {
                             material: 2,
-                            source: EntityNameError::ControlCharacter { offset: 3 },
+                            expected: 2,
+                            actual: 1,
                         })
                     ));
                     assert_eq!(completed, 34);

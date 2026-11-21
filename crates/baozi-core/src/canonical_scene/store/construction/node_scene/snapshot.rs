@@ -595,7 +595,7 @@ fn capture_node_scene_with_encoder(
             }
             None => transcript.tagged_u8(TAG_PRESENCE, PRESENCE_ABSENT)?,
         }
-        preview.geometry_field_word(render_node, "name", node_name.unwrap_or("absent"));
+        preview.geometry_field_name(render_node, node_name);
         spatial::write_node_attachment(
             spatial::TAG_CAMERA_ATTACHMENT,
             "camera",
@@ -842,7 +842,7 @@ fn write_geometry(
         transcript.tagged_usize(TAG_PRIMITIVE_OFFSET, primitive_offset)?;
         transcript.tagged_usize(TAG_COLLECTION_TOTAL, primitive_count)?;
         let render = preview.begin_geometry_item("logical_mesh", source_index)?;
-        preview.geometry_field_word(render, "name", name.unwrap_or("absent"));
+        preview.geometry_field_name(render, name);
         preview.geometry_field_usize(render, "primitive_offset", primitive_offset);
         preview.geometry_field_usize(render, "primitive_count", primitive_count);
         preview.end_geometry_item(render);
@@ -2076,6 +2076,23 @@ impl PreviewSink {
         self.push_str(name);
         self.push_str("=");
         self.push_str(value);
+    }
+
+    fn geometry_field_name(&mut self, render: bool, name: Option<&str>) {
+        if !render || self.bytes_truncated {
+            return;
+        }
+        let Some(name) = name else {
+            self.push_str(" name=absent");
+            return;
+        };
+        self.push_str(" name=");
+        for character in name.escape_debug() {
+            if self.bytes_truncated {
+                return;
+            }
+            self.push_str(character.encode_utf8(&mut [0; 4]));
+        }
     }
 
     fn geometry_field_usize(&mut self, render: bool, name: &str, value: usize) {

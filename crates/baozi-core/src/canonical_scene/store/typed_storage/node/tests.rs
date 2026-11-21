@@ -12,9 +12,7 @@ use crate::canonical_scene::store::typed_storage::build::{
 use crate::canonical_scene::store::typed_storage::spatial::{
     SpatialAuthoringSemanticError, SpatialStorage,
 };
-use crate::entity::{
-    AuthoredTransform, CameraProjection, EntityNameError, LightDefinition, LightKind,
-};
+use crate::entity::{AuthoredTransform, CameraProjection, LightDefinition, LightKind};
 use crate::{Color, LocalAxes, Mat4, Quat, SceneSpace, SceneValidationLimits, Vec3};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -282,12 +280,11 @@ fn descriptor_cells_keep_scalar_and_attachment_limits_without_scalar_work() {
 }
 
 #[test]
-fn non_topological_bad_names_and_attachment_ids_report_original_producer_coordinates() {
+fn invalid_attachment_ids_report_original_producer_coordinates() {
     let roots = [NodeLocalId::new(2)];
     let source_spatial = spatial();
-    for failure in 0..3 {
+    for failure in 1..3 {
         let bad = match failure {
-            0 => trs(parent(2, 1)).with_name("a\nb"),
             1 => NodeAuthoringNode::new(
                 parent(2, 1),
                 AuthoredTransform::identity_trs(),
@@ -311,15 +308,6 @@ fn non_topological_bad_names_and_attachment_ids_report_original_producer_coordin
         .unwrap();
         let result = shape.build(&source_spatial, &mut Control::default());
         match failure {
-            0 => assert!(matches!(
-                result,
-                Err(NodeStorageBuildError::Node(
-                    NodeAuthoringSemanticError::InvalidName {
-                        node: 0,
-                        cause: EntityNameError::ControlCharacter { offset: 1 }
-                    }
-                ))
-            )),
             1 => assert!(matches!(
                 result,
                 Err(NodeStorageBuildError::Spatial(
@@ -347,6 +335,7 @@ fn non_topological_bad_names_and_attachment_ids_report_original_producer_coordin
 #[test]
 fn writer_preserves_closed_matrix_trs_and_utf8_name_bits() {
     let roots = [NodeLocalId::new(1)];
+    let name = "子🙂\n\t";
     let authored = AuthoredTransform::try_trs(
         Vec3::new(-0.0, f32::from_bits(1), 2.0),
         Quat::from_xyzw(-0.0, 0.0, -0.0, -1.0),
@@ -359,7 +348,7 @@ fn writer_preserves_closed_matrix_trs_and_utf8_name_bits() {
     authored_matrix.cols[3][0] = -0.0;
     let nodes = [
         NodeAuthoringNode::new(parent(1, 0), authored, Presence::Absent, Presence::Absent)
-            .with_name("子🙂"),
+            .with_name(name),
         NodeAuthoringNode::new(
             Presence::Absent,
             AuthoredTransform::try_matrix(authored_matrix).unwrap(),
@@ -377,13 +366,10 @@ fn writer_preserves_closed_matrix_trs_and_utf8_name_bits() {
     .unwrap();
     let mut control = Control::default();
     let (actual, _) = shape.build(&spatial(), &mut control).unwrap();
-    assert_eq!(actual.names, "子🙂".as_bytes());
+    assert_eq!(actual.names, name.as_bytes());
     assert_eq!(actual.nodes[2].name.unwrap().get(&actual.names), Some(""));
-    assert_eq!(
-        actual.nodes[1].name.unwrap().get(&actual.names),
-        Some("子🙂")
-    );
-    assert_eq!(control.strings, "子🙂".len() as u64);
+    assert_eq!(actual.nodes[1].name.unwrap().get(&actual.names), Some(name));
+    assert_eq!(control.strings, name.len() as u64);
     let stored_matrix = actual.nodes[2].transform.authored().unwrap();
     assert!(stored_matrix.has_same_authored_bits(nodes[1].authored_transform()));
     assert!(stored_matrix.authored_trs().is_none());

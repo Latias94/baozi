@@ -196,10 +196,6 @@ pub(super) fn node_validation_error(
             node_count: *node_count,
         },
         Source::SelfParent { node } => SceneValidationError::SelfParent { node: *node },
-        Source::InvalidName { node, cause } => SceneValidationError::InvalidName {
-            node: *node,
-            cause: *cause,
-        },
         Source::Cycle { node } => SceneValidationError::Cycle { node: *node },
         Source::ChildOrdinalOutOfRange {
             node,
@@ -259,13 +255,6 @@ pub(super) fn geometry_validation_error(
             },
             source_index: *source_index,
             source_count: *source_count,
-        },
-        Source::InvalidLogicalMeshName {
-            logical_mesh,
-            source,
-        } => SceneValidationError::InvalidLogicalMeshName {
-            logical_mesh: *logical_mesh,
-            source: *source,
         },
         Source::EmptyLogicalMesh { logical_mesh } => SceneValidationError::EmptyLogicalMesh {
             logical_mesh: *logical_mesh,
@@ -626,12 +615,6 @@ pub(super) fn appearance_validation_error(
             texture: *texture,
             texture_count: *texture_count,
         },
-        Source::InvalidMaterialName { material, source } => {
-            SceneValidationError::InvalidMaterialName {
-                material: *material,
-                source: *source,
-            }
-        }
         Source::InvalidMaterialBindingSemantics { material, source } => {
             SceneValidationError::InvalidMaterialBindingSemantics {
                 material: *material,
@@ -667,19 +650,6 @@ pub(super) fn deformation_validation_error(
 ) -> Option<SceneValidationError> {
     use DeformationAuthoringSemanticError as Source;
     Some(match cause {
-        Source::InvalidSkinName { skin, source } => SceneValidationError::InvalidSkinName {
-            skin: *skin,
-            source: *source,
-        },
-        Source::InvalidMorphTargetName {
-            logical_mesh,
-            target,
-            source,
-        } => SceneValidationError::InvalidMorphTargetName {
-            logical_mesh: *logical_mesh,
-            target: *target,
-            source: *source,
-        },
         Source::GeometryTableCardinality {
             table,
             expected,
@@ -1182,10 +1152,6 @@ pub(super) fn animation_validation_error(
             target_kind: *target_kind,
         },
         Source::InvalidDuration { clip } => SceneValidationError::InvalidDuration { clip: *clip },
-        Source::InvalidClipName { clip, source } => SceneValidationError::InvalidClipName {
-            clip: *clip,
-            source: *source,
-        },
         Source::InvalidRate { clip, kind } => SceneValidationError::InvalidRate {
             clip: *clip,
             kind: match kind {

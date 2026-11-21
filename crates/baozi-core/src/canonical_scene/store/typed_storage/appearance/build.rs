@@ -8,7 +8,6 @@ use crate::canonical_scene::store::typed_storage::build::{
     TypedStorageBuildControl, TypedStorageBuildError, allocate, append_bytes, append_name,
     backing_bytes, capacity, finish, push,
 };
-use crate::entity::validate_entity_name_str;
 use crate::image::MAX_ENCODED_IMAGE_BYTES;
 
 use super::construction::AppearanceConstruction;
@@ -255,14 +254,6 @@ impl AppearanceConstruction<'_> {
                 &mut control,
                 || {
                     let name = authored.name();
-                    if let Presence::Present(name) = name {
-                        validate_entity_name_str(name).map_err(|source| {
-                            AppearanceAuthoringSemanticError::InvalidMaterialName {
-                                material,
-                                source,
-                            }
-                        })?;
-                    }
                     let range = authored.bindings();
                     let expected = u32::try_from(first_binding)
                         .map_err(|_| TypedStorageBuildError::Invariant)?;

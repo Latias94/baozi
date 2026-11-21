@@ -11,7 +11,6 @@ pub use crate::appearance::{
 };
 pub use crate::attribute::AttributeDomain;
 pub use crate::deform::{MorphDeltaSemantic, SkinMatrixSpace};
-pub use crate::entity::EntityNameError;
 pub use crate::geometry::TopologyKind;
 pub use crate::scene_space::SceneSpaceValidationError;
 
@@ -301,8 +300,6 @@ pub enum SceneValidationError {
     },
     #[error("node {node} references itself as parent")]
     SelfParent { node: usize },
-    #[error("node {node} has an invalid display name: {cause}")]
-    InvalidName { node: usize, cause: EntityNameError },
     #[error("node parent graph contains a cycle through node {node}")]
     Cycle { node: usize },
     #[error(
@@ -322,11 +319,6 @@ pub enum SceneValidationError {
         ordinal: u32,
         first: u32,
         duplicate: u32,
-    },
-    #[error("logical mesh {logical_mesh} has an invalid entity name")]
-    InvalidLogicalMeshName {
-        logical_mesh: usize,
-        source: EntityNameError,
     },
     #[error("logical mesh {logical_mesh} owns an empty primitive range")]
     EmptyLogicalMesh { logical_mesh: usize },
@@ -573,12 +565,6 @@ pub enum SceneValidationError {
         texture: u32,
         texture_count: u32,
     },
-    #[error("material {material} has an invalid entity name: {source}")]
-    InvalidMaterialName {
-        material: usize,
-        #[source]
-        source: crate::entity::EntityNameError,
-    },
     #[error("material {material} has conflicting canonical binding authority: {source}")]
     InvalidMaterialBindingSemantics {
         material: usize,
@@ -590,19 +576,6 @@ pub enum SceneValidationError {
         table: &'static str,
         expected: u32,
         actual: usize,
-    },
-    #[error("skin {skin} has an invalid name: {source}")]
-    InvalidSkinName {
-        skin: usize,
-        #[source]
-        source: EntityNameError,
-    },
-    #[error("logical mesh {logical_mesh} morph target {target} has an invalid name: {source}")]
-    InvalidMorphTargetName {
-        logical_mesh: usize,
-        target: usize,
-        #[source]
-        source: EntityNameError,
     },
     #[error("skin {skin} uses a non-canonical matrix-space contract")]
     NonCanonicalSkinMatrixSpaces { skin: usize },
@@ -945,12 +918,6 @@ pub enum SceneValidationError {
     },
     #[error("animation clip {clip} duration must be finite and non-negative")]
     InvalidDuration { clip: usize },
-    #[error("animation clip {clip} has an invalid name: {source}")]
-    InvalidClipName {
-        clip: usize,
-        #[source]
-        source: crate::entity::EntityNameError,
-    },
     #[error("animation clip {clip} {kind:?} rate must be finite and positive")]
     InvalidRate {
         clip: usize,
@@ -1154,11 +1121,8 @@ impl SceneValidationError {
             | Self::TextureImageOutOfRange { .. }
             | Self::TextureSamplerOutOfRange { .. }
             | Self::BindingTextureOutOfRange { .. }
-            | Self::InvalidMaterialName { .. }
             | Self::InvalidMaterialBindingSemantics { .. } => SceneValidationDomain::Appearance,
             Self::GeometryTableCardinality { .. }
-            | Self::InvalidSkinName { .. }
-            | Self::InvalidMorphTargetName { .. }
             | Self::NonCanonicalSkinMatrixSpaces { .. }
             | Self::InverseBindCountMismatch { .. }
             | Self::JointNodeOutOfRange { .. }
@@ -1211,7 +1175,6 @@ impl SceneValidationError {
             | Self::UnownedTimeTracks { .. }
             | Self::CurveTargetKindMismatch { .. }
             | Self::InvalidDuration { .. }
-            | Self::InvalidClipName { .. }
             | Self::InvalidRate { .. }
             | Self::EmptyChannel { .. }
             | Self::NonFiniteTime { .. }
@@ -1251,12 +1214,10 @@ impl SceneValidationError {
             | Self::MissingRoot { .. }
             | Self::ParentOutOfRange { .. }
             | Self::SelfParent { .. }
-            | Self::InvalidName { .. }
             | Self::Cycle { .. }
             | Self::ChildOrdinalOutOfRange { .. }
             | Self::DuplicateChildOrdinal { .. } => SceneValidationDomain::Node,
-            Self::InvalidLogicalMeshName { .. }
-            | Self::EmptyLogicalMesh { .. }
+            Self::EmptyLogicalMesh { .. }
             | Self::LogicalMeshRangeOrder { .. }
             | Self::LogicalMeshRangeOutOfBounds { .. }
             | Self::UnownedPrimitives { .. }
@@ -1312,14 +1273,10 @@ impl SceneValidationError {
             Self::TextureSamplerOutOfRange { .. } => "appearance.texture-sampler-out-of-range",
             Self::BindingTextureOutOfRange { .. } => "appearance.binding-texture-out-of-range",
 
-            Self::InvalidMaterialName { .. } => "appearance.invalid-material-name",
-
             Self::InvalidMaterialBindingSemantics { .. } => {
                 "appearance.invalid-material-binding-semantics"
             }
             Self::GeometryTableCardinality { .. } => "deformation.geometry-table-cardinality",
-            Self::InvalidSkinName { .. } => "deformation.invalid-skin-name",
-            Self::InvalidMorphTargetName { .. } => "deformation.invalid-morph-target-name",
             Self::NonCanonicalSkinMatrixSpaces { .. } => {
                 "deformation.non-canonical-skin-matrix-spaces"
             }
@@ -1398,7 +1355,6 @@ impl SceneValidationError {
             Self::UnownedTimeTracks { .. } => "animation.unowned-time-tracks",
             Self::CurveTargetKindMismatch { .. } => "animation.curve-target-kind-mismatch",
             Self::InvalidDuration { .. } => "animation.invalid-duration",
-            Self::InvalidClipName { .. } => "animation.invalid-clip-name",
             Self::InvalidRate { .. } => "animation.invalid-rate",
             Self::EmptyChannel { .. } => "animation.empty-channel",
             Self::NonFiniteTime { .. } => "animation.non-finite-time",
@@ -1443,11 +1399,9 @@ impl SceneValidationError {
             Self::MissingRoot { .. } => "node.missing-root",
             Self::ParentOutOfRange { .. } => "node.parent-out-of-range",
             Self::SelfParent { .. } => "node.self-parent",
-            Self::InvalidName { .. } => "node.invalid-name",
             Self::Cycle { .. } => "node.cycle",
             Self::ChildOrdinalOutOfRange { .. } => "node.child-ordinal-out-of-range",
             Self::DuplicateChildOrdinal { .. } => "node.duplicate-child-ordinal",
-            Self::InvalidLogicalMeshName { .. } => "geometry.invalid-logical-mesh-name",
             Self::EmptyLogicalMesh { .. } => "geometry.empty-logical-mesh",
             Self::LogicalMeshRangeOrder { .. } => "geometry.logical-mesh-range-order",
             Self::LogicalMeshRangeOutOfBounds { .. } => "geometry.logical-mesh-range-out-of-bounds",

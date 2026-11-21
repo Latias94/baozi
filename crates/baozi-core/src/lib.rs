@@ -142,11 +142,10 @@ pub use canonical_scene::store::api::scene::{
     SceneSnapshot, SceneSnapshotError, SceneSnapshotLimits, ValidatedScene,
 };
 pub use canonical_scene::store::api::validation::{
-    AppearanceBuildResource, AppearanceLimitDimension, EntityNameError, MaterialFactorGroup,
-    SceneAnimationRateKind, SceneAnimationSamplePart, SceneAnimationTarget, SceneAppearanceRule,
-    SceneAuthoredProfileOwner, SceneInputCollection, SceneLightEmissionRule, SceneMetadataOwner,
-    SceneProfileOwner, SceneValidationDomain, SceneValidationError, SceneValidationLimit,
-    TextureStrengthRequirement,
+    AppearanceBuildResource, AppearanceLimitDimension, MaterialFactorGroup, SceneAnimationRateKind,
+    SceneAnimationSamplePart, SceneAnimationTarget, SceneAppearanceRule, SceneAuthoredProfileOwner,
+    SceneInputCollection, SceneLightEmissionRule, SceneMetadataOwner, SceneProfileOwner,
+    SceneValidationDomain, SceneValidationError, SceneValidationLimit, TextureStrengthRequirement,
 };
 pub use deform::{
     MorphDeltaSemantic, SkinMatrixCorrection, SkinMatrixCorrectionError, SkinMatrixSpace,

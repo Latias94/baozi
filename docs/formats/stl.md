@@ -152,12 +152,11 @@ Scene indices or names. Generated nodes, mesh instances and the default material
 invented declaration origin. `facet_domains.rs` checks that two same-named non-empty solids
 separated by empty solids retain source ordinals `1` and `3`.
 
-Names are the complete remainder of the `solid` or `endsolid` line after trimming surrounding ASCII
-whitespace. Internal spacing is preserved. The opening and closing names must match exactly,
-including case and internal whitespace; an unnamed `solid` requires an unnamed `endsolid`. This
-matching rule also applies to empty solids before their warning is emitted. Keywords remain
-case-insensitive. Canonical scene name validation still rejects embedded control characters
-(including tabs within a name) and names longer than 1024 bytes; tabs around a name are accepted.
+Names are the complete remainder of the `solid` or `endsolid` line after trimming surrounding spaces
+and horizontal tabs. Internal spaces and tabs are preserved. The opening and closing names must
+match exactly, including case and internal whitespace. An unnamed `solid` requires an unnamed
+`endsolid`. This matching rule also applies to empty solids before their warning is emitted.
+Keywords are case-insensitive.
 
 Blank lines and surrounding spaces or horizontal tabs are accepted. Comments are not recognized:
 `#` and `//` in a name are literal name content, and standalone comment lines fail the grammar.

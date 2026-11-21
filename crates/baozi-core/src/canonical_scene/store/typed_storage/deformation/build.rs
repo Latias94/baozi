@@ -9,11 +9,10 @@ use crate::canonical_scene::store::production::input::deformation::{
 };
 use crate::canonical_scene::store::typed_storage::authoring_node_index;
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes,
-    capacity, finish,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append_name,
+    backing_bytes, capacity, finish,
 };
 use crate::deform::SkinMatrixSpaces;
-use crate::entity::{EntityNameError, MAX_ENTITY_NAME_BYTES};
 
 use super::construction::DeformationConstruction;
 use super::error::{DeformationAuthoringSemanticError as Semantic, DeformationBuildResult};
@@ -259,13 +258,6 @@ impl DeformationConstruction<'_, '_> {
                         builder.capacities[MORPH_DEFINITIONS],
                         &mut control,
                         || {
-                            check_name_length(name).map_err(|source| {
-                                Semantic::InvalidMorphTargetName {
-                                    logical_mesh,
-                                    target,
-                                    source,
-                                }
-                            })?;
                             Ok(StoredMorphDefinition {
                                 logical_mesh: StoredLogicalMeshIndex(logical_mesh as u32),
                                 target_ordinal: target as u32,
@@ -274,16 +266,11 @@ impl DeformationConstruction<'_, '_> {
                             })
                         },
                     )?;
-                    append_checked_name(
+                    append_name(
                         &mut storage.names,
                         builder.capacities[NAMES],
                         name,
                         &mut control,
-                        |source| Semantic::InvalidMorphTargetName {
-                            logical_mesh,
-                            target,
-                            source,
-                        },
                     )?;
                 }
             }
@@ -404,10 +391,6 @@ impl DeformationStorageBuilder {
             control,
             16,
             || {
-                check_name_length(skin.name()).map_err(|source| Semantic::InvalidSkinName {
-                    skin: skin_index,
-                    source,
-                })?;
                 if skin.joints().len() != skin.inverse_bind_matrices().len() {
                     return Err(Semantic::InverseBindCountMismatch {
                         skin: skin_index,
@@ -441,15 +424,11 @@ impl DeformationStorageBuilder {
                 })
             },
         )?;
-        append_checked_name(
+        append_name(
             &mut storage.names,
             self.capacities[NAMES],
             skin.name(),
             control,
-            |source| Semantic::InvalidSkinName {
-                skin: skin_index,
-                source,
-            },
         )?;
         for (joint, &node) in skin.joints().iter().enumerate() {
             write(
@@ -894,52 +873,11 @@ fn check_skin_spaces(skin: usize, spaces: SkinMatrixSpaces) -> Result<(), Semant
     Ok(())
 }
 
-fn check_name_length(name: Presence<&str>) -> Result<(), EntityNameError> {
-    if let Presence::Present(name) = name
-        && name.len() > MAX_ENTITY_NAME_BYTES
-    {
-        return Err(EntityNameError::TooLong {
-            actual: name.len(),
-            maximum: MAX_ENTITY_NAME_BYTES,
-        });
-    }
-    Ok(())
-}
-
 fn name_range(start: usize, name: Presence<&str>) -> Option<TextRange> {
     match name {
         Presence::Absent => None,
         Presence::Present(name) => Some(TextRange(TableRange::new(start, name.len()))),
     }
-}
-
-fn append_checked_name<C: TypedStorageBuildControl>(
-    values: &mut Vec<u8>,
-    capacity: CapacityPlan,
-    name: Presence<&str>,
-    control: &mut C,
-    error: impl Fn(EntityNameError) -> Semantic,
-) -> DeformationBuildResult<(), C::Error> {
-    if let Presence::Present(name) = name {
-        for (offset, character) in name.char_indices() {
-            for &byte in &name.as_bytes()[offset..offset + character.len_utf8()] {
-                if values.len() >= capacity.desired_capacity() || values.len() == values.capacity()
-                {
-                    return Err(TypedStorageBuildError::Invariant.into());
-                }
-                control
-                    .run_string_unit(|| -> DeformationBuildResult<(), C::Error> {
-                        if character.is_control() {
-                            return Err(error(EntityNameError::ControlCharacter { offset }).into());
-                        }
-                        values.push(byte);
-                        Ok(())
-                    })
-                    .map_err(TypedStorageBuildError::Control)??;
-            }
-        }
-    }
-    Ok(())
 }
 
 const fn semantic_ordinal(semantic: MorphDeltaSemantic) -> u8 {

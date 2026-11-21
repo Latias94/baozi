@@ -219,7 +219,7 @@ fn write_skins(
         )?;
 
         let render = preview.begin_geometry_item("skin", skin.source_index())?;
-        preview.geometry_field_word(render, "name", skin.name().unwrap_or("absent"));
+        preview.geometry_field_name(render, skin.name());
         preview.geometry_optional_reference(render, "skeleton_root", skin.skeleton_root());
         preview.geometry_field_usize(render, "joints", joint_count);
         preview.geometry_field_usize(render, "inverse_binds", matrix_count);
@@ -335,7 +335,7 @@ fn write_morph_definitions(
         preview.geometry_field_usize(render, "logical_mesh", definition.logical_mesh());
         preview.geometry_field_usize(render, "target_ordinal", definition.target_ordinal());
         preview.geometry_field_u32(render, "stable_identity", definition.stable_identity());
-        preview.geometry_field_word(render, "name", definition.name().unwrap_or("absent"));
+        preview.geometry_field_name(render, definition.name());
         preview.end_geometry_item(render);
     }
     transcript.tagged_usize(TAG_COLLECTION_TOTAL, count)?;

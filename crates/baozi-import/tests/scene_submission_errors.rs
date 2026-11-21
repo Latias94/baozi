@@ -5,7 +5,7 @@
 
 mod support;
 
-use baozi_core::{EntityNameError, FormatId, SceneSpaceValidationError};
+use baozi_core::{FormatId, SceneSpaceValidationError};
 use baozi_import::authoring::{
     AlphaMode, AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
     AnimationCurveAuthoring, AnimationCurveKind, AnimationExtrapolation, AnimationInterpolation,
@@ -48,7 +48,6 @@ enum Input {
     InvalidVertexIndexPastChunk,
     InvalidAttributeCardinality,
     InvalidTextureImage,
-    InvalidMaterialName,
     InvalidBindingAuthority,
     InvalidSkinJoint,
     InvalidInverseBindCount,
@@ -56,7 +55,6 @@ enum Input {
     InvalidAnimationValues,
     MatrixAnimationTarget,
     DuplicateAnimationTarget,
-    InvalidAnimationName,
     InvalidAnimationTime,
     InvalidCameraReference,
     InvalidSceneSpace,
@@ -264,16 +262,12 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
         MaterialFactors::default(),
     )
     .unwrap()
-    .with_name(if matches!(input, Input::InvalidMaterialName) {
-        "bad\nname"
-    } else {
-        "material"
-    })];
+    .with_name("material")];
     let appearance = match input {
         Input::InvalidTextureImage => {
             AppearanceAuthoringBatch::new(&images, &samplers, &textures, &[], &[])
         }
-        Input::InvalidMaterialName | Input::InvalidPrimitiveMaterial => {
+        Input::InvalidPrimitiveMaterial => {
             AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials)
         }
         Input::InvalidBindingAuthority => {
@@ -445,11 +439,7 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
                 },
             ),
         )
-        .with_name(if matches!(input, Input::InvalidAnimationName) {
-            "bad\nclip"
-        } else {
-            "clip"
-        }),
+        .with_name("clip"),
         AnimationClipAuthoring::new(
             9,
             1.0,
@@ -463,7 +453,6 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
             | Input::InvalidAnimationValues
             | Input::MatrixAnimationTarget
             | Input::DuplicateAnimationTarget
-            | Input::InvalidAnimationName
             | Input::InvalidAnimationTime
     ) {
         if matches!(input, Input::InvalidAnimationTime) {
@@ -732,15 +721,6 @@ fn custom_semantic_rejections_retain_domain_rule_and_original_values() {
             "appearance.texture-image-out-of-range",
         ),
         (
-            Input::InvalidMaterialName,
-            SceneValidationError::InvalidMaterialName {
-                material: 0,
-                source: EntityNameError::ControlCharacter { offset: 3 },
-            },
-            SceneValidationDomain::Appearance,
-            "appearance.invalid-material-name",
-        ),
-        (
             Input::InvalidSkinJoint,
             SceneValidationError::JointNodeOutOfRange {
                 skin: 0,
@@ -782,15 +762,6 @@ fn custom_semantic_rejections_retain_domain_rule_and_original_values() {
             },
             SceneValidationDomain::Animation,
             "animation.value-shape",
-        ),
-        (
-            Input::InvalidAnimationName,
-            SceneValidationError::InvalidClipName {
-                clip: 0,
-                source: EntityNameError::ControlCharacter { offset: 3 },
-            },
-            SceneValidationDomain::Animation,
-            "animation.invalid-clip-name",
         ),
         (
             Input::InvalidAnimationTime,
@@ -974,11 +945,7 @@ fn animation_relation_rejections_keep_original_coordinates_and_built_draft() {
 
 #[test]
 fn animation_local_write_rejection_cannot_claim_a_built_draft() {
-    for input in [
-        Input::InvalidAnimationName,
-        Input::InvalidAnimationTime,
-        Input::InvalidAnimationTarget,
-    ] {
+    for input in [Input::InvalidAnimationTime, Input::InvalidAnimationTarget] {
         let failure = failure(input);
         assert_eq!(
             failure.last_completed().phase(),

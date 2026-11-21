@@ -4,8 +4,6 @@ use std::error::Error;
 
 use thiserror::Error;
 
-use crate::entity::EntityNameError;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) enum NodeAuthoringLimit {
     Nodes,
@@ -53,12 +51,6 @@ pub(in crate::canonical_scene::store) enum NodeAuthoringSemanticError {
     },
     #[error("node {node} references itself as parent")]
     SelfParent { node: usize },
-    #[error("node {node} has an invalid display name: {cause}")]
-    InvalidName {
-        node: usize,
-        #[source]
-        cause: EntityNameError,
-    },
     #[error("node parent graph contains a cycle through node {node}")]
     Cycle { node: usize },
     #[error(

@@ -27,12 +27,6 @@ pub(in crate::canonical_scene::store) enum GeometryAuthoringSemanticError {
     },
     #[error("geometry authoring accounting overflowed for {dimension}")]
     AccountingOverflow { dimension: &'static str },
-    #[error("logical mesh {logical_mesh} has an invalid entity name")]
-    InvalidLogicalMeshName {
-        logical_mesh: usize,
-        #[source]
-        source: crate::entity::EntityNameError,
-    },
     #[error("logical mesh {logical_mesh} owns an empty primitive range")]
     EmptyLogicalMesh { logical_mesh: usize },
     #[error(

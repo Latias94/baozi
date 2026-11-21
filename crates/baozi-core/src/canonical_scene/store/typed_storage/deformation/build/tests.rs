@@ -939,72 +939,6 @@ fn correction_write_checks_spaces_finiteness_and_exact_affinity() {
 }
 
 #[test]
-fn names_fail_at_the_original_utf8_byte_and_owner_coordinates() {
-    with_fixture(|geometry, authored_node_count, _| {
-        let skins = [SkinAuthoring::new(
-            Presence::Present("骨\u{85}"),
-            &[],
-            &[],
-            Presence::Absent,
-            SkinMatrixSpaces::canonical(),
-        )];
-        assert!(matches!(
-            writer_error(
-                geometry,
-                authored_node_count,
-                DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[],)
-            ),
-            Semantic::InvalidSkinName {
-                skin: 0,
-                source: EntityNameError::ControlCharacter { offset: 3 }
-            }
-        ));
-        let definitions = [MorphTargetDefinitionAuthoring::new(
-            MorphTargetIdentity::new(0),
-            Presence::Present("眉\n"),
-        )];
-        let logical = [
-            LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[]),
-            LogicalMorphAuthoring::new(AuthoringRange::new(0, 1), &[0.0]),
-        ];
-        assert!(matches!(
-            writer_error(
-                geometry,
-                authored_node_count,
-                DeformationAuthoringBatch::new(&[], &definitions, &logical, &[], &[],)
-            ),
-            Semantic::InvalidMorphTargetName {
-                logical_mesh: 1,
-                target: 0,
-                source: EntityNameError::ControlCharacter { offset: 3 }
-            }
-        ));
-        let name = "x".repeat(MAX_ENTITY_NAME_BYTES + 1);
-        let skins = [SkinAuthoring::new(
-            Presence::Present(&name),
-            &[],
-            &[],
-            Presence::Absent,
-            SkinMatrixSpaces::canonical(),
-        )];
-        assert!(matches!(
-            writer_error(
-                geometry,
-                authored_node_count,
-                DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[],)
-            ),
-            Semantic::InvalidSkinName {
-                skin: 0,
-                source: EntityNameError::TooLong {
-                    actual: 1025,
-                    maximum: 1024
-                }
-            }
-        ));
-    });
-}
-
-#[test]
 fn logical_writes_close_ranges_ownership_width_and_every_default_weight() {
     with_fixture(|geometry, authored_node_count, input| {
         let error = |logical: &[LogicalMorphAuthoring<'_>]| {
@@ -1272,10 +1206,13 @@ fn unskinned_overrides_check_all_explicit_weights() {
 }
 
 #[test]
-fn semantic_name_rejection_consumes_its_completed_action_and_releases_partial_buffers() {
+fn interrupted_name_copy_preserves_completed_work_and_releases_partial_buffers() {
+    use crate::canonical_scene::store::typed_storage::build::BYTE_COPY_CHUNK_BYTES;
+
     with_fixture(|geometry, authored_node_count, _| {
+        let name = "x".repeat(BYTE_COPY_CHUNK_BYTES + 1);
         let skins = [SkinAuthoring::new(
-            Presence::Present("骨\n"),
+            Presence::Present(&name),
             &[],
             &[],
             Presence::Absent,
@@ -1289,21 +1226,22 @@ fn semantic_name_rejection_consumes_its_completed_action_and_releases_partial_bu
             &mut AuthoringControl::default(),
         )
         .unwrap();
-        let mut control = Control::default();
+        // One skin row and the first name chunk complete before the interruption.
+        let prefix = 1 + BYTE_COPY_CHUNK_BYTES;
+        let mut control = Control {
+            reject_before: Some(prefix),
+            ..Control::default()
+        };
         let observed = allocation_counter::measure(|| {
             assert!(matches!(
                 construction.build(&mut control),
-                Err(DeformationStorageBuildError::Semantic(
-                    Semantic::InvalidSkinName {
-                        skin: 0,
-                        source: EntityNameError::ControlCharacter { offset: 3 },
-                    }
-                ))
+                Err(DeformationStorageBuildError::Storage(
+                    TypedStorageBuildError::Control(Interrupted(at))
+                )) if at == prefix
             ));
         });
-        // One skin row, three copied UTF-8 bytes, then the completed rejecting string action.
-        assert_eq!(control.completed, 5);
-        assert_eq!(control.string_completed, 4);
+        assert_eq!(control.completed, prefix);
+        assert_eq!(control.string_completed, BYTE_COPY_CHUNK_BYTES);
         assert_eq!(observed.count_current, 0);
         assert_eq!(observed.bytes_current, 0);
     });

@@ -654,7 +654,7 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
 }
 
 #[test]
-fn borrowed_deformation_names_are_checked_at_writes_and_retained_verbatim() {
+fn borrowed_deformation_names_are_retained_verbatim() {
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let primitives = [GeometryPrimitiveAuthoring::new(
         GeometryTopologyAuthoring::Points,
@@ -672,8 +672,8 @@ fn borrowed_deformation_names_are_checked_at_writes_and_retained_verbatim() {
         AuthoringRange::new(0, 1),
         &[0.0],
     )];
-    let long = "x".repeat(crate::entity::MAX_ENTITY_NAME_BYTES + 1);
-    for name in ["", "骨架 α", "bad\nname", long.as_str()] {
+    let long = "骨".repeat(400);
+    for name in ["", "骨架\n\0\u{85}α", long.as_str()] {
         for skin_name in [true, false] {
             let skins = [SkinAuthoring::new(
                 if skin_name {
@@ -701,32 +701,20 @@ fn borrowed_deformation_names_are_checked_at_writes_and_retained_verbatim() {
                 SceneValidationLimits::default(),
                 &mut TestControl::default(),
             )
-            .expect("measurement records name length without qualifying its contents");
-            let result = construction.build(&mut WriteControl::default());
-            if let Err(expected) = crate::entity::validate_entity_name_str(name) {
-                match result {
-                    Err(DeformationStorageBuildError::Semantic(
-                        DeformationAuthoringSemanticError::InvalidSkinName { skin: 0, source },
-                    )) if skin_name => assert_eq!(source, expected),
-                    Err(DeformationStorageBuildError::Semantic(
-                        DeformationAuthoringSemanticError::InvalidMorphTargetName {
-                            logical_mesh: 0,
-                            target: 0,
-                            source,
-                        },
-                    )) if !skin_name => assert_eq!(source, expected),
-                    _ => panic!("checked writes must preserve the bounded name error"),
-                }
+            .unwrap();
+            let mut control = WriteControl::default();
+            let (storage, _) = construction.build(&mut control).unwrap();
+            assert_eq!(storage.names, name.as_bytes());
+            assert_eq!(control.strings, name.len() as u64);
+            let skin = storage.skins[0].name;
+            let target = storage.morph_definitions[0].name;
+            let (present, absent) = if skin_name {
+                (skin, target)
             } else {
-                let storage = result.unwrap().0;
-                assert_eq!(storage.names, name.as_bytes());
-                let stored_name = if skin_name {
-                    storage.skins[0].name
-                } else {
-                    storage.morph_definitions[0].name
-                };
-                assert_eq!(stored_name.unwrap().get(&storage.names), Some(name));
-            }
+                (target, skin)
+            };
+            assert_eq!(present.unwrap().get(&storage.names), Some(name));
+            assert!(absent.is_none());
         }
     }
 }

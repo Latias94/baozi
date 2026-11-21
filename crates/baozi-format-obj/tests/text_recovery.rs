@@ -346,7 +346,8 @@ fn decoder_carries_utf8_state_across_four_kib_boundaries() -> TestResult<()> {
     let report = import_recovered_obj(&valid)?;
     assert!(report.loss_evidence().is_empty());
     let snapshot = scene_snapshot(&report)?;
-    assert!(snapshot_line(&snapshot, "node[0]").contains(" name=absent "));
+    let long_name = format!("{}🙂", "a".repeat(4_093));
+    assert!(snapshot_line(&snapshot, "node[0]").contains(&format!(" name={long_name} ")));
     assert!(
         snapshot
             .preview()
@@ -429,7 +430,7 @@ fn obj_scan_reuse_preserves_frontier_names_and_later_raw_recovery_offsets() -> T
             .meshes()
             .map(|mesh| mesh.name())
             .collect::<Vec<_>>(),
-        vec![None, Some("q\u{fffd}")]
+        vec![Some(long_name.as_str()), Some("q\u{fffd}")]
     );
     Ok(())
 }

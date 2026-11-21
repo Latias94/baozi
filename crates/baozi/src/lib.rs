@@ -39,10 +39,10 @@ pub use baozi_core::{
     AnimationExtrapolation, AnimationInterpolation, AnimationTarget, AnimationTimeDomain,
 };
 pub use baozi_core::{
-    AppearanceBuildResource, AppearanceLimitDimension, EntityNameError, MaterialFactorGroup,
-    SceneAnimationRateKind, SceneAnimationSamplePart, SceneAnimationTarget, SceneAppearanceRule,
-    SceneAuthoredProfileOwner, SceneInputCollection, SceneLightEmissionRule, SceneProfileOwner,
-    SceneValidationDomain, SceneValidationError, SceneValidationLimit, TextureStrengthRequirement,
+    AppearanceBuildResource, AppearanceLimitDimension, MaterialFactorGroup, SceneAnimationRateKind,
+    SceneAnimationSamplePart, SceneAnimationTarget, SceneAppearanceRule, SceneAuthoredProfileOwner,
+    SceneInputCollection, SceneLightEmissionRule, SceneProfileOwner, SceneValidationDomain,
+    SceneValidationError, SceneValidationLimit, TextureStrengthRequirement,
 };
 pub use baozi_core::{
     AttributeData, AttributeDomain, AttributeElement, AttributeId, AttributeRef, AttributeSemantic,

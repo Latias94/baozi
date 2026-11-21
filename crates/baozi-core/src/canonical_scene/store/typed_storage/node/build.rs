@@ -13,7 +13,6 @@ use crate::canonical_scene::store::typed_storage::spatial::{
 use crate::canonical_scene::store::typed_storage::{
     NodeStorage, StoredNode, StoredNodeIndex, StoredTransform, TableRange, TextRange,
 };
-use crate::entity::validate_entity_name_str;
 
 use super::measure::{check_limit, local_index, overflow};
 use super::{NodeAuthoringLimit, NodeAuthoringSemanticError};
@@ -157,9 +156,6 @@ impl NodeConstruction<'_> {
                     let name = match source.name() {
                         Presence::Absent => None,
                         Presence::Present(name) => {
-                            validate_entity_name_str(name).map_err(|cause| {
-                                NodeAuthoringSemanticError::InvalidName { node: local, cause }
-                            })?;
                             Some(TextRange(TableRange::new(storage.names.len(), name.len())))
                         }
                     };

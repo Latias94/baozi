@@ -51,8 +51,8 @@ pub use crate::attribute::{
 };
 pub use crate::deform::{MorphDeltaSemantic, SkinMatrixSpaces};
 pub use crate::entity::{
-    AuthoredTransform, CameraProjection, CameraProjectionError, EntityName, LightDefinition,
-    LightEmissionError, LightKind, MAX_ENTITY_NAME_BYTES,
+    AuthoredTransform, CameraProjection, CameraProjectionError, LightDefinition,
+    LightEmissionError, LightKind,
 };
 pub use crate::extension::{ExtensionMediaType, ExtensionSchemaId, ExtensionValueRef};
 pub use crate::image::{MipmapFilter, SamplerState, TexelFilter, TextureAddressMode};

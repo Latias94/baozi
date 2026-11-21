@@ -46,11 +46,11 @@ mod text_input;
 
 pub use baozi_core::{
     AnimationInterpolation, AnimationTarget, AppearanceBuildResource, AppearanceLimitDimension,
-    EntityNameError, MaterialFactorGroup, SceneAnimationRateKind, SceneAnimationSamplePart,
-    SceneAnimationTarget, SceneAppearanceRule, SceneAuthoredProfileOwner, SceneGenerationId,
-    SceneInputCollection, SceneLightEmissionRule, SceneProfileOwner, SceneSnapshot,
-    SceneSnapshotError, SceneSnapshotLimits, SceneValidationDomain, SceneValidationError,
-    SceneValidationLimit, TextureStrengthRequirement, ValidatedScene,
+    MaterialFactorGroup, SceneAnimationRateKind, SceneAnimationSamplePart, SceneAnimationTarget,
+    SceneAppearanceRule, SceneAuthoredProfileOwner, SceneGenerationId, SceneInputCollection,
+    SceneLightEmissionRule, SceneProfileOwner, SceneSnapshot, SceneSnapshotError,
+    SceneSnapshotLimits, SceneValidationDomain, SceneValidationError, SceneValidationLimit,
+    TextureStrengthRequirement, ValidatedScene,
 };
 pub use baozi_core::{
     DigestAlgorithm, EntityMetadataOwner, MetadataArrayRef, MetadataEntryRef, MetadataOwnerRef,

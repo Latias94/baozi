@@ -457,6 +457,10 @@ The validation rules follow the
 [Khronos sparse accessor contract](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#sparse-accessors).
 They add no new component types, extension-provided element sources or matrix forms.
 
+Entity display names retain the complete decoded UTF-8 text, including empty names and embedded
+whitespace, under the existing string and storage limits. Scene identities use the source
+declaration's ordinal and locator.
+
 ### Application-defined vertex attributes
 
 A primitive attribute key beginning with `_` retains its complete decoded JSON spelling. For

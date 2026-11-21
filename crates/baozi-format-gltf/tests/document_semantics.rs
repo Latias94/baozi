@@ -7,8 +7,8 @@ use baozi_import::{
     SourceScopeEntityKind,
 };
 use common::{
-    GltfTestOptions, TestResult, assert_gltf_failure, expected_error, glb_with_json, gltf_failure,
-    import_assets, import_assets_result,
+    GltfTestOptions, TestResult, assert_gltf_failure, assert_resource_limit, expected_error,
+    glb_with_json, gltf_failure, import_assets, import_assets_result,
 };
 use serde_json::{Value, json};
 
@@ -39,6 +39,32 @@ fn point_document(selected: bool) -> Value {
         }],
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "mode": 0}]}]
     })
+}
+
+#[test]
+fn entity_display_names_keep_their_complete_decoded_text() -> TestResult<()> {
+    let mut document = point_document(true);
+    let node_name = "n".repeat(1025);
+    let mesh_name = "upper\nlower\t名";
+    document["nodes"][0]["name"] = json!(node_name);
+    document["meshes"][0]["name"] = json!(mesh_name);
+
+    for (source, bytes) in encodings(&document)? {
+        let (report, _) =
+            import_assets(source, [(source, bytes.clone())], GltfTestOptions::memory())?;
+        let scene = report.scene();
+        assert_eq!(
+            scene.nodes().next().unwrap().name(),
+            Some(node_name.as_str())
+        );
+        assert_eq!(scene.meshes().next().unwrap().name(), Some(mesh_name));
+
+        let mut bounded = GltfTestOptions::memory();
+        bounded.limits.max_canonical_string_bytes = node_name.len() - 1;
+        let (result, _) = import_assets_result(source, [(source, bytes)], bounded)?;
+        assert_resource_limit(&expected_error(result)?, "max_canonical_string_bytes");
+    }
+    Ok(())
 }
 
 #[test]

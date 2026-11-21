@@ -105,7 +105,7 @@ fn write_clips(
         preview.geometry_field_usize(render, "channel_offset", clip.channel_offset());
         preview.geometry_field_usize(render, "channel_count", clip.channel_count());
         if let Some(name) = clip.name() {
-            preview.geometry_field_word(render, "name", name);
+            preview.geometry_field_name(render, Some(name));
         }
         preview.end_geometry_item(render);
     }

@@ -225,7 +225,7 @@ fn with_fixture<T>(action: impl FnOnce(&AppearanceConstruction<'_>) -> T) -> T {
         MaterialFactors::empty(),
     ];
     let material_name = String::from("材質");
-    let other_name = String::from("α");
+    let other_name = String::from("α\t\n");
     let names = [
         Some(material_name.as_str()),
         Some(""),
@@ -351,7 +351,7 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
     let (storage, plan, control) = with_fixture(|batch| {
         let plan = batch.storage_plan();
         assert_eq!(plan.row_counts(), [3, 2, 3, 4, 5]);
-        assert_eq!(plan.payload_counts(), [9, 45]);
+        assert_eq!(plan.payload_counts(), [9, 47]);
         assert_eq!(
             plan.rows_capacities()
                 .unwrap()
@@ -362,7 +362,7 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
             plan.payload_capacities()
                 .unwrap()
                 .map(|capacity| capacity.desired_capacity()),
-            [9, 45]
+            [9, 47]
         );
         let capacities = plan.capacities().unwrap();
         let mut control = Control::default();
@@ -374,10 +374,10 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
         assert_eq!(bytes, u64::try_from(observed.bytes_current).unwrap());
         (storage, plan, control)
     });
-    // Every authoring buffer, session-resource snapshot, and bounded text value
+    // Every authoring buffer, session-resource snapshot, and source text value
     // has left scope. The following slices borrow only the new retained value.
-    assert_eq!(control.completed, 17 + 54);
-    assert_eq!(control.byte_completed, 54);
+    assert_eq!(control.completed, 17 + 56);
+    assert_eq!(control.byte_completed, 56);
     assert_eq!(
         control.byte_completed,
         plan.name_bytes() + storage.payloads.image_bytes.len()
@@ -402,7 +402,7 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
     );
     assert_eq!(
         storage.payloads.text,
-        "image/pngimage/jpeg材質base:αspecbase:αα".as_bytes()
+        "image/pngimage/jpeg材質base:αspecbase:αα\t\n".as_bytes()
     );
     assert_eq!(
         storage.rows.images[0]
@@ -449,7 +449,7 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
             .name
             .unwrap()
             .get(&storage.payloads.text),
-        Some("α")
+        Some("α\t\n")
     );
     assert!(storage.rows.materials[4].name.is_none());
     assert_eq!(

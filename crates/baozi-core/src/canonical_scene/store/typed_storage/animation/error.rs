@@ -119,12 +119,6 @@ pub(in crate::canonical_scene::store) enum AnimationAuthoringSemanticError {
     },
     #[error("animation clip {clip} duration must be finite and non-negative")]
     InvalidDuration { clip: usize },
-    #[error("animation clip {clip} has an invalid name: {source}")]
-    InvalidClipName {
-        clip: usize,
-        #[source]
-        source: crate::entity::EntityNameError,
-    },
     #[error("animation clip {clip} {kind:?} rate must be finite and positive")]
     InvalidRate {
         clip: usize,
