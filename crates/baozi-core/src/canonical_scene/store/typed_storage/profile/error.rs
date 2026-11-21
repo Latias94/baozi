@@ -9,7 +9,6 @@ use thiserror::Error;
 pub(in crate::canonical_scene::store) enum ProfileAuthoringLimit {
     Edges,
     Entities,
-    References,
     PayloadCells,
     MetadataEntries,
     MetadataBytes,

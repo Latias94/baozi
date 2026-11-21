@@ -410,10 +410,8 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let node_batch = measure_node_shape(Presence::Present(&roots), &nodes, defaults, &mut control)
         .expect("node descriptors and forest are measurable independently");
     assert_eq!(spatial_batch.edge_count(), 0);
-    assert_eq!(spatial_batch.reference_count(), 0);
     assert_eq!(spatial_batch.semantic_cell_count(), 8 + 9 + 9);
     assert_eq!(node_batch.edge_count(), 1 + 2);
-    assert_eq!(node_batch.reference_count(), 1 + 2);
     assert_eq!(node_batch.semantic_cell_count(), 10 + 2 + 2);
     let appearance_batch =
         AppearanceConstruction::measure(appearance_input, &[], defaults, &mut control)
@@ -424,7 +422,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let geometry_metrics = geometry_metrics(&geometry_construction);
     let geometry_entities = geometry_construction.entity_count();
     let geometry_edges = geometry_construction.edge_count();
-    let geometry_references = geometry_construction.reference_count();
     let geometry_semantic_cells = geometry_construction.semantic_cell_count();
     let mut geometry_operation = fixture_operation();
     let geometry = geometry_operation
@@ -447,7 +444,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let deformation_metrics = deformation_metrics(&deformation_batch);
     let deformation_entities = deformation_batch.entity_count();
     let deformation_edges = deformation_batch.edge_count();
-    let deformation_references = deformation_batch.reference_count();
     let deformation_semantic_cells = deformation_batch.semantic_cell_count();
     let deformation = deformation_batch
         .build(&mut control)
@@ -499,20 +495,11 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     ]);
     let edges = checked_total([
         spatial_batch.edge_count(),
-        node_batch.reference_count(),
+        node_batch.edge_count(),
         appearance_batch.edge_count(),
         geometry_edges,
         deformation_edges,
         animation_batch.edge_count(),
-        profile_relations,
-    ]);
-    let references = checked_total([
-        spatial_batch.reference_count(),
-        node_batch.reference_count(),
-        appearance_batch.reference_count(),
-        geometry_references,
-        deformation_references,
-        animation_batch.reference_count(),
         profile_relations,
     ]);
     let semantic_cells = checked_total([
@@ -527,7 +514,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let exact = defaults
         .with_max_entities(entities)
         .with_max_edges(edges)
-        .with_max_references(references)
         .with_max_payload_cells(semantic_cells)
         .with_max_scratch_bytes(37);
 
@@ -542,7 +528,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let profile_limits = remaining_for_profile(exact);
     assert_eq!(profile_limits.max_entities(), profile_entities);
     assert_eq!(profile_limits.max_edges(), profile_relations);
-    assert_eq!(profile_limits.max_references(), profile_relations);
     assert_eq!(profile_limits.max_payload_cells(), profile_cells);
     assert_eq!(
         profile_limits.max_scratch_bytes(),
@@ -566,11 +551,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
             ProfileAuthoringLimit::Edges,
             profile_relations,
             exact.with_max_edges(edges - 1),
-        ),
-        (
-            ProfileAuthoringLimit::References,
-            profile_relations,
-            exact.with_max_references(references - 1),
         ),
         (
             ProfileAuthoringLimit::PayloadCells,

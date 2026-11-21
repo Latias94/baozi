@@ -91,7 +91,7 @@ fn expect_node_semantic(
 }
 
 #[test]
-fn node_relation_limits_reject_each_one_short() {
+fn node_relation_limit_rejects_one_short() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent), trs(parent(0, 0))];
     let input = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
@@ -110,20 +110,6 @@ fn node_relation_limits_reject_each_one_short() {
             maximum: 1,
         }
     ));
-    let mut reference_control = RelationControl;
-    let reference_error = expect_node_semantic(measure_nodes(
-        input,
-        SceneValidationLimits::default().with_max_references(1),
-        &mut reference_control,
-    ));
-    assert!(matches!(
-        reference_error,
-        NodeAuthoringSemanticError::LimitExceeded {
-            limit: NodeAuthoringLimit::References,
-            actual: 2,
-            maximum: 1,
-        }
-    ));
 }
 
 fn expect_appearance_semantic(
@@ -137,7 +123,7 @@ fn expect_appearance_semantic(
 }
 
 #[test]
-fn appearance_relation_limits_reject_each_one_short() {
+fn appearance_relation_limit_rejects_one_short() {
     let image_bytes = [1_u8];
     let images = [ImageAuthoring::encoded(&image_bytes, Presence::Absent)];
     let samplers = [SamplerAuthoring::new(SamplerState::CANONICAL_DEFAULT)];
@@ -162,21 +148,6 @@ fn appearance_relation_limits_reject_each_one_short() {
             maximum: 1,
         }
     ));
-    let mut reference_control = RelationControl;
-    let reference_error = expect_appearance_semantic(AppearanceConstruction::measure(
-        input,
-        &[],
-        SceneValidationLimits::default().with_max_references(1),
-        &mut reference_control,
-    ));
-    assert!(matches!(
-        reference_error,
-        AppearanceAuthoringSemanticError::LimitExceeded {
-            limit: AppearanceAuthoringLimit::References,
-            actual: 2,
-            maximum: 1,
-        }
-    ));
 }
 
 fn expect_geometry_semantic(
@@ -190,7 +161,7 @@ fn expect_geometry_semantic(
 }
 
 #[test]
-fn geometry_measurement_accepts_exact_relation_limits_and_rejects_each_one_short() {
+fn geometry_measurement_accepts_exact_relation_limit() {
     let positions = [0.0_f32, 0.0, 0.0];
     let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
@@ -207,47 +178,36 @@ fn geometry_measurement_accepts_exact_relation_limits_and_rejects_each_one_short
     )];
     let logical_meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
 
-    let exact = SceneValidationLimits::default()
-        .with_max_edges(2)
-        .with_max_references(2);
+    let exact = SceneValidationLimits::default().with_max_edges(2);
     let mut control = RelationControl;
     let measured = GeometryConstruction::measure(
         GeometryAuthoringBatch::new(&logical_meshes, &primitives, &mut attributes, &[]),
         exact,
         &mut control,
     )
-    .expect("exact geometry relation limits must accept the input");
+    .expect("the exact geometry relation limit must accept the input");
     assert_eq!(measured.edge_count(), 2);
-    assert_eq!(measured.reference_count(), 2);
     let mut operation = fixture_operation();
     let geometry = operation
         .with_output_execution(|execution| {
             execution.with_output_storage(|storage| measured.retain(storage, 0, 0))
         })
-        .expect("geometry admitted at exact relation limits must build");
+        .expect("geometry admitted at the exact relation limit must build");
     let _geometry = finish_output(operation, geometry);
 
-    for (limit, one_short) in [
-        (GeometryAuthoringLimit::Edges, exact.with_max_edges(1)),
-        (
-            GeometryAuthoringLimit::References,
-            exact.with_max_references(1),
-        ),
-    ] {
-        let error = expect_geometry_semantic(GeometryConstruction::measure(
-            GeometryAuthoringBatch::new(&logical_meshes, &primitives, &mut attributes, &[]),
-            one_short,
-            &mut control,
-        ));
-        assert!(matches!(
-            error,
-            GeometryAuthoringSemanticError::LimitExceeded {
-                limit: actual_limit,
-                actual: 2,
-                maximum: 1,
-            } if actual_limit == limit
-        ));
-    }
+    let error = expect_geometry_semantic(GeometryConstruction::measure(
+        GeometryAuthoringBatch::new(&logical_meshes, &primitives, &mut attributes, &[]),
+        exact.with_max_edges(1),
+        &mut control,
+    ));
+    assert!(matches!(
+        error,
+        GeometryAuthoringSemanticError::LimitExceeded {
+            limit: GeometryAuthoringLimit::Edges,
+            actual: 2,
+            maximum: 1,
+        }
+    ));
 }
 
 fn expect_animation_semantic(
@@ -289,12 +249,10 @@ fn animation_measurement_accepts_exact_limits_and_rejects_each_one_short() {
             .expect("animation construction metrics are representable");
     assert_eq!(measured.entity_count(), 2);
     assert_eq!(measured.edge_count(), 2);
-    assert_eq!(measured.reference_count(), 2);
     assert_eq!(measured.semantic_cell_count(), 8);
     let exact = SceneValidationLimits::default()
         .with_max_entities(2)
         .with_max_edges(2)
-        .with_max_references(2)
         .with_max_payload_cells(8)
         .with_max_scratch_bytes(0);
     AnimationConstruction::measure(input, exact, &mut control)
@@ -307,11 +265,6 @@ fn animation_measurement_accepts_exact_limits_and_rejects_each_one_short() {
             exact.with_max_entities(1),
         ),
         (AnimationAuthoringLimit::Edges, 2, exact.with_max_edges(1)),
-        (
-            AnimationAuthoringLimit::References,
-            2,
-            exact.with_max_references(1),
-        ),
         (
             AnimationAuthoringLimit::SemanticCells,
             8,
@@ -345,7 +298,7 @@ fn expect_deformation_semantic(
 }
 
 #[test]
-fn deformation_relation_limits_reject_each_one_short() {
+fn deformation_relation_limit_rejects_one_short() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent), trs(parent(0, 0))];
     let mut setup_control = TestControl::default();
@@ -399,22 +352,6 @@ fn deformation_relation_limits_reject_each_one_short() {
             maximum: 1,
         }
     ));
-    let mut reference_control = RelationControl;
-    let reference_error = expect_deformation_semantic(DeformationConstruction::measure(
-        input,
-        geometry,
-        node_shape.authored_node_count(),
-        SceneValidationLimits::default().with_max_references(1),
-        &mut reference_control,
-    ));
-    assert!(matches!(
-        reference_error,
-        DeformationAuthoringSemanticError::LimitExceeded {
-            limit: DeformationAuthoringLimit::References,
-            actual: 2,
-            maximum: 1,
-        }
-    ));
 }
 
 #[test]
@@ -442,26 +379,20 @@ fn node_attachments_consume_scene_relation_limits_before_spatial_definitions() {
     )];
     let spatial_input = SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &cameras, &lights);
     let node_input = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
-    let exact = SceneValidationLimits::default()
-        .with_max_edges(3)
-        .with_max_references(3);
+    let exact = SceneValidationLimits::default().with_max_edges(3);
     let mut control = RelationControl;
     let shape = measure_nodes(node_input, exact, &mut control)
         .expect("one synthetic-root edge and both attachment edges fit exact limits");
     assert_eq!(shape.edge_count(), 1 + 2);
-    assert_eq!(shape.reference_count(), 1 + 2);
     let spatial_limits = remaining_limits_after(node_metrics(&shape), exact)
         .expect("node relations consume the same Scene remainder");
     assert_eq!(spatial_limits.max_edges(), 0);
-    assert_eq!(spatial_limits.max_references(), 0);
     let spatial = SpatialConstruction::measure(spatial_input, spatial_limits, &mut control)
         .expect("spatial definitions do not consume attachment relations a second time");
     assert_eq!(spatial.edge_count(), 0);
-    assert_eq!(spatial.reference_count(), 0);
     let remaining = remaining_limits_after(spatial_metrics(&spatial), spatial_limits)
         .expect("definitions still fit after all Scene relation allowance was consumed");
     assert_eq!(remaining.max_edges(), 0);
-    assert_eq!(remaining.max_references(), 0);
     let spatial = spatial
         .build(&mut control)
         .expect("actual definitions must build")
@@ -473,20 +404,22 @@ fn node_attachments_consume_scene_relation_limits_before_spatial_definitions() {
     assert_eq!(actual.nodes[1].camera, Some(0));
     assert_eq!(actual.nodes[1].light, Some(0));
 
-    for (expected_limit, limits) in [
-        (NodeAuthoringLimit::Edges, exact.with_max_edges(2)),
-        (NodeAuthoringLimit::References, exact.with_max_references(2)),
-    ] {
-        assert!(matches!(
-            expect_node_semantic(measure_nodes(node_input, limits, &mut control)),
-            NodeAuthoringSemanticError::LimitExceeded { limit, actual: 3, maximum: 2 }
-                if limit == expected_limit
-        ));
-    }
+    assert!(matches!(
+        expect_node_semantic(measure_nodes(
+            node_input,
+            exact.with_max_edges(2),
+            &mut control
+        )),
+        NodeAuthoringSemanticError::LimitExceeded {
+            limit: NodeAuthoringLimit::Edges,
+            actual: 3,
+            maximum: 2,
+        }
+    ));
 }
 
 #[test]
-fn profile_measurement_accepts_exact_relation_limits_and_rejects_each_one_short() {
+fn profile_measurement_accepts_exact_relation_limit() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent)];
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
@@ -530,26 +463,17 @@ fn profile_measurement_accepts_exact_relation_limits_and_rejects_each_one_short(
         );
     let owners = ProfileOwnerCatalog::new(&geometry, counts);
     let relations = 2; // The resource reference and the direct Scene origin.
-    let exact = SceneValidationLimits::default()
-        .with_max_edges(relations)
-        .with_max_references(relations);
+    let exact = SceneValidationLimits::default().with_max_edges(relations);
     ProfileConstruction::measure(profile.batch(), owners, exact, &mut RelationControl)
-        .expect("both exact relation limits must be inclusive");
-    for (limits, expected_limit) in [
-        (
-            exact.with_max_edges(relations - 1),
-            ProfileAuthoringLimit::Edges,
+        .expect("the exact relation limit is inclusive");
+    assert!(matches!(
+        ProfileConstruction::measure(
+            profile.batch(), owners, exact.with_max_edges(relations - 1), &mut RelationControl,
         ),
-        (
-            exact.with_max_references(relations - 1),
-            ProfileAuthoringLimit::References,
-        ),
-    ] {
-        assert!(matches!(
-            ProfileConstruction::measure(profile.batch(), owners, limits, &mut RelationControl),
-            Err(ProfileAuthoringFailure::Semantic(
-                ProfileAuthoringSemanticError::LimitExceeded { limit, actual, maximum }
-            )) if limit == expected_limit && actual == relations && maximum == relations - 1
-        ));
-    }
+        Err(ProfileAuthoringFailure::Semantic(
+            ProfileAuthoringSemanticError::LimitExceeded {
+                limit: ProfileAuthoringLimit::Edges, actual, maximum,
+            }
+        )) if actual == relations && maximum == relations - 1
+    ));
 }

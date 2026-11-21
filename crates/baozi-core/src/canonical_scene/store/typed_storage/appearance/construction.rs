@@ -54,11 +54,6 @@ impl<'input> AppearanceConstruction<'input> {
             relations,
             limits.max_edges(),
         )?;
-        require_limit(
-            AppearanceAuthoringLimit::References,
-            relations,
-            limits.max_references(),
-        )?;
         let require_cells = |actual| {
             require_limit(
                 AppearanceAuthoringLimit::SemanticCells,
@@ -144,10 +139,6 @@ impl<'input> AppearanceConstruction<'input> {
     pub(in crate::canonical_scene::store) fn edge_count(&self) -> u64 {
         let rows = self.shape.row_counts();
         2 * (rows[2] + rows[3])
-    }
-
-    pub(in crate::canonical_scene::store) fn reference_count(&self) -> u64 {
-        self.edge_count()
     }
 
     pub(in crate::canonical_scene::store) const fn semantic_cell_count(&self) -> u64 {

@@ -10,7 +10,6 @@ use crate::canonical_scene::store::production::input::animation::AnimationTarget
 pub(in crate::canonical_scene::store) enum AnimationAuthoringLimit {
     Entities,
     Edges,
-    References,
     SemanticCells,
 }
 

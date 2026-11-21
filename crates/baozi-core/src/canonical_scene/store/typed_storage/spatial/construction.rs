@@ -117,10 +117,6 @@ impl<'input> SpatialConstruction<'input> {
         0
     }
 
-    pub(in crate::canonical_scene::store) const fn reference_count(&self) -> u64 {
-        0
-    }
-
     pub(in crate::canonical_scene::store) const fn semantic_cell_count(&self) -> u64 {
         self.shape.semantic_cells
     }

@@ -298,9 +298,6 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
     pub(in crate::canonical_scene::store) const fn edge_count(&self) -> u64 {
         self.relations
     }
-    pub(in crate::canonical_scene::store) const fn reference_count(&self) -> u64 {
-        self.relations
-    }
     pub(in crate::canonical_scene::store) const fn semantic_cell_count(&self) -> u64 {
         self.semantic_cells
     }
@@ -1466,13 +1463,7 @@ fn check_relation_limits(
     relations: u64,
     limits: SceneValidationLimits,
 ) -> Result<(), GeometryAuthoringSemanticError> {
-    enforce_limit(GeometryAuthoringLimit::Edges, relations, limits.max_edges())?;
-    enforce_limit(
-        GeometryAuthoringLimit::References,
-        relations,
-        limits.max_references(),
-    )?;
-    Ok(())
+    enforce_limit(GeometryAuthoringLimit::Edges, relations, limits.max_edges())
 }
 
 fn check_cell_limit(

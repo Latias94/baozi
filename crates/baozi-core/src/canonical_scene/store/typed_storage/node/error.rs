@@ -12,7 +12,6 @@ pub(in crate::canonical_scene::store) enum NodeAuthoringLimit {
     Edges,
     Depth,
     SemanticCells,
-    References,
 }
 
 #[derive(Debug, Error, Clone, Copy)]

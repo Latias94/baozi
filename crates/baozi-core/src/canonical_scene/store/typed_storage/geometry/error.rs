@@ -11,7 +11,6 @@ use crate::geometry::TopologyKind;
 pub(in crate::canonical_scene::store) enum GeometryAuthoringLimit {
     Entities,
     Edges,
-    References,
     SemanticCells,
     ScratchBytes,
 }

@@ -207,7 +207,6 @@ pub(crate) enum SceneInputEnvelopeError {
 pub(in crate::canonical_scene::store) enum SceneAuthoringAggregateLimit {
     Entities,
     Edges,
-    References,
     SemanticCells,
     ScratchBytes,
 }
@@ -228,7 +227,6 @@ pub(in crate::canonical_scene::store) enum SceneAuthoringAggregateError {
 pub(in crate::canonical_scene::store) struct SceneDomainMetrics {
     entities: u64,
     edges: u64,
-    references: u64,
     semantic_cells: u64,
 }
 
@@ -238,7 +236,6 @@ pub(in crate::canonical_scene::store) fn spatial_metrics(
     SceneDomainMetrics {
         entities: spatial.entity_count(),
         edges: spatial.edge_count(),
-        references: spatial.reference_count(),
         semantic_cells: spatial.semantic_cell_count(),
     }
 }
@@ -249,7 +246,6 @@ pub(in crate::canonical_scene::store) fn node_metrics(
     SceneDomainMetrics {
         entities: nodes.canonical_node_count(),
         edges: nodes.edge_count(),
-        references: nodes.reference_count(),
         semantic_cells: nodes.semantic_cell_count(),
     }
 }
@@ -260,7 +256,6 @@ pub(in crate::canonical_scene::store) fn appearance_metrics(
     SceneDomainMetrics {
         entities: appearance.entity_count(),
         edges: appearance.edge_count(),
-        references: appearance.reference_count(),
         semantic_cells: appearance.semantic_cell_count(),
     }
 }
@@ -271,7 +266,6 @@ pub(in crate::canonical_scene::store) fn geometry_metrics<E: Copy>(
     SceneDomainMetrics {
         entities: geometry.entity_count(),
         edges: geometry.edge_count(),
-        references: geometry.reference_count(),
         semantic_cells: geometry.semantic_cell_count(),
     }
 }
@@ -282,7 +276,6 @@ pub(in crate::canonical_scene::store) fn deformation_metrics(
     SceneDomainMetrics {
         entities: deformation.entity_count(),
         edges: deformation.edge_count(),
-        references: deformation.reference_count(),
         semantic_cells: deformation.semantic_cell_count(),
     }
 }
@@ -293,7 +286,6 @@ pub(in crate::canonical_scene::store) fn animation_metrics(
     SceneDomainMetrics {
         entities: animation.entity_count(),
         edges: animation.edge_count(),
-        references: animation.reference_count(),
         semantic_cells: animation.semantic_cell_count(),
     }
 }
@@ -312,11 +304,6 @@ pub(in crate::canonical_scene::store) fn remaining_limits_after(
             SceneAuthoringAggregateLimit::Edges,
             limits.max_edges(),
             consumed.edges,
-        )?)
-        .with_max_references(remaining(
-            SceneAuthoringAggregateLimit::References,
-            limits.max_references(),
-            consumed.references,
         )?)
         .with_max_payload_cells(remaining(
             SceneAuthoringAggregateLimit::SemanticCells,

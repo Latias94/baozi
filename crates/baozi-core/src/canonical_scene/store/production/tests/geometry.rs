@@ -332,7 +332,6 @@ fn sharing_measurement_stays_allocation_free_and_counts_each_logical_payload() {
         .unwrap();
         assert_eq!(construction.entity_count(), 4);
         assert_eq!(construction.edge_count(), 3);
-        assert_eq!(construction.reference_count(), 3);
         assert_eq!(construction.semantic_cell_count(), 6);
         assert!(matches!(
             GeometryConstruction::measure(
@@ -1151,15 +1150,11 @@ fn capacity_limits_cover_names_and_complete_projection() {
         &[],
     ));
     assert_eq!(construction.entity_count(), 4);
-    assert_eq!(
-        (construction.edge_count(), construction.reference_count()),
-        (3, 3)
-    );
+    assert_eq!(construction.edge_count(), 3);
     let cells = 21 + "模型".len() as u64;
     let limits = SceneValidationLimits::default()
         .with_max_entities(4)
         .with_max_edges(3)
-        .with_max_references(3)
         .with_max_payload_cells(cells)
         .with_max_scratch_bytes(0);
     let mut measured = MeasureControl::default();
@@ -1183,10 +1178,6 @@ fn capacity_limits_cover_names_and_complete_projection() {
             GeometryAuthoringLimit::Entities,
         ),
         (limits.with_max_edges(2), GeometryAuthoringLimit::Edges),
-        (
-            limits.with_max_references(2),
-            GeometryAuthoringLimit::References,
-        ),
         (
             limits.with_max_payload_cells(cells - 1),
             GeometryAuthoringLimit::SemanticCells,

@@ -13,7 +13,6 @@ use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildError;
 pub(in crate::canonical_scene::store) enum DeformationAuthoringLimit {
     Entities,
     Edges,
-    References,
     SemanticCells,
 }
 

@@ -213,9 +213,6 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
     pub(in crate::canonical_scene::store) const fn edge_count(&self) -> u64 {
         self.relations
     }
-    pub(in crate::canonical_scene::store) const fn reference_count(&self) -> u64 {
-        self.relations
-    }
     pub(in crate::canonical_scene::store) const fn semantic_cell_count(&self) -> u64 {
         self.semantic_cells
     }
@@ -283,7 +280,6 @@ impl Measurement {
         for (limit, actual, maximum) in [
             (Limit::Entities, entities, limits.max_entities()),
             (Limit::Edges, relations, limits.max_edges()),
-            (Limit::References, relations, limits.max_references()),
             (
                 Limit::SemanticCells,
                 self.semantic_cells()?,

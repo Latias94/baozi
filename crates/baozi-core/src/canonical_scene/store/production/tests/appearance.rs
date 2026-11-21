@@ -377,7 +377,6 @@ fn measurement_is_allocation_free_and_writer_reports_actual_backing() {
         assert_eq!(allocation.bytes_total, 0);
         assert_eq!(construction.entity_count(), 11);
         assert_eq!(construction.edge_count(), 10);
-        assert_eq!(construction.reference_count(), 10);
         // Y + X + 6B + present factor cells + authored Mask cutoff.
         assert_eq!(construction.semantic_cell_count(), 6 + 24 + 18 + 9 + 1);
         assert_eq!(control.work, 8);
@@ -490,7 +489,6 @@ fn exact_measurement_limits_accept_and_each_one_short_boundary_rejects() {
         let exact = SceneValidationLimits::default()
             .with_max_entities(11)
             .with_max_edges(10)
-            .with_max_references(10)
             .with_max_payload_cells(58)
             .with_max_scratch_bytes(0);
         AppearanceConstruction::measure(input, resources, exact, &mut TestControl::default())
@@ -501,10 +499,6 @@ fn exact_measurement_limits_accept_and_each_one_short_boundary_rejects() {
                 exact.with_max_entities(10),
             ),
             (AppearanceAuthoringLimit::Edges, exact.with_max_edges(9)),
-            (
-                AppearanceAuthoringLimit::References,
-                exact.with_max_references(9),
-            ),
             (
                 AppearanceAuthoringLimit::SemanticCells,
                 exact.with_max_payload_cells(57),
@@ -620,8 +614,7 @@ fn empty_appearance_requires_no_writer_work_or_allocation() {
         .with_max_scratch_bytes(0)
         .with_max_entities(0)
         .with_max_payload_cells(0)
-        .with_max_edges(0)
-        .with_max_references(0);
+        .with_max_edges(0);
     let mut control = TestControl::default();
     let allocation = allocation_counter::measure(|| {
         let construction = AppearanceConstruction::measure(

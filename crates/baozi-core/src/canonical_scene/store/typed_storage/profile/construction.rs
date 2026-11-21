@@ -146,11 +146,6 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
             ),
             (ProfileAuthoringLimit::Edges, relations, limits.max_edges()),
             (
-                ProfileAuthoringLimit::References,
-                relations,
-                limits.max_references(),
-            ),
-            (
                 ProfileAuthoringLimit::PayloadCells,
                 cells,
                 limits.max_payload_cells(),

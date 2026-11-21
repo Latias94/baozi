@@ -272,7 +272,7 @@ fn valid_forest_keeps_local_node_order_and_declared_root_order() {
     assert_eq!(batch.authored_node_count(), 5);
     assert_eq!(batch.source_root_count(), 2);
     assert_eq!(batch.canonical_node_count(), 6);
-    assert_eq!(batch.reference_count(), 5);
+    assert_eq!(batch.edge_count(), 5);
     assert_eq!(batch.semantic_cell_count(), 32 + 30 + 2 * 5);
     assert!(control.work > 0);
 
@@ -526,7 +526,7 @@ fn present_empty_is_valid_and_absent_is_not() {
     )
     .expect("present empty forest");
     assert_eq!(batch.canonical_node_count(), 1);
-    assert_eq!(batch.reference_count(), 0);
+    assert_eq!(batch.edge_count(), 0);
     assert_eq!(batch.semantic_cell_count(), 0);
     assert_eq!(batch.authored_node_count(), 0);
     assert_eq!(batch.source_root_count(), 0);
@@ -543,7 +543,7 @@ fn present_empty_is_valid_and_absent_is_not() {
 }
 
 #[test]
-fn node_edge_semantic_and_reference_limits_are_typed() {
+fn node_and_scene_limits_retain_typed_detail() {
     let empty_roots = [];
     let empty_nodes = [];
     let roots = [NodeLocalId::new(0)];
@@ -567,12 +567,6 @@ fn node_edge_semantic_and_reference_limits_are_typed() {
             nodes.as_slice(),
             SceneValidationLimits::default().with_max_edges(0),
             NodeAuthoringLimit::Edges,
-        ),
-        (
-            Presence::Present(roots.as_slice()),
-            nodes.as_slice(),
-            SceneValidationLimits::default().with_max_references(0),
-            NodeAuthoringLimit::References,
         ),
     ];
 

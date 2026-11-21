@@ -35,10 +35,10 @@ pub enum SceneValidationLimit {
     Nodes,
     Lights,
     Entities,
+    /// Total canonical relations, including placements and other typed references.
     Edges,
     Depth,
     SemanticCells,
-    References,
     ScratchBytes,
     MetadataEntries,
     MetadataBytes,

@@ -19,7 +19,7 @@ pub(in crate::canonical_scene::store) struct NodeConstruction<'input> {
     roots: &'input [NodeLocalId],
     storage: NodeStorageShape,
     maximum_depth: u64,
-    reference_count: u64,
+    relation_count: u64,
     semantic_cells: u64,
 }
 
@@ -45,12 +45,8 @@ impl<'input> NodeConstruction<'input> {
     }
 
     /// Includes synthetic-root/parent edges and camera/light attachment targets.
-    pub(in crate::canonical_scene::store) const fn reference_count(&self) -> u64 {
-        self.reference_count
-    }
-
     pub(in crate::canonical_scene::store) const fn edge_count(&self) -> u64 {
-        self.reference_count
+        self.relation_count
     }
 
     /// Transform scalars plus the spatial attachment contribution 2N + A.
@@ -68,7 +64,7 @@ type MeasureResult<T, C> = Result<T, NodeAuthoringFailure<<C as CanonicalAuthori
 struct MeasureContext<'control, C: CanonicalAuthoringControl> {
     control: &'control mut C,
     limits: SceneValidationLimits,
-    references: u64,
+    relations: u64,
     semantic_cells: u64,
 }
 
@@ -88,21 +84,16 @@ impl<C: CanonicalAuthoringControl> MeasureContext<'_, C> {
     }
 
     fn add_relations(&mut self, count: u64) -> MeasureResult<(), C> {
-        let references = self
-            .references
+        let relations = self
+            .relations
             .checked_add(count)
-            .ok_or(overflow("references"))?;
+            .ok_or(overflow("relations"))?;
         check_limit(
             NodeAuthoringLimit::Edges,
-            references,
+            relations,
             self.limits.max_edges(),
         )?;
-        check_limit(
-            NodeAuthoringLimit::References,
-            references,
-            self.limits.max_references(),
-        )?;
-        self.references = references;
+        self.relations = relations;
         Ok(())
     }
 
@@ -141,7 +132,7 @@ pub(in crate::canonical_scene::store) fn measure_nodes<'input, C: CanonicalAutho
     let mut context = MeasureContext {
         control,
         limits,
-        references: 0,
+        relations: 0,
         semantic_cells: 0,
     };
     let nodes = input.nodes();
@@ -217,7 +208,7 @@ pub(in crate::canonical_scene::store) fn measure_nodes<'input, C: CanonicalAutho
         roots,
         storage,
         maximum_depth: limits.max_depth(),
-        reference_count: context.references,
+        relation_count: context.relations,
         semantic_cells: context.semantic_cells,
     })
 }

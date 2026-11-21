@@ -166,7 +166,6 @@ fn final_local_rows_keep_declared_root_and_child_order_without_graph_scratch() {
     assert_eq!(shape.canonical_node_count(), 7);
     assert_eq!(shape.authored_node_count(), 6);
     assert_eq!(shape.source_root_count(), 2);
-    assert_eq!(shape.reference_count(), 6);
     assert_eq!(shape.edge_count(), 6);
     assert_eq!(shape.semantic_cell_count(), 32 + 40 + 12);
     let source_spatial = spatial();
@@ -253,14 +252,12 @@ fn descriptor_cells_keep_scalar_and_attachment_limits_without_scalar_work() {
     .unwrap();
     assert_eq!(shape.semantic_cell_count(), 10 + 2 + 2);
     assert_eq!(shape.edge_count(), 1 + 2);
-    assert_eq!(shape.reference_count(), 1 + 2);
     let (actual, _) = shape.build(&spatial(), &mut Control::default()).unwrap();
     assert_eq!(actual.nodes[1].camera, Some(0));
     assert_eq!(actual.nodes[1].light, Some(0));
     let exact = SceneValidationLimits::default()
         .with_max_nodes(2)
         .with_max_edges(3)
-        .with_max_references(3)
         .with_max_payload_cells(14);
     measure(
         Presence::Present(&roots),
@@ -272,7 +269,6 @@ fn descriptor_cells_keep_scalar_and_attachment_limits_without_scalar_work() {
     for (limits, expected) in [
         (exact.with_max_nodes(1), NodeAuthoringLimit::Nodes),
         (exact.with_max_edges(2), NodeAuthoringLimit::Edges),
-        (exact.with_max_references(2), NodeAuthoringLimit::References),
         (
             exact.with_max_payload_cells(13),
             NodeAuthoringLimit::SemanticCells,

@@ -78,7 +78,6 @@ fn f64_times_cubic_pools_and_capacity_metrics_obey_exact_limits() {
     let limits = SceneValidationLimits::default()
         .with_max_entities(2)
         .with_max_edges(2)
-        .with_max_references(2)
         .with_max_payload_cells(30)
         .with_max_scratch_bytes(0);
     let mut control = TestControl::default();
@@ -87,7 +86,6 @@ fn f64_times_cubic_pools_and_capacity_metrics_obey_exact_limits() {
     assert_eq!(construction.row_counts()[1], 1);
     assert_eq!(construction.entity_count(), 2);
     assert_eq!(construction.edge_count(), 2);
-    assert_eq!(construction.reference_count(), 2);
     assert_eq!(construction.semantic_cell_count(), 30);
     assert_eq!(control.work, 2);
     assert_eq!(
@@ -104,11 +102,6 @@ fn f64_times_cubic_pools_and_capacity_metrics_obey_exact_limits() {
             2,
         ),
         (limits.with_max_edges(1), AnimationAuthoringLimit::Edges, 2),
-        (
-            limits.with_max_references(1),
-            AnimationAuthoringLimit::References,
-            2,
-        ),
         (
             limits.with_max_payload_cells(29),
             AnimationAuthoringLimit::SemanticCells,

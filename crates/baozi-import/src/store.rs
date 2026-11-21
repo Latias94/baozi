@@ -226,7 +226,7 @@ pub(crate) fn scene_validation_limits(limits: &ResourceLimits) -> SceneValidatio
     let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
     // Format graph counters cover source topology only. Canonical validation also counts
     // profile, appearance, and deformation relations, so graph-specific limits
-    // cannot be reused as the aggregate Scene edge/reference envelope. Every retained relation
+    // cannot be reused as the aggregate Scene relation envelope. Every retained relation
     // consumes canonical payload bytes, making the payload-byte limit a conservative upper bound.
     let canonical_relations = limits.max_canonical_payload_bytes;
     let payload_cells = [
@@ -244,7 +244,6 @@ pub(crate) fn scene_validation_limits(limits: &ResourceLimits) -> SceneValidatio
         .with_max_edges(canonical_relations)
         .with_max_depth(count(limits.max_graph_depth))
         .with_max_entities(limits.max_canonical_payload_bytes)
-        .with_max_references(canonical_relations)
         .with_max_payload_cells(payload_cells)
         .with_max_lights(count(limits.max_lights))
         .with_max_metadata_entries(count(limits.max_metadata_entries))
@@ -465,7 +464,6 @@ mod tests {
         let scene = scene_validation_limits(&limits);
 
         assert_eq!(scene.max_edges(), 1_024);
-        assert_eq!(scene.max_references(), 1_024);
         assert_eq!(scene.max_depth(), 1);
     }
 

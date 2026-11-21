@@ -147,10 +147,6 @@ impl<'input> AnimationConstruction<'input> {
         self.lengths[CHANNELS] * 2
     }
 
-    pub(in crate::canonical_scene::store) const fn reference_count(&self) -> u64 {
-        self.edge_count()
-    }
-
     pub(in crate::canonical_scene::store) const fn semantic_cell_count(&self) -> u64 {
         self.semantic_cells
     }
@@ -392,11 +388,6 @@ fn check_limits(
             AnimationAuthoringLimit::Edges,
             relations,
             limits.max_edges(),
-        ),
-        (
-            AnimationAuthoringLimit::References,
-            relations,
-            limits.max_references(),
         ),
         (
             AnimationAuthoringLimit::SemanticCells,

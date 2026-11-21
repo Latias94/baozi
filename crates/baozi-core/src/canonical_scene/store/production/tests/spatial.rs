@@ -79,7 +79,6 @@ fn multiple_node_placements_are_preserved_for_each_actual_spatial_object() {
     assert_eq!(spatial.camera_count(), 1);
     assert_eq!(spatial.light_count(), 1);
     assert_eq!(spatial.edge_count(), 0);
-    assert_eq!(spatial.reference_count(), 0);
     assert_eq!(spatial.semantic_cell_count(), 8 + 9 + 10);
     let spatial = spatial
         .build(&mut control)
@@ -93,7 +92,6 @@ fn multiple_node_placements_are_preserved_for_each_actual_spatial_object() {
     )
     .expect("multiple placements must be measurable without deduplication");
     assert_eq!(construction.edge_count(), 2 + 4);
-    assert_eq!(construction.reference_count(), 2 + 4);
     assert_eq!(construction.semantic_cell_count(), 20 + 2 * 2 + 4);
     let actual = construction
         .build(&spatial, &mut control)

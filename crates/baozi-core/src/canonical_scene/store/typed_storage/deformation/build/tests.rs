@@ -313,7 +313,6 @@ fn build_owns_exact_source_bits_presence_order_and_seventeen_compact_buffers() {
         assert_eq!(authoring.completed, 22);
         assert_eq!(construction.entity_count(), 13);
         assert_eq!(construction.edge_count(), 15);
-        assert_eq!(construction.reference_count(), 15);
         assert_eq!(construction.semantic_cell_count(), 90);
         let storage = construction.build(&mut control).unwrap().0;
         (storage, plan, control)

@@ -10,7 +10,6 @@ use crate::appearance::AppearanceBuildError;
 pub(in crate::canonical_scene::store) enum AppearanceAuthoringLimit {
     Entities,
     Edges,
-    References,
     SemanticCells,
 }
 

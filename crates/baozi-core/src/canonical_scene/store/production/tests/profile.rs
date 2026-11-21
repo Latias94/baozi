@@ -222,7 +222,6 @@ fn profile_measurement_accepts_exact_limits_and_rejects_each_one_short_without_r
         let exact = SceneValidationLimits::default()
             .with_max_entities(entities)
             .with_max_edges(relations)
-            .with_max_references(relations)
             .with_max_payload_cells(cells)
             .with_max_scratch_bytes(0);
         ProfileConstruction::measure(input, owners, exact, &mut MeasureControl::default())
@@ -236,11 +235,6 @@ fn profile_measurement_accepts_exact_limits_and_rejects_each_one_short_without_r
             (
                 exact.with_max_edges(relations - 1),
                 ProfileAuthoringLimit::Edges,
-                relations,
-            ),
-            (
-                exact.with_max_references(relations - 1),
-                ProfileAuthoringLimit::References,
                 relations,
             ),
             (

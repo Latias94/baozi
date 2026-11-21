@@ -6,7 +6,6 @@ pub struct SceneValidationLimits {
     max_edges: u64,
     max_depth: u64,
     max_entities: u64,
-    max_references: u64,
     max_payload_cells: u64,
     max_lights: u64,
     max_metadata_entries: u64,
@@ -14,8 +13,6 @@ pub struct SceneValidationLimits {
     max_metadata_key_bytes: usize,
     max_metadata_string_bytes: usize,
     max_scratch_bytes: u64,
-    max_diagnostic_issues: u64,
-    max_diagnostic_bytes: u64,
 }
 
 impl SceneValidationLimits {
@@ -24,6 +21,7 @@ impl SceneValidationLimits {
         self
     }
 
+    /// Bounds the aggregate typed Scene relations, including references and attachments.
     pub const fn with_max_edges(mut self, value: u64) -> Self {
         self.max_edges = value;
         self
@@ -37,11 +35,6 @@ impl SceneValidationLimits {
 
     pub const fn with_max_entities(mut self, value: u64) -> Self {
         self.max_entities = value;
-        self
-    }
-
-    pub const fn with_max_references(mut self, value: u64) -> Self {
-        self.max_references = value;
         self
     }
 
@@ -81,16 +74,6 @@ impl SceneValidationLimits {
         self
     }
 
-    pub const fn with_max_diagnostic_issues(mut self, value: u64) -> Self {
-        self.max_diagnostic_issues = value;
-        self
-    }
-
-    pub const fn with_max_diagnostic_bytes(mut self, value: u64) -> Self {
-        self.max_diagnostic_bytes = value;
-        self
-    }
-
     pub const fn max_nodes(self) -> u64 {
         self.max_nodes
     }
@@ -105,10 +88,6 @@ impl SceneValidationLimits {
 
     pub const fn max_entities(self) -> u64 {
         self.max_entities
-    }
-
-    pub const fn max_references(self) -> u64 {
-        self.max_references
     }
 
     pub const fn max_payload_cells(self) -> u64 {
@@ -138,14 +117,6 @@ impl SceneValidationLimits {
     pub const fn max_scratch_bytes(self) -> u64 {
         self.max_scratch_bytes
     }
-
-    pub const fn max_diagnostic_issues(self) -> u64 {
-        self.max_diagnostic_issues
-    }
-
-    pub const fn max_diagnostic_bytes(self) -> u64 {
-        self.max_diagnostic_bytes
-    }
 }
 
 impl Default for SceneValidationLimits {
@@ -155,7 +126,6 @@ impl Default for SceneValidationLimits {
             max_edges: 4_000_000,
             max_depth: 100_000,
             max_entities: 2_000_000,
-            max_references: 8_000_000,
             max_payload_cells: 100_000_000,
             max_lights: 1_000_000,
             max_metadata_entries: 1_000_000,
@@ -163,8 +133,6 @@ impl Default for SceneValidationLimits {
             max_metadata_key_bytes: 256,
             max_metadata_string_bytes: 1024 * 1024,
             max_scratch_bytes: 512 * 1024 * 1024,
-            max_diagnostic_issues: 4_096,
-            max_diagnostic_bytes: 4 * 1024 * 1024,
         }
     }
 }
