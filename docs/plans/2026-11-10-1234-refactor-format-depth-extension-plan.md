@@ -20,7 +20,21 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** Finish U1–U9, verify R1–R11, and remove abandoned and superseded implementations. Both original 110-path rounds and all five selected whole-process RSS comparisons must meet the 3× ceiling against Assimp 6.0.6.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-## Current acceptance on 21 November
+## Current acceptance on 22 November
+
+The source through `3791ef8b` passes all original model and precision checks
+in both 110-path rounds. Seventy and sixty-nine paths are within 1.2×. Four
+and five paths exceed 3×. OBJ1 Prepare in both modes and STL1 memory Import
+exceed it twice. All five same-method whole-process RSS ratios are 0.465–1.568.
+Workspace nextest passes 3,106 tests, all 31 doctests pass, and ten exact
+archives run twelve offline consumer configurations. The independent format
+and direct glTF each pass eight tests from those archives. U9 remains open on
+per-path timing. Full strict lint and standalone consumer checks belong to
+the final source.
+[Qualification](../reviews/2026-11-22-summary-and-obj-qualification.md)
+· [220 medians and IQRs](../reviews/2026-11-22-summary-and-obj-lanes.csv)
+
+## Acceptance on 21 November
 
 The [acceptance report](../reviews/2026-11-21-format-depth-acceptance.md) maps
 R1–R11, U1–U8 and AE1–AE4 to public tests, the maintained Assimp controls and
