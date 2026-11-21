@@ -312,6 +312,54 @@ fn fixed_material_count_adds_no_per_face_name_sorting_work() -> TestResult<()> {
 }
 
 #[test]
+fn repeated_active_material_stays_within_work_budget() -> TestResult<()> {
+    const MATERIAL_COUNT: usize = 64;
+    const REPEATED_FACES: u32 = 4_096;
+
+    let mut obj = String::from("v 0 0 0\nv 1 0 0\nv 0 1 0\nmtllib palette.mtl\n");
+    let mut mtl = String::new();
+    let prefix = "M".repeat(61);
+    for index in 0..MATERIAL_COUNT {
+        writeln!(obj, "usemtl {prefix}{index:03}\nf 1 2 3")?;
+        writeln!(mtl, "newmtl {prefix}{index:03}\nKd 0.25 0.5 0.75")?;
+    }
+    let last_index = MATERIAL_COUNT - 1;
+    let repeated = format!("usemtl {prefix}{last_index:03}\nf 1 2 3\n");
+    for _ in 0..REPEATED_FACES {
+        obj.push_str(&repeated);
+    }
+
+    let mut limits = ResourceLimits::default();
+    limits.max_work_units = 2_000_000;
+    let report = import_assets(
+        "model.obj",
+        [
+            ("model.obj", obj.as_bytes()),
+            ("palette.mtl", mtl.as_bytes()),
+        ],
+        limits,
+    )?;
+    assert!(report.diagnostics().is_empty());
+    let scene = report.scene();
+    assert_eq!(scene.mesh_count(), 1);
+    assert_eq!(scene.material_count(), MATERIAL_COUNT);
+    assert_eq!(scene.primitive_count(), MATERIAL_COUNT);
+    let mesh = scene.meshes().next().unwrap();
+    for (index, (primitive, material)) in mesh.primitives().zip(scene.materials()).enumerate() {
+        let name = format!("{prefix}{index:03}");
+        assert_eq!(material.name(), Some(name.as_str()));
+        assert_eq!(primitive.authored_material().unwrap().id(), material.id());
+        let expected_faces = if index == last_index {
+            REPEATED_FACES + 1
+        } else {
+            1
+        };
+        assert_eq!(primitive.face_count(), expected_faces);
+    }
+    Ok(())
+}
+
+#[test]
 fn unused_material_switches_do_not_intern_or_resolve_names() -> TestResult<()> {
     for material_count in [64_usize, 128, 256, 512] {
         let names = (0..material_count / 2)

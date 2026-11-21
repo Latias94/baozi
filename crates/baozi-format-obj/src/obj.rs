@@ -158,7 +158,8 @@ pub(crate) fn parse<'session>(
         },
         object: None,
         group: None,
-        material: ActiveMaterial::Unspecified,
+        bound_material: None,
+        pending_material: None,
         material_index: None,
         smoothing: ObjSmoothing::Unspecified,
         #[cfg(test)]
@@ -183,18 +184,12 @@ pub(crate) fn parse<'session>(
     Ok(parser.parsed)
 }
 
-#[derive(Clone, Copy)]
-enum ActiveMaterial<'input> {
-    Unspecified,
-    Pending(&'input str),
-    Bound(MaterialLocalId),
-}
-
 struct ObjParser<'session, 'input> {
     parsed: ParsedObj<'session>,
     object: Option<usize>,
     group: Option<StateNameId>,
-    material: ActiveMaterial<'input>,
+    bound_material: Option<MaterialLocalId>,
+    pending_material: Option<&'input str>,
     material_index: Option<MaterialNameIndex<'session>>,
     smoothing: ObjSmoothing,
     #[cfg(test)]
@@ -280,18 +275,18 @@ impl<'session, 'input> ObjParser<'session, 'input> {
                 Ok(())
             }
             "usemtl" => {
-                self.material = match trailing_text_after_first_token(raw_line, token_values) {
-                    Some(name) => {
-                        let name = name.trim();
-                        parser::enforce_text_value_limit(
-                            context,
-                            name.len(),
-                            "obj-material-name-bytes",
-                        )?;
-                        ActiveMaterial::Pending(name)
-                    }
-                    None => ActiveMaterial::Unspecified,
-                };
+                if let Some(name) = trailing_text_after_first_token(raw_line, token_values) {
+                    let name = name.trim();
+                    parser::enforce_text_value_limit(
+                        context,
+                        name.len(),
+                        "obj-material-name-bytes",
+                    )?;
+                    self.pending_material = Some(name);
+                } else {
+                    self.pending_material = None;
+                    self.bound_material = None;
+                }
                 Ok(())
             }
             "s" => {
@@ -371,18 +366,27 @@ impl<'session, 'input> ObjParser<'session, 'input> {
         channels: RecordChannels,
     ) -> ParseResult<()> {
         // Assign canonical material ordinals in first geometry use order.
-        let material = match self.material {
-            ActiveMaterial::Unspecified => None,
-            ActiveMaterial::Bound(id) => Some(id),
-            ActiveMaterial::Pending(name) => {
+        if let Some(name) = self.pending_material.take() {
+            let bound_name = self
+                .bound_material
+                .and_then(|id| self.parsed.material_name(id));
+            let same_name = match bound_name {
+                Some(bound_name) => mtl::interruptible_str_eq(
+                    context,
+                    bound_name,
+                    name,
+                    "obj-material-name-comparison",
+                )?,
+                None => false,
+            };
+            if !same_name {
                 let index = self
                     .material_index
                     .get_or_insert_with(|| MaterialNameIndex::new(context));
                 let id = index.get_or_insert(context, &mut self.parsed.material_names, name)?;
-                self.material = ActiveMaterial::Bound(id);
-                Some(id)
+                self.bound_material = Some(id);
             }
-        };
+        }
         let object = if let Some(ordinal) = self.object {
             ordinal
         } else {
@@ -398,7 +402,7 @@ impl<'session, 'input> ObjParser<'session, 'input> {
                 vertices,
                 object,
                 group: self.group,
-                material,
+                material: self.bound_material,
                 smoothing: self.smoothing,
                 channels,
             },
