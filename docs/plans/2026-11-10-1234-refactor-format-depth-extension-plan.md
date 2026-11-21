@@ -47,17 +47,17 @@ their existing evidence. OBJ binds a material ID on the first geometry use and
 builds that ordered list directly. The separate comparison observers agree with
 the analytic area of the precision control at all three cyclic starts.
 
-On `e29bacbf`, adding a field after existing attribute slots leaves their
-metadata unvisited. The workspace passes 3,105 tests, 31 doctests and strict
-Clippy. Both original 110-path rounds pass the geometry and precision checks.
-Each round has 68 paths within
-1.2×, with six and three above 3×. OBJ1 Prepare in file and memory mode and
-STL1 Import in memory exceed 3× twice. All five RSS ratios are 0.464–1.562.
-Ten archives match 619 Rust files and run twelve offline configurations.
-The independent format and direct glTF archive suites pass. U9 remains open on
-the per-path timing criterion.
-[Current results](../reviews/2026-11-21-selected-metadata-and-small-endpoints.md)
-· [Absolute timings and IQRs](../reviews/2026-11-21-selected-metadata-complete-lanes.csv)
+On `fdcbe624`, the winner of a detector cohort carries its registry entry and
+observation into parsing and completion. Both original 110-path rounds pass
+the geometry and precision checks. Each round has 68 paths within 1.2×. Six
+and four exceed 3×. OBJ1 Prepare in file and memory mode, STL1 Import in
+memory and STL1 Prepare in file mode exceed 3× twice. All five RSS ratios are
+0.464–1.565. The workspace passes 3,105 tests, 31 doctests and strict Clippy.
+The ten archives match 619 Rust files and run twelve offline configurations.
+Both the independent format and glTF conformance suites pass from the archives.
+U9 remains open on the per-path timing criterion.
+[Current results](../reviews/2026-11-21-selected-detector-and-temporal-layout.md)
+· [Absolute timings and IQRs](../reviews/2026-11-21-selected-detector-complete-lanes.csv)
 · [Earlier OBJ material and Grid128 extraction comparison](../reviews/2026-11-21-obj-material-first-use.md)
 · [Earlier smoothing qualification](../reviews/2026-11-21-smoothing-and-geometry-qualification.md)
 

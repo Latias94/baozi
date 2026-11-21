@@ -85,3 +85,58 @@ and the ordinary comparisons show the cost on extraction. The production build
 keeps its existing release profile. The isolated artifacts use the
 `temporal-function-order-20261121` prefix and retain both paired campaigns,
 the training profile, linked symbol order and verified mapping observations.
+
+## Complete timing and memory on `fdcbe624`
+
+Both rounds on the ordinary executable retain fourteen cases and all 110
+paths. Every model and precision check passes. Each round has 68 paths at
+or below 1.2×. Six and four exceed 3×. Four paths exceed 3× twice. Medians
+below are microseconds, with round one followed by round two.
+The executable hash above matches 606 release inputs at `fdcbe624`. The F64
+PLY paths use the separately built F64 Assimp 6.0.6 control.
+[Complete timings](2026-11-21-selected-detector-complete-lanes.csv)
+
+| Path | Baozi | Assimp 6.0.6 | Ratio |
+| --- | ---: | ---: | ---: |
+| OBJ1 file Prepare | 24.5625 / 23.5415 | 5.1040 / 5.0000 | 4.812 / 4.708 |
+| OBJ1 memory Prepare | 24.7920 / 22.2500 | 4.6250 / 4.6250 | 5.360 / 4.811 |
+| STL1 memory Import | 49.5835 / 44.8540 | 16.4795 / 14.2495 | 3.009 / 3.148 |
+| STL1 file Prepare | 0.9375 / 0.9790 | 0.2920 / 0.2500 | 3.211 / 3.916 |
+| GLB32 memory Import | 250.5625 / 251.1455 | 153.4585 / 151.0415 | 1.633 / 1.663 |
+| OBJ Grid128 memory Pipeline | 10,137.3755 / 10,233.6255 | 8,516.8130 / 8,511.5625 | 1.190 / 1.202 |
+| OBJ16384 memory Extract | 41.6875 / 42.2920 | 173.0205 / 175.4375 | 0.241 / 0.241 |
+
+STL1 memory Prepare and F64 PLY memory Prepare also exceed 3× in round one.
+The paired source comparison finds zero repeated regressions. The absolute
+ratios above retain the results of the complete comparison.
+
+All five prescribed memory Pipeline medians pass the separate Darwin
+whole-child RSS comparison. Each engine retains three successful children.
+
+| Case | Baozi, B | Assimp, B | Ratio |
+| --- | ---: | ---: | ---: |
+| OBJ16384 | 12,468,224 | 26,886,144 | 0.464 |
+| OBJ Grid128 | 29,081,600 | 38,076,416 | 0.764 |
+| GLB32 | 4,718,592 | 3,014,656 | 1.565 |
+| PLY F64 neighbors | 3,702,784 | 4,489,216 | 0.825 |
+| STL1024 | 3,751,936 | 2,834,432 | 1.324 |
+
+The ordinary comparison and RSS evidence use the `detection-result-owner-20261121`
+prefix. U9's per-path timing requirement remains open.
+
+## Workspace and offline archive checks
+
+Rust 1.95.0 passes 3,105 workspace tests with six skips and 31 doctests.
+The explicit 512-grid workflow passes. Assets, Scene, glTF conformance,
+renderer and fuzz pass 173, 10, eight, 50 and 16 tests respectively.
+The renderer skips 30 tests that require a native adapter. All fuzz binaries
+compile. Strict workspace, Assets and renderer Clippy pass, as do all three
+format checks and `git diff --check`. A reused log filename interrupted the
+initial runner before formatting. The resumed runner uses separate logs and
+verifies the same 957 source inputs.
+
+All ten offline archives match 619 Rust files and ten README files byte for
+byte. Twelve offline consumer configurations build and run. The independent
+format suite passes eight cases from the archives. The glTF conformance
+consumer passes eight with one skip. The original aggregate and per-archive
+receipts use the same prefix as the timed reports.
