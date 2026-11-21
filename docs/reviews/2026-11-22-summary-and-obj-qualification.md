@@ -42,6 +42,51 @@ The intervention moved those accesses out of the clock. The numbers above
 come from the ordinary calls. [Native capture](2026-11-21-obj-material-first-use.md#current-small-file-traces)
 · [Page-residency intervention](2026-11-21-current-first-use-residency.md)
 
+### Isolated changes at the three remaining paths
+
+Each contrast uses 36 original paths in each of two reversed rounds, with
+the same clocks, source data, precision checks and Assimp builds. All model
+checks pass. Neither direction clears both Baozi IQRs and one microsecond
+twice on any path. The medians below are in microseconds.
+
+| Change and path | Reference Baozi | Trial Baozi | Trial-round Assimp |
+| --- | ---: | ---: | ---: |
+| Closed Normal and output actions · OBJ1 memory Prepare | 26.6040 / 23.2500 | 28.1870 / 28.3960 | 4.9375 / 4.9370 |
+| Ordinary ASCII resource name scan · STL1 memory Import | 43.6665 / 45.7290 | 41.2915 / 46.4585 | 14.4170 / 14.7295 |
+| Single row installed at commit · OBJ1 memory Prepare | 25.2710 / 22.8335 | 26.2290 / 23.8960 | 5.1460 / 4.7290 |
+
+The first contrast holds the numeric row through each Normal action and
+one shared output settlement. The linked executable grows by 381,456 B.
+The second avoids the more general resource-label scans for simple names.
+Its STL1 ratio moves from 2.864 in the first trial round to 3.154 in the
+second. The third keeps the checked single-row change private through
+acceptance and uses the final fixed-size swap to install it. All three
+remain isolated. These trials establish model behavior and ordinary times.
+Their full correctness suites were deferred pending a timing result. The
+local receipts use `normal-and-output-closed-actions-20261122`,
+`primary-label-simple-scan-20261122` and `single-row-commit-20261122`.
+
+## Review follow-up
+
+A two-action Core edit has enough work to resolve its target and visit its
+Position field. On the original source, the first triangle in a valid foreign
+topology map then returns an attempted-work rejection at three. Core now
+checks both remap buffers against their original operation before reading any
+coordinates from them. Valid and malformed foreign maps return the same
+typed `OwnerMismatch` after two actions. The original topology and generation
+remain observable after the rejection. A same-operation map still goes
+through the existing topology and projection checks.
+
+An OBJ with two UV partitions on a 32×32 grid retains 2,048 triangles and the
+source identity stream in each partition. An independent point object adds
+5,053 positions. The original import attempts 970,048 work units and rejects
+under a 970,000-unit limit. The updated lookup sizes its first-use table from
+the actual overlapping partitions, and accepts the same file under the same
+limit. Exact `(group, source vertex)` matching and the bounded conflict sort
+still handle colliding entries. This is a format-specific budget result for
+the review fixture. The remap fix applies to shared Core edits. The focused
+tests and both crate suites pass 1,004 tests with four existing skips.
+
 ## Whole-process RSS
 
 Darwin `/usr/bin/time -l` measures three fresh memory Pipeline children per
