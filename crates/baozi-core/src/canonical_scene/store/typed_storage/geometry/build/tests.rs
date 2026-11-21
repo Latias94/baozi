@@ -213,6 +213,7 @@ fn completion_prefix_uses_scratch_only_for_explicit_references_and_drops_before_
 
     use crate::canonical_scene::store::typed_storage::geometry::fixtures::Dimension;
 
+    const PRIMITIVES: u32 = 4096;
     for shared in [false, true] {
         let reads = std::cell::Cell::new(0);
         let reader = |_: usize, destination: &mut [f32]| {
@@ -220,14 +221,25 @@ fn completion_prefix_uses_scratch_only_for_explicit_references_and_drops_before_
             destination.fill(-0.0);
             Ok::<_, Infallible>(destination.len())
         };
-        let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-        let primitives = [GeometryPrimitiveAuthoring::new(
-            GeometryTopologyAuthoring::Points,
-            Presence::Absent,
-            crate::MaterialAssignment::Unspecified,
-            AuthoringRange::new(0, 2),
-        )];
-        let mut attributes = [
+        let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(
+            0, PRIMITIVES,
+        ))];
+        let primitives = (0..PRIMITIVES)
+            .map(|primitive| {
+                let range = if primitive == 0 {
+                    AuthoringRange::new(0, 2)
+                } else {
+                    AuthoringRange::new(primitive + 1, 1)
+                };
+                GeometryPrimitiveAuthoring::new(
+                    GeometryTopologyAuthoring::Points,
+                    Presence::Absent,
+                    crate::MaterialAssignment::Unspecified,
+                    range,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut attributes = vec![
             GeometryAttributeAuthoring::f32_source(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
@@ -251,8 +263,17 @@ fn completion_prefix_uses_scratch_only_for_explicit_references_and_drops_before_
                 )
             },
         ];
+        attributes.extend((1..PRIMITIVES).map(|_| {
+            GeometryAttributeAuthoring::f32_source(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                1,
+                &reader,
+            )
+        }));
         let scratch_bytes = if shared {
-            2 * std::mem::size_of::<SharedOutputStorage<StoredAttributePayload>>() as u64
+            std::mem::size_of::<SharedOutputStorage<StoredAttributePayload>>() as u64
         } else {
             0
         };
@@ -293,8 +314,18 @@ fn completion_prefix_uses_scratch_only_for_explicit_references_and_drops_before_
                 Ok(())
             })
             .unwrap();
-        assert_eq!(reads.get(), if shared { 1 } else { 2 });
-        drop(finish_output(operation, geometry));
+        assert_eq!(reads.get(), PRIMITIVES as usize + usize::from(!shared));
+        let geometry = finish_output(operation, geometry);
+        assert_eq!(geometry.attribute_count(), PRIMITIVES as usize + 1);
+        let first = &geometry.primitives()[0];
+        let a = first.attribute(0).unwrap().0.payload.as_ref();
+        let b = first.attribute(1).unwrap().0.payload.as_ref();
+        assert_eq!(std::ptr::eq(a, b), shared);
+        let tail = &geometry.primitives()[PRIMITIVES as usize - 1];
+        assert!(!std::ptr::eq(
+            a,
+            tail.attribute(0).unwrap().0.payload.as_ref()
+        ));
     }
 }
 

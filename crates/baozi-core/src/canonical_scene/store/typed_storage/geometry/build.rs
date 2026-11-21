@@ -224,7 +224,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
             check_relation_limits(relations, limits)?;
             check_cell_limit(semantic_cells, limits)?;
         }
-        let mut has_references = false;
+        let mut completion_prefix = 0;
         for (index, attribute) in input.attributes().iter().enumerate() {
             let (attribute_cells, bytes, source_origin, reference) = control
                 .run_copy_unit(|| {
@@ -234,11 +234,16 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                         attribute_shape(index, recipe)?.scalar_cells,
                         attribute_name_bytes(attribute)?,
                         u64::from(attribute.source_origin().is_some()),
-                        matches!(payload, GeometryAttributePayloadAuthoring::Reference(_)),
+                        match payload {
+                            GeometryAttributePayloadAuthoring::Reference(target) => {
+                                target.index() as usize + 1
+                            }
+                            _ => 0,
+                        },
                     ))
                 })
                 .map_err(GeometryAuthoringFailure::Control)??;
-            has_references |= reference;
+            completion_prefix = completion_prefix.max(reference);
             name_bytes = checked_add(name_bytes, bytes, "geometry name bytes")?;
             relations += source_origin;
             semantic_cells = checked_add(
@@ -249,9 +254,12 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
             check_relation_limits(relations, limits)?;
             check_cell_limit(semantic_cells, limits)?;
         }
-        let completion_capacity = if has_references {
-            let plan = capacity::<SharedOutputStorage<StoredAttributePayload>>(attributes)
-                .map_err(|_| overflow("geometry completion prefix capacity"))?;
+        let completion_capacity = if completion_prefix != 0 {
+            // Only rows at or before the last referenced target need a completion slot.
+            let plan = CapacityPlan::for_exact_type::<SharedOutputStorage<StoredAttributePayload>>(
+                completion_prefix,
+            )
+            .map_err(|_| overflow("geometry completion prefix capacity"))?;
             enforce_limit(
                 GeometryAuthoringLimit::ScratchBytes,
                 plan.envelope_delta_bytes()
@@ -905,10 +913,10 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                 } else {
                     push(&mut attributes, plans[0], stored, storage.execution())?;
                 }
-                if let Some(completed) = completed_payloads.as_deref_mut() {
-                    let plan = self
-                        .completion_capacity
-                        .ok_or(TypedStorageBuildError::Invariant)?;
+                if let (Some(completed), Some(plan)) =
+                    (completed_payloads.as_deref_mut(), self.completion_capacity)
+                    && attribute_index < plan.desired_capacity()
+                {
                     if completed.len() != attribute_index {
                         return Err(TypedStorageBuildError::Invariant.into());
                     }
