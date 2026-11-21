@@ -1,9 +1,9 @@
 //! Allocation-free TriangleList normals. This sidecar is not a Scene operation.
 
-use baozi_core::{AttributeData, AttributeRef};
+use baozi_core::{AttributeData, AttributeDomain, AttributeRef};
 
 use crate::GeometryNumericIssue;
-use crate::precision::{self, AreaAccumulator3, Estimate3, Pow2Scale};
+use crate::precision::{self, AreaAccumulator3, Estimate3, ExactF32Area, Pow2Scale};
 
 #[path = "direct.rs"]
 pub(super) mod direct;
@@ -52,6 +52,9 @@ pub(crate) enum Action {
         wide: bool,
     },
     DirectVertexFinish,
+    ExactSmoothRead,
+    ExactSmoothFace,
+    ExactSmoothFinish,
     VertexExpand,
     BucketStart,
     SharedBucketStart,
@@ -143,6 +146,12 @@ impl Action {
                 9 + if sparse { 99 } else { 0 } + if wide { 10 } else { 0 } + 18
             }
             Self::DirectVertexFinish => 5,
+            // A replay read can visit three sparse rows with at most 33 comparisons each.
+            Self::ExactSmoothRead => 103,
+            // Each of the 18 products can update up to ten limbs.
+            Self::ExactSmoothFace => 198,
+            // Three axes can each negate, locate and round a ten-limb magnitude.
+            Self::ExactSmoothFinish => 96,
             Self::VertexExpand => 3,
             Self::SmoothCandidate => 3,
             Self::SharedBucketStart => 8,
@@ -225,6 +234,15 @@ impl<P: PositionSource> Input<'_, P> {
             VertexIds::Indexed(ids) => ids[corner] as usize,
             VertexIds::NonIndexed => corner,
         }
+    }
+
+    fn face_vertices(self, face: usize) -> [usize; 3] {
+        let first = 3 * face;
+        [
+            self.vertex(first),
+            self.vertex(first + 1),
+            self.vertex(first + 2),
+        ]
     }
 }
 
@@ -554,6 +572,7 @@ pub(crate) enum Error<E> {
 /// O(K + 1) for K explicit sparse rows and one default only when the logical domain uses it.
 /// Sparse lookup has at most 33 comparisons per tuple. Grouped Smooth uses C caller-owned usize
 /// entries, optional V count/cursor entries bounded by C, and C / 3 face crosses.
+/// Uncertain narrow buckets replay their own corner range with one exact accumulator.
 /// Independent faces need only constant stack space beyond the output.
 /// Every input-sized loop exposes semantic chunks: <=64 numeric rows or <=32 Copy rows,
 /// tightened for sparse reads and face arithmetic to the fixed cancellation frontier.
@@ -573,22 +592,42 @@ pub(crate) fn generate<E>(
     generate_into(input, mode, Output::F32(output), workspace, control)
 }
 
-/// Generates from qualified logical positions; source width chooses determinant arithmetic.
-/// F64 magnitudes include every logical row, including unused rows and implicit sparse defaults.
+#[cfg(test)]
 pub(crate) fn generate_into<E, P: PositionSource>(
+    input: Input<'_, P>,
+    mode: Mode,
+    output: Output<'_>,
+    workspace: Workspace<'_>,
+    control: impl FnMut(WorkEvent) -> Result<(), E>,
+) -> Result<(), Error<E>> {
+    generate_with_output_map(input, mode, output, workspace, false, control).map(|_| ())
+}
+
+/// Generates from qualified logical positions; source width chooses determinant arithmetic.
+/// Vertex output is used by direct replay, with known uniform groups and a full cursor tail.
+/// With unused vertices, the caller expands the Vertex rows into the returned Corner domain.
+pub(crate) fn generate_with_output_map<E, P: PositionSource>(
     input: Input<'_, P>,
     mode: Mode,
     mut output: Output<'_>,
     mut workspace: Workspace<'_>,
+    vertex_output: bool,
     mut control: impl FnMut(WorkEvent) -> Result<(), E>,
-) -> Result<(), Error<E>> {
+) -> Result<AttributeDomain, Error<E>> {
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
     let faces = check_input(input)?;
     let corners = input.corner_count();
     let grouping = input.needs_grouping(mode);
+    debug_assert!(!vertex_output || (grouping && workspace.vertex_cursors.is_some()));
     check_length(
         Buffer::Output,
-        if grouping { corners } else { faces },
+        if vertex_output {
+            input.positions.len()
+        } else if grouping {
+            corners
+        } else {
+            faces
+        },
         output.len(),
     )?;
     check_length(
@@ -626,7 +665,7 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                 reason = "Flat evaluates every face without cross slots to iterate"
             )]
             for face in start..end {
-                let cross = read_face_cross(input, face, scale, std::convert::identity)?;
+                let cross = read_face_cross(input, face, scale, grouping, std::convert::identity)?;
                 let face_normal = finish_face(cross, face, wide, !grouping)?;
                 if grouping {
                     workspace.face_crosses[face] = cross;
@@ -639,11 +678,12 @@ pub(crate) fn generate_into<E, P: PositionSource>(
         })?;
     }
 
+    let mut written_vertices = 0;
     if grouping {
         control(WorkEvent::Checkpoint).map_err(Error::Control)?;
         if let Some(cursors) = workspace.vertex_cursors.as_deref_mut()
             && !cursors.is_empty()
-            && uniform_smoothing_groups(input.smoothing_groups, &mut control)?
+            && (vertex_output || uniform_smoothing_groups(input.smoothing_groups, &mut control)?)
         {
             stable_vertex_order(input, workspace.corner_order, cursors, &mut control)?;
         } else {
@@ -667,8 +707,13 @@ pub(crate) fn generate_into<E, P: PositionSource>(
         control(WorkEvent::Checkpoint).map_err(Error::Control)?;
         finish_smooth_buckets(
             workspace.corner_order,
+            &mut output,
             |_| wide,
-            false,
+            if vertex_output {
+                BucketOutput::Vertex
+            } else {
+                BucketOutput::Corner
+            },
             |corner| smoothing_key(input, corner),
             |corner| {
                 Some((
@@ -678,30 +723,56 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                 ))
             },
             |corner| workspace.face_crosses[corner / 3],
-            |rows, normal| output.write_rows(rows, normal),
+            |_, corner| {
+                read_unscaled_face(input.positions, input.face_vertices(corner / 3)).map(Some)
+            },
+            |output, rows, normal| {
+                if vertex_output {
+                    output.write_rows(&[input.vertex(rows[0])], normal);
+                    written_vertices += 1;
+                } else {
+                    output.write_rows(rows, normal);
+                }
+            },
             |_, cause| Err(cause),
             &mut control,
         )?;
     }
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
-    Ok(())
+    Ok(if !grouping {
+        AttributeDomain::Face
+    } else if vertex_output && written_vertices == input.positions.len() {
+        AttributeDomain::Vertex
+    } else {
+        AttributeDomain::Corner
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum BucketOutput {
+    Corner,
+    Vertex,
+    Shared,
 }
 
 /// Finishes buckets ordered by smoothing identity and then by their original corner order.
 /// An absent location skips the bucket. A handled bucket failure can stop the scan early.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn finish_smooth_buckets<E, K: Eq>(
+pub(super) fn finish_smooth_buckets<E, K: Eq, T: ?Sized>(
     order: &[usize],
+    context: &mut T,
     wide_at: impl Fn(usize) -> bool,
-    shared: bool,
+    output: BucketOutput,
     key_at: impl Fn(usize) -> K,
     location: impl Fn(usize) -> Option<(usize, Option<u32>, usize)>,
     cross_at: impl Fn(usize) -> Estimate3,
-    mut write: impl FnMut(&[usize], [f64; 3]),
+    replay_at: impl Fn(&T, usize) -> Result<Option<[[f64; 3]; 3]>, Error<E>>,
+    mut write: impl FnMut(&mut T, &[usize], [f64; 3]),
     mut reject: impl FnMut(usize, Error<E>) -> Result<bool, Error<E>>,
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<(), Error<E>> {
-    let (start_action, candidate_action, output_action) = if shared {
+    let (start_action, candidate_action, output_action) = if matches!(output, BucketOutput::Shared)
+    {
         (
             Action::SharedBucketStart,
             Action::SharedSmoothCandidate,
@@ -735,8 +806,6 @@ pub(super) fn finish_smooth_buckets<E, K: Eq>(
         };
         let mut active = location.is_some();
         let mut end = start;
-        let mut sum = [0.0_f64; 3];
-        let mut correction = [0.0_f64; 3];
         let mut area = AreaAccumulator3::default();
         while end < order.len() {
             match run_action(control, candidate_action, || {
@@ -750,12 +819,7 @@ pub(super) fn finish_smooth_buckets<E, K: Eq>(
                     if !active {
                         continue;
                     }
-                    let cross = cross_at(corner);
-                    if wide {
-                        precision::area_add(&mut area, cross).map_err(numeric_error)?;
-                    } else {
-                        accumulate(&mut sum, &mut correction, cross.value);
-                    }
+                    precision::area_add(&mut area, cross_at(corner)).map_err(numeric_error)?;
                 }
                 Ok(true)
             }) {
@@ -771,35 +835,41 @@ pub(super) fn finish_smooth_buckets<E, K: Eq>(
         }
         if active && let Some((vertex, group, corner)) = location {
             let result = (|| {
+                let invalid_sum = || Error::InvalidSmoothSum {
+                    vertex,
+                    group,
+                    corner,
+                };
                 let normal = run_action(control, Action::BucketFinish, || {
-                    if wide {
-                        let estimate = precision::area_finish(&area).map_err(numeric_error)?;
-                        Ok(precision::unit_estimate(estimate)
-                            .map_err(|issue| {
-                                numeric_error(match issue {
-                                    GeometryNumericIssue::ZeroVector => {
-                                        GeometryNumericIssue::UncertainDirection
-                                    }
-                                    issue => issue,
-                                })
-                            })?
-                            .value)
-                    } else {
-                        let sum = [
-                            sum[0] + correction[0],
-                            sum[1] + correction[1],
-                            sum[2] + correction[2],
-                        ];
-                        unit_exact_source(sum).ok_or(Error::InvalidSmoothSum {
-                            vertex,
-                            group,
-                            corner,
-                        })
-                    }
+                    finish_area(&area, wide, vertex, group, corner)
                 })?;
-                for chunk in order[start..end].chunks(output_action.chunk_len()) {
+                let normal = if let Some(normal) = normal {
+                    normal
+                } else {
+                    let mut exact = ExactF32Area::default();
+                    for &corner in &order[start..end] {
+                        let positions = run_action(control, Action::ExactSmoothRead, || {
+                            replay_at(context, corner)
+                        })?;
+                        if let Some(positions) = positions {
+                            run_action(control, Action::ExactSmoothFace, || {
+                                exact.add_face(positions);
+                                Ok(())
+                            })?;
+                        }
+                    }
+                    run_action(control, Action::ExactSmoothFinish, || {
+                        unit_exact_source(exact.finish()).ok_or_else(invalid_sum)
+                    })?
+                };
+                let output_end = if matches!(output, BucketOutput::Vertex) {
+                    start + 1
+                } else {
+                    end
+                };
+                for chunk in order[start..output_end].chunks(output_action.chunk_len()) {
                     run_action(control, output_action, || {
-                        write(chunk, normal);
+                        write(context, chunk, normal);
                         Ok(())
                     })?;
                 }
@@ -955,33 +1025,34 @@ fn check_length<E>(buffer: Buffer, expected: usize, actual: usize) -> Result<(),
 
 #[cfg(test)]
 fn face_cross<E>(input: Input<'_>, face: usize) -> Result<[f64; 3], Error<E>> {
-    read_face_cross(input, face, None, std::convert::identity).map(|cross| cross.value)
+    read_face_cross(input, face, None, false, std::convert::identity).map(|cross| cross.value)
+}
+
+/// Replays three validated narrow Position rows in their original face order.
+pub(super) fn read_unscaled_face<E>(
+    positions: impl PositionSource,
+    [a, b, c]: [usize; 3],
+) -> Result<[[f64; 3]; 3], Error<E>> {
+    Ok([positions.read(a)?, positions.read(b)?, positions.read(c)?])
 }
 
 pub(super) fn read_face_cross<E, P: PositionSource, K: Ord>(
     input: Input<'_, P>,
     face: usize,
     scale: Option<Pow2Scale>,
+    estimate_f32: bool,
     wide_key: impl Fn(usize) -> K,
 ) -> Result<Estimate3, Error<E>> {
-    let first = 3 * face;
-    let mut vertices = {
-        let vertices = [
-            input.vertex(first),
-            input.vertex(first + 1),
-            input.vertex(first + 2),
-        ];
-        for (offset, &vertex) in vertices.iter().enumerate() {
-            if vertex >= input.positions.len() {
-                return Err(Error::VertexOutOfBounds {
-                    corner: first + offset,
-                    vertex,
-                    vertex_count: input.positions.len(),
-                });
-            }
+    let mut vertices = input.face_vertices(face);
+    for (offset, &vertex) in vertices.iter().enumerate() {
+        if vertex >= input.positions.len() {
+            return Err(Error::VertexOutOfBounds {
+                corner: 3 * face + offset,
+                vertex,
+                vertex_count: input.positions.len(),
+            });
         }
-        vertices
-    };
+    }
     // Keep the wide path's identity order for exact scaling and bounded cross evaluation.
     let reversed = scale.is_some()
         && sort_triangle(&mut vertices, |&left, &right| {
@@ -1005,20 +1076,23 @@ pub(super) fn read_face_cross<E, P: PositionSource, K: Ord>(
     let mut cross = if scale.is_some() {
         precision::face_cross_f64(positions).map_err(|issue| Error::Numerical { face, issue })?
     } else {
-        // Rounding each exact determinant once makes the original face order sufficient.
-        let [a, b, c] = positions;
-        let value = [
-            determinant(a, b, c, 1, 2),
-            determinant(a, b, c, 2, 0),
-            determinant(a, b, c, 0, 1),
-        ];
-        if value == [0.0; 3] {
+        let cross = if estimate_f32 {
+            precision::face_cross_f32(positions)
+        } else {
+            let [a, b, c] = positions;
+            Estimate3 {
+                value: [
+                    determinant(a, b, c, 1, 2),
+                    determinant(a, b, c, 2, 0),
+                    determinant(a, b, c, 0, 1),
+                ],
+                abs_error: [0.0; 3],
+            }
+        };
+        if cross.value == [0.0; 3] {
             return Err(Error::DegenerateFace { face });
         }
-        Estimate3 {
-            value,
-            abs_error: [0.0; 3],
-        }
+        cross
     };
     if reversed {
         cross.value = cross.value.map(|value| -value);
@@ -1059,17 +1133,50 @@ fn unit_exact_source(vector: [f64; 3]) -> Option<[f64; 3]> {
     Some(scaled.map(|value| value / length))
 }
 
-fn accumulate(sum: &mut [f64; 3], correction: &mut [f64; 3], cross: [f64; 3]) {
-    // Neumaier summation retains small faces between large, opposing contributions.
-    for axis in 0..3 {
-        let next = sum[axis] + cross[axis];
-        correction[axis] += if sum[axis].abs() >= cross[axis].abs() {
-            (sum[axis] - next) + cross[axis]
-        } else {
-            (cross[axis] - next) + sum[axis]
-        };
-        sum[axis] = next;
+fn narrow_needs_replay(estimate: Estimate3) -> bool {
+    // Replay when the direction exceeds its binary64 budget or a component can cross zero.
+    let direction_limit = precision::max_abs3(estimate.value) * (32.0 * f64::EPSILON);
+    estimate
+        .abs_error
+        .into_iter()
+        .zip(estimate.value)
+        .any(|(error, value)| error != 0.0 && error >= direction_limit.min(value.abs()))
+}
+
+fn finish_area<E>(
+    area: &AreaAccumulator3,
+    wide: bool,
+    vertex: usize,
+    group: Option<u32>,
+    corner: usize,
+) -> Result<Option<[f64; 3]>, Error<E>> {
+    let numeric_error = |issue| Error::SmoothNumerical {
+        vertex,
+        group,
+        corner,
+        issue,
+    };
+    let estimate = precision::area_finish(area).map_err(numeric_error)?;
+    if wide {
+        return precision::unit_estimate(estimate)
+            .map(|unit| Some(unit.value))
+            .map_err(|issue| match issue {
+                GeometryNumericIssue::ZeroVector => {
+                    numeric_error(GeometryNumericIssue::UncertainDirection)
+                }
+                _ => numeric_error(issue),
+            });
     }
+    if narrow_needs_replay(estimate) {
+        return Ok(None);
+    }
+    unit_exact_source(estimate.value)
+        .map(Some)
+        .ok_or(Error::InvalidSmoothSum {
+            vertex,
+            group,
+            corner,
+        })
 }
 
 fn smoothing_key(input: Input<'_, impl PositionSource>, corner: usize) -> (usize, u32, usize) {

@@ -8,7 +8,7 @@ use super::{NormalOrientation, Selection, TangentPolicy, TrianglePreparationOpti
 use crate::normals::input::{
     self as normals_input, GeneratedNormals, NormalInput, SharedContributions,
 };
-use crate::normals::kernel::Action as NormalAction;
+use crate::normals::kernel::{Action as NormalAction, BoundPositions};
 use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
 use crate::operation::{PostProcessDimension, PostProcessOwner};
 use crate::triangulate::input::{self as triangulate_input, Origins};
@@ -777,13 +777,18 @@ impl<'scene> SharedNormals<'scene> {
             contributions.retain_shared(operation, |index| members.values()[index].shared)?;
         }
         let failure = contributions
-            .finish(operation, |member, corner, normal| {
-                members.values_mut()[member]
-                    .normals
-                    .as_mut()
-                    .expect("shared normal output")
-                    .write_shared_row(corner, normal);
-            })?
+            .finish(
+                operation,
+                members.values_mut(),
+                |member| BoundPositions::new(member.positions),
+                |member, corner, normal| {
+                    member
+                        .normals
+                        .as_mut()
+                        .expect("shared normal output")
+                        .write_shared_row(corner, normal);
+                },
+            )?
             .map(|(member, cause)| {
                 let target = members.values()[member].target;
                 members.values_mut().truncate(member);

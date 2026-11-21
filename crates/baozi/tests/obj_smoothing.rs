@@ -171,3 +171,79 @@ fn obj_smooth_is_invariant_to_unrelated_sharing_and_source_ordinals() {
         }
     }
 }
+
+#[test]
+fn smooth_tetrahedron_retains_the_direction_of_its_exact_area_sum() {
+    let t = 2.0_f32.powi(-115);
+    let w = 2.0_f32.powi(-76);
+    let importer = Importer::new().unwrap();
+    for height in [2.0_f32.powi(-53), 2.0_f32.powi(-52)] {
+        let mut obj = String::from("o tetrahedron\ns 1\n");
+        for [x, y, z] in [
+            [0.0, -t, height],
+            [0.0, -t, 1.25],
+            [w, t, 1.25],
+            [0.0, -1.0, 1.25],
+        ] {
+            writeln!(obj, "v {x} {y} {z}").unwrap();
+        }
+        for split in [false, true] {
+            let mut source = obj.clone();
+            if split {
+                source
+                    .push_str("vt 0 0\nvt 1 0\nvt 0 1\nf 1 2 3\nf 1 3 4\nf 2 4 3\nf 1/1 4/2 2/3\n");
+            } else {
+                source.push_str("f 1 2 3\nf 1 3 4\nf 1 4 2\nf 2 4 3\n");
+            }
+            let (mut scene, _) = importer
+                .read_bytes("tetrahedron.obj", source.as_bytes())
+                .unwrap()
+                .into_parts();
+            let targets: Vec<_> = scene
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .map(|p| p.id())
+                .collect();
+            assert_eq!(targets.len(), if split { 2 } else { 1 });
+            let report = prepare_triangles(
+                &mut scene,
+                &targets,
+                TrianglePreparationOptions {
+                    normals: Some(NormalOptions {
+                        mode: NormalMode::Smooth,
+                        existing: ExistingNormals::Replace,
+                    }),
+                    ..TrianglePreparationOptions::default()
+                },
+                PostProcessControl::default(),
+            )
+            .unwrap();
+            let PostProcessOutcome::Geometry(geometry) = report.outcome() else {
+                panic!("expected generated normals");
+            };
+            for target in targets {
+                let primitive = geometry.resolve_primitive(&scene, target).unwrap();
+                let (domain, row) = if split {
+                    (AttributeDomain::Corner, 0)
+                } else {
+                    (
+                        AttributeDomain::Vertex,
+                        primitive.indices().unwrap()[0] as usize,
+                    )
+                };
+                let normals = primitive.normals(domain).unwrap();
+                let Some(AttributeElement::F32(normal)) = normals.element(row) else {
+                    panic!("expected F32 normal for the shared vertex");
+                };
+                // The incident crosses sum to the opposite face's oriented area vector.
+                assert_eq!(
+                    normal,
+                    &[0.0, 0.0, -1.0],
+                    "apex height {height}, split {split}"
+                );
+            }
+        }
+    }
+}

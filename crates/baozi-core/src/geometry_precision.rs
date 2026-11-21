@@ -8,6 +8,9 @@ use std::fmt;
 
 const ETA: f64 = f64::from_bits(1);
 const DIRECTION_EPSILON: f64 = 32.0 * f64::EPSILON;
+const CROSS_AXES: [(usize, usize); 3] = [(1, 2), (2, 0), (0, 1)];
+const F32_AREA_EXPONENT: i32 = -298;
+const F32_AREA_LIMBS: usize = 10;
 pub const UNIT_ERROR: f64 = 16.0 * f64::EPSILON;
 
 /// Why binary64 geometry arithmetic cannot publish a certified result.
@@ -83,6 +86,17 @@ pub struct AreaAccumulator3 {
     sum: [f64; 3],
     correction: [f64; 3],
     abs_error: [f64; 3],
+}
+
+/// Exact sum of oriented face cross products for coordinates widened from finite F32.
+///
+/// Each axis is a signed integer in units of 2^-298. Each of the six products
+/// per face has magnitude below 2^554 in those units. Up to `u64::MAX` face
+/// contributions therefore keep every intermediate magnitude below 2^621,
+/// within the range of ten two's-complement limbs.
+#[derive(Debug, Default)]
+pub struct ExactF32Area {
+    sum: [[u64; F32_AREA_LIMBS]; 3],
 }
 
 pub fn observe_magnitude(max_abs: &mut f64, value: f64) -> Result<(), GeometryNumericIssue> {
@@ -181,16 +195,24 @@ fn two_sum(a: f64, b: f64) -> (f64, f64) {
 
 /// Correctly rounds the oriented determinant of coordinates widened exactly from finite F32.
 pub fn orient2_f32(x: [f64; 3], y: [f64; 3]) -> f64 {
-    // The six original-coordinate products are exact and in range in F64. Grow a
-    // nonoverlapping expansion in increasing magnitude with error-free addition.
-    let terms = [
+    round_f32_products(orient2_f32_products(x, y)).0
+}
+
+fn orient2_f32_products(x: [f64; 3], y: [f64; 3]) -> [f64; 6] {
+    // The original-coordinate products are exact and in range in F64.
+    [
         x[1] * y[2],
         -y[1] * x[2],
         x[2] * y[0],
         -y[2] * x[0],
         x[0] * y[1],
         -y[0] * x[1],
-    ];
+    ]
+}
+
+// Returns the rounded determinant and whether the expansion proves it exact.
+fn round_f32_products(terms: [f64; 6]) -> (f64, bool) {
+    // Grow a nonoverlapping expansion in increasing magnitude.
     let mut expansion = [0.0; 6];
     let mut len = 0;
     for mut term in terms {
@@ -216,7 +238,7 @@ pub fn orient2_f32(x: [f64; 3], y: [f64; 3]) -> f64 {
     // Round the expansion from largest to smallest, as in CPython's math.fsum.
     // The next nonzero remainder can break a halfway tie toward the same sign.
     let Some((&highest, tail)) = expansion[..len].split_last() else {
-        return 0.0;
+        return (0.0, true);
     };
     let mut rounded = highest;
     for (index, &part) in tail.iter().enumerate().rev() {
@@ -231,10 +253,113 @@ pub fn orient2_f32(x: [f64; 3], y: [f64; 3]) -> f64 {
                     rounded = adjusted;
                 }
             }
+            return (rounded, false);
+        }
+    }
+    (rounded, true)
+}
+
+/// Oriented face cross of coordinates widened exactly from finite F32.
+///
+/// Each component is correctly rounded, with an absolute error bound for that
+/// rounding alone. An exactly degenerate face returns zero values and bounds.
+pub fn face_cross_f32(positions: [[f64; 3]; 3]) -> Estimate3 {
+    let mut result = Estimate3::default();
+    for (axis, (left, right)) in CROSS_AXES.into_iter().enumerate() {
+        let (value, exact) = round_f32_products(orient2_f32_products(
+            positions.map(|row| row[left]),
+            positions.map(|row| row[right]),
+        ));
+        result.value[axis] = value;
+        if !exact {
+            // Half the outward spacing bounds rounding on either side.
+            let magnitude = value.abs();
+            result.abs_error[axis] = (magnitude.next_up() - magnitude) * 0.5;
+        }
+    }
+    result
+}
+
+impl ExactF32Area {
+    /// Adds one face in input winding using coordinates widened exactly from finite F32.
+    pub fn add_face(&mut self, positions: [[f64; 3]; 3]) {
+        for (sum, (left, right)) in self.sum.iter_mut().zip(CROSS_AXES) {
+            for product in orient2_f32_products(
+                positions.map(|row| row[left]),
+                positions.map(|row| row[right]),
+            ) {
+                add_f32_area_product(sum, product);
+            }
+        }
+    }
+
+    /// Rounds each exact component once to nearest, with ties to even and canonical positive zero.
+    pub fn finish(&self) -> [f64; 3] {
+        self.sum.map(round_f32_area)
+    }
+}
+
+fn add_f32_area_product(sum: &mut [u64; F32_AREA_LIMBS], product: f64) {
+    if product == 0.0 {
+        return;
+    }
+    let bits = product.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023;
+    let fraction = bits & ((1_u64 << 52) - 1);
+    let shift = exponent - 52 - F32_AREA_EXPONENT;
+    // Every product is a multiple of the accumulator unit, so a right shift is exact.
+    let significand = ((1_u64 << 52) | fraction) >> (-shift).max(0);
+    let shift = shift.max(0) as usize;
+    let shifted = i128::from(significand) << (shift % 64);
+    let mut carry = if product.is_sign_negative() {
+        -shifted
+    } else {
+        shifted
+    };
+    // Add in two's complement from the least significant affected limb.
+    for limb in &mut sum[shift / 64..] {
+        let total = i128::from(*limb) + carry;
+        *limb = total as u64;
+        carry = total >> 64;
+        if carry == 0 {
             break;
         }
     }
-    rounded
+}
+
+fn round_f32_area(mut limbs: [u64; F32_AREA_LIMBS]) -> f64 {
+    let negative = limbs[F32_AREA_LIMBS - 1] >> 63 != 0;
+    if negative {
+        let mut carry = true;
+        for limb in &mut limbs {
+            let (value, overflow) = (!*limb).overflowing_add(u64::from(carry));
+            *limb = value;
+            carry = overflow;
+        }
+    }
+    let Some(highest) = limbs.iter().rposition(|&limb| limb != 0) else {
+        return 0.0;
+    };
+    let high_bit = highest * 64 + 63 - limbs[highest].leading_zeros() as usize;
+    let shift = high_bit.saturating_sub(52);
+    let word = shift / 64;
+    let next = limbs.get(word + 1).copied().unwrap_or(0);
+    let window = u128::from(limbs[word]) | (u128::from(next) << 64);
+    let mut significand = (window >> (shift % 64)) as u64;
+    if shift != 0 {
+        let guard = shift - 1;
+        let word = guard / 64;
+        let mask = 1_u64 << (guard % 64);
+        let round_up = limbs[word] & mask != 0
+            && (significand & 1 != 0
+                || limbs[word] & (mask - 1) != 0
+                || limbs[..word].iter().any(|&limb| limb != 0));
+        significand += u64::from(round_up);
+    }
+    // The rounded significand and its normal power-of-two scale are exact in F64.
+    let exponent = (F32_AREA_EXPONENT + shift as i32 + 1023) as u64;
+    let value = significand as f64 * f64::from_bits(exponent << 52);
+    if negative { -value } else { value }
 }
 
 /// Kahan's difference of products, with bounds on all three residual roundings.

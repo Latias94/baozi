@@ -210,7 +210,7 @@ impl SharedContributions {
                         continue;
                     }
                     let local = face.local_face as usize;
-                    let cross = kernel::read_face_cross(input, local, scale, |vertex| {
+                    let cross = kernel::read_face_cross(input, local, scale, true, |vertex| {
                         source_vertex(rows[vertex])
                     })
                     .and_then(|cross| {
@@ -311,10 +311,12 @@ impl SharedContributions {
         Ok(())
     }
 
-    pub(crate) fn finish(
+    pub(crate) fn finish<'scene, M>(
         self,
         operation: &mut ActiveRuntime<'_>,
-        mut write: impl FnMut(usize, usize, [f64; 3]),
+        members: &mut [M],
+        positions: impl Fn(&M) -> kernel::BoundPositions<'scene>,
+        mut write: impl FnMut(&mut M, usize, [f64; 3]),
     ) -> Result<Option<(usize, InputError)>, InputError> {
         let faces = self.faces.values();
         let mut control = |event| observe(operation, event);
@@ -326,8 +328,9 @@ impl SharedContributions {
         }
         kernel::finish_smooth_buckets(
             self.order.values(),
+            members,
             |corner| faces[corner / 3].wide,
-            true,
+            kernel::BucketOutput::Shared,
             |corner| key(faces, corner),
             |corner| {
                 let face = &faces[corner / 3];
@@ -338,7 +341,20 @@ impl SharedContributions {
                 ))
             },
             |corner| faces[corner / 3].cross,
-            |rows, normal| {
+            |members, corner| {
+                let face = &faces[corner / 3];
+                // A deferred degenerate face leaves a zero cross in the earlier bucket.
+                if face.cross.value == [0.0; 3] {
+                    return Ok(None);
+                }
+                debug_assert!(!face.wide, "exact replay uses narrow shared components");
+                kernel::read_unscaled_face(
+                    positions(&members[face.member]),
+                    face.vertices.map(|vertex| vertex as usize),
+                )
+                .map(Some)
+            },
+            |members, rows, normal| {
                 let before = first_failed.get();
                 for &corner in rows {
                     let face = &faces[corner / 3];
@@ -346,7 +362,7 @@ impl SharedContributions {
                         break;
                     }
                     write(
-                        face.member,
+                        &mut members[face.member],
                         3 * face.local_face as usize + corner % 3,
                         normal,
                     );

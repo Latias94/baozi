@@ -75,10 +75,10 @@ pub mod __scene_integration {
     #[doc(hidden)]
     pub mod geometry_precision {
         pub use crate::geometry_precision::{
-            AreaAccumulator3, Estimate, Estimate3, GeometryNumericIssue, Pow2Scale, UNIT_ERROR,
-            area_add, area_finish, certified_uv_sign, common_scale, cross_f64, dot_with_error,
-            face_cross_f64, max_abs3, observe_magnitude, orient2_f32, orient2_f64, scale_exact,
-            unit_estimate, unit_f64, up_add, up_mul,
+            AreaAccumulator3, Estimate, Estimate3, ExactF32Area, GeometryNumericIssue, Pow2Scale,
+            UNIT_ERROR, area_add, area_finish, certified_uv_sign, common_scale, cross_f64,
+            dot_with_error, face_cross_f32, face_cross_f64, max_abs3, observe_magnitude,
+            orient2_f32, orient2_f64, scale_exact, unit_estimate, unit_f64, up_add, up_mul,
         };
     }
 

@@ -1,142 +1,23 @@
 use baozi_core::AttributeDomain;
 
 use super::{
-    Action, Buffer, Error, Input, Mode, Output, PositionSource, WorkEvent, accumulate, check_input,
-    check_length, finish_face, primitive_scale, read_face_cross, run_action,
-    uniform_smoothing_groups, unit_exact_source,
+    Action, Buffer, Error, Input, Mode, Output, PositionSource, WorkEvent, check_input,
+    check_length, finish_area, finish_face, primitive_scale, read_face_cross, run_action,
+    uniform_smoothing_groups,
 };
-use crate::GeometryNumericIssue;
-use crate::precision::{self, AreaAccumulator3, Estimate3};
+use crate::precision::{self, AreaAccumulator3};
 
 #[derive(Clone, Copy)]
-pub(crate) struct Narrow {
-    sum: [f64; 3],
-    correction: [f64; 3],
-    first_corner: u32,
-}
-
-impl Default for Narrow {
-    fn default() -> Self {
-        Self {
-            sum: [0.0; 3],
-            correction: [0.0; 3],
-            first_corner: u32::MAX,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Wide {
+pub(crate) struct VertexSum {
     area: AreaAccumulator3,
     first_corner: u32,
 }
 
-impl Default for Wide {
+impl Default for VertexSum {
     fn default() -> Self {
         Self {
             area: AreaAccumulator3::default(),
             first_corner: u32::MAX,
-        }
-    }
-}
-
-pub(crate) enum States<'a> {
-    Narrow(&'a mut [Narrow]),
-    Wide(&'a mut [Wide]),
-}
-
-impl States<'_> {
-    fn len(&self) -> usize {
-        match self {
-            Self::Narrow(states) => states.len(),
-            Self::Wide(states) => states.len(),
-        }
-    }
-
-    fn first_corner(&self, vertex: usize) -> u32 {
-        match self {
-            Self::Narrow(states) => states[vertex].first_corner,
-            Self::Wide(states) => states[vertex].first_corner,
-        }
-    }
-
-    fn add<E>(
-        &mut self,
-        vertex: usize,
-        corner: u32,
-        cross: Estimate3,
-        group: Option<u32>,
-    ) -> Result<(), Error<E>> {
-        match self {
-            Self::Narrow(states) => {
-                let state = &mut states[vertex];
-                if state.first_corner == u32::MAX {
-                    state.first_corner = corner;
-                }
-                accumulate(&mut state.sum, &mut state.correction, cross.value);
-                Ok(())
-            }
-            Self::Wide(states) => {
-                let state = &mut states[vertex];
-                let first = state.first_corner;
-                let first = if first == u32::MAX {
-                    state.first_corner = corner;
-                    corner
-                } else {
-                    first
-                };
-                precision::area_add(&mut state.area, cross).map_err(|issue| {
-                    Error::SmoothNumerical {
-                        vertex,
-                        group,
-                        corner: first as usize,
-                        issue,
-                    }
-                })
-            }
-        }
-    }
-
-    fn finish<E>(
-        &self,
-        vertex: usize,
-        group: Option<u32>,
-        corner: usize,
-    ) -> Result<[f64; 3], Error<E>> {
-        match self {
-            Self::Narrow(states) => {
-                let state = &states[vertex];
-                let sum = [
-                    state.sum[0] + state.correction[0],
-                    state.sum[1] + state.correction[1],
-                    state.sum[2] + state.correction[2],
-                ];
-                unit_exact_source(sum).ok_or(Error::InvalidSmoothSum {
-                    vertex,
-                    group,
-                    corner,
-                })
-            }
-            Self::Wide(states) => {
-                let numeric_error = |issue| Error::SmoothNumerical {
-                    vertex,
-                    group,
-                    corner,
-                    issue,
-                };
-                let estimate =
-                    precision::area_finish(&states[vertex].area).map_err(numeric_error)?;
-                Ok(precision::unit_estimate(estimate)
-                    .map_err(|issue| {
-                        numeric_error(match issue {
-                            GeometryNumericIssue::ZeroVector => {
-                                GeometryNumericIssue::UncertainDirection
-                            }
-                            issue => issue,
-                        })
-                    })?
-                    .value)
-            }
         }
     }
 }
@@ -158,10 +39,10 @@ pub(crate) fn eligible<E>(
 
 pub(crate) fn generate_into<E>(
     input: Input<'_, impl PositionSource>,
-    mut states: States<'_>,
+    states: &mut [VertexSum],
     mut output: Output<'_>,
     mut control: impl FnMut(WorkEvent) -> Result<(), E>,
-) -> Result<AttributeDomain, Error<E>> {
+) -> Result<Option<AttributeDomain>, Error<E>> {
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
     let faces = check_input(input)?;
     let vertices = input.positions.len();
@@ -178,11 +59,23 @@ pub(crate) fn generate_into<E>(
         run_action(&mut control, face_action, || {
             let end = start + (faces - start).min(face_action.chunk_len());
             for face in start..end {
-                let cross = read_face_cross(input, face, scale, std::convert::identity)?;
+                let cross = read_face_cross(input, face, scale, true, std::convert::identity)?;
                 finish_face(cross, face, wide, false)?;
                 let group = input.smoothing_groups.map(|groups| groups[face]);
                 for corner in 3 * face..3 * face + 3 {
-                    states.add(input.vertex(corner), corner as u32, cross, group)?;
+                    let vertex = input.vertex(corner);
+                    let state = &mut states[vertex];
+                    if state.first_corner == u32::MAX {
+                        state.first_corner = corner as u32;
+                    }
+                    precision::area_add(&mut state.area, cross).map_err(|issue| {
+                        Error::SmoothNumerical {
+                            vertex,
+                            group,
+                            corner: state.first_corner as usize,
+                            issue,
+                        }
+                    })?;
                 }
             }
             Ok(())
@@ -192,26 +85,32 @@ pub(crate) fn generate_into<E>(
     let mut all_referenced = true;
     let finish_action = Action::DirectVertexFinish;
     for start in (0..vertices).step_by(finish_action.chunk_len()) {
-        run_action(&mut control, finish_action, || {
-            let end = start + (vertices - start).min(finish_action.chunk_len());
-            for vertex in start..end {
-                let first = states.first_corner(vertex);
+        let end = start + (vertices - start).min(finish_action.chunk_len());
+        let finished = run_action(&mut control, finish_action, || {
+            for (vertex, state) in (start..end).zip(&states[start..end]) {
+                let first = state.first_corner;
                 if first == u32::MAX {
                     all_referenced = false;
                     continue;
                 }
                 let corner = first as usize;
                 let group = input.smoothing_groups.map(|groups| groups[corner / 3]);
-                let normal = states.finish(vertex, group, corner)?;
+                let Some(normal) = finish_area(&state.area, wide, vertex, group, corner)? else {
+                    return Ok(false);
+                };
                 output.write_rows(&[vertex], normal);
             }
-            Ok(())
+            Ok(true)
         })?;
+        if !finished {
+            // The caller reuses the output in the ordered bucket pass.
+            return Ok(None);
+        }
     }
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
-    Ok(if all_referenced {
+    Ok(Some(if all_referenced {
         AttributeDomain::Vertex
     } else {
         AttributeDomain::Corner
-    })
+    }))
 }

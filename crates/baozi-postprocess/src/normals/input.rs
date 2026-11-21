@@ -127,51 +127,24 @@ impl NormalValues {
     }
 }
 
-enum DirectStates {
-    Narrow(ScratchVec<direct::Narrow>),
-    Wide(ScratchVec<direct::Wide>),
-}
-
-impl DirectStates {
-    fn new(
-        operation: &mut ActiveRuntime<'_>,
-        count: usize,
-        wide: bool,
-    ) -> Result<Self, InputError> {
-        if wide {
-            let mut states = ScratchVec::new(operation, count)?;
-            for start in (0..count).step_by(32) {
-                let length = (count - start).min(32);
-                run_copy_action(operation, kernel::Action::ScratchChunk, || {
-                    for _ in 0..length {
-                        states.values_mut().push(direct::Wide::default());
-                    }
-                })?;
-            }
-            Ok(Self::Wide(states))
-        } else {
-            let mut states = ScratchVec::new(operation, count)?;
-            for start in (0..count).step_by(32) {
-                let length = (count - start).min(32);
-                run_copy_action(operation, kernel::Action::ScratchChunk, || {
-                    for _ in 0..length {
-                        states.values_mut().push(direct::Narrow::default());
-                    }
-                })?;
-            }
-            Ok(Self::Narrow(states))
-        }
-    }
-
-    fn values(&mut self) -> direct::States<'_> {
-        match self {
-            Self::Narrow(states) => direct::States::Narrow(states.values_mut()),
-            Self::Wide(states) => direct::States::Wide(states.values_mut()),
-        }
-    }
-}
-
 impl GeneratedNormals {
+    fn from_vertex_rows(
+        mut normals: NormalValues,
+        domain: AttributeDomain,
+        source: &NormalInput<'_>,
+        operation: &mut ActiveRuntime<'_>,
+    ) -> Result<Self, InputError> {
+        if domain == AttributeDomain::Corner {
+            normals = normals.expand(
+                source
+                    .indices
+                    .expect("vertex accumulation has indexed corners"),
+                operation,
+            )?;
+        }
+        Ok(Self { normals, domain })
+    }
+
     pub(crate) fn shared(
         corner_count: u32,
         wide_output: bool,
@@ -258,32 +231,40 @@ pub(crate) fn generate(
         NormalMode::Smooth => kernel::Mode::Smooth,
     };
     let direct_candidate = direct::candidate(input, mode);
+    let mut replay_normals = None;
     if direct_candidate
         && direct::eligible(input, &mut |event| observe(operation, event))
             .map_err(InputError::Kernel)?
     {
-        let mut states =
-            DirectStates::new(operation, input.positions.len(), input.positions.is_f64())?;
-        let mut normals = NormalValues::new(operation, input.positions.len(), source.wide_output)?;
-        let domain = direct::generate_into(input, states.values(), normals.output(), |event| {
+        let vertices = input.positions.len();
+        let mut states = ScratchVec::new(operation, vertices)?;
+        for start in (0..vertices).step_by(32) {
+            let count = (vertices - start).min(32);
+            run_copy_action(operation, kernel::Action::ScratchChunk, || {
+                for _ in 0..count {
+                    states.values_mut().push(direct::VertexSum::default());
+                }
+            })?;
+        }
+        let mut normals = NormalValues::new(operation, vertices, source.wide_output)?;
+        let domain = direct::generate_into(input, states.values_mut(), normals.output(), |event| {
             observe(operation, event)
         })
         .map_err(InputError::Kernel)?;
         drop(states);
-        if domain == AttributeDomain::Corner {
-            normals = normals.expand(
-                source
-                    .indices
-                    .expect("direct accumulation has indexed corners"),
-                operation,
-            )?;
+        if let Some(domain) = domain {
+            return GeneratedNormals::from_vertex_rows(normals, domain, &source, operation);
         }
-        return Ok(GeneratedNormals { normals, domain });
+        replay_normals = Some(normals);
     }
     let grouping = input.needs_grouping(mode);
+    let vertex_output = replay_normals.is_some();
     let output_rows = if grouping { corners } else { faces };
-    let mut normals = NormalValues::new(operation, output_rows as usize, source.wide_output)?;
-    let cursor_count = if direct_candidate {
+    let mut normals = match replay_normals {
+        Some(normals) => normals,
+        None => NormalValues::new(operation, output_rows as usize, source.wide_output)?,
+    };
+    let cursor_count = if direct_candidate && !vertex_output {
         0
     } else {
         input.vertex_cursor_count(mode)
@@ -350,8 +331,8 @@ pub(crate) fn generate(
     };
     let output = normals.output();
     let observer = |event| observe(operation, event);
-    match rows {
-        Some(positions) => kernel::generate_into(
+    let domain = match rows {
+        Some(positions) => kernel::generate_with_output_map(
             kernel::Input {
                 positions,
                 vertex_ids: input.vertex_ids,
@@ -360,21 +341,26 @@ pub(crate) fn generate(
             mode,
             output,
             workspace,
+            false,
             observer,
         ),
-        None => kernel::generate_into(input, mode, output, workspace, observer),
+        None => kernel::generate_with_output_map(
+            input,
+            mode,
+            output,
+            workspace,
+            vertex_output,
+            observer,
+        ),
     }
     .map_err(InputError::Kernel)?;
     drop(crosses);
     drop(order);
-    Ok(GeneratedNormals {
-        normals,
-        domain: if grouping {
-            AttributeDomain::Corner
-        } else {
-            AttributeDomain::Face
-        },
-    })
+    if vertex_output {
+        GeneratedNormals::from_vertex_rows(normals, domain, &source, operation)
+    } else {
+        Ok(GeneratedNormals { normals, domain })
+    }
 }
 
 impl<'a> NormalInput<'a> {

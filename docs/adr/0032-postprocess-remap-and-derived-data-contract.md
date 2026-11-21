@@ -411,7 +411,11 @@ products are exact in F64 throughout the finite F32 exponent range. Normals, tan
 and space conversion use the same six-entry expansion with a single final F64 rounding. Equal
 opposed projected areas therefore cancel regardless of the third coordinate or the Vertex
 ordinals. The input order determines winding. Normalization scales before computing length,
-and smoothing uses compensated sums of unnormalized face crosses.
+and smoothing uses compensated sums of unnormalized face crosses. For F32 positions, each
+smoothing bucket also accumulates bounds on the rounded crosses and the compensated sum.
+An uncertain direction or component sign triggers a replay of that bucket's original faces.
+The replay sums exact dyadic products and rounds each component once before normalization.
+A witnessed zero sum still rejects the edit with its original bucket location.
 Canonical `(semantic, domain)` keys may legally provide multiple authored Normal or Tangent fields.
 When generation would need to select, merge, or remove multiple such fields, this increment returns
 an explicit capability error before replacement. It does not silently select a domain or merge
@@ -451,6 +455,9 @@ uniformity after F64 magnitude collection when needed and actual face evaluation
 groups and source-sparse domains use the general key sort. Both routes share the same cross,
 accumulation, normalization and publication logic; allocation/work/control rejection never
 silently selects another route.
+If direct Vertex accumulation needs an exact replay, it releases its accumulators and reuses
+the existing output with the ordered bucket writer. Complete Vertex coverage retains that
+domain. Partial coverage expands the finished rows to Corner order.
 Cursor scratch changes actual work/peak evidence without changing the options or scene-value
 contract. Every bounded physical leaf retains immediate completion and the shared control bound.
 

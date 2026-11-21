@@ -58,17 +58,20 @@ fn run(input: Input<'_>, mode: Mode) -> Result<Vec<[f32; 3]>, Error<Infallible>>
     let corners = input.corner_count();
     let direct_candidate = super::direct::candidate(input, mode);
     if direct_candidate && super::direct::eligible(input, &mut |_| Ok::<_, Infallible>(()))? {
-        let mut states = vec![super::direct::Narrow::default(); input.positions.len()];
+        let mut states = vec![super::direct::VertexSum::default(); input.positions.len()];
         let mut output = vec![[f32::NAN; 3]; input.positions.len()];
-        super::direct::generate_into(
+        if super::direct::generate_into(
             input,
-            super::direct::States::Narrow(&mut states),
+            &mut states,
             super::Output::F32(&mut output),
             |_| Ok::<_, Infallible>(()),
-        )?;
-        return Ok((0..corners)
-            .map(|corner| output[input.vertex(corner)])
-            .collect());
+        )?
+        .is_some()
+        {
+            return Ok((0..corners)
+                .map(|corner| output[input.vertex(corner)])
+                .collect());
+        }
     }
     let grouping = input.needs_grouping(mode);
     let mut output = vec![[f32::NAN; 3]; if grouping { corners } else { corners / 3 }];
@@ -112,6 +115,34 @@ fn assert_normals(actual: &[[f32; 3]], expected: &[[f32; 3]]) {
     assert_eq!(actual.len(), expected.len());
     for (&actual, &expected) in actual.iter().zip(expected) {
         assert_normal(actual, expected);
+    }
+}
+
+#[test]
+fn smooth_replay_keeps_the_small_component_sign_under_face_reordering() {
+    let h = 2.0_f32.powi(-53);
+    let k = 5.0 * 2.0_f32.powi(-52);
+    let large = 2.0_f32.powi(54);
+    let positions = [
+        [0.0; 3],
+        [1.0, 1.0, -k],
+        [h, 1.0, -k * h],
+        [2.0 * h, 1.0, -2.0 * k * h],
+        [h / 2.0, 0.0, -k * h / 2.0],
+        [0.0, large, 0.0],
+        [large, 2.0 * large, -k * large],
+    ];
+    let faces = [[0, 1, 5], [0, 6, 1], [0, 1, 2], [0, 3, 1], [0, 1, 4]];
+    for order in [[0, 1, 2, 3, 4], [0, 2, 1, 3, 4]] {
+        let indices = order.map(|face| faces[face]);
+        let indices = indices.as_flattened();
+        let rows = run(indexed(&positions, indices, None), Mode::Smooth).unwrap();
+        // The exact area sum at vertices 0 and 1 is (k*h/2, 0, h/2).
+        for (&vertex, row) in indices.iter().zip(rows) {
+            if vertex < 2 {
+                assert_eq!(row, [k, 0.0, 1.0], "face order {order:?}");
+            }
+        }
     }
 }
 
@@ -1179,14 +1210,11 @@ fn run_f64(
     if super::direct::candidate(input, mode)
         && super::direct::eligible(input, &mut |_| Ok::<_, Infallible>(()))?
     {
-        let mut states = vec![super::direct::Wide::default(); positions.len()];
+        let mut states = vec![super::direct::VertexSum::default(); positions.len()];
         let mut output = vec![[73.0; 3]; positions.len()];
-        super::direct::generate_into(
-            input,
-            super::direct::States::Wide(&mut states),
-            super::Output::F64(&mut output),
-            |_| Ok::<_, Infallible>(()),
-        )?;
+        super::direct::generate_into(input, &mut states, super::Output::F64(&mut output), |_| {
+            Ok::<_, Infallible>(())
+        })?;
         return Ok(ids.iter().map(|&vertex| output[vertex as usize]).collect());
     }
     let grouping = input.needs_grouping(mode);
@@ -1251,10 +1279,10 @@ fn f64_area_weights_remain_analytic_and_stop_at_every_callback() {
                 if calls == fail_at { Err(calls) } else { Ok(()) }
             };
             let result = if mode == Mode::Smooth {
-                let mut states = [super::direct::Wide::default(); 5];
+                let mut states = [super::direct::VertexSum::default(); 5];
                 super::direct::generate_into(
                     input,
-                    super::direct::States::Wide(&mut states),
+                    &mut states,
                     super::Output::F64(&mut output[..5]),
                     &mut control,
                 )
@@ -1579,6 +1607,7 @@ fn degenerate_face_returns_one_completed_semantic_invocation() {
                 indexed(&POSITIONS, &[0, 0, 1], None),
                 0,
                 None,
+                false,
                 std::convert::identity,
             )
         },
@@ -1793,7 +1822,7 @@ fn direct_faces_stop_before_denied_reads_and_never_retry() {
     let ids = [0, 1, 2].repeat(19);
     for reject_begin in [true, false] {
         let reads = std::cell::Cell::new(0);
-        let mut states = [super::direct::Narrow::default(); 3];
+        let mut states = [super::direct::VertexSum::default(); 3];
         let mut output = [[73.0; 3]; 3];
         let mut active = None;
         let mut faces = 0;
@@ -1807,7 +1836,7 @@ fn direct_faces_stop_before_denied_reads_and_never_retry() {
                 vertex_ids: VertexIds::Indexed(&ids),
                 smoothing_groups: None,
             },
-            super::direct::States::Narrow(&mut states),
+            &mut states,
             super::Output::F32(&mut output),
             |event| {
                 match event {
@@ -1846,7 +1875,7 @@ fn direct_first_face_denial_and_unwind_have_no_completion() {
     let ids = [0, 1, 2, 0, 1, 2];
     for panic_at in [None, Some(2)] {
         let reads = std::cell::Cell::new(0);
-        let mut states = [super::direct::Narrow::default(); 3];
+        let mut states = [super::direct::VertexSum::default(); 3];
         let mut output = [[73.0; 3]; 3];
         let mut events = Vec::new();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1859,7 +1888,7 @@ fn direct_first_face_denial_and_unwind_have_no_completion() {
                     vertex_ids: VertexIds::Indexed(&ids),
                     smoothing_groups: None,
                 },
-                super::direct::States::Narrow(&mut states),
+                &mut states,
                 super::Output::F32(&mut output),
                 |event| {
                     record_event(&mut events, event);
@@ -1918,8 +1947,7 @@ fn direct_face_errors_precede_cancellation_and_complete_control_keeps_priority()
                     } else {
                         [1, 2, 0, 0, 2, 1].as_slice()
                     };
-                    let mut narrow_states = [super::direct::Narrow::default(); 3];
-                    let mut wide_states = [super::direct::Wide::default(); 3];
+                    let mut states = [super::direct::VertexSum::default(); 3];
                     let mut output = [[73.0; 3]; 3];
                     let mut events = Vec::new();
                     let mut active = None;
@@ -1929,11 +1957,7 @@ fn direct_face_errors_precede_cancellation_and_complete_control_keeps_priority()
                             vertex_ids: VertexIds::Indexed(ids),
                             smoothing_groups: groups.map(|groups| &groups[..ids.len() / 3]),
                         },
-                        if positions.is_f64() {
-                            super::direct::States::Wide(&mut wide_states)
-                        } else {
-                            super::direct::States::Narrow(&mut narrow_states)
-                        },
+                        &mut states,
                         super::Output::F64(&mut output),
                         |event| {
                             record_event(&mut events, event);
@@ -2007,12 +2031,12 @@ fn direct_face_errors_precede_cancellation_and_complete_control_keeps_priority()
 #[test]
 fn direct_finish_admission_completion_and_final_control_keep_literal_rows() {
     for (stop, written) in [(6, 0), (7, 3), (8, 3)] {
-        let mut states = [super::direct::Narrow::default(); 3];
+        let mut states = [super::direct::VertexSum::default(); 3];
         let mut output = [[73.0; 3]; 3];
         let mut events = Vec::new();
         let result = super::direct::generate_into(
             indexed(&POSITIONS[..3], &[2, 0, 1, 1, 2, 0], None),
-            super::direct::States::Narrow(&mut states),
+            &mut states,
             super::Output::F32(&mut output),
             |event| {
                 record_event(&mut events, event);

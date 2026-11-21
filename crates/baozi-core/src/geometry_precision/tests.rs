@@ -156,6 +156,80 @@ fn edge_residuals_force_uncertainty_for_the_analytic_near_collinear_plane() {
 }
 
 #[test]
+fn f32_face_cross_bounds_one_rounding_and_the_exact_sum_keeps_smaller_bits() {
+    let half_ulp = f64::EPSILON / 2.0;
+    let face = [
+        [0.0, -half_ulp, 0.0],
+        [1.0, -half_ulp, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let cross = face_cross_f32(face);
+    assert_eq!(cross.value, [0.0, 0.0, 1.0]);
+    assert_eq!(cross.abs_error, [0.0, 0.0, half_ulp]);
+    assert_eq!(face_cross_f32(PLANE).abs_error, [0.0; 3]);
+
+    let mut area = ExactF32Area::default();
+    area.add_face(face);
+    assert_eq!(area.finish(), cross.value);
+
+    let tiny = f64::from(f32::from_bits(1));
+    area.add_face([[0.0; 3], [tiny, 0.0, 0.0], [0.0, tiny, 0.0]]);
+    assert_eq!(area.finish(), [0.0, 0.0, 1.0_f64.next_up()]);
+}
+
+#[test]
+fn exact_f32_area_rounds_a_halfway_carry_into_the_next_exponent() {
+    let half_ulp = f64::EPSILON / 2.0;
+    let mut area = ExactF32Area::default();
+    area.add_face([[0.0, half_ulp, 0.0], [1.0, half_ulp, 0.0], [0.0, 2.0, 0.0]]);
+    assert_eq!(area.finish(), [0.0, 0.0, 2.0]);
+}
+
+#[test]
+fn exact_f32_area_recovers_the_closed_tetrahedron_sum() {
+    let t = 2.0_f64.powi(-115);
+    let w = 2.0_f64.powi(-76);
+    let a = [0.0, -t, 2.0_f64.powi(-53)];
+    let b = [0.0, -t, 1.25];
+    let c = [w, t, 1.25];
+    let d = [0.0, -1.0, 1.25];
+
+    let mut area = ExactF32Area::default();
+    let mut rounded_x = 0.0;
+    for face in [[a, b, c], [a, c, d], [a, d, b]] {
+        rounded_x += face_cross_f32(face).value[0];
+        area.add_face(face);
+    }
+    assert_eq!(rounded_x, f64::EPSILON);
+    // (C - B) x (D - B) has exact Z component -w * (1 - t), which rounds to -w.
+    assert_eq!(area.finish(), [0.0, 0.0, -w]);
+
+    area.add_face([b, d, c]);
+    assert_eq!(area.finish().map(f64::to_bits), [0; 3]);
+}
+
+#[test]
+fn exact_f32_area_preserves_sign_through_extreme_cancellation() {
+    let large = f64::from(f32::MAX);
+    let a = [-large, -large, 0.0];
+    let b = [large, -large, 0.0];
+    let c = [-large, large, 0.0];
+    let tiny = f64::from(f32::from_bits(1));
+    let [p, q, r] = PLANE.map(|row| row.map(|value| value * tiny));
+
+    let mut area = ExactF32Area::default();
+    area.add_face([a, c, b]);
+    assert_eq!(area.finish(), [0.0, 0.0, -4.0 * large * large]);
+    area.add_face([p, q, r]);
+    area.add_face([a, b, c]);
+    assert_eq!(area.finish(), [0.0, 0.0, tiny * tiny]);
+    area.add_face([p, r, q]);
+    assert_eq!(area.finish().map(f64::to_bits), [0; 3]);
+    area.add_face([p, r, q]);
+    assert_eq!(area.finish(), [0.0, 0.0, -(tiny * tiny)]);
+}
+
+#[test]
 fn compensated_area_sum_retains_a_small_exact_contribution() {
     let mut accumulator = AreaAccumulator3::default();
     for z in [2.0_f64.powi(53), 1.0, -2.0_f64.powi(53)] {
