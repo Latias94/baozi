@@ -556,6 +556,16 @@ impl<'a> GeometrySelectionPlan<'a> {
         }
     }
 
+    pub(in crate::canonical_scene::store) fn changes_attribute_slots(&self, index: usize) -> bool {
+        let row = &self.rows[index];
+        let mapping = row.mapping;
+        (mapping.generated_normal && mapping.normal != mapping.output_normal)
+            || (mapping.generated_tangent && mapping.tangent != mapping.output_tangent)
+            || (row.replacement.remove_tangents
+                && !mapping.generated_tangent
+                && mapping.tangent.is_some())
+    }
+
     pub(in crate::canonical_scene::store) fn output_attribute(
         &self,
         primitive: u32,

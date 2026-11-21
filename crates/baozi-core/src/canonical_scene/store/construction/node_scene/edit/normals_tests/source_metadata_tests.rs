@@ -7,6 +7,13 @@ use crate::space_conversion::TargetSpace;
 const JSON: &[u8] = br#" { "array": [1e+02, null, {"escaped":"\u0061"}] } "#;
 
 fn source_scene(polygon: bool) -> NodeSceneSuccessParts {
+    source_scene_with_position_metadata(polygon, 0)
+}
+
+fn source_scene_with_position_metadata(
+    polygon: bool,
+    position_entries: usize,
+) -> NodeSceneSuccessParts {
     let positions = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0];
     let normals = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
     let tangents = [
@@ -114,6 +121,22 @@ fn source_scene(polygon: bool) -> NodeSceneSuccessParts {
         ProfileOwner::Primitive(0),
         SourceIdentityLocalId::new(2),
     )];
+    let position_keys = (0..position_entries)
+        .map(|index| NamespacedName::new(format!("test:position_{index:04}")).unwrap())
+        .collect::<Vec<_>>();
+    let metadata = metadata
+        .into_iter()
+        .chain(position_keys.iter().enumerate().map(|(index, key)| {
+            MetadataAuthoringEntry::new(
+                ProfileOwner::Attribute {
+                    primitive: 0,
+                    local: 0,
+                },
+                key,
+                ExtensionValueRef::U64(index as u64),
+            )
+        }))
+        .collect::<Vec<_>>();
     let profile = ProfileAuthoringBatch::new(
         fixture.batch().resources(),
         &sources,
@@ -352,6 +375,39 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
         2
     );
     drop(output);
+}
+
+#[test]
+fn topology_only_edit_keeps_metadata_without_visiting_unchanged_slots() {
+    let run = |entries| {
+        let NodeSceneSuccessParts { scene, .. } =
+            source_scene_with_position_metadata(true, entries);
+        let mut input = ValidatedScene::from_node_scene(scene);
+        let source = input
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
+        let mut replacement = SceneGeometryReplacement::new(source);
+        replacement.origins = Some(super::super::super::transaction::SceneTriangleOrigins {
+            triangles: &[[0, 1, 2], [0, 2, 3]],
+            face_offsets: &[0, 2],
+        });
+        let before = scene_tables(&input).profile.state.metadata_entries.as_ptr();
+        let output = publish_selected_edit(&mut input, &[replacement]);
+        let primitive = input.meshes().next().unwrap().primitives().next().unwrap();
+        assert_eq!(primitive.indices(), Some(&[0, 1, 2, 0, 2, 3][..]));
+        assert_eq!(input.metadata_count(), 3 + entries);
+        assert_eq!(
+            scene_tables(&input).profile.state.metadata_entries.as_ptr(),
+            before
+        );
+        output.resources.consumed_work()
+    };
+    assert_eq!(run(4096), run(0));
 }
 
 #[test]
