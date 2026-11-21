@@ -217,23 +217,10 @@ impl Host {
             .checkpoint()
             .map_err(StoreRuntimeError::<PostProcessDimension>::Control)?;
         let mut selected = match selection {
-            Selection::Scene => {
-                let topologies = scene.topologies();
-                if !topologies.has_surfaces()
-                    || options.normals.is_none()
-                        && options.tangents == TangentPolicy::Preserve
-                        && !topologies.contains(TopologyKind::TriangleStrip)
-                        && !topologies.contains(TopologyKind::TriangleFan)
-                        && !topologies.contains(TopologyKind::Polygons)
-                {
-                    return Ok(None);
-                }
-                SelectionCursor::Scene {
-                    remaining: scene_primitives(scene),
-                    len: scene.primitive_count(),
-                }
-            }
-            Selection::Explicit([]) => return Ok(None),
+            Selection::Scene => SelectionCursor::Scene {
+                remaining: scene_primitives(scene),
+                len: scene.primitive_count(),
+            },
             Selection::Explicit([target]) => {
                 let primitive = self
                     .unit(|| scene.primitive(*target))?

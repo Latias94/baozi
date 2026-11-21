@@ -89,6 +89,26 @@ pub(crate) enum Selection<'targets> {
 }
 
 impl Selection<'_> {
+    #[inline(always)]
+    fn unchanged_from_summary(
+        self,
+        scene: &ValidatedScene,
+        options: TrianglePreparationOptions,
+    ) -> bool {
+        match self {
+            Self::Explicit(targets) => targets.is_empty(),
+            Self::Scene => {
+                let topologies = scene.topologies();
+                !topologies.has_surfaces()
+                    || options.normals.is_none()
+                        && options.tangents == TangentPolicy::Preserve
+                        && !topologies.contains(TopologyKind::TriangleStrip)
+                        && !topologies.contains(TopologyKind::TriangleFan)
+                        && !topologies.contains(TopologyKind::Polygons)
+            }
+        }
+    }
+
     fn prepares(
         self,
         topology: TopologyKind,
@@ -128,9 +148,37 @@ pub(crate) fn run(
     control: PostProcessControl,
     operation: PostProcessOperation,
 ) -> Result<PostProcessReport, PostProcessRunError> {
+    let mut control = control.into_runtime();
+    if selection.unchanged_from_summary(input, options) {
+        let initial = control.checkpoint();
+        let resources = PostProcessResourceEvidence::preparation(0, 0, 0);
+        #[cfg(test)]
+        {
+            cleanup_tests::record(cleanup_tests::Event::PreparationPrefix {
+                attempted: 0,
+                consumed: 0,
+            });
+            if initial.is_ok() {
+                cleanup_tests::preparation_returned(None);
+            }
+        }
+        let closed = control.finish_read_only(initial.is_ok().then(final_progress));
+        if let Err(cause) = closed.and(initial) {
+            return Err(PostProcessRunError::Rejected {
+                operation,
+                cause: PostProcessCause::Control(cause),
+                resources,
+            });
+        }
+        return Ok(PostProcessReport::new(
+            operation,
+            resources,
+            PostProcessOutcome::Unchanged,
+        ));
+    }
     let (prepared, prefix) = {
         let scene = &*input;
-        let mut host = lean::Host::new(control.into_runtime(), options.budgets.max_work_actions);
+        let mut host = lean::Host::new(control, options.budgets.max_work_actions);
         let inspected = host.inspect(scene, selection, options);
         let (control, prefix) = host.into_parts();
         #[cfg(test)]
