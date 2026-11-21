@@ -723,9 +723,8 @@ with the explicit restrictions listed below.
 - The JSON document and `asset` must be objects. `asset.version` is a required string;
   `asset.minVersion` may be absent but must be a string when present, including in a GLB JSON chunk.
   Arrays and explicit null version properties are rejected. Version components are ASCII decimal
-  integers in `0..=999999999`, without leading
-  zeros, separated by exactly one dot. Comparisons are numeric, and `minVersion > version` is an
-  invalid document.
+  integers in `0..=999999999` separated by one dot. Leading zeros are allowed in either component.
+  Comparisons are numeric, and `minVersion > version` is an invalid document.
 - The supported asset profile requires major version 2. Future 2.x minor versions remain compatible
   when no minimum is declared, or when the declared minimum is `2.0`. A different major version,
   including one paired with `minVersion: "2.0"`, or any other well-formed minimum is an unsupported

@@ -709,11 +709,10 @@ impl<'scope> Decoder<'scope> {
                         "asset.version is required and must be a string",
                     )?;
                     let text = d.text(ctx, value)?;
-                    version = Some(parse_version(text.as_str()).ok_or_else(|| {
-                        DecodeError::invalid(
-                            "asset.version must be two decimal components without leading zeros",
-                        )
-                    })?);
+                    version = Some(parse_version(text.as_str().bytes().map(|byte| Ok(byte.into())))
+                        .ok_or_else(|| {
+                            DecodeError::invalid("asset.version must contain two decimal components in 0..=999999999")
+                        })?);
                 }
                 Some(MinVersion) => {
                     d.kind(
@@ -722,11 +721,10 @@ impl<'scope> Decoder<'scope> {
                         "asset.minVersion must be a string",
                     )?;
                     let text = d.text(ctx, value)?;
-                    minimum = Some(parse_version(text.as_str()).ok_or_else(|| {
-                        DecodeError::invalid(
-                            "asset.minVersion must be two decimal components without leading zeros",
-                        )
-                    })?);
+                    minimum = Some(parse_version(text.as_str().bytes().map(|byte| Ok(byte.into())))
+                        .ok_or_else(|| {
+                            DecodeError::invalid("asset.minVersion must contain two decimal components in 0..=999999999")
+                        })?);
                 }
                 Some(Generator | Copyright) => d.kind(
                     value,
@@ -2540,18 +2538,38 @@ fn transform_site(site: SourcePayloadSite) -> Option<SourcePayloadSite> {
     })
 }
 
-pub(crate) fn parse_version(value: &str) -> Option<(u32, u32)> {
-    fn component(value: &str) -> Option<u32> {
-        if value.is_empty() || value.len() > 9 || (value.len() > 1 && value.starts_with('0')) {
-            return None;
+pub(crate) fn parse_version(
+    mut scalars: impl Iterator<Item = Result<u32, ()>>,
+) -> Option<(u32, u32)> {
+    const DOT: u32 = b'.' as u32;
+
+    fn digits(scalars: &mut impl Iterator<Item = Result<u32, ()>>) -> Option<(u32, Option<u32>)> {
+        let digit = |scalar: u32| {
+            scalar
+                .checked_sub(u32::from(b'0'))
+                .filter(|&value| value < 10)
+        };
+        let mut value = digit(scalars.next()?.ok()?)?;
+        for scalar in scalars {
+            let scalar = scalar.ok()?;
+            let Some(next) = digit(scalar) else {
+                return Some((value, Some(scalar)));
+            };
+            value = value.checked_mul(10)?.checked_add(next)?;
+            if value >= 1_000_000_000 {
+                return None;
+            }
         }
-        value.bytes().try_fold(0u32, |value, byte| {
-            byte.is_ascii_digit()
-                .then(|| value * 10 + u32::from(byte - b'0'))
-        })
+        Some((value, None))
     }
-    let (major, minor) = value.split_once('.')?;
-    Some((component(major)?, component(minor)?))
+
+    let (major, Some(DOT)) = digits(&mut scalars)? else {
+        return None;
+    };
+    let (minor, None) = digits(&mut scalars)? else {
+        return None;
+    };
+    Some((major, minor))
 }
 
 pub(super) fn decode_text<'scope, 'session: 'scope>(

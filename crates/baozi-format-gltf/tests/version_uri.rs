@@ -88,8 +88,6 @@ fn both_version_fields_follow_the_decimal_component_grammar() -> TestResult<()> 
             "2.0.1",
             "+2.0",
             "-2.0",
-            "02.0",
-            "2.00",
             "2.-1",
             "2.+0",
             "2. 0",
@@ -152,17 +150,22 @@ fn compatible_minor_versions_are_accepted_and_minimums_are_negotiated_numericall
         ("2.999999999", None),
         ("2.0", Some("2.0")),
         ("2.999999999", Some("2.0")),
+        ("02.00", Some("00002.00000000000000000000")),
+        ("2.0000000000", None),
     ] {
         let mut document = json!({"asset": {"version": version}});
         if let Some(minimum) = minimum {
             document["asset"]["minVersion"] = json!(minimum);
         }
-        let (_, diagnostics) = import_assets(
-            "version.gltf",
-            [("version.gltf", serde_json::to_vec(&document)?)],
-            GltfTestOptions::memory(),
-        )?;
-        assert!(diagnostics.is_empty());
+        let bytes = serde_json::to_vec(&document)?;
+        for (source, bytes) in [
+            ("version.gltf", bytes.clone()),
+            ("version.glb", glb_with_json(&bytes)),
+        ] {
+            let (_, diagnostics) =
+                import_assets(source, [(source, bytes)], GltfTestOptions::memory())?;
+            assert!(diagnostics.is_empty());
+        }
     }
 
     for (version, minimum, code, field) in [
@@ -180,8 +183,8 @@ fn compatible_minor_versions_are_accepted_and_minimums_are_negotiated_numericall
             "version",
         ),
         (
-            "2.1",
-            Some("2.1"),
+            "02.1",
+            Some("2.01"),
             GltfFailureCode::UnsupportedFeature,
             "minVersion",
         ),
@@ -193,7 +196,7 @@ fn compatible_minor_versions_are_accepted_and_minimums_are_negotiated_numericall
         ),
         (
             "2.0",
-            Some("2.1"),
+            Some("2.01"),
             GltfFailureCode::InvalidDocument,
             "minVersion",
         ),

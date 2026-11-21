@@ -114,23 +114,8 @@ fn string_matches(token: &[u8], expected: &[u8]) -> bool {
 }
 
 fn is_gltf_version(token: &[u8]) -> bool {
-    // A decoded version has two components of at most nine decimal digits each.
-    let mut version = [0; 19];
     let mut scalars = DecodedScalars::new(token, 0, token.len());
-    let mut length = 0;
-    loop {
-        match scalars.next_scalar() {
-            Ok(None) => break,
-            Ok(Some(scalar)) if scalar <= 0x7f && length < version.len() => {
-                version[length] = scalar as u8;
-                length += 1;
-            }
-            _ => return false,
-        }
-    }
-    str::from_utf8(&version[..length])
-        .ok()
-        .and_then(parse_version)
+    parse_version(std::iter::from_fn(|| scalars.next_scalar().transpose()))
         .is_some_and(|(major, _)| major == 2)
 }
 

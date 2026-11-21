@@ -93,6 +93,7 @@ fn escaped_signatures_select_gltf_and_reach_the_parser() -> TestResult<()> {
         (r#""asset""#, r#""\u0061sset""#),
         (r#""version""#, r#""\u0076ersion""#),
         (r#""2.0""#, r#""\u0032.0""#),
+        (r#""2.0""#, r#""000000000000000000002\u002e0000""#),
     ] {
         let escaped = plain.replacen(key, escaped, 1);
         let complete = escaped.len() as u64;
