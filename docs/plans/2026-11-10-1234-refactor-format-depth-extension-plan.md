@@ -41,18 +41,22 @@ storage on `pond.0.ply` with the same Scene lifetime and six field hashes.
 [Targeted measurements](../reviews/2026-11-21-equivalent-animation-curves.md)
 
 The remap report owns the same corner and face arrays used by the edit.
-Format detection visits indexed suffix candidates and retains content
-confirmation. `69ce5750` also fixes the F32 cross calculation, limits OBJ
-smoothing sorting to unresolved keys and bounds the Core geometry alias table
-by its actual references. Both original 110-path rounds pass model and
-precision checks, with 68 paths within 1.2× and eight above 3× in each round.
-Seven paths exceed 3× twice, including OBJ1 Prepare in file and memory mode
-and STL1 memory Import. Five RSS ratios are between 0.578 and 1.532. Ten
-archives match 619 Rust files and run twelve offline consumer configurations.
-U9 remains open on the timing criterion.
-[Current results](../reviews/2026-11-21-smoothing-and-geometry-qualification.md)
-· [Absolute timings and IQRs](../reviews/2026-11-21-smoothing-and-geometry-lanes.csv)
-· [Earlier animation qualification](../reviews/2026-11-21-curve-placement-qualification.md)
+Format detection visits indexed suffix candidates and retains content confirmation.
+Core computes selected edit statistics once, and reports read the generation from
+their existing evidence. OBJ binds a material ID on the first geometry use and
+builds that ordered list directly. The separate comparison observers agree with
+the analytic area of the precision control at all three cyclic starts.
+
+Both original 110-path rounds on `73db1eeb` pass model and precision checks.
+Each round has 69 paths within 1.2×, with four and two above 3×. OBJ1 Prepare in
+file and memory mode exceeds 3× twice. Five RSS ratios range from 0.464 to 1.565.
+Ten archives match 619 Rust files and run twelve offline configurations. The
+paired OBJ result includes a repeated improvement for OBJ16384 Pipeline and a
+Grid128 Extract regression with additional zero-fill VM events. U9 remains open
+on the per-path timing criterion.
+[Current results](../reviews/2026-11-21-obj-material-first-use.md)
+· [Absolute timings and IQRs](../reviews/2026-11-21-obj-material-first-use-complete.csv)
+· [Earlier smoothing qualification](../reviews/2026-11-21-smoothing-and-geometry-qualification.md)
 
 ## Assimp implementation guidance — 2026-11-18
 
