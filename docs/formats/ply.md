@@ -125,8 +125,9 @@ Finite decoded F64 values retain their bits, including adjacent values such as 1
 subnormals, values outside the finite F32 range, and the sign of zero. Retaining these values requires
 no precision-loss permission and emits no precision-loss evidence. NaN and infinity are rejected.
 ASCII decimals first round to their declared source scalar type; this contract does not promise exact
-decimal arithmetic. Stream reservations account for the selected scalar width through the existing
-metered storage and retain the existing resource-limit and cancellation controls.
+decimal arithmetic. When the header fixes a stream's row count, its initial allocation reserves
+that count at the selected scalar width. F32 Position and Normal columns carry the same backing
+into the Scene, with resource limits and cancellation enforced during decode and authoring.
 
 `crates/baozi-format-ply/tests/precision.rs` covers these declarations and retained values across ASCII,
 binary little-endian, and binary big-endian inputs. This section describes import and retained scalar

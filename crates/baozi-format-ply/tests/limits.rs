@@ -257,6 +257,53 @@ fn binary_vertex_document(vertex_count: usize, profile: BinaryVertexProfile) -> 
     bytes
 }
 
+#[test]
+fn known_f32_point_columns_fit_without_geometric_spare_capacity() -> TestResult<()> {
+    const POWER: usize = 65_536;
+    let mut peaks = [0; 2];
+    for (index, count) in [POWER, POWER + 1].into_iter().enumerate() {
+        let mut bytes = format!(
+            "ply\nformat binary_little_endian 1.0\nelement vertex {count}\nproperty float x\nproperty float y\nproperty float z\nproperty float nx\nproperty float ny\nproperty float nz\nend_header\n"
+        )
+        .into_bytes();
+        let row = [0.0_f32, -0.0, 2.0, 0.0, 0.0, 1.0];
+        for _ in 0..count {
+            for value in row {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let mut limits = ResourceLimits::default();
+        // Both final columns and the fixed headers fit. Reserving 131,072 rows does not.
+        limits.max_live_bytes = 1_835_008;
+        let report = expected_report(import_bytes_forced_result("columns.ply", &bytes, limits)?)?;
+        peaks[index] = report.resource_usage().peak_staging_bytes();
+        let (scene, evidence) = report.into_parts();
+        drop(evidence);
+        drop(bytes);
+        let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+        for (attribute, expected) in [
+            (primitive.positions().unwrap(), [0.0_f32, -0.0, 2.0]),
+            (
+                primitive
+                    .normals(baozi_core::AttributeDomain::Vertex)
+                    .unwrap(),
+                [0.0, 0.0, 1.0],
+            ),
+        ] {
+            let baozi_core::AttributeData::DenseF32 { lanes: 3, values } = attribute.data() else {
+                panic!("the detached column must retain dense F32 storage");
+            };
+            assert_eq!(values.len(), count * 3);
+            assert_eq!(
+                values.as_chunks::<3>().0[count - 1].map(f32::to_bits),
+                expected.map(f32::to_bits)
+            );
+        }
+    }
+    assert_eq!(peaks[1] - peaks[0], 24);
+    Ok(())
+}
+
 fn binary_face_document(face_count: usize) -> Vec<u8> {
     let mut bytes = format!(
         "ply\nformat binary_little_endian 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face {face_count}\nproperty list uchar uint vertex_indices\nend_header\n"

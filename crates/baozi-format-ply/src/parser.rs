@@ -163,22 +163,10 @@ impl<'session, const LANES: usize> GeometryStream<'session, LANES> {
         capacity: usize,
         label: &'static str,
     ) -> ParseResult<Self> {
-        match width {
-            GeometryScalarWidth::F32 => {
-                let mut values = ctx.vec(label);
-                if capacity != 0 {
-                    ctx.reserve(&mut values, capacity)?;
-                }
-                Ok(Self::F32(values))
-            }
-            GeometryScalarWidth::F64 => {
-                let mut values = ctx.vec(label);
-                if capacity != 0 {
-                    ctx.reserve(&mut values, capacity)?;
-                }
-                Ok(Self::F64(values))
-            }
-        }
+        Ok(match width {
+            GeometryScalarWidth::F32 => Self::F32(ctx.vec_with_capacity(label, capacity)?),
+            GeometryScalarWidth::F64 => Self::F64(ctx.vec_with_capacity(label, capacity)?),
+        })
     }
 
     fn len(&self) -> usize {

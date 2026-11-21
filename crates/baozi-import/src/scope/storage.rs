@@ -133,7 +133,26 @@ impl<'b, 'op: 'b, 'session: 'b> ParseStorage<'b, 'op, 'session> {
             required,
         )
         .map_err(|cause| values.identity.capacity_error(values.resource, cause))?;
-        let admitted = replacement_plan
+        self.allocate_vec(values, replacement_plan).map(Some)
+    }
+
+    pub(super) fn allocate_exact_vec<T>(
+        &mut self,
+        values: MeteredVec<'session, T>,
+        count: usize,
+    ) -> ParseResult<MeteredVec<'session, T>> {
+        self.poll()?;
+        let plan = CapacityPlan::for_exact_type::<T>(count)
+            .map_err(|cause| values.identity.capacity_error(values.resource, cause))?;
+        self.allocate_vec(&values, plan)
+    }
+
+    fn allocate_vec<T>(
+        &mut self,
+        values: &MeteredVec<'session, T>,
+        plan: CapacityPlan,
+    ) -> ParseResult<MeteredVec<'session, T>> {
+        let admitted = plan
             .envelope_delta_bytes()
             .map_err(|cause| values.identity.capacity_error(values.resource, cause))?;
         let mut token = self.reserve(values.identity, values.class, admitted)?;
@@ -142,22 +161,22 @@ impl<'b, 'op: 'b, 'session: 'b> ParseStorage<'b, 'op, 'session> {
             return Err(values.identity.allocation_failure(values.resource));
         }
         replacement
-            .try_reserve_exact(replacement_plan.allocator_additional())
+            .try_reserve_exact(plan.allocator_additional())
             .map_err(|_| values.identity.allocation_failure(values.resource))?;
-        let complete_bytes = replacement_plan
+        let complete_bytes = plan
             .finish(replacement.len(), replacement.capacity())
             .map_err(|cause| values.identity.capacity_error(values.resource, cause))?;
         self.resize_exact(values.identity, &mut token, complete_bytes)?;
         if fail_next_metered_qualification() {
             return Err(values.identity.qualification_failure(values.resource));
         }
-        Ok(Some(MeteredVec {
+        Ok(MeteredVec {
             values: replacement,
             capacity: token,
             identity: values.identity,
             class: values.class,
             resource: values.resource,
-        }))
+        })
     }
 
     /// Admits and qualifies full replacement capacity while the source remains live.

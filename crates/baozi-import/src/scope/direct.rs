@@ -228,6 +228,20 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         }
     }
 
+    /// Creates a vector for a known element count and admits its exact backing capacity.
+    /// Later growth uses the ordinary metered `reserve` or `push` methods.
+    pub fn vec_with_capacity<T>(
+        &mut self,
+        resource: &'static str,
+        count: usize,
+    ) -> ParseResult<MeteredVec<'session, T>> {
+        let values = self.vec(resource);
+        if count == 0 || size_of::<T>() == 0 {
+            return Ok(values);
+        }
+        self.with_services(|services| services.storage()?.allocate_exact_vec(values, count))
+    }
+
     pub fn reserve<T>(
         &mut self,
         values: &mut MeteredVec<'session, T>,

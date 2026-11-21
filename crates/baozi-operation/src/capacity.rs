@@ -95,6 +95,19 @@ impl ReplacementCapacityPlan {
 }
 
 impl CapacityPlan {
+    /// Plans a new vector with exactly the known element count as its capacity envelope.
+    pub fn for_exact_type<T>(count: usize) -> Result<Self, CapacityPlanError> {
+        let element_size = size_of::<T>();
+        validate_capacity(count, element_size)?;
+        Ok(Self {
+            original_len: 0,
+            original_capacity: 0,
+            desired_capacity: count,
+            envelope_capacity: count,
+            element_size,
+        })
+    }
+
     /// Plans capacity for values of `T` without entering the allocator.
     pub fn for_type<T>(
         len: usize,
@@ -124,15 +137,7 @@ impl CapacityPlan {
                 .ok_or(CapacityPlanError::CapacityOverflow)?
         };
 
-        if let Some(maximum_capacity) = (isize::MAX as usize).checked_div(element_size) {
-            if envelope_capacity > maximum_capacity {
-                return Err(CapacityPlanError::AllocationTooLarge {
-                    envelope_capacity,
-                    element_size,
-                });
-            }
-            checked_bytes(envelope_capacity, element_size)?;
-        }
+        validate_capacity(envelope_capacity, element_size)?;
 
         Ok(Self {
             original_len: len,
@@ -231,6 +236,22 @@ impl CapacityPlan {
             self.element_size,
         )
     }
+}
+
+fn validate_capacity(
+    envelope_capacity: usize,
+    element_size: usize,
+) -> Result<(), CapacityPlanError> {
+    if let Some(maximum_capacity) = (isize::MAX as usize).checked_div(element_size) {
+        if envelope_capacity > maximum_capacity {
+            return Err(CapacityPlanError::AllocationTooLarge {
+                envelope_capacity,
+                element_size,
+            });
+        }
+        checked_bytes(envelope_capacity, element_size)?;
+    }
+    Ok(())
 }
 
 /// A capacity plan could not be created or completed inside its admitted envelope.
