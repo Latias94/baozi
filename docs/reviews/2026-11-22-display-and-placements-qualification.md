@@ -110,3 +110,76 @@ The extracted independent-format suite passes eight tests. Extracted glTF
 conformance passes eight with one export-only skip. The quality, package and
 member receipts retain the frozen source identities under
 `target/review/format-depth-execution/display-and-placements-20261122-*`.
+
+## First-use cost in the current STL import
+
+Xcode Processor Trace records the unchanged STL1 memory Import worker. The
+worker exits successfully with the original model and F32 observations. The
+UUID and function address ranges match the saved executable. The import
+session contains 52,877 instructions with no trace gaps. Core materialization
+accounts for 30,338 inclusive instructions, including 11,163 under geometry
+retention and 6,108 under Profile retention. The session leaves 34 new code
+pages and one constant page mapped. Central validation delivers the real
+Validate event and returns without allocating relation scratch for this scene.
+The recording overlaps the start of archive verification, so its elapsed
+times are excluded from the comparison.
+
+Separate same-binary controls use the verified original clock sites and run
+after package verification. Three fresh children agree on the 35 new pages.
+The trace's page addresses and stack frames associate 16 pages with Core
+materialization and 18 with other calls in the session. The constant page
+is included only in the full treatment. Each round retains 20 fresh children
+per treatment after three excluded warmups. Every child returns the same
+non-time observations and the expected remaining page set.
+
+| Pages read before the clock | Count | Median wall, µs R1 / R2 | IQR, µs R1 / R2 | Median system CPU, µs R1 / R2 |
+| --- | ---: | ---: | ---: | ---: |
+| None | 0 | 34.9790 / 34.7920 | 11.3750 / 6.4798 | 18 / 17 |
+| First accessed under materialization | 16 | 26.0415 / 25.8960 | 3.5308 / 4.0103 | 11 / 11 |
+| First accessed elsewhere in the session | 18 | 25.2710 / 26.1040 | 6.8338 / 8.3748 | 10 / 10 |
+| All newly mapped pages | 35 | 15.7915 / 16.7500 | 4.7495 / 9.0098 | 2 / 2 |
+
+Both partial treatments reduce system CPU and median wall time in both
+rounds. The full treatment reduces wall time by 19.1875 and 18.0420 µs.
+The method moves page access outside the clock and keeps the instrument's
+stop-side overhead inside it. Page groups can contain shared helpers, and
+the treatment gives no estimate of deletable format or validation work.
+Earlier matched traces count 3,460 Baozi instructions in OBJ1 normal
+generation and 4,343 in the Assimp generator, within complete Prepare
+intervals of 18,735 and 7,794 instructions. Assimp writes its result directly
+to its mesh. Baozi additionally installs retained fields and completes its
+atomic edit. [Matched OBJ trace](2026-11-21-obj-material-first-use.md#current-small-file-traces)
+
+## Three isolated source trials
+
+The first detector observation can occupy an inline row. Later detectors
+still need admitted storage. All 509 Import tests pass and both 12-path
+comparisons pass the original model and precision checks. On STL1 memory
+Import, the reference medians of 46.4790 and 46.3960 µs become 45.6245
+and 45.0415 µs. Matched Assimp medians are 13.7495 and 13.7705 µs. The
+trial changes when a full detection cohort can encounter a byte limit.
+
+Flat and independent Smooth can append each final Face normal directly to
+its admitted buffer. The trial removes the zero-fill pass while keeping the
+grouped Smooth workspace and original field destination. All 378 Postprocess
+tests pass with two existing skips. The two reversed campaigns cover 24
+Prepare and Pipeline paths and a separate 28 Import and Pipeline controls.
+The existing model and precision checks pass. OBJ1 file Prepare goes from
+24.0000 and 24.0625 µs to 21.3125 and 22.8960 µs. Memory Prepare goes from
+22.8750 and 24.9790 µs to 22.7915 and 22.3955 µs. The trial-round Assimp
+medians are 4.7500 and 4.4370 µs for file, and 4.6460 and 4.2920 µs for memory.
+
+Removing forced inlining from the entire cancellation and deadline poll
+reduces executable size from 5,498,144 to 5,447,648 B. All 242 Operation
+tests and the model and precision checks in the 36-path comparison pass.
+The two small Prepare paths and STL1 memory Import have no repeated gain.
+Grid128 memory Pipeline increases from 10.1831 and 10.1018 ms to 10.4208
+and 10.5095 ms, outside the paired IQRs. Read-only source audits were active
+during part of this exploratory comparison.
+
+None of the three trials establishes an improvement on the remaining paths
+that exceeds both Baozi IQRs and 1 µs in both rounds. The production source
+retains the measured baseline. Local receipts keep the raw IQRs, patches and
+test logs under `display-and-placements-stl-native-20261122`,
+`inline-first-detection-20261122`, `append-independent-face-normals-20261122`,
+and `control-poll-deinline-20261122` in the same review directory.
