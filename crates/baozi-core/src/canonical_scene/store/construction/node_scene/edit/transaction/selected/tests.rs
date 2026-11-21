@@ -282,6 +282,69 @@ fn foreign_heap_selection_rejects_before_building_the_receiving_scene() {
 }
 
 #[test]
+fn foreign_topology_remaps_reject_before_shape_validation() {
+    use baozi_operation::{LedgerCause, StoreTerminalCause};
+
+    let mut input = ValidatedScene::from_node_scene(source(false, false).scene);
+    let mut donor = ValidatedScene::from_node_scene(source(false, false).scene);
+    let generation = input.generation();
+    let target = input
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
+
+    for face_offsets in [[0, 1, 2], [1, 1, 2]] {
+        let (mut payer, policy) =
+            direct_scene_edit_operation(&mut donor, OperationControl::default());
+        let selection = payer
+            .with_action_execution(|_, execution| {
+                let replacement = SceneGeometryReplacement {
+                    origins: Some(SceneTriangleOrigins {
+                        triangles: &[[0, 1, 2], [1, 3, 2]],
+                        face_offsets: &face_offsets,
+                    }),
+                    ..SceneGeometryReplacement::new(target)
+                };
+                capture_geometry_fixtures(
+                    execution,
+                    policy.scratch_dimension,
+                    std::iter::once(replacement),
+                )
+            })
+            .unwrap();
+
+        // The inline row has no reservation. Target resolution and Position cost one action each.
+        let (runtime, _) = direct_scene_edit_runtime(OperationControl::default(), 2);
+        let receiver = EditOperation::from_operation(&mut input, runtime);
+        let completed = receiver.edit_geometry(selection, final_progress()).unwrap();
+        assert!(
+            matches!(
+                completed.rejection,
+                Some(SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
+                    LedgerCause::OwnerMismatch
+                )))
+            ),
+            "face offsets {face_offsets:?}: {:?}",
+            completed.rejection,
+        );
+        assert_eq!(completed.resources.consumed_work(), 2);
+        assert!(completed.evidence.is_none());
+
+        let paid = payer.finish_without_output(None, final_progress()).unwrap();
+        assert_eq!(paid.terminal_cause, StoreTerminalCause::Success);
+    }
+    assert_eq!(input.generation(), generation);
+    assert_eq!(
+        input.primitive(target).unwrap().topology(),
+        TopologyKind::TriangleStrip
+    );
+}
+
+#[test]
 fn live_heap_selection_prevents_no_output_completion() {
     use baozi_operation::{LedgerCause, StoreTerminalCause};
 
@@ -650,7 +713,7 @@ fn run(
         operation
             .operation
             .with_output_execution(|execution| {
-                let b = GeometrySelectionPlan::try_new(
+                let b = GeometrySelectionPlan::try_new_for_output(
                     source.as_node_scene().read_geometry(),
                     source.as_node_scene().read_deformation(),
                     source.generation(),

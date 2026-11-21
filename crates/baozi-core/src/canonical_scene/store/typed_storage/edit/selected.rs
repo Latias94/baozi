@@ -15,7 +15,7 @@ const GENERATED_VECTORS_PER_ACTION: usize = 8;
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    RetainedStorage, StoreOutputStorage, StoreOutputStorageBuildError,
+    RetainedStorage, StoreOutputExecution, StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
@@ -184,12 +184,52 @@ pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
 }
 
 impl<'a> GeometrySelectionPlan<'a> {
+    pub(in crate::canonical_scene::store) fn try_new_for_output<O, PP, U, D>(
+        source: &'a GeometryStorage,
+        deformation: &DeformationStorage,
+        generation: SceneGenerationId,
+        scratch: SceneGeometryPlanScratch<'a>,
+        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    ) -> Result<Self, GeometrySelectionPlanError<StoreRuntimeError<D>>>
+    where
+        O: OperationOwner,
+        PP: ProgressPhase,
+        U: ProgressUnit,
+        D: Copy + Debug + Send + Sync + 'static,
+    {
+        Self::try_new_with_remap_check(
+            source,
+            deformation,
+            generation,
+            scratch,
+            execution,
+            |execution, origins| {
+                execution.validate_scratch_vec(&origins.triangles)?;
+                execution.validate_scratch_vec(&origins.face_offsets)
+            },
+        )
+    }
+
+    #[cfg(test)]
     pub(in crate::canonical_scene::store) fn try_new<C: TypedStorageBuildControl>(
         source: &'a GeometryStorage,
         deformation: &DeformationStorage,
         generation: SceneGenerationId,
         scratch: SceneGeometryPlanScratch<'a>,
         control: &mut C,
+    ) -> Result<Self, GeometrySelectionPlanError<C::Error>> {
+        Self::try_new_with_remap_check(source, deformation, generation, scratch, control, |_, _| {
+            Ok(())
+        })
+    }
+
+    fn try_new_with_remap_check<C: TypedStorageBuildControl>(
+        source: &'a GeometryStorage,
+        deformation: &DeformationStorage,
+        generation: SceneGenerationId,
+        scratch: SceneGeometryPlanScratch<'a>,
+        control: &mut C,
+        check_remap: impl Fn(&mut C, &SceneTriangleOriginBuffers) -> Result<(), C::Error>,
     ) -> Result<Self, GeometrySelectionPlanError<C::Error>> {
         let rows = scratch.into_rows();
         let has_morph_targets = !deformation.morph_targets.is_empty();
@@ -352,6 +392,9 @@ impl<'a> GeometrySelectionPlan<'a> {
                 return Err(TypedStorageBuildError::Invariant.into());
             }
             previous = Some(row);
+            if let Some(origins) = &edit.origins {
+                check_remap(control, origins).map_err(TypedStorageBuildError::Control)?;
+            }
             validate_local(primitive, edit, control)?;
             if duplicate_dependencies {
                 return Err(TypedStorageBuildError::Invariant.into());
