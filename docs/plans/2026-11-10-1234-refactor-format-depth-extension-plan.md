@@ -42,13 +42,17 @@ storage on `pond.0.ply` with the same Scene lifetime and six field hashes.
 
 The remap report owns the same corner and face arrays used by the edit.
 Format detection visits indexed suffix candidates and retains content
-confirmation. Both original 110-path rounds pass model and precision checks
-and have 67 paths within 1.2×. Three and four exceed 3×. OBJ1 Prepare in
-file and memory mode and STL1 memory Import repeat. Five RSS ratios are
-between 0.580 and 1.535. U9 remains open on the timing criterion.
-[Current results](../reviews/2026-11-21-curve-placement-qualification.md)
-· [Absolute timings and IQRs](../reviews/2026-11-21-curve-placement-lanes.csv)
-· [Earlier integrated results](../reviews/2026-11-21-integrated-format-depth-qualification.md)
+confirmation. `69ce5750` also fixes the F32 cross calculation, limits OBJ
+smoothing sorting to unresolved keys and bounds the Core geometry alias table
+by its actual references. Both original 110-path rounds pass model and
+precision checks, with 68 paths within 1.2× and eight above 3× in each round.
+Seven paths exceed 3× twice, including OBJ1 Prepare in file and memory mode
+and STL1 memory Import. Five RSS ratios are between 0.578 and 1.532. Ten
+archives match 619 Rust files and run twelve offline consumer configurations.
+U9 remains open on the timing criterion.
+[Current results](../reviews/2026-11-21-smoothing-and-geometry-qualification.md)
+· [Absolute timings and IQRs](../reviews/2026-11-21-smoothing-and-geometry-lanes.csv)
+· [Earlier animation qualification](../reviews/2026-11-21-curve-placement-qualification.md)
 
 ## Assimp implementation guidance — 2026-11-18
 
