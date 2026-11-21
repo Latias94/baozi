@@ -664,6 +664,20 @@ fn visit_placements(
                 instance.node().authored_transform().local_columns_f64(),
             );
         }
+    } else if instances.len() < nodes
+        && let Some(work) = placement_path_work(instances.clone(), nodes as u64, limits.max_work())
+    {
+        // Core charges one unit per path node, so the preflight admits the sum for all calls.
+        // Each query releases its path storage before the next one starts.
+        let path_limits = SpatialQueryLimits::new(work, limits.max_bytes());
+        for instance in instances {
+            visit(
+                instance,
+                instance
+                    .node()
+                    .base_pose_world_transform(path_limits, None)?,
+            );
+        }
     } else {
         // Reuse each composed transform when walking a hierarchy or revisiting many nodes.
         let transforms = scene.base_pose_world_transforms(limits, None)?;
@@ -672,6 +686,30 @@ fn visit_placements(
         }
     }
     Ok(())
+}
+
+fn placement_path_work<'scene>(
+    instances: impl Iterator<Item = MeshInstanceRef<'scene>>,
+    node_count: u64,
+    work_limit: u64,
+) -> Option<u64> {
+    // With child edges, Core charges one initialization and one evaluation per table node.
+    // Reserve the table's work for a fallback. The path scan and queries each cost one unit
+    // per path node, so together they must cost less than the table to take the sparse path.
+    let table_work = 2 * node_count;
+    let max_work = (node_count - 1).min(work_limit.saturating_sub(table_work));
+    let mut work = 0;
+    for instance in instances {
+        let mut node = Some(instance.node());
+        while let Some(ancestor) = node {
+            if work == max_work {
+                return None;
+            }
+            work += 1;
+            node = ancestor.parent();
+        }
+    }
+    Some(work)
 }
 
 fn reserved<T>(count: usize) -> Result<Vec<T>> {

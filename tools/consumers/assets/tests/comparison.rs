@@ -626,6 +626,118 @@ fn nonuniform_mesh_draw_ranges_keep_instance_order_after_native_teardown() {
 }
 
 #[test]
+fn sparse_child_placements_ignore_an_unrepresentable_helper_branch() {
+    use baozi::{Importer, SpatialQueryError, SpatialQueryLimits};
+    use baozi_asset_consumer::comparison::{Options, Stage, measure_file};
+    use serde_json::json;
+
+    let corpus = Corpus::empty();
+    let asset = "sparse-placements.gltf";
+    let mut document = json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{
+            "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA",
+            "byteLength": 36
+        }],
+        "bufferViews": [{"buffer": 0, "byteLength": 36}],
+        "accessors": [{
+            "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+            "min": [0, 0, 0], "max": [1, 1, 0]
+        }],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "nodes": [
+            {"mesh": 0, "translation": [-4, 0, 0]},
+            {"mesh": 0, "translation": [2, 0, 0]},
+            {}
+        ],
+        "scenes": [{"nodes": []}], "scene": 0
+    });
+    let scale = [2_f32.powi(120); 3];
+    let nodes = document["nodes"].as_array_mut().unwrap();
+    nodes.extend((3..12).map(|index| {
+        let mut node = json!({"scale": scale});
+        if index < 11 {
+            node["children"] = json!([index + 1]);
+        }
+        node
+    }));
+
+    for (roots, helper, [sx, sy, sz], translations) in [
+        (
+            &[2, 0, 3][..],
+            json!({"children": [1]}),
+            [1.0; 3],
+            [2.0, -4.0],
+        ),
+        (
+            &[2, 3][..],
+            json!({"children": [1, 0], "translation": [10, 0, 0], "scale": [2, 3, 4]}),
+            [2.0, 3.0, 4.0],
+            [14.0, 2.0],
+        ),
+    ] {
+        document["scenes"][0]["nodes"] = json!(roots);
+        document["nodes"][2] = helper;
+        let source = serde_json::to_vec(&document).unwrap();
+        let (scene, _) = Importer::new()
+            .unwrap()
+            .read_bytes(asset, &source)
+            .unwrap()
+            .into_parts();
+        assert!(matches!(
+            scene.base_pose_world_transforms(SpatialQueryLimits::new(100, 4096), None),
+            Err(SpatialQueryError::TransformNumeric { .. })
+        ));
+        std::fs::write(corpus.0.join(asset), source).unwrap();
+
+        for stage in [
+            Stage::Extract,
+            Stage::Import,
+            Stage::Prepare,
+            Stage::Pipeline,
+        ] {
+            let result = measure_file(
+                &corpus.0,
+                asset,
+                Options {
+                    stage,
+                    ..Options::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{stage:?}, roots {roots:?}: {error}"));
+            let observation = &result.summary["observation"];
+            assert_eq!(observation["placements"], 2);
+            assert_eq!(observation["area"].as_f64(), Some(0.5));
+            assert_eq!(
+                observation["translation_x_sum"].as_f64(),
+                Some(translations.iter().sum())
+            );
+            if matches!(stage, Stage::Extract | Stage::Pipeline) {
+                let output = result.output.unwrap();
+                assert_eq!(output.draws.len(), 1);
+                assert_eq!(
+                    output.draws[0].positions,
+                    [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+                );
+                assert_eq!(output.placements.len(), 2);
+                for (placement, x) in output.placements.iter().zip(translations) {
+                    assert_eq!(placement.draw, 0);
+                    assert_eq!(
+                        placement.world,
+                        [
+                            [sx, 0.0, 0.0, 0.0],
+                            [0.0, sy, 0.0, 0.0],
+                            [0.0, 0.0, sz, 0.0],
+                            [x, 0.0, 0.0, 1.0],
+                        ]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn invalid_cli_policy_still_returns_one_failure_object() {
     let output = Command::new(env!("CARGO_BIN_EXE_baozi-asset-consumer"))
         .args([
