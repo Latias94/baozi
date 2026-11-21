@@ -221,7 +221,9 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                 && primitive.index_in_mesh() + 1 < primitive.mesh().primitive_count()
                 && let Some(member) = run_unit(operation, || SmoothingBinding::bind(primitive))?
             {
-                shared = SharedNormals::project(scene, &selected, member, options, operation)?;
+                shared = SharedNormals::project(
+                    scene, &selected, member, selection, options, operation,
+                )?;
             }
             let shared_output = if let Some(run) = &mut shared {
                 let output = run.take(target, operation)?;
@@ -683,6 +685,7 @@ impl<'scene> SharedNormals<'scene> {
         scene: &'scene ValidatedScene,
         selected: &SelectionCursor<'scene, '_, I>,
         first: SmoothingBinding<'scene>,
+        selection: Selection<'_>,
         options: TrianglePreparationOptions,
         operation: &mut ActiveRuntime<'_>,
     ) -> Result<Option<Self>, PostProcessCause> {
@@ -690,7 +693,7 @@ impl<'scene> SharedNormals<'scene> {
         let following = || selected.following(scene, first.primitive);
         // Admit the exact number of participants after confirming the mesh has multiple members.
         let mut count = 1;
-        visit_shared_members(following(), mesh, options, operation, |_, _| {
+        visit_shared_members(following(), mesh, selection, options, operation, |_, _| {
             count += 1;
             Ok(())
         })?;
@@ -711,7 +714,7 @@ impl<'scene> SharedNormals<'scene> {
         };
         // A failed projection leaves shared inputs incomplete for the mesh.
         project(first, operation)?;
-        visit_shared_members(following(), mesh, options, operation, project)?;
+        visit_shared_members(following(), mesh, selection, options, operation, project)?;
 
         let mut contributions = SharedContributions::group(
             members.values().iter().map(SharedMember::source),
@@ -827,6 +830,7 @@ impl<'scene> SharedNormals<'scene> {
 fn visit_shared_members<'scene>(
     mut candidates: impl Iterator<Item = Result<PrimitiveRef<'scene>, SceneLookupError>>,
     mesh: LogicalMeshId,
+    selection: Selection<'_>,
     options: TrianglePreparationOptions,
     operation: &mut ActiveRuntime<'_>,
     mut visit: impl FnMut(
@@ -840,19 +844,21 @@ fn visit_shared_members<'scene>(
         if run_unit(operation, || candidate.id().logical_mesh() != mesh)? {
             break;
         }
-        let member = run_unit(operation, || {
-            let member = SmoothingBinding::bind(candidate)?;
-            if !Selection::Scene
-                .prepares(candidate.topology(), options.lowering)
-                .unwrap_or(false)
+        let member: Result<_, PostProcessCause> = run_unit(operation, || {
+            if !selection.prepares(candidate.topology(), options.lowering)?
                 || candidate.face_count() == 0
             {
-                return None;
+                return Ok(None);
             }
-            let normal_count = normal_fields(candidate).count();
-            (normal_count == 0 || normal_count == 1 && existing == ExistingNormals::Replace)
-                .then_some(member)
+            Ok(SmoothingBinding::bind(candidate).filter(|_| {
+                let normal_count = normal_fields(candidate).count();
+                normal_count == 0 || normal_count == 1 && existing == ExistingNormals::Replace
+            }))
         })?;
+        let Ok(member) = member else {
+            // The main traversal owns this target's topology failure in canonical order.
+            break;
+        };
         if let Some(member) = member {
             visit(member, operation)?;
         }

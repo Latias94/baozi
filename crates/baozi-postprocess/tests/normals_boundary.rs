@@ -398,6 +398,67 @@ fn obj_shared_normal_projection_reports_the_incomplete_polygon_input() {
 }
 
 #[test]
+fn obj_shared_projection_stops_at_an_unsupported_selected_topology() {
+    use baozi_core::TopologyKind;
+
+    let header = "v 0 0 0\nv 2 0 0\nv 0 1 0\nv 1 1 0\ns 1\nf 1 2 3\n";
+    for (intervening, topology) in [
+        ("l 1 2\n", TopologyKind::LineList),
+        ("p 1\n", TopologyKind::Points),
+    ] {
+        let source = format!("{header}{intervening}f 1 4 3 2\n");
+        let mut scene = import_obj(source.as_bytes()).into_parts().0;
+        let generation = scene.generation();
+        let targets: Vec<_> = last_mesh_primitives(&scene)
+            .map(|primitive| primitive.id())
+            .collect();
+        assert_eq!(targets.len(), 3);
+        for targets in [
+            &targets[..2],
+            &targets[..],
+            &[targets[2], targets[1], targets[0]],
+        ] {
+            let error =
+                prepare_triangles(&mut scene, targets, smooth_options(), Default::default())
+                    .unwrap_err();
+            assert!(
+                matches!(error, PostProcessRunError::Rejected {
+                cause: PostProcessCause::UnsupportedTopology(actual), ..
+            } if actual == topology),
+                "{error:?}"
+            );
+            assert_eq!(scene.generation(), generation);
+        }
+        let error = prepare_triangles(
+            &mut scene,
+            &[targets[2], targets[0]],
+            smooth_options(),
+            Default::default(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                PostProcessRunError::Rejected {
+                    cause: PostProcessCause::Polygon {
+                        face: 0,
+                        issue: baozi_postprocess::TriangulationIssue::NonSimple { .. },
+                    },
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(scene.generation(), generation);
+        assert!(last_mesh_primitives(&scene).all(|primitive| {
+            primitive
+                .attributes()
+                .all(|attribute| attribute.semantic() != AttributeSemanticRef::Normal)
+        }));
+    }
+}
+
+#[test]
 fn obj_single_selection_and_preserve_exclude_other_normal_contributions() {
     let mut scene = tetrahedron([2, 3, 2, 3], ["1"; 4]);
     let target = last_mesh_primitives(&scene).next().unwrap().id();
