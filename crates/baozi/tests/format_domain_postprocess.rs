@@ -156,6 +156,98 @@ fn nearly_collinear_convex_ply_ring_keeps_linear_preparation_after_rotation() {
     assert_eq!(work[0], work[1]);
 }
 
+#[cfg(feature = "format-obj")]
+#[test]
+fn nearly_collinear_convex_obj_ring_keeps_linear_preparation_after_rigid_rotation() {
+    use baozi::postprocess::{PostProcessBudgets, TrianglePreparationOptions};
+    use std::fmt::Write as _;
+
+    const REGULAR_CORNERS: usize = 4608;
+    let mut positions: Vec<_> = (0..REGULAR_CORNERS)
+        .map(|index| {
+            let (sin, cos) =
+                (std::f64::consts::TAU * index as f64 / REGULAR_CORNERS as f64).sin_cos();
+            [0.4 * (cos - 1.0), sin]
+        })
+        .collect();
+    // The first endpoint is the origin. Displace the first midpoint before F32 rounding.
+    let [dx, dy] = positions[1];
+    let shift = 4.8e-13 / (dx * dx + dy * dy);
+    positions.insert(1, [0.5 * dx + shift * dy, 0.5 * dy - shift * dx]);
+    let corners = positions.len();
+    let options = TrianglePreparationOptions {
+        budgets: PostProcessBudgets {
+            max_work_actions: 100_000,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let importer = Importer::new().unwrap();
+    let mut baseline_work = None;
+    for rotated in [false, true] {
+        let mut obj = String::new();
+        for &point in &positions {
+            let [x, y] = point.map(|value| value as f32);
+            let [x, y] = if rotated { [y, -x] } else { [x, y] };
+            writeln!(obj, "v {x:.17e} {y:.17e} 0").unwrap();
+        }
+        let prefix = obj.len();
+        // Starting at one makes the inserted turn an emitted triangle.
+        for start in [0, 1, 1 + REGULAR_CORNERS / 8] {
+            obj.truncate(prefix);
+            obj.push('f');
+            for ordinal in 0..corners {
+                write!(obj, " {}", 1 + (ordinal + start) % corners).unwrap();
+            }
+            obj.push('\n');
+            let (mut scene, _) = importer
+                .read_bytes("convex-ellipse.obj", obj.as_bytes())
+                .unwrap()
+                .into_parts();
+            let source = scene.meshes().next().unwrap().primitives().next().unwrap();
+            assert_eq!(source.topology(), TopologyKind::Polygons);
+            let source_indices = source.indices().unwrap().to_vec();
+            let report = prepare_scene_triangles(&mut scene, options, Default::default())
+                .unwrap_or_else(|error| panic!("rotated={rotated}, start={start}: {error:?}"));
+            let consumed = report.resources().consumed_work_actions();
+            assert_eq!(consumed, *baseline_work.get_or_insert(consumed));
+            let PostProcessOutcome::Geometry(geometry) = report.outcome() else {
+                panic!("polygon preparation must publish a changed Scene");
+            };
+            let remap = geometry.remaps().next().unwrap();
+            let primitive = scene.primitive(remap.output_target()).unwrap();
+            let indices = primitive.indices().unwrap();
+            let origins = remap.source_corner_origins();
+            assert_eq!(primitive.topology(), TopologyKind::TriangleList);
+            assert_eq!(primitive.face_count() as usize, corners - 2);
+            assert_eq!(indices.len(), 3 * (corners - 2));
+            assert_eq!(origins.len(), indices.len());
+            let mut covered = vec![false; corners];
+            for (&vertex, &ordinal) in indices.iter().zip(origins) {
+                assert_eq!(vertex, source_indices[ordinal as usize]);
+                covered[ordinal as usize] = true;
+            }
+            assert!(covered.into_iter().all(|used| used));
+
+            let AttributeData::DenseF32 { lanes: 3, values } =
+                primitive.positions().unwrap().data()
+            else {
+                panic!("OBJ positions must remain F32");
+            };
+            let positions = values.as_chunks::<3>().0;
+            let mut doubled_area = 0.0;
+            for triangle in indices.as_chunks::<3>().0 {
+                let [[ax, ay, _], [bx, by, _], [cx, cy, _]] =
+                    triangle.map(|vertex| positions[vertex as usize].map(f64::from));
+                let turn = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+                assert!(turn > 0.0, "rotated={rotated}, start={start}");
+                doubled_area += turn;
+            }
+            assert!((0.5 * doubled_area - 1.256_636_672_199_650_5).abs() < 1.0e-10);
+        }
+    }
+}
+
 fn import_ply(second_face: &str) -> ImportReport {
     let bytes = format!("{PLY_PREFIX}{second_face}");
     let report = Importer::new()

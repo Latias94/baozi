@@ -410,7 +410,12 @@ fn convex_area<C>(
     scratch: &[CornerScratch],
     control: &mut impl FnMut(WorkEvent) -> Result<(), C>,
 ) -> Result<Option<f64>, TriangulationError<C>> {
-    const FAN_TURN_LIMIT: f64 = DETERMINANT_TOLERANCE + 64.0 * f64::EPSILON;
+    // Near the cutoff, three epsilon times the absolute product sum covers
+    // roundoff from two differences and a multiply per product and the final
+    // subtraction. Normalized differences are at most two, so the sum is at most eight.
+    const ORIENT_ERROR_FACTOR: f64 = 3.0 * f64::EPSILON;
+    const MAX_ORIENT_ERROR: f64 = 8.0 * ORIENT_ERROR_FACTOR;
+    const FAN_TURN_FLOOR: f64 = DETERMINANT_TOLERANCE + MAX_ORIENT_ERROR;
     let mut area = AreaSum::default();
     let mut winding = 0.0;
     let mut wraps = 0_usize;
@@ -419,11 +424,15 @@ fn convex_area<C>(
             let previous = scratch[corner.previous].point;
             let current = corner.point;
             let next = scratch[corner.next].point;
-            let turn = orient(previous, current, next);
+            let [left, right] = orient_products(previous, current, next);
+            let turn = left - right;
             if index == 0 {
                 winding = turn.signum();
             }
-            if winding * turn <= FAN_TURN_LIMIT {
+            let signed_turn = winding * turn;
+            if signed_turn <= FAN_TURN_FLOOR + MAX_ORIENT_ERROR
+                && signed_turn <= FAN_TURN_FLOOR + ORIENT_ERROR_FACTOR * (left.abs() + right.abs())
+            {
                 return Ok(false);
             }
             // After reflecting clockwise rings, every turn advances by less than pi.
@@ -446,9 +455,10 @@ fn convex_area<C>(
         // chain increase then decrease, so all other corners lie on the same side.
         // The least absolute determinant among triples of a convex ring occurs on
         // adjacent turns, by applying the same distance argument to chords. The
-        // turn threshold allows two orientation errors of 32 epsilon each in [-1, 1]
-        // and separates all corners by more than the distance tolerance. Stars wind
-        // more than once and reach the general ring checks.
+        // turn floor reserves the worst-case roundoff for any fan triangle. The
+        // local allowance covers the turn itself. The bound also separates corners
+        // by more than the distance tolerance. Stars wind more than once and reach
+        // the general ring checks.
         let area = area.total();
         Ok(
             (wraps == 1 && winding * area > DETERMINANT_TOLERANCE * scratch.len() as f64)
@@ -848,7 +858,12 @@ fn corner_turn(index: usize, scratch: &[CornerScratch]) -> f64 {
 }
 
 fn orient(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    let [left, right] = orient_products(a, b, c);
+    left - right
+}
+
+fn orient_products(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 2] {
+    [(b[0] - a[0]) * (c[1] - a[1]), (b[1] - a[1]) * (c[0] - a[0])]
 }
 
 fn segments_may_intersect(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> bool {
