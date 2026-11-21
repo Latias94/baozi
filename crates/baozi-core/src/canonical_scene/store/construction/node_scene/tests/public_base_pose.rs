@@ -181,10 +181,45 @@ fn precision_contract_public_world_transforms_retain_f64_residual() {
     assert_eq!(root.id().index(), 1);
     assert_eq!(child.id().index(), 0);
     assert_eq!(root.children().next().unwrap().id(), child.id());
+    assert!(root.parent().is_none());
+    assert_eq!(child.parent().unwrap().id(), root.id());
+    let expected = table.node_transform(child.id()).unwrap();
+    assert_eq!(expected[3][0], 1.0 + 2.0_f64.powi(-30));
+    let bytes = size_of::<crate::NodeRef<'_>>() as u64;
     assert_eq!(
-        table.node_transform(child.id()).unwrap()[3][0],
-        1.0 + 2.0_f64.powi(-30)
+        child.base_pose_world_transform(SpatialQueryLimits::new(2, bytes), None),
+        Ok(expected)
     );
+    assert_eq!(
+        child.base_pose_world_transform(SpatialQueryLimits::new(1, 0), None),
+        Err(SpatialQueryError::LimitExceeded {
+            limit: SpatialQueryLimit::Work,
+            actual: 2,
+            maximum: 1,
+        })
+    );
+    assert_eq!(
+        child.base_pose_world_transform(SpatialQueryLimits::new(2, bytes - 1), None),
+        Err(SpatialQueryError::LimitExceeded {
+            limit: SpatialQueryLimit::Bytes,
+            actual: bytes,
+            maximum: bytes - 1,
+        })
+    );
+    let token = CancellationToken::new();
+    token.cancel();
+    assert_eq!(
+        child.base_pose_world_transform(SpatialQueryLimits::new(0, 0), Some(&token)),
+        Err(SpatialQueryError::Cancelled)
+    );
+    let root_world = table.node_transform(root.id()).unwrap();
+    let allocations = allocation_counter::measure(|| {
+        assert_eq!(
+            root.base_pose_world_transform(SpatialQueryLimits::new(1, 0), None),
+            Ok(root_world),
+        );
+    });
+    assert_eq!(allocations.count_total, 0);
     assert_eq!(snapshot_digest(&scene), before);
     drop(scene);
 }

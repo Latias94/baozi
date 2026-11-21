@@ -232,6 +232,12 @@ impl<T> TableRange<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct StoredNodeIndex(pub(super) u32);
 
+impl StoredNodeIndex {
+    pub(super) const fn authored_index(self) -> Option<u32> {
+        self.0.checked_sub(1)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct StoredLogicalMeshIndex(pub(super) u32);
 
@@ -271,6 +277,7 @@ impl StoredTransform {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct StoredNode {
     pub(super) children: TableRange<StoredNodeIndex>,
+    pub(super) parent: StoredNodeIndex,
     pub(super) transform: StoredTransform,
     pub(super) name: Option<TextRange>,
     pub(super) camera: Option<u32>,

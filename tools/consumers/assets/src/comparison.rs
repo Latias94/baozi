@@ -641,9 +641,19 @@ fn visit_placements(
     scene: &ValidatedScene,
     mut visit: impl FnMut(MeshInstanceRef<'_>, [[f64; 4]; 4]),
 ) -> std::result::Result<(), SpatialQueryError> {
+    let limits = SpatialQueryLimits::new(200_000_000, 256 << 20);
+    let mut instances = scene.mesh_instances();
+    if instances.len() == 1 {
+        let instance = instances.next().expect("one validated placement");
+        visit(
+            instance,
+            instance.node().base_pose_world_transform(limits, None)?,
+        );
+        return Ok(());
+    }
     let nodes = scene.node_count();
-    if scene.root_count() == nodes && scene.mesh_instance_count() <= nodes {
-        for instance in scene.mesh_instances() {
+    if scene.root_count() == nodes && instances.len() <= nodes {
+        for instance in instances {
             visit(
                 instance,
                 instance.node().authored_transform().local_columns_f64(),
@@ -651,9 +661,8 @@ fn visit_placements(
         }
     } else {
         // Reuse each composed transform when walking a hierarchy or revisiting many nodes.
-        let transforms = scene
-            .base_pose_world_transforms(SpatialQueryLimits::new(200_000_000, 256 << 20), None)?;
-        for instance in scene.mesh_instances() {
+        let transforms = scene.base_pose_world_transforms(limits, None)?;
+        for instance in instances {
             visit(instance, transforms.node_transform(instance.node().id())?);
         }
     }
@@ -1231,6 +1240,47 @@ mod reader_adoption_tests {
             assert_eq!(expected.len(), 0);
         });
         assert_eq!(allocations.count_total, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn one_placement_ignores_an_unrelated_unrepresentable_branch() -> Result<()> {
+        let mut nodes = vec![json!({"mesh": 0, "translation": [1, 2, 3]})];
+        let scale = [2.0_f64.powi(120); 3];
+        for next in 2..=10 {
+            let mut node = json!({"scale": scale});
+            if next < 10 {
+                node["children"] = json!([next]);
+            }
+            nodes.push(node);
+        }
+        let source = serde_json::to_vec(&json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{
+                "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA",
+                "byteLength": 36
+            }],
+            "bufferViews": [{"buffer": 0, "byteLength": 36}],
+            "accessors": [{
+                "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0, 0, 0], "max": [1, 1, 0]
+            }],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "nodes": nodes,
+            "scenes": [{"nodes": [0, 1]}], "scene": 0
+        }))?;
+        let scene = Importer::new()?
+            .read_bytes("placements.gltf", &source)?
+            .into_parts()
+            .0;
+        assert!(matches!(
+            scene.base_pose_world_transforms(SpatialQueryLimits::new(100, 4096), None),
+            Err(SpatialQueryError::TransformNumeric { .. })
+        ));
+        let output = extract(&scene, Fields::Position)?;
+        assert_eq!(output.placements.len(), 1);
+        assert_eq!(output.placements[0].world[3], [1.0, 2.0, 3.0, 1.0]);
+        assert_eq!(output.draws[0].positions.len(), 3);
         Ok(())
     }
 

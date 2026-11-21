@@ -85,6 +85,7 @@ fn fixture_with_geometry_and_fields(
         nodes: vec![
             StoredNode {
                 children: TableRange::new(0, 1),
+                parent: StoredNodeIndex(0),
                 transform: StoredTransform::Synthetic,
                 name: None,
                 camera: None,
@@ -92,6 +93,7 @@ fn fixture_with_geometry_and_fields(
             },
             StoredNode {
                 children: TableRange::new(1, 1),
+                parent: StoredNodeIndex(0),
                 transform: StoredTransform::from_authored(AuthoredTransform::identity_trs()),
                 name: None,
                 camera: None,
@@ -99,6 +101,7 @@ fn fixture_with_geometry_and_fields(
             },
             StoredNode {
                 children: TableRange::new(2, 0),
+                parent: StoredNodeIndex(1),
                 transform: StoredTransform::from_authored(AuthoredTransform::identity_trs()),
                 name: None,
                 camera: None,

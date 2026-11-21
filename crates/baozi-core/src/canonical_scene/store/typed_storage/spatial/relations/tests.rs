@@ -1,5 +1,7 @@
 use super::*;
-use crate::canonical_scene::store::typed_storage::{StoredNode, StoredTransform, TableRange};
+use crate::canonical_scene::store::typed_storage::{
+    StoredNode, StoredNodeIndex, StoredTransform, TableRange,
+};
 use crate::entity::{AuthoredTransform, CameraProjection, LightDefinition, LightKind};
 use crate::{Color, LocalAxes, Mat4, SceneSpace};
 
@@ -50,6 +52,7 @@ fn spatial(cameras: usize, lights: usize) -> SpatialStorage {
 fn nodes(placements: &[(Option<u32>, Option<u32>)]) -> NodeStorage {
     let mut nodes = vec![StoredNode {
         children: TableRange::new(0, 0),
+        parent: StoredNodeIndex(0),
         transform: StoredTransform::Synthetic,
         name: None,
         camera: None,
@@ -57,6 +60,7 @@ fn nodes(placements: &[(Option<u32>, Option<u32>)]) -> NodeStorage {
     }];
     nodes.extend(placements.iter().map(|&(camera, light)| StoredNode {
         children: TableRange::new(0, 0),
+        parent: StoredNodeIndex(0),
         transform: StoredTransform::from_authored(
             AuthoredTransform::try_matrix(Mat4::IDENTITY).unwrap(),
         ),

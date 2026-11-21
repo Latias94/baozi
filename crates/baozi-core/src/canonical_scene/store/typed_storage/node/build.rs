@@ -97,6 +97,7 @@ impl NodeConstruction<'_> {
             shape.nodes,
             StoredNode {
                 children: TableRange::new(0, self.source_root_count()),
+                parent: StoredNodeIndex(0),
                 transform: StoredTransform::Synthetic,
                 name: None,
                 camera: None,
@@ -110,6 +111,11 @@ impl NodeConstruction<'_> {
                 shape.nodes,
                 StoredNode {
                     children: TableRange::new(UNSEEN, 0),
+                    // Measurement checked that each supplied parent is an authored row.
+                    parent: StoredNodeIndex(match source.parent() {
+                        Presence::Absent => 0,
+                        Presence::Present(parent) => parent.node().index() + 1,
+                    }),
                     transform: StoredTransform::from_authored(source.authored_transform()),
                     name: None,
                     camera: None,
@@ -121,7 +127,6 @@ impl NodeConstruction<'_> {
         let mut children = allocate(shape.children)?;
         build_graph(
             &mut rows[1..],
-            nodes,
             roots,
             &mut children,
             self.maximum_depth(),
@@ -279,12 +284,12 @@ fn write_children<C: TypedStorageBuildControl>(
 
 fn build_graph<C: TypedStorageBuildControl>(
     rows: &mut [StoredNode],
-    nodes: &[NodeAuthoringNode<'_>],
     roots: &[NodeLocalId],
     children: &mut Vec<StoredNodeIndex>,
     maximum_depth: u64,
     control: &mut C,
 ) -> Result<(), NodeStorageBuildError<C::Error>> {
+    let node_count = rows.len();
     for (root_index, &root) in roots.iter().enumerate() {
         control
             .run_unit(|| {
@@ -294,7 +299,7 @@ fn build_graph<C: TypedStorageBuildControl>(
                         .ok_or(NodeAuthoringSemanticError::RootOutOfRange {
                             root_index,
                             root: root.index(),
-                            node_count: nodes.len(),
+                            node_count,
                         })?;
                 if row.children.start != UNSEEN {
                     return Err(NodeAuthoringSemanticError::DuplicateRoot {
@@ -302,10 +307,10 @@ fn build_graph<C: TypedStorageBuildControl>(
                         duplicate_index: root_index,
                     });
                 }
-                if let Presence::Present(parent) = nodes[local].parent() {
+                if let Some(parent) = row.parent.authored_index() {
                     return Err(NodeAuthoringSemanticError::RootHasParent {
                         root: local,
-                        parent: parent.node().index(),
+                        parent,
                     });
                 }
                 check_limit(NodeAuthoringLimit::Depth, ROOT_DEPTH as u64, maximum_depth)?;
@@ -317,31 +322,31 @@ fn build_graph<C: TypedStorageBuildControl>(
             })
             .map_err(TypedStorageBuildError::Control)??;
     }
-    if roots.len() == nodes.len() {
+    if roots.len() == node_count {
         return Ok(());
     }
 
     // Count edges while checking root coverage in local order, before the chain walk.
-    for (local, node) in nodes.iter().enumerate() {
+    for local in 0..node_count {
         control
             .run_unit(|| {
-                match node.parent() {
+                match rows[local].parent.authored_index() {
                     // The sizing pass already checked the parent index. Each authored row
                     // contributes at most one edge, so its parent's count fits in usize.
-                    Presence::Present(parent) => {
-                        rows[parent.node().index() as usize].children.count += 1;
+                    Some(parent) => {
+                        rows[parent as usize].children.count += 1;
                     }
-                    Presence::Absent if rows[local].children.start != ROOT_DEPTH => {
+                    None if rows[local].children.start != ROOT_DEPTH => {
                         return Err(NodeAuthoringSemanticError::MissingRoot { node: local });
                     }
-                    Presence::Absent => {}
+                    None => {}
                 }
                 Ok(())
             })
             .map_err(TypedStorageBuildError::Control)??;
     }
 
-    for start in 0..nodes.len() {
+    for start in 0..node_count {
         let mut cursor = start;
         let mut chain_length = 0_usize;
         let base_depth = loop {
@@ -352,7 +357,7 @@ fn build_graph<C: TypedStorageBuildControl>(
                         UNSEEN => {
                             *state = VISITING;
                             chain_length += 1;
-                            required_parent(nodes[cursor], cursor).map(ParentStep::Parent)
+                            required_parent(rows[cursor].parent, cursor).map(ParentStep::Parent)
                         }
                         VISITING => Err(NodeAuthoringSemanticError::Cycle { node: cursor }),
                         depth => Ok(ParentStep::Resolved(depth)),
@@ -380,7 +385,7 @@ fn build_graph<C: TypedStorageBuildControl>(
                     rows[cursor].children.start = depth;
                     depth -= 1;
                     chain_length -= 1;
-                    required_parent(nodes[cursor], cursor)
+                    required_parent(rows[cursor].parent, cursor)
                 })
                 .map_err(TypedStorageBuildError::Control)??;
         }
@@ -389,11 +394,11 @@ fn build_graph<C: TypedStorageBuildControl>(
 }
 
 fn required_parent(
-    node: NodeAuthoringNode<'_>,
+    parent: StoredNodeIndex,
     local: usize,
 ) -> Result<usize, NodeAuthoringSemanticError> {
-    let Presence::Present(parent) = node.parent() else {
-        return Err(NodeAuthoringSemanticError::MissingRoot { node: local });
-    };
-    local_index(parent.node())
+    parent
+        .authored_index()
+        .map(|index| index as usize)
+        .ok_or(NodeAuthoringSemanticError::MissingRoot { node: local })
 }

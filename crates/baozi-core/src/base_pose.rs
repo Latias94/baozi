@@ -6,7 +6,7 @@ use baozi_operation::CancellationToken;
 use thiserror::Error;
 
 use crate::{
-    Aabb, AttributeData, AttributeSemanticRef, MeshInstanceId, MeshInstanceRef, NodeId,
+    Aabb, AttributeData, AttributeSemanticRef, MeshInstanceId, MeshInstanceRef, NodeId, NodeRef,
     NumericConversionError, PrimitiveId, SceneEntityKind, SceneGenerationId, SceneLookupError,
     ValidatedScene,
 };
@@ -22,6 +22,7 @@ const IDENTITY: [[f64; 4]; 4] = [
 ///
 /// World-table work counts one unit per source node for evaluation and final output.
 /// A forest with child edges also counts one unit per node for slot initialization.
+/// A single-node world query counts one unit per node on its ancestor path, including itself.
 /// Bounds-query work counts visited instances, effective morph weights, primitives,
 /// inspected attribute descriptors, and logical Position elements.
 /// Point transformations use fixed-size F64 arithmetic.
@@ -31,7 +32,8 @@ const IDENTITY: [[f64; 4]; 4] = [
 /// World-table bytes bound the combined actual capacities of the owned F64 transform table and
 /// any temporary `usize` traversal queue, excluding their inline owners. A forest of roots
 /// appends final matrices directly, so it needs no queue. A single-node result owns its matrix
-/// inline. Bounds queries allocate no heap storage or dense copies of sparse attributes.
+/// inline. A single-node query needs only the capacity of its temporary path. Bounds queries
+/// allocate no heap storage or dense copies of sparse attributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpatialQueryLimits {
     max_work: u64,
@@ -486,6 +488,63 @@ impl ValidatedScene {
             generation: self.generation(),
             transforms: WorldTransforms::Many(transforms),
         })
+    }
+}
+
+impl NodeRef<'_> {
+    /// Derives this node's authored local-to-world matrix from its own ancestor path.
+    ///
+    /// Uses the same root-to-leaf F64 composition and numeric errors as
+    /// [`ValidatedScene::base_pose_world_transforms`]. Work and temporary storage are bounded
+    /// by path length. A root needs one work unit and no heap storage.
+    pub fn base_pose_world_transform(
+        self,
+        limits: SpatialQueryLimits,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<[[f64; 4]; 4], SpatialQueryError> {
+        let mut query = Query::new(limits, cancellation)?;
+        let mut root = self;
+        let mut child_count = 0;
+        loop {
+            query.step()?;
+            let Some(parent) = root.parent() else {
+                break;
+            };
+            child_count += 1;
+            root = parent;
+        }
+
+        let mut world = root.authored_transform().local_columns_f64();
+        if child_count != 0 {
+            let path_bytes = |capacity: usize| {
+                capacity
+                    .checked_mul(size_of::<Self>())
+                    .and_then(|bytes| u64::try_from(bytes).ok())
+                    .ok_or(SpatialQueryError::SizeOverflow)
+            };
+            query.bytes(path_bytes(child_count)?)?;
+            let mut path = Vec::new();
+            path.try_reserve_exact(child_count)
+                .map_err(|_| SpatialQueryError::AllocationFailed)?;
+            query.bytes(path_bytes(path.capacity())?)?;
+            let mut node = self;
+            for _ in 0..child_count {
+                query.poll()?;
+                path.push(node);
+                node = node.parent().expect("measured ancestor path");
+            }
+            for node in path.into_iter().rev() {
+                query.poll()?;
+                world = compose(world, node.authored_transform().local_columns_f64()).map_err(
+                    |source| SpatialQueryError::TransformNumeric {
+                        node: node.id(),
+                        source,
+                    },
+                )?;
+            }
+        }
+        query.poll()?;
+        Ok(world)
     }
 }
 

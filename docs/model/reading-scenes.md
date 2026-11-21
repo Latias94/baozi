@@ -300,6 +300,12 @@ The table preserves the originating generation and may outlive the Scene. Its
 Every ancestor contributes `parent_world * local`, including nodes without attached geometry.
 Coordinates, units and unknown declarations remain those of the Scene.
 
+For a single placement, `node.base_pose_world_transform(limits, cancellation)` evaluates
+only that node and its ancestors in the same order as the full table. `node.parent()` exposes
+the authored parent and returns `None` at a root. The scoped query charges one work unit per
+node on the path, including the requested node, and checks the actual capacity of its temporary
+path. A root query uses no heap storage.
+
 The named pose is the authored node base pose. Clips may be present, but these queries do not
 sample a time or interpolate animation. Node transforms are available even for nodes participating
 in skinning or morph animation. Query a placement with

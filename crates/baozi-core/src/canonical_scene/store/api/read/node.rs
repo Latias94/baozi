@@ -46,6 +46,14 @@ impl<'s> NodeRef<'s> {
         self.scene.base_pose_transform(self.index)
     }
 
+    /// Returns the authored parent. A Scene root has no parent.
+    pub fn parent(self) -> Option<NodeRef<'s>> {
+        self.row()
+            .parent
+            .authored_index()
+            .map(|index| NodeRef::at(self.scene, index as usize))
+    }
+
     pub fn children(self) -> NodeChildren<'s> {
         NodeChildren::new(self.scene, self.row().children)
     }

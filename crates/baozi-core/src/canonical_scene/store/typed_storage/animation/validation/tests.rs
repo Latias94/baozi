@@ -73,6 +73,7 @@ fn fixture() -> Fixture {
 fn fixture_with_geometry(change: impl FnOnce(&mut GeometryFixtureData)) -> Fixture {
     let node = |transform, children| StoredNode {
         children,
+        parent: StoredNodeIndex(0),
         transform,
         name: None,
         camera: None,

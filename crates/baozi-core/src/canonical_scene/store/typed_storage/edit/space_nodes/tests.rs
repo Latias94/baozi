@@ -57,6 +57,7 @@ fn nodes() -> NodeStorage {
         nodes: vec![
             StoredNode {
                 children: TableRange::new(0, 1),
+                parent: StoredNodeIndex(0),
                 transform: StoredTransform::Synthetic,
                 name: None,
                 camera: None,
@@ -64,6 +65,7 @@ fn nodes() -> NodeStorage {
             },
             StoredNode {
                 children: TableRange::new(1, 1),
+                parent: StoredNodeIndex(0),
                 transform: StoredTransform::from_authored(
                     AuthoredTransform::try_matrix(Mat4 {
                         cols: [
@@ -81,6 +83,7 @@ fn nodes() -> NodeStorage {
             },
             StoredNode {
                 children: TableRange::new(2, 0),
+                parent: StoredNodeIndex(1),
                 transform: StoredTransform::from_authored(
                     AuthoredTransform::try_trs(
                         Vec3::new(1.0, -2.0, 3.0),
