@@ -388,36 +388,10 @@ impl SpaceConversion {
             std::array::from_fn(|axis| {
                 let x = (axis + 1) % 3;
                 let y = (axis + 2) % 3;
-                // Products of two F32 components are exact in F64. Keep their six-term sum
-                // as a fixed expansion: subtracting widely separated coordinates first could
-                // lose the source area and incorrectly classify a collapsing face as degenerate.
-                let terms = [
-                    points[0][x] * points[1][y],
-                    points[1][x] * points[2][y],
-                    points[2][x] * points[0][y],
-                    -points[0][x] * points[2][y],
-                    -points[1][x] * points[0][y],
-                    -points[2][x] * points[1][y],
-                ];
-                let mut expansion = [0.0; 6];
-                let mut len = 0;
-                for mut term in terms {
-                    let mut written = 0;
-                    for index in 0..len {
-                        let value = expansion[index];
-                        let sum = term + value;
-                        let virtual_value = sum - term;
-                        let residual = (term - (sum - virtual_value)) + (value - virtual_value);
-                        if residual != 0.0 {
-                            expansion[written] = residual;
-                            written += 1;
-                        }
-                        term = sum;
-                    }
-                    expansion[written] = term;
-                    len = written + 1;
-                }
-                expansion[..len].iter().sum()
+                crate::geometry_precision::orient2_f32(
+                    points.map(|point| point[x]),
+                    points.map(|point| point[y]),
+                )
             })
         }
         let expected = area(source.map(|point| {

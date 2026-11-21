@@ -3,12 +3,76 @@
 use std::fmt::Write as _;
 
 use baozi::{
-    AttributeData, AttributeDomain, Importer, TopologyKind,
+    AttributeData, AttributeDomain, AttributeElement, Importer, TopologyKind,
     postprocess::{
         ExistingNormals, NormalMode, NormalOptions, PostProcessControl, PostProcessOutcome,
         TrianglePreparationOptions, prepare_triangles,
     },
 };
+
+#[test]
+fn smooth_fold_cancels_opposite_projections_in_every_axis_order() {
+    let positions = [
+        [0.0, -1.016_439_5e-20_f32, -0.46875],
+        [-1.084_202_2e-19, 1.525_878_9e-5, 1.540_744e-32],
+        [-5.421_011e-20, -1.0, -1.818_989_4e-12],
+        [5.421_011e-20, 1.525_878_9e-5, 1.540_744e-32],
+    ];
+    // The two triangles have opposite YZ determinants and equal projections onto YZ.
+    // These are the rounded components of their exact stored-F32 area-vector sum.
+    let normal = [0.0, 0.424_433_9, 0.905_458_9];
+    let importer = Importer::new().unwrap();
+    for rotation in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+        let mut obj = String::from("o fold\ns 1\n");
+        for position in positions {
+            let [x, y, z] = rotation.map(|axis| position[axis]);
+            writeln!(obj, "v {x} {y} {z}").unwrap();
+        }
+        obj.push_str("f 1 2 3\nf 1 3 4\n");
+        let (mut scene, _) = importer
+            .read_bytes("fold.obj", obj.as_bytes())
+            .unwrap()
+            .into_parts();
+        let id = scene
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
+        let report = prepare_triangles(
+            &mut scene,
+            &[id],
+            TrianglePreparationOptions {
+                normals: Some(NormalOptions {
+                    mode: NormalMode::Smooth,
+                    existing: ExistingNormals::Replace,
+                }),
+                ..TrianglePreparationOptions::default()
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap();
+        let PostProcessOutcome::Geometry(geometry) = report.outcome() else {
+            panic!("expected generated normals");
+        };
+        let primitive = geometry.resolve_primitive(&scene, id).unwrap();
+        let normals = primitive.normals(AttributeDomain::Vertex).unwrap();
+        let indices = primitive.indices().unwrap();
+        let expected = rotation.map(|axis| normal[axis]);
+        for corner in [0, 2, 3, 4] {
+            let Some(AttributeElement::F32(rows)) = normals.element(indices[corner] as usize)
+            else {
+                panic!("missing normal for shared vertex");
+            };
+            assert_eq!(rows.len(), 3);
+            for (&actual, expected) in rows.iter().zip(expected) {
+                assert!((actual - expected).abs() <= 2.0 * f32::EPSILON, "{rows:?}");
+            }
+        }
+    }
+}
 
 #[test]
 fn obj_smooth_is_invariant_to_unrelated_sharing_and_source_ordinals() {

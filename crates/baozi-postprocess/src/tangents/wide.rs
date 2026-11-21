@@ -202,11 +202,10 @@ pub(crate) fn triangle_with_sources(
     Ok(output)
 }
 
-/// Both original operand rows have declared F32 storage. Products and expansion residuals are
-/// exact and safely within binary64 range. The at-most-six-term final expansion estimate has
-/// a conservative eight-epsilon relative rounding bound; a zero expansion is an exact witness.
+/// Both operand rows have declared F32 storage. Only the correctly rounded final
+/// sum can lose precision. A zero expansion is an exact witness.
 fn exact_f32_minor(x: [f64; 3], y: [f64; 3]) -> precision::Estimate {
-    let value = super::kernel::determinant(x.map(|v| v as f32), y.map(|v| v as f32));
+    let value = precision::orient2_f32(x, y);
     precision::Estimate {
         value,
         abs_error: if value == 0.0 {

@@ -845,7 +845,7 @@ fn widely_separated_coordinates_preserve_direction_under_cyclic_permutation() {
 }
 
 #[test]
-fn two_term_determinants_keep_rounding_cancellation_and_signed_zero_bits() {
+fn f32_determinants_keep_rounding_cancellation_and_signed_zero_bits() {
     let tiny = f64::from(f32::from_bits(0x3200_0000));
     let largest = f64::from(f32::MAX);
     let smallest = f64::from(f32::from_bits(1));
@@ -857,6 +857,14 @@ fn two_term_determinants_keep_rounding_cancellation_and_signed_zero_bits() {
         (
             [[0.0; 3], [1.0, tiny * 6.0, 0.0], [-tiny, 1.0, 0.0]],
             0x3ff0_0000_0000_0002,
+        ),
+        (
+            [
+                [0.0, -2.0_f64.powi(-53), 0.0],
+                [1.0, 0.0, 0.0],
+                [-2.0_f64.powi(-60), 1.0, 0.0],
+            ],
+            1.0_f64.next_up().to_bits(),
         ),
         (
             [
@@ -956,7 +964,7 @@ fn opposite_face_permutations_cancel_without_estimate_rounding_noise() {
         ([1, 0, 2], expected.map(|value| -value)),
     ] {
         let actual = face_cross::<Infallible>(indexed(&positions, &ids, None), 0).unwrap();
-        assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+        assert_eq!(actual, expected);
     }
     let ids = [1, 2, 0, 0, 2, 1];
     for groups in [None, Some([9, 9].as_slice())] {

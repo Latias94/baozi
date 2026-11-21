@@ -2,15 +2,15 @@
 
 #![forbid(unsafe_code)]
 
-use std::cmp::Ordering;
+use crate::precision::orient2_f32;
 
 const FRAME_EPSILON: f64 = 64.0 * f32::EPSILON as f64;
 const OUTPUT_EPSILON: f64 = 8.0 * f32::EPSILON as f64;
 
 /// Why a triangle cannot supply a finite, consistently oriented tangent frame.
 ///
-/// Corner locations refer to the supplied triangle-list Corner domain, before the private
-/// ordering used for determinant evaluation. Lowering reports source correspondence through
+/// Corner locations refer to the supplied triangle-list Corner domain.
+/// Lowering reports source correspondence through
 /// [`crate::PostProcessCause::TangentCorner`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -80,20 +80,11 @@ pub(super) fn triangle(
         }
     }
 
-    // Fix the six-product summation order under every permutation of the face.
-    // Reordering both Position and UV preserves their derivative and handedness.
-    // Equal positions already imply a degenerate face, so no other key is needed.
-    let mut order = [0, 1, 2];
-    for (left, right) in [(0, 1), (1, 2), (0, 1)] {
-        if position_less(positions[order[right]], positions[order[left]]) {
-            order.swap(left, right);
-        }
-    }
-    let positions = order.map(|corner| positions[corner]);
-    let uvs = order.map(|corner| uvs[corner]);
+    let positions = positions.map(|position| position.map(f64::from));
+    let uvs = uvs.map(|uv| uv.map(f64::from));
 
     let geometric = [(1, 2), (2, 0), (0, 1)].map(|(a, b)| {
-        determinant(
+        orient2_f32(
             positions.map(|value| value[a]),
             positions.map(|value| value[b]),
         )
@@ -107,7 +98,7 @@ pub(super) fn triangle(
 
     let u = uvs.map(|value| value[0]);
     let v = uvs.map(|value| value[1]);
-    let uv_determinant = determinant(u, v);
+    let uv_determinant = orient2_f32(u, v);
     if uv_determinant == 0.0 {
         return Err(TangentIssue::DegenerateUv { face });
     }
@@ -119,7 +110,7 @@ pub(super) fn triangle(
     let uv_sign = if uv_determinant > 0.0 { 1.0 } else { -1.0 };
     // Only direction is needed: positive scaling by |D| avoids UV division.
     let derivative =
-        [0, 1, 2].map(|axis| uv_sign * determinant(positions.map(|value| value[axis]), v));
+        [0, 1, 2].map(|axis| uv_sign * orient2_f32(positions.map(|value| value[axis]), v));
     let derivative = unit(derivative).ok_or(TangentIssue::InvalidOutput {
         corner: first_corner,
     })?;
@@ -162,61 +153,6 @@ pub(super) fn triangle(
         return Err(TangentIssue::MixedHandedness { face });
     }
     Ok(output)
-}
-
-fn position_less(left: [f32; 3], right: [f32; 3]) -> bool {
-    for (left, right) in left.into_iter().zip(right) {
-        match left.total_cmp(&right) {
-            Ordering::Less => return true,
-            Ordering::Greater => return false,
-            Ordering::Equal => {}
-        }
-    }
-    false
-}
-
-/// Evaluates (x1 - x0)(y2 - y0) - (y1 - y0)(x2 - x0).
-pub(super) fn determinant(x: [f32; 3], y: [f32; 3]) -> f64 {
-    let x = x.map(f64::from);
-    let y = y.map(f64::from);
-    // A product of two finite F32 values is exact and in range in F64.
-    // Expanding original coordinates avoids rounding away small edge differences.
-    let products = [
-        x[1] * y[2],
-        -y[1] * x[2],
-        x[2] * y[0],
-        -y[2] * x[0],
-        x[0] * y[1],
-        -y[0] * x[1],
-    ];
-    // Reuse Baozi's normal-kernel TwoSum expansion, independently of Mikk/Assimp.
-    // Six products need at most six entries and fifteen inner iterations in total.
-    let mut expansion = [0.0; 6];
-    let mut length = 0;
-    for mut carry in products {
-        let mut written = 0;
-        for index in 0..length {
-            let next = expansion[index];
-            let sum = carry + next;
-            let virtual_next = sum - carry;
-            let residual = (carry - (sum - virtual_next)) + (next - virtual_next);
-            if residual != 0.0 {
-                expansion[written] = residual;
-                written += 1;
-            }
-            carry = sum;
-        }
-        if carry != 0.0 || written == 0 {
-            expansion[written] = carry;
-            written += 1;
-        }
-        length = written;
-    }
-    let mut estimate = 0.0;
-    for &term in &expansion[..length] {
-        estimate += term;
-    }
-    estimate
 }
 
 fn unit(vector: [f64; 3]) -> Option<[f64; 3]> {

@@ -983,7 +983,7 @@ pub(super) fn read_face_cross<E, P: PositionSource, K: Ord>(
         vertices
     };
     // Keep the wide path's identity order for exact scaling and bounded cross evaluation.
-    let mut reversed = scale.is_some()
+    let reversed = scale.is_some()
         && sort_triangle(&mut vertices, |&left, &right| {
             wide_key(left) > wide_key(right)
         });
@@ -1005,19 +1005,13 @@ pub(super) fn read_face_cross<E, P: PositionSource, K: Ord>(
     let mut cross = if scale.is_some() {
         precision::face_cross_f64(positions).map_err(|issue| Error::Numerical { face, issue })?
     } else {
-        // Equivalent geometric triangles need the same product order even when their Vertex
-        // identities differ. Sort finite positions lexicographically and restore the winding.
-        reversed = sort_triangle(&mut positions, |left, right| left > right);
-        // Two finite F32 coordinate factors multiply exactly in F64 at every exponent.
+        // Rounding each exact determinant once makes the original face order sufficient.
         let [a, b, c] = positions;
         let value = [
             determinant(a, b, c, 1, 2),
             determinant(a, b, c, 2, 0),
             determinant(a, b, c, 0, 1),
         ];
-        if value.iter().any(|value| !value.is_finite()) {
-            return Err(Error::InvalidFaceCross { face });
-        }
         if value == [0.0; 3] {
             return Err(Error::DegenerateFace { face });
         }
@@ -1044,42 +1038,7 @@ fn sort_triangle<T>(rows: &mut [T; 3], out_of_order: impl Fn(&T, &T) -> bool) ->
 }
 
 fn determinant(a: [f64; 3], b: [f64; 3], c: [f64; 3], i: usize, j: usize) -> f64 {
-    let products = [
-        b[i] * c[j],
-        -b[j] * c[i],
-        c[i] * a[j],
-        -c[j] * a[i],
-        a[i] * b[j],
-        -a[j] * b[i],
-    ];
-    if products.iter().all(|value| *value == 0.0) {
-        return products.iter().sum();
-    }
-    // Grow a nonoverlapping expansion using TwoSum, eliminating zero residuals. Six exact
-    // products need at most six stack entries; no input-sized scratch or approximation cutoff.
-    // Algorithm: https://www.cs.cmu.edu/~quake/robust.html (grow_expansion_zeroelim).
-    let mut expansion = [0.0; 6];
-    let mut length = 0;
-    for mut carry in products {
-        let mut written = 0;
-        for index in 0..length {
-            let next = expansion[index];
-            let sum = carry + next;
-            let virtual_next = sum - carry;
-            let residual = (carry - (sum - virtual_next)) + (next - virtual_next);
-            if residual != 0.0 {
-                expansion[written] = residual;
-                written += 1;
-            }
-            carry = sum;
-        }
-        if carry != 0.0 || written == 0 {
-            expansion[written] = carry;
-            written += 1;
-        }
-        length = written;
-    }
-    expansion[..length].iter().sum()
+    precision::orient2_f32([a[i], b[i], c[i]], [a[j], b[j], c[j]])
 }
 
 #[cfg(test)]

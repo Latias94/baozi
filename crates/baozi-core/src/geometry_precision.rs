@@ -179,6 +179,64 @@ fn two_sum(a: f64, b: f64) -> (f64, f64) {
     (sum, residual)
 }
 
+/// Correctly rounds the oriented determinant of coordinates widened exactly from finite F32.
+pub fn orient2_f32(x: [f64; 3], y: [f64; 3]) -> f64 {
+    // The six original-coordinate products are exact and in range in F64. Grow a
+    // nonoverlapping expansion in increasing magnitude with error-free addition.
+    let terms = [
+        x[1] * y[2],
+        -y[1] * x[2],
+        x[2] * y[0],
+        -y[2] * x[0],
+        x[0] * y[1],
+        -y[0] * x[1],
+    ];
+    let mut expansion = [0.0; 6];
+    let mut len = 0;
+    for mut term in terms {
+        if term == 0.0 {
+            continue;
+        }
+        let mut written = 0;
+        for index in 0..len {
+            let (sum, remainder) = two_sum(term, expansion[index]);
+            if remainder != 0.0 {
+                expansion[written] = remainder;
+                written += 1;
+            }
+            term = sum;
+        }
+        if term != 0.0 {
+            expansion[written] = term;
+            written += 1;
+        }
+        len = written;
+    }
+
+    // Round the expansion from largest to smallest, as in CPython's math.fsum.
+    // The next nonzero remainder can break a halfway tie toward the same sign.
+    let Some((&highest, tail)) = expansion[..len].split_last() else {
+        return 0.0;
+    };
+    let mut rounded = highest;
+    for (index, &part) in tail.iter().enumerate().rev() {
+        let sum = rounded + part;
+        let remainder = part - (sum - rounded);
+        rounded = sum;
+        if remainder != 0.0 {
+            if index > 0 && remainder.is_sign_negative() == tail[index - 1].is_sign_negative() {
+                let twice = 2.0 * remainder;
+                let adjusted = sum + twice;
+                if adjusted - sum == twice {
+                    rounded = adjusted;
+                }
+            }
+            break;
+        }
+    }
+    rounded
+}
+
 /// Kahan's difference of products, with bounds on all three residual roundings.
 fn diff_products_f64(a: f64, b: f64, c: f64, d: f64) -> Result<Estimate, GeometryNumericIssue> {
     if [a, b, c, d].iter().any(|value| !value.is_finite()) {

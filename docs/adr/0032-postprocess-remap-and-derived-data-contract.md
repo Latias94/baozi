@@ -402,15 +402,11 @@ are not welded, and Corner UV seams do not split shared Vertex identities. Degen
 non-finite results, and cancelling smoothing sums reject the operation rather than inventing a
 fallback normal. Unsupported position or smoothing-group encodings return a typed error.
 Face crosses expand each determinant into six products of original F32 coordinates. Those
-products are exact in F64 throughout the finite F32 exponent range; a fixed six-entry TwoSum
-expansion retains cancellation residuals before estimating each component. This avoids losing
-direction when rounded edge differences erase a small coordinate. If all six products are zero,
-their original-order sum returns the identical signed-zero result directly; no nonzero residual
-exists to expand. Nonzero products retain the same expansion and final estimate. Normalization scales before
-computing length, and smoothing uses compensated sums of unnormalized face crosses. F32 determinant
-products use a fixed lexicographic Position order and restore the input winding by an exact sign
-change. Triangles with the same positions therefore have matching estimates under cyclic
-permutation and opposite estimates under reversed winding, regardless of Vertex identity.
+products are exact in F64 throughout the finite F32 exponent range. Normals, tangent generation
+and space conversion use the same six-entry expansion with a single final F64 rounding. Equal
+opposed projected areas therefore cancel regardless of the third coordinate or the Vertex
+ordinals. The input order determines winding. Normalization scales before computing length,
+and smoothing uses compensated sums of unnormalized face crosses.
 Canonical `(semantic, domain)` keys may legally provide multiple authored Normal or Tangent fields.
 When generation would need to select, merge, or remove multiple such fields, this increment returns
 an explicit capability error before replacement. It does not silently select a domain or merge
