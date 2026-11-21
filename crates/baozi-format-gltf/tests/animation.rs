@@ -2,9 +2,11 @@ mod common;
 
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    AnimationTarget, ImportCause, ImportDiagnostic, ImportDimension, ImportFailure,
-    ImportLossDisposition, ImportLossKind, ImportLossSubject, ImportReport, ImportResult,
-    LossPolicy, SceneSnapshot, SceneSnapshotLimits, ScopeAbortCause, SourceScopeEntityKind,
+    AnimationInterpolation, AnimationTarget, ImportCause, ImportDiagnostic, ImportDimension,
+    ImportFailure, ImportLossDisposition, ImportLossKind, ImportLossSubject, ImportReport,
+    ImportResult, LossPolicy, MetadataValueRef, SceneSnapshot, SceneSnapshotLimits,
+    ScopeAbortCause, SourceIdentityRef, SourceObjectKind, SourceObjectLocatorRef,
+    SourceScopeEntityKind,
 };
 use baozi_operation::{CancellationOrigin, ControlCause};
 use common::{
@@ -734,94 +736,234 @@ fn source_scope_deduplicates_a_shared_animation_sampler() -> TestResult<()> {
 }
 
 #[test]
-fn shared_sampler_keeps_clip_and_target_semantics_with_document_time_tracks() -> TestResult<()> {
+fn equivalent_sampler_declarations_share_curves_in_and_across_clips() -> TestResult<()> {
     let mut document: serde_json::Value = serde_json::from_slice(base_animation_json())?;
     document["scenes"][0]["nodes"] = serde_json::json!([0, 1]);
     document["nodes"] = serde_json::json!([{"name": "A"}, {"name": "B"}]);
     let equal_input = document["accessors"][0].clone();
-    document["accessors"]
+    let equal_output = document["accessors"][3].clone();
+    let mut binary = base_animation_bin();
+    document["bufferViews"]
         .as_array_mut()
         .unwrap()
-        .push(equal_input);
-    let samplers = serde_json::json!([
-        {"input": 4, "output": 3, "interpolation": "CUBICSPLINE"},
-        {"input": 0, "output": 3, "interpolation": "CUBICSPLINE"}
+        .push(serde_json::json!({
+            "buffer": 0, "byteOffset": binary.len(), "byteLength": 8
+        }));
+    extend_f32(&mut binary, &[0.0, 2.0]);
+    document["buffers"][0]["byteLength"] = serde_json::json!(binary.len());
+    document["accessors"].as_array_mut().unwrap().extend([
+        equal_input,
+        equal_output,
+        serde_json::json!({
+            "bufferView": 4, "componentType": 5126, "count": 2,
+            "type": "SCALAR", "min": [0], "max": [2]
+        }),
     ]);
     document["animations"] = serde_json::json!([
-        {"samplers": samplers, "channels": [
-            {"sampler": 1, "target": {"node": 0, "path": "scale"}},
-            {"sampler": 1, "target": {"node": 0, "path": "translation"}},
-            {"sampler": 1, "target": {"node": 1, "path": "scale"}}
+        {"name": "First", "samplers": [
+            {"input": 0, "output": 3, "interpolation": "CUBICSPLINE", "extras": "first-sampler"},
+            {"input": 0, "output": 3, "interpolation": "CUBICSPLINE", "extras": "second-sampler"}
+        ], "channels": [
+            {"sampler": 0, "target": {"node": 0, "path": "scale"}, "extras": "first-channel"},
+            {"sampler": 0, "target": {"node": 0, "path": "translation"}},
+            {"sampler": 1, "target": {"node": 1, "path": "scale"}, "extras": "second-channel"}
         ]},
-        {"samplers": samplers, "channels": [
-            {"sampler": 1, "target": {"node": 0, "path": "translation"}},
-            {"sampler": 0, "target": {"node": 0, "path": "scale"}}
+        {"name": "Second", "samplers": [
+            {"input": 4, "output": 3, "interpolation": "CUBICSPLINE"},
+            {"input": 0, "output": 3, "interpolation": "CUBICSPLINE", "extras": "third-sampler"},
+            {"input": 0, "output": 5, "interpolation": "CUBICSPLINE"},
+            {"input": 6, "output": 2, "interpolation": "LINEAR"},
+            {"input": 6, "output": 2, "interpolation": "STEP"}
+        ], "channels": [
+            {"sampler": 1, "target": {"node": 0, "path": "translation"}, "extras": "third-channel"},
+            {"sampler": 0, "target": {"node": 0, "path": "scale"}},
+            {"sampler": 2, "target": {"node": 1, "path": "scale"}},
+            {"sampler": 3, "target": {"node": 0, "path": "rotation"}},
+            {"sampler": 4, "target": {"node": 1, "path": "rotation"}}
         ]}
     ]);
-    let bytes = animation_glb(&serde_json::to_vec(&document)?, &base_animation_bin());
+    let json = serde_json::to_vec(&document)?;
+    let bytes = animation_glb(&json, &binary);
+    // Six cubic bindings of 20 cells and two rotation bindings of 10 cells.
+    let logical_cells = 140;
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_animation_cells = logical_cells;
     let (report, diagnostics) = import_assets(
         "shared-tracks.glb",
         [("shared-tracks.glb", bytes)],
-        GltfTestOptions::memory(),
+        options.clone(),
     )?;
     assert!(diagnostics.is_empty());
     let scene = report.scene();
-    let node = scene.nodes().find(|node| node.name() == Some("A")).unwrap();
+    let a = scene
+        .nodes()
+        .find(|node| node.name() == Some("A"))
+        .unwrap()
+        .id();
+    let b = scene
+        .nodes()
+        .find(|node| node.name() == Some("B"))
+        .unwrap()
+        .id();
     let mut clips = scene.animation_clips();
     let first = clips.next().unwrap();
     let second = clips.next().unwrap();
+    assert!(clips.next().is_none());
+    assert_eq!(
+        (first.name(), first.duration(), first.channel_count()),
+        (Some("First"), 1.0, 3)
+    );
+    assert_eq!(
+        (second.name(), second.duration(), second.channel_count()),
+        (Some("Second"), 2.0, 5)
+    );
     let scale = first.channel(0).unwrap();
     let translation = first.channel(1).unwrap();
     let shared_scale = first.channel(2).unwrap();
     let second_translation = second.channel(0).unwrap();
     let equal_input_scale = second.channel(1).unwrap();
+    let equal_output_scale = second.channel(2).unwrap();
+    let linear = second.channel(3).unwrap();
+    let step = second.channel(4).unwrap();
 
-    assert_eq!(scale.target(), AnimationTarget::NodeScale(node.id()));
-    assert_eq!(
-        translation.target(),
-        AnimationTarget::NodeTranslation(node.id())
-    );
     let channels = [
         scale,
         translation,
         shared_scale,
         second_translation,
         equal_input_scale,
+        equal_output_scale,
     ];
     assert_eq!(
+        channels.map(|channel| channel.target()),
+        [
+            AnimationTarget::NodeScale(a),
+            AnimationTarget::NodeTranslation(a),
+            AnimationTarget::NodeScale(b),
+            AnimationTarget::NodeTranslation(a),
+            AnimationTarget::NodeScale(a),
+            AnimationTarget::NodeScale(b),
+        ]
+    );
+    assert_eq!(
         channels.map(|channel| channel.curve_index()),
-        [0, 1, 0, 2, 3]
+        [0, 1, 0, 1, 2, 3]
     );
     assert_eq!(
         channels.map(|channel| channel.time_track_index()),
-        [0, 0, 0, 0, 1]
+        [0, 0, 0, 0, 1, 0]
     );
     for channel in channels {
+        assert_eq!(channel.interpolation(), AnimationInterpolation::CubicSpline);
+        assert_eq!(channel.value_width(), 3);
         assert_eq!(channel.key_times(), &[0.0, 1.0]);
         assert_eq!(channel.values(), &[1.0, 1.0, 1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(
+            channel.in_tangents().unwrap(),
+            &[0.0, 0.0, 0.0, 0.25, 0.25, 0.25]
+        );
+        assert_eq!(
+            channel.out_tangents().unwrap(),
+            &[0.5, 0.5, 0.5, 0.0, 0.0, 0.0]
+        );
     }
-    assert!(std::ptr::eq(scale.values(), shared_scale.values()));
-    assert!(std::ptr::eq(
-        scale.in_tangents().unwrap(),
-        shared_scale.in_tangents().unwrap()
-    ));
-    assert!(std::ptr::eq(
-        scale.out_tangents().unwrap(),
-        shared_scale.out_tangents().unwrap()
-    ));
-    assert!(std::ptr::eq(
-        scale.key_times(),
-        second_translation.key_times()
-    ));
-    assert!(!std::ptr::eq(scale.values(), translation.values()));
-    assert!(!std::ptr::eq(
-        translation.values(),
-        second_translation.values()
-    ));
-    assert!(!std::ptr::eq(
-        scale.key_times(),
-        equal_input_scale.key_times()
-    ));
+    for (left, right) in [(scale, shared_scale), (translation, second_translation)] {
+        assert!(std::ptr::eq(left.key_times(), right.key_times()));
+        assert!(std::ptr::eq(left.values(), right.values()));
+        assert!(std::ptr::eq(
+            left.in_tangents().unwrap(),
+            right.in_tangents().unwrap()
+        ));
+        assert!(std::ptr::eq(
+            left.out_tangents().unwrap(),
+            right.out_tangents().unwrap()
+        ));
+    }
+    assert_eq!([linear.curve_index(), step.curve_index()], [4, 5]);
+    for (channel, interpolation) in [
+        (linear, AnimationInterpolation::Linear),
+        (step, AnimationInterpolation::Step),
+    ] {
+        assert_eq!(channel.interpolation(), interpolation);
+        assert_eq!(channel.time_track_index(), 2);
+        assert_eq!(channel.key_times(), &[0.0, 2.0]);
+        assert_eq!(channel.values(), &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0]);
+    }
+
+    let record = report.source_scope_record().unwrap();
+    assert_eq!(
+        record
+            .counts(SourceScopeEntityKind::AnimationSampler)
+            .selected(),
+        7
+    );
+    let assert_extras = |source: SourceIdentityRef<'_>, payload: &[u8]| {
+        let entry = source
+            .metadata_entries()
+            .find(|entry| entry.key() == "org.baozi.gltf:extras")
+            .unwrap();
+        assert_eq!(
+            entry.value(),
+            MetadataValueRef::Bytes {
+                media_type: "application/json",
+                payload,
+            }
+        );
+    };
+    for (parent, index, channel, extras) in [
+        (0, 0, scale, br#""first-channel""#.as_slice()),
+        (0, 2, shared_scale, br#""second-channel""#.as_slice()),
+        (1, 0, second_translation, br#""third-channel""#.as_slice()),
+    ] {
+        let source = scene.source_origin(channel.metadata_owner())?.unwrap();
+        assert!(matches!(
+            source.locator(),
+            SourceObjectLocatorRef::Structural(locator)
+                if locator.kind() == SourceObjectKind::AnimationChannel
+                    && locator.parent_index() == Some(parent) && locator.index() == index
+        ));
+        assert_extras(source, extras);
+    }
+    for (parent, index, extras) in [
+        (0, 0, br#""first-sampler""#.as_slice()),
+        (0, 1, br#""second-sampler""#.as_slice()),
+        (1, 1, br#""third-sampler""#.as_slice()),
+    ] {
+        let source = scene
+            .source_identities()
+            .find(|source| {
+                matches!(
+                    source.locator(),
+                    SourceObjectLocatorRef::Structural(locator)
+                        if locator.kind() == SourceObjectKind::AnimationSampler
+                            && locator.parent_index() == Some(parent) && locator.index() == index
+                )
+            })
+            .unwrap();
+        assert_extras(source, extras);
+    }
+
+    // The same malformed payload fails at its first binding only after logical admission.
+    write_f32(&mut binary, 64 + 3 * 4, f32::NAN);
+    for limit in [logical_cells - 1, logical_cells] {
+        options.limits.max_animation_cells = limit;
+        let (result, diagnostics) = import_assets_result(
+            "shared-tracks.glb",
+            [("shared-tracks.glb", animation_glb(&json, &binary))],
+            options.clone(),
+        )?;
+        assert!(diagnostics.is_empty());
+        let failure = expected_error(result)?;
+        if limit < logical_cells {
+            assert_resource_limit(&failure, "max_animation_cells");
+        } else {
+            assert_gltf_failure(
+                &failure,
+                GltfFailureCode::InvalidDocument,
+                Some("glTF animation 0 channel 0 contains a non-finite animation value"),
+            )?;
+        }
+    }
     Ok(())
 }
 

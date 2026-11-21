@@ -188,8 +188,10 @@ extension or forced selection, according to the common selection policy.
   require explicit `SourceSemanticLoss` authority before outside channels may be filtered.
   Channel source indices are local to each source clip, retain gaps after filtering and may
   repeat across clips. Canonical channel rows and metadata owners remain globally distinct.
-  Compatible channels sharing a sampler use one curve. Curves using the same input accessor
-  share one time track. Channel targets and their source origins remain separate.
+  Channels with the same input and output accessors, interpolation, target kind, and value
+  width share one decoded curve across the selected clips. Curves using the same input
+  accessor share one time track. Channel targets, sampler origins, and clip metadata remain
+  distinct. The animation cell limit counts the source bindings before decoding.
   Rotation source values use the pinned Validator's absolute length tolerance `0.00769`.
   Static JSON component bounds are checked before F32 narrowing; length uses materialized
   F32 components in F64, matching the official executable. Binary animation tuples use the

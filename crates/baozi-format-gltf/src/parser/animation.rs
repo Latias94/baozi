@@ -38,19 +38,38 @@ struct AnimationClipContract<'document> {
     materialization_offset: usize,
     materialization_count: usize,
     retained_channel_count: usize,
-    sampler_count: usize,
 }
 
 #[derive(Debug, Clone)]
 struct AnimationChannelContract<'document> {
     input: AnimationInputContract<'document>,
     output: crate::document::Accessor<'document>,
-    sampler_index: usize,
     source_node_index: usize,
     property: AnimationCurveKind,
     interpolation: AnimationInterpolation,
     output_count: usize,
     value_width: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct AnimationCurveSourceKey {
+    input_accessor: usize,
+    output_accessor: usize,
+    interpolation: u8,
+    kind: u8,
+    value_width: usize,
+}
+
+impl AnimationChannelContract<'_> {
+    fn curve_source_key(&self) -> AnimationCurveSourceKey {
+        AnimationCurveSourceKey {
+            input_accessor: self.input.accessor.index(),
+            output_accessor: self.output.index(),
+            interpolation: self.interpolation as u8,
+            kind: self.property as u8,
+            value_width: self.value_width,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -407,7 +426,6 @@ fn preflight_inner<'scope, 'document>(
                 AnimationMaterializationContract::Retained(AnimationChannelContract {
                     input,
                     output: runtime_sampler.output(),
-                    sampler_index,
                     source_node_index,
                     property,
                     interpolation,
@@ -448,7 +466,6 @@ fn preflight_inner<'scope, 'document>(
                 materialization_offset,
                 materialization_count,
                 retained_channel_count: animation_retained_channel_count,
-                sampler_count: source_animation.samplers.len(),
             })?;
         } else {
             materialization_channels.truncate(materialization_offset);
@@ -579,6 +596,33 @@ fn output_contract(property: AnimationCurveKind) -> AccessorContract {
     }
 }
 
+fn curve_source_slots<'scope>(
+    ctx: &mut ParseContext<'scope, '_>,
+    contracts: &AnimationContracts<'_, '_>,
+) -> Result<MeteredVec<'scope, (AnimationCurveSourceKey, Option<u32>)>> {
+    let mut sources = ctx.vec_with_capacity(
+        "gltf-animation-curve-sources",
+        contracts.retained_channel_count,
+    )?;
+    for channel in contracts.materialization_channels.as_slice() {
+        ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+        if let AnimationMaterializationContract::Retained(channel) = channel {
+            sources.try_push_reserved((channel.curve_source_key(), None))?;
+        }
+    }
+    // Sort the keys separately so clips and channels still decode in source order.
+    sources.try_sort_unstable_by(|(left, _), (right, _)| -> Result<_> {
+        ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+        Ok(left.cmp(right))
+    })?;
+    let distinct = sources.try_partition_dedup_by(|(left, _), (right, _)| -> Result<_> {
+        ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+        Ok(left == right)
+    })?;
+    sources.truncate(distinct);
+    Ok(sources)
+}
+
 pub(super) fn build_storage<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
     buffers: &[Option<BufferData<'_>>],
@@ -618,16 +662,12 @@ pub(super) fn build_storage<'scope>(
             CachedAnimationInput::Unread,
             "gltf-animation-input-cache",
         )?;
+        let mut curve_sources = curve_source_slots(ctx, contracts)?;
+        let lookup_work = u64::from(usize::BITS - curve_sources.len().leading_zeros()) + 1;
         let mut instance_ids = None;
         for clip in contracts.clips.as_slice() {
             ctx.poll()?;
             let materialization_channels = checked_contract_range(ctx, contracts, *clip)?;
-            let mut sampler_curves = try_vec_filled(
-                ctx,
-                clip.sampler_count,
-                [None; 4],
-                "gltf-animation-sampler-curves",
-            )?;
             let channel_offset = channels.len();
             let mut duration = 0.0_f64;
             for (index, contract) in materialization_channels.iter().enumerate() {
@@ -653,10 +693,17 @@ pub(super) fn build_storage<'scope>(
                             input,
                             &mut time_tracks,
                         )?;
-                        // For each sampler and property, preflight checks the output shape
-                        // and count against the key count, interpolation and actual width.
-                        let curve = &mut sampler_curves.as_mut_slice()[contract.sampler_index]
-                            [target_slot(contract.property)];
+                        ctx.charge(ImportWorkClass::WorkUnits, lookup_work)?;
+                        let key = contract.curve_source_key();
+                        let slot = curve_sources
+                            .as_slice()
+                            .binary_search_by_key(&key, |&(source, _)| source)
+                            .map_err(|_| {
+                                super::GltfFailure::internal(
+                                    "validated animation curve source is missing",
+                                )
+                            })?;
+                        let curve = &mut curve_sources.as_mut_slice()[slot].1;
                         let curve_index = if let Some(index) = *curve {
                             index
                         } else {
