@@ -22,16 +22,21 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 22 November
 
-The source through `65ac38b8` passes all original model and precision checks
-in both 14-case, 110-path rounds. Sixty-seven and sixty-eight paths are within
+The source through `8d97084d` passes all original model and precision checks
+in both 14-case, 110-path rounds. Eighty-one and eighty paths are within
 1.2×. OBJ1 file Prepare, OBJ1 memory Prepare and STL1 memory Import exceed 3×
-in both rounds. All five same-method whole-process RSS ratios are 0.463–1.568.
-Workspace nextest passes 3,115 tests and all 31 doctests pass. Strict checks,
-formatting and the public consumers pass. Ten exact archives run twelve
-offline configurations. The independent format and direct glTF each pass
-eight tests from those archives. U9 remains open on per-path timing.
-[Qualification](../reviews/2026-11-22-animation-interval-and-smoothing-qualification.md)
-· [220 medians and IQRs](../reviews/2026-11-22-animation-interval-and-smoothing-lanes.csv)
+in both rounds. All five same-method whole-process RSS ratios are 0.466–1.598.
+Workspace nextest passes 3,112 tests with six existing skips and all 31
+doctests pass. The strict checks and public consumers pass. Ten exact
+crates exercise twelve offline configurations and both independent suites.
+Display names retain complete decoded UTF-8, and sparse comparison
+placements use their actual ancestors. U9 remains open on per-path timing.
+[Current timing and checks](../reviews/2026-11-22-display-and-placements-qualification.md)
+· [220 medians and IQRs](../reviews/2026-11-22-display-and-placements-lanes.csv)
+
+The prior `65ac38b8` checkpoint retains its complete qualification, including
+the ten exact archives, twelve offline configurations and independent-format
+suite. [Animation and smoothing qualification](../reviews/2026-11-22-animation-interval-and-smoothing-qualification.md)
 
 ## Acceptance on 21 November
 
