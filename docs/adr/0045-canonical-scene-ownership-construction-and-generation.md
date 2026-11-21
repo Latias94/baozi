@@ -329,8 +329,8 @@ checking work, cleanup and control
 without issuing a generation. The earlier lean selection path consumes read-only control without
 starting a canonical operation.
 
-Selected evidence carries inline field counts and admits Corner origins and Face offsets for actual
-lowerings. Remap ranges come from the checked source mapping and the actual copied buffers.
+Selected evidence carries inline field counts and takes ownership of the checked Corner origins
+and Face offsets for actual lowerings. The report borrows each original array directly.
 Space facts remain inline. Selected source
 projection/precision checks belong to its closed writer; Space's complete preflight and actual
 writers own its conversion.
@@ -476,10 +476,9 @@ requires completed actions and replaces only the writer's envelope with actual b
 bytes, preserving nested contributions. Semantic-byte charges, actual work admission, sticky
 causes and caught-action-panic ineligibility remain.
 Independent path/evidence leases use `reservation.bind_storage` and `RetainedStorage<T>`.
-Selection evidence keeps its separate reservation in `StoreBuiltOutput<SelectionEvidenceBuffers>`
-through final acceptance, then its public handoff unwraps ordinary buffers. No post-completion
-ledger edge remains in that public value. Public IO/dependency owners and node/relation scratch
-keep their actual separate lifetimes.
+The edit moves the selected mapping arrays into its pending `StoreBuiltOutput` alongside changed
+Scene fields. The consuming operation retires the root attribution and the report takes the original
+arrays. Public IO/dependency owners and node/relation scratch keep their separate lifetimes.
 
 Final relation validation borrows the actual immutable tables and scalar pools. It allocates only
 mutable marks, traversal state, and caches required by an algorithm; immutable node, geometry, spatial,

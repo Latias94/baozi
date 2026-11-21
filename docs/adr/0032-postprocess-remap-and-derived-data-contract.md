@@ -85,19 +85,18 @@ original coordinator, ledger, execution policy and control. Startup uses the edi
 limits. Preparation receives the stored source and a short action loan; build and completion accept
 no independently pairable Scene or raw operation. `with_action_execution` lends a short read borrow
 of the stored source alongside an action loan; neither source nor execution borrows escape.
-`build_geometry` borrows replacements and mapping storage only for that build. `build_space(target,
-source_assumptions, limits)` resolves from the same stored source inside the output region, before
-collection traversal. No detached public `ResolvedSceneSpaceConversion` is accepted. Generation-qualified
+`edit_geometry(selection, progress)` consumes the captured replacements and completes the edit.
+`build_space(target, source_assumptions, length_rounding)` resolves from the same stored source inside
+the output region, before collection traversal. Generation-qualified
 targets and actual geometry/domain relationships remain checked; private duplicate pointer checks,
 `BoundSourceSeal` and a separate `SceneSpacePlan.source` proof are removed.
 
-`SceneGeometryEditCandidate` and `SceneSpaceEditCandidate` own only changed domain storage, the
-original operation origin and their complete typed evidence without source or preparation borrows.
-Their `SceneTableChanges` retains optional changed nodes, spatial, deformation, animation,
-appearance rows, profile state and profile metadata. Geometry carries a prepared single primitive
-or a real bulk primitive-handle table. A single target replaces one existing slot; bulk commit
-swaps the prepared table, with every fallible traversal complete beforehand. Appearance payloads,
-profile sources and the mesh directory remain in the Scene and have no replacement slots.
+The selected geometry edit builds `SelectedSceneChanges` with its typed evidence. Space conversion
+builds a `SceneSpaceEditCandidate` with its original operation origin and `SceneTableChanges`.
+The latter carries optional changed nodes, spatial, deformation, animation and appearance rows.
+Geometry carries one field-group delta or the actual sparse or dense edit rows. A pending edit
+applies reversible swaps under control and commits the remaining owners after acceptance.
+Appearance payloads, profile sources and the mesh directory stay in the Scene.
 No complete replacement Scene or artificially shared unchanged domain headers are constructed.
 The private `LedgerIdentity` rejects
 completion through a foreign transaction, even for the same source generation, before generation
@@ -113,11 +112,10 @@ qualify new values without repeating the conversion over the output or replaying
 Fresh construction retains genuine deferred-target closure. No retained Scene proof, encoded evidence record, detached publication permit,
 bind/attach assembly or fallback publication product participates in this route.
 
-Before completion, preparation releases generated values, mappings, temporary descriptors, validation
-scratch and rejected partial outputs. All model-sized report/remap buffers already have their
-admitted owner. Mapping storage ends before replacement descriptors, followed by the prepared
-buffers they borrow. `complete_geometry` or `complete_space` then consumes the transaction and its
-matching candidate once, returning `SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>` or
+Before completion, the writers move generated values and selected mapping arrays into the pending
+output reservation. Temporary descriptors and validation scratch are released. Geometry completion
+runs in `edit_geometry`. `complete_space` consumes the transaction and the matching space candidate.
+They return `SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>` or
 `SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>` respectively:
 
 1. Settle execution, seal work and check cleanup. Requested semantic rejection remains provisional;
