@@ -873,10 +873,16 @@ fn sample_curve(
                 let second = std::array::from_fn(|lane| values[b + lane]);
                 output.copy_from_slice(&slerp(first, second, u, index)?);
             } else {
+                let (lower_weight, upper_weight) = if u <= 0.5 {
+                    (1.0 - u, u)
+                } else {
+                    let lower_weight = (times[upper] - time) / interval;
+                    (lower_weight, 1.0 - lower_weight)
+                };
                 for (lane, out) in output.iter_mut().enumerate() {
                     budget.work(1)?;
-                    *out =
-                        (1.0 - u) * f64::from(values[a + lane]) + u * f64::from(values[b + lane]);
+                    *out = lower_weight * f64::from(values[a + lane])
+                        + upper_weight * f64::from(values[b + lane]);
                 }
             }
         } else {
@@ -891,12 +897,19 @@ fn sample_curve(
                 [v2 * (1.0 + 2.0 * u), u * v2, u2 * (1.0 + 2.0 * v), -u2 * v];
             for (lane, out) in output.iter_mut().enumerate() {
                 budget.work(1)?;
+                let lower_value = f64::from(values[a + lane]);
+                let upper_value = f64::from(values[b + lane]);
+                let (lower_term, upper_term) = if !rotation && lower_value == upper_value {
+                    (lower_value, 0.0)
+                } else {
+                    (h00 * lower_value, h01 * upper_value)
+                };
                 // Tangents are raw component derivatives in declared time units, including
                 // quaternion derivatives. Never normalize or sign-adjust cubic inputs.
                 let terms = [
-                    h00 * f64::from(values[a + lane]),
+                    lower_term,
                     h10 * interval * f64::from(outgoing[a + lane]),
-                    h01 * f64::from(values[b + lane]),
+                    upper_term,
                     h11 * interval * f64::from(incoming[b + lane]),
                 ];
                 *out = compensated_sum(terms);

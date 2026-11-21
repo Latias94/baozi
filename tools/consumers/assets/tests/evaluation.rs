@@ -358,6 +358,70 @@ fn step_linear_and_cubic_translation_use_independent_interval_vectors() -> Resul
 }
 
 #[test]
+fn linear_translation_preserves_the_residual_near_the_last_key() -> Result<()> {
+    let mut asset = asset();
+    edit_draw(&mut asset, |draw| draw.vertices[0].position = [0.0; 3]);
+    set_channels(
+        &mut asset,
+        vec![3.0 * 2.0_f64.powi(-54), 1.0],
+        [channel(
+            ChannelTarget::Translation(0),
+            Interpolation::Linear,
+            &[2.0_f32.powi(53), 0.0, 0.0, 0.0, 0.0, 0.0],
+        )],
+    )?;
+
+    let sampled = at(&asset, 1.0 - 2.0_f64.powi(-53))?;
+    // The expected X is 1 / (1 - 3 * 2^-54) rounded to F64.
+    assert_eq!(
+        sampled.draws[0].world_positions[0],
+        [1.0000000000000002, 0.0, 0.0],
+    );
+    Ok(())
+}
+
+#[test]
+fn constant_cubic_translation_keeps_world_positions_stationary() -> Result<()> {
+    let mut asset = asset();
+    let offset = 2.0_f32.powi(53);
+    asset.nodes[0].transform = translation(-offset);
+    asset.nodes[0].children.push(1);
+    asset.nodes.push(node(offset));
+    asset.instances[0].node = 1;
+    edit_draw(&mut asset, |draw| {
+        draw.topology = TopologyKind::TriangleList;
+        draw.indices = vec![0, 1, 2];
+        draw.vertices = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+            .into_iter()
+            .map(|position| Vertex {
+                position,
+                normal: None,
+                tangent: None,
+                color: None,
+            })
+            .collect();
+    });
+    set_channels(
+        &mut asset,
+        vec![0.0, 1.0],
+        [cubic_channel(
+            ChannelTarget::Translation(1),
+            &[offset, 0.0, 0.0, offset, 0.0, 0.0],
+            [vec![0.0; 6], vec![0.0; 6]],
+        )],
+    )?;
+
+    for time in [0.2, 0.3] {
+        assert_eq!(
+            at(&asset, time)?.draws[0].world_positions.as_slice(),
+            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            "sample at {time}",
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn cubic_translation_preserves_reversal_and_cancelling_derivatives() -> Result<()> {
     let mut asset = asset();
     edit_draw(&mut asset, |draw| draw.vertices[0].position = [0.0; 3]);
