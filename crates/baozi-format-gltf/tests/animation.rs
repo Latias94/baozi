@@ -2,9 +2,9 @@ mod common;
 
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    ImportCause, ImportDiagnostic, ImportDimension, ImportFailure, ImportLossDisposition,
-    ImportLossKind, ImportLossSubject, ImportReport, ImportResult, LossPolicy, SceneSnapshot,
-    SceneSnapshotLimits, ScopeAbortCause, SourceScopeEntityKind,
+    AnimationTarget, ImportCause, ImportDiagnostic, ImportDimension, ImportFailure,
+    ImportLossDisposition, ImportLossKind, ImportLossSubject, ImportReport, ImportResult,
+    LossPolicy, SceneSnapshot, SceneSnapshotLimits, ScopeAbortCause, SourceScopeEntityKind,
 };
 use baozi_operation::{CancellationOrigin, ControlCause};
 use common::{
@@ -658,19 +658,37 @@ fn source_scope_preserves_filtered_animation_and_source_order() -> TestResult<()
     assert!(snapshot_line(&snapshot, "channel[1]").contains("target=1"));
     assert!(snapshot_line(&snapshot, "channel[2]").contains("target=1"));
     assert!(snapshot_line(&snapshot, "channel[3]").contains("target=1"));
+    let clip = report.scene().animation_clips().next().unwrap();
+    assert!(
+        clip.channels()
+            .all(|channel| channel.time_track_index() == 0)
+    );
     Ok(())
 }
 
 #[test]
 fn source_scope_deduplicates_a_shared_animation_sampler() -> TestResult<()> {
     let document = animation_glb(shared_sampler_json(), &shared_sampler_bin());
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_animation_cells = 16;
     let (report, diagnostics) = import_assets(
         "shared-sampler.glb",
         [("shared-sampler.glb", document)],
-        GltfTestOptions::memory(),
+        options.clone(),
     )?;
 
     assert!(diagnostics.is_empty());
+    let clip = report.scene().animation_clips().next().unwrap();
+    let first = clip.channel(0).unwrap();
+    let second = clip.channel(1).unwrap();
+    assert_eq!([first.curve_index(), second.curve_index()], [0, 0]);
+    assert_eq!(
+        [first.time_track_index(), second.time_track_index()],
+        [0, 0]
+    );
+    assert!(std::ptr::eq(first.key_times(), second.key_times()));
+    assert!(std::ptr::eq(first.values(), second.values()));
+    assert_ne!(first.target(), second.target());
     let record = report
         .source_scope_record()
         .expect("shared sampler import must publish source-scope evidence");
@@ -690,6 +708,167 @@ fn source_scope_deduplicates_a_shared_animation_sampler() -> TestResult<()> {
             .selected(),
         1
     );
+
+    // Both bindings count toward the logical limit before their shared keys are read.
+    options.limits.max_animation_cells = 15;
+    let mut invalid = shared_sampler_bin();
+    write_f32(&mut invalid, 0, f32::NAN);
+    let (result, diagnostics) = import_assets_result(
+        "shared-sampler.glb",
+        [(
+            "shared-sampler.glb",
+            animation_glb(shared_sampler_json(), &invalid),
+        )],
+        options,
+    )?;
+    assert!(diagnostics.is_empty());
+    let failure = expected_error(result)?;
+    assert!(matches!(
+        failure.cause(),
+        ImportCause::Scope(abort) if matches!(
+            abort.cause(),
+            ScopeAbortCause::ResourceLimit { resource: "max_animation_cells", limit: 15 }
+        )
+    ));
+    Ok(())
+}
+
+#[test]
+fn shared_sampler_keeps_clip_and_target_semantics_with_document_time_tracks() -> TestResult<()> {
+    let mut document: serde_json::Value = serde_json::from_slice(base_animation_json())?;
+    document["scenes"][0]["nodes"] = serde_json::json!([0, 1]);
+    document["nodes"] = serde_json::json!([{"name": "A"}, {"name": "B"}]);
+    let equal_input = document["accessors"][0].clone();
+    document["accessors"]
+        .as_array_mut()
+        .unwrap()
+        .push(equal_input);
+    let samplers = serde_json::json!([
+        {"input": 4, "output": 3, "interpolation": "CUBICSPLINE"},
+        {"input": 0, "output": 3, "interpolation": "CUBICSPLINE"}
+    ]);
+    document["animations"] = serde_json::json!([
+        {"samplers": samplers, "channels": [
+            {"sampler": 1, "target": {"node": 0, "path": "scale"}},
+            {"sampler": 1, "target": {"node": 0, "path": "translation"}},
+            {"sampler": 1, "target": {"node": 1, "path": "scale"}}
+        ]},
+        {"samplers": samplers, "channels": [
+            {"sampler": 1, "target": {"node": 0, "path": "translation"}},
+            {"sampler": 0, "target": {"node": 0, "path": "scale"}}
+        ]}
+    ]);
+    let bytes = animation_glb(&serde_json::to_vec(&document)?, &base_animation_bin());
+    let (report, diagnostics) = import_assets(
+        "shared-tracks.glb",
+        [("shared-tracks.glb", bytes)],
+        GltfTestOptions::memory(),
+    )?;
+    assert!(diagnostics.is_empty());
+    let scene = report.scene();
+    let node = scene.nodes().find(|node| node.name() == Some("A")).unwrap();
+    let mut clips = scene.animation_clips();
+    let first = clips.next().unwrap();
+    let second = clips.next().unwrap();
+    let scale = first.channel(0).unwrap();
+    let translation = first.channel(1).unwrap();
+    let shared_scale = first.channel(2).unwrap();
+    let second_translation = second.channel(0).unwrap();
+    let equal_input_scale = second.channel(1).unwrap();
+
+    assert_eq!(scale.target(), AnimationTarget::NodeScale(node.id()));
+    assert_eq!(
+        translation.target(),
+        AnimationTarget::NodeTranslation(node.id())
+    );
+    let channels = [
+        scale,
+        translation,
+        shared_scale,
+        second_translation,
+        equal_input_scale,
+    ];
+    assert_eq!(
+        channels.map(|channel| channel.curve_index()),
+        [0, 1, 0, 2, 3]
+    );
+    assert_eq!(
+        channels.map(|channel| channel.time_track_index()),
+        [0, 0, 0, 0, 1]
+    );
+    for channel in channels {
+        assert_eq!(channel.key_times(), &[0.0, 1.0]);
+        assert_eq!(channel.values(), &[1.0, 1.0, 1.0, 2.0, 3.0, 4.0]);
+    }
+    assert!(std::ptr::eq(scale.values(), shared_scale.values()));
+    assert!(std::ptr::eq(
+        scale.in_tangents().unwrap(),
+        shared_scale.in_tangents().unwrap()
+    ));
+    assert!(std::ptr::eq(
+        scale.out_tangents().unwrap(),
+        shared_scale.out_tangents().unwrap()
+    ));
+    assert!(std::ptr::eq(
+        scale.key_times(),
+        second_translation.key_times()
+    ));
+    assert!(!std::ptr::eq(scale.values(), translation.values()));
+    assert!(!std::ptr::eq(
+        translation.values(),
+        second_translation.values()
+    ));
+    assert!(!std::ptr::eq(
+        scale.key_times(),
+        equal_input_scale.key_times()
+    ));
+    Ok(())
+}
+
+#[test]
+fn shared_animation_input_keeps_first_duration_and_retained_diagnostics() -> TestResult<()> {
+    let mut document: serde_json::Value = serde_json::from_slice(shared_sampler_json())?;
+    document["scenes"] = serde_json::json!([{"nodes": [0]}, {"nodes": [1]}]);
+    document["animations"][0]["channels"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let json = serde_json::to_vec(&document)?;
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_animation_cells = 10;
+    options.loss_policy = LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss);
+
+    for (bad_time, reason) in [
+        (
+            true,
+            "glTF animation 0 channel 0 contains a non-finite animation time",
+        ),
+        (
+            false,
+            "glTF animation 0 channel 1 contains a non-finite animation value",
+        ),
+    ] {
+        let mut bin = shared_sampler_bin();
+        write_f32(&mut bin, 8, f32::NAN);
+        if bad_time {
+            write_f32(&mut bin, 0, f32::NAN);
+        }
+        let (result, diagnostics) = import_assets_result(
+            "shared-duration.glb",
+            [("shared-duration.glb", animation_glb(&json, &bin))],
+            options.clone(),
+        )?;
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(
+            diagnostics[0].object_path(),
+            Some("/animations/0/channels/0")
+        );
+        assert_gltf_failure(
+            &expected_error(result)?,
+            GltfFailureCode::InvalidDocument,
+            Some(reason),
+        )?;
+    }
     Ok(())
 }
 

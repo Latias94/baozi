@@ -1,16 +1,17 @@
 use std::{mem::size_of, path::PathBuf};
 
 use baozi::{
-    AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain, AssetPath,
-    AttributeDomain, AuthoredTransform, Axis, CancellationToken, FrontFaceWinding, Handedness,
-    Importer, Mat4, MaterialAssignment, MorphDeltaSemantic, SceneSpaceRef, SkinMatrixSpaces,
-    TopologyKind, UvOrigin,
+    AnimationCurveKind, AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain,
+    AssetPath, AttributeDomain, AuthoredTransform, Axis, CancellationToken, FrontFaceWinding,
+    Handedness, Importer, Mat4, MaterialAssignment, MorphDeltaSemantic, SceneSpaceRef,
+    SkinMatrixSpaces, TopologyKind, UvOrigin,
 };
 use baozi_asset_consumer::{
-    ApplicationAsset, Channel, ChannelTarget, Clip, DrawBuffer, EvaluatedAsset, EvaluatedDraw,
-    EvaluationError, EvaluationLimit, EvaluationLimits, EvaluationMatrix, EvaluationRequest,
-    FrameFailure, FramePolicy, Influences, Instance, MorphStream, Node, Result, SampleTime, Skin,
-    TangentBasis, TangentConventions, TangentEncoding, Vertex, evaluate,
+    AnimationCurve, AnimationTimeTrack, ApplicationAsset, Channel, ChannelTarget, Clip, DrawBuffer,
+    EvaluatedAsset, EvaluatedDraw, EvaluationError, EvaluationLimit, EvaluationLimits,
+    EvaluationMatrix, EvaluationRequest, FrameFailure, FramePolicy, Influences, Instance,
+    MorphStream, Node, Result, SampleTime, Skin, TangentBasis, TangentConventions, TangentEncoding,
+    Vertex, evaluate,
 };
 use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
 
@@ -643,29 +644,44 @@ fn output_counts_include_each_instance_and_cancellation_precedes_admission() -> 
 }
 
 #[test]
-fn channel_validation_is_charged_before_sampling_large_unchanged_tables() -> Result<()> {
+fn installed_large_curves_charge_for_sampling_and_output() -> Result<()> {
     let mut asset = asset();
-    asset.animations.push(Clip {
+    asset.mesh_morph_weights[0] = vec![0.0];
+    let clip = Clip {
         name: None,
         duration: 2047.0,
         time_domain: AnimationTimeDomain::Seconds,
         channels: vec![Channel {
             target: ChannelTarget::MorphWeights(0),
-            interpolation: AnimationInterpolation::Linear,
+            curve: 0,
             pre_extrapolation: AnimationExtrapolation::Constant,
             post_extrapolation: AnimationExtrapolation::Constant,
-            width: 1,
-            times: (0..2048).map(f64::from).collect(),
-            values: vec![0.0; 2048],
-            in_tangents: None,
-            out_tangents: None,
         }],
-    });
-    asset.mesh_morph_weights[0] = vec![0.0];
+    };
+    asset.replace_animations(
+        vec![AnimationTimeTrack::try_new(
+            (0..2048).map(f64::from).collect(),
+        )?],
+        vec![AnimationCurve::try_new(
+            AnimationCurveKind::MorphWeights,
+            0,
+            AnimationInterpolation::Linear,
+            1,
+            (0..2048).map(|key| key as f32).collect(),
+            None,
+            None,
+        )?],
+        vec![clip],
+    )?;
     let mut req = request(FramePolicy::PositionOnly);
-    req.limits.max_work_units = 100;
+    req.limits.max_work_units = 500;
+    let time = SampleTime::Declared(1024.5);
+    let sampled = evaluate(&asset, Some(0), time, req)?;
+    assert_eq!(sampled.morph_weights, [vec![1024.5]]);
+    let mut req = request(FramePolicy::PositionOnly);
+    req.limits.max_work_units = sampled.accounting.work_units - 1;
     assert!(matches!(
-        evaluate(&asset, Some(0), SampleTime::Declared(0.0), req),
+        evaluate(&asset, Some(0), time, req),
         Err(EvaluationError::LimitExceeded {
             limit: EvaluationLimit::Work
         })
@@ -750,15 +766,15 @@ fn source_bits(asset: &ApplicationAsset) -> Vec<u64> {
             bits.extend(rows.weights.iter().map(|v| u64::from(v.to_bits())));
         }
     }
-    for clip in &asset.animations {
-        for channel in &clip.channels {
-            bits.extend(channel.times.iter().map(|v| v.to_bits()));
-            for values in std::iter::once(&channel.values)
-                .chain(channel.in_tangents.iter())
-                .chain(channel.out_tangents.iter())
-            {
-                bits.extend(values.iter().map(|v| u64::from(v.to_bits())));
-            }
+    for track in asset.animation_time_tracks() {
+        bits.extend(track.times().iter().map(|v| v.to_bits()));
+    }
+    for curve in asset.animation_curves() {
+        for values in std::iter::once(curve.values())
+            .chain(curve.in_tangents())
+            .chain(curve.out_tangents())
+        {
+            bits.extend(values.iter().map(|v| u64::from(v.to_bits())));
         }
     }
     bits

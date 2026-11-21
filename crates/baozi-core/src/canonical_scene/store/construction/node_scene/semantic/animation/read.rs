@@ -41,18 +41,30 @@ impl<'scene> NodeSceneAnimationTables<'scene> {
             .ok_or_else(|| invariant("animation channel is outside its actual table"))?;
         record_row_read();
         let target = self.checked_target(channel.target)?;
-        let times = borrow_range(channel.times, &storage.times)?;
-        let values = borrow_range(channel.values, &storage.values)?;
+        let curve_index = channel.curve as usize;
+        let curve = storage
+            .curves
+            .get(curve_index)
+            .ok_or_else(|| invariant("animation curve is outside its actual table"))?;
+        let time_track_index = curve.time_track as usize;
+        let time_track = *storage
+            .time_tracks
+            .get(time_track_index)
+            .ok_or_else(|| invariant("animation time track is outside its actual table"))?;
+        let times = borrow_range(time_track, &storage.times)?;
+        let values = borrow_range(curve.values, &storage.values)?;
         let value_width = values
             .len()
             .checked_div(times.len())
             .ok_or_else(|| invariant("animation sample width has no key count"))?;
-        let in_tangents = borrow_optional_range(channel.in_tangents, &storage.in_tangents)?;
-        let out_tangents = borrow_optional_range(channel.out_tangents, &storage.out_tangents)?;
+        let in_tangents = borrow_optional_range(curve.in_tangents, &storage.in_tangents)?;
+        let out_tangents = borrow_optional_range(curve.out_tangents, &storage.out_tangents)?;
         Ok(NodeSceneAnimationChannel {
             source_index: channel.source_index as usize,
             target,
-            interpolation: channel.interpolation,
+            curve_index,
+            time_track_index,
+            interpolation: curve.interpolation,
             pre_extrapolation: channel.pre_extrapolation,
             post_extrapolation: channel.post_extrapolation,
             value_width,

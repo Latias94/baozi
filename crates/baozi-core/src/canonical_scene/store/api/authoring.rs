@@ -2,7 +2,7 @@
 
 pub use super::super::production::input::animation::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
-    AnimationTargetAuthoring,
+    AnimationCurveAuthoring, AnimationTargetAuthoring,
 };
 pub use super::super::production::input::appearance::{
     AppearanceAuthoringBatch, ImageAuthoring, ImageLocalId, MaterialAuthoring,
@@ -34,7 +34,9 @@ pub use super::super::production::input::{
     NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, Presence,
     ProfileAuthoringBatch, SceneAuthoringBatch,
 };
-pub use crate::animation::{AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain};
+pub use crate::animation::{
+    AnimationCurveKind, AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain,
+};
 pub use crate::appearance::{
     AlphaMode, AppearanceBuildError, ClearcoatFactors, ColorInterpretation, EmissionFactors,
     LegacyMaterialFactors, MaterialAssignment, MaterialFactorError, MaterialFactorField,

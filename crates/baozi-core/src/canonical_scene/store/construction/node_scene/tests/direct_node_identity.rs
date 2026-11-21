@@ -1,3 +1,5 @@
+use crate::AnimationCurveKind;
+
 use super::{successful_parts, test_limits};
 use crate::canonical_scene::store::construction::node_scene::NodeSceneTestTransaction;
 use crate::canonical_scene::store::production::*;
@@ -75,14 +77,19 @@ fn non_topological_node_identities_reach_every_fresh_domain_and_world_query() {
     let channels = [AnimationChannelAuthoring::new(
         0,
         AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(3)),
+        0,
+        AnimationExtrapolation::Constant,
+        AnimationExtrapolation::Constant,
+    )];
+    let curves = [AnimationCurveAuthoring::new(
+        0,
+        AnimationCurveKind::Translation,
         AnimationInterpolation::Linear,
-        AnimationExtrapolation::Constant,
-        AnimationExtrapolation::Constant,
-        &[0.],
         &[0., 0., 0.],
         Presence::Absent,
         Presence::Absent,
     )];
+    let time_tracks: [&[f64]; 1] = [&[0.]];
     let resource = ResourceIdentity::new("fixtures/direct-nodes").unwrap();
     let resources = [ObservedResourceAuthoring::session_opaque(
         &resource,
@@ -111,7 +118,7 @@ fn non_topological_node_identities_reach_every_fresh_domain_and_world_query() {
         AppearanceAuthoringBatch::empty(),
         GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
         DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]),
-        AnimationAuthoringBatch::new(&clips, &channels),
+        AnimationAuthoringBatch::new(&clips, &channels, &curves, &time_tracks),
         ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&metadata))
             .with_source_origins(&origins),
     );

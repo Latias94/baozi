@@ -17,6 +17,25 @@ pub enum AnimationTimeDomain {
     Ticks { rate: Option<f64> },
 }
 
+/// Property sampled by a curve, independent of the target it is bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AnimationCurveKind {
+    Translation,
+    Rotation,
+    Scale,
+    MorphWeights,
+}
+
+impl AnimationCurveKind {
+    pub(crate) const fn fixed_width(self) -> Option<usize> {
+        match self {
+            Self::Translation | Self::Scale => Some(3),
+            Self::Rotation => Some(4),
+            Self::MorphWeights => None,
+        }
+    }
+}
+
 /// Retained curve interpolation. Cubic tangents are derivatives in the clip's
 /// declared time domain, not normalized quaternion samples or per-second guesses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

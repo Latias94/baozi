@@ -45,9 +45,11 @@ pub(super) use control::{CanonicalAuthoringControl, ScopedAuthoringControl};
 #[cfg(test)]
 pub(super) use input::NodeAuthoringBatch;
 pub(super) use input::ProfileAuthoringBatch;
+#[cfg(test)]
+pub(super) use input::animation::AnimationChannelAuthoring;
 pub(super) use input::animation::AnimationTargetAuthoring;
 pub(super) use input::animation::{
-    AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
+    AnimationAuthoringBatch, AnimationClipAuthoring, AnimationCurveAuthoring,
 };
 #[cfg(test)]
 pub(super) use input::appearance::AppearanceAuthoringBatch;

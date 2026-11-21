@@ -170,7 +170,7 @@ fn assert_owned_projection(asset: &ApplicationAsset, scene_index: usize) -> Resu
         (3, 1, 2)
     );
     assert!(asset.skins.is_empty());
-    assert!(asset.animations.is_empty());
+    assert!(asset.animations().is_empty());
     assert!(asset.images.is_empty());
     let root = &asset.nodes[asset.roots[0]];
     assert_eq!(root.name.as_deref(), Some(root_name.as_str()));

@@ -5,13 +5,13 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AnimationAuthoringFailure, AnimationAuthoringLimit,
-    AnimationAuthoringSemanticError, AnimationChannelAuthoring, AnimationClipAuthoring,
+    AnimationAuthoringSemanticError, AnimationClipAuthoring, AnimationCurveAuthoring,
     AnimationRateKind, AnimationSamplePart, AnimationTargetAuthoring, CanonicalAuthoringControl,
     Presence,
 };
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes,
-    capacity, finish,
+    capacity, finish, push,
 };
 use crate::canonical_scene::store::typed_storage::deformation::DeformationStorage;
 use crate::canonical_scene::store::typed_storage::{GeometryStorage, authoring_node_index};
@@ -25,11 +25,13 @@ mod tests;
 
 const CLIPS: usize = 0;
 const CHANNELS: usize = 1;
-const TIMES: usize = 2;
-const VALUES: usize = 3;
-const IN_TANGENTS: usize = 4;
-const OUT_TANGENTS: usize = 5;
-const NAMES: usize = 6;
+const CURVES: usize = 2;
+const TIME_TRACKS: usize = 3;
+const TIMES: usize = 4;
+const VALUES: usize = 5;
+const IN_TANGENTS: usize = 6;
+const OUT_TANGENTS: usize = 7;
+const NAMES: usize = 8;
 
 #[derive(Debug)]
 pub(in crate::canonical_scene::store) enum AnimationStorageBuildError<E> {
@@ -54,7 +56,7 @@ impl<E> From<AnimationAuthoringSemanticError> for AnimationStorageBuildError<E> 
 #[derive(Debug)]
 pub(in crate::canonical_scene::store) struct AnimationConstruction<'input> {
     input: AnimationAuthoringBatch<'input>,
-    lengths: [u64; 7],
+    lengths: [u64; 9],
     semantic_cells: u64,
 }
 
@@ -66,11 +68,16 @@ impl<'input> AnimationConstruction<'input> {
     ) -> Result<Self, AnimationAuthoringFailure<C::Error>> {
         debug_assert!(!input.is_empty());
         control.poll().map_err(AnimationAuthoringFailure::Control)?;
-        let mut lengths = [0; 7];
+        let mut lengths = [0; 9];
         lengths[CLIPS] = u64::from(collection_count(input.clips().len(), "animation clips")?);
         lengths[CHANNELS] = u64::from(collection_count(
             input.channels().len(),
             "animation channels",
+        )?);
+        lengths[CURVES] = u64::from(collection_count(input.curves().len(), "animation curves")?);
+        lengths[TIME_TRACKS] = u64::from(collection_count(
+            input.time_tracks().len(),
+            "animation time tracks",
         )?);
         check_limits(lengths, limits)?;
         for clip in input.clips() {
@@ -87,21 +94,31 @@ impl<'input> AnimationConstruction<'input> {
                 .map_err(AnimationAuthoringFailure::Control)??;
             lengths[NAMES] = checked_add(lengths[NAMES], name_bytes, "animation name bytes")?;
         }
-        for channel in input.channels() {
+        for times in input.time_tracks() {
+            lengths[TIMES] = control
+                .run_copy_unit(|| {
+                    checked_add(
+                        lengths[TIMES],
+                        usize_count(times.len(), "animation key times")?,
+                        "animation key times",
+                    )
+                })
+                .map_err(AnimationAuthoringFailure::Control)??;
+        }
+        for curve in input.curves() {
             let payloads = control
                 .run_copy_unit(|| {
                     Ok::<_, AnimationAuthoringSemanticError>([
-                        usize_count(channel.times().len(), "animation key times")?,
-                        usize_count(channel.values().len(), "animation value scalars")?,
+                        usize_count(curve.values().len(), "animation value scalars")?,
                         usize_count(
-                            match channel.in_tangents() {
+                            match curve.in_tangents() {
                                 Presence::Absent => 0,
                                 Presence::Present(values) => values.len(),
                             },
                             "animation in tangents",
                         )?,
                         usize_count(
-                            match channel.out_tangents() {
+                            match curve.out_tangents() {
                                 Presence::Absent => 0,
                                 Presence::Present(values) => values.len(),
                             },
@@ -110,7 +127,7 @@ impl<'input> AnimationConstruction<'input> {
                     ])
                 })
                 .map_err(AnimationAuthoringFailure::Control)??;
-            for (output, count) in lengths[TIMES..NAMES].iter_mut().zip(payloads) {
+            for (output, count) in lengths[VALUES..NAMES].iter_mut().zip(payloads) {
                 *output = checked_add(*output, count, "animation scalar count")?;
             }
         }
@@ -131,7 +148,7 @@ impl<'input> AnimationConstruction<'input> {
 
     pub(in crate::canonical_scene::store) fn capacities(
         &self,
-    ) -> Result<[CapacityPlan; 7], StorePlanError> {
+    ) -> Result<[CapacityPlan; 9], StorePlanError> {
         animation_capacities(self.lengths)
     }
 
@@ -161,15 +178,7 @@ impl<'input> AnimationConstruction<'input> {
         let capacities = self
             .capacities()
             .map_err(|_| TypedStorageBuildError::Invariant)?;
-        let mut storage = AnimationStorage {
-            clips: allocate(capacities[CLIPS])?,
-            channels: allocate(capacities[CHANNELS])?,
-            times: allocate(capacities[TIMES])?,
-            values: allocate(capacities[VALUES])?,
-            in_tangents: allocate(capacities[IN_TANGENTS])?,
-            out_tangents: allocate(capacities[OUT_TANGENTS])?,
-            names: allocate(capacities[NAMES])?,
-        };
+        let mut storage = AnimationStorage::allocate(capacities)?;
         if self.input.clips().is_empty() && !self.input.channels().is_empty() {
             return Err(AnimationAuthoringSemanticError::UnownedChannels {
                 unowned: self.input.channels().len(),
@@ -244,21 +253,8 @@ impl<'input> AnimationConstruction<'input> {
             )?;
             for (channel_index, input) in self.input.channels()[range].iter().copied().enumerate() {
                 ensure_room(&storage.channels, capacities[CHANNELS])?;
-                let times = TableRange::new(storage.times.len(), input.times().len());
-                let values = TableRange::new(storage.values.len(), input.values().len());
-                let in_tangents = match input.in_tangents() {
-                    Presence::Absent => None,
-                    Presence::Present(source) => {
-                        Some(TableRange::new(storage.in_tangents.len(), source.len()))
-                    }
-                };
-                let out_tangents = match input.out_tangents() {
-                    Presence::Absent => None,
-                    Presence::Present(source) => {
-                        Some(TableRange::new(storage.out_tangents.len(), source.len()))
-                    }
-                };
-                control
+                let flat_channel = storage.channels.len() as u32;
+                let new_curve = control
                     .run_unit(|| {
                         if let Some(previous) = previous_channel
                             && input.source_index() <= previous
@@ -269,7 +265,13 @@ impl<'input> AnimationConstruction<'input> {
                                 actual: input.source_index(),
                             });
                         }
-                        validate_channel_header(clip_index, channel_index, input)?;
+                        let curve = next_curve(
+                            self.input,
+                            &storage,
+                            clip_index,
+                            channel_index,
+                            input.curve(),
+                        )?;
                         let target = stored_target(
                             clip_index,
                             channel_index,
@@ -279,41 +281,68 @@ impl<'input> AnimationConstruction<'input> {
                         storage.channels.push(StoredAnimationChannel {
                             source_index: input.source_index(),
                             target,
-                            interpolation: input.interpolation(),
+                            curve: input.curve(),
                             pre_extrapolation: input.pre_extrapolation(),
                             post_extrapolation: input.post_extrapolation(),
-                            times,
-                            values,
-                            in_tangents,
-                            out_tangents,
                         });
-                        Ok(())
+                        Ok(curve.map(|(curve, times)| (curve, times, target)))
                     })
                     .map_err(TypedStorageBuildError::Control)??;
-                write_times(
-                    &mut storage.times,
-                    capacities[TIMES],
-                    clip_index,
-                    channel_index,
-                    input.times(),
-                    &mut control,
-                )?;
+                previous_channel = Some(input.source_index());
+                let Some((curve, times, target)) = new_curve else {
+                    continue;
+                };
+                if curve.time_track() as usize == storage.time_tracks.len() {
+                    let time_range = TableRange::new(storage.times.len(), times.len());
+                    push(
+                        &mut storage.time_tracks,
+                        capacities[TIME_TRACKS],
+                        time_range,
+                        &mut control,
+                    )?;
+                    write_times(
+                        &mut storage.times,
+                        capacities[TIMES],
+                        clip_index,
+                        channel_index,
+                        times,
+                        &mut control,
+                    )?;
+                }
+                let row = StoredAnimationCurve {
+                    time_track: curve.time_track(),
+                    first_channel: flat_channel,
+                    kind: curve.kind(),
+                    interpolation: curve.interpolation(),
+                    values: TableRange::new(storage.values.len(), curve.values().len()),
+                    in_tangents: sample_range(storage.in_tangents.len(), curve.in_tangents()),
+                    out_tangents: sample_range(storage.out_tangents.len(), curve.out_tangents()),
+                };
+                push(&mut storage.curves, capacities[CURVES], row, &mut control)?;
+                let site = CurveWriteSite {
+                    clip: clip_index,
+                    channel: channel_index,
+                    target,
+                    kind: curve.kind(),
+                    key_count: times.len(),
+                    value_count: curve.values().len(),
+                };
                 for (part, source, output, capacity) in [
                     (
                         AnimationSamplePart::Values,
-                        Presence::Present(input.values()),
+                        Presence::Present(curve.values()),
                         &mut storage.values,
                         capacities[VALUES],
                     ),
                     (
                         AnimationSamplePart::InTangents,
-                        input.in_tangents(),
+                        curve.in_tangents(),
                         &mut storage.in_tangents,
                         capacities[IN_TANGENTS],
                     ),
                     (
                         AnimationSamplePart::OutTangents,
-                        input.out_tangents(),
+                        curve.out_tangents(),
                         &mut storage.out_tangents,
                         capacities[OUT_TANGENTS],
                     ),
@@ -322,9 +351,7 @@ impl<'input> AnimationConstruction<'input> {
                         write_samples(
                             output,
                             capacity,
-                            clip_index,
-                            channel_index,
-                            input,
+                            site,
                             part,
                             source,
                             geometry,
@@ -333,32 +360,36 @@ impl<'input> AnimationConstruction<'input> {
                         )?;
                     }
                 }
-                previous_channel = Some(input.source_index());
             }
             previous_clip = Some(clip.source_index());
         }
-        let bytes = backing_bytes([
-            finish(&storage.clips, capacities[CLIPS])?,
-            finish(&storage.channels, capacities[CHANNELS])?,
-            finish(&storage.times, capacities[TIMES])?,
-            finish(&storage.values, capacities[VALUES])?,
-            finish(&storage.in_tangents, capacities[IN_TANGENTS])?,
-            finish(&storage.out_tangents, capacities[OUT_TANGENTS])?,
-            finish(&storage.names, capacities[NAMES])?,
-        ])?;
+        if storage.curves.len() != self.input.curves().len() {
+            return Err(AnimationAuthoringSemanticError::UnownedCurves {
+                unowned: self.input.curves().len() - storage.curves.len(),
+            }
+            .into());
+        }
+        if storage.time_tracks.len() != self.input.time_tracks().len() {
+            return Err(AnimationAuthoringSemanticError::UnownedTimeTracks {
+                unowned: self.input.time_tracks().len() - storage.time_tracks.len(),
+            }
+            .into());
+        }
+        let bytes = storage.backing_bytes(capacities)?;
         Ok((storage, bytes))
     }
 }
 
-/// Seven actual lengths: clips, channels, times, values, in/out tangents, name bytes.
-pub(in crate::canonical_scene::store) fn animation_capacities(
-    lengths: [u64; 7],
-) -> Result<[CapacityPlan; 7], StorePlanError> {
-    u32::try_from(lengths[CLIPS]).map_err(|_| StorePlanError::SizeOverflow)?;
-    u32::try_from(lengths[CHANNELS]).map_err(|_| StorePlanError::SizeOverflow)?;
+/// Actual lengths in allocation order, with scalar pools independent of their binding counts.
+fn animation_capacities(lengths: [u64; 9]) -> Result<[CapacityPlan; 9], StorePlanError> {
+    for &rows in &lengths[..TIMES] {
+        u32::try_from(rows).map_err(|_| StorePlanError::SizeOverflow)?;
+    }
     Ok([
         capacity::<StoredAnimationClip>(lengths[CLIPS])?,
         capacity::<StoredAnimationChannel>(lengths[CHANNELS])?,
+        capacity::<StoredAnimationCurve>(lengths[CURVES])?,
+        capacity::<TableRange<f64>>(lengths[TIME_TRACKS])?,
         capacity::<f64>(lengths[TIMES])?,
         capacity::<f32>(lengths[VALUES])?,
         capacity::<f32>(lengths[IN_TANGENTS])?,
@@ -367,8 +398,69 @@ pub(in crate::canonical_scene::store) fn animation_capacities(
     ])
 }
 
+impl AnimationStorage {
+    pub(in crate::canonical_scene::store) fn capacities(
+        &self,
+    ) -> Result<[CapacityPlan; 9], StorePlanError> {
+        animation_capacities(
+            [
+                self.clips.len(),
+                self.channels.len(),
+                self.curves.len(),
+                self.time_tracks.len(),
+                self.times.len(),
+                self.values.len(),
+                self.in_tangents.len(),
+                self.out_tangents.len(),
+                self.names.len(),
+            ]
+            .map(|length| length as u64),
+        )
+    }
+
+    pub(in crate::canonical_scene::store) fn allocate<E>(
+        capacities: [CapacityPlan; 9],
+    ) -> BuildResult<Self, E> {
+        Ok(Self {
+            clips: allocate(capacities[CLIPS])?,
+            channels: allocate(capacities[CHANNELS])?,
+            curves: allocate(capacities[CURVES])?,
+            time_tracks: allocate(capacities[TIME_TRACKS])?,
+            times: allocate(capacities[TIMES])?,
+            values: allocate(capacities[VALUES])?,
+            in_tangents: allocate(capacities[IN_TANGENTS])?,
+            out_tangents: allocate(capacities[OUT_TANGENTS])?,
+            names: allocate(capacities[NAMES])?,
+        })
+    }
+
+    pub(in crate::canonical_scene::store) fn backing_bytes<E>(
+        &self,
+        capacities: [CapacityPlan; 9],
+    ) -> BuildResult<u64, E> {
+        backing_bytes([
+            finish(&self.clips, capacities[CLIPS])?,
+            finish(&self.channels, capacities[CHANNELS])?,
+            finish(&self.curves, capacities[CURVES])?,
+            finish(&self.time_tracks, capacities[TIME_TRACKS])?,
+            finish(&self.times, capacities[TIMES])?,
+            finish(&self.values, capacities[VALUES])?,
+            finish(&self.in_tangents, capacities[IN_TANGENTS])?,
+            finish(&self.out_tangents, capacities[OUT_TANGENTS])?,
+            finish(&self.names, capacities[NAMES])?,
+        ])
+    }
+}
+
+fn sample_range(start: usize, samples: Presence<&[f32]>) -> Option<TableRange<f32>> {
+    match samples {
+        Presence::Absent => None,
+        Presence::Present(samples) => Some(TableRange::new(start, samples.len())),
+    }
+}
+
 fn check_limits(
-    lengths: [u64; 7],
+    lengths: [u64; 9],
     limits: SceneValidationLimits,
 ) -> Result<u64, AnimationAuthoringSemanticError> {
     let entities = checked_add(lengths[CLIPS], lengths[CHANNELS], "animation entities")?;
@@ -437,12 +529,67 @@ fn validate_clip_header(
     Ok(())
 }
 
-fn validate_channel_header(
+fn next_curve<'input>(
+    input: AnimationAuthoringBatch<'input>,
+    storage: &AnimationStorage,
     clip: usize,
     channel: usize,
-    input: AnimationChannelAuthoring<'_>,
+    curve: u32,
+) -> Result<Option<(AnimationCurveAuthoring<'input>, &'input [f64])>, AnimationAuthoringSemanticError>
+{
+    use AnimationAuthoringSemanticError as Error;
+
+    let index = curve as usize;
+    if index < storage.curves.len() {
+        return Ok(None);
+    }
+    let row = *input
+        .curves()
+        .get(index)
+        .ok_or(Error::ChannelCurveOutOfRange {
+            clip,
+            channel,
+            curve,
+            curve_count: input.curves().len(),
+        })?;
+    if index != storage.curves.len() {
+        return Err(Error::ChannelCurveOrder {
+            clip,
+            channel,
+            expected: storage.curves.len() as u32,
+            actual: curve,
+        });
+    }
+    let time_track = row.time_track();
+    let times =
+        *input
+            .time_tracks()
+            .get(time_track as usize)
+            .ok_or(Error::CurveTimeTrackOutOfRange {
+                clip,
+                channel,
+                time_track,
+                time_track_count: input.time_tracks().len(),
+            })?;
+    if time_track as usize > storage.time_tracks.len() {
+        return Err(Error::CurveTimeTrackOrder {
+            clip,
+            channel,
+            expected: storage.time_tracks.len() as u32,
+            actual: time_track,
+        });
+    }
+    validate_curve_header(clip, channel, row, times)?;
+    Ok(Some((row, times)))
+}
+
+fn validate_curve_header(
+    clip: usize,
+    channel: usize,
+    input: AnimationCurveAuthoring<'_>,
+    times: &[f64],
 ) -> Result<(), AnimationAuthoringSemanticError> {
-    if input.times().is_empty() {
+    if times.is_empty() {
         return Err(AnimationAuthoringSemanticError::EmptyChannel { clip, channel });
     }
     for (part, payload) in [
@@ -594,36 +741,36 @@ fn write_times<C: TypedStorageBuildControl>(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct CurveWriteSite {
+    clip: usize,
+    channel: usize,
+    target: StoredAnimationTarget,
+    kind: AnimationCurveKind,
+    key_count: usize,
+    value_count: usize,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_samples<C: TypedStorageBuildControl>(
     output: &mut Vec<f32>,
     plan: CapacityPlan,
-    clip: usize,
-    channel: usize,
-    input: AnimationChannelAuthoring<'_>,
+    site: CurveWriteSite,
     part: AnimationSamplePart,
     source: &[f32],
     geometry: &GeometryStorage,
     deformation: &DeformationStorage,
     control: &mut C,
 ) -> Result<(), AnimationStorageBuildError<C::Error>> {
-    let rotation = part == AnimationSamplePart::Values
-        && matches!(input.target(), AnimationTargetAuthoring::NodeRotation(_));
+    let rotation = part == AnimationSamplePart::Values && site.kind == AnimationCurveKind::Rotation;
     for (scalar, &value) in source.iter().enumerate() {
         ensure_room(output, plan)?;
         control
             .run_unit(|| -> Result<(), AnimationStorageBuildError<C::Error>> {
                 if !value.is_finite() {
-                    return Err(non_finite_sample(
-                        clip,
-                        channel,
-                        input,
-                        part,
-                        scalar,
-                        geometry,
-                        deformation,
-                    )?
-                    .into());
+                    return Err(
+                        non_finite_sample(site, part, scalar, geometry, deformation)?.into(),
+                    );
                 }
                 if rotation && scalar % 4 == 3 {
                     let start = output
@@ -637,8 +784,8 @@ fn write_samples<C: TypedStorageBuildControl>(
                         .is_admissible_rotation()
                     {
                         return Err(AnimationAuthoringSemanticError::ZeroLengthQuaternion {
-                            clip,
-                            channel,
+                            clip: site.clip,
+                            channel: site.channel,
                             sample: scalar / 4,
                         }
                         .into());
@@ -653,20 +800,34 @@ fn write_samples<C: TypedStorageBuildControl>(
 }
 
 /// Actual target width is needed only to report a failed scalar's authored coordinates.
-#[allow(clippy::too_many_arguments)]
 fn non_finite_sample<E>(
-    clip: usize,
-    channel: usize,
-    input: AnimationChannelAuthoring<'_>,
+    site: CurveWriteSite,
     part: AnimationSamplePart,
     scalar: usize,
     geometry: &GeometryStorage,
     deformation: &DeformationStorage,
 ) -> Result<AnimationAuthoringSemanticError, TypedStorageBuildError<E>> {
-    let width = match input.target() {
-        AnimationTargetAuthoring::NodeTranslation(_) | AnimationTargetAuthoring::NodeScale(_) => 3,
-        AnimationTargetAuthoring::NodeRotation(_) => 4,
-        AnimationTargetAuthoring::MeshInstanceMorphWeights(mesh_instance) => {
+    let CurveWriteSite {
+        clip,
+        channel,
+        target,
+        kind,
+        key_count,
+        value_count,
+    } = site;
+    let target_kind = target.kind();
+    if kind != target_kind {
+        return Ok(AnimationAuthoringSemanticError::CurveTargetKindMismatch {
+            clip,
+            channel,
+            curve_kind: kind,
+            target_kind,
+        });
+    }
+    let width = match target {
+        StoredAnimationTarget::NodeTranslation(_) | StoredAnimationTarget::NodeScale(_) => 3,
+        StoredAnimationTarget::NodeRotation(_) => 4,
+        StoredAnimationTarget::MeshInstanceMorphWeights(StoredMeshInstanceIndex(mesh_instance)) => {
             let Some(instance) = geometry.mesh_instances().get(mesh_instance as usize) else {
                 return Ok(
                     AnimationAuthoringSemanticError::MeshInstanceTargetOutOfRange {
@@ -701,7 +862,7 @@ fn non_finite_sample<E>(
             definitions.len()
         }
     };
-    let expected = usize_count(input.times().len(), "animation sample shape").and_then(|keys| {
+    let expected = usize_count(key_count, "animation sample shape").and_then(|keys| {
         keys.checked_mul(usize_count(width, "animation target width")?)
             .ok_or(overflow("animation sample shape"))
     });
@@ -709,12 +870,12 @@ fn non_finite_sample<E>(
         Ok(expected) => expected,
         Err(error) => return Ok(error),
     };
-    if input.values().len() as u64 != expected {
+    if value_count as u64 != expected {
         return Ok(AnimationAuthoringSemanticError::ValueShape {
             clip,
             channel,
             expected,
-            actual: input.values().len(),
+            actual: value_count,
         });
     }
     Ok(AnimationAuthoringSemanticError::NonFiniteSample {

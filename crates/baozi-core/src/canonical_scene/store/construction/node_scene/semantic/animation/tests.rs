@@ -1,7 +1,9 @@
 use crate::canonical_scene::store::typed_storage::TextRange;
 use crate::canonical_scene::store::typed_storage::animation::{
-    StoredAnimationChannel, StoredAnimationClip, StoredMeshInstanceIndex,
+    StoredAnimationChannel, StoredAnimationClip, StoredAnimationCurve, StoredMeshInstanceIndex,
 };
+
+use crate::AnimationCurveKind;
 
 use super::*;
 
@@ -9,6 +11,8 @@ fn empty_storage() -> AnimationStorage {
     AnimationStorage {
         clips: Vec::new(),
         channels: Vec::new(),
+        curves: Vec::new(),
+        time_tracks: Vec::new(),
         times: Vec::new(),
         values: Vec::new(),
         in_tangents: Vec::new(),
@@ -57,47 +61,75 @@ fn fixture() -> AnimationStorage {
             StoredAnimationChannel {
                 source_index: 3,
                 target: StoredAnimationTarget::NodeTranslation(StoredNodeIndex(2)),
-                interpolation: AnimationInterpolation::Linear,
+                curve: 0,
                 pre_extrapolation: AnimationExtrapolation::Constant,
                 post_extrapolation: AnimationExtrapolation::Linear,
-                times: TableRange::new(0, 2),
-                values: TableRange::new(0, 6),
-                in_tangents: None,
-                out_tangents: None,
             },
             StoredAnimationChannel {
                 source_index: 8,
                 target: StoredAnimationTarget::NodeScale(StoredNodeIndex(1)),
-                interpolation: AnimationInterpolation::CubicSpline,
+                curve: 1,
                 pre_extrapolation: AnimationExtrapolation::Repeat,
                 post_extrapolation: AnimationExtrapolation::Constant,
-                times: TableRange::new(2, 2),
-                values: TableRange::new(6, 6),
-                in_tangents: Some(TableRange::new(0, 6)),
-                out_tangents: Some(TableRange::new(0, 6)),
             },
             StoredAnimationChannel {
                 source_index: 12,
                 target: StoredAnimationTarget::NodeRotation(StoredNodeIndex(2)),
-                interpolation: AnimationInterpolation::Step,
+                curve: 2,
                 pre_extrapolation: AnimationExtrapolation::SourceDefault,
                 post_extrapolation: AnimationExtrapolation::Repeat,
-                times: TableRange::new(4, 3),
-                values: TableRange::new(12, 12),
-                in_tangents: None,
-                out_tangents: None,
             },
             StoredAnimationChannel {
                 source_index: 45,
                 target: StoredAnimationTarget::MeshInstanceMorphWeights(StoredMeshInstanceIndex(0)),
-                interpolation: AnimationInterpolation::Linear,
+                curve: 3,
                 pre_extrapolation: AnimationExtrapolation::Linear,
                 post_extrapolation: AnimationExtrapolation::SourceDefault,
-                times: TableRange::new(7, 2),
+            },
+        ],
+        curves: vec![
+            StoredAnimationCurve {
+                time_track: 0,
+                first_channel: 0,
+                kind: AnimationCurveKind::Translation,
+                interpolation: AnimationInterpolation::Linear,
+                values: TableRange::new(0, 6),
+                in_tangents: None,
+                out_tangents: None,
+            },
+            StoredAnimationCurve {
+                time_track: 1,
+                first_channel: 1,
+                kind: AnimationCurveKind::Scale,
+                interpolation: AnimationInterpolation::CubicSpline,
+                values: TableRange::new(6, 6),
+                in_tangents: Some(TableRange::new(0, 6)),
+                out_tangents: Some(TableRange::new(0, 6)),
+            },
+            StoredAnimationCurve {
+                time_track: 2,
+                first_channel: 2,
+                kind: AnimationCurveKind::Rotation,
+                interpolation: AnimationInterpolation::Step,
+                values: TableRange::new(12, 12),
+                in_tangents: None,
+                out_tangents: None,
+            },
+            StoredAnimationCurve {
+                time_track: 3,
+                first_channel: 3,
+                kind: AnimationCurveKind::MorphWeights,
+                interpolation: AnimationInterpolation::Linear,
                 values: TableRange::new(24, 4),
                 in_tangents: None,
                 out_tangents: None,
             },
+        ],
+        time_tracks: vec![
+            TableRange::new(0, 2),
+            TableRange::new(2, 2),
+            TableRange::new(4, 3),
+            TableRange::new(7, 2),
         ],
         times: vec![
             -0.0,
@@ -251,14 +283,18 @@ fn borrowed_views_preserve_source_order_precision_enums_and_optional_names_witho
             assert_eq!(channel.interpolation(), interpolation);
             assert_eq!(channel.pre_extrapolation(), pre);
             assert_eq!(channel.post_extrapolation(), post);
-            let stored = storage.channels[row];
+            let binding = storage.channels[row];
+            let curve = storage.curves[binding.curve as usize];
+            let track = storage.time_tracks[curve.time_track as usize];
+            assert_eq!(channel.curve_index(), binding.curve as usize);
+            assert_eq!(channel.time_track_index(), curve.time_track as usize);
             assert!(std::ptr::eq(
                 channel.times(),
-                stored.times.get(&storage.times).unwrap()
+                track.get(&storage.times).unwrap()
             ));
             assert!(std::ptr::eq(
                 channel.values(),
-                stored.values.get(&storage.values).unwrap()
+                curve.values.get(&storage.values).unwrap()
             ));
             assert_eq!(channel.key_count(), channel.times().len());
         }
@@ -306,7 +342,7 @@ fn borrowed_views_preserve_source_order_precision_enums_and_optional_names_witho
 fn random_reads_visit_one_row_and_do_not_validate_a_broken_prefix() {
     let mut storage = fixture();
     storage.clips[0].channels = TableRange::new(usize::MAX, 1);
-    storage.channels[0].times = TableRange::new(usize::MAX, 2);
+    storage.time_tracks[0] = TableRange::new(usize::MAX, 2);
     take_row_read_count_for_test();
     assert_eq!(tables(&storage).clip_at(3).unwrap().source_index(), 25);
     assert_eq!(take_row_read_count_for_test(), 1);
@@ -336,8 +372,8 @@ fn selected_rows_reject_broken_ranges_invalid_utf8_and_unresolved_targets() {
         assert!(tables(&storage).clip_at(row).is_err());
     }
     let channel_corruptions: [RowCorruption; 7] = [
-        (0, |s| s.channels[0].values = TableRange::new(usize::MAX, 6)),
-        (0, |s| s.channels[0].times = TableRange::new(usize::MAX, 2)),
+        (0, |s| s.curves[0].values = TableRange::new(usize::MAX, 6)),
+        (0, |s| s.time_tracks[0] = TableRange::new(usize::MAX, 2)),
         (0, |s| {
             s.channels[0].target = StoredAnimationTarget::NodeTranslation(StoredNodeIndex(0))
         }),
@@ -349,10 +385,10 @@ fn selected_rows_reject_broken_ranges_invalid_utf8_and_unresolved_targets() {
                 StoredAnimationTarget::MeshInstanceMorphWeights(StoredMeshInstanceIndex(1))
         }),
         (1, |s| {
-            s.channels[1].in_tangents = Some(TableRange::new(usize::MAX, 6))
+            s.curves[1].in_tangents = Some(TableRange::new(usize::MAX, 6))
         }),
         (1, |s| {
-            s.channels[1].out_tangents = Some(TableRange::new(usize::MAX, 6))
+            s.curves[1].out_tangents = Some(TableRange::new(usize::MAX, 6))
         }),
     ];
     for (row, corrupt) in channel_corruptions {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::canonical_scene::store::production::input::animation::{
-    AnimationChannelAuthoring, AnimationClipAuthoring,
+    AnimationChannelAuthoring, AnimationClipAuthoring, AnimationCurveAuthoring,
 };
 use crate::canonical_scene::store::production::input::deformation::MorphTargetIdentity;
 use crate::canonical_scene::store::production::input::geometry::AuthoringRange;
@@ -275,7 +275,8 @@ fn channel(
     values: &[f32],
     tangents: Option<(&[f32], &[f32])>,
 ) {
-    let times = append(&mut storage.times, times);
+    let time_track = storage.time_tracks.len() as u32;
+    storage.time_tracks.push(append(&mut storage.times, times));
     let values = append(&mut storage.values, values);
     let (in_tangents, out_tangents) = match tangents {
         Some((input, output)) => (
@@ -284,16 +285,22 @@ fn channel(
         ),
         None => (None, None),
     };
-    storage.channels.push(StoredAnimationChannel {
-        source_index,
-        target,
+    let curve = storage.curves.len() as u32;
+    storage.curves.push(StoredAnimationCurve {
+        time_track,
+        first_channel: storage.channels.len() as u32,
+        kind: target.kind(),
         interpolation,
-        pre_extrapolation: AnimationExtrapolation::Repeat,
-        post_extrapolation: AnimationExtrapolation::SourceDefault,
-        times,
         values,
         in_tangents,
         out_tangents,
+    });
+    storage.channels.push(StoredAnimationChannel {
+        source_index,
+        target,
+        curve,
+        pre_extrapolation: AnimationExtrapolation::Repeat,
+        post_extrapolation: AnimationExtrapolation::SourceDefault,
     });
 }
 
@@ -307,6 +314,8 @@ fn empty() -> AnimationStorage {
     AnimationStorage {
         clips: Vec::new(),
         channels: Vec::new(),
+        curves: Vec::new(),
+        time_tracks: Vec::new(),
         times: Vec::new(),
         values: Vec::new(),
         in_tangents: Vec::new(),
@@ -333,7 +342,7 @@ fn authored_clips(storage: &AnimationStorage) -> Vec<AnimationClipAuthoring<'sta
         .collect()
 }
 
-fn authored_channels(storage: &AnimationStorage) -> Vec<AnimationChannelAuthoring<'_>> {
+fn authored_channels(storage: &AnimationStorage) -> Vec<AnimationChannelAuthoring> {
     // This fixture's actual mapping is local [0, 1, 2] -> canonical [2, 3, 1].
     // Producer identities are deliberately different from canonical-minus-one.
     let node = |index: StoredNodeIndex| {
@@ -365,15 +374,28 @@ fn authored_channels(storage: &AnimationStorage) -> Vec<AnimationChannelAuthorin
             AnimationChannelAuthoring::new(
                 channel.source_index,
                 target,
-                channel.interpolation,
+                channel.curve,
                 channel.pre_extrapolation,
                 channel.post_extrapolation,
-                channel.times.get(&storage.times).unwrap(),
-                channel.values.get(&storage.values).unwrap(),
-                channel.in_tangents.map_or(Presence::Absent, |range| {
+            )
+        })
+        .collect()
+}
+
+fn authored_curves(storage: &AnimationStorage) -> Vec<AnimationCurveAuthoring<'_>> {
+    storage
+        .curves
+        .iter()
+        .map(|curve| {
+            AnimationCurveAuthoring::new(
+                curve.time_track,
+                curve.kind,
+                curve.interpolation,
+                curve.values.get(&storage.values).unwrap(),
+                curve.in_tangents.map_or(Presence::Absent, |range| {
                     Presence::Present(range.get(&storage.in_tangents).unwrap())
                 }),
-                channel.out_tangents.map_or(Presence::Absent, |range| {
+                curve.out_tangents.map_or(Presence::Absent, |range| {
                     Presence::Present(range.get(&storage.out_tangents).unwrap())
                 }),
             )
@@ -411,8 +433,14 @@ fn matrix_target_failure_recovers_original_local_node_after_canonical_reordering
     );
     let clips = authored_clips(&fixture.storage);
     let channels = authored_channels(&fixture.storage);
+    let curves = authored_curves(&fixture.storage);
     assert!(matches!(
-        error.into_authoring(AnimationAuthoringBatch::new(&clips, &channels)),
+        error.into_authoring(AnimationAuthoringBatch::new(
+            &clips,
+            &channels,
+            &curves,
+            &[]
+        )),
         Some(AnimationAuthoringSemanticError::MatrixAuthoredNodeTarget {
             clip: 1,
             channel: 1,
@@ -449,8 +477,14 @@ fn targets_must_exist_in_the_actual_node_and_instance_owners() {
     );
     let clips = authored_clips(&fixture.storage);
     let channels = authored_channels(&fixture.storage);
+    let curves = authored_curves(&fixture.storage);
     assert!(matches!(
-        error.into_authoring(AnimationAuthoringBatch::new(&clips, &channels)),
+        error.into_authoring(AnimationAuthoringBatch::new(
+            &clips,
+            &channels,
+            &curves,
+            &[]
+        )),
         Some(
             AnimationAuthoringSemanticError::MeshInstanceTargetOutOfRange {
                 clip: 0,
@@ -477,8 +511,14 @@ fn morph_width_comes_from_the_target_instances_actual_logical_mesh_definitions()
     );
     let clips = authored_clips(&fixture.storage);
     let channels = authored_channels(&fixture.storage);
+    let curves = authored_curves(&fixture.storage);
     assert!(matches!(
-        error.into_authoring(AnimationAuthoringBatch::new(&clips, &channels)),
+        error.into_authoring(AnimationAuthoringBatch::new(
+            &clips,
+            &channels,
+            &curves,
+            &[]
+        )),
         Some(AnimationAuthoringSemanticError::MorphTargetWidthZero {
             clip: 0,
             channel: 2,
@@ -501,8 +541,14 @@ fn morph_width_comes_from_the_target_instances_actual_logical_mesh_definitions()
     );
     let clips = authored_clips(&fixture.storage);
     let channels = authored_channels(&fixture.storage);
+    let curves = authored_curves(&fixture.storage);
     assert!(matches!(
-        error.into_authoring(AnimationAuthoringBatch::new(&clips, &channels)),
+        error.into_authoring(AnimationAuthoringBatch::new(
+            &clips,
+            &channels,
+            &curves,
+            &[]
+        )),
         Some(AnimationAuthoringSemanticError::ValueShape {
             clip: 0,
             channel: 2,
@@ -544,8 +590,14 @@ fn implicit_deformation_keeps_finite_morph_target_errors_and_node_relations() {
         );
         let clips = authored_clips(&fixture.storage);
         let channels = authored_channels(&fixture.storage);
+        let curves = authored_curves(&fixture.storage);
         let error = error
-            .into_authoring(AnimationAuthoringBatch::new(&clips, &channels))
+            .into_authoring(AnimationAuthoringBatch::new(
+                &clips,
+                &channels,
+                &curves,
+                &[],
+            ))
             .unwrap();
         if mesh_instance < 2 {
             assert!(matches!(
@@ -607,8 +659,14 @@ fn trs_value_shape_uses_the_target_width_and_retains_typed_scalar_counts() {
     );
     let clips = authored_clips(&fixture.storage);
     let channels = authored_channels(&fixture.storage);
+    let curves = authored_curves(&fixture.storage);
     assert!(matches!(
-        error.into_authoring(AnimationAuthoringBatch::new(&clips, &channels)),
+        error.into_authoring(AnimationAuthoringBatch::new(
+            &clips,
+            &channels,
+            &curves,
+            &[]
+        )),
         Some(AnimationAuthoringSemanticError::ValueShape {
             clip: 0,
             channel: 0,
@@ -619,10 +677,49 @@ fn trs_value_shape_uses_the_target_width_and_retains_typed_scalar_counts() {
 }
 
 #[test]
+fn bindings_must_match_the_curve_kind_even_when_widths_agree() {
+    let mut fixture = fixture();
+    fixture.storage.curves[0].kind = AnimationCurveKind::Scale;
+    let error = fixture
+        .validate(&mut Control::default())
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error,
+        AnimationRelationError {
+            clip: 0,
+            channel: 0,
+            kind: AnimationRelationErrorKind::CurveTargetKindMismatch {
+                curve_kind: AnimationCurveKind::Scale,
+                target_kind: AnimationCurveKind::Translation,
+            },
+        },
+    );
+    let clips = authored_clips(&fixture.storage);
+    let channels = authored_channels(&fixture.storage);
+    let curves = authored_curves(&fixture.storage);
+    assert!(matches!(
+        error.into_authoring(AnimationAuthoringBatch::new(
+            &clips,
+            &channels,
+            &curves,
+            &[]
+        )),
+        Some(AnimationAuthoringSemanticError::CurveTargetKindMismatch {
+            clip: 0,
+            channel: 0,
+            curve_kind: AnimationCurveKind::Scale,
+            target_kind: AnimationCurveKind::Translation,
+        }),
+    ));
+}
+
+#[test]
 fn duplicate_targets_retain_the_first_clip_local_channel_and_authored_target() {
     let mut fixture = fixture();
     // Earlier clips reuse the same target; only the two channels in clip 1 conflict.
     fixture.storage.channels[4].target = StoredAnimationTarget::NodeTranslation(StoredNodeIndex(1));
+    fixture.storage.channels[4].curve = fixture.storage.channels[3].curve;
     let error = fixture
         .validate(&mut Control::default())
         .unwrap()
@@ -637,8 +734,9 @@ fn duplicate_targets_retain_the_first_clip_local_channel_and_authored_target() {
     );
     let clips = authored_clips(&fixture.storage);
     let channels = authored_channels(&fixture.storage);
+    let curves = authored_curves(&fixture.storage);
     assert!(matches!(
-        error.into_authoring(AnimationAuthoringBatch::new(&clips, &channels)),
+        error.into_authoring(AnimationAuthoringBatch::new(&clips, &channels, &curves, &[])),
         Some(AnimationAuthoringSemanticError::DuplicateTarget {
             clip: 1,
             target: AnimationTargetAuthoring::NodeTranslation(node),
@@ -652,6 +750,7 @@ fn duplicate_targets_retain_the_first_clip_local_channel_and_authored_target() {
             .is_none()
     );
     fixture.storage.channels[4].target = StoredAnimationTarget::NodeScale(StoredNodeIndex(1));
+    fixture.storage.channels[4].curve = 4;
     assert_eq!(fixture.validate(&mut Control::default()), Ok(Ok(true)));
 }
 
@@ -668,27 +767,27 @@ fn instances_sharing_one_logical_mesh_have_distinct_morph_targets() {
         time_domain: AnimationTimeDomain::Seconds,
         channels: TableRange::new(0, 2),
     });
-    for instance in [0, 1] {
-        channel(
-            &mut fixture.storage,
-            instance + 1,
-            StoredAnimationTarget::MeshInstanceMorphWeights(StoredMeshInstanceIndex(instance)),
-            AnimationInterpolation::Linear,
-            &[0.0],
-            &[0.25, 0.75],
-            None,
-        );
-    }
-    assert_eq!(fixture.validate(&mut Control::default()), Ok(Ok(true)));
     channel(
         &mut fixture.storage,
-        7,
-        StoredAnimationTarget::MeshInstanceMorphWeights(StoredMeshInstanceIndex(1)),
-        AnimationInterpolation::Step,
+        1,
+        StoredAnimationTarget::MeshInstanceMorphWeights(StoredMeshInstanceIndex(0)),
+        AnimationInterpolation::Linear,
         &[0.0],
-        &[1.0, 0.0],
+        &[0.25, 0.75],
         None,
     );
+    let first = fixture.storage.channels[0];
+    let second = StoredAnimationChannel {
+        source_index: 2,
+        target: StoredAnimationTarget::MeshInstanceMorphWeights(StoredMeshInstanceIndex(1)),
+        ..first
+    };
+    fixture.storage.channels.push(second);
+    assert_eq!(fixture.validate(&mut Control::default()), Ok(Ok(true)));
+    fixture.storage.channels.push(StoredAnimationChannel {
+        source_index: 7,
+        ..second
+    });
     fixture.storage.clips[0].channels = TableRange::new(0, 3);
     assert_eq!(
         fixture.validate(&mut Control::default()).unwrap(),
@@ -756,7 +855,7 @@ fn control_interruption_and_unexecuted_actions_are_distinct_from_semantic_failur
 #[test]
 fn broken_private_ranges_and_synthetic_targets_remain_invariants() {
     let mut fixture = fixture();
-    fixture.storage.channels[0].values = TableRange::new(usize::MAX, 3);
+    fixture.storage.curves[0].values = TableRange::new(usize::MAX, 3);
     let error = fixture
         .validate(&mut Control::default())
         .unwrap()
@@ -767,7 +866,7 @@ fn broken_private_ranges_and_synthetic_targets_remain_invariants() {
             .into_authoring(AnimationAuthoringBatch::empty())
             .is_none()
     );
-    fixture.storage.channels[0].values = TableRange::new(0, 6);
+    fixture.storage.curves[0].values = TableRange::new(0, 6);
     fixture.storage.channels[0].target = StoredAnimationTarget::NodeTranslation(StoredNodeIndex(0));
     assert_eq!(
         fixture

@@ -1,3 +1,5 @@
+use crate::AnimationCurveKind;
+
 use std::sync::atomic::AtomicU64;
 
 use baozi_operation::{CancellationToken, StorePreparationFailureClass, StoreRuntimeError};
@@ -27,8 +29,8 @@ use crate::canonical_scene::store::construction::{SceneConstructionLimits, TestD
 use crate::canonical_scene::store::production::input::geometry::GeometryIndicesAuthoring;
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AnimationAuthoringFailure, AnimationAuthoringSemanticError,
-    AnimationChannelAuthoring, AnimationClipAuthoring, AnimationExtrapolation,
-    AnimationInterpolation, AnimationTargetAuthoring, AnimationTimeDomain,
+    AnimationChannelAuthoring, AnimationClipAuthoring, AnimationCurveAuthoring,
+    AnimationExtrapolation, AnimationInterpolation, AnimationTargetAuthoring, AnimationTimeDomain,
     AppearanceAuthoringBatch, AppearanceAuthoringFailure, AppearanceAuthoringSemanticError,
     AuthoringRange, DeformationAuthoringBatch, DeformationAuthoringFailure,
     DeformationAuthoringSemanticError, GeometryAttributeAuthoring,
@@ -904,17 +906,21 @@ fn encode_gltf_source(
     });
     encoder.list(animations.channels(), |encoder, channel| {
         let (target, reference) = encode_animation_target(channel.target());
+        let curve = animations.curves()[channel.curve() as usize];
         encoder.u8(target);
         encoder.u32(reference);
-        encoder.u8(encode_interpolation(channel.interpolation()));
+        encoder.u8(encode_interpolation(curve.interpolation()));
         encoder.u8(encode_extrapolation(channel.pre_extrapolation()));
         encoder.u8(encode_extrapolation(channel.post_extrapolation()));
-        encode_f64_slice(encoder, channel.times());
-        encode_f32_slice(encoder, channel.values());
-        encoder.presence(channel.in_tangents(), |encoder, tangents| {
+        encode_f64_slice(
+            encoder,
+            animations.time_tracks()[curve.time_track() as usize],
+        );
+        encode_f32_slice(encoder, curve.values());
+        encoder.presence(curve.in_tangents(), |encoder, tangents| {
             encode_f32_slice(encoder, tangents);
         });
-        encoder.presence(channel.out_tangents(), |encoder, tangents| {
+        encoder.presence(curve.out_tangents(), |encoder, tangents| {
             encode_f32_slice(encoder, tangents);
         });
     });
@@ -1413,44 +1419,64 @@ fn with_gltf_capability_input<R>(
         AnimationChannelAuthoring::new(
             5,
             AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
-            AnimationInterpolation::Linear,
+            0,
             AnimationExtrapolation::SourceDefault,
             AnimationExtrapolation::SourceDefault,
-            key_times,
-            &TRANSLATION_VALUES,
-            Presence::Absent,
-            Presence::Absent,
         ),
         AnimationChannelAuthoring::new(
             8,
             AnimationTargetAuthoring::NodeRotation(NodeLocalId::new(2)),
-            AnimationInterpolation::Step,
+            1,
             AnimationExtrapolation::SourceDefault,
             AnimationExtrapolation::SourceDefault,
-            key_times,
-            &ROTATION_VALUES,
-            Presence::Absent,
-            Presence::Absent,
         ),
         AnimationChannelAuthoring::new(
             13,
             AnimationTargetAuthoring::MeshInstanceMorphWeights(0),
+            2,
+            AnimationExtrapolation::SourceDefault,
+            AnimationExtrapolation::SourceDefault,
+        ),
+    ];
+    let animation_curves = [
+        AnimationCurveAuthoring::new(
+            0,
+            AnimationCurveKind::Translation,
+            AnimationInterpolation::Linear,
+            &TRANSLATION_VALUES,
+            Presence::Absent,
+            Presence::Absent,
+        ),
+        AnimationCurveAuthoring::new(
+            0,
+            AnimationCurveKind::Rotation,
+            AnimationInterpolation::Step,
+            &ROTATION_VALUES,
+            Presence::Absent,
+            Presence::Absent,
+        ),
+        AnimationCurveAuthoring::new(
+            0,
+            AnimationCurveKind::MorphWeights,
             AnimationInterpolation::CubicSpline,
-            AnimationExtrapolation::SourceDefault,
-            AnimationExtrapolation::SourceDefault,
-            key_times,
             &morph_animation_values,
             Presence::Present(&MORPH_TANGENTS),
             Presence::Present(&MORPH_TANGENTS),
         ),
     ];
+    let animation_time_tracks: [&[f64]; 1] = [key_times];
     let animation_clips = [AnimationClipAuthoring::new(
         3,
         1.0,
         AnimationTimeDomain::Seconds,
         AuthoringRange::new(0, 3),
     )];
-    let animations = AnimationAuthoringBatch::new(&animation_clips, &animation_channels);
+    let animations = AnimationAuthoringBatch::new(
+        &animation_clips,
+        &animation_channels,
+        &animation_curves,
+        &animation_time_tracks,
+    );
     let empty_source_images: &[GltfSourceImage<'_>] = &[];
 
     let (appearance, geometry, deformation, animations, selected_source_images) = match scope {

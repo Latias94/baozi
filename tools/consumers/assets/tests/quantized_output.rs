@@ -703,13 +703,13 @@ fn animated_parent_and_linear_morph_sample_leave_the_decode_leaf_authored() -> R
     drop(io);
     drop(document);
     assert_eq!(
-        asset.animations[0].channels[0].target,
+        asset.animations()[0].channels[0].target,
         ChannelTarget::Translation(0)
     );
     assert_eq!(asset.instances[0].node, 1);
     assert_eq!(asset.nodes[1].name.as_deref(), Some("decode-leaf"));
     assert_eq!(
-        asset.animations[0].channels[1].target,
+        asset.animations()[0].channels[1].target,
         ChannelTarget::MorphWeights(0)
     );
     let output = evaluate(

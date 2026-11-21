@@ -1,27 +1,21 @@
 //! Source-bound spatial conversion of retained animation curves.
 //!
-//! The source is an accepted Scene owner. Capacity and initialized bytes use
-//! the construction writer's seven-length helper over that exact source; numeric
-//! preflight visits each channel and each F32 scalar under control. A scalar action
-//! may recompute one bounded TRS tuple, never a whole curve or morph-weight tuple.
-//! The host admits both tables and all five pools before `materialize`.
-//!
-//! The complete Scene plan retains this source binding through checked materialization and
-//! publication; unchanged scalar bits share the original owner.
+//! The accepted source supplies capacity and initialized byte counts. Numeric preflight
+//! visits each unique curve and each F32 scalar under control. A scalar action may
+//! recompute one bounded TRS tuple. The host admits all tables and pools before writing.
+//! The complete Scene plan keeps this source binding through checked materialization and
+//! publication. Unchanged scalar bits share the original owner.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::SceneAnimationSamplePart;
-use crate::animation::AnimationInterpolation;
+use crate::animation::{AnimationCurveKind, AnimationInterpolation};
 use crate::math::Quat;
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
-use super::super::TableRange;
-use super::super::animation::build::animation_capacities;
-use super::super::animation::{AnimationStorage, StoredAnimationChannel, StoredAnimationTarget};
+use super::super::animation::{AnimationStorage, StoredAnimationCurve};
 use super::super::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_bytes,
-    backing_bytes, finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, append, append_bytes, push,
 };
 
 #[cfg(test)]
@@ -31,10 +25,10 @@ mod tests;
 pub(in crate::canonical_scene::store) enum AnimationSpacePlanError<E> {
     Control(E),
     Numeric {
-        /// Dense channel ordinal, independent of its authored source_index.
+        /// Flat ordinal of the curve's first channel binding.
         channel: usize,
         part: SceneAnimationSamplePart,
-        /// Zero-based key ordinal within this channel and stream.
+        /// Zero-based key ordinal within the curve and stream.
         key: usize,
         source: NumericConversionError,
     },
@@ -43,7 +37,6 @@ pub(in crate::canonical_scene::store) enum AnimationSpacePlanError<E> {
 }
 
 /// Fixed-size recipe borrowing the exact immutable source checked by preflight.
-/// No converted rows, scalar cache, or input-sized mapping are retained.
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct AnimationSpacePlan<'a> {
     source: &'a AnimationStorage,
@@ -52,32 +45,29 @@ pub(in crate::canonical_scene::store) struct AnimationSpacePlan<'a> {
 }
 
 impl<'a> AnimationSpacePlan<'a> {
-    /// Ordinary numeric failures precede retained admission. Successful preflight
-    /// costs one action per channel plus one per value/in/out scalar, allocating nothing.
+    /// Successful preflight costs one action per curve plus one per value/in/out scalar.
     pub(in crate::canonical_scene::store) fn try_new<C: TypedStorageBuildControl>(
         source: &'a AnimationStorage,
         conversion: SpaceConversion,
         control: &mut C,
     ) -> Result<Self, AnimationSpacePlanError<C::Error>> {
-        let shape = lengths(source);
-        animation_capacities(shape).map_err(AnimationSpacePlanError::Plan)?;
-        let mut cursors = [0; 4];
+        source.capacities().map_err(AnimationSpacePlanError::Plan)?;
         let mut changes_storage = false;
-        for (index, &channel) in source.channels.iter().enumerate() {
+        for &curve in &source.curves {
             let streams = control
-                .run_unit(|| channel_streams(source, channel, &mut cursors))
+                .run_unit(|| curve_streams(source, curve))
                 .map_err(AnimationSpacePlanError::Control)?
                 .ok_or(AnimationSpacePlanError::Invariant)?;
             for (part, values) in streams.parts() {
                 for scalar in 0..values.len() {
                     let changed = control
                         .run_unit(|| {
-                            convert_scalar(conversion, channel.target, part, values, scalar)
+                            convert_scalar(conversion, curve.kind, part, values, scalar)
                                 .map(|expected| expected.to_bits() != values[scalar].to_bits())
                         })
                         .map_err(AnimationSpacePlanError::Control)?
                         .map_err(|source| AnimationSpacePlanError::Numeric {
-                            channel: index,
+                            channel: curve.first_channel as usize,
                             part,
                             key: scalar / streams.width,
                             source,
@@ -86,9 +76,6 @@ impl<'a> AnimationSpacePlan<'a> {
                 }
             }
         }
-        if !complete(source, cursors) {
-            return Err(AnimationSpacePlanError::Invariant);
-        }
         Ok(Self {
             source,
             conversion,
@@ -96,18 +83,17 @@ impl<'a> AnimationSpacePlan<'a> {
         })
     }
 
-    /// Order: clips, channels, times, values, in tangents, out tangents, names.
     pub(in crate::canonical_scene::store) fn capacities(
         self,
-    ) -> Result<[CapacityPlan; 7], StorePlanError> {
-        animation_capacities(lengths(self.source))
+    ) -> Result<[CapacityPlan; 9], StorePlanError> {
+        self.source.capacities()
     }
 
     pub(in crate::canonical_scene::store) fn name_bytes(self) -> usize {
         self.source.names.len()
     }
 
-    /// Actual scalar-bit changes, including signed zeros, not just a nonidentity Q/s.
+    /// Actual scalar-bit changes, including signed zeros.
     pub(in crate::canonical_scene::store) const fn changes_storage(self) -> bool {
         self.changes_storage
     }
@@ -119,56 +105,51 @@ impl<'a> AnimationSpacePlan<'a> {
         let capacities = self
             .capacities()
             .map_err(|_| TypedStorageBuildError::Invariant)?;
-        let [clips, channels, times, values, input, output, names] = capacities;
-        let mut actual = AnimationStorage {
-            clips: allocate(clips)?,
-            channels: allocate(channels)?,
-            times: allocate(times)?,
-            values: allocate(values)?,
-            in_tangents: allocate(input)?,
-            out_tangents: allocate(output)?,
-            names: allocate(names)?,
-        };
-        for &clip in &self.source.clips {
-            push(&mut actual.clips, clips, clip, control)?;
-        }
+        let [
+            clips,
+            channels,
+            curves,
+            time_tracks,
+            times,
+            values,
+            input,
+            output,
+            names,
+        ] = capacities;
+        let mut actual = AnimationStorage::allocate(capacities)?;
+        append(&mut actual.clips, clips, &self.source.clips, control)?;
+        append(
+            &mut actual.channels,
+            channels,
+            &self.source.channels,
+            control,
+        )?;
+        append(
+            &mut actual.time_tracks,
+            time_tracks,
+            &self.source.time_tracks,
+            control,
+        )?;
         append(&mut actual.times, times, &self.source.times, control)?;
-        let mut cursors = [0; 4];
-        for &channel in &self.source.channels {
-            if actual.channels.len() >= channels.desired_capacity()
-                || actual.channels.len() == actual.channels.capacity()
-            {
-                return Err(TypedStorageBuildError::Invariant);
-            }
-            let streams = control
-                .run_unit(|| -> BuildResult<_, C::Error> {
-                    let streams = channel_streams(self.source, channel, &mut cursors)
-                        .ok_or(TypedStorageBuildError::Invariant)?;
-                    actual.channels.push(channel);
-                    Ok(streams)
-                })
-                .map_err(TypedStorageBuildError::Control)??;
+        for &curve in &self.source.curves {
+            let streams =
+                curve_streams(self.source, curve).ok_or(TypedStorageBuildError::Invariant)?;
+            push(&mut actual.curves, curves, curve, control)?;
+            // Construction packed each pool in curve order. Keep the original ranges.
             for ((part, source), (target, capacity)) in streams.parts().into_iter().zip([
                 (&mut actual.values, values),
                 (&mut actual.in_tangents, input),
                 (&mut actual.out_tangents, output),
             ]) {
                 for scalar in 0..source.len() {
-                    if target.len() >= capacity.desired_capacity()
-                        || target.len() == target.capacity()
-                    {
+                    if target.len() >= capacity.desired_capacity() {
                         return Err(TypedStorageBuildError::Invariant);
                     }
                     control
                         .run_unit(|| -> BuildResult<(), C::Error> {
-                            let value = convert_scalar(
-                                self.conversion,
-                                channel.target,
-                                part,
-                                source,
-                                scalar,
-                            )
-                            .map_err(|_| TypedStorageBuildError::Invariant)?;
+                            let value =
+                                convert_scalar(self.conversion, curve.kind, part, source, scalar)
+                                    .map_err(|_| TypedStorageBuildError::Invariant)?;
                             target.push(value);
                             Ok(())
                         })
@@ -177,43 +158,19 @@ impl<'a> AnimationSpacePlan<'a> {
             }
         }
         append_bytes(&mut actual.names, names, &self.source.names, control)?;
-        if !complete(self.source, cursors) {
-            return Err(TypedStorageBuildError::Invariant);
-        }
-        let bytes = backing_bytes([
-            finish(&actual.clips, clips)?,
-            finish(&actual.channels, channels)?,
-            finish(&actual.times, times)?,
-            finish(&actual.values, values)?,
-            finish(&actual.in_tangents, input)?,
-            finish(&actual.out_tangents, output)?,
-            finish(&actual.names, names)?,
-        ])?;
+        let bytes = actual.backing_bytes(capacities)?;
         Ok((actual, bytes))
     }
 }
 
-fn lengths(source: &AnimationStorage) -> [u64; 7] {
-    [
-        source.clips.len(),
-        source.channels.len(),
-        source.times.len(),
-        source.values.len(),
-        source.in_tangents.len(),
-        source.out_tangents.len(),
-        source.names.len(),
-    ]
-    .map(|length| length as u64)
-}
-
-struct ChannelStreams<'a> {
+struct CurveStreams<'a> {
     width: usize,
     values: &'a [f32],
     input: &'a [f32],
     output: &'a [f32],
 }
 
-impl<'a> ChannelStreams<'a> {
+impl<'a> CurveStreams<'a> {
     fn parts(&self) -> [(SceneAnimationSamplePart, &'a [f32]); 3] {
         [
             (SceneAnimationSamplePart::Values, self.values),
@@ -223,23 +180,17 @@ impl<'a> ChannelStreams<'a> {
     }
 }
 
-/// O(1) range/presence checks on an accepted channel; no sample/time scan.
-fn channel_streams<'a>(
-    source: &'a AnimationStorage,
-    channel: StoredAnimationChannel,
-    cursors: &mut [usize; 4],
-) -> Option<ChannelStreams<'a>> {
-    let width = usize::try_from(channel.value_width()?).ok()?;
-    consume(channel.times, &source.times, &mut cursors[0])?;
-    let values = consume(channel.values, &source.values, &mut cursors[1])?;
-    let (input, output) = match (
-        channel.interpolation,
-        channel.in_tangents,
-        channel.out_tangents,
-    ) {
+fn curve_streams(
+    source: &AnimationStorage,
+    curve: StoredAnimationCurve,
+) -> Option<CurveStreams<'_>> {
+    let time_track = source.time_tracks.get(curve.time_track as usize)?;
+    let width = curve.value_width(time_track.len())?;
+    let values = curve.values.get(&source.values)?;
+    let (input, output) = match (curve.interpolation, curve.in_tangents, curve.out_tangents) {
         (AnimationInterpolation::CubicSpline, Some(input), Some(output)) => {
-            let input = consume(input, &source.in_tangents, &mut cursors[2])?;
-            let output = consume(output, &source.out_tangents, &mut cursors[3])?;
+            let input = input.get(&source.in_tangents)?;
+            let output = output.get(&source.out_tangents)?;
             (input.len() == values.len() && output.len() == values.len()).then_some(())?;
             (input, output)
         }
@@ -248,7 +199,7 @@ fn channel_streams<'a>(
         }
         _ => return None,
     };
-    Some(ChannelStreams {
+    Some(CurveStreams {
         width,
         values,
         input,
@@ -256,44 +207,27 @@ fn channel_streams<'a>(
     })
 }
 
-fn consume<'a, T>(range: TableRange<T>, values: &'a [T], cursor: &mut usize) -> Option<&'a [T]> {
-    (range.start() == *cursor).then_some(())?;
-    let values = range.get(values)?;
-    *cursor = cursor.checked_add(values.len())?;
-    Some(values)
-}
-
-fn complete(source: &AnimationStorage, cursors: [usize; 4]) -> bool {
-    cursors
-        == [
-            source.times.len(),
-            source.values.len(),
-            source.in_tangents.len(),
-            source.out_tangents.len(),
-        ]
-}
-
 /// Every caller supplies a shape-checked stream and an in-bounds scalar ordinal.
-/// Morph width may be arbitrary: only this scalar is read for a morph channel.
+/// Morph width may be arbitrary: only this scalar is read for a morph curve.
 fn convert_scalar(
     conversion: SpaceConversion,
-    target: StoredAnimationTarget,
+    kind: AnimationCurveKind,
     part: SceneAnimationSamplePart,
     values: &[f32],
     scalar: usize,
 ) -> Result<f32, NumericConversionError> {
-    match target {
-        StoredAnimationTarget::NodeTranslation(_) | StoredAnimationTarget::NodeScale(_) => {
+    match kind {
+        AnimationCurveKind::Translation | AnimationCurveKind::Scale => {
             let start = scalar / 3 * 3;
             let tuple = [values[start], values[start + 1], values[start + 2]];
-            let converted = if matches!(target, StoredAnimationTarget::NodeTranslation(_)) {
+            let converted = if kind == AnimationCurveKind::Translation {
                 conversion.point(tuple)?
             } else {
                 conversion.scale(tuple)?
             };
             Ok(converted[scalar % 3])
         }
-        StoredAnimationTarget::NodeRotation(_) => {
+        AnimationCurveKind::Rotation => {
             let start = scalar / 4 * 4;
             // rotation() checks finiteness only and applies (det(Q)Q xyz, w).
             // It is the same linear map for xyzw samples and arbitrary Vec4
@@ -314,7 +248,7 @@ fn convert_scalar(
             }
             Ok([converted.x, converted.y, converted.z, converted.w][scalar % 4])
         }
-        StoredAnimationTarget::MeshInstanceMorphWeights(_) => {
+        AnimationCurveKind::MorphWeights => {
             let value = values[scalar];
             if value.is_finite() {
                 Ok(value)

@@ -1120,6 +1120,67 @@ pub(super) fn animation_validation_error(
         Source::UnownedChannels { unowned } => {
             SceneValidationError::UnownedChannels { unowned: *unowned }
         }
+        Source::ChannelCurveOutOfRange {
+            clip,
+            channel,
+            curve,
+            curve_count,
+        } => SceneValidationError::ChannelCurveOutOfRange {
+            clip: *clip,
+            channel: *channel,
+            curve: *curve,
+            curve_count: *curve_count,
+        },
+        Source::ChannelCurveOrder {
+            clip,
+            channel,
+            expected,
+            actual,
+        } => SceneValidationError::ChannelCurveOrder {
+            clip: *clip,
+            channel: *channel,
+            expected: *expected,
+            actual: *actual,
+        },
+        Source::UnownedCurves { unowned } => {
+            SceneValidationError::UnownedCurves { unowned: *unowned }
+        }
+        Source::CurveTimeTrackOutOfRange {
+            clip,
+            channel,
+            time_track,
+            time_track_count,
+        } => SceneValidationError::CurveTimeTrackOutOfRange {
+            clip: *clip,
+            channel: *channel,
+            time_track: *time_track,
+            time_track_count: *time_track_count,
+        },
+        Source::CurveTimeTrackOrder {
+            clip,
+            channel,
+            expected,
+            actual,
+        } => SceneValidationError::CurveTimeTrackOrder {
+            clip: *clip,
+            channel: *channel,
+            expected: *expected,
+            actual: *actual,
+        },
+        Source::UnownedTimeTracks { unowned } => {
+            SceneValidationError::UnownedTimeTracks { unowned: *unowned }
+        }
+        Source::CurveTargetKindMismatch {
+            clip,
+            channel,
+            curve_kind,
+            target_kind,
+        } => SceneValidationError::CurveTargetKindMismatch {
+            clip: *clip,
+            channel: *channel,
+            curve_kind: *curve_kind,
+            target_kind: *target_kind,
+        },
         Source::InvalidDuration { clip } => SceneValidationError::InvalidDuration { clip: *clip },
         Source::InvalidClipName { clip, source } => SceneValidationError::InvalidClipName {
             clip: *clip,

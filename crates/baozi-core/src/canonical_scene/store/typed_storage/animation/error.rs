@@ -4,6 +4,8 @@ use std::error::Error;
 
 use thiserror::Error;
 
+use crate::animation::AnimationCurveKind;
+
 use crate::canonical_scene::store::production::input::animation::AnimationTargetAuthoring;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +68,55 @@ pub(in crate::canonical_scene::store) enum AnimationAuthoringSemanticError {
     },
     #[error("flat animation channel table has {unowned} rows without exactly one clip owner")]
     UnownedChannels { unowned: usize },
+    #[error(
+        "animation clip {clip} channel {channel} references curve {curve}, but only {curve_count} curves exist"
+    )]
+    ChannelCurveOutOfRange {
+        clip: usize,
+        channel: usize,
+        curve: u32,
+        curve_count: usize,
+    },
+    #[error(
+        "animation clip {clip} channel {channel} first references curve {actual}; expected {expected}"
+    )]
+    ChannelCurveOrder {
+        clip: usize,
+        channel: usize,
+        expected: u32,
+        actual: u32,
+    },
+    #[error("animation curve table has {unowned} rows without a channel binding")]
+    UnownedCurves { unowned: usize },
+    #[error(
+        "animation clip {clip} channel {channel} references time track {time_track}, but only {time_track_count} time tracks exist"
+    )]
+    CurveTimeTrackOutOfRange {
+        clip: usize,
+        channel: usize,
+        time_track: u32,
+        time_track_count: usize,
+    },
+    #[error(
+        "animation clip {clip} channel {channel} first references time track {actual}; expected {expected}"
+    )]
+    CurveTimeTrackOrder {
+        clip: usize,
+        channel: usize,
+        expected: u32,
+        actual: u32,
+    },
+    #[error("animation time track table has {unowned} rows without a curve")]
+    UnownedTimeTracks { unowned: usize },
+    #[error(
+        "animation clip {clip} channel {channel} binds a {curve_kind:?} curve to a {target_kind:?} target"
+    )]
+    CurveTargetKindMismatch {
+        clip: usize,
+        channel: usize,
+        curve_kind: AnimationCurveKind,
+        target_kind: AnimationCurveKind,
+    },
     #[error("animation clip {clip} duration must be finite and non-negative")]
     InvalidDuration { clip: usize },
     #[error("animation clip {clip} has an invalid name: {source}")]

@@ -1,3 +1,5 @@
+use crate::AnimationCurveKind;
+
 use crate::SceneValidationLimits;
 use crate::appearance::{
     AlphaMode, ColorInterpretation, MaterialFactors, MaterialSemantics, ShadingModel,
@@ -16,12 +18,12 @@ use crate::canonical_scene::store::typed_storage::profile::{
 
 use super::super::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
-    AnimationExtrapolation, AnimationInterpolation, AnimationTargetAuthoring,
-    AppearanceAuthoringBatch, AppearanceConstruction, AuthoringRange, CameraLocalId,
-    DeformationAuthoringBatch, DeformationConstruction, GeometryAuthoringBatch, ImageAuthoring,
-    ImageLocalId, LightLocalId, MaterialAuthoring, MaterialBindingAuthoring, NodeAuthoringBatch,
-    NodeAuthoringNode, NodeLocalId, Presence, ProfileAuthoringBatch, ProfileOwnerCatalog,
-    ProfileOwnerCounts, SamplerAuthoring, SamplerLocalId, SceneAuthoringBatch,
+    AnimationCurveAuthoring, AnimationExtrapolation, AnimationInterpolation,
+    AnimationTargetAuthoring, AppearanceAuthoringBatch, AppearanceConstruction, AuthoringRange,
+    CameraLocalId, DeformationAuthoringBatch, DeformationConstruction, GeometryAuthoringBatch,
+    ImageAuthoring, ImageLocalId, LightLocalId, MaterialAuthoring, MaterialBindingAuthoring,
+    NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence, ProfileAuthoringBatch,
+    ProfileOwnerCatalog, ProfileOwnerCounts, SamplerAuthoring, SamplerLocalId, SceneAuthoringBatch,
     SceneInputEnvelopeError, SkinAuthoring, SpatialAuthoringBatch, SpatialConstruction,
     TextureAuthoring, TextureLocalId, animation_metrics, appearance_metrics, deformation_metrics,
     geometry_metrics, node_metrics, remaining_limits_after, spatial_metrics,
@@ -139,20 +141,25 @@ fn scene_envelope_does_not_inspect_invalid_nested_animation() {
     let channels = [AnimationChannelAuthoring::new(
         0,
         AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(99)),
+        0,
+        AnimationExtrapolation::SourceDefault,
+        AnimationExtrapolation::SourceDefault,
+    )];
+    let curves = [AnimationCurveAuthoring::new(
+        0,
+        AnimationCurveKind::Translation,
         AnimationInterpolation::CubicSpline,
-        AnimationExtrapolation::SourceDefault,
-        AnimationExtrapolation::SourceDefault,
-        &[],
         &[],
         Presence::Absent,
         Presence::Absent,
     )];
+    let time_tracks: [&[f64]; 1] = [&[]];
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let nodes = NodeAuthoringBatch::new(Presence::Absent, &[]);
     let appearance = AppearanceAuthoringBatch::empty();
     let geometry = GeometryAuthoringBatch::empty();
     let deformation = DeformationAuthoringBatch::empty();
-    let animations = AnimationAuthoringBatch::new(&[], &channels);
+    let animations = AnimationAuthoringBatch::new(&[], &channels, &curves, &time_tracks);
     let profile = profile_fixture(
         spatial,
         nodes,
@@ -290,16 +297,21 @@ fn large_typed_tables_validate_envelope_without_traversal_or_allocation() {
         AnimationChannelAuthoring::new(
             u32::MAX,
             AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(u32::MAX)),
-            AnimationInterpolation::CubicSpline,
+            0,
             AnimationExtrapolation::SourceDefault,
             AnimationExtrapolation::SourceDefault,
-            &times,
-            &values,
-            Presence::Absent,
-            Presence::Absent,
         );
         ROWS
     ];
+    let curves = [AnimationCurveAuthoring::new(
+        0,
+        AnimationCurveKind::Translation,
+        AnimationInterpolation::CubicSpline,
+        &values,
+        Presence::Absent,
+        Presence::Absent,
+    )];
+    let time_tracks: [&[f64]; 1] = [&times];
     let clips = vec![
         AnimationClipAuthoring::new(
             u32::MAX,
@@ -316,7 +328,7 @@ fn large_typed_tables_validate_envelope_without_traversal_or_allocation() {
         AppearanceAuthoringBatch::new(&images, &samplers, &textures, &bindings, &materials),
         GeometryAuthoringBatch::empty(),
         DeformationAuthoringBatch::empty(),
-        AnimationAuthoringBatch::new(&clips, &channels),
+        AnimationAuthoringBatch::new(&clips, &channels, &curves, &time_tracks),
         ProfileAuthoringBatch::new(&[], &[], MetadataAuthoringBatch::empty()),
     );
     let entities = (8 * ROWS + 1) as u64;
@@ -381,21 +393,26 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let channels = [AnimationChannelAuthoring::new(
         0,
         AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+        0,
+        AnimationExtrapolation::SourceDefault,
+        AnimationExtrapolation::SourceDefault,
+    )];
+    let curves = [AnimationCurveAuthoring::new(
+        0,
+        AnimationCurveKind::Translation,
         AnimationInterpolation::Linear,
-        AnimationExtrapolation::SourceDefault,
-        AnimationExtrapolation::SourceDefault,
-        &times,
         &values,
         Presence::Absent,
         Presence::Absent,
     )];
+    let time_tracks: [&[f64]; 1] = [&times];
     let clips = [AnimationClipAuthoring::new(
         0,
         1.0,
         AnimationTimeDomain::Seconds,
         AuthoringRange::new(0, 1),
     )];
-    let animation_input = AnimationAuthoringBatch::new(&clips, &channels);
+    let animation_input = AnimationAuthoringBatch::new(&clips, &channels, &curves, &time_tracks);
     let profile = profile_fixture(
         spatial_input,
         node_input,

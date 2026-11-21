@@ -11,9 +11,9 @@ use baozi::{
     },
 };
 use baozi_asset_consumer::{
-    ApplicationAsset, Channel, ChannelTarget, Clip, DrawBuffer, EvaluatedAsset, EvaluationError,
-    EvaluationLimits, EvaluationRequest, FramePolicy, Influences, Instance, MorphStream, Node,
-    Result, SampleTime, Skin, Vertex, evaluate,
+    AnimationCurve, AnimationTimeTrack, ApplicationAsset, Channel, ChannelTarget, Clip, DrawBuffer,
+    EvaluatedAsset, EvaluationError, EvaluationLimits, EvaluationRequest, FramePolicy, Influences,
+    Instance, MorphStream, Node, Result, SampleTime, Skin, Vertex, evaluate,
 };
 use serde_json::{Value, json};
 
@@ -104,32 +104,97 @@ fn edit_draw(asset: &mut ApplicationAsset, edit: impl FnOnce(&mut DrawBuffer)) {
     asset.replace_draws(draws).unwrap();
 }
 
-fn channel(target: ChannelTarget, interpolation: Interpolation, values: &[f32]) -> Channel {
+fn curve_binding(
+    target: ChannelTarget,
+    interpolation: Interpolation,
+    values: &[f32],
+    [incoming, outgoing]: [Option<Vec<f32>>; 2],
+) -> (Channel, AnimationCurve) {
     let width = match target {
         ChannelTarget::Rotation(_) => 4,
         ChannelTarget::MorphWeights(_) => 1,
         _ => 3,
     };
-    Channel {
+    let binding = Channel {
         target,
-        interpolation,
+        curve: 0,
         pre_extrapolation: Extrapolation::Constant,
         post_extrapolation: Extrapolation::Constant,
+    };
+    let curve = AnimationCurve::try_new(
+        target.kind(),
+        0,
+        interpolation,
         width,
-        times: vec![0.0, 2.0],
-        values: values.to_vec(),
-        in_tangents: None,
-        out_tangents: None,
-    }
+        values.to_vec(),
+        incoming,
+        outgoing,
+    )
+    .unwrap();
+    (binding, curve)
 }
 
-fn set_channel(asset: &mut ApplicationAsset, channel: Channel) {
-    asset.animations = vec![Clip {
+fn channel(
+    target: ChannelTarget,
+    interpolation: Interpolation,
+    values: &[f32],
+) -> (Channel, AnimationCurve) {
+    curve_binding(target, interpolation, values, [None, None])
+}
+
+fn cubic_channel(
+    target: ChannelTarget,
+    values: &[f32],
+    derivatives: [Vec<f32>; 2],
+) -> (Channel, AnimationCurve) {
+    curve_binding(
+        target,
+        Interpolation::CubicSpline,
+        values,
+        derivatives.map(Some),
+    )
+}
+
+fn set_channels(
+    asset: &mut ApplicationAsset,
+    times: Vec<f64>,
+    bindings: impl IntoIterator<Item = (Channel, AnimationCurve)>,
+) -> std::result::Result<(), EvaluationError> {
+    let (channels, curves) = bindings
+        .into_iter()
+        .enumerate()
+        .map(|(index, (mut channel, curve))| {
+            channel.curve = index;
+            (channel, curve)
+        })
+        .unzip();
+    let clip = Clip {
         name: None,
         duration: 2.0,
         time_domain: AnimationTimeDomain::Seconds,
-        channels: vec![channel],
-    }];
+        channels,
+    };
+    asset.replace_animations(
+        vec![AnimationTimeTrack::try_new(times)?],
+        curves,
+        vec![clip],
+    )
+}
+
+fn set_channel(
+    asset: &mut ApplicationAsset,
+    binding: (Channel, AnimationCurve),
+) -> std::result::Result<(), EvaluationError> {
+    set_channels(asset, vec![0.0, 2.0], [binding])
+}
+
+fn edit_clip(
+    asset: &mut ApplicationAsset,
+    edit: impl FnOnce(&mut Clip),
+) -> std::result::Result<(), EvaluationError> {
+    let mut clips = asset.animations().to_vec();
+    edit(&mut clips[0]);
+    asset.replace_animation_clips(clips)
 }
 
 fn position_request() -> EvaluationRequest<'static> {
@@ -268,7 +333,7 @@ fn step_linear_and_cubic_translation_use_independent_interval_vectors() -> Resul
             Interpolation::Step,
             &[1.0, 0.0, 0.0, 5.0, 0.0, 0.0],
         ),
-    );
+    )?;
     near(at(&asset, 1.0)?.local_transforms[0][3][0], 1.0);
     near(at(&asset, 2.0)?.local_transforms[0][3][0], 5.0);
     set_channel(
@@ -278,16 +343,16 @@ fn step_linear_and_cubic_translation_use_independent_interval_vectors() -> Resul
             Interpolation::Linear,
             &[0.0, 0.0, 0.0, 4.0, 0.0, 0.0],
         ),
-    );
+    )?;
     near(at(&asset, 1.0)?.local_transforms[0][3][0], 2.0);
-    let mut cubic = channel(
-        ChannelTarget::Translation(0),
-        Interpolation::CubicSpline,
-        &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0],
-    );
-    cubic.in_tangents = Some(vec![0.0; 6]);
-    cubic.out_tangents = Some(vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-    set_channel(&mut asset, cubic);
+    set_channel(
+        &mut asset,
+        cubic_channel(
+            ChannelTarget::Translation(0),
+            &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+            [vec![0.0; 6], vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+        ),
+    )?;
     near(at(&asset, 1.0)?.local_transforms[0][3][0], 1.5);
     Ok(())
 }
@@ -301,20 +366,26 @@ fn scale_and_morph_curves_cover_each_interpolation_without_clamping() -> Result<
         (Interpolation::Linear, 1.0),
         (Interpolation::CubicSpline, 1.5),
     ] {
-        let mut scale = channel(
-            ChannelTarget::Scale(0),
-            interpolation,
-            &[0.0, 1.0, 1.0, 2.0, 1.0, 1.0],
-        );
-        let mut morph = channel(ChannelTarget::MorphWeights(0), interpolation, &[0.0, 2.0]);
-        if interpolation == Interpolation::CubicSpline {
-            scale.in_tangents = Some(vec![0.0; 6]);
-            scale.out_tangents = Some(vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-            morph.in_tangents = Some(vec![0.0; 2]);
-            morph.out_tangents = Some(vec![2.0, 0.0]);
-        }
-        set_channel(&mut asset, scale);
-        asset.animations[0].channels.push(morph);
+        let scale = ChannelTarget::Scale(0);
+        let morph = ChannelTarget::MorphWeights(0);
+        let scales = [0.0, 1.0, 1.0, 2.0, 1.0, 1.0];
+        let weights = [0.0, 2.0];
+        let bindings = if interpolation == Interpolation::CubicSpline {
+            [
+                cubic_channel(
+                    scale,
+                    &scales,
+                    [vec![0.0; 6], vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+                ),
+                cubic_channel(morph, &weights, [vec![0.0; 2], vec![2.0, 0.0]]),
+            ]
+        } else {
+            [
+                channel(scale, interpolation, &scales),
+                channel(morph, interpolation, &weights),
+            ]
+        };
+        set_channels(&mut asset, vec![0.0, 2.0], bindings)?;
         let sampled = at(&asset, 1.0)?;
         near(sampled.local_transforms[0][0][0], expected);
         near(sampled.morph_weights[0][0], expected);
@@ -339,9 +410,9 @@ fn linear_rotations_slerp_along_the_shortest_arc_without_rewriting_keys() -> Res
                 Interpolation::Linear,
                 &[0.0, 0.0, 0.0, 0.993, 0.0, 0.0, half, half],
             ),
-        );
-        let bits: Vec<_> = asset.animations[0].channels[0]
-            .values
+        )?;
+        let bits: Vec<_> = asset.animation_curves()[0]
+            .values()
             .iter()
             .map(|v| v.to_bits())
             .collect();
@@ -363,8 +434,8 @@ fn linear_rotations_slerp_along_the_shortest_arc_without_rewriting_keys() -> Res
             ],
         );
         assert_eq!(
-            asset.animations[0].channels[0]
-                .values
+            asset.animation_curves()[0]
+                .values()
                 .iter()
                 .map(|v| v.to_bits())
                 .collect::<Vec<_>>(),
@@ -378,7 +449,7 @@ fn linear_rotations_slerp_along_the_shortest_arc_without_rewriting_keys() -> Res
             Interpolation::Linear,
             &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.0],
         ),
-    );
+    )?;
     point(
         at(&asset, 1.0)?.draws[0].world_positions[0],
         [1.0, 0.0, 0.0],
@@ -389,40 +460,44 @@ fn linear_rotations_slerp_along_the_shortest_arc_without_rewriting_keys() -> Res
 #[test]
 fn cubic_rotations_normalize_only_the_result_and_preserve_key_signs() -> Result<()> {
     let mut asset = asset();
-    let mut cubic = channel(
-        ChannelTarget::Rotation(0),
-        Interpolation::CubicSpline,
-        &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0],
-    );
-    cubic.in_tangents = Some(vec![0.0; 8]);
-    cubic.out_tangents = Some(vec![0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-    set_channel(&mut asset, cubic);
+    let target = ChannelTarget::Rotation(0);
+    let mut values = [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0];
+    set_channel(
+        &mut asset,
+        cubic_channel(
+            target,
+            &values,
+            [vec![0.0; 8], vec![0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+        ),
+    )?;
     // dt=2 and h10=1/8 give raw q=(0,0,1/2,2), mapping X to (15/17,8/17,0).
     // Normalizing either authored keys or the derivative would give a different point.
     point(
         at(&asset, 1.0)?.draws[0].world_positions[0],
         [15.0 / 17.0, 8.0 / 17.0, 0.0],
     );
-    assert_eq!(
-        asset.animations[0].channels[0]
-            .out_tangents
-            .as_ref()
-            .unwrap()[2],
-        2.0
-    );
-    asset.animations[0].channels[0].out_tangents =
-        Some(vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-    asset.animations[0].channels[0].in_tangents =
-        Some(vec![0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+    assert_eq!(asset.animation_curves()[0].out_tangents().unwrap()[2], 2.0);
+    set_channel(
+        &mut asset,
+        cubic_channel(
+            target,
+            &values,
+            [
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+                vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ],
+        ),
+    )?;
     point(
         at(&asset, 1.0)?.draws[0].world_positions[0],
         [8.0 / 9.0, -1.0 / 9.0, 4.0 / 9.0],
     );
-    let cubic = &mut asset.animations[0].channels[0];
-    assert_eq!(cubic.values, [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0]);
-    cubic.values[7] = -2.0;
-    cubic.in_tangents = Some(vec![0.0; 8]);
-    cubic.out_tangents = Some(vec![0.0; 8]);
+    assert_eq!(asset.animation_curves()[0].values(), values);
+    values[7] = -2.0;
+    set_channel(
+        &mut asset,
+        cubic_channel(target, &values, [vec![0.0; 8], vec![0.0; 8]]),
+    )?;
     assert!(matches!(
         evaluate(
             &asset,
@@ -439,13 +514,15 @@ fn cubic_rotations_normalize_only_the_result_and_preserve_key_signs() -> Result<
 fn one_key_and_step_rotations_remain_defined_at_endpoints() -> Result<()> {
     let mut asset = asset();
     for interpolation in [Interpolation::Step, Interpolation::Linear] {
-        let mut single = channel(
-            ChannelTarget::Rotation(0),
-            interpolation,
-            &[0.0, 0.0, 1.0, 0.0],
-        );
-        single.times = vec![10.0];
-        set_channel(&mut asset, single);
+        set_channels(
+            &mut asset,
+            vec![10.0],
+            [channel(
+                ChannelTarget::Rotation(0),
+                interpolation,
+                &[0.0, 0.0, 1.0, 0.0],
+            )],
+        )?;
         for time in [-1.0, 10.0, 20.0] {
             point(
                 at(&asset, time)?.draws[0].world_positions[0],
@@ -460,7 +537,7 @@ fn one_key_and_step_rotations_remain_defined_at_endpoints() -> Result<()> {
             Interpolation::Step,
             &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0],
         ),
-    );
+    )?;
     point(
         at(&asset, 1.0)?.draws[0].world_positions[0],
         [1.0, 0.0, 0.0],
@@ -515,15 +592,15 @@ fn static_default_and_key_rotations_share_effective_geometry_without_rewriting_s
             near(actual, expected);
         }
         asset.nodes[0].transform = transform;
-        asset.animations.clear();
+        asset.replace_animation_clips(Vec::new())?;
         let unanimated = evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?;
         point(unanimated.draws[0].world_positions[0], [0.0, 1.0, 0.0]);
-        asset.animations.push(Clip {
+        asset.replace_animation_clips(vec![Clip {
             name: None,
             duration: 2.0,
             time_domain: AnimationTimeDomain::Seconds,
             channels: Vec::new(),
-        });
+        }])?;
         point(
             at(&asset, 1.0)?.draws[0].world_positions[0],
             [0.0, 1.0, 0.0],
@@ -532,19 +609,23 @@ fn static_default_and_key_rotations_share_effective_geometry_without_rewriting_s
             (ChannelTarget::Translation(0), [0.0; 6]),
             (ChannelTarget::Scale(0), [1.0; 6]),
         ] {
-            set_channel(&mut asset, channel(target, Interpolation::Linear, &values));
+            set_channel(&mut asset, channel(target, Interpolation::Linear, &values))?;
             point(
                 at(&asset, 1.0)?.draws[0].world_positions[0],
                 [0.0, 1.0, 0.0],
             );
         }
         for interpolation in [Interpolation::Step, Interpolation::Linear] {
-            let mut single = channel(ChannelTarget::Rotation(0), interpolation, &key);
-            single.times = vec![10.0];
-            set_channel(&mut asset, single);
+            set_channels(
+                &mut asset,
+                vec![10.0],
+                [channel(ChannelTarget::Rotation(0), interpolation, &key)],
+            )?;
             for mode in [Extrapolation::Constant, Extrapolation::SourceDefault] {
-                asset.animations[0].channels[0].pre_extrapolation = mode;
-                asset.animations[0].channels[0].post_extrapolation = mode;
+                edit_clip(&mut asset, |clip| {
+                    clip.channels[0].pre_extrapolation = mode;
+                    clip.channels[0].post_extrapolation = mode;
+                })?;
                 for time in [0.0, 10.0, 20.0] {
                     let sampled = at(&asset, time)?;
                     point(sampled.draws[0].world_positions[0], [0.0, 1.0, 0.0]);
@@ -558,8 +639,8 @@ fn static_default_and_key_rotations_share_effective_geometry_without_rewriting_s
                 }
             }
             assert_eq!(
-                asset.animations[0].channels[0]
-                    .values
+                asset.animation_curves()[0]
+                    .values()
                     .iter()
                     .map(|v| v.to_bits())
                     .collect::<Vec<_>>(),
@@ -570,7 +651,7 @@ fn static_default_and_key_rotations_share_effective_geometry_without_rewriting_s
         set_channel(
             &mut asset,
             channel(ChannelTarget::Rotation(0), Interpolation::Step, &repeated),
-        );
+        )?;
         point(
             at(&asset, 1.0)?.draws[0].world_positions[0],
             [0.0, 1.0, 0.0],
@@ -633,7 +714,7 @@ fn scaled_hierarchy_preserves_exact_zero_in_base_bounds_and_detached_rotation() 
     set_channel(
         &mut asset,
         channel(ChannelTarget::Rotation(node), Interpolation::Step, &keys),
-    );
+    )?;
     for time in [0.0, 1.0, 2.0] {
         assert_eq!(&at(&asset, time)?.draws[0].world_positions, positions);
     }
@@ -676,34 +757,35 @@ fn public_core_authored_rotations_accept_nonunit_and_subnormal_amplitudes() -> R
 #[test]
 fn constant_and_source_default_are_distinct_on_both_sides() -> Result<()> {
     let mut asset = asset();
-    let mut translated = channel(
-        ChannelTarget::Translation(0),
-        Interpolation::Linear,
-        &[7.0, 0.0, 0.0, 9.0, 0.0, 0.0],
-    );
-    translated.times = vec![10.0, 12.0];
-    set_channel(&mut asset, translated);
+    set_channels(
+        &mut asset,
+        vec![10.0, 12.0],
+        [channel(
+            ChannelTarget::Translation(0),
+            Interpolation::Linear,
+            &[7.0, 0.0, 0.0, 9.0, 0.0, 0.0],
+        )],
+    )?;
     near(at(&asset, 0.0)?.local_transforms[0][3][0], 7.0);
     near(at(&asset, 13.0)?.local_transforms[0][3][0], 9.0);
-    asset.animations[0].channels[0].pre_extrapolation = Extrapolation::SourceDefault;
-    asset.animations[0].channels[0].post_extrapolation = Extrapolation::SourceDefault;
+    edit_clip(&mut asset, |clip| {
+        clip.channels[0].pre_extrapolation = Extrapolation::SourceDefault;
+        clip.channels[0].post_extrapolation = Extrapolation::SourceDefault;
+    })?;
     near(at(&asset, 11.0)?.local_transforms[0][3][0], 8.0);
     near(at(&asset, 0.0)?.local_transforms[0][3][0], 0.0);
     near(at(&asset, 13.0)?.local_transforms[0][3][0], 0.0);
     near(at(&asset, 10.0)?.local_transforms[0][3][0], 7.0);
     for mode in [Extrapolation::Linear, Extrapolation::Repeat] {
         for before in [false, true] {
-            let c = &mut asset.animations[0].channels[0];
-            c.pre_extrapolation = if before {
-                mode
-            } else {
-                Extrapolation::Constant
-            };
-            c.post_extrapolation = if before {
-                Extrapolation::Constant
-            } else {
-                mode
-            };
+            edit_clip(&mut asset, |clip| {
+                let binding = &mut clip.channels[0];
+                (binding.pre_extrapolation, binding.post_extrapolation) = if before {
+                    (mode, Extrapolation::Constant)
+                } else {
+                    (Extrapolation::Constant, mode)
+                };
+            })?;
             assert!(
                 matches!(evaluate(&asset, Some(0), SampleTime::Declared(11.0), position_request()),
                 Err(EvaluationError::UnsupportedExtrapolation { channel: 0, mode: actual }) if actual == mode)
@@ -716,27 +798,33 @@ fn constant_and_source_default_are_distinct_on_both_sides() -> Result<()> {
 #[test]
 fn f64_time_and_explicit_rates_preserve_declared_domain_derivatives() -> Result<()> {
     let mut asset = asset();
-    let mut translated = channel(
-        ChannelTarget::Translation(0),
-        Interpolation::Linear,
-        &[0.0, 0.0, 0.0, 4.0, 0.0, 0.0],
-    );
-    translated.times = vec![1_000_000_000.0, 1_000_000_000.125];
-    set_channel(&mut asset, translated);
+    let target = ChannelTarget::Translation(0);
+    set_channels(
+        &mut asset,
+        vec![1_000_000_000.0, 1_000_000_000.125],
+        [channel(
+            target,
+            Interpolation::Linear,
+            &[0.0, 0.0, 0.0, 4.0, 0.0, 0.0],
+        )],
+    )?;
     near(
         at(&asset, 1_000_000_000.062_5)?.local_transforms[0][3][0],
         2.0,
     );
-    asset.animations[0].channels[0].times = vec![0.0, 2.0];
-    asset.animations[0].channels[0].interpolation = Interpolation::CubicSpline;
-    asset.animations[0].channels[0].values[3] = 2.0;
-    asset.animations[0].channels[0].in_tangents = Some(vec![0.0; 6]);
-    asset.animations[0].channels[0].out_tangents = Some(vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    set_channel(
+        &mut asset,
+        cubic_channel(
+            target,
+            &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+            [vec![0.0; 6], vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+        ),
+    )?;
     for (domain, rate) in [
         (AnimationTimeDomain::Frames { rate: 24.0 }, 24.0),
         (AnimationTimeDomain::Ticks { rate: Some(48.0) }, 48.0),
     ] {
-        asset.animations[0].time_domain = domain;
+        edit_clip(&mut asset, |clip| clip.time_domain = domain)?;
         near(
             evaluate(
                 &asset,
@@ -748,7 +836,9 @@ fn f64_time_and_explicit_rates_preserve_declared_domain_derivatives() -> Result<
             1.5,
         );
     }
-    asset.animations[0].time_domain = AnimationTimeDomain::Ticks { rate: None };
+    edit_clip(&mut asset, |clip| {
+        clip.time_domain = AnimationTimeDomain::Ticks { rate: None };
+    })?;
     near(at(&asset, 1.0)?.local_transforms[0][3][0], 1.5);
     assert!(matches!(
         evaluate(
@@ -760,17 +850,17 @@ fn f64_time_and_explicit_rates_preserve_declared_domain_derivatives() -> Result<
         Err(EvaluationError::UnknownTimeRate)
     ));
     for rate in [0.0, -1.0, f64::INFINITY, f64::NAN] {
-        asset.animations[0].time_domain = AnimationTimeDomain::Frames { rate };
         assert!(matches!(
-            evaluate(
-                &asset,
-                Some(0),
-                SampleTime::Seconds(1.0),
-                position_request()
-            ),
+            edit_clip(&mut asset, |clip| {
+                clip.time_domain = AnimationTimeDomain::Frames { rate };
+            }),
             Err(EvaluationError::InvalidTimeRate)
         ));
     }
+    assert_eq!(
+        asset.animations()[0].time_domain,
+        AnimationTimeDomain::Ticks { rate: None }
+    );
     for time in [f64::NAN, f64::INFINITY] {
         assert!(matches!(
             evaluate(&asset, None, SampleTime::Declared(time), position_request()),
@@ -802,17 +892,34 @@ fn morph_precedence_is_per_instance_and_source_default_is_immutable() -> Result<
             Interpolation::Linear,
             &[0.0, 1.0],
         ),
-    );
-    asset.animations[0].channels[0].pre_extrapolation = Extrapolation::SourceDefault;
-    asset.animations[0].channels[0].post_extrapolation = Extrapolation::SourceDefault;
+    )?;
+    edit_clip(&mut asset, |clip| {
+        clip.channels[0].pre_extrapolation = Extrapolation::SourceDefault;
+        clip.channels[0].post_extrapolation = Extrapolation::SourceDefault;
+    })?;
     let sampled = at(&asset, 1.0)?;
     assert_eq!(sampled.morph_weights, [vec![0.25], vec![0.5]]);
     point(sampled.draws[0].positions[0], [1.5, 0.0, 0.0]);
     point(sampled.draws[1].positions[0], [2.0, 0.0, 0.0]);
     assert_eq!(at(&asset, -1.0)?.morph_weights, [vec![0.25], vec![0.75]]);
     assert_eq!(at(&asset, 3.0)?.morph_weights, [vec![0.25], vec![0.75]]);
-    asset.animations[0].channels[0].target = ChannelTarget::MorphWeights(0);
+    edit_clip(&mut asset, |clip| {
+        clip.channels[0].target = ChannelTarget::MorphWeights(0);
+    })?;
     assert_eq!(at(&asset, -1.0)?.morph_weights, [vec![0.25], vec![0.75]]);
+    edit_clip(&mut asset, |clip| {
+        clip.channels.push(Channel {
+            target: ChannelTarget::MorphWeights(1),
+            pre_extrapolation: Extrapolation::Constant,
+            ..clip.channels[0]
+        });
+    })?;
+    let mut sample_request = position_request();
+    sample_request.limits.max_scratch_bytes = base.accounting.scratch_bytes;
+    let shared = evaluate(&asset, Some(0), SampleTime::Declared(1.0), sample_request)?;
+    assert_eq!(shared.morph_weights, [vec![0.5], vec![0.5]]);
+    assert_eq!(at(&asset, -1.0)?.morph_weights, [vec![0.25], vec![0.0]]);
+    assert_eq!(at(&asset, 3.0)?.morph_weights, [vec![0.25], vec![0.75]]);
     assert_eq!(asset.mesh_morph_weights, [vec![0.25]]);
     assert_eq!(
         asset.instances[1].morph_weights.as_deref(),
@@ -820,6 +927,15 @@ fn morph_precedence_is_per_instance_and_source_default_is_immutable() -> Result<
     );
     asset.mesh_morph_weights[0] = vec![1.5, -0.5];
     asset.instances[1].morph_weights = None;
+    assert!(matches!(
+        evaluate(
+            &asset,
+            Some(0),
+            SampleTime::Declared(1.0),
+            position_request()
+        ),
+        Err(EvaluationError::InvalidChannel { channel: 0, .. })
+    ));
     edit_draw(&mut asset, |draw| {
         draw.morphs.push(MorphStream {
             target: 1,
@@ -867,14 +983,18 @@ fn world_composition_respects_parent_order_and_nonuniform_trs() -> Result<()> {
             [1][0],
         2.0
     );
-    set_channel(
-        &mut asset,
-        channel(
-            ChannelTarget::Translation(0),
-            Interpolation::Linear,
-            &[0.0; 6],
-        ),
+    let translated = channel(
+        ChannelTarget::Translation(0),
+        Interpolation::Linear,
+        &[0.0; 6],
     );
+    assert!(matches!(
+        set_channel(&mut asset, translated.clone()),
+        Err(EvaluationError::MatrixAuthoredAnimation { node: 0 })
+    ));
+    asset.nodes[0].transform = translation(0.0);
+    set_channel(&mut asset, translated)?;
+    asset.nodes[0].transform = AuthoredTransform::try_matrix(shear)?;
     assert!(matches!(
         evaluate(
             &asset,
@@ -1174,24 +1294,46 @@ fn hierarchical_uniform_scales_remain_invertible_beyond_f32_range() -> Result<()
 #[test]
 fn malformed_owned_tables_fail_without_partial_output_or_panics() -> Result<()> {
     let mut asset = asset();
+    let target = ChannelTarget::Translation(0);
     set_channel(
         &mut asset,
         channel(
-            ChannelTarget::Translation(0),
+            target,
             Interpolation::Linear,
-            &[0.0; 6],
+            &[1.0, 0.0, 0.0, 3.0, 0.0, 0.0],
         ),
+    )?;
+    assert!(AnimationTimeTrack::try_new(vec![0.0, 0.0]).is_err());
+    assert!(AnimationTimeTrack::try_new(vec![0.0, f64::INFINITY]).is_err());
+    assert!(
+        AnimationCurve::try_new(
+            target.kind(),
+            0,
+            Interpolation::CubicSpline,
+            3,
+            vec![0.0; 6],
+            Some(vec![f32::NAN; 6]),
+            Some(vec![0.0; 6]),
+        )
+        .is_err()
     );
-    asset.animations[0].channels[0].times[1] = 0.0;
+    let curves = asset.animation_curves().to_vec();
+    let clips = asset.animations().to_vec();
     assert!(matches!(
-        evaluate(
-            &asset,
-            Some(0),
-            SampleTime::Declared(1.0),
-            position_request()
-        ),
-        Err(EvaluationError::InvalidChannel { .. })
+        asset.replace_animations(vec![AnimationTimeTrack::try_new(vec![0.0])?], curves, clips),
+        Err(EvaluationError::InvalidAsset(_))
     ));
+    assert!(matches!(
+        edit_clip(&mut asset, |clip| {
+            clip.channels[0].target = ChannelTarget::Scale(0);
+        }),
+        Err(EvaluationError::InvalidChannel { channel: 0, .. })
+    ));
+    assert!(matches!(
+        edit_clip(&mut asset, |clip| clip.channels.push(clip.channels[0])),
+        Err(EvaluationError::InvalidChannel { channel: 1, .. })
+    ));
+    near(at(&asset, 1.0)?.local_transforms[0][3][0], 2.0);
     asset.nodes[0].children.push(0);
     assert!(matches!(
         evaluate(&asset, None, SampleTime::Declared(0.0), position_request()),
@@ -1382,10 +1524,10 @@ fn public_import_copy_drop_preserves_animation_skin_and_weight_contracts() -> Re
     assert_eq!(source.skins[0].matrix_spaces, SkinMatrixSpaces::canonical());
     assert_eq!(source.skins[0].inverse_binds[1], bind_translation(-2.0));
     assert_eq!(
-        source.animations[0].time_domain,
+        source.animations()[0].time_domain,
         AnimationTimeDomain::Seconds
     );
-    for clip in &source.animations {
+    for clip in source.animations() {
         for channel in &clip.channels {
             assert_eq!(channel.pre_extrapolation, Extrapolation::Constant);
             assert_eq!(channel.post_extrapolation, Extrapolation::Constant);
@@ -1460,12 +1602,17 @@ fn reflected_centimeter_conversion_commutes_with_evaluation() -> Result<()> {
     let (source, converted) = copied_pair()?;
     // H = diag(100,100,-100,1). Source and converted owned copies are evaluated after
     // all Scenes, import evidence, importer and sidecar IO have been destroyed.
-    let derivative = converted.animations[0]
+    let rotation = converted.animations()[0]
         .channels
         .iter()
         .find(|channel| matches!(channel.target, ChannelTarget::Rotation(_)))
         .unwrap();
-    assert_eq!(derivative.out_tangents.as_ref().unwrap()[0], -2.0);
+    assert_eq!(
+        converted.animation_curves()[rotation.curve]
+            .out_tangents()
+            .unwrap()[0],
+        -2.0
+    );
     for time in [-1.0, 0.0, 0.25, 1.0, 1.75, 2.0, 3.0] {
         let original = evaluate(
             &source,

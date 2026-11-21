@@ -115,6 +115,10 @@ fn shared_mesh_channels_target_distinct_instances_in_source_channel_order() -> T
     assert_eq!(clip.name(), Some("Weights"));
     assert_eq!(clip.duration(), 1.0);
     assert_eq!(clip.channel_count(), 2);
+    let first = clip.channel(0).unwrap();
+    let second = clip.channel(1).unwrap();
+    assert_eq!(first.curve_index(), second.curve_index());
+    assert!(std::ptr::eq(first.values(), second.values()));
     for (index, instance) in [instances[1], instances[0]].iter().enumerate() {
         let channel = clip.channel(index).unwrap();
         assert_eq!(
@@ -133,6 +137,37 @@ fn shared_mesh_channels_target_distinct_instances_in_source_channel_order() -> T
         assert_eq!(channel.in_tangents(), None);
         assert_eq!(channel.out_tangents(), None);
     }
+    Ok(())
+}
+
+#[test]
+fn shared_sampler_checks_the_width_of_each_morph_target_before_payload_io() -> TestResult<()> {
+    let (mut document, _) = fixture("LINEAR", &WEIGHTS);
+    let mut mesh = document["meshes"][0].clone();
+    mesh["weights"] = json!([0.25]);
+    mesh["primitives"][1]["targets"] = json!([{}]);
+    document["meshes"].as_array_mut().unwrap().push(mesh);
+    document["nodes"][2]["mesh"] = json!(1);
+    document["animations"][0]["channels"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"sampler": 0, "target": {"node": 2, "path": "weights"}}));
+    document["buffers"][0]["uri"] = json!("unavailable.bin");
+    let mut options = sidecar_options();
+    options.limits.max_dependency_references = 0;
+    options.limits.max_animation_cells = 0;
+    let (result, diagnostics) = import_assets_result(
+        "weights.gltf",
+        [("weights.gltf", serde_json::to_vec(&document)?)],
+        options,
+    )?;
+
+    assert!(diagnostics.is_empty());
+    assert_gltf_failure(
+        &expected_error(result)?,
+        GltfFailureCode::InvalidDocument,
+        Some("glTF animation 0 channel 1 output accessor count 4 does not"),
+    )?;
     Ok(())
 }
 

@@ -137,18 +137,18 @@ sources separately and does not bake the effective value into import output.
 
 ### Animation
 
-`AnimationTimeDomain`, `AnimationInterpolation`, and `AnimationExtrapolation` are shared domain
-types used by the producer, retained storage, and public readers. They do not have separate
-authoring, record-codec, or read-view enum copies. One private retained animation owner stores two
-typed row tables and five contiguous pools. Its target enum holds generation-independent node or
-mesh-instance indices; public lookups qualify those identities with the owning Scene generation.
-Central validation borrows actual clip/channel rows and payloads and uses only duplicate-target
-marks as mutable scratch. Edits that leave animation unchanged share the complete owner.
+Time domains, interpolation, curve kinds, and extrapolation use shared domain types in authoring,
+storage, and public readers. One retained animation owner holds clips, channel bindings, curves,
+time tracks, and their scalar and text pools. A channel binds a curve to a node component or mesh
+instance. Multiple bindings can use one curve, and curves can refer to one time track. Producers
+number curves and tracks in first-use order. Construction writes and validates each unique payload
+once. Central validation checks actual target eligibility, value width, and duplicate bindings.
+Edits that leave animation unchanged share the complete owner. Coordinate conversion transforms
+each affected curve once and keeps its bindings and time-track sharing.
 
 An `AnimationClip` declares a source time domain and owns channels. Key times and duration are
-finite `f64` values in the authored domain. The time domain records seconds, frames with a rate,
-ticks with an optional ticks-per-second rate, or a validated namespaced source unit. A seconds view
-exists only when conversion is defined; import never resamples keys merely to normalize units.
+finite `f64` values in the authored domain. The time domain records seconds, frames with a rate, or
+ticks with an optional ticks-per-second rate. Import preserves the authored time domain and keys.
 
 #### Base Pose And Authored Transform
 
@@ -163,15 +163,12 @@ representation-loss path authorized by the caller, or reject it before canonical
 already excludes that combination. `Matrix` is not a channel target variant and no evaluator may
 decompose a matrix merely because a component channel is requested.
 
-Every channel declares:
+Every channel carries its own binding facts.
 
 - a current producer-backed target: node translation, node rotation, node scale, or mesh-instance
   morph weights
-- interpolation: step, linear, or cubic spline, plus a namespaced source interpolation only when a
-  producer supplies its bounded payload
-- pre- and post-extrapolation behavior: source/default value, constant, linear, repeat, or a
-  producer-backed namespaced behavior
-- strictly increasing key times, typed values, and interpolation-specific tangent payloads
+- pre- and post-extrapolation behavior from source/default value, constant, linear, and repeat
+- a curve with a time track, typed values, and step, linear, or cubic interpolation
 - provenance and bounded source timing metadata
 
 `SourceDefault` extrapolation is target-specific and immutable. For a node component it evaluates to
@@ -197,8 +194,8 @@ Current channel payloads are closed and have deterministic per-key cardinality:
 | node scale | `Vec3<f32>` | one | finite `Vec3<f32>` in/out derivatives |
 | mesh-instance morph weights | bounded `Vec<f32>` | logical-mesh morph-target count | equally sized finite `Vec<f32>` in/out derivatives |
 
-Step and linear channels store one sample value per key and no tangent payload. Cubic-spline channels
-store exactly one in tangent, sample value, and out tangent per key. Times and clip duration are
+Step and linear curves have one sample per key. Cubic-spline curves have exactly one in tangent,
+sample value, and out tangent per key. Times and clip duration are
 `f64`; sample values, morph weights, and tangents are `f32`. A clip duration is finite and
 non-negative, while key times may be any finite authored values in their declared time domain.
 

@@ -134,7 +134,7 @@ fn descriptor_cancellation_uses_the_original_operation_prefix_without_scratch() 
                                 .map_err(NodeSceneConstructionRejection::AppearanceAuthoring)
                             } else {
                                 AnimationConstruction::measure(
-                                    AnimationAuthoringBatch::new(&clips, &[]),
+                                    AnimationAuthoringBatch::new(&clips, &[], &[], &[]),
                                     SceneValidationLimits::default(),
                                     &mut control,
                                 )

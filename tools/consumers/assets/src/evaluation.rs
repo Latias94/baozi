@@ -6,11 +6,14 @@
 use std::{collections::TryReserveError, error::Error, fmt};
 
 use baozi::{
-    AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain, CancellationToken, Mat4,
+    AnimationCurveKind, AnimationExtrapolation, AnimationInterpolation, CancellationToken, Mat4,
     MorphDeltaSemantic, ShadingModel, SkinMatrixSpaces, TopologyKind,
 };
 
-use crate::buffers::{ApplicationAsset, Channel, ChannelTarget, Clip, DrawBuffer, TangentEncoding};
+use crate::{
+    AnimationCurve, ApplicationAsset, ChannelTarget, Clip, DrawBuffer, TangentEncoding,
+    animation::{SampleSources, time_rate},
+};
 
 mod skinning;
 
@@ -279,6 +282,8 @@ pub struct EvaluatedAsset {
 /// Linear/Repeat channel extrapolation is rejected even when the requested time is in range.
 /// SourceDefault leaves the immutable authored component/default weights in place. Constant
 /// uses an endpoint. A matrix-authored node is never decomposed to accept TRS animation.
+/// Only the selected clip is dispatched. Each applicable curve is sampled once, with shared
+/// samples reused by bindings that request them. Key tables are validated when installed.
 /// A required inverse rejects singular or numerically rank-deficient transforms. An inverse whose
 /// two-sided residual cannot meet the F64 reference accuracy limit is a numeric failure.
 ///
@@ -311,15 +316,16 @@ pub fn evaluate(
 ) -> std::result::Result<EvaluatedAsset, EvaluationError> {
     let mut budget = Budget::new(&request);
     budget.poll()?;
-    let clip = clip
+    let selected = clip
         .map(|index| {
             asset
-                .animations
+                .animations()
                 .get(index)
+                .map(|clip| (clip, asset.animation_sample_sources(index)))
                 .ok_or(EvaluationError::InvalidClip { clip: index })
         })
         .transpose()?;
-    let time = declared_time(clip, time)?;
+    let time = declared_time(selected.map(|(clip, _)| clip), time)?;
     if asset.mesh_morph_weights.len() != asset.mesh_count() {
         return Err(EvaluationError::InvalidAsset(
             "mesh default-weight table length",
@@ -400,8 +406,16 @@ pub fn evaluate(
         }
         morph_weights.push(copied);
     }
-    if let Some(clip) = clip {
-        apply_channels(clip, time, &mut poses, &mut morph_weights, &mut budget)?;
+    if let Some((clip, sources)) = selected {
+        apply_channels(
+            asset,
+            clip,
+            sources,
+            time,
+            &mut poses,
+            &mut morph_weights,
+            &mut budget,
+        )?;
     }
     let mut local_transforms = budget.reserved(poses.len(), Storage::Output)?;
     for pose in poses {
@@ -643,20 +657,11 @@ fn declared_time(clip: Option<&Clip>, time: SampleTime) -> Result<f64> {
         return Err(EvaluationError::NonFiniteTime);
     }
     let Some(clip) = clip else { return Ok(value) };
-    if !clip.duration.is_finite() || clip.duration < 0.0 {
-        return Err(EvaluationError::InvalidAsset("invalid clip duration"));
-    }
-    let rate = match clip.time_domain {
-        AnimationTimeDomain::Seconds => Some(1.0),
-        AnimationTimeDomain::Frames { rate } => Some(rate),
-        AnimationTimeDomain::Ticks { rate } => rate,
-    };
-    if rate.is_some_and(|rate| !rate.is_finite() || rate <= 0.0) {
-        return Err(EvaluationError::InvalidTimeRate);
-    }
     let value = match time {
         SampleTime::Declared(value) => value,
-        SampleTime::Seconds(value) => value * rate.ok_or(EvaluationError::UnknownTimeRate)?,
+        SampleTime::Seconds(value) => {
+            value * time_rate(clip.time_domain).ok_or(EvaluationError::UnknownTimeRate)?
+        }
     };
     finite([value], "seconds conversion")?;
     Ok(value)
@@ -682,212 +687,202 @@ impl LocalPose {
             } => Mat4::trs_columns_f64(translation, rotation, scale),
         }
     }
+
+    fn animated_values(&mut self, kind: AnimationCurveKind) -> Option<&mut [f64]> {
+        let Self::Trs {
+            translation,
+            rotation,
+            scale,
+        } = self
+        else {
+            return None;
+        };
+        Some(match kind {
+            AnimationCurveKind::Translation => translation,
+            AnimationCurveKind::Rotation => rotation,
+            AnimationCurveKind::Scale => scale,
+            AnimationCurveKind::MorphWeights => return None,
+        })
+    }
 }
 
 fn apply_channels(
+    asset: &ApplicationAsset,
     clip: &Clip,
+    sample_sources: &[SampleSources],
     time: f64,
     poses: &mut [LocalPose],
     weights: &mut [Vec<f64>],
     budget: &mut Budget<'_>,
 ) -> Result<()> {
-    let mut node_targets = budget.filled(poses.len(), 0_u8, Storage::Scratch)?;
-    let mut morph_targets = budget.filled(weights.len(), false, Storage::Scratch)?;
     for (index, channel) in clip.channels.iter().enumerate() {
         budget.work(1)?;
         let invalid = |reason| EvaluationError::InvalidChannel {
             channel: index,
             reason,
         };
+        let curve = &asset.animation_curves()[channel.curve];
+        // Nodes and instances are still editable independently of the installed animation.
         let output: &mut [f64] = match channel.target {
-            ChannelTarget::MorphWeights(instance) => {
-                let seen = morph_targets
-                    .get_mut(instance)
-                    .ok_or_else(|| invalid("instance target is out of range"))?;
-                if *seen {
-                    return Err(invalid("duplicate morph target"));
-                }
-                *seen = true;
-                weights
-                    .get_mut(instance)
-                    .ok_or_else(|| invalid("instance target is out of range"))?
-            }
+            ChannelTarget::MorphWeights(instance) => weights
+                .get_mut(instance)
+                .ok_or_else(|| invalid("instance target is out of range"))?,
             target => {
-                let (node, bit) = match target {
-                    ChannelTarget::Translation(node) => (node, 1),
-                    ChannelTarget::Rotation(node) => (node, 2),
-                    ChannelTarget::Scale(node) => (node, 4),
-                    ChannelTarget::MorphWeights(_) => return Err(invalid("invalid node target")),
-                };
-                let seen = node_targets
+                let node = target.index();
+                poses
                     .get_mut(node)
-                    .ok_or_else(|| invalid("node target is out of range"))?;
-                if *seen & bit != 0 {
-                    return Err(invalid("duplicate node component target"));
-                }
-                *seen |= bit;
-                let LocalPose::Trs {
-                    translation,
-                    rotation,
-                    scale,
-                } = &mut poses[node]
-                else {
-                    return Err(EvaluationError::MatrixAuthoredAnimation { node });
-                };
-                match target {
-                    ChannelTarget::Translation(_) => translation,
-                    ChannelTarget::Rotation(_) => rotation,
-                    ChannelTarget::Scale(_) => scale,
-                    ChannelTarget::MorphWeights(_) => return Err(invalid("invalid node target")),
-                }
+                    .ok_or_else(|| invalid("node target is out of range"))?
+                    .animated_values(curve.kind())
+                    .ok_or(EvaluationError::MatrixAuthoredAnimation { node })?
             }
         };
-        validate_channel(channel, output.len(), index, budget)?;
-        sample_channel(channel, time, output, index, budget)?;
-    }
-    Ok(())
-}
-
-fn validate_channel(
-    channel: &Channel,
-    width: usize,
-    index: usize,
-    budget: &mut Budget<'_>,
-) -> Result<()> {
-    let invalid = |reason| EvaluationError::InvalidChannel {
-        channel: index,
-        reason,
-    };
-    if width == 0 || channel.width != width || channel.times.is_empty() {
-        return Err(invalid("invalid width or empty key table"));
-    }
-    let count = width
-        .checked_mul(channel.times.len())
-        .ok_or_else(|| invalid("key table size overflow"))?;
-    if channel.values.len() != count {
-        return Err(invalid("invalid key value table"));
-    }
-    for value in &channel.values {
-        budget.work(1)?;
-        if !value.is_finite() {
-            return Err(invalid("invalid key value table"));
+        if output.len() != curve.width() {
+            return Err(invalid("curve width does not match the target"));
         }
-    }
-    let mut previous = None;
-    for &time in &channel.times {
-        budget.work(1)?;
-        if !time.is_finite() || previous.is_some_and(|previous| previous >= time) {
-            return Err(invalid("key times must be finite and strictly increasing"));
-        }
-        previous = Some(time);
-    }
-    match channel.interpolation {
-        AnimationInterpolation::CubicSpline => {
-            for tangents in [&channel.in_tangents, &channel.out_tangents] {
-                let Some(values) = tangents.as_ref().filter(|values| values.len() == count) else {
-                    return Err(invalid("cubic derivatives must match the key table"));
-                };
-                for value in values {
-                    budget.work(1)?;
-                    if !value.is_finite() {
-                        return Err(invalid("cubic derivatives must match the key table"));
-                    }
-                }
+        for mode in [channel.pre_extrapolation, channel.post_extrapolation] {
+            budget.work(1)?;
+            if matches!(
+                mode,
+                AnimationExtrapolation::Linear | AnimationExtrapolation::Repeat
+            ) {
+                return Err(EvaluationError::UnsupportedExtrapolation {
+                    channel: index,
+                    mode,
+                });
             }
         }
-        _ if channel.in_tangents.is_some() || channel.out_tangents.is_some() => {
-            return Err(invalid("non-cubic channel has derivatives"));
-        }
-        _ => {}
-    }
-    for mode in [channel.pre_extrapolation, channel.post_extrapolation] {
-        if matches!(
-            mode,
-            AnimationExtrapolation::Linear | AnimationExtrapolation::Repeat
-        ) {
-            return Err(EvaluationError::UnsupportedExtrapolation {
-                channel: index,
-                mode,
-            });
+
+        let times = asset.animation_time_tracks()[curve.time_track()].times();
+        let last = times.len() - 1;
+        let sources = sample_sources.get(index).copied().unwrap_or_default();
+        budget.work(1)?;
+        let (endpoint, source) = if time < times[0] {
+            (Some((0, channel.pre_extrapolation)), sources.before)
+        } else {
+            budget.work(1)?;
+            if time > times[last] {
+                (Some((last, channel.post_extrapolation)), sources.after)
+            } else {
+                (None, sources.in_range)
+            }
+        };
+        let key = match endpoint {
+            Some((_, AnimationExtrapolation::SourceDefault)) => continue,
+            Some((key, _)) => Some(key),
+            None => None,
+        };
+
+        if let Some(source) = source {
+            copy_sample(source, channel.target, poses, weights, budget)?;
+        } else {
+            sample_curve(curve, times, time, key, output, index, budget)?;
         }
     }
     Ok(())
 }
 
-fn sample_channel(
-    channel: &Channel,
+fn copy_sample(
+    source: ChannelTarget,
+    target: ChannelTarget,
+    poses: &mut [LocalPose],
+    weights: &mut [Vec<f64>],
+    budget: &mut Budget<'_>,
+) -> Result<()> {
+    debug_assert_eq!(source.kind(), target.kind());
+    // Both bindings have resolved valid, distinct targets. The earlier binding's
+    // value is still present in its pose component or instance weight row.
+    let indices = [source.index(), target.index()];
+    let (sample, output): (&[f64], &mut [f64]) =
+        if target.kind() == AnimationCurveKind::MorphWeights {
+            let [sample, output] = weights
+                .get_disjoint_mut(indices)
+                .expect("distinct morph bindings");
+            (sample, output)
+        } else {
+            let [sample, output] = poses
+                .get_disjoint_mut(indices)
+                .expect("distinct node bindings");
+            (
+                sample
+                    .animated_values(target.kind())
+                    .expect("evaluated TRS sample"),
+                output
+                    .animated_values(target.kind())
+                    .expect("eligible TRS target"),
+            )
+        };
+    for (out, &value) in output.iter_mut().zip(sample) {
+        budget.work(1)?;
+        *out = value;
+    }
+    Ok(())
+}
+
+fn sample_curve(
+    curve: &AnimationCurve,
+    times: &[f64],
     time: f64,
+    endpoint: Option<usize>,
     output: &mut [f64],
     index: usize,
     budget: &mut Budget<'_>,
 ) -> Result<()> {
-    budget.work(1)?;
-    let last = channel.times.len() - 1;
-    let endpoint = if time < channel.times[0] {
-        Some((0, channel.pre_extrapolation))
-    } else if time > channel.times[last] {
-        Some((last, channel.post_extrapolation))
+    let lower = if let Some(key) = endpoint {
+        key
     } else {
-        None
-    };
-    let key = if let Some((key, mode)) = endpoint {
-        if mode == AnimationExtrapolation::SourceDefault {
-            return Ok(());
+        let mut first = 0;
+        let mut last = times.len();
+        while first < last {
+            let middle = first + (last - first) / 2;
+            budget.work(1)?;
+            if times[middle] <= time {
+                first = middle + 1;
+            } else {
+                last = middle;
+            }
         }
-        Some(key)
+        first - 1
+    };
+    let interpolation = curve.interpolation();
+    let exact_key = if endpoint.is_some() || interpolation == AnimationInterpolation::Step {
+        true
     } else {
-        let lower = channel.times.partition_point(|key| *key <= time) - 1;
-        if channel.interpolation == AnimationInterpolation::Step || channel.times[lower] == time {
-            Some(lower)
-        } else {
-            None
-        }
+        budget.work(1)?;
+        times[lower] == time
     };
-    if let Some(key) = key {
-        let start = key * channel.width;
-        for (out, value) in output
-            .iter_mut()
-            .zip(&channel.values[start..start + channel.width])
-        {
+    let width = curve.width();
+    let values = curve.values();
+    let rotation = curve.kind() == AnimationCurveKind::Rotation;
+    let a = lower * width;
+    if exact_key {
+        for (out, value) in output.iter_mut().zip(&values[a..a + width]) {
             budget.work(1)?;
             *out = f64::from(*value);
         }
     } else {
-        let lower = channel.times.partition_point(|key| *key <= time) - 1;
+        budget.work(1)?;
         let upper = lower + 1;
-        let interval = channel.times[upper] - channel.times[lower];
-        let u = (time - channel.times[lower]) / interval;
+        let interval = times[upper] - times[lower];
+        let u = (time - times[lower]) / interval;
         finite([interval, u], "key interval arithmetic")?;
-        let a = lower * channel.width;
-        let b = upper * channel.width;
-        if channel.interpolation == AnimationInterpolation::Linear {
-            if matches!(channel.target, ChannelTarget::Rotation(_)) {
-                let first = std::array::from_fn(|lane| channel.values[a + lane]);
-                let second = std::array::from_fn(|lane| channel.values[b + lane]);
+        let b = upper * width;
+        if interpolation == AnimationInterpolation::Linear {
+            if rotation {
+                budget.work(1)?;
+                let first = std::array::from_fn(|lane| values[a + lane]);
+                let second = std::array::from_fn(|lane| values[b + lane]);
                 output.copy_from_slice(&slerp(first, second, u, index)?);
             } else {
                 for (lane, out) in output.iter_mut().enumerate() {
                     budget.work(1)?;
-                    *out = (1.0 - u) * f64::from(channel.values[a + lane])
-                        + u * f64::from(channel.values[b + lane]);
+                    *out =
+                        (1.0 - u) * f64::from(values[a + lane]) + u * f64::from(values[b + lane]);
                 }
             }
         } else {
-            let incoming = channel
-                .in_tangents
-                .as_ref()
-                .ok_or(EvaluationError::InvalidChannel {
-                    channel: index,
-                    reason: "missing incoming derivatives",
-                })?;
-            let outgoing =
-                channel
-                    .out_tangents
-                    .as_ref()
-                    .ok_or(EvaluationError::InvalidChannel {
-                        channel: index,
-                        reason: "missing outgoing derivatives",
-                    })?;
+            let incoming = curve.in_tangents().expect("validated cubic derivatives");
+            let outgoing = curve.out_tangents().expect("validated cubic derivatives");
+            budget.work(1)?;
             let u2 = u * u;
             let u3 = u2 * u;
             let [h00, h10, h01, h11] = [
@@ -901,12 +896,12 @@ fn sample_channel(
                 // Tangents are raw component derivatives in declared time units, including
                 // quaternion derivatives. Never normalize or sign-adjust cubic inputs.
                 let terms = [
-                    h00 * f64::from(channel.values[a + lane]),
+                    h00 * f64::from(values[a + lane]),
                     h10 * interval * f64::from(outgoing[a + lane]),
-                    h01 * f64::from(channel.values[b + lane]),
+                    h01 * f64::from(values[b + lane]),
                     h11 * interval * f64::from(incoming[b + lane]),
                 ];
-                *out = if matches!(channel.target, ChannelTarget::Rotation(_)) {
+                *out = if rotation {
                     // A tiny nonzero cubic interpolant can still define a rotation.
                     compensated_sum(terms)
                 } else {
@@ -919,10 +914,11 @@ fn sample_channel(
         budget.work(1)?;
         finite([value], "curve evaluation")?;
     }
-    if matches!(channel.target, ChannelTarget::Rotation(_)) {
+    if rotation {
+        budget.work(1)?;
         // Interpolants can span the F64 range. Exact keys keep their widened
         // F32 components so matrix products can cancel before normalization.
-        if key.is_none() {
+        if !exact_key {
             let normalized =
                 baozi::normalize_rotation_f64(std::array::from_fn(|lane| output[lane]))
                     .ok_or(EvaluationError::ZeroLengthQuaternion { channel: index })?;

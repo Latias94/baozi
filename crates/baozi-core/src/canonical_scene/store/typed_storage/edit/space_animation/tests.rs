@@ -3,9 +3,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use super::*;
 use crate::animation::{AnimationExtrapolation, AnimationTimeDomain};
 use crate::canonical_scene::store::typed_storage::animation::{
-    StoredAnimationClip, StoredMeshInstanceIndex,
+    StoredAnimationChannel, StoredAnimationClip, StoredAnimationTarget, StoredMeshInstanceIndex,
 };
-use crate::canonical_scene::store::typed_storage::{StoredNodeIndex, TextRange};
+use crate::canonical_scene::store::typed_storage::{StoredNodeIndex, TableRange, TextRange};
 use crate::{Axis, FrontFaceWinding, Handedness, SceneSpace, TargetSpace};
 
 #[derive(Default)]
@@ -98,6 +98,8 @@ fn empty() -> AnimationStorage {
     AnimationStorage {
         clips: Vec::new(),
         channels: Vec::new(),
+        curves: Vec::new(),
+        time_tracks: Vec::new(),
         times: Vec::new(),
         values: Vec::new(),
         in_tangents: Vec::new(),
@@ -125,14 +127,20 @@ fn one_channel(
         channels: vec![StoredAnimationChannel {
             source_index: 29,
             target,
-            interpolation,
+            curve: 0,
             pre_extrapolation: AnimationExtrapolation::SourceDefault,
             post_extrapolation: AnimationExtrapolation::Repeat,
-            times: TableRange::new(0, times.len()),
+        }],
+        curves: vec![StoredAnimationCurve {
+            time_track: 0,
+            first_channel: 0,
+            kind: target.kind(),
+            interpolation,
             values: TableRange::new(0, values.len()),
             in_tangents: input.map(|values| TableRange::new(0, values.len())),
             out_tangents: output.map(|values| TableRange::new(0, values.len())),
         }],
+        time_tracks: vec![TableRange::new(0, times.len())],
         times: times.to_vec(),
         values: values.to_vec(),
         in_tangents: input.unwrap_or(&[]).to_vec(),
@@ -159,27 +167,34 @@ fn mixed() -> AnimationStorage {
         AnimationExtrapolation::Linear,
         AnimationExtrapolation::Repeat,
     ];
-    let channels = std::array::from_fn::<_, 7, _>(|index| {
-        let (time_start, time_count) = time_ranges[index];
-        let (value_start, value_count) = value_ranges[index];
-        let tangent = (index < 4).then_some(TableRange::new(value_start, value_count));
-        StoredAnimationChannel {
+    let channels = (0..targets.len())
+        .map(|index| StoredAnimationChannel {
             source_index: [4, 8, 15, 42, 90, 125, 150][index],
             target: targets[index],
-            interpolation: match index {
-                0..=3 => AnimationInterpolation::CubicSpline,
-                4 | 6 => AnimationInterpolation::Step,
-                _ => AnimationInterpolation::Linear,
-            },
+            curve: index as u32,
             pre_extrapolation: extrapolations[index % 4],
             post_extrapolation: extrapolations[(index + 1) % 4],
-            times: TableRange::new(time_start, time_count),
-            values: TableRange::new(value_start, value_count),
-            in_tangents: tangent,
-            out_tangents: tangent,
-        }
-    })
-    .to_vec();
+        })
+        .collect();
+    let curves = (0..targets.len())
+        .map(|index| {
+            let (value_start, value_count) = value_ranges[index];
+            let tangent = (index < 4).then_some(TableRange::new(value_start, value_count));
+            StoredAnimationCurve {
+                time_track: index as u32,
+                first_channel: index as u32,
+                kind: targets[index].kind(),
+                interpolation: match index {
+                    0..=3 => AnimationInterpolation::CubicSpline,
+                    4 | 6 => AnimationInterpolation::Step,
+                    _ => AnimationInterpolation::Linear,
+                },
+                values: TableRange::new(value_start, value_count),
+                in_tangents: tangent,
+                out_tangents: tangent,
+            }
+        })
+        .collect();
     AnimationStorage {
         clips: vec![
             StoredAnimationClip {
@@ -223,6 +238,11 @@ fn mixed() -> AnimationStorage {
             },
         ],
         channels,
+        curves,
+        time_tracks: time_ranges
+            .into_iter()
+            .map(|(start, count)| TableRange::new(start, count))
+            .collect(),
         times: vec![
             -2.5,
             f64::from_bits(2.0_f64.to_bits() + 1),
@@ -326,17 +346,17 @@ fn mixed_curves_have_hand_expected_values_derivatives_and_unchanged_time_and_row
     let source = mixed();
     let mut preflight = Control::default();
     let plan = AnimationSpacePlan::try_new(&source, mixed_conversion(), &mut preflight).unwrap();
-    assert_eq!(preflight.completed, 95); // 7 channels + 40 values + 24 input + 24 output.
+    assert_eq!(preflight.completed, 95); // 7 curves + 40 values + 24 input + 24 output.
     assert!(plan.changes_storage());
     assert_eq!(plan.name_bytes(), 6);
     assert_eq!(
         plan.capacities().unwrap().map(|p| p.desired_capacity()),
-        [5, 7, 12, 40, 24, 24, 6]
+        [5, 7, 7, 7, 12, 40, 24, 24, 6]
     );
     let mut build = Control::default();
     let actual = plan.materialize(&mut build).unwrap().0;
-    assert_eq!(build.completed, 118);
-    assert_eq!(build.attempted, 118);
+    assert_eq!(build.completed, 132);
+    assert_eq!(build.attempted, 132);
     assert_eq!(build.string_completed, 6);
     assert_eq!(
         bits(&actual.values),
@@ -454,14 +474,90 @@ fn mixed_curves_have_hand_expected_values_derivatives_and_unchanged_time_and_row
     for (source, actual) in source.channels.iter().zip(&actual.channels) {
         assert_eq!(source.source_index, actual.source_index);
         assert_eq!(source.target, actual.target);
-        assert_eq!(source.interpolation, actual.interpolation);
+        assert_eq!(source.curve, actual.curve);
         assert_eq!(source.pre_extrapolation, actual.pre_extrapolation);
         assert_eq!(source.post_extrapolation, actual.post_extrapolation);
-        assert_eq!(source.times, actual.times);
+    }
+    assert_eq!(source.time_tracks, actual.time_tracks);
+    for (source, actual) in source.curves.iter().zip(&actual.curves) {
+        assert_eq!(source.time_track, actual.time_track);
+        assert_eq!(source.first_channel, actual.first_channel);
+        assert_eq!(source.kind, actual.kind);
+        assert_eq!(source.interpolation, actual.interpolation);
         assert_eq!(source.values, actual.values);
         assert_eq!(source.in_tangents, actual.in_tangents);
         assert_eq!(source.out_tangents, actual.out_tangents);
     }
+}
+
+#[test]
+fn conversion_keeps_shared_curves_and_times_and_reports_the_first_binding() {
+    let mut source = one_channel(
+        StoredAnimationTarget::NodeTranslation(StoredNodeIndex(1)),
+        AnimationInterpolation::CubicSpline,
+        &[0.5],
+        &[1.0, 2.0, 3.0],
+        Some(&[1.0, 0.0, 0.0]),
+        Some(&[0.0, 2.0, 0.0]),
+    );
+    let first = source.channels[0];
+    for (node, curve) in [(2, 0), (3, 1), (4, 1)] {
+        source.channels.push(StoredAnimationChannel {
+            source_index: 29 + node,
+            target: StoredAnimationTarget::NodeTranslation(StoredNodeIndex(node)),
+            curve,
+            pre_extrapolation: AnimationExtrapolation::Constant,
+            ..first
+        });
+    }
+    source.clips[0].channels = TableRange::new(0, 4);
+    source.curves.push(StoredAnimationCurve {
+        time_track: 0,
+        first_channel: 2,
+        kind: AnimationCurveKind::Translation,
+        interpolation: AnimationInterpolation::Linear,
+        values: TableRange::new(3, 3),
+        in_tangents: None,
+        out_tangents: None,
+    });
+    source.values.extend_from_slice(&[4.0, 5.0, 6.0]);
+
+    let conversion = units_conversion(0.5);
+    let mut control = Control::default();
+    let plan = AnimationSpacePlan::try_new(&source, conversion, &mut control).unwrap();
+    assert_eq!(control.completed, 14);
+    assert!(plan.changes_storage());
+    let actual = plan.materialize(&mut Control::default()).unwrap().0;
+    assert_eq!(
+        actual
+            .channels
+            .iter()
+            .map(|row| row.curve)
+            .collect::<Vec<_>>(),
+        [0, 0, 1, 1]
+    );
+    assert_eq!(
+        actual.channels[1].pre_extrapolation,
+        AnimationExtrapolation::Constant
+    );
+    assert_eq!(actual.curves.len(), 2);
+    assert!(actual.curves.iter().all(|curve| curve.time_track == 0));
+    assert_eq!(actual.time_tracks, [TableRange::new(0, 1)]);
+    assert_eq!(actual.times, [0.5]);
+    assert_eq!(actual.values, [2.0, 4.0, 6.0, 8.0, 10.0, 12.0]);
+    assert_eq!(actual.in_tangents, [2.0, 0.0, 0.0]);
+    assert_eq!(actual.out_tangents, [0.0, 4.0, 0.0]);
+
+    source.values[5] = f32::MAX;
+    assert!(matches!(
+        AnimationSpacePlan::try_new(&source, conversion, &mut Control::default()),
+        Err(AnimationSpacePlanError::Numeric {
+            channel: 2,
+            part: SceneAnimationSamplePart::Values,
+            key: 0,
+            source: NumericConversionError::NonFiniteOutput,
+        }),
+    ));
 }
 
 #[test]
@@ -764,7 +860,7 @@ fn preflight_allocates_nothing_and_shape_queries_are_fixed_size() {
         assert_eq!(plan.name_bytes(), 6);
         assert_eq!(
             plan.capacities().unwrap().map(|p| p.desired_capacity()),
-            [5, 7, 12, 40, 24, 24, 6]
+            [5, 7, 7, 7, 12, 40, 24, 24, 6]
         );
     });
     assert_eq!(allocations.count_total, 0);
@@ -882,7 +978,7 @@ fn empty_and_channel_free_owners_preserve_presence_without_inventing_payload_wor
     assert!(!plan.changes_storage());
     assert_eq!(
         plan.capacities().unwrap().map(|p| p.desired_capacity()),
-        [0; 7]
+        [0; 9]
     );
     let allocations = allocation_counter::measure(|| {
         let actual = plan.materialize(&mut control).unwrap().0;

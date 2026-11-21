@@ -40,8 +40,9 @@ fn point(actual: [f64; 3], expected: [f64; 3]) {
 }
 
 fn rotation_bits(asset: &ApplicationAsset) -> Vec<u32> {
-    asset.animations[0].channels[0]
-        .values
+    let binding = &asset.animations()[0].channels[0];
+    asset.animation_curves()[binding.curve]
+        .values()
         .iter()
         .map(|v| v.to_bits())
         .collect()
@@ -301,7 +302,7 @@ fn unchanged_simple_skin_preserves_source_bits_and_evaluates_after_import_owners
     assert_eq!(asset.instances[0].skin, Some(0));
     assert_eq!(asset.skins[0].joints, [nodes[1], nodes[2]]);
     assert_eq!(
-        asset.animations[0].channels[0].target,
+        asset.animations()[0].channels[0].target,
         ChannelTarget::Rotation(nodes[2])
     );
     assert_eq!(asset.skins[0].inverse_binds.len(), 2);
@@ -351,7 +352,7 @@ fn unchanged_simple_skin_preserves_source_bits_and_evaluates_after_import_owners
         [converted_nodes[1], converted_nodes[2]]
     );
     assert_eq!(
-        converted.animations[0].channels[0].target,
+        converted.animations()[0].channels[0].target,
         ChannelTarget::Rotation(converted_nodes[2])
     );
     let transported: Vec<_> = (0..48)

@@ -4,6 +4,7 @@ use thiserror::Error;
 
 pub use super::super::production::input::animation::AnimationTargetAuthoring as SceneAnimationTarget;
 pub use super::super::production::input::source::ProfileOwner as SceneAuthoredProfileOwner;
+use crate::animation::AnimationCurveKind;
 pub use crate::appearance::{
     AppearanceBuildResource, AppearanceLimitDimension, ColorInterpretation, MaterialFactorGroup,
     ShadingModel, TextureRole, TextureStrengthRequirement,
@@ -893,6 +894,55 @@ pub enum SceneValidationError {
     },
     #[error("flat animation channel table has {unowned} rows without exactly one clip owner")]
     UnownedChannels { unowned: usize },
+    #[error(
+        "animation clip {clip} channel {channel} references curve {curve}, but only {curve_count} curves exist"
+    )]
+    ChannelCurveOutOfRange {
+        clip: usize,
+        channel: usize,
+        curve: u32,
+        curve_count: usize,
+    },
+    #[error(
+        "animation clip {clip} channel {channel} first references curve {actual}; expected {expected}"
+    )]
+    ChannelCurveOrder {
+        clip: usize,
+        channel: usize,
+        expected: u32,
+        actual: u32,
+    },
+    #[error("animation curve table has {unowned} rows without a channel binding")]
+    UnownedCurves { unowned: usize },
+    #[error(
+        "animation clip {clip} channel {channel} references time track {time_track}, but only {time_track_count} time tracks exist"
+    )]
+    CurveTimeTrackOutOfRange {
+        clip: usize,
+        channel: usize,
+        time_track: u32,
+        time_track_count: usize,
+    },
+    #[error(
+        "animation clip {clip} channel {channel} first references time track {actual}; expected {expected}"
+    )]
+    CurveTimeTrackOrder {
+        clip: usize,
+        channel: usize,
+        expected: u32,
+        actual: u32,
+    },
+    #[error("animation time track table has {unowned} rows without a curve")]
+    UnownedTimeTracks { unowned: usize },
+    #[error(
+        "animation clip {clip} channel {channel} binds a {curve_kind:?} curve to a {target_kind:?} target"
+    )]
+    CurveTargetKindMismatch {
+        clip: usize,
+        channel: usize,
+        curve_kind: AnimationCurveKind,
+        target_kind: AnimationCurveKind,
+    },
     #[error("animation clip {clip} duration must be finite and non-negative")]
     InvalidDuration { clip: usize },
     #[error("animation clip {clip} has an invalid name: {source}")]
@@ -1153,6 +1203,13 @@ impl SceneValidationError {
             | Self::ClipSourceIndexOrder { .. }
             | Self::ChannelSourceIndexOrder { .. }
             | Self::UnownedChannels { .. }
+            | Self::ChannelCurveOutOfRange { .. }
+            | Self::ChannelCurveOrder { .. }
+            | Self::UnownedCurves { .. }
+            | Self::CurveTimeTrackOutOfRange { .. }
+            | Self::CurveTimeTrackOrder { .. }
+            | Self::UnownedTimeTracks { .. }
+            | Self::CurveTargetKindMismatch { .. }
             | Self::InvalidDuration { .. }
             | Self::InvalidClipName { .. }
             | Self::InvalidRate { .. }
@@ -1333,6 +1390,13 @@ impl SceneValidationError {
             Self::ClipSourceIndexOrder { .. } => "animation.clip-source-index-order",
             Self::ChannelSourceIndexOrder { .. } => "animation.channel-source-index-order",
             Self::UnownedChannels { .. } => "animation.unowned-channels",
+            Self::ChannelCurveOutOfRange { .. } => "animation.channel-curve-out-of-range",
+            Self::ChannelCurveOrder { .. } => "animation.channel-curve-order",
+            Self::UnownedCurves { .. } => "animation.unowned-curves",
+            Self::CurveTimeTrackOutOfRange { .. } => "animation.curve-time-track-out-of-range",
+            Self::CurveTimeTrackOrder { .. } => "animation.curve-time-track-order",
+            Self::UnownedTimeTracks { .. } => "animation.unowned-time-tracks",
+            Self::CurveTargetKindMismatch { .. } => "animation.curve-target-kind-mismatch",
             Self::InvalidDuration { .. } => "animation.invalid-duration",
             Self::InvalidClipName { .. } => "animation.invalid-clip-name",
             Self::InvalidRate { .. } => "animation.invalid-rate",

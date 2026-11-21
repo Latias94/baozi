@@ -35,8 +35,8 @@ pub use baozi_core::{
     TextureTransform, ThicknessFactors, TransmissionFactors,
 };
 pub use baozi_core::{
-    AnimationChannelRef, AnimationClipId, AnimationClipRef, AnimationExtrapolation,
-    AnimationInterpolation, AnimationTarget, AnimationTimeDomain,
+    AnimationChannelRef, AnimationClipId, AnimationClipRef, AnimationCurveKind,
+    AnimationExtrapolation, AnimationInterpolation, AnimationTarget, AnimationTimeDomain,
 };
 pub use baozi_core::{
     AppearanceBuildResource, AppearanceLimitDimension, EntityNameError, MaterialFactorGroup,

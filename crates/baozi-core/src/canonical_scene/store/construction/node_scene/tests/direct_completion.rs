@@ -1208,7 +1208,7 @@ fn optional_motion_owners_charge_their_exact_allocation_and_backing() {
             empty_deformation
         };
         let animation = if has_animation {
-            AnimationAuthoringBatch::new(&clips, &[])
+            AnimationAuthoringBatch::new(&clips, &[], &[], &[])
         } else {
             empty_animation
         };

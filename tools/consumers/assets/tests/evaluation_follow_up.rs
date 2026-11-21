@@ -1,14 +1,15 @@
 use std::sync::Arc;
 
 use baozi::{
-    AssetPath, AttributeDomain, AuthoredTransform, Axis, CancellationToken, FrontFaceWinding,
-    Handedness, Importer, Mat4, MaterialAssignment, MemoryAssetIo, SceneSpaceRef, SkinMatrixSpaces,
-    TopologyKind, UvOrigin,
+    AnimationExtrapolation, AssetPath, AttributeDomain, AuthoredTransform, Axis, CancellationToken,
+    FrontFaceWinding, Handedness, Importer, Mat4, MaterialAssignment, MemoryAssetIo, SceneSpaceRef,
+    SkinMatrixSpaces, TopologyKind, UvOrigin,
 };
 use baozi_asset_consumer::{
-    ApplicationAsset, DrawBuffer, EvaluatedAsset, EvaluatedDraw, EvaluationError, EvaluationLimit,
-    EvaluationLimits, EvaluationRequest, FramePolicy, Influences, Instance, Node, Result,
-    SampleTime, Skin, TangentBasis, TangentConventions, TangentEncoding, Vertex, evaluate,
+    AnimationCurve, ApplicationAsset, ChannelTarget, DrawBuffer, EvaluatedAsset, EvaluatedDraw,
+    EvaluationError, EvaluationLimit, EvaluationLimits, EvaluationRequest, FramePolicy, Influences,
+    Instance, Node, Result, SampleTime, Skin, TangentBasis, TangentConventions, TangentEncoding,
+    Vertex, evaluate,
 };
 use serde_json::{Value, json};
 
@@ -418,6 +419,119 @@ fn skin_affine_dot_preserves_the_f64_product_residual() -> Result<()> {
 }
 
 #[test]
+fn shared_curve_with_32_bindings_and_4097_keys_survives_scene_drop() -> Result<()> {
+    const BINDINGS: usize = 32;
+    const KEYS: usize = 4097;
+    const MIDPOINT: f64 = 0.5 + 1.0 / 8192.0;
+
+    let mut payload = Payload::default();
+    let attributes = payload.triangle();
+    let times: Vec<_> = (0..KEYS).map(|key| key as f32 / 4096.0).collect();
+    let values: Vec<_> = times.iter().flat_map(|&t| [1.0 + t, 2.0 * t, -t]).collect();
+    let times = payload.floats(&times, "SCALAR", 1);
+    payload.accessors[times]["min"] = json!([0.0]);
+    payload.accessors[times]["max"] = json!([1.0]);
+    let values = payload.floats(&values, "VEC3", 3);
+    let channels: Vec<_> = (0..BINDINGS)
+        .map(|node| json!({"sampler": 0, "target": {"node": node, "path": "translation"}}))
+        .collect();
+    let mut asset = payload.import(json!({
+        "scene": 0, "scenes": [{"nodes": (0..BINDINGS).collect::<Vec<_>>()}],
+        "nodes": vec![json!({"mesh": 0}); BINDINGS],
+        "meshes": [{"primitives": [{"attributes": attributes}]}],
+        "animations": [{
+            "samplers": [{"input": times, "output": values, "interpolation": "LINEAR"}],
+            "channels": channels
+        }]
+    }))?;
+    assert_eq!(asset.animation_time_tracks().len(), 1);
+    assert_eq!(asset.animation_curves().len(), 1);
+    let curve = &asset.animation_curves()[0];
+    let track = &asset.animation_time_tracks()[curve.time_track()];
+    assert_eq!(track.times().len(), KEYS);
+    assert_eq!(curve.values().len(), KEYS * 3);
+    assert!(curve.in_tangents().is_none() && curve.out_tangents().is_none());
+    assert_eq!(
+        std::mem::size_of_val(track.times()) + std::mem::size_of_val(curve.values()),
+        81_940
+    );
+
+    let mut clips = asset.animations().to_vec();
+    let bindings = &mut clips[0].channels;
+    assert_eq!(bindings.len(), BINDINGS);
+    assert!(bindings.iter().all(|binding| binding.curve == 0));
+    bindings[0].pre_extrapolation = AnimationExtrapolation::SourceDefault;
+    let skip_before = bindings[0].target;
+    bindings[BINDINGS - 1].post_extrapolation = AnimationExtrapolation::SourceDefault;
+    let skip_after = bindings[BINDINGS - 1].target;
+    asset.replace_animation_clips(clips)?;
+
+    let base_scratch = evaluate(
+        &asset,
+        None,
+        SampleTime::Declared(MIDPOINT),
+        request(FramePolicy::PositionOnly),
+    )?
+    .accounting
+    .scratch_bytes;
+    let sample = |asset: &ApplicationAsset, time| {
+        let mut req = request(FramePolicy::PositionOnly);
+        req.limits.max_work_units = 99_999;
+        req.limits.max_scratch_bytes = base_scratch;
+        evaluate(asset, Some(0), SampleTime::Declared(time), req)
+    };
+    for (time, skipped) in [
+        (-1.0, Some(skip_before)),
+        (0.0, None),
+        (0.5, None),
+        (MIDPOINT, None),
+        (1.0, None),
+        (2.0, Some(skip_after)),
+    ] {
+        let sampled = sample(&asset, time)?;
+        assert_eq!(sampled.accounting.scratch_bytes, base_scratch);
+        assert_eq!(sampled.accounting.output_draws, BINDINGS);
+        assert_eq!(sampled.accounting.output_vertices, BINDINGS * 3);
+        let t = time.clamp(0.0, 1.0);
+        for binding in &asset.animations()[0].channels {
+            let ChannelTarget::Translation(node) = binding.target else {
+                panic!("expected translation binding");
+            };
+            let mut expected = IDENTITY;
+            if skipped != Some(binding.target) {
+                expected[3] = [1.0 + t, 2.0 * t, -t, 1.0];
+            }
+            assert_eq!(sampled.local_transforms[node], expected);
+            assert_eq!(sampled.world_transforms[node], expected);
+        }
+        for draw in &sampled.draws {
+            let [x, y, z, _] = sampled.world_transforms[asset.instances[draw.instance].node][3];
+            assert_eq!(draw.positions, TRIANGLE);
+            assert_eq!(
+                draw.world_positions,
+                TRIANGLE.map(|p| [p[0] + x, p[1] + y, p[2] + z])
+            );
+        }
+    }
+
+    // Rebinding identical payloads as distinct curves makes each sample count separately.
+    let shared = sample(&asset, MIDPOINT)?;
+    let mut clips = asset.animations().to_vec();
+    for (index, binding) in clips[0].channels.iter_mut().enumerate() {
+        binding.curve = index;
+    }
+    asset.replace_animations(
+        asset.animation_time_tracks().to_vec(),
+        vec![asset.animation_curves()[0].clone(); BINDINGS],
+        clips,
+    )?;
+    let distinct = sample(&asset, MIDPOINT)?;
+    assert_eq!(shared.local_transforms, distinct.local_transforms);
+    assert!(shared.accounting.work_units < distinct.accounting.work_units);
+    Ok(())
+}
+
+#[test]
 fn linear_rotation_uses_the_exact_source_dot_sign() -> Result<()> {
     let mut payload = Payload::default();
     let attributes = payload.triangle();
@@ -547,10 +661,23 @@ fn cubic_quaternion_cancellation_preserves_the_residual_but_rejects_exact_zero()
             }
         }
     }
-    asset.animations[0].channels[0]
-        .out_tangents
-        .as_mut()
-        .unwrap()[3] = 0.0;
+    let curve = &asset.animation_curves()[0];
+    let mut outgoing = curve.out_tangents().unwrap().to_vec();
+    outgoing[3] = 0.0;
+    let edited = AnimationCurve::try_new(
+        curve.kind(),
+        curve.time_track(),
+        curve.interpolation(),
+        curve.width(),
+        curve.values().to_vec(),
+        curve.in_tangents().map(<[f32]>::to_vec),
+        Some(outgoing),
+    )?;
+    asset.replace_animations(
+        asset.animation_time_tracks().to_vec(),
+        vec![edited],
+        asset.animations().to_vec(),
+    )?;
     for policy in [FramePolicy::PositionOnly, FramePolicy::FrozenWeight] {
         assert!(matches!(
             evaluate(&asset, Some(0), SampleTime::Declared(0.5), request(policy)),

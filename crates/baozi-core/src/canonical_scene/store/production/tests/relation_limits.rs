@@ -1,3 +1,5 @@
+use crate::AnimationCurveKind;
+
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     finish_output, fixture_operation,
 };
@@ -7,12 +9,13 @@ use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::production::control::CanonicalAuthoringControl;
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
-    AnimationExtrapolation, AnimationInterpolation, AnimationTargetAuthoring, AnimationTimeDomain,
-    AppearanceAuthoringBatch, AuthoringRange, CameraLocalId, DeformationAuthoringBatch,
-    GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
-    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, ImageAuthoring, ImageLocalId,
-    LightLocalId, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence, SamplerAuthoring,
-    SamplerLocalId, SkinAuthoring, SpatialAuthoringBatch, TextureAuthoring,
+    AnimationCurveAuthoring, AnimationExtrapolation, AnimationInterpolation,
+    AnimationTargetAuthoring, AnimationTimeDomain, AppearanceAuthoringBatch, AuthoringRange,
+    CameraLocalId, DeformationAuthoringBatch, GeometryAttributeAuthoring, GeometryAuthoringBatch,
+    GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
+    ImageAuthoring, ImageLocalId, LightLocalId, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
+    Presence, SamplerAuthoring, SamplerLocalId, SkinAuthoring, SpatialAuthoringBatch,
+    TextureAuthoring,
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringFailure, AnimationAuthoringLimit, AnimationAuthoringSemanticError,
@@ -227,21 +230,26 @@ fn animation_measurement_accepts_exact_limits_and_rejects_each_one_short() {
     let channels = [AnimationChannelAuthoring::new(
         0,
         AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+        0,
+        AnimationExtrapolation::SourceDefault,
+        AnimationExtrapolation::SourceDefault,
+    )];
+    let curves = [AnimationCurveAuthoring::new(
+        0,
+        AnimationCurveKind::Translation,
         AnimationInterpolation::Linear,
-        AnimationExtrapolation::SourceDefault,
-        AnimationExtrapolation::SourceDefault,
-        &times,
         &values,
         Presence::Absent,
         Presence::Absent,
     )];
+    let time_tracks: [&[f64]; 1] = [&times];
     let clips = [AnimationClipAuthoring::new(
         0,
         1.0,
         AnimationTimeDomain::Seconds,
         AuthoringRange::new(0, 1),
     )];
-    let input = AnimationAuthoringBatch::new(&clips, &channels);
+    let input = AnimationAuthoringBatch::new(&clips, &channels, &curves, &time_tracks);
 
     let mut control = RelationControl;
     let measured =

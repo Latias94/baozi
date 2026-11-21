@@ -1,3 +1,5 @@
+use crate::AnimationCurveKind;
+
 use std::sync::atomic::AtomicU64;
 
 use super::gltf_capability::build_gltf_capability_scene_for_probe;
@@ -7,9 +9,9 @@ use crate::canonical_scene::store::construction::node_scene::{
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
-    AnimationTargetAuthoring as Target, AppearanceAuthoringBatch, AuthoringRange,
-    DeformationAuthoringBatch, GeometryAuthoringBatch, NodeAuthoringBatch, NodeAuthoringNode,
-    NodeLocalId, Presence, SceneAuthoringBatch, SpatialAuthoringBatch,
+    AnimationCurveAuthoring, AnimationTargetAuthoring as Target, AppearanceAuthoringBatch,
+    AuthoringRange, DeformationAuthoringBatch, GeometryAuthoringBatch, NodeAuthoringBatch,
+    NodeAuthoringNode, NodeLocalId, Presence, SceneAuthoringBatch, SpatialAuthoringBatch,
 };
 use crate::{
     AnimationClipId, AnimationExtrapolation, AnimationInterpolation, AnimationTarget,
@@ -56,47 +58,71 @@ fn build_animation_scene_with_names(names: [Option<&str>; 4]) -> NodeSceneSucces
         AnimationChannelAuthoring::new(
             3,
             Target::NodeTranslation(NodeLocalId::new(1)),
-            AnimationInterpolation::Linear,
+            0,
             AnimationExtrapolation::Constant,
             AnimationExtrapolation::Linear,
-            &[0.12500000000000003, 1.0000000000000002],
-            &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
-            Presence::Absent,
-            Presence::Absent,
         ),
         AnimationChannelAuthoring::new(
             8,
             Target::NodeScale(NodeLocalId::new(0)),
-            AnimationInterpolation::CubicSpline,
+            1,
             AnimationExtrapolation::Repeat,
             AnimationExtrapolation::Constant,
-            &[12.25, 24.125],
-            &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
-            Presence::Present(&[-1.0, -2.0, -3.0, -4.0, -5.0, -6.0]),
-            Presence::Present(&[0.25, 0.5, 0.75, 1.0, 1.25, 1.5]),
         ),
         AnimationChannelAuthoring::new(
             12,
             Target::NodeRotation(NodeLocalId::new(1)),
-            AnimationInterpolation::Step,
+            2,
             AnimationExtrapolation::SourceDefault,
             AnimationExtrapolation::Repeat,
-            &[0.0, 30.0, 120.0],
-            &rotations,
-            Presence::Absent,
-            Presence::Absent,
         ),
         AnimationChannelAuthoring::new(
             45,
             Target::NodeTranslation(NodeLocalId::new(0)),
-            AnimationInterpolation::Linear,
+            3,
             AnimationExtrapolation::Linear,
             AnimationExtrapolation::SourceDefault,
-            &[48000.125, 96000.125],
+        ),
+    ];
+    let curves = [
+        AnimationCurveAuthoring::new(
+            0,
+            AnimationCurveKind::Translation,
+            AnimationInterpolation::Linear,
+            &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+            Presence::Absent,
+            Presence::Absent,
+        ),
+        AnimationCurveAuthoring::new(
+            1,
+            AnimationCurveKind::Scale,
+            AnimationInterpolation::CubicSpline,
+            &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            Presence::Present(&[-1.0, -2.0, -3.0, -4.0, -5.0, -6.0]),
+            Presence::Present(&[0.25, 0.5, 0.75, 1.0, 1.25, 1.5]),
+        ),
+        AnimationCurveAuthoring::new(
+            2,
+            AnimationCurveKind::Rotation,
+            AnimationInterpolation::Step,
+            &rotations,
+            Presence::Absent,
+            Presence::Absent,
+        ),
+        AnimationCurveAuthoring::new(
+            3,
+            AnimationCurveKind::Translation,
+            AnimationInterpolation::Linear,
             &[9.0, 8.0, 7.0, 6.0, 5.0, 4.0],
             Presence::Absent,
             Presence::Absent,
         ),
+    ];
+    let time_tracks: [&[f64]; 4] = [
+        &[0.12500000000000003, 1.0000000000000002],
+        &[12.25, 24.125],
+        &[0.0, 30.0, 120.0],
+        &[48000.125, 96000.125],
     ];
     let mut clips = [
         AnimationClipAuthoring::new(
@@ -133,7 +159,7 @@ fn build_animation_scene_with_names(names: [Option<&str>; 4]) -> NodeSceneSucces
             *clip = clip.with_name(name);
         }
     }
-    let animation = AnimationAuthoringBatch::new(&clips, &channels);
+    let animation = AnimationAuthoringBatch::new(&clips, &channels, &curves, &time_tracks);
     let spatial = SpatialAuthoringBatch::new(&crate::SceneSpace::UNKNOWN, &[], &[]);
     let appearance = AppearanceAuthoringBatch::empty();
     let geometry = GeometryAuthoringBatch::empty();
@@ -386,7 +412,19 @@ fn animation_morph_targets_resolve_mesh_instance_ids_and_borrow_cubic_payloads()
     assert_eq!(clip.id().index(), 0);
     assert_eq!(clip.name(), None);
     assert_eq!(clip.channel_count(), 3);
+    let translation = clip.channel(0).unwrap();
+    let rotation = clip.channel(1).unwrap();
     let morph = clip.channel(2).unwrap();
+    assert_eq!(
+        [translation, rotation, morph].map(crate::AnimationChannelRef::curve_index),
+        [0, 1, 2],
+    );
+    assert_eq!(
+        [translation, rotation, morph].map(crate::AnimationChannelRef::time_track_index),
+        [0; 3],
+    );
+    assert!(std::ptr::eq(morph.key_times(), translation.key_times()));
+    assert!(std::ptr::eq(morph.key_times(), rotation.key_times()));
     let AnimationTarget::MeshInstanceMorphWeights(id) = morph.target() else {
         panic!("expected morph weights")
     };
@@ -414,7 +452,7 @@ fn animation_morph_targets_resolve_mesh_instance_ids_and_borrow_cubic_payloads()
 }
 
 #[test]
-fn animation_pipeline_preserves_finite_key_times_outside_declared_duration() {
+fn shared_curve_preserves_finite_key_times_and_clip_local_binding_properties() {
     let roots = [NodeLocalId::new(0)];
     let node_rows = [NodeAuthoringNode::new(
         Presence::Absent,
@@ -426,24 +464,47 @@ fn animation_pipeline_preserves_finite_key_times_outside_declared_duration() {
     let times = [-2.0_f64, f64::from_bits(1.0_f64.to_bits() + 1)];
     let values = [0.0_f32, 1.0, 2.0, 3.0, 4.0, 5.0];
     let duration = 0.25_f64;
-    let channels = [AnimationChannelAuthoring::new(
+    let target = Target::NodeTranslation(NodeLocalId::new(0));
+    let channels = [
+        AnimationChannelAuthoring::new(
+            0,
+            target,
+            0,
+            AnimationExtrapolation::SourceDefault,
+            AnimationExtrapolation::SourceDefault,
+        ),
+        AnimationChannelAuthoring::new(
+            0,
+            target,
+            0,
+            AnimationExtrapolation::Repeat,
+            AnimationExtrapolation::Constant,
+        ),
+    ];
+    let curves = [AnimationCurveAuthoring::new(
         0,
-        Target::NodeTranslation(NodeLocalId::new(0)),
+        AnimationCurveKind::Translation,
         AnimationInterpolation::Linear,
-        AnimationExtrapolation::SourceDefault,
-        AnimationExtrapolation::SourceDefault,
-        &times,
         &values,
         Presence::Absent,
         Presence::Absent,
     )];
-    let clips = [AnimationClipAuthoring::new(
-        0,
-        duration,
-        AnimationTimeDomain::Seconds,
-        AuthoringRange::new(0, 1),
-    )];
-    let animation = AnimationAuthoringBatch::new(&clips, &channels);
+    let time_tracks: [&[f64]; 1] = [&times];
+    let clips = [
+        AnimationClipAuthoring::new(
+            0,
+            duration,
+            AnimationTimeDomain::Seconds,
+            AuthoringRange::new(0, 1),
+        ),
+        AnimationClipAuthoring::new(
+            1,
+            2.0,
+            AnimationTimeDomain::Frames { rate: 24.0 },
+            AuthoringRange::new(1, 1),
+        ),
+    ];
+    let animation = AnimationAuthoringBatch::new(&clips, &channels, &curves, &time_tracks);
     let spatial = SpatialAuthoringBatch::new(&crate::SceneSpace::UNKNOWN, &[], &[]);
     let appearance = AppearanceAuthoringBatch::empty();
     let geometry = GeometryAuthoringBatch::empty();
@@ -477,7 +538,7 @@ fn animation_pipeline_preserves_finite_key_times_outside_declared_duration() {
         .expect("out-of-duration animation publication"),
     );
     let scene = ValidatedScene::from_node_scene(parts.scene);
-    assert_eq!(scene.animation_clip_count(), 1);
+    assert_eq!(scene.animation_clip_count(), 2);
     let clip = scene.animation_clips().next().unwrap();
     assert_eq!(clip.duration().to_bits(), duration.to_bits());
     assert_eq!(clip.time_domain(), AnimationTimeDomain::Seconds);
@@ -492,5 +553,25 @@ fn animation_pipeline_preserves_finite_key_times_outside_declared_duration() {
         assert_eq!(actual.to_bits(), expected.to_bits());
     }
     assert_eq!(channel.values(), values.as_slice());
+    let second_clip = scene.animation_clips().nth(1).unwrap();
+    assert_eq!(
+        second_clip.time_domain(),
+        AnimationTimeDomain::Frames { rate: 24.0 }
+    );
+    let second = second_clip.channel(0).unwrap();
+    assert_eq!(channel.target(), second.target());
+    assert_eq!(channel.curve_index(), second.curve_index());
+    assert_eq!(channel.time_track_index(), second.time_track_index());
+    assert_eq!(
+        channel.pre_extrapolation(),
+        AnimationExtrapolation::SourceDefault
+    );
+    assert_eq!(second.pre_extrapolation(), AnimationExtrapolation::Repeat);
+    assert_eq!(
+        second.post_extrapolation(),
+        AnimationExtrapolation::Constant
+    );
+    assert!(std::ptr::eq(channel.key_times(), second.key_times()));
+    assert!(std::ptr::eq(channel.values(), second.values()));
     drop(scene);
 }

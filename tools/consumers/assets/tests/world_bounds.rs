@@ -416,7 +416,7 @@ fn deformed_upstream_assets_keep_buffer_extraction_and_reject_base_vertex_bounds
                     .iter()
                     .any(|instance| instance.skin.is_some())
             );
-            assert!(!asset.animations.is_empty());
+            assert!(!asset.animations().is_empty());
         } else {
             assert!(asset.draws().iter().any(|draw| !draw.morphs.is_empty()));
         }
@@ -428,7 +428,7 @@ fn deformed_upstream_assets_keep_buffer_extraction_and_reject_base_vertex_bounds
 fn animated_zero_weight_base_pose_can_be_queried_without_sampling() -> Result<()> {
     let scene = upstream_scene("AnimatedMorphCube")?;
     let asset = ApplicationAsset::from_scene(&scene)?;
-    assert!(!asset.animations.is_empty());
+    assert!(!asset.animations().is_empty());
     assert!(
         asset
             .instances

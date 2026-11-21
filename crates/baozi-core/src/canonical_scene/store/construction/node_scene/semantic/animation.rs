@@ -136,6 +136,8 @@ pub(in crate::canonical_scene::store) enum NodeSceneAnimationTarget {
 pub(in crate::canonical_scene::store) struct NodeSceneAnimationChannel<'scene> {
     source_index: usize,
     target: NodeSceneAnimationTarget,
+    curve_index: usize,
+    time_track_index: usize,
     interpolation: AnimationInterpolation,
     pre_extrapolation: AnimationExtrapolation,
     post_extrapolation: AnimationExtrapolation,
@@ -153,6 +155,14 @@ impl<'scene> NodeSceneAnimationChannel<'scene> {
 
     pub(in crate::canonical_scene::store) const fn target(self) -> NodeSceneAnimationTarget {
         self.target
+    }
+
+    pub(in crate::canonical_scene::store) const fn curve_index(self) -> usize {
+        self.curve_index
+    }
+
+    pub(in crate::canonical_scene::store) const fn time_track_index(self) -> usize {
+        self.time_track_index
     }
 
     pub(in crate::canonical_scene::store) const fn interpolation(self) -> AnimationInterpolation {

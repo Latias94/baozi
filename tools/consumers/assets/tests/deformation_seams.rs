@@ -843,19 +843,19 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
         asset.instances[instances[1]].morph_weights.as_deref(),
         Some([0.25].as_slice())
     );
+    let [translation, morph] = asset.animations()[0].channels.as_slice() else {
+        panic!("expected one translation and one morph binding");
+    };
     assert_eq!(
-        asset.animations[0].channels[0].target,
+        translation.target,
         ChannelTarget::Translation(asset.instances[instances[0]].node)
     );
+    assert_eq!(morph.target, ChannelTarget::MorphWeights(instances[1]));
     assert_eq!(
-        asset.animations[0].channels[1].target,
-        ChannelTarget::MorphWeights(instances[1])
-    );
-    assert_eq!(
-        asset.animations[0].channels[0].values,
+        asset.animation_curves()[translation.curve].values(),
         [10.0, 0.0, 0.0, 14.0, 0.0, 0.0]
     );
-    assert_eq!(asset.animations[0].channels[1].values, [0.25, 0.75]);
+    assert_eq!(asset.animation_curves()[morph.curve].values(), [0.25, 0.75]);
     let draw = &asset.draws()[0];
     assert_eq!(
         (draw.morphs[0].target, draw.morphs[0].semantic),

@@ -13,6 +13,10 @@ remain separate optional slices with the same shape. These views borrow the
 validated canonical Scene and allocate no memory. Independent iterators and
 random reads use the row's recorded offsets without traversing preceding rows.
 
+`channel.curve_index()` identifies the shared value and tangent payload. `channel.time_track_index()`
+identifies the shared key-time slice, including across curves. These indices are scoped to the
+Scene generation. Each channel retains its own target and extrapolation policy.
+
 Rotation values retain authored F32 XYZW signs and amplitudes. Core requires finite,
 nonzero tuples; an adapter may additionally impose its source-format unit-length
 contract. Cubic derivatives retain their separate finite component semantics. The
@@ -60,9 +64,9 @@ Executed source/target qualification is recorded separately in the
 
 ## Typed storage and borrowed lifetimes
 
-Private animation storage has two typed row tables, for clips and channels, and
-five contiguous pools: f64 times, f32 values, f32 input/output tangents, and UTF-8
-names. Rows hold checked ranges into those pools. A clip's optional name range
+Private animation storage holds clip, channel, curve and time-track rows with contiguous pools
+for key times, value and tangent scalars, and UTF-8 names. Rows hold checked references to shared
+data. A clip's optional name range
 distinguishes an absent name from an authored empty name; `clip.name()` returns
 `None` or `Some("")` accordingly.
 

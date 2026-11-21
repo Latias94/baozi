@@ -1,3 +1,5 @@
+use crate::AnimationCurveKind;
+
 use std::mem::size_of;
 use std::sync::atomic::AtomicU64;
 
@@ -10,14 +12,14 @@ use super::{
 use crate::canonical_scene::store::construction::node_scene::NodeSceneTestTransaction;
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
-    AnimationTargetAuthoring, AppearanceAuthoringBatch, AuthoringRange, DeformationAuthoringBatch,
-    GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
-    GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-    LogicalMeshLocalId, LogicalMorphAuthoring, MeshInstanceDeformationAuthoring,
-    MorphDeltaAuthoring, MorphDeltaPayloadAuthoring, MorphTargetDefinitionAuthoring,
-    MorphTargetIdentity, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence,
-    PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring, SceneAuthoringBatch,
-    SpatialAuthoringBatch,
+    AnimationCurveAuthoring, AnimationTargetAuthoring, AppearanceAuthoringBatch, AuthoringRange,
+    DeformationAuthoringBatch, GeometryAttributeAuthoring, GeometryAuthoringBatch,
+    GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
+    GeometryTopologyAuthoring, LogicalMeshLocalId, LogicalMorphAuthoring,
+    MeshInstanceDeformationAuthoring, MorphDeltaAuthoring, MorphDeltaPayloadAuthoring,
+    MorphTargetDefinitionAuthoring, MorphTargetIdentity, NodeAuthoringBatch, NodeAuthoringNode,
+    NodeLocalId, Presence, PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring,
+    SceneAuthoringBatch, SpatialAuthoringBatch,
 };
 use crate::{
     Aabb, AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain, AttributeDomain,
@@ -609,14 +611,19 @@ fn authored_trs_supports_rotation_negative_and_zero_scale_without_sampling_anima
     let channels = [AnimationChannelAuthoring::new(
         0,
         AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
+        0,
+        AnimationExtrapolation::Constant,
+        AnimationExtrapolation::Constant,
+    )];
+    let curves = [AnimationCurveAuthoring::new(
+        0,
+        AnimationCurveKind::Translation,
         AnimationInterpolation::Linear,
-        AnimationExtrapolation::Constant,
-        AnimationExtrapolation::Constant,
-        &[0.0, 1.0],
         &[100.0, 200.0, 300.0, 400.0, 500.0, 600.0],
         Presence::Absent,
         Presence::Absent,
     )];
+    let time_tracks: [&[f64]; 1] = [&[0.0, 1.0]];
     let clips = [AnimationClipAuthoring::new(
         0,
         1.0,
@@ -627,7 +634,7 @@ fn authored_trs_supports_rotation_negative_and_zero_scale_without_sampling_anima
         NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
         GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
         DeformationAuthoringBatch::new(&[], &[], &morphs, &deformations, &overrides),
-        AnimationAuthoringBatch::new(&clips, &channels),
+        AnimationAuthoringBatch::new(&clips, &channels, &curves, &time_tracks),
     );
     let before = snapshot_digest(&scene);
     let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();

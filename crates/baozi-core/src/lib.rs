@@ -100,7 +100,9 @@ pub mod __scene_integration {
     }
 }
 
-pub use animation::{AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain};
+pub use animation::{
+    AnimationCurveKind, AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain,
+};
 pub use appearance::{
     AlphaCutoff, AlphaMode, ClearcoatFactors, ColorInterpretation, EmissionFactors,
     LegacyMaterialFactors, MaterialAssignment, MaterialFactorError, MaterialFactorField,

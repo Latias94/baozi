@@ -159,7 +159,7 @@ fn assert_shared_primitives(asset: &ApplicationAsset, primitives: usize, image: 
             .all(|instance| instance.skin.is_none())
     );
     assert!(asset.skins.is_empty());
-    assert!(asset.animations.is_empty());
+    assert!(asset.animations().is_empty());
     assert_eq!(asset.draws().len(), primitives);
     assert_eq!(asset.vertex_count(), 4 * primitives);
     assert_eq!(asset.images.len(), 1);
@@ -477,7 +477,7 @@ fn cesium_man_binds_keys_influences_and_image_survive_scene_drop() -> Result<()>
         ("primitives", asset.draws().len()),
         ("mesh_instances", asset.instances.len()),
         ("skins", asset.skins.len()),
-        ("animations", asset.animations.len()),
+        ("animations", asset.animations().len()),
         ("materials", asset.materials.len()),
         ("images", asset.images.len()),
     ] {
@@ -646,7 +646,7 @@ fn cesium_man_binds_keys_influences_and_image_survive_scene_drop() -> Result<()>
         }
     }
     let animation = &source.document["animations"][0];
-    let clip = &asset.animations[0];
+    let clip = &asset.animations()[0];
     assert_eq!(
         clip.channels.len(),
         count(&expected["animation"]["channel_count"])
@@ -661,6 +661,7 @@ fn cesium_man_binds_keys_influences_and_image_survive_scene_drop() -> Result<()>
         .map(f64::from)
         .collect();
     for (index, channel) in clip.channels.iter().enumerate() {
+        let curve = &asset.animation_curves()[channel.curve];
         let authored = &animation["channels"][index];
         let sampler = &animation["samplers"][count(&authored["sampler"])];
         let node = node_indices[count(&authored["target"]["node"])];
@@ -672,21 +673,24 @@ fn cesium_man_binds_keys_influences_and_image_survive_scene_drop() -> Result<()>
             _ => panic!("unexpected CesiumMan channel path: {path}"),
         };
         assert_eq!(channel.target, target);
-        assert_eq!(channel.interpolation, AnimationInterpolation::Linear);
+        assert_eq!(curve.interpolation(), AnimationInterpolation::Linear);
         assert_eq!(sampler["interpolation"], "LINEAR");
         let width = if path == "rotation" { 4 } else { 3 };
-        assert_eq!(channel.width, width);
+        assert_eq!(curve.width(), width);
         let times: Vec<_> = source
             .f32_rows(count(&sampler["input"]), 1)
             .into_iter()
             .map(|row| f64::from(row[0]))
             .collect();
         assert_eq!(times, expected_times);
-        assert_eq!(channel.times, times);
+        assert_eq!(
+            asset.animation_time_tracks()[curve.time_track()].times(),
+            times
+        );
         let values = source.f32_rows(count(&sampler["output"]), width);
         assert_eq!(values.len(), times.len());
-        assert_eq!(channel.values.len(), values.len() * width);
-        assert!(channel.in_tangents.is_none() && channel.out_tangents.is_none());
+        assert_eq!(curve.values().len(), values.len() * width);
+        assert!(curve.in_tangents().is_none() && curve.out_tangents().is_none());
         for (key, value) in values.iter().enumerate() {
             for (lane, &value) in value.iter().enumerate() {
                 let expected = match (path, lane) {
@@ -696,7 +700,7 @@ fn cesium_man_binds_keys_influences_and_image_survive_scene_drop() -> Result<()>
                     _ => value,
                 };
                 assert_eq!(
-                    channel.values[key * width + lane],
+                    curve.values()[key * width + lane],
                     expected,
                     "channel {index}, key {key}, lane {lane}"
                 );
@@ -722,7 +726,10 @@ fn cesium_man_binds_keys_influences_and_image_survive_scene_drop() -> Result<()>
         }
     }
     assert_eq!(
-        clip.channels.iter().map(|c| c.values.len()).sum::<usize>(),
+        clip.channels
+            .iter()
+            .map(|binding| asset.animation_curves()[binding.curve].values().len())
+            .sum::<usize>(),
         count(&expected["animation"]["output_scalar_count"])
     );
     assert_eq!(

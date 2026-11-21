@@ -1,10 +1,12 @@
+use crate::AnimationCurveKind;
+
 use crate::animation::{AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain};
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
 
 use super::super::{
     AnimationAuthoringBatch, AnimationAuthoringFailure, AnimationAuthoringLimit,
     AnimationAuthoringSemanticError, AnimationChannelAuthoring, AnimationClipAuthoring,
-    AnimationTargetAuthoring, AuthoringRange, NodeLocalId, Presence,
+    AnimationCurveAuthoring, AnimationTargetAuthoring, AuthoringRange, NodeLocalId, Presence,
 };
 use super::{SceneValidationLimits, TestControl, TestControlError};
 
@@ -13,14 +15,19 @@ fn descriptor_measurement_borrows_lengths_without_semantic_prepass_or_scratch() 
     let channels = [AnimationChannelAuthoring::new(
         19,
         AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(u32::MAX)),
-        AnimationInterpolation::CubicSpline,
+        0,
         AnimationExtrapolation::Linear,
         AnimationExtrapolation::Repeat,
-        &[f64::NAN, f64::NEG_INFINITY],
+    )];
+    let curves = [AnimationCurveAuthoring::new(
+        0,
+        AnimationCurveKind::Translation,
+        AnimationInterpolation::CubicSpline,
         &[f32::INFINITY; 3],
         Presence::Present(&[]),
         Presence::Absent,
     )];
+    let time_tracks: [&[f64]; 1] = [&[f64::NAN, f64::NEG_INFINITY]];
     let clips = [AnimationClipAuthoring::new(
         11,
         f64::NAN,
@@ -28,7 +35,7 @@ fn descriptor_measurement_borrows_lengths_without_semantic_prepass_or_scratch() 
         AuthoringRange::new(5, 3),
     )
     .with_name("步\n")];
-    let input = AnimationAuthoringBatch::new(&clips, &channels);
+    let input = AnimationAuthoringBatch::new(&clips, &channels, &curves, &time_tracks);
     let mut control = TestControl::default();
     let allocations = allocation_counter::measure(|| {
         let construction = AnimationConstruction::measure(
@@ -43,13 +50,13 @@ fn descriptor_measurement_borrows_lengths_without_semantic_prepass_or_scratch() 
                 .capacities()
                 .unwrap()
                 .map(|plan| plan.desired_capacity()),
-            [1, 1, 2, 3, 0, 0, 4]
+            [1, 1, 1, 1, 2, 3, 0, 0, 4]
         );
         assert_eq!(construction.name_bytes(), 4);
         assert_eq!(construction.semantic_cell_count(), 5);
     });
     assert_eq!(allocations.count_total, 0);
-    assert_eq!(control.work, 2);
+    assert_eq!(control.work, 3);
 }
 
 #[test]
@@ -59,14 +66,19 @@ fn f64_times_cubic_pools_and_capacity_metrics_obey_exact_limits() {
     let channels = [AnimationChannelAuthoring::new(
         8,
         AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
-        AnimationInterpolation::CubicSpline,
+        0,
         AnimationExtrapolation::Linear,
         AnimationExtrapolation::Repeat,
-        &times,
+    )];
+    let curves = [AnimationCurveAuthoring::new(
+        0,
+        AnimationCurveKind::Translation,
+        AnimationInterpolation::CubicSpline,
         &values,
         Presence::Present(&[-2.0; 9]),
         Presence::Present(&[3.0; 9]),
     )];
+    let time_tracks: [&[f64]; 1] = [&times];
     let clips = [AnimationClipAuthoring::new(
         2,
         1.5,
@@ -74,7 +86,7 @@ fn f64_times_cubic_pools_and_capacity_metrics_obey_exact_limits() {
         AuthoringRange::new(0, 1),
     )
     .with_name("步行")];
-    let input = AnimationAuthoringBatch::new(&clips, &channels);
+    let input = AnimationAuthoringBatch::new(&clips, &channels, &curves, &time_tracks);
     let limits = SceneValidationLimits::default()
         .with_max_entities(2)
         .with_max_edges(2)
@@ -87,13 +99,13 @@ fn f64_times_cubic_pools_and_capacity_metrics_obey_exact_limits() {
     assert_eq!(construction.entity_count(), 2);
     assert_eq!(construction.edge_count(), 2);
     assert_eq!(construction.semantic_cell_count(), 30);
-    assert_eq!(control.work, 2);
+    assert_eq!(control.work, 3);
     assert_eq!(
         construction
             .capacities()
             .unwrap()
             .map(|plan| plan.desired_capacity()),
-        [1, 1, 3, 9, 9, 9, 6]
+        [1, 1, 1, 1, 3, 9, 9, 9, 6]
     );
     for (limits, expected_limit, expected_actual) in [
         (
@@ -134,7 +146,7 @@ fn inline_rates_and_optional_names_preserve_name_lengths_and_work() {
             let clips = [clip];
             let mut control = TestControl::default();
             let construction = AnimationConstruction::measure(
-                AnimationAuthoringBatch::new(&clips, &[]),
+                AnimationAuthoringBatch::new(&clips, &[], &[], &[]),
                 SceneValidationLimits::default(),
                 &mut control,
             )
@@ -156,7 +168,7 @@ fn descriptor_denial_leaves_no_live_allocation_or_reservation() {
         AnimationTimeDomain::Seconds,
         AuthoringRange::new(0, 0),
     ); 300];
-    let input = AnimationAuthoringBatch::new(&clips, &[]);
+    let input = AnimationAuthoringBatch::new(&clips, &[], &[], &[]);
     let mut control = TestControl {
         reject_work_after: Some(1),
         ..TestControl::default()

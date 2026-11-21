@@ -280,6 +280,12 @@ Y-up centimeters gives `(1200,2600,-4200)` and range `8 -> 800`, with unchanged 
 All successful output assertions run after Scene, import/conversion reports, importer, IO and fixture
 buffers leave scope. A missing material UV returns an error while preserving the source Scene.
 
+The asset copies each Scene animation time track and curve once. Clips bind curve indices to their
+targets and extrapolation modes. `animation_time_tracks()`, `animation_curves()` and `animations()`
+lend these owned tables. `AnimationTimeTrack::try_new` and `AnimationCurve::try_new` check new key
+data. `replace_animations` installs the new tables together after checking their references.
+`replace_animation_clips` edits bindings while reusing key data.
+
 The separate `evaluate` reference in `src/evaluation.rs` consumes only these owned buffers. Its
 fourth argument is an explicit `EvaluationRequest` with frame policy, `EvaluationLimits` and an
 optional cancellation token. Select one clip
@@ -287,6 +293,8 @@ with `Some(index)` or the authored pose with `None`; `SampleTime::Declared(f64)`
 time domain and `SampleTime::Seconds(f64)` requires a known positive frame/tick rate. It samples
 Step, Linear and CubicSpline TRS/morph curves with F64 math, normalized shortest-path slerp for
 linear rotations, and component Hermite followed by result-only normalization for cubic rotations.
+Repeated bindings reuse the first applicable target's sampled values without allocating a
+per-frame sample cache.
 Derivatives remain in declared time units and are multiplied by the key interval. SourceDefault
 uses immutable authored components or instance-then-mesh weights; Constant uses the endpoint.
 Linear/Repeat extrapolation and TRS animation of matrix-authored nodes return named errors.

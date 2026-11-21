@@ -8,16 +8,16 @@ mod support;
 use baozi_core::{EntityNameError, FormatId, SceneSpaceValidationError};
 use baozi_import::authoring::{
     AlphaMode, AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
-    AnimationExtrapolation, AnimationInterpolation, AnimationTargetAuthoring, AnimationTimeDomain,
-    AppearanceAuthoringBatch, AttributeDomain, AttributeSemantic, AuthoredTransform,
-    AuthoringRange, CameraLocalId, ColorInterpretation, DeformationAuthoringBatch,
-    ExtensionValueRef, GeometryAttributeAuthoring, GeometryAuthoringBatch,
-    GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
-    GeometryTopologyAuthoring, ImageAuthoring, ImageLocalId, LogicalMeshLocalId,
-    LogicalMorphAuthoring, Mat4, MaterialAuthoring, MaterialBindingAuthoring, MaterialFactors,
-    MeshInstanceDeformationAuthoring, MetadataAuthoringBatch, MetadataAuthoringEntry,
-    NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence,
-    PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner, SamplerAuthoring,
+    AnimationCurveAuthoring, AnimationCurveKind, AnimationExtrapolation, AnimationInterpolation,
+    AnimationTargetAuthoring, AnimationTimeDomain, AppearanceAuthoringBatch, AttributeDomain,
+    AttributeSemantic, AuthoredTransform, AuthoringRange, CameraLocalId, ColorInterpretation,
+    DeformationAuthoringBatch, ExtensionValueRef, GeometryAttributeAuthoring,
+    GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
+    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, ImageAuthoring, ImageLocalId,
+    LogicalMeshLocalId, LogicalMorphAuthoring, Mat4, MaterialAuthoring, MaterialBindingAuthoring,
+    MaterialFactors, MeshInstanceDeformationAuthoring, MetadataAuthoringBatch,
+    MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
+    Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner, SamplerAuthoring,
     SamplerLocalId, SamplerState, SceneAuthoringBatch, SceneSpace, ShadingModel, SkinAuthoring,
     SkinMatrixSpaces, SpatialAuthoringBatch, StaticSceneBuilder, TextureAuthoring,
     TextureBlendOperation, TextureChannelSwizzle, TextureLocalId, TextureRole, TextureStrength,
@@ -377,9 +377,30 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
     } else {
         &[]
     };
-    let times = [0.0, 1.0];
-    let repeated_times = [0.0, 0.0];
     let samples = [0.0_f32; 6];
+    let time_tracks: [&[f64]; 2] = [&[0.0, 1.0], &[0.0, 0.0]];
+    let curves = [
+        AnimationCurveAuthoring::new(
+            0,
+            AnimationCurveKind::Translation,
+            AnimationInterpolation::Linear,
+            if matches!(input, Input::InvalidAnimationValues) {
+                &samples[..3]
+            } else {
+                &samples
+            },
+            Presence::Absent,
+            Presence::Absent,
+        ),
+        AnimationCurveAuthoring::new(
+            1,
+            AnimationCurveKind::Scale,
+            AnimationInterpolation::Linear,
+            &samples,
+            Presence::Absent,
+            Presence::Absent,
+        ),
+    ];
     let first_channel = AnimationChannelAuthoring::new(
         7,
         AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(
@@ -389,41 +410,25 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
                 0
             },
         )),
-        AnimationInterpolation::Linear,
+        0,
         AnimationExtrapolation::Constant,
         AnimationExtrapolation::Constant,
-        &times,
-        if matches!(input, Input::InvalidAnimationValues) {
-            &samples[..3]
-        } else {
-            &samples
-        },
-        Presence::Absent,
-        Presence::Absent,
     );
     let channels = [
         first_channel,
         AnimationChannelAuthoring::new(
             11,
             AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
-            AnimationInterpolation::Linear,
+            0,
             AnimationExtrapolation::Constant,
             AnimationExtrapolation::Constant,
-            &times,
-            &samples,
-            Presence::Absent,
-            Presence::Absent,
         ),
         AnimationChannelAuthoring::new(
             12,
             AnimationTargetAuthoring::NodeScale(NodeLocalId::new(0)),
-            AnimationInterpolation::Linear,
+            1,
             AnimationExtrapolation::Constant,
             AnimationExtrapolation::Constant,
-            &repeated_times,
-            &samples,
-            Presence::Absent,
-            Presence::Absent,
         ),
     ];
     let clips = [
@@ -462,11 +467,19 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
             | Input::InvalidAnimationTime
     ) {
         if matches!(input, Input::InvalidAnimationTime) {
-            AnimationAuthoringBatch::new(&clips, &channels)
-        } else if matches!(input, Input::DuplicateAnimationTarget) {
-            AnimationAuthoringBatch::new(&clips[..1], &channels[..2])
+            AnimationAuthoringBatch::new(&clips, &channels, &curves, &time_tracks)
         } else {
-            AnimationAuthoringBatch::new(&clips[..1], &channels[..1])
+            let count = if matches!(input, Input::DuplicateAnimationTarget) {
+                2
+            } else {
+                1
+            };
+            AnimationAuthoringBatch::new(
+                &clips[..1],
+                &channels[..count],
+                &curves[..1],
+                &time_tracks[..1],
+            )
         }
     } else {
         AnimationAuthoringBatch::empty()

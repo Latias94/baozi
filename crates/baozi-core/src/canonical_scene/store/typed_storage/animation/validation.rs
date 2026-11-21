@@ -75,6 +75,10 @@ pub(in crate::canonical_scene::store) enum AnimationRelationErrorKind {
     MorphTargetWidthZero {
         mesh_instance: u32,
     },
+    CurveTargetKindMismatch {
+        curve_kind: AnimationCurveKind,
+        target_kind: AnimationCurveKind,
+    },
     ValueShape {
         expected: u64,
         actual: usize,
@@ -159,8 +163,18 @@ impl AnimationRelationError {
                     mesh_instance,
                 }
             }
+            Kind::CurveTargetKindMismatch {
+                curve_kind,
+                target_kind,
+            } => Error::CurveTargetKindMismatch {
+                clip,
+                channel,
+                curve_kind,
+                target_kind,
+            },
             Kind::ValueShape { expected, actual } => {
-                (authored.values().len() == actual).then_some(())?;
+                let curve = input.curves().get(authored.curve() as usize)?;
+                (curve.values().len() == actual).then_some(())?;
                 Error::ValueShape {
                     clip,
                     channel,
@@ -255,8 +269,23 @@ impl AnimationStorage {
         use AnimationRelationErrorKind as Kind;
 
         let (width, mark_index) = target_shape(channel.target, nodes, geometry, deformation)?;
-        let times = channel.times.get(&self.times).ok_or(Kind::Invariant)?;
-        let values = channel.values.get(&self.values).ok_or(Kind::Invariant)?;
+        let curve = self
+            .curves
+            .get(channel.curve as usize)
+            .ok_or(Kind::Invariant)?;
+        let target_kind = channel.target.kind();
+        if curve.kind != target_kind {
+            return Err(Kind::CurveTargetKindMismatch {
+                curve_kind: curve.kind,
+                target_kind,
+            });
+        }
+        let times = self
+            .time_tracks
+            .get(curve.time_track as usize)
+            .and_then(|track| track.get(&self.times))
+            .ok_or(Kind::Invariant)?;
+        let values = curve.values.get(&self.values).ok_or(Kind::Invariant)?;
         let expected = u64::try_from(times.len())
             .ok()
             .and_then(|keys| keys.checked_mul(u64::try_from(width).ok()?))

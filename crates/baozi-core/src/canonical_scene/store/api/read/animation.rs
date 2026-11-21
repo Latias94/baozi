@@ -147,6 +147,16 @@ impl<'s> AnimationChannelRef<'s> {
         }
     }
 
+    /// Scene-local index identifying the curve shared by channel bindings.
+    pub const fn curve_index(self) -> usize {
+        self.channel.curve_index()
+    }
+
+    /// Scene-local index identifying the key times shared by curves.
+    pub const fn time_track_index(self) -> usize {
+        self.channel.time_track_index()
+    }
+
     pub fn interpolation(self) -> AnimationInterpolation {
         self.channel.interpolation()
     }

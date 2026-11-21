@@ -7,37 +7,27 @@ use crate::document::schema as json;
 use baozi_import::ParseContext;
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
-    AnimationExtrapolation, AnimationInterpolation, AnimationTargetAuthoring, AnimationTimeDomain,
-    AuthoringRange, NodeLocalId, Presence,
+    AnimationCurveAuthoring, AnimationCurveKind, AnimationExtrapolation, AnimationInterpolation,
+    AnimationTargetAuthoring, AnimationTimeDomain, AuthoringRange, NodeLocalId, Presence,
 };
 use baozi_import::{
     DiagnosticCode, ImportWorkClass, MeteredString, MeteredVec, SourceScopeEntityKind,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AnimationProperty {
-    Translation,
-    Rotation,
-    Scale,
-    MorphWeights,
+const fn target_slot(property: AnimationCurveKind) -> usize {
+    match property {
+        AnimationCurveKind::Translation => 0,
+        AnimationCurveKind::Rotation => 1,
+        AnimationCurveKind::Scale => 2,
+        AnimationCurveKind::MorphWeights => 3,
+    }
 }
 
-impl AnimationProperty {
-    const fn target_slot(self) -> usize {
-        match self {
-            Self::Translation => 0,
-            Self::Rotation => 1,
-            Self::Scale => 2,
-            Self::MorphWeights => 3,
-        }
-    }
-
-    const fn accessor_width(self) -> usize {
-        match self {
-            Self::Translation | Self::Scale => 3,
-            Self::Rotation => 4,
-            Self::MorphWeights => 1,
-        }
+const fn accessor_width(property: AnimationCurveKind) -> usize {
+    match property {
+        AnimationCurveKind::Translation | AnimationCurveKind::Scale => 3,
+        AnimationCurveKind::Rotation => 4,
+        AnimationCurveKind::MorphWeights => 1,
     }
 }
 
@@ -48,25 +38,24 @@ struct AnimationClipContract<'document> {
     materialization_offset: usize,
     materialization_count: usize,
     retained_channel_count: usize,
+    sampler_count: usize,
 }
 
 #[derive(Debug, Clone)]
 struct AnimationChannelContract<'document> {
-    source: crate::document::Channel<'document>,
-    source_index: usize,
-    animation_index: usize,
-    channel_index: usize,
+    input: AnimationInputContract<'document>,
+    output: crate::document::Accessor<'document>,
+    sampler_index: usize,
     source_node_index: usize,
-    property: AnimationProperty,
+    property: AnimationCurveKind,
     interpolation: AnimationInterpolation,
-    key_count: usize,
     output_count: usize,
     value_width: usize,
 }
 
 #[derive(Debug, Clone)]
-struct AnimationDurationContract<'document> {
-    source: crate::document::Channel<'document>,
+struct AnimationInputContract<'document> {
+    accessor: crate::document::Accessor<'document>,
     animation_index: usize,
     channel_index: usize,
     key_count: usize,
@@ -75,7 +64,7 @@ struct AnimationDurationContract<'document> {
 #[derive(Debug, Clone)]
 enum AnimationMaterializationContract<'document> {
     Retained(AnimationChannelContract<'document>),
-    DurationOnly(AnimationDurationContract<'document>),
+    DurationOnly(AnimationInputContract<'document>),
 }
 
 pub(super) struct AnimationContracts<'scope, 'document> {
@@ -84,7 +73,8 @@ pub(super) struct AnimationContracts<'scope, 'document> {
     pub(super) selected_animations: MeteredVec<'scope, bool>,
     pub(super) source_channels: MeteredVec<'scope, SourceChannelDisposition>,
     retained_channel_count: usize,
-    total_cells: usize,
+    source_accessor_count: usize,
+    logical_cells: usize,
     total_name_bytes: usize,
 }
 
@@ -109,11 +99,10 @@ struct AnimationClipStorage<'scope> {
     channel_count: usize,
 }
 
-struct AnimationChannelStorage<'scope> {
-    source_index: usize,
-    target: AnimationTargetAuthoring,
+struct AnimationCurveStorage<'scope> {
+    time_track: u32,
+    kind: AnimationCurveKind,
     interpolation: AnimationInterpolation,
-    times: MeteredVec<'scope, f64>,
     values: MeteredVec<'scope, f32>,
     in_tangents: MeteredVec<'scope, f32>,
     out_tangents: MeteredVec<'scope, f32>,
@@ -121,7 +110,16 @@ struct AnimationChannelStorage<'scope> {
 
 pub(super) struct AnimationStorage<'scope> {
     clips: MeteredVec<'scope, AnimationClipStorage<'scope>>,
-    channels: MeteredVec<'scope, AnimationChannelStorage<'scope>>,
+    channels: MeteredVec<'scope, AnimationChannelAuthoring>,
+    curves: MeteredVec<'scope, AnimationCurveStorage<'scope>>,
+    time_tracks: MeteredVec<'scope, MeteredVec<'scope, f64>>,
+}
+
+#[derive(Clone, Copy)]
+enum CachedAnimationInput {
+    Unread,
+    Duration(f64),
+    Retained { time_track: u32, duration: f64 },
 }
 
 pub(super) fn preflight<'scope, 'document>(
@@ -150,8 +148,12 @@ fn preflight_inner<'scope, 'document>(
             .checked_add(animation.channels.len())
             .ok_or_else(|| ctx.allocation_failure("gltf-animation-channel-count"))?;
     }
-    let node_target_count = selected_nodes
-        .len()
+    let (target_nodes, target_meshes) = if source_channel_count == 0 {
+        (0, 0)
+    } else {
+        (selected_nodes.len(), gltf.tables().meshes.len())
+    };
+    let node_target_count = target_nodes
         .checked_mul(4)
         .ok_or_else(|| ctx.allocation_failure("gltf-animation-target-count"))?;
     let mut seen_targets = try_vec_filled(
@@ -161,12 +163,7 @@ fn preflight_inner<'scope, 'document>(
         "gltf-animation-seen-targets",
     )?;
 
-    let mut morph_widths = try_vec_filled(
-        ctx,
-        gltf.tables().meshes.len(),
-        None,
-        "gltf-animation-morph-widths",
-    )?;
+    let mut morph_widths = try_vec_filled(ctx, target_meshes, None, "gltf-animation-morph-widths")?;
     let mut clips = try_vec_capacity(
         ctx,
         source_animations.len(),
@@ -184,7 +181,7 @@ fn preflight_inner<'scope, 'document>(
         source_channel_count,
         "gltf-animation-channel-selection",
     )?;
-    let mut total_cells = 0usize;
+    let mut logical_cells = 0usize;
     let mut total_name_bytes = 0usize;
     let mut retained_channel_count = 0usize;
     let mut visited_channels = 0usize;
@@ -241,9 +238,10 @@ fn preflight_inner<'scope, 'document>(
                 )));
             };
             let property = map_property(path);
+            let sampler_index = source_channel.sampler.value();
             let sampler = source_animation
                 .samplers
-                .get(source_channel.sampler.value())
+                .get(sampler_index)
                 .ok_or_else(|| {
                     gltf_parse_error(
                         format_args!(
@@ -255,7 +253,7 @@ fn preflight_inner<'scope, 'document>(
                 animation_index,
                 channel_index,
             };
-            let input = validate_accessor(
+            let input_info = validate_accessor(
                 ctx,
                 gltf,
                 sampler.input.value(),
@@ -266,30 +264,31 @@ fn preflight_inner<'scope, 'document>(
                     &[json::accessor::Type::Scalar],
                 ),
             )?;
-            if input.count == 0 {
+            if input_info.count == 0 {
                 return Err(gltf_parse_error(format_args!(
                     "glTF animation {animation_index} channel {channel_index} input accessor is empty"
                 )));
             }
+            let runtime_sampler = runtime_channel.sampler();
+            let input = AnimationInputContract {
+                accessor: runtime_sampler.input(),
+                animation_index,
+                channel_index,
+                key_count: input_info.count,
+            };
             if !selected {
                 source_channels.try_push_reserved(SourceChannelDisposition::ScopeOmitted)?;
                 animation_cells = animation_cells
-                    .checked_add(input.count)
+                    .checked_add(input.key_count)
                     .ok_or_else(|| ctx.allocation_failure("gltf-animation-duration-cells"))?;
-                materialization_channels.try_push_reserved(
-                    AnimationMaterializationContract::DurationOnly(AnimationDurationContract {
-                        source: runtime_channel,
-                        animation_index,
-                        channel_index,
-                        key_count: input.count,
-                    }),
-                )?;
+                materialization_channels
+                    .try_push_reserved(AnimationMaterializationContract::DurationOnly(input))?;
                 continue;
             }
 
             let seen_index = source_node_index
                 .checked_mul(4)
-                .and_then(|base| base.checked_add(property.target_slot()))
+                .and_then(|base| base.checked_add(target_slot(property)))
                 .ok_or_else(|| ctx.allocation_failure("gltf-animation-target-index"))?;
             let seen = seen_targets
                 .as_mut_slice()
@@ -306,7 +305,7 @@ fn preflight_inner<'scope, 'document>(
             }
             *seen = animation_index;
 
-            let value_width = if property == AnimationProperty::MorphWeights {
+            let value_width = if property == AnimationCurveKind::MorphWeights {
                 let source_node = gltf.tables().nodes.get(source_node_index).ok_or_else(|| {
                     ContentError::from(super::GltfFailure::internal(
                         "validated animation node reference is missing",
@@ -354,11 +353,11 @@ fn preflight_inner<'scope, 'document>(
                 }
                 width
             } else {
-                property.accessor_width()
+                accessor_width(property)
             };
 
             let interpolation = map_interpolation(sampler.interpolation);
-            if interpolation == AnimationInterpolation::CubicSpline && input.count < 2 {
+            if interpolation == AnimationInterpolation::CubicSpline && input.key_count < 2 {
                 return Err(gltf_parse_error(format_args!(
                     "glTF animation {animation_index} channel {channel_index} cubic spline requires at least two keys"
                 )));
@@ -377,10 +376,10 @@ fn preflight_inner<'scope, 'document>(
                 1
             };
             let expected_output_count = input
-                .count
+                .key_count
                 .checked_mul(output_multiplier)
                 .and_then(|count| {
-                    count.checked_mul(if property == AnimationProperty::MorphWeights {
+                    count.checked_mul(if property == AnimationCurveKind::MorphWeights {
                         value_width
                     } else {
                         1
@@ -395,10 +394,10 @@ fn preflight_inner<'scope, 'document>(
             }
             let output_cells = output
                 .count
-                .checked_mul(property.accessor_width())
+                .checked_mul(accessor_width(property))
                 .ok_or_else(|| ctx.allocation_failure("gltf-animation-output-cells"))?;
             let cell_count = input
-                .count
+                .key_count
                 .checked_add(output_cells)
                 .ok_or_else(|| ctx.allocation_failure("gltf-animation-channel-cells"))?;
             animation_cells = animation_cells
@@ -406,14 +405,12 @@ fn preflight_inner<'scope, 'document>(
                 .ok_or_else(|| ctx.allocation_failure("gltf-animation-total-cells"))?;
             materialization_channels.try_push_reserved(
                 AnimationMaterializationContract::Retained(AnimationChannelContract {
-                    source: runtime_channel,
-                    source_index: channel_index,
-                    animation_index,
-                    channel_index,
+                    input,
+                    output: runtime_sampler.output(),
+                    sampler_index,
                     source_node_index,
                     property,
                     interpolation,
-                    key_count: input.count,
                     output_count: output.count,
                     value_width,
                 }),
@@ -439,7 +436,7 @@ fn preflight_inner<'scope, 'document>(
             total_name_bytes = total_name_bytes
                 .checked_add(animation.name().map_or(0, str::len))
                 .ok_or_else(|| ctx.allocation_failure("gltf-animation-name-bytes"))?;
-            total_cells = total_cells
+            logical_cells = logical_cells
                 .checked_add(animation_cells)
                 .ok_or_else(|| ctx.allocation_failure("gltf-animation-total-cells"))?;
             retained_channel_count = retained_channel_count
@@ -451,6 +448,7 @@ fn preflight_inner<'scope, 'document>(
                 materialization_offset,
                 materialization_count,
                 retained_channel_count: animation_retained_channel_count,
+                sampler_count: source_animation.samplers.len(),
             })?;
         } else {
             materialization_channels.truncate(materialization_offset);
@@ -484,7 +482,8 @@ fn preflight_inner<'scope, 'document>(
         selected_animations,
         source_channels,
         retained_channel_count,
-        total_cells,
+        source_accessor_count: gltf.tables().accessors.len(),
+        logical_cells,
         total_name_bytes,
     })
 }
@@ -533,12 +532,12 @@ fn record_channel_losses(
     Ok(())
 }
 
-fn map_property(property: json::animation::Property) -> AnimationProperty {
+fn map_property(property: json::animation::Property) -> AnimationCurveKind {
     match property {
-        json::animation::Property::Translation => AnimationProperty::Translation,
-        json::animation::Property::Rotation => AnimationProperty::Rotation,
-        json::animation::Property::Scale => AnimationProperty::Scale,
-        json::animation::Property::MorphTargetWeights => AnimationProperty::MorphWeights,
+        json::animation::Property::Translation => AnimationCurveKind::Translation,
+        json::animation::Property::Rotation => AnimationCurveKind::Rotation,
+        json::animation::Property::Scale => AnimationCurveKind::Scale,
+        json::animation::Property::MorphTargetWeights => AnimationCurveKind::MorphWeights,
     }
 }
 
@@ -550,9 +549,9 @@ fn map_interpolation(interpolation: json::animation::Interpolation) -> Animation
     }
 }
 
-fn output_contract(property: AnimationProperty) -> AccessorContract {
+fn output_contract(property: AnimationCurveKind) -> AccessorContract {
     match property {
-        AnimationProperty::Translation | AnimationProperty::Scale => {
+        AnimationCurveKind::Translation | AnimationCurveKind::Scale => {
             AccessorContract::tightly_packed(
                 &[json::accessor::ComponentType::F32],
                 &[json::accessor::Type::Vec3],
@@ -560,7 +559,7 @@ fn output_contract(property: AnimationProperty) -> AccessorContract {
         }
         // The glTF animation output profile permits float32 or normalized signed/unsigned
         // 8-/16-bit components for rotation and morph weights; weights remain SCALAR.
-        AnimationProperty::Rotation | AnimationProperty::MorphWeights => {
+        AnimationCurveKind::Rotation | AnimationCurveKind::MorphWeights => {
             AccessorContract::tightly_packed(
                 &[
                     json::accessor::ComponentType::I8,
@@ -569,7 +568,7 @@ fn output_contract(property: AnimationProperty) -> AccessorContract {
                     json::accessor::ComponentType::U16,
                     json::accessor::ComponentType::F32,
                 ],
-                if property == AnimationProperty::Rotation {
+                if property == AnimationCurveKind::Rotation {
                     &[json::accessor::Type::Vec4]
                 } else {
                     &[json::accessor::Type::Scalar]
@@ -587,40 +586,15 @@ pub(super) fn build_storage<'scope>(
     mesh_instances: &[MeshInstanceStorage],
     contracts: &AnimationContracts<'_, '_>,
 ) -> Result<AnimationStorage<'scope>> {
-    let mut instance_ids = try_vec_filled(
-        ctx,
-        node_ids.len(),
-        None,
-        "gltf-animation-mesh-instance-map",
-    )?;
-
-    for (ordinal, instance) in mesh_instances.iter().enumerate() {
-        let source_node_index = {
-            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-            instance.source_node_index
-        };
-        let slot = instance_ids
-            .as_mut_slice()
-            .get_mut(source_node_index)
-            .ok_or_else(|| {
-                ContentError::from(super::GltfFailure::internal(
-                    "animation mesh instance source node is out of range",
-                ))
-            })?;
-        if slot.is_some() {
-            return Err(ContentError::from(super::GltfFailure::internal(
-                "animation mesh instance source node is duplicated",
-            )));
-        }
-        *slot = Some(authoring_u32(
-            ctx,
-            ordinal,
-            "gltf-animation-mesh-instance-index",
-        )?);
+    ctx.poll()?;
+    if contracts.clips.is_empty() {
+        return Ok(AnimationStorage::empty(ctx));
     }
+    // Admit the logical cells of every retained binding and duration obligation before
+    // reading keys. The decoder charges only the cells it actually visits in each batch.
     ctx.enforce_resource_limit(
         "max_animation_cells",
-        to_u64(contracts.total_cells),
+        to_u64(contracts.logical_cells),
         to_u64(ctx.limits().max_animation_cells),
     )?;
     ctx.enforce_resource_limit(
@@ -636,29 +610,90 @@ pub(super) fn build_storage<'scope>(
             contracts.retained_channel_count,
             "gltf-animation-storage-channels",
         )?;
+        let mut curves = ctx.vec("gltf-animation-storage-curves");
+        let mut time_tracks = ctx.vec("gltf-animation-storage-time-tracks");
+        let mut inputs = try_vec_filled(
+            ctx,
+            contracts.source_accessor_count,
+            CachedAnimationInput::Unread,
+            "gltf-animation-input-cache",
+        )?;
+        let mut instance_ids = None;
         for clip in contracts.clips.as_slice() {
             ctx.poll()?;
             let materialization_channels = checked_contract_range(ctx, contracts, *clip)?;
+            let mut sampler_curves = try_vec_filled(
+                ctx,
+                clip.sampler_count,
+                [None; 4],
+                "gltf-animation-sampler-curves",
+            )?;
             let channel_offset = channels.len();
             let mut duration = 0.0_f64;
-            for contract in materialization_channels {
-                match contract {
+            for (index, contract) in materialization_channels.iter().enumerate() {
+                super::poll_parser_loop(ctx, index)?;
+                let channel_duration = match contract {
                     AnimationMaterializationContract::Retained(contract) => {
-                        let (channel, channel_duration) = read_channel(
-                            ctx,
-                            buffers,
+                        if contract.property == AnimationCurveKind::MorphWeights
+                            && instance_ids.is_none()
+                        {
+                            instance_ids =
+                                Some(build_instance_ids(ctx, node_ids.len(), mesh_instances)?);
+                        }
+                        let target = channel_target(
                             node_ids,
-                            instance_ids.as_slice(),
+                            instance_ids.as_ref().map_or(&[], MeteredVec::as_slice),
                             contract,
                         )?;
-                        duration = duration.max(channel_duration);
-                        channels.try_push_reserved(channel)?;
+                        let input = &mut inputs.as_mut_slice()[contract.input.accessor.index()];
+                        let (time_track, channel_duration) = retain_time_track(
+                            ctx,
+                            buffers,
+                            &contract.input,
+                            input,
+                            &mut time_tracks,
+                        )?;
+                        // For each sampler and property, preflight checks the output shape
+                        // and count against the key count, interpolation and actual width.
+                        let curve = &mut sampler_curves.as_mut_slice()[contract.sampler_index]
+                            [target_slot(contract.property)];
+                        let curve_index = if let Some(index) = *curve {
+                            index
+                        } else {
+                            let data = read_curve(ctx, buffers, contract, time_track)?;
+                            let index =
+                                authoring_u32(ctx, curves.len(), "gltf-animation-curve-index")?;
+                            ctx.push(&mut curves, data)?;
+                            *curve = Some(index);
+                            index
+                        };
+                        channels.try_push_reserved(AnimationChannelAuthoring::new(
+                            authoring_u32(
+                                ctx,
+                                contract.input.channel_index,
+                                "gltf-animation-source-channel-index",
+                            )?,
+                            target,
+                            curve_index,
+                            AnimationExtrapolation::Constant,
+                            AnimationExtrapolation::Constant,
+                        ))?;
+                        channel_duration
                     }
                     AnimationMaterializationContract::DurationOnly(contract) => {
-                        let channel_duration = read_duration_channel(ctx, buffers, contract)?;
-                        duration = duration.max(channel_duration);
+                        let input = &mut inputs.as_mut_slice()[contract.accessor.index()];
+                        match *input {
+                            CachedAnimationInput::Retained { duration, .. }
+                            | CachedAnimationInput::Duration(duration) => duration,
+                            CachedAnimationInput::Unread => {
+                                let duration = read_times(ctx, buffers, contract, None)?;
+                                *input = CachedAnimationInput::Duration(duration);
+                                duration
+                            }
+                        }
                     }
-                }
+                };
+                duration = duration.max(channel_duration);
             }
             let name = clip
                 .name
@@ -695,9 +730,44 @@ pub(super) fn build_storage<'scope>(
                 "animation storage did not materialize every admitted channel",
             )));
         }
-        AnimationStorage { clips, channels }
+        AnimationStorage {
+            clips,
+            channels,
+            curves,
+            time_tracks,
+        }
     };
     Ok(storage)
+}
+
+fn build_instance_ids<'scope>(
+    ctx: &mut ParseContext<'scope, '_>,
+    node_count: usize,
+    mesh_instances: &[MeshInstanceStorage],
+) -> Result<MeteredVec<'scope, Option<u32>>> {
+    let mut ids = try_vec_filled(ctx, node_count, None, "gltf-animation-mesh-instance-map")?;
+    for (ordinal, instance) in mesh_instances.iter().enumerate() {
+        ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+        let slot = ids
+            .as_mut_slice()
+            .get_mut(instance.source_node_index)
+            .ok_or_else(|| {
+                ContentError::from(super::GltfFailure::internal(
+                    "animation mesh instance source node is out of range",
+                ))
+            })?;
+        if slot.is_some() {
+            return Err(ContentError::from(super::GltfFailure::internal(
+                "animation mesh instance source node is duplicated",
+            )));
+        }
+        *slot = Some(authoring_u32(
+            ctx,
+            ordinal,
+            "gltf-animation-mesh-instance-index",
+        )?);
+    }
+    Ok(ids)
 }
 
 fn checked_contract_range<'a>(
@@ -720,21 +790,46 @@ fn checked_contract_range<'a>(
         })
 }
 
-fn read_duration_channel(
-    ctx: &mut ParseContext<'_, '_>,
+fn retain_time_track<'scope>(
+    ctx: &mut ParseContext<'scope, '_>,
     buffers: &[Option<BufferData<'_>>],
-    contract: &AnimationDurationContract<'_>,
+    contract: &AnimationInputContract<'_>,
+    cached: &mut CachedAnimationInput,
+    time_tracks: &mut MeteredVec<'scope, MeteredVec<'scope, f64>>,
+) -> Result<(u32, f64)> {
+    if let CachedAnimationInput::Retained {
+        time_track,
+        duration,
+    } = *cached
+    {
+        return Ok((time_track, duration));
+    }
+    // A duration-only use validates its input in source order and remembers the last
+    // time. Allocate the full track only if a retained binding actually needs it.
+    let mut times = ctx.vec("gltf-animation-times");
+    let duration = read_times(ctx, buffers, contract, Some(&mut times))?;
+    let time_track = authoring_u32(ctx, time_tracks.len(), "gltf-animation-time-track-index")?;
+    ctx.push(time_tracks, times)?;
+    *cached = CachedAnimationInput::Retained {
+        time_track,
+        duration,
+    };
+    Ok((time_track, duration))
+}
+
+fn read_times<'scope>(
+    ctx: &mut ParseContext<'scope, '_>,
+    buffers: &[Option<BufferData<'_>>],
+    contract: &AnimationInputContract<'_>,
+    mut times: Option<&mut MeteredVec<'scope, f64>>,
 ) -> Result<f64> {
-    let source_accessor = contract.source.sampler().input();
-    let mut input = super::accessor::bind(ctx, source_accessor, buffers)?
+    let error = |reason| channel_error_at(contract.animation_index, contract.channel_index, reason);
+    let mut input = super::accessor::bind(ctx, contract.accessor, buffers)?
         .scalars()
-        .ok_or_else(|| {
-            channel_error_at(
-                contract.animation_index,
-                contract.channel_index,
-                "input accessor could not be read",
-            )
-        })?;
+        .ok_or_else(|| error("input accessor could not be read"))?;
+    if let Some(times) = times.as_deref_mut() {
+        ctx.reserve(times, contract.key_count)?;
+    }
     let mut previous = None;
     for key in 0..contract.key_count {
         if key.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
@@ -746,14 +841,8 @@ fn read_duration_channel(
             ])?;
         }
         {
-            let time = next_gltf_value("glTF animation duration input iteration", &mut input)?
-                .ok_or_else(|| {
-                    channel_error_at(
-                        contract.animation_index,
-                        contract.channel_index,
-                        "input accessor ended early",
-                    )
-                })?;
+            let time = next_gltf_value("glTF animation input iteration", &mut input)?
+                .ok_or_else(|| error("input accessor ended early"))?;
             let time = validate_animation_time(
                 contract.animation_index,
                 contract.channel_index,
@@ -761,25 +850,22 @@ fn read_duration_channel(
                 previous,
             )?;
             previous = Some(time);
+            if let Some(times) = times.as_deref_mut() {
+                times.try_push_reserved(time)?;
+            }
         };
     }
-    if next_gltf_value("glTF animation duration input iteration", &mut input)?.is_some() {
-        return Err(channel_error_at(
-            contract.animation_index,
-            contract.channel_index,
-            "input accessor produced too many values",
-        ));
+    if next_gltf_value("glTF animation input iteration", &mut input)?.is_some() {
+        return Err(error("input accessor produced too many values"));
     }
     Ok(previous.unwrap_or(0.0))
 }
 
-fn read_channel<'scope>(
-    ctx: &mut ParseContext<'scope, '_>,
-    buffers: &[Option<BufferData<'_>>],
+fn channel_target(
     node_ids: &[Option<NodeLocalId>],
     instance_ids: &[Option<u32>],
     contract: &AnimationChannelContract<'_>,
-) -> Result<(AnimationChannelStorage<'scope>, f64)> {
+) -> Result<AnimationTargetAuthoring> {
     let node = || {
         node_ids
             .get(contract.source_node_index)
@@ -791,11 +877,11 @@ fn read_channel<'scope>(
                 ))
             })
     };
-    let target = match contract.property {
-        AnimationProperty::Translation => AnimationTargetAuthoring::NodeTranslation(node()?),
-        AnimationProperty::Rotation => AnimationTargetAuthoring::NodeRotation(node()?),
-        AnimationProperty::Scale => AnimationTargetAuthoring::NodeScale(node()?),
-        AnimationProperty::MorphWeights => {
+    Ok(match contract.property {
+        AnimationCurveKind::Translation => AnimationTargetAuthoring::NodeTranslation(node()?),
+        AnimationCurveKind::Rotation => AnimationTargetAuthoring::NodeRotation(node()?),
+        AnimationCurveKind::Scale => AnimationTargetAuthoring::NodeScale(node()?),
+        AnimationCurveKind::MorphWeights => {
             let instance = instance_ids
                 .get(contract.source_node_index)
                 .copied()
@@ -807,14 +893,17 @@ fn read_channel<'scope>(
                 })?;
             AnimationTargetAuthoring::MeshInstanceMorphWeights(instance)
         }
-    };
-    let sampler = contract.source.sampler();
-    let input = super::accessor::bind(ctx, sampler.input(), buffers)?
-        .scalars()
-        .ok_or_else(|| channel_error(contract, "input accessor could not be read"))?;
-    let (times, duration) = read_times(ctx, contract, input)?;
+    })
+}
 
+fn read_curve<'scope>(
+    ctx: &mut ParseContext<'scope, '_>,
+    buffers: &[Option<BufferData<'_>>],
+    contract: &AnimationChannelContract<'_>,
+    time_track: u32,
+) -> Result<AnimationCurveStorage<'scope>> {
     let scalar_count = contract
+        .input
         .key_count
         .checked_mul(contract.value_width)
         .ok_or_else(|| ctx.allocation_failure("gltf-animation-value-count"))?;
@@ -827,9 +916,9 @@ fn read_channel<'scope>(
     let mut in_tangents = try_vec_capacity(ctx, tangent_count, "gltf-animation-in-tangents")?;
     let mut out_tangents = try_vec_capacity(ctx, tangent_count, "gltf-animation-out-tangents")?;
 
-    let output = super::accessor::bind(ctx, sampler.output(), buffers)?;
+    let output = super::accessor::bind(ctx, contract.output, buffers)?;
     match contract.property {
-        AnimationProperty::Translation | AnimationProperty::Scale => {
+        AnimationCurveKind::Translation | AnimationCurveKind::Scale => {
             let output = output
                 .vectors::<3>()
                 .ok_or_else(|| channel_error(contract, "output accessor shape is invalid"))?;
@@ -842,7 +931,7 @@ fn read_channel<'scope>(
                 &mut out_tangents,
             )?;
         }
-        AnimationProperty::Rotation => {
+        AnimationCurveKind::Rotation => {
             let output = output
                 .vectors::<4>()
                 .ok_or_else(|| channel_error(contract, "rotation accessor shape is invalid"))?;
@@ -855,7 +944,7 @@ fn read_channel<'scope>(
                 &mut out_tangents,
             )?;
         }
-        AnimationProperty::MorphWeights => {
+        AnimationCurveKind::MorphWeights => {
             let output = output
                 .scalars()
                 .ok_or_else(|| channel_error(contract, "weight accessor shape is invalid"))?;
@@ -869,8 +958,7 @@ fn read_channel<'scope>(
             )?;
         }
     }
-    if times.len() != contract.key_count
-        || values.len() != scalar_count
+    if values.len() != scalar_count
         || in_tangents.len() != tangent_count
         || out_tangents.len() != tangent_count
     {
@@ -878,56 +966,14 @@ fn read_channel<'scope>(
             "animation payload lengths changed after materialization",
         )));
     }
-    Ok((
-        AnimationChannelStorage {
-            source_index: contract.source_index,
-            target,
-            interpolation: contract.interpolation,
-            times,
-            values,
-            in_tangents,
-            out_tangents,
-        },
-        duration,
-    ))
-}
-
-fn read_times<'scope>(
-    ctx: &mut ParseContext<'scope, '_>,
-    contract: &AnimationChannelContract<'_>,
-    mut input: impl Iterator<Item = f32>,
-) -> Result<(MeteredVec<'scope, f64>, f64)> {
-    let mut times = try_vec_capacity(ctx, contract.key_count, "gltf-animation-times")?;
-    let mut previous = None;
-    for key in 0..contract.key_count {
-        if key.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-            let count = (contract.key_count - key).min(GEOMETRY_POLL_INTERVAL);
-            let cells = to_u64(count);
-            ctx.charge_batch([
-                (ImportWorkClass::WorkUnits, cells),
-                (ImportWorkClass::AnimationCells, cells),
-            ])?;
-        }
-        {
-            let time = next_gltf_value("glTF animation input iteration", &mut input)?
-                .ok_or_else(|| channel_error(contract, "input accessor ended early"))?;
-            let time = validate_animation_time(
-                contract.animation_index,
-                contract.channel_index,
-                time,
-                previous,
-            )?;
-            previous = Some(time);
-            times.try_push_reserved(time)?;
-        };
-    }
-    if next_gltf_value("glTF animation input iteration", &mut input)?.is_some() {
-        return Err(channel_error(
-            contract,
-            "input accessor produced too many values",
-        ));
-    }
-    Ok((times, previous.unwrap_or(0.0)))
+    Ok(AnimationCurveStorage {
+        time_track,
+        kind: contract.property,
+        interpolation: contract.interpolation,
+        values,
+        in_tangents,
+        out_tangents,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1029,7 +1075,7 @@ fn read_output_vectors<const N: usize>(
             if sample.iter().any(|value| !value.is_finite()) {
                 return Err(channel_error(contract, part.non_finite_reason()));
             }
-            if part == CubicPart::Value && contract.property == AnimationProperty::Rotation {
+            if part == CubicPart::Value && contract.property == AnimationCurveKind::Rotation {
                 let rotation = [sample[0], sample[1], sample[2], sample[3]].map(f64::from);
                 if !crate::document::rotation_is_unit(rotation) {
                     return Err(channel_error(
@@ -1062,7 +1108,11 @@ fn next_gltf_value<T>(
 }
 
 fn channel_error(contract: &AnimationChannelContract<'_>, reason: &'static str) -> ContentError {
-    channel_error_at(contract.animation_index, contract.channel_index, reason)
+    channel_error_at(
+        contract.input.animation_index,
+        contract.input.channel_index,
+        reason,
+    )
 }
 
 fn validate_animation_time(
@@ -1107,11 +1157,12 @@ fn channel_error_at(
 }
 
 impl<'scope> AnimationStorage<'scope> {
-    #[cfg(test)]
     pub(super) fn empty(ctx: &mut ParseContext<'scope, '_>) -> Self {
         Self {
             clips: ctx.vec("gltf-empty-animation-clips"),
             channels: ctx.vec("gltf-empty-animation-channels"),
+            curves: ctx.vec("gltf-empty-animation-curves"),
+            time_tracks: ctx.vec("gltf-empty-animation-time-tracks"),
         }
     }
 
@@ -1120,59 +1171,15 @@ impl<'scope> AnimationStorage<'scope> {
         ctx: &mut ParseContext<'scope, '_>,
     ) -> Result<AnimationAuthoringTables<'scope, 'model>> {
         let mut clips = try_vec_capacity(ctx, self.clips.len(), "gltf-animation-authoring-clips")?;
-        let mut channels = try_vec_capacity(
-            ctx,
-            self.channels.len(),
-            "gltf-animation-authoring-channels",
-        )?;
-        for clip in self.clips.as_slice() {
-            let end = clip
-                .channel_offset
-                .checked_add(clip.channel_count)
-                .ok_or_else(|| ctx.allocation_failure("gltf-animation-storage-range"))?;
-            let source_channels = self
-                .channels
-                .as_slice()
-                .get(clip.channel_offset..end)
-                .ok_or_else(|| {
-                    ContentError::from(super::GltfFailure::internal(
-                        "animation storage clip range is invalid",
-                    ))
-                })?;
-            let authoring_offset = channels.len();
-            for channel in source_channels {
-                let (in_tangents, out_tangents) =
-                    if channel.interpolation == AnimationInterpolation::CubicSpline {
-                        (
-                            Presence::Present(channel.in_tangents.as_slice()),
-                            Presence::Present(channel.out_tangents.as_slice()),
-                        )
-                    } else {
-                        (Presence::Absent, Presence::Absent)
-                    };
-                channels.try_push_reserved(AnimationChannelAuthoring::new(
-                    authoring_u32(
-                        ctx,
-                        channel.source_index,
-                        "gltf-animation-source-channel-index",
-                    )?,
-                    channel.target,
-                    channel.interpolation,
-                    AnimationExtrapolation::Constant,
-                    AnimationExtrapolation::Constant,
-                    channel.times.as_slice(),
-                    channel.values.as_slice(),
-                    in_tangents,
-                    out_tangents,
-                ))?;
-            }
+        for (index, clip) in self.clips.as_slice().iter().enumerate() {
+            super::poll_parser_loop(ctx, index)?;
             let authored_clip = AnimationClipAuthoring::new(
                 authoring_u32(ctx, clip.source_index, "gltf-animation-source-clip-index")?,
                 clip.duration,
                 AnimationTimeDomain::Seconds,
                 AuthoringRange::new(
-                    authoring_u32(ctx, authoring_offset, "gltf-animation-channel-offset")?,
-                    authoring_u32(ctx, source_channels.len(), "gltf-animation-channel-count")?,
+                    authoring_u32(ctx, clip.channel_offset, "gltf-animation-channel-offset")?,
+                    authoring_u32(ctx, clip.channel_count, "gltf-animation-channel-count")?,
                 ),
             );
             clips.try_push_reserved(match clip.name.as_ref() {
@@ -1180,17 +1187,60 @@ impl<'scope> AnimationStorage<'scope> {
                 None => authored_clip,
             })?;
         }
-        Ok(AnimationAuthoringTables { clips, channels })
+        let mut curves =
+            try_vec_capacity(ctx, self.curves.len(), "gltf-animation-authoring-curves")?;
+        for (index, curve) in self.curves.as_slice().iter().enumerate() {
+            super::poll_parser_loop(ctx, index)?;
+            let (in_tangents, out_tangents) =
+                if curve.interpolation == AnimationInterpolation::CubicSpline {
+                    (
+                        Presence::Present(curve.in_tangents.as_slice()),
+                        Presence::Present(curve.out_tangents.as_slice()),
+                    )
+                } else {
+                    (Presence::Absent, Presence::Absent)
+                };
+            curves.try_push_reserved(AnimationCurveAuthoring::new(
+                curve.time_track,
+                curve.kind,
+                curve.interpolation,
+                curve.values.as_slice(),
+                in_tangents,
+                out_tangents,
+            ))?;
+        }
+        let mut time_tracks = try_vec_capacity(
+            ctx,
+            self.time_tracks.len(),
+            "gltf-animation-authoring-time-tracks",
+        )?;
+        for (index, track) in self.time_tracks.as_slice().iter().enumerate() {
+            super::poll_parser_loop(ctx, index)?;
+            time_tracks.try_push_reserved(track.as_slice())?;
+        }
+        Ok(AnimationAuthoringTables {
+            clips,
+            channels: self.channels.as_slice(),
+            curves,
+            time_tracks,
+        })
     }
 }
 
 pub(super) struct AnimationAuthoringTables<'session, 'model> {
     clips: MeteredVec<'session, AnimationClipAuthoring<'model>>,
-    channels: MeteredVec<'session, AnimationChannelAuthoring<'model>>,
+    channels: &'model [AnimationChannelAuthoring],
+    curves: MeteredVec<'session, AnimationCurveAuthoring<'model>>,
+    time_tracks: MeteredVec<'session, &'model [f64]>,
 }
 
 impl AnimationAuthoringTables<'_, '_> {
     pub(super) fn batch(&self) -> AnimationAuthoringBatch<'_> {
-        AnimationAuthoringBatch::new(self.clips.as_slice(), self.channels.as_slice())
+        AnimationAuthoringBatch::new(
+            self.clips.as_slice(),
+            self.channels,
+            self.curves.as_slice(),
+            self.time_tracks.as_slice(),
+        )
     }
 }

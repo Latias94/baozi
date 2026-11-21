@@ -2,11 +2,13 @@
 
 //! A concrete offline consumer using only public Baozi and native-candidate APIs.
 
+mod animation;
 mod buffers;
 pub mod comparison;
 mod evaluation;
 mod normal_policy;
 
+pub use animation::{AnimationCurve, AnimationTimeTrack, Channel, ChannelTarget, Clip};
 pub use buffers::*;
 pub use evaluation::*;
 pub use normal_policy::{NormalIntent, NormalPolicyCause, NormalPolicyFailure};

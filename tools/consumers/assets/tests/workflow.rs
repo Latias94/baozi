@@ -68,7 +68,7 @@ fn upstream_models_match_source_counts_and_converted_mesh_bounds() -> Result<()>
             ("primitives", asset.draws().len()),
             ("mesh_instances", asset.instances.len()),
             ("skins", asset.skins.len()),
-            ("animations", asset.animations.len()),
+            ("animations", asset.animations().len()),
             // The pinned independent source manifest counts authored definitions only.
             (
                 "materials",
@@ -286,16 +286,21 @@ fn skeletal_animation_keeps_all_influences_joint_bindings_and_keys() -> Result<(
         // serde_json's decimal-to-F64 parsing precision.
         .map(|v| f64::from(v.as_f64().unwrap() as f32))
         .collect();
-    assert_eq!(asset.animations[0].channels.len(), 3);
-    assert_eq!(asset.animations[0].duration, *times.last().unwrap());
-    for (channel, source) in asset.animations[0]
+    let clip = &asset.animations()[0];
+    assert_eq!(clip.channels.len(), 3);
+    assert_eq!(clip.duration, *times.last().unwrap());
+    for (channel, source) in clip
         .channels
         .iter()
         .zip(animation["channels"].as_array().unwrap())
     {
-        assert_eq!(channel.interpolation, AnimationInterpolation::Linear);
-        assert_eq!(channel.times, times);
-        assert_eq!(channel.values.len(), times.len() * channel.width);
+        let curve = &asset.animation_curves()[channel.curve];
+        assert_eq!(curve.interpolation(), AnimationInterpolation::Linear);
+        assert_eq!(
+            asset.animation_time_tracks()[curve.time_track()].times(),
+            times
+        );
+        assert_eq!(curve.values().len(), times.len() * curve.width());
         let node = match channel.target {
             ChannelTarget::Translation(node)
             | ChannelTarget::Rotation(node)
@@ -321,7 +326,7 @@ fn skeletal_animation_keeps_all_influences_joint_bindings_and_keys() -> Result<(
                     _ => value,
                 };
                 assert_eq!(
-                    channel.values[key * channel.width + lane].to_bits(),
+                    curve.values()[key * curve.width() + lane].to_bits(),
                     expected.to_bits()
                 );
             }
@@ -372,24 +377,28 @@ fn morph_streams_and_weight_animation_remain_app_owned() -> Result<()> {
         .unwrap();
     let max_y = first.values.iter().map(|v| v[1]).fold(0.0, f32::max);
     assert!((max_y - 1.893253).abs() < 0.00001);
-    let clip = &asset.animations[0];
+    let clip = &asset.animations()[0];
     assert_eq!(clip.name.as_deref(), Some("Square"));
     let channel = &clip.channels[0];
     assert_eq!(channel.target, ChannelTarget::MorphWeights(0));
-    assert_eq!(channel.width, 2);
-    assert_eq!(channel.times.len(), 127);
-    assert_eq!(channel.values.len(), 254);
+    let curve = &asset.animation_curves()[channel.curve];
+    let values = curve.values();
+    assert_eq!(curve.width(), 2);
+    assert_eq!(
+        asset.animation_time_tracks()[curve.time_track()]
+            .times()
+            .len(),
+        127
+    );
+    assert_eq!(values.len(), 254);
     // Independently decoded from source accessor 11: preserve the authored tiny
     // negative final weight rather than clamping or normalizing it.
-    assert_eq!(&channel.values[..2], &[0.0, 0.0]);
+    assert_eq!(&values[..2], &[0.0, 0.0]);
     assert_eq!(
-        &channel.values[126..128],
+        &values[126..128],
         &[0.7233077883720398_f64, 0.2766921818256378].map(|v| v as f32)
     );
-    assert_eq!(
-        &channel.values[252..],
-        &[0.0, (-1.5258788721439487e-7_f64) as f32]
-    );
+    assert_eq!(&values[252..], &[0.0, (-1.5258788721439487e-7_f64) as f32]);
     assert!((clip.duration - 4.19999743).abs() < 0.000001);
     Ok(())
 }

@@ -1,8 +1,7 @@
 use std::{collections::HashMap, fmt, num::NonZeroU32, ops::Range};
 
 use baozi::{
-    Aabb, AnimationExtrapolation, AnimationInterpolation, AnimationTarget, AnimationTimeDomain,
-    AttributeData, AttributeDomain, AttributeElement, AttributeRef, AttributeSemanticRef,
+    Aabb, AttributeData, AttributeDomain, AttributeElement, AttributeRef, AttributeSemanticRef,
     AuthoredTransform, BasePoseWorldTransforms, CameraProjection, CancellationToken,
     ColorInterpretation, LightDefinition, Mat4, MaterialAssignment, MaterialFactors,
     MetadataOwnerRef, MetadataValueRef, MorphDeltaSemantic, PrimitiveId, SamplerState,
@@ -13,7 +12,7 @@ use baozi::{
     postprocess::{ListAttribute, ListVertices, PrimitiveVertex, list_vertices},
 };
 
-use crate::Result;
+use crate::{Result, animation::AnimationStorage};
 
 /// This application chooses F64 positions/normals/tangents and linear COLOR_0.
 /// UVs live in parallel per-draw streams, with every retained set participating in indexing.
@@ -321,35 +320,6 @@ pub struct Skin {
     pub matrix_spaces: SkinMatrixSpaces,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChannelTarget {
-    Translation(usize),
-    Rotation(usize),
-    Scale(usize),
-    MorphWeights(usize),
-}
-
-#[derive(Debug)]
-pub struct Channel {
-    pub target: ChannelTarget,
-    pub interpolation: AnimationInterpolation,
-    pub pre_extrapolation: AnimationExtrapolation,
-    pub post_extrapolation: AnimationExtrapolation,
-    pub width: usize,
-    pub times: Vec<f64>,
-    pub values: Vec<f32>,
-    pub in_tangents: Option<Vec<f32>>,
-    pub out_tangents: Option<Vec<f32>>,
-}
-
-#[derive(Debug)]
-pub struct Clip {
-    pub name: Option<String>,
-    pub duration: f64,
-    pub time_domain: AnimationTimeDomain,
-    pub channels: Vec<Channel>,
-}
-
 #[derive(Debug)]
 pub struct Binding {
     pub role: TextureRole,
@@ -451,7 +421,7 @@ pub struct ApplicationAsset {
     mesh_draw_indices: Option<Vec<usize>>,
     pub instances: Vec<Instance>,
     pub skins: Vec<Skin>,
-    pub animations: Vec<Clip>,
+    pub(crate) animations: AnimationStorage,
     pub materials: Vec<Material>,
     pub textures: Vec<Texture>,
     pub samplers: Vec<Sampler>,
@@ -480,7 +450,7 @@ impl ApplicationAsset {
             mesh_draw_indices: None,
             instances: Vec::new(),
             skins: Vec::new(),
-            animations: Vec::new(),
+            animations: AnimationStorage::default(),
             materials: Vec::new(),
             textures: Vec::new(),
             samplers: Vec::new(),
@@ -798,39 +768,6 @@ impl ApplicationAsset {
             mesh_draw_ranges.push(first_draw..draws.len());
             mesh_morph_weights.push(copy_slice(mesh.default_morph_weights())?);
         }
-        let mut animations = Vec::new();
-        animations.try_reserve_exact(scene.animation_clip_count())?;
-        for clip in scene.animation_clips() {
-            let mut channels = Vec::new();
-            channels.try_reserve_exact(clip.channel_count())?;
-            for c in clip.channels() {
-                let target = match c.target() {
-                    AnimationTarget::NodeTranslation(id) => ChannelTarget::Translation(nodes[&id]),
-                    AnimationTarget::NodeRotation(id) => ChannelTarget::Rotation(nodes[&id]),
-                    AnimationTarget::NodeScale(id) => ChannelTarget::Scale(nodes[&id]),
-                    AnimationTarget::MeshInstanceMorphWeights(id) => {
-                        ChannelTarget::MorphWeights(instances[&id])
-                    }
-                };
-                channels.push(Channel {
-                    target,
-                    interpolation: c.interpolation(),
-                    pre_extrapolation: c.pre_extrapolation(),
-                    post_extrapolation: c.post_extrapolation(),
-                    width: c.value_width(),
-                    times: copy_slice(c.key_times())?,
-                    values: copy_slice(c.values())?,
-                    in_tangents: c.in_tangents().map(copy_slice).transpose()?,
-                    out_tangents: c.out_tangents().map(copy_slice).transpose()?,
-                });
-            }
-            animations.push(Clip {
-                name: copy_name(clip.name())?,
-                duration: clip.duration(),
-                time_domain: clip.time_domain(),
-                channels,
-            });
-        }
         let mut copied_nodes = Vec::new();
         copied_nodes.try_reserve_exact(nodes.len())?;
         for node in scene.nodes() {
@@ -941,7 +878,7 @@ impl ApplicationAsset {
                 payload: copy_slice(payload)?,
             });
         }
-        Ok(Self {
+        let mut asset = Self {
             mesh_morph_weights,
             roots,
             nodes: copied_nodes,
@@ -949,7 +886,7 @@ impl ApplicationAsset {
             lights,
             instances: copied_instances,
             skins: copied_skins,
-            animations,
+            animations: AnimationStorage::default(),
             materials,
             textures,
             samplers,
@@ -959,7 +896,9 @@ impl ApplicationAsset {
             draws,
             mesh_draw_ranges,
             mesh_draw_indices: None,
-        })
+        };
+        asset.copy_scene_animations(scene, &nodes, &instances)?;
+        Ok(asset)
     }
 
     pub fn vertex_count(&self) -> usize {
@@ -1021,14 +960,14 @@ fn dense_indices<I: Eq + std::hash::Hash>(
     Ok(indices)
 }
 
-fn copy_slice<T: Copy>(source: &[T]) -> Result<Vec<T>> {
+pub(crate) fn copy_slice<T: Copy>(source: &[T]) -> Result<Vec<T>> {
     let mut output = Vec::new();
     output.try_reserve_exact(source.len())?;
     output.extend_from_slice(source);
     Ok(output)
 }
 
-fn copy_name(source: Option<&str>) -> Result<Option<String>> {
+pub(crate) fn copy_name(source: Option<&str>) -> Result<Option<String>> {
     source.map(copy_text).transpose()
 }
 

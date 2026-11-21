@@ -2,8 +2,9 @@
 
 use super::*;
 use crate::authoring::{
-    AnimationChannelAuthoring, AnimationClipAuthoring, AnimationExtrapolation,
-    AnimationInterpolation, AnimationTargetAuthoring, AnimationTimeDomain, AuthoringRange,
+    AnimationChannelAuthoring, AnimationClipAuthoring, AnimationCurveAuthoring, AnimationCurveKind,
+    AnimationExtrapolation, AnimationInterpolation, AnimationTargetAuthoring, AnimationTimeDomain,
+    AuthoringRange,
 };
 use crate::dependency::DependencyOriginIssuer;
 use baozi_operation::__retained_store_integration::authority::StoreInvocationServices;
@@ -96,13 +97,9 @@ fn staged_animation_descriptors_borrow_outer_payloads_before_complete_submission
                     .push_reserved_infallible(AnimationChannelAuthoring::new(
                         0,
                         AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(0)),
-                        AnimationInterpolation::Linear,
+                        0,
                         AnimationExtrapolation::Constant,
                         AnimationExtrapolation::Constant,
-                        &times.values,
-                        &values.values,
-                        Presence::Absent,
-                        Presence::Absent,
                     ));
                 let mut clips = SessionVec::new(&issuer);
                 clips.reserve_capacity(&issuer, &mut exec.raw.services(), storage_dimension, 1);
@@ -117,8 +114,17 @@ fn staged_animation_descriptors_borrow_outer_payloads_before_complete_submission
                 (clips, channels)
             });
 
-            // The batch borrows outer descriptor owners, which in turn borrow outer retained samples.
-            let animations = AnimationAuthoringBatch::new(&clips.values, &channels.values);
+            let tracks: [&[f64]; 1] = [&times.values];
+            let curves = [AnimationCurveAuthoring::new(
+                0,
+                AnimationCurveKind::Translation,
+                AnimationInterpolation::Linear,
+                &values.values,
+                Presence::Absent,
+                Presence::Absent,
+            )];
+            let animations =
+                AnimationAuthoringBatch::new(&clips.values, &channels.values, &curves, &tracks);
             let roots = [NodeLocalId::new(0)];
             let nodes = [NodeAuthoringNode::new(
                 Presence::Absent,
