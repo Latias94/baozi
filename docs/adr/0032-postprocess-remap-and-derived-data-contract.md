@@ -57,11 +57,12 @@ records retain their original scope.
 ### One Consuming Direct Edit
 
 Direct operations borrow `&mut ValidatedScene` and return
-`Result<PostProcessReport, PostProcessRunError>`. The caller's actual Scene retains its original
-owners, generation and contents throughout inspection, construction and every fallible terminal
-step. Accepted changed completion updates that same exclusively borrowed Scene inside Core.
-Postprocess then constructs its owning report from typed evidence; it does not swap a Scene root.
-An unchanged result or any returned error preserves the original generation and contents.
+`Result<PostProcessReport, PostProcessRunError>`. Core stages changed owners and applies bounded
+field swaps while it holds the exclusive Scene borrow. The pending edit retains the original
+owners and restores any swapped fields on rejection. Accepted completion installs the remaining
+owners and advances the Scene generation inside Core. Postprocess constructs its owning report
+from the accepted evidence. An unchanged result or returned error leaves the caller's original
+generation, contents and owners intact.
 
 `PostProcessReport` is nongeneric and exposes `outcome() -> &PostProcessOutcome` with exactly
 three success outcomes: `Unchanged`, `Geometry(GeometryPreparationReport)` and

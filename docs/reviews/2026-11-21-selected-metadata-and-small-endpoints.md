@@ -18,11 +18,9 @@ triangulation and position-only conversion retain their existing checks.
 · [Edit contract](../adr/0032-postprocess-remap-and-derived-data-contract.md)
 
 The new regression fails on the original implementation and passes with the
-new bound. Rust 1.95.0 runs all 1,163 Core and Postprocess tests with six existing
-skips. Core strict all-target and all-feature Clippy, workspace formatting and
-the diff check pass. Before the metadata change, the current workspace passed
-3,104 tests with six skips and all 31 doctests. The remaining workspace and
-consumer checks apply to the final integrated source.
+new bound. The focused Core and Postprocess run passes 1,163 tests with six
+existing skips. The workspace and consumer results below use the same commit
+as the complete comparison.
 
 ## First-use trials
 
@@ -61,5 +59,55 @@ bounded disassembly and diagnostic recordings use `direct-selected-fields-202611
 `policy-projection-20261121` and `fixed-duty-paired-native-20261121` under
 `target/review/format-depth-execution`. Both raw captures exported successfully.
 The first attribution script stopped on a quoting error. The corrected script
-read the same exports. The original matched 110-path and RSS measurements retain
-their source identity separately.
+read the same exports.
+
+## Current complete comparison
+
+The `e29bacbf` executable with SHA-256
+`96431caa5f50ae4d4c3f8bfcb484bb3c4314a344d8accc6b23b4f369c5351325`
+uses 606 frozen release inputs. The F32 and F64 Assimp executables use 6.0.6
+at `a79ff6bbce54d3e01186a918dc6374ed55317426`. Both 110-path rounds pass the
+original geometry and precision checks. Each round has 68 paths within 1.2×.
+Six paths exceed 3× in the first round and three in the second. The table lists
+every breach and two larger controls. Medians are in microseconds.
+[All 220 medians and IQRs](2026-11-21-selected-metadata-complete-lanes.csv)
+
+| Path | Baozi µs, R1 / R2 | Assimp µs, R1 / R2 | Baozi / Assimp, R1 / R2 |
+| --- | ---: | ---: | ---: |
+| OBJ1 Prepare, file | 22.0420 / 22.8540 | 4.7710 / 4.7290 | 4.620 / 4.833 |
+| OBJ1 Prepare, memory | 23.8330 / 22.9790 | 4.9165 / 4.6040 | 4.848 / 4.991 |
+| STL1 Import, memory | 48.9165 / 51.8335 | 15.3750 / 15.6460 | 3.182 / 3.313 |
+| STL1 Prepare, file | 1.0205 / 0.9380 | 0.2920 / 0.4165 | 3.495 / 2.252 |
+| GLB1 Prepare, memory | 1.1460 / 1.1870 | 0.3750 / 0.4170 | 3.056 / 2.847 |
+| PLY triangle1 Prepare, file | 1.1460 / 1.0835 | 0.3750 / 0.3750 | 3.056 / 2.889 |
+| OBJ1 Pipeline, memory | 161.3125 / 158.0835 | 804.2915 / 786.7915 | 0.201 / 0.201 |
+| OBJ Grid128 Pipeline, memory | 10,117.0205 / 10,149.2085 | 8,440.0625 / 8,532.6670 | 1.199 / 1.189 |
+| GLB32 Import, memory | 235.0420 / 237.3335 | 148.6665 / 149.4165 | 1.581 / 1.588 |
+
+All five memory Pipeline measurements use three fresh children per engine and
+the same Darwin `/usr/bin/time -l` method. The values are whole-process medians.
+
+| Case | Baozi, B | Assimp, B | Baozi / Assimp |
+| --- | ---: | ---: | ---: |
+| OBJ16384 | 12,484,608 | 26,886,144 | 0.464 |
+| OBJ Grid128 | 29,097,984 | 38,076,416 | 0.764 |
+| GLB32 | 4,734,976 | 3,031,040 | 1.562 |
+| PLY F64 neighbors | 3,702,784 | 4,489,216 | 0.825 |
+| STL1024 | 3,751,936 | 2,834,432 | 1.324 |
+
+## Rust 1.95.0 verification
+
+All-feature workspace nextest passes 3,105 tests with six existing skips. All
+31 doctests and strict all-target, all-feature workspace Clippy pass. The
+explicit Smooth workflow passes on the 512-cell OBJ grid. The Assets and Scene
+consumers pass 173 and ten tests, with one manual Assets skip. Direct glTF
+conformance passes eight tests with one export-only skip. The renderer passes
+50 tests with 30 existing adapter skips. Strict Assets and renderer Clippy
+pass. The fuzz library passes 16 tests and every fuzz binary checks. Workspace,
+Assets and renderer formatting and the diff check pass.
+
+Ten local archives match 619 Rust files and ten READMEs byte for byte. Twelve
+offline configurations build and run. The independent-format archive tests
+pass eight cases. The direct glTF archive suite passes eight with one export-only
+skip. These receipts share the `edit-metadata-qualification-20261121` prefix.
+U9 remains open on its timing criterion.
