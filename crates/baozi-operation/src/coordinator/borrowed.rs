@@ -1,22 +1,19 @@
 //! Short loans of the actual coordinator control, ledger, and progress fields.
 
-use super::{
-    CoordinatorControlState, FinalProgress, OperationPollCheckpoint, OperationProgressFields,
-    ProgressRows,
-};
+use super::{CoordinatorControlState, FinalProgress, OperationProgressFields, ProgressRows};
 use crate::OperationOwner;
-use crate::control::{ControlCause, ProgressPhase, ProgressUnit};
+use crate::control::{ControlCause, OperationPollControl, ProgressPhase, ProgressUnit};
 use crate::ledger::LedgerView;
 use std::fmt;
 
 pub(crate) struct CoordinatorView<'op, O, PP, U, D> {
     control_state: &'op mut CoordinatorControlState<PP, U>,
     ledger: LedgerView<'op, O, D>,
-    progress: ProgressRows<'op, PP, U>,
+    progress: &'op mut ProgressRows<PP, U>,
 }
 
 type CoordinatorParts<'op, O, PP, U, D> = (
-    OperationPollCheckpoint<'op>,
+    &'op mut OperationPollControl,
     OperationProgressFields<'op, PP, U>,
     LedgerView<'op, O, D>,
 );
@@ -31,7 +28,7 @@ where
     pub(super) fn new(
         control_state: &'op mut CoordinatorControlState<PP, U>,
         ledger: LedgerView<'op, O, D>,
-        progress: ProgressRows<'op, PP, U>,
+        progress: &'op mut ProgressRows<PP, U>,
     ) -> Self {
         Self {
             control_state,
@@ -58,7 +55,7 @@ where
     ) -> Result<(), ControlCause> {
         self.control_state.try_prepare_terminal_control(
             &mut self.ledger,
-            self.progress.reborrow(),
+            self.progress,
             final_progress,
         )
     }

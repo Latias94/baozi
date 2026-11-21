@@ -36,27 +36,13 @@ pub(super) fn try_grow_selected_evidence_vec<T>(
     storage: StorageOwner<'_>,
     values: &mut Vec<T>,
     desired_capacity: usize,
-    retained_bytes: &mut u64,
     purpose: LedgerEvidencePurpose,
 ) -> Result<(), LedgerEvidenceError> {
-    let original_bytes =
-        capacity_bytes(values).map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
-    if original_bytes != *retained_bytes {
-        return Err(LedgerEvidenceError::TrackedStorageCoverageMismatch {
-            purpose,
-            retained_bytes: *retained_bytes,
-            capacity_bytes: original_bytes,
-        });
-    }
-    let source_plan =
-        CapacityPlan::for_type::<T>(values.len(), values.capacity(), desired_capacity)
-            .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
-    if source_plan.desired_capacity() <= values.capacity() {
-        source_plan
-            .finish(values.len(), values.capacity())
-            .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
+    if desired_capacity <= values.capacity() {
         return Ok(());
     }
+    let original_bytes =
+        capacity_bytes(values).map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
     storage
         .read()
         .current_administrative_bytes
@@ -65,23 +51,18 @@ pub(super) fn try_grow_selected_evidence_vec<T>(
             purpose,
             cause: CapacityPlanError::CapacityOverflow,
         })?;
-    let replacement_plan = ReplacementCapacityPlan::for_type::<T>(
-        values.len(),
-        values.capacity(),
-        source_plan.desired_capacity(),
-    )
-    .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
-    let mut candidate = StorageCandidate::try_with_capacity(
-        storage,
-        replacement_plan.candidate().desired_capacity(),
-        purpose,
-    )?;
+    let plan =
+        ReplacementCapacityPlan::for_type::<T>(values.len(), values.capacity(), desired_capacity)
+            .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?
+            .candidate();
+    let mut candidate = StorageCandidate::admit(storage, plan, purpose)?;
+    candidate.allocate(plan, purpose)?;
     candidate.values.append(values);
     std::mem::swap(values, &mut candidate.values);
     drop(std::mem::take(&mut candidate.values));
     release_evidence(&mut candidate.admission.storage.write(), original_bytes);
-    let (_, bytes) = candidate.into_parts();
-    *retained_bytes = bytes;
+    // The installed vector keeps the replacement's charge.
+    candidate.admission.bytes = 0;
     Ok(())
 }
 
@@ -124,10 +105,6 @@ impl<'a> StorageAdmission<'a> {
         }
         self.bytes = actual_bytes;
     }
-
-    fn into_bytes(mut self) -> u64 {
-        std::mem::take(&mut self.bytes)
-    }
 }
 
 impl Drop for StorageAdmission<'_> {
@@ -138,39 +115,26 @@ impl Drop for StorageAdmission<'_> {
     }
 }
 
-pub(super) struct StorageCandidate<'a, T> {
+struct StorageCandidate<'a, T> {
     // Fields drop in declaration order, including unwind: backing precedes its admission.
-    pub(super) values: Vec<T>,
+    values: Vec<T>,
     admission: StorageAdmission<'a>,
 }
 
 impl<'a, T> StorageCandidate<'a, T> {
-    pub(super) fn try_with_capacity(
-        storage: StorageOwner<'a>,
-        desired_capacity: usize,
-        purpose: LedgerEvidencePurpose,
-    ) -> Result<Self, LedgerEvidenceError> {
-        let (mut candidate, plan) = Self::admit(storage, desired_capacity, purpose)?;
-        candidate.allocate(plan, purpose)?;
-        Ok(candidate)
-    }
-
     fn admit(
         storage: StorageOwner<'a>,
-        desired_capacity: usize,
+        plan: CapacityPlan,
         purpose: LedgerEvidencePurpose,
-    ) -> Result<(Self, CapacityPlan), LedgerEvidenceError> {
-        let values = Vec::new();
-        let requirement = CapacityPlan::for_type::<T>(0, values.capacity(), desired_capacity)
-            .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
-        let plan =
-            CapacityPlan::for_type::<T>(0, values.capacity(), requirement.envelope_capacity())
-                .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
+    ) -> Result<Self, LedgerEvidenceError> {
         let bytes = plan
             .envelope_delta_bytes()
             .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
         let admission = StorageAdmission::new(storage, bytes, purpose)?;
-        Ok((Self { values, admission }, plan))
+        Ok(Self {
+            values: Vec::new(),
+            admission,
+        })
     }
 
     fn allocate(
@@ -182,10 +146,6 @@ impl<'a, T> StorageCandidate<'a, T> {
             allocate_evidence(&mut self.values, plan, purpose, self.admission.bytes)?;
         self.admission.retain_actual_bytes(actual_bytes);
         Ok(())
-    }
-
-    pub(super) fn into_parts(self) -> (Vec<T>, u64) {
-        (self.values, self.admission.into_bytes())
     }
 }
 
@@ -281,12 +241,16 @@ mod tests {
         let storage = storage();
         let observed_bytes = Arc::new(AtomicU64::new(0));
         let mut selected = DynamicStorage::Shared(Arc::clone(&storage));
-        let mut evidence = StorageCandidate::try_with_capacity(
+        let plan = CapacityPlan::for_exact_type::<DropProbe>(1).unwrap();
+        let mut evidence = StorageCandidate::admit(
             StorageOwner(&mut selected),
-            1,
+            plan,
             LedgerEvidencePurpose::Progress,
         )
         .expect("evidence admission");
+        evidence
+            .allocate(plan, LedgerEvidencePurpose::Progress)
+            .unwrap();
         evidence.values.push(DropProbe {
             storage: Arc::clone(&storage),
             observed_bytes: Arc::clone(&observed_bytes),
@@ -317,9 +281,10 @@ mod tests {
         for over_envelope in [false, true] {
             let storage = storage();
             let mut selected = DynamicStorage::Shared(Arc::clone(&storage));
-            let (mut evidence, plan) = StorageCandidate::<u64>::admit(
+            let plan = CapacityPlan::for_type::<u64>(0, 0, 4).unwrap();
+            let mut evidence = StorageCandidate::<u64>::admit(
                 StorageOwner(&mut selected),
-                3,
+                plan,
                 LedgerEvidencePurpose::Progress,
             )
             .expect("evidence envelope admission");
@@ -360,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_spare_capacity_checks_owned_credit_without_entering_the_allocator() {
+    fn selected_spare_capacity_preserves_backing_without_entering_the_allocator() {
         let _guard = test_evidence_allocation_guard();
         for shared in [false, true] {
             let state = Arc::try_unwrap(storage()).unwrap().into_inner().unwrap();
@@ -369,53 +334,32 @@ mod tests {
                 storage.ensure_shared().unwrap();
             }
             let baseline = storage.read().current_administrative_bytes;
-            let (mut values, mut retained_bytes) = StorageCandidate::<u64>::try_with_capacity(
+            let mut values = Vec::<u64>::new();
+            try_grow_selected_evidence_vec(
                 StorageOwner(&mut storage),
+                &mut values,
                 4,
                 LedgerEvidencePurpose::Progress,
             )
-            .unwrap()
-            .into_parts();
+            .unwrap();
             values.extend([11, 22]);
             let original_pointer = values.as_ptr();
             let original_capacity = values.capacity();
-            let original_bytes = retained_bytes;
-            let before = {
-                let state = storage.read();
-                state.current_administrative_bytes
-            };
+            let original_bytes = capacity_bytes(&values).unwrap();
+            let before = storage.read().current_administrative_bytes;
             super::super::test_set_evidence_allocation_failure(true);
-            for corrupt_credit in [false, true] {
-                if corrupt_credit {
-                    retained_bytes = 0;
-                }
-                let result = try_grow_selected_evidence_vec(
-                    StorageOwner(&mut storage),
-                    &mut values,
-                    3,
-                    &mut retained_bytes,
-                    LedgerEvidencePurpose::Progress,
-                );
-                if corrupt_credit {
-                    assert_eq!(
-                        result,
-                        Err(LedgerEvidenceError::TrackedStorageCoverageMismatch {
-                            purpose: LedgerEvidencePurpose::Progress,
-                            retained_bytes: 0,
-                            capacity_bytes: original_bytes,
-                        })
-                    );
-                } else {
-                    result.unwrap();
-                    assert_eq!(retained_bytes, original_bytes);
-                }
-                assert!(super::super::test_evidence_allocation_failure_is_armed());
-                assert_eq!(values, [11, 22]);
-                assert_eq!(values.as_ptr(), original_pointer);
-                assert_eq!(values.capacity(), original_capacity);
-                let state = storage.read();
-                assert_eq!(state.current_administrative_bytes, before);
-            }
+            try_grow_selected_evidence_vec(
+                StorageOwner(&mut storage),
+                &mut values,
+                3,
+                LedgerEvidencePurpose::Progress,
+            )
+            .unwrap();
+            assert!(super::super::test_evidence_allocation_failure_is_armed());
+            assert_eq!(values, [11, 22]);
+            assert_eq!(values.as_ptr(), original_pointer);
+            assert_eq!(values.capacity(), original_capacity);
+            assert_eq!(storage.read().current_administrative_bytes, before);
             super::super::test_set_evidence_allocation_failure(false);
             drop(values);
             release_evidence(&mut storage.write(), original_bytes);
@@ -433,11 +377,11 @@ mod tests {
                 storage.ensure_shared().unwrap();
             }
             let baseline = storage.read().current_administrative_bytes;
-            let mut values = vec![11_u64, 22];
+            let mut values = Vec::with_capacity(4);
+            values.extend([11_u64, 22]);
             let original_capacity = values.capacity();
             let original_pointer = values.as_ptr();
             let original_bytes = capacity_bytes(&values).expect("source bytes");
-            let mut retained_bytes = original_bytes;
             {
                 let mut state = storage.write();
                 state.current_administrative_bytes += original_bytes;
@@ -454,7 +398,6 @@ mod tests {
                 StorageOwner(&mut storage),
                 &mut values,
                 desired_capacity,
-                &mut retained_bytes,
                 LedgerEvidencePurpose::Progress,
             )
             .unwrap_err();
@@ -471,7 +414,7 @@ mod tests {
                 storage.read().current_administrative_bytes,
                 baseline + original_bytes
             );
-            storage.write().evidence_byte_limit = u64::MAX;
+            storage.write().evidence_byte_limit = limit;
             for over_envelope in [false, true] {
                 if over_envelope {
                     test_fail_next_evidence_over_envelope();
@@ -483,7 +426,6 @@ mod tests {
                         StorageOwner(&mut storage),
                         &mut values,
                         desired_capacity,
-                        &mut retained_bytes,
                         LedgerEvidencePurpose::Progress,
                     )
                     .is_err()
@@ -491,7 +433,6 @@ mod tests {
                 assert_eq!(values, [11, 22]);
                 assert_eq!(values.as_ptr(), original_pointer);
                 assert_eq!(values.capacity(), original_capacity);
-                assert_eq!(retained_bytes, original_bytes);
                 let state = storage.read();
                 assert_eq!(
                     state.current_administrative_bytes,
@@ -502,21 +443,17 @@ mod tests {
                 StorageOwner(&mut storage),
                 &mut values,
                 desired_capacity,
-                &mut retained_bytes,
                 LedgerEvidencePurpose::Progress,
             )
             .expect("qualified replacement");
             assert_eq!(values, [11, 22]);
-            assert_eq!(
-                retained_bytes,
-                capacity_bytes(&values).expect("replacement bytes")
-            );
+            let replacement_bytes = capacity_bytes(&values).expect("replacement bytes");
             assert_eq!(
                 storage.read().current_administrative_bytes,
-                baseline + retained_bytes
+                baseline + replacement_bytes
             );
             drop(values);
-            release_evidence(&mut storage.write(), retained_bytes);
+            release_evidence(&mut storage.write(), replacement_bytes);
             assert_eq!(storage.read().current_administrative_bytes, baseline);
         }
     }

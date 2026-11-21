@@ -43,12 +43,12 @@ fn clean_disposal_drops_both_extensions_once() {
         .with_cancellation(DropProbe::new(&cancellation_drops, false))
         .with_progress_observer(DropProbe::new(&observer_drops, false));
 
-    assert_eq!(control.poll.disposal_failure(), None);
+    assert_eq!(control.poll.failure, None);
     assert_eq!(control.dispose_extensions(), Ok(()));
     assert!(control.poll.cancellation.is_none());
     assert!(control.observer.is_none());
     assert_eq!(control.dispose_extensions(), Ok(()));
-    assert_eq!(control.poll.disposal_failure(), None);
+    assert_eq!(control.poll.failure, None);
     drop(control);
 
     assert_eq!(cancellation_drops.load(Ordering::Relaxed), 1);
@@ -60,7 +60,7 @@ fn empty_disposal_is_idempotent() {
     let mut control = OperationControl::<(), ()>::default();
     assert_eq!(control.dispose_extensions(), Ok(()));
     assert_eq!(control.dispose_extensions(), Ok(()));
-    assert_eq!(control.poll.disposal_failure(), None);
+    assert_eq!(control.poll.failure, None);
 }
 
 #[test]
@@ -152,8 +152,8 @@ fn both_panics_are_contained_and_first_failure_is_sticky() {
     assert!(control.poll.cancellation.is_none());
     assert!(control.observer.is_none());
     assert_eq!(
-        control.poll.disposal_failure(),
-        Some(&ControlCause::CancellationSignalPanicked)
+        control.poll.recorded_control_cause(),
+        Some(ControlCause::CancellationSignalPanicked)
     );
     assert_eq!(
         control.dispose_extensions(),
@@ -191,8 +191,8 @@ fn cancellation_replacement_retains_failure_and_disposes_new_signal() {
     assert_eq!(previous_drops.load(Ordering::Relaxed), 1);
     assert_eq!(replacement_drops.load(Ordering::Relaxed), 0);
     assert_eq!(
-        control.poll.disposal_failure(),
-        Some(&ControlCause::CancellationSignalPanicked)
+        control.poll.failure,
+        Some(ControlCause::CancellationSignalPanicked)
     );
     assert_eq!(
         control.dispose_extensions(),
@@ -213,10 +213,7 @@ fn observer_replacement_failure_precedes_later_cancellation_failure() {
 
     assert_eq!(previous_drops.load(Ordering::Relaxed), 1);
     assert_eq!(replacement_drops.load(Ordering::Relaxed), 0);
-    assert_eq!(
-        control.poll.disposal_failure(),
-        Some(&ControlCause::ObserverPanicked)
-    );
+    assert_eq!(control.poll.failure, Some(ControlCause::ObserverPanicked));
     assert_eq!(
         control.dispose_extensions(),
         Err(ControlCause::ObserverPanicked)
@@ -240,8 +237,8 @@ fn discarded_cancellation_failure_survives_replacement() {
     control.poll.discard_cancellation();
     assert_eq!(previous_drops.load(Ordering::Relaxed), 1);
     assert_eq!(
-        control.poll.disposal_failure(),
-        Some(&ControlCause::CancellationSignalPanicked)
+        control.poll.failure,
+        Some(ControlCause::CancellationSignalPanicked)
     );
     control = control.with_cancellation(DropProbe::new(&replacement_drops, false));
     assert_eq!(

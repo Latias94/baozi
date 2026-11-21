@@ -24,19 +24,11 @@ where
     /// Published makes a delayed classified release inert under the same storage lock.
     pub(crate) fn finish_direct_output(
         &mut self,
-        progress_bytes: Option<u64>,
         work_dimension: usize,
         scratch_dimension: usize,
     ) -> Result<StoreResourceUsage, LedgerCause<D>> {
-        let shared_storage = self.state.shared().is_some();
         let mut state = self.state.write();
         check_direct_output_state(&state.header)?;
-        let administration = progress_bytes.and_then(|bytes| {
-            Self::administrative_bytes(&self.work, &state, bytes, shared_storage)
-        });
-        if administration != Some(state.current_administrative_bytes) {
-            return Err(LedgerCause::StateShapeMismatch);
-        }
         let resources =
             usage::resource_usage(&state, &self.work, work_dimension, scratch_dimension)?;
         // Every remaining live charge belongs to an output owner. Retire the charges while
@@ -128,10 +120,7 @@ mod tests {
                 ledger.work.header.mode,
             )
         };
-        assert_eq!(
-            ledger.finish_direct_output(Some(0), WORK, BYTES),
-            Err(cause)
-        );
+        assert_eq!(ledger.finish_direct_output(WORK, BYTES), Err(cause));
         assert_eq!(format!("{:?}", *ledger.state.read()), full_state);
         assert_eq!(
             [BYTES, WORK].map(|key| ledger.dimension_state(key).unwrap()),
@@ -165,7 +154,7 @@ mod tests {
         ledger.close_work();
         let probe = ledger.test_shared_probe();
 
-        let usage = ledger.finish_direct_output(Some(0), WORK, BYTES).unwrap();
+        let usage = ledger.finish_direct_output(WORK, BYTES).unwrap();
 
         assert_eq!(output.as_ref(), &[42; 7]);
         assert_eq!(probe.current_live_bytes(), 0);
@@ -207,7 +196,7 @@ mod tests {
         drop(zero);
 
         ledger.seal_direct_output().unwrap();
-        let usage = ledger.finish_direct_output(Some(0), WORK, BYTES).unwrap();
+        let usage = ledger.finish_direct_output(WORK, BYTES).unwrap();
         assert_eq!(usage.peak_live_bytes(), 8);
         assert_eq!(usage.peak_staging_bytes(), 7);
         assert_eq!(retained.as_ref(), &[42; 7]);
@@ -236,55 +225,14 @@ mod tests {
     #[test]
     fn terminal_completion_cannot_finish_twice_or_resume_work() {
         let mut ledger = ledger();
-        ledger.finish_direct_output(Some(0), WORK, BYTES).unwrap();
+        ledger.finish_direct_output(WORK, BYTES).unwrap();
         assert_eq!(
-            ledger.finish_direct_output(Some(0), WORK, BYTES),
+            ledger.finish_direct_output(WORK, BYTES),
             Err(LedgerCause::PublicationAlreadyCompleted)
         );
         assert_eq!(
             ledger.work.view().charge_attempted([WORK], [1]),
             Err(LedgerCause::PublicationAlreadyCompleted)
         );
-    }
-
-    #[test]
-    fn resource_usage_capture_checks_actual_administrative_coverage() {
-        assert!(matches!(
-            LedgerLimits::with_evidence_byte_limit(
-                4096,
-                0,
-                &[(WORK, DimensionPolicy::counter(8, 8))],
-            ),
-            Err(LedgerLimitsError::Evidence {
-                cause: LedgerEvidenceError::LimitExceeded {
-                    purpose: LedgerEvidencePurpose::Dimensions,
-                    limit: 0,
-                    ..
-                }
-            })
-        ));
-        for overcounted in [false, true] {
-            let mut ledger = ledger();
-            let output = retained_output(&mut ledger);
-            let actual = ledger.known_administrative_bytes(0).unwrap();
-            ledger.state.write().current_administrative_bytes =
-                if overcounted { actual + 1 } else { actual - 1 };
-            assert_eq!(
-                ledger.finish_direct_output(Some(0), WORK, BYTES),
-                Err(LedgerCause::StateShapeMismatch)
-            );
-            assert_eq!(ledger.known_administrative_bytes(0), Some(actual));
-            let state = ledger.state.read();
-            assert_eq!(state.publication, PublicationState::Open);
-            assert_eq!(state.current_live_bytes, 7);
-            assert_eq!(state.active_reservations, 1);
-            drop(state);
-            ledger.state.write().current_administrative_bytes = actual;
-            let usage = ledger.finish_direct_output(Some(0), WORK, BYTES).unwrap();
-            assert_eq!(usage.peak_live_bytes(), 7);
-            assert_eq!(output.as_ref(), &[42; 7]);
-            drop(ledger);
-            drop(output);
-        }
     }
 }

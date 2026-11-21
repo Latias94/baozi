@@ -3,15 +3,9 @@ use crate::control::{
     CancellationOrigin, ControlCause, OperationControl, OperationPollControl, OwnedExtension,
     ProgressDecision, ProgressDeliveryLimits, ProgressEvent, ProgressObserver, ProgressPhase,
     ProgressStorageError, ProgressUnit, ProgressViolation, deliver_progress,
-    discard_untrusted_panic_payload,
 };
-use crate::ledger::{
-    ExclusiveStorage, Ledger, LedgerCause, LedgerLimits, LedgerView, StoreResourceUsage,
-};
+use crate::ledger::{ExclusiveStorage, Ledger, LedgerCause, LedgerLimits, LedgerView};
 use std::fmt;
-use std::panic::catch_unwind;
-use std::sync::Arc;
-use std::time::Instant;
 
 mod borrowed;
 pub(crate) use borrowed::CoordinatorView;
@@ -59,24 +53,11 @@ enum ProgressDelivery {
     Terminal,
 }
 
-struct ProgressRows<'a, PP, U> {
-    rows: &'a mut Vec<((PP, U), ProgressState)>,
-    retained_bytes: &'a mut u64,
+struct ProgressRows<PP, U> {
+    rows: Vec<((PP, U), ProgressState)>,
 }
 
-impl<PP, U> ProgressRows<'_, PP, U> {
-    fn reborrow(&mut self) -> ProgressRows<'_, PP, U> {
-        ProgressRows {
-            rows: self.rows,
-            retained_bytes: self.retained_bytes,
-        }
-    }
-}
-
-impl<PP: Copy + Ord, U: Copy + Ord> ProgressRows<'_, PP, U> {
-    fn len(&self) -> usize {
-        self.rows.len()
-    }
+impl<PP: Copy + Ord, U: Copy + Ord> ProgressRows<PP, U> {
     fn find(&self, key: (PP, U)) -> Result<usize, usize> {
         self.rows
             .binary_search_by_key(&key, |(stored_key, _)| *stored_key)
@@ -95,7 +76,7 @@ impl<PP: Copy + Ord, U: Copy + Ord> ProgressRows<'_, PP, U> {
         state: ProgressState,
         limit: usize,
     ) -> Result<(), ProgressStorageError> {
-        let desired_capacity = self.len().saturating_add(1);
+        let desired_capacity = self.rows.len().saturating_add(1);
         if desired_capacity > limit {
             return Err(ProgressStorageError::StateLimitExceeded {
                 value: desired_capacity,
@@ -103,7 +84,7 @@ impl<PP: Copy + Ord, U: Copy + Ord> ProgressRows<'_, PP, U> {
             });
         }
         storage
-            .try_grow_progress(self.rows, desired_capacity, self.retained_bytes)
+            .try_grow_progress(&mut self.rows, desired_capacity)
             .map_err(|cause| ProgressStorageError::Evidence { cause })?;
         self.rows.insert(position, (key, state));
         Ok(())
@@ -118,39 +99,12 @@ struct ProgressDeliveryState {
     next_sequence: u64,
 }
 
-/// Poll-only control authority whose borrow is disjoint from the operation ledger.
-///
-/// Retained construction uses this private checkpoint while the same coordinator's ledger is
-/// borrowed independently for accounting. It deliberately excludes progress, reservation, and
-/// publication authority.
-pub(crate) struct OperationPollCheckpoint<'a> {
-    control: &'a mut OperationPollControl,
-    terminal: &'a mut Option<ControlCause>,
-}
-
-impl OperationPollCheckpoint<'_> {
-    pub(crate) fn reborrow(&mut self) -> OperationPollCheckpoint<'_> {
-        OperationPollCheckpoint {
-            control: self.control,
-            terminal: self.terminal,
-        }
-    }
-
-    pub(crate) fn recorded_control_cause(&self) -> Option<ControlCause> {
-        self.terminal.clone()
-    }
-
-    pub(crate) fn poll(&mut self) -> Result<(), ControlCause> {
-        poll_operation_control(self.control, self.terminal)
-    }
-}
-
 /// Progress authority lent independently of the invocation-local work owner.
 ///
 /// A producer can retain a borrowed work envelope while polling or reporting progress.
 /// No callback runs while either accounting state is borrowed.
 pub(crate) struct OperationProgressFields<'a, PP, U> {
-    progress: ProgressRows<'a, PP, U>,
+    progress: &'a mut ProgressRows<PP, U>,
     delivery: &'a mut ProgressDeliveryState,
     observer: &'a mut Option<OwnedExtension<Box<dyn ProgressObserver<PP, U>>>>,
     limits: ProgressDeliveryLimits,
@@ -163,7 +117,7 @@ where
 {
     pub(crate) fn report_progress<O: OperationOwner, D: Copy + fmt::Debug>(
         &mut self,
-        poll: &mut OperationPollCheckpoint<'_>,
+        poll: &mut OperationPollControl,
         storage: &mut ExclusiveStorage<'_, O, D>,
         phase: PP,
         unit: U,
@@ -187,7 +141,7 @@ where
     )]
     fn report_progress_with_delivery<O: OperationOwner, D: Copy + fmt::Debug>(
         &mut self,
-        poll: &mut OperationPollCheckpoint<'_>,
+        poll: &mut OperationPollControl,
         storage: &mut ExclusiveStorage<'_, O, D>,
         phase: PP,
         unit: U,
@@ -200,24 +154,18 @@ where
             return Ok(());
         }
         if total.is_some_and(|total| completed > total) {
-            return self.fail(
-                poll,
-                ControlCause::InvalidProgress {
-                    violation: ProgressViolation::CompletedExceededTotal,
-                },
-            );
+            return poll.reject(ControlCause::InvalidProgress {
+                violation: ProgressViolation::CompletedExceededTotal,
+            });
         }
         if self
             .delivery
             .last_phase_order
             .is_some_and(|last| phase.order() < last)
         {
-            return self.fail(
-                poll,
-                ControlCause::InvalidProgress {
-                    violation: ProgressViolation::PhaseRegressed,
-                },
-            );
+            return poll.reject(ControlCause::InvalidProgress {
+                violation: ProgressViolation::PhaseRegressed,
+            });
         }
 
         let key = (phase, unit);
@@ -230,22 +178,16 @@ where
             .is_some_and(|previous| previous.completed == completed && previous.total == total);
         if let Some(previous) = previous {
             if completed < previous.completed {
-                return self.fail(
-                    poll,
-                    ControlCause::InvalidProgress {
-                        violation: ProgressViolation::CompletedRegressed,
-                    },
-                );
+                return poll.reject(ControlCause::InvalidProgress {
+                    violation: ProgressViolation::CompletedRegressed,
+                });
             }
             if matches!((previous.total, total), (Some(old), Some(new)) if new < old)
                 || matches!((previous.total, total), (Some(_), None))
             {
-                return self.fail(
-                    poll,
-                    ControlCause::InvalidProgress {
-                        violation: ProgressViolation::TotalRegressed,
-                    },
-                );
+                return poll.reject(ControlCause::InvalidProgress {
+                    violation: ProgressViolation::TotalRegressed,
+                });
             }
         }
 
@@ -279,7 +221,7 @@ where
                     progress_state,
                     self.limits.max_states(),
                 ) {
-                    return self.fail(poll, ControlCause::ProgressStorage { cause });
+                    return poll.reject(ControlCause::ProgressStorage { cause });
                 }
                 Some(position)
             }
@@ -308,7 +250,7 @@ where
         let event = ProgressEvent::new(phase, unit, completed, total, self.delivery.next_sequence);
         let decision = match deliver_progress(self.observer, event) {
             Ok(decision) => decision,
-            Err(cause) => return self.fail(poll, cause),
+            Err(cause) => return poll.reject(cause),
         };
 
         if let Some(encoded_bytes) = encoded_bytes {
@@ -328,61 +270,45 @@ where
             );
         }
         if decision == ProgressDecision::Cancel {
-            return self.fail(
-                poll,
-                ControlCause::Cancelled {
-                    origin: CancellationOrigin::Observer,
-                },
-            );
+            return poll.reject(ControlCause::Cancelled {
+                origin: CancellationOrigin::Observer,
+            });
         }
         Ok(())
-    }
-
-    fn fail(
-        &mut self,
-        poll: &mut OperationPollCheckpoint<'_>,
-        cause: ControlCause,
-    ) -> Result<(), ControlCause> {
-        *poll.terminal = Some(cause.clone());
-        Err(cause)
     }
 }
 
 pub(crate) struct CoordinatorControlState<PP, U> {
     control: OperationControl<PP, U>,
-    terminal: Option<ControlCause>,
     delivery: ProgressDeliveryState,
 }
 
 impl<PP: ProgressPhase, U: ProgressUnit> CoordinatorControlState<PP, U> {
-    fn new(control: OperationControl<PP, U>) -> Self {
+    fn new(mut control: OperationControl<PP, U>) -> Self {
+        control.poll.begin_invocation();
         Self {
             control,
-            terminal: None,
             delivery: ProgressDeliveryState::default(),
         }
     }
 
     fn recorded_control_cause(&self) -> Option<ControlCause> {
-        self.terminal.clone()
+        self.control.poll.recorded_control_cause()
     }
 
     fn poll(&mut self) -> Result<(), ControlCause> {
-        poll_operation_control(&mut self.control.poll, &mut self.terminal)
+        self.control.poll.poll()
     }
 
     fn split_progress<'a>(
         &'a mut self,
-        progress: ProgressRows<'a, PP, U>,
+        progress: &'a mut ProgressRows<PP, U>,
     ) -> (
-        OperationPollCheckpoint<'a>,
+        &'a mut OperationPollControl,
         OperationProgressFields<'a, PP, U>,
     ) {
         (
-            OperationPollCheckpoint {
-                control: &mut self.control.poll,
-                terminal: &mut self.terminal,
-            },
+            &mut self.control.poll,
             OperationProgressFields {
                 progress,
                 delivery: &mut self.delivery,
@@ -395,14 +321,14 @@ impl<PP: ProgressPhase, U: ProgressUnit> CoordinatorControlState<PP, U> {
     fn try_prepare_terminal_control<O: OperationOwner, D: Copy + fmt::Debug>(
         &mut self,
         ledger: &mut LedgerView<'_, O, D>,
-        rows: ProgressRows<'_, PP, U>,
+        rows: &mut ProgressRows<PP, U>,
         final_progress: FinalProgress<PP, U>,
     ) -> Result<(), ControlCause> {
         let delivery = {
-            let (mut poll, mut progress) = self.split_progress(rows);
+            let (poll, mut progress) = self.split_progress(rows);
             progress
                 .report_progress_with_delivery(
-                    &mut poll,
+                    poll,
                     &mut ledger.storage_view(),
                     final_progress.phase,
                     final_progress.unit,
@@ -412,18 +338,8 @@ impl<PP: ProgressPhase, U: ProgressUnit> CoordinatorControlState<PP, U> {
                 )
                 .and_then(|()| poll.poll())
         };
-        let disposal = self.dispose_control_owners();
+        let disposal = self.control.dispose_extensions();
         delivery.and(disposal)
-    }
-
-    fn dispose_control_owners(&mut self) -> Result<(), ControlCause> {
-        if let Err(cause) = self.control.dispose_extensions() {
-            if self.terminal.is_none() {
-                self.terminal = Some(cause.clone());
-            }
-            return Err(cause);
-        }
-        Ok(())
     }
 }
 
@@ -437,8 +353,7 @@ where
 {
     control_state: CoordinatorControlState<PP, U>,
     ledger: Ledger<O, D>,
-    progress: Vec<((PP, U), ProgressState)>,
-    progress_evidence_bytes: u64,
+    progress: ProgressRows<PP, U>,
 }
 
 impl<O, PP, U, D> OperationCoordinator<O, PP, U, D>
@@ -457,8 +372,7 @@ where
         Ok(Self {
             control_state: CoordinatorControlState::new(control),
             ledger,
-            progress: Vec::new(),
-            progress_evidence_bytes: 0,
+            progress: ProgressRows { rows: Vec::new() },
         })
     }
 
@@ -466,10 +380,7 @@ where
         CoordinatorView::new(
             &mut self.control_state,
             self.ledger.view(),
-            ProgressRows {
-                rows: &mut self.progress,
-                retained_bytes: &mut self.progress_evidence_bytes,
-            },
+            &mut self.progress,
         )
     }
 
@@ -491,76 +402,11 @@ where
         &mut self.ledger
     }
 
-    pub(crate) fn finish_direct_output(
-        &mut self,
-        work_dimension: usize,
-        scratch_dimension: usize,
-    ) -> Result<StoreResourceUsage, LedgerCause<D>> {
-        let progress_bytes = crate::ledger::capacity_bytes(&self.progress)
-            .ok()
-            .filter(|&bytes| bytes == self.progress_evidence_bytes);
-        self.ledger
-            .finish_direct_output(progress_bytes, work_dimension, scratch_dimension)
-    }
-
     #[cfg(test)]
     pub(crate) fn known_administrative_bytes(&self) -> Option<u64> {
-        let progress_bytes = crate::ledger::capacity_bytes(&self.progress).ok()?;
-        if progress_bytes != self.progress_evidence_bytes {
-            return None;
-        }
+        let progress_bytes = crate::ledger::capacity_bytes(&self.progress.rows).ok()?;
         self.ledger.known_administrative_bytes(progress_bytes)
     }
-}
-
-#[inline(always)]
-pub(crate) fn poll_operation_control(
-    control: &mut OperationPollControl,
-    terminal: &mut Option<ControlCause>,
-) -> Result<(), ControlCause> {
-    if let Some(cause) = terminal.clone() {
-        return Err(cause);
-    }
-    if let Some(cause) = control.disposal_failure().cloned() {
-        return fail_operation_control(terminal, cause);
-    }
-    let cancellation = control
-        .cancellation
-        .as_ref()
-        .and_then(|cancellation| cancellation.as_ref())
-        .map(Arc::clone);
-    let cancelled = catch_unwind(move || cancellation.is_some_and(|signal| signal.is_cancelled()));
-    let cancelled = match cancelled {
-        Ok(cancelled) => cancelled,
-        Err(payload) => {
-            control.discard_cancellation();
-            discard_untrusted_panic_payload(payload);
-            return fail_operation_control(terminal, ControlCause::CancellationSignalPanicked);
-        }
-    };
-    if cancelled {
-        return fail_operation_control(
-            terminal,
-            ControlCause::Cancelled {
-                origin: CancellationOrigin::Signal,
-            },
-        );
-    }
-    if control
-        .deadline
-        .is_some_and(|deadline| Instant::now() >= deadline)
-    {
-        return fail_operation_control(terminal, ControlCause::DeadlineExceeded);
-    }
-    Ok(())
-}
-
-fn fail_operation_control(
-    terminal: &mut Option<ControlCause>,
-    cause: ControlCause,
-) -> Result<(), ControlCause> {
-    *terminal = Some(cause.clone());
-    Err(cause)
 }
 
 fn estimated_event_bytes<P: ProgressPhase, U: ProgressUnit>(phase: P, unit: U) -> usize {
@@ -570,6 +416,3 @@ fn estimated_event_bytes<P: ProgressPhase, U: ProgressUnit>(phase: P, unit: U) -
         .saturating_add(unit.stable_id().len())
         .saturating_add(32)
 }
-
-#[cfg(test)]
-mod tests;

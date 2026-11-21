@@ -302,7 +302,8 @@ where
             };
         let work = self.policy.work_dimension;
         let scratch = self.policy.scratch_dimension;
-        let resources = match self.coordinator.finish_direct_output(work, scratch) {
+        let ledger = self.coordinator.retained_ledger_mut();
+        let resources = match ledger.finish_direct_output(work, scratch) {
             Ok(resources) => resources,
             Err(cause) => {
                 record_terminal_cause_with_precedence(
@@ -310,7 +311,7 @@ where
                     PreparationFailureCode::ledger(),
                 );
                 drop(candidate.take());
-                self.coordinator
+                ledger
                     .finish_direct_output(work, scratch)
                     .map_err(|_| seal_cause.unwrap_or(cause))?
             }

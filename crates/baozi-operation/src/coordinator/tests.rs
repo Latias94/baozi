@@ -20,40 +20,16 @@ impl ProgressUnit for Progress {
 }
 
 #[test]
-fn terminal_capture_rejects_progress_credit_that_disagrees_with_its_actual_buffer() {
-    for overcounted in [false, true] {
-        let limits =
-            LedgerLimits::new(0, &[(0_u8, crate::DimensionPolicy::counter(1, 1))]).unwrap();
-        let mut coordinator = OperationCoordinator::<Owner, Progress, Progress, u8>::try_new(
-            OperationControl::default().with_progress_observer(|_| ProgressDecision::Continue),
-            limits,
-        )
-        .unwrap();
-        {
-            let (mut poll, mut progress, mut ledger) =
-                coordinator.view().into_exclusive_progress_and_ledger();
-            progress
-                .report_progress(
-                    &mut poll,
-                    &mut ledger.storage_view(),
-                    Progress,
-                    Progress,
-                    1,
-                    None,
-                )
-                .unwrap();
-        }
-        let actual = crate::ledger::capacity_bytes(&coordinator.progress).unwrap();
-        assert_eq!(coordinator.progress_evidence_bytes, actual);
-        let expected_administration = coordinator.known_administrative_bytes().unwrap();
-        coordinator.progress_evidence_bytes = if overcounted { actual + 1 } else { actual - 1 };
-        assert_eq!(
-            coordinator.finish_direct_output(0, 0),
-            Err(LedgerCause::StateShapeMismatch)
-        );
-        assert_eq!(
-            coordinator.ledger.known_administrative_bytes(actual),
-            Some(expected_administration)
-        );
-    }
+fn previously_rejected_control_is_observed_at_the_new_invocation_checkpoint() {
+    let mut control = OperationControl::default().with_deadline(std::time::Instant::now());
+    assert_eq!(control.checkpoint(), Err(ControlCause::DeadlineExceeded));
+    let limits = LedgerLimits::new(0, &[(0_u8, crate::DimensionPolicy::counter(1, 1))]).unwrap();
+    let mut coordinator =
+        OperationCoordinator::<Owner, Progress, Progress, _>::try_new(control, limits).unwrap();
+    assert_eq!(coordinator.recorded_control_cause(), None);
+    assert_eq!(coordinator.poll(), Err(ControlCause::DeadlineExceeded));
+    assert_eq!(
+        coordinator.recorded_control_cause(),
+        Some(ControlCause::DeadlineExceeded)
+    );
 }

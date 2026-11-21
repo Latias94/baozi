@@ -39,13 +39,11 @@ impl<'op, O, D> ExclusiveStorage<'op, O, D> {
         &mut self,
         values: &mut Vec<T>,
         desired_capacity: usize,
-        retained_bytes: &mut u64,
     ) -> Result<(), LedgerEvidenceError> {
         evidence::try_grow_selected_evidence_vec(
             self.state.reborrow(),
             values,
             desired_capacity,
-            retained_bytes,
             LedgerEvidencePurpose::Progress,
         )
     }

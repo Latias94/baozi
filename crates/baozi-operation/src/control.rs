@@ -340,23 +340,72 @@ impl<T> Drop for OwnedExtension<T> {
 
 #[derive(Default)]
 pub(crate) struct OperationPollControl {
-    pub(crate) cancellation: Option<OwnedExtension<Arc<dyn CancellationSignal>>>,
-    pub(crate) deadline: Option<Instant>,
-    disposal_failure: Option<ControlCause>,
+    cancellation: Option<OwnedExtension<Arc<dyn CancellationSignal>>>,
+    deadline: Option<Instant>,
+    failure: Option<ControlCause>,
+    failure_observed: bool,
 }
 
 impl OperationPollControl {
-    pub(crate) fn discard_cancellation(&mut self) {
+    fn discard_cancellation(&mut self) {
         if let Some(cancellation) = self.cancellation.take()
             && cancellation.dispose().is_err()
         {
-            self.disposal_failure
+            self.failure
                 .get_or_insert(ControlCause::CancellationSignalPanicked);
         }
     }
 
-    pub(crate) fn disposal_failure(&self) -> Option<&ControlCause> {
-        self.disposal_failure.as_ref()
+    pub(crate) fn recorded_control_cause(&self) -> Option<ControlCause> {
+        if self.failure_observed {
+            self.failure.clone()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn begin_invocation(&mut self) {
+        // Initial admission can reject before the new invocation polls control.
+        self.failure_observed = false;
+    }
+
+    pub(crate) fn reject(&mut self, cause: ControlCause) -> Result<(), ControlCause> {
+        self.failure_observed = true;
+        Err(self.failure.get_or_insert(cause).clone())
+    }
+
+    #[inline(always)]
+    pub(crate) fn poll(&mut self) -> Result<(), ControlCause> {
+        if let Some(cause) = &self.failure {
+            self.failure_observed = true;
+            return Err(cause.clone());
+        }
+        let cancellation = self
+            .cancellation
+            .as_ref()
+            .and_then(OwnedExtension::as_ref)
+            .map(Arc::clone);
+        let cancelled =
+            match catch_unwind(move || cancellation.is_some_and(|signal| signal.is_cancelled())) {
+                Ok(cancelled) => cancelled,
+                Err(payload) => {
+                    self.discard_cancellation();
+                    discard_untrusted_panic_payload(payload);
+                    return self.reject(ControlCause::CancellationSignalPanicked);
+                }
+            };
+        if cancelled {
+            return self.reject(ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal,
+            });
+        }
+        if self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            return self.reject(ControlCause::DeadlineExceeded);
+        }
+        Ok(())
     }
 }
 
@@ -372,10 +421,7 @@ impl<P, U> OperationControl<P, U> {
     /// A rejected checkpoint remains terminal when control moves into a coordinator.
     #[inline(always)]
     pub fn checkpoint(&mut self) -> Result<(), ControlCause> {
-        let mut terminal = self.poll.disposal_failure.clone();
-        let result = crate::coordinator::poll_operation_control(&mut self.poll, &mut terminal);
-        self.poll.disposal_failure = terminal;
-        result
+        self.poll.poll()
     }
 
     /// Closes a read-only operation and disposes both control extensions.
@@ -430,7 +476,7 @@ impl<P, U> OperationControl<P, U> {
             && previous.dispose().is_err()
         {
             self.poll
-                .disposal_failure
+                .failure
                 .get_or_insert(ControlCause::CancellationSignalPanicked);
         }
         self
@@ -447,7 +493,7 @@ impl<P, U> OperationControl<P, U> {
             && previous.dispose().is_err()
         {
             self.poll
-                .disposal_failure
+                .failure
                 .get_or_insert(ControlCause::ObserverPanicked);
         }
         self
@@ -481,18 +527,21 @@ impl<P, U> OperationControl<P, U> {
             && cancellation.dispose().is_err()
         {
             self.poll
-                .disposal_failure
+                .failure
                 .get_or_insert(ControlCause::CancellationSignalPanicked);
         }
         if let Some(observer) = observer
             && observer.dispose().is_err()
         {
             self.poll
-                .disposal_failure
+                .failure
                 .get_or_insert(ControlCause::ObserverPanicked);
         }
-        match &self.poll.disposal_failure {
-            Some(cause) => Err(cause.clone()),
+        match &self.poll.failure {
+            Some(cause) => {
+                self.poll.failure_observed = true;
+                Err(cause.clone())
+            }
             None => Ok(()),
         }
     }

@@ -212,9 +212,7 @@ mod tests {
                 .upgrade()
                 .unwrap();
             ledger.seal_direct_output().unwrap();
-            ledger
-                .finish_direct_output(Some(0), OUTPUT, OUTPUT)
-                .unwrap();
+            ledger.finish_direct_output(OUTPUT, OUTPUT).unwrap();
             assert_retired_balances(&upgraded, bytes);
             drop(ledger);
 
@@ -253,9 +251,7 @@ mod tests {
                 .unwrap();
             let observed = Arc::downgrade(ledger.state.shared().unwrap());
             ledger.seal_direct_output().unwrap();
-            ledger
-                .finish_direct_output(Some(0), OUTPUT, OUTPUT)
-                .unwrap();
+            ledger.finish_direct_output(OUTPUT, OUTPUT).unwrap();
             assert_retired_balances(&observed.upgrade().unwrap(), bytes);
             drop(ledger);
 

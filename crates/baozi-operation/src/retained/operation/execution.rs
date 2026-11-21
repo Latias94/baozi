@@ -1,7 +1,7 @@
 //! Disjoint invocation capabilities for repeated library execution.
 
 use super::{
-    ControlCause, LedgerCause, LiveReservation, OperationOwner, OperationPollCheckpoint,
+    ControlCause, LedgerCause, LiveReservation, OperationOwner, OperationPollControl,
     PreparationFailureClass, PreparationFailureCode, StoreExecutionState, checked_action_debt,
     record_terminal_cause_with_precedence,
 };
@@ -17,14 +17,14 @@ pub(crate) enum ExecutionError<D> {
 
 pub(crate) struct ExecutionOrdinaryStorage<'b, O, D> {
     pub(crate) storage: ExclusiveStorage<'b, O, D>,
-    pub(crate) poll: OperationPollCheckpoint<'b>,
+    pub(crate) poll: &'b mut OperationPollControl,
     pub(crate) failure: &'b Cell<Option<PreparationFailureCode>>,
     pub(crate) debt: &'b Cell<u16>,
     pub(crate) execution_state: &'b Cell<StoreExecutionState>,
 }
 
 pub(crate) struct ExecutionActionControl<'b> {
-    poll: OperationPollCheckpoint<'b>,
+    poll: &'b mut OperationPollControl,
     pub(crate) failure: &'b Cell<Option<PreparationFailureCode>>,
     debt: &'b Cell<u16>,
     execution_state: &'b Cell<StoreExecutionState>,
@@ -88,7 +88,7 @@ pub(crate) fn check_failure_storage_state<D>(
 }
 
 pub(crate) fn poll_execution<D>(
-    poll: &mut OperationPollCheckpoint<'_>,
+    poll: &mut OperationPollControl,
     failure: &Cell<Option<PreparationFailureCode>>,
     debt: &Cell<u16>,
 ) -> Result<(), ExecutionError<D>> {
@@ -111,7 +111,7 @@ pub(crate) fn poll_execution<D>(
 impl<'op, O: OperationOwner, D: Copy + fmt::Debug> ExecutionOrdinaryStorage<'op, O, D> {
     pub(crate) fn action_control(&mut self) -> ExecutionActionControl<'_> {
         ExecutionActionControl {
-            poll: self.poll.reborrow(),
+            poll: self.poll,
             failure: self.failure,
             debt: self.debt,
             execution_state: self.execution_state,
@@ -155,7 +155,7 @@ impl ExecutionActionControl<'_> {
         check_execution_state(self.failure, self.execution_state, || {
             self.poll.recorded_control_cause()
         })?;
-        poll_execution(&mut self.poll, self.failure, self.debt)
+        poll_execution(self.poll, self.failure, self.debt)
     }
 
     pub(crate) fn before_action<D>(&mut self, max_cost: u16) -> Result<(), ExecutionError<D>> {

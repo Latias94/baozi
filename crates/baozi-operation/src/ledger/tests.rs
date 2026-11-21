@@ -213,6 +213,20 @@ fn startup_rejects_actual_storage_capacity_outside_the_envelope() {
 
 #[test]
 fn startup_admits_only_the_original_work_rows_and_reservable_storage_rows() {
+    assert!(matches!(
+        LedgerLimits::with_evidence_byte_limit(
+            0,
+            0,
+            &[(Dimension::Records, DimensionPolicy::counter(8, 8))],
+        ),
+        Err(LedgerLimitsError::Evidence {
+            cause: LedgerEvidenceError::LimitExceeded {
+                purpose: LedgerEvidencePurpose::Dimensions,
+                limit: 0,
+                ..
+            }
+        })
+    ));
     let rows = [
         (10_u8, DimensionPolicy::counter(4, 3)),
         (20, DimensionPolicy::reservable_bytes(0, 0, 0)),
@@ -251,78 +265,44 @@ fn startup_admits_only_the_original_work_rows_and_reservable_storage_rows() {
 }
 
 #[test]
-fn shared_growth_rejects_missing_ownership_and_underreserved_accounting_before_allocation() {
-    let _guard = EVIDENCE_ALLOCATION_TEST_LOCK
-        .lock()
-        .expect("allocation test lock");
+fn shared_growth_rejects_aggregate_under_reservation_before_allocation() {
+    let _guard = test_evidence_allocation_guard();
     for promoted in [false, true] {
-        for underreserved in [false, true] {
-            let mut ledger = test_ledger(limits());
-            if promoted {
-                drop(ledger.reserve(BYTES, 0).unwrap());
-            }
-            let original_owner = ledger.state.shared().cloned();
-            let baseline = ledger.state.read().current_administrative_bytes;
-            let mut values = vec![11_u64, 22];
-            let original_pointer = values.as_ptr();
-            let original_capacity = values.capacity();
-            let owned_bytes = capacity_bytes(&values).expect("tracked backing capacity");
-            let mut retained_bytes = if underreserved { owned_bytes } else { 0 };
-            let before = {
-                let mut state = ledger.state.write();
-                if underreserved {
-                    // Inject corrupt aggregate coverage while the vector's own charge is exact.
-                    state.current_administrative_bytes = owned_bytes - 1;
-                } else {
-                    state.current_administrative_bytes += owned_bytes;
-                }
-                state.current_administrative_bytes
-            };
-            test_set_evidence_allocation_failure(true);
-            let error = super::evidence::try_grow_selected_evidence_vec(
-                StorageOwner(&mut ledger.state),
-                &mut values,
-                original_capacity + 1,
-                &mut retained_bytes,
-                LedgerEvidencePurpose::Progress,
-            )
-            .expect_err("invalid coverage must reject before allocating a candidate");
-            let expected = if underreserved {
-                LedgerEvidenceError::Capacity {
-                    purpose: LedgerEvidencePurpose::Progress,
-                    cause: CapacityPlanError::CapacityOverflow,
-                }
-            } else {
-                LedgerEvidenceError::TrackedStorageCoverageMismatch {
-                    purpose: LedgerEvidencePurpose::Progress,
-                    retained_bytes: 0,
-                    capacity_bytes: owned_bytes,
-                }
-            };
-            assert_eq!(error, expected);
-            assert_eq!(values, [11, 22]);
-            assert_eq!(values.as_ptr(), original_pointer);
-            assert_eq!(values.capacity(), original_capacity);
-            assert_eq!(retained_bytes, if underreserved { owned_bytes } else { 0 });
-            assert_eq!(ledger.state.shared().is_some(), promoted);
-            if let Some(original) = original_owner {
-                assert!(Arc::ptr_eq(ledger.state.shared().unwrap(), &original));
-            }
-            {
-                let state = ledger.state.read();
-                assert_eq!(state.current_administrative_bytes, before);
-            }
-            assert!(
-                test_evidence_allocation_failure_is_armed(),
-                "coverage validation precedes allocation"
-            );
-            test_set_evidence_allocation_failure(false);
-            drop(values);
-            if !underreserved {
-                release_evidence(&mut ledger.state.write(), owned_bytes);
-                assert_eq!(ledger.state.read().current_administrative_bytes, baseline);
-            }
+        let mut ledger = test_ledger(limits());
+        if promoted {
+            drop(ledger.reserve(BYTES, 0).unwrap());
         }
+        let original_owner = ledger.state.shared().cloned();
+        let mut values = vec![11_u64, 22];
+        let original_pointer = values.as_ptr();
+        let original_capacity = values.capacity();
+        let before = capacity_bytes(&values).unwrap() - 1;
+        ledger.state.write().current_administrative_bytes = before;
+        test_set_evidence_allocation_failure(true);
+        let error = super::evidence::try_grow_selected_evidence_vec(
+            StorageOwner(&mut ledger.state),
+            &mut values,
+            original_capacity + 1,
+            LedgerEvidencePurpose::Progress,
+        )
+        .expect_err("an under-reserved aggregate must reject before allocating a candidate");
+        assert_eq!(
+            error,
+            LedgerEvidenceError::Capacity {
+                purpose: LedgerEvidencePurpose::Progress,
+                cause: CapacityPlanError::CapacityOverflow,
+            }
+        );
+        assert_eq!(values, [11, 22]);
+        assert_eq!(values.as_ptr(), original_pointer);
+        assert_eq!(values.capacity(), original_capacity);
+        assert_eq!(ledger.state.shared().is_some(), promoted);
+        if let Some(original) = original_owner {
+            assert!(Arc::ptr_eq(ledger.state.shared().unwrap(), &original));
+        }
+        assert_eq!(ledger.state.read().current_administrative_bytes, before);
+        assert!(test_evidence_allocation_failure_is_armed());
+        test_set_evidence_allocation_failure(false);
     }
 }
 
@@ -345,20 +325,18 @@ fn zero_sized_shared_storage_preserves_the_existing_ledger_evidence_charge() {
         let mut values = vec![(), ()];
         let original_pointer = values.as_ptr();
         let original_capacity = values.capacity();
-        let mut retained_bytes = 0;
         test_set_evidence_allocation_failure(true);
         super::evidence::try_grow_selected_evidence_vec(
             StorageOwner(&mut ledger.state),
             &mut values,
             usize::MAX,
-            &mut retained_bytes,
             LedgerEvidencePurpose::Progress,
         )
         .expect("zero-sized storage already has logical capacity");
         assert_eq!(values, [(), ()]);
         assert_eq!(values.as_ptr(), original_pointer);
         assert_eq!(values.capacity(), original_capacity);
-        assert_eq!(retained_bytes, 0);
+        assert_eq!(capacity_bytes(&values).unwrap(), 0);
         assert_eq!(ledger.state.shared().is_some(), promoted);
         if let Some(original) = original_owner {
             assert!(Arc::ptr_eq(ledger.state.shared().unwrap(), &original));
@@ -483,7 +461,7 @@ fn finalization_never_enters_the_evidence_allocator() {
             ledger.dimension_state(BYTES).unwrap().current_live_bytes(),
             u64::from(retain)
         );
-        let result = ledger.finish_direct_output(Some(0), RECORDS, BYTES);
+        let result = ledger.finish_direct_output(RECORDS, BYTES);
         if retain {
             assert_eq!(
                 result,
@@ -495,6 +473,7 @@ fn finalization_never_enters_the_evidence_allocator() {
             assert_eq!(usage.peak_staging_bytes(), 1);
         }
         assert_eq!(ledger.known_administrative_bytes(0), Some(expected));
+        assert_eq!(ledger.state.read().current_administrative_bytes, expected);
         assert!(test_evidence_allocation_failure_is_armed());
         test_set_evidence_allocation_failure(false);
         drop(reservation);
@@ -537,10 +516,9 @@ fn actual_progress_growth_failure_restores_owned_capacity_and_latches_control() 
         coordinator: &mut OperationCoordinator<Owner, Progress, Unit, Dimension>,
         phase: Progress,
     ) -> Result<(), ControlCause> {
-        let (mut poll, mut progress, ledger) =
-            coordinator.view().into_exclusive_progress_and_ledger();
+        let (poll, mut progress, ledger) = coordinator.view().into_exclusive_progress_and_ledger();
         let (_, mut storage) = ledger.into_service().unwrap();
-        progress.report_progress(&mut poll, &mut storage, phase, Unit, 1, None)
+        progress.report_progress(poll, &mut storage, phase, Unit, 1, None)
     }
     for over_envelope in [false, true] {
         let mut coordinator = OperationCoordinator::<Owner, Progress, Unit, Dimension>::try_new(
@@ -594,6 +572,8 @@ fn actual_progress_growth_failure_restores_owned_capacity_and_latches_control() 
         }
         assert_eq!(coordinator.poll(), Err(error));
         assert_eq!(coordinator.known_administrative_bytes(), Some(before));
-        coordinator.finish_direct_output(RECORDS, BYTES).unwrap();
+        let ledger = coordinator.retained_ledger_mut();
+        assert_eq!(ledger.state.read().current_administrative_bytes, before);
+        ledger.finish_direct_output(RECORDS, BYTES).unwrap();
     }
 }

@@ -205,7 +205,7 @@ impl<
         self.parts
             .progress
             .report_progress(
-                &mut self.parts.ordinary.poll,
+                self.parts.ordinary.poll,
                 &mut self.parts.ordinary.storage,
                 phase,
                 unit,
@@ -224,7 +224,7 @@ impl<
     /// Trusted host-only exit poll. It never reopens body execution or clears a cause.
     pub fn prescribed_exit_checkpoint(&mut self) -> Result<(), StoreInvocationError<D>> {
         crate::retained::poll_execution(
-            &mut self.parts.ordinary.poll,
+            self.parts.ordinary.poll,
             self.parts.ordinary.failure,
             self.parts.ordinary.debt,
         )

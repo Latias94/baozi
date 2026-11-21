@@ -108,12 +108,6 @@ pub enum LedgerEvidencePurpose {
 pub enum LedgerEvidenceError {
     /// The original ledger storage owner is unavailable or inconsistent.
     StateShapeMismatch,
-    /// A tracked storage owner no longer matches the exact capacity bytes it must release.
-    TrackedStorageCoverageMismatch {
-        purpose: LedgerEvidencePurpose,
-        retained_bytes: u64,
-        capacity_bytes: u64,
-    },
     /// Checked capacity planning rejected the requested storage.
     Capacity {
         purpose: LedgerEvidencePurpose,
@@ -136,14 +130,6 @@ impl fmt::Display for LedgerEvidenceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::StateShapeMismatch => formatter.write_str("ledger storage state is inconsistent"),
-            Self::TrackedStorageCoverageMismatch {
-                purpose,
-                retained_bytes,
-                capacity_bytes,
-            } => write!(
-                formatter,
-                "{purpose:?} ledger evidence owns {capacity_bytes} capacity bytes but its retained owner records {retained_bytes} bytes"
-            ),
             Self::Capacity { purpose, cause } => {
                 write!(
                     formatter,
@@ -174,7 +160,6 @@ impl std::error::Error for LedgerEvidenceError {
         match self {
             Self::Capacity { cause, .. } => Some(cause),
             Self::StateShapeMismatch
-            | Self::TrackedStorageCoverageMismatch { .. }
             | Self::LimitExceeded { .. }
             | Self::AllocationFailed { .. } => None,
         }
@@ -1053,33 +1038,20 @@ where
         Ok(())
     }
 
-    fn administrative_bytes(
-        work: &WorkState<D>,
-        storage: &LedgerState,
-        progress_bytes: u64,
-        shared_storage: bool,
-    ) -> Option<u64> {
+    #[cfg(test)]
+    pub(crate) fn known_administrative_bytes(&self, progress_bytes: u64) -> Option<u64> {
+        let storage = self.state.read();
         let buffers = [
-            capacity_bytes(&work.rows).ok()?,
+            capacity_bytes(&self.work.rows).ok()?,
             capacity_bytes(&storage.rows).ok()?,
             progress_bytes,
-            if shared_storage {
+            if self.state.shared().is_some() {
                 u64::try_from(size_of::<Mutex<Option<LedgerState>>>()).ok()?
             } else {
                 0
             },
         ];
         buffers.into_iter().try_fold(0_u64, u64::checked_add)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn known_administrative_bytes(&self, progress_bytes: u64) -> Option<u64> {
-        Self::administrative_bytes(
-            &self.work,
-            &self.state.read(),
-            progress_bytes,
-            self.state.shared().is_some(),
-        )
     }
 
     /// Reads one dimension's actual work and storage state.

@@ -175,11 +175,11 @@ and retained byte totals exclude temporary reservations with positive byte charg
 and retained counts then exclude zero-byte temporary reservations.
 
 Final progress, control disposal and generation admission run outside the guard. Finalization
-rechecks outstanding reservations, qualifies the actual administrative backing, captures the
-original resource rows and retires retained attribution under one guard. Closing work is an
-infallible mode transition.
-Final control failures retain `ControlCause`, and ledger completion retains its typed
-`LedgerCause<D>`.
+rechecks outstanding reservations, captures the original resource rows and retires retained
+attribution under one guard. Closing work is an infallible mode transition. Final control failures
+retain `ControlCause`. When outstanding reservations prevent final evidence extraction, completion
+returns the typed `LedgerCause<D>` from the first seal, even if disposing control owners releases
+some of those reservations.
 
 ### Parser Admission and Storage Identity
 
@@ -483,18 +483,15 @@ from the original qualified completion, with no intermediate dimension snapshot.
 Planning-phase observation. Neither path publishes a separate numerical record, reserves protected
 work for a synthetic record, or owns a fallback publication graph.
 
-Public resource observations contain no terminal current-live, reservation or
-administrative audits, Scene-output counters or evidence-member mirrors. Their `Debug` and equality
-describe only surviving work and peak facts. Private current-live, reservation, retained-output,
-metadata-coverage and physical-residue state still govern real admission and completion. Final
-usage reads the residue, administrative coverage and resource peaks under a single storage guard.
+Public resource observations describe the surviving work totals and capacity peaks. Private
+current-live, reservation, retained-output and physical-residue state govern admission and
+completion. Final usage reads the residue and resource peaks under the original storage guard.
 
-The independent evidence-storage byte limit remains hard. It bounds actual ledger rows, progress
-state when observed and actual error/evidence storage. No numerical terminal staging exists.
-Remaining headers and backing capacities still use `CapacityPlan` and
-actual-capacity reconciliation. Removing public audit fields removes no private evidence ownership,
-limit or cleanup obligation. Exact byte-limit boundaries describe the actual representation, not
-retired metadata. This decision establishes no latency improvement or measured byte saving.
+The independent evidence-storage byte limit bounds ledger rows, observed progress state and
+evidence storage. Growth accounts for both the old and replacement progress backings until the old
+backing is freed. The progress table owns its vector and releases the old charge using that vector's
+actual capacity. Capacity reconciliation runs at allocation. The polling owner records the first
+control failure and whether the current invocation has observed it.
 
 Terminal cause is sticky under the existing precedence rule: Requested is provisional and can be
 replaced by the first trusted Control, Ledger or ProductGraph cause; later trusted causes cannot

@@ -1,7 +1,7 @@
 //! One invocation owns execution, final control, and its resource usage.
 
 use super::{PreparationFailureClass, PreparationFailureCode};
-use crate::coordinator::OperationPollCheckpoint;
+use crate::control::OperationPollControl;
 use crate::ledger::{LedgerCause, LiveReservation};
 use crate::{ControlCause, OperationOwner, ProgressPhase, ProgressUnit};
 use std::cell::Cell;
