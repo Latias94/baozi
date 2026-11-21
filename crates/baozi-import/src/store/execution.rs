@@ -191,7 +191,7 @@ impl ImportStoreSessionOwner {
         &mut self,
         action: impl for<'op> FnOnce(&mut super::ImportRootExecution<'_, 'op>) -> Result<R, E>,
     ) -> Result<R, E> {
-        self.check_execution_running().map_err(E::from)?;
+        self.check_unsubmitted().map_err(E::from)?;
         let data = &mut self.storage[0];
         let ImportStoreSessionData {
             operation,

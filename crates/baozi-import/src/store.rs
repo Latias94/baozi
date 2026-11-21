@@ -150,16 +150,22 @@ impl ImportStoreSessionOwner {
         data
     }
 
-    pub(crate) fn check_execution_running(&self) -> Result<(), ImportStoreHostError> {
+    fn check_unsubmitted(&self) -> Result<(), ImportStoreHostError> {
         let data = &self.storage[0];
-        if !matches!(
+        if matches!(
             data.pending,
             scene_activation::ImportPendingScene::Unsubmitted
         ) {
-            data.submission_rejected.set(true);
-            return Err(ImportStoreHostError::OperationConsumed);
+            return Ok(());
         }
-        data.operation
+        data.submission_rejected.set(true);
+        Err(ImportStoreHostError::OperationConsumed)
+    }
+
+    pub(crate) fn check_execution_running(&self) -> Result<(), ImportStoreHostError> {
+        self.check_unsubmitted()?;
+        self.storage[0]
+            .operation
             .check_execution_running()
             .map_err(ImportStoreHostError::from)
     }

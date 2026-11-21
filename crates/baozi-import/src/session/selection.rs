@@ -184,17 +184,14 @@ impl<'plan> Selection<'_, 'plan> {
         total: Option<u64>,
     ) -> Result<usize, ImportCause> {
         let observation = self.evidence.len();
-        let outcome = self.store.with_root_execution(|exec| {
+        self.store.with_root_execution(|exec| {
             let mut scope = DetectionScope::new(exec, self.terminal);
             let outcome = entry.detect(&self.probe, &self.hint, &mut scope);
             if let Some(abort) = scope.into_terminal_abort() {
                 return Err(ImportCause::Scope(abort));
             }
-            Ok(outcome)
-        })?;
-        // Reenter after the detector boundary has settled any caught callback unwind.
-        // Admission polls before recording the outcome. Progress polls again before delivery.
-        self.store.with_root_execution(|exec| {
+            exec.raw.settle_returned_callback();
+            exec.poll().map_err(store_cause)?;
             let outcome = outcome.map_err(|_| {
                 scope_cause(ScopeAbortCause::DescriptorContract {
                     code: "detection-abort-without-terminal-cause",
