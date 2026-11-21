@@ -1,5 +1,6 @@
 mod common;
 
+use baozi_core::{AttributeData, AttributeDomain, AttributeSemanticRef};
 use baozi_import::{
     ImportCause, ImportDimension, ImportFailure, ImportOperationControl, ImportProgressPhase,
     ImportProgressUnit, ImportReport, ImportTerminalFailureClass, LedgerCause,
@@ -258,12 +259,21 @@ fn binary_vertex_document(vertex_count: usize, profile: BinaryVertexProfile) -> 
 }
 
 #[test]
-fn known_f32_point_columns_fit_without_geometric_spare_capacity() -> TestResult<()> {
-    const POWER: usize = 65_536;
+fn known_point_columns_fit_without_geometric_spare_capacity() -> TestResult<()> {
+    const POWER: usize = 4_096;
+    const CONFIDENCE: f32 = -0.0;
+    const TEMPERATURE: f64 = 16_777_217.0;
+    const SAMPLE_ID: i32 = i32::MIN;
+    const FLAGS: u32 = u32::MAX;
+
     let mut peaks = [0; 2];
     for (index, count) in [POWER, POWER + 1].into_iter().enumerate() {
         let mut bytes = format!(
-            "ply\nformat binary_little_endian 1.0\nelement vertex {count}\nproperty float x\nproperty float y\nproperty float z\nproperty float nx\nproperty float ny\nproperty float nz\nend_header\n"
+            "ply\nformat binary_little_endian 1.0\nelement vertex {count}\n\
+             property float x\nproperty float y\nproperty float z\n\
+             property float nx\nproperty float ny\nproperty float nz\n\
+             property float confidence\nproperty double temperature\n\
+             property int sample_id\nproperty uint flags\nend_header\n"
         )
         .into_bytes();
         let row = [0.0_f32, -0.0, 2.0, 0.0, 0.0, 1.0];
@@ -271,10 +281,14 @@ fn known_f32_point_columns_fit_without_geometric_spare_capacity() -> TestResult<
             for value in row {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
+            bytes.extend_from_slice(&CONFIDENCE.to_le_bytes());
+            bytes.extend_from_slice(&TEMPERATURE.to_le_bytes());
+            bytes.extend_from_slice(&SAMPLE_ID.to_le_bytes());
+            bytes.extend_from_slice(&FLAGS.to_le_bytes());
         }
         let mut limits = ResourceLimits::default();
-        // Both final columns and the fixed headers fit. Reserving 131,072 rows does not.
-        limits.max_live_bytes = 1_835_008;
+        // Leave room for the custom columns to overlap with their retained Scene allocations.
+        limits.max_live_bytes = 320 * 1024;
         let report = expected_report(import_bytes_forced_result("columns.ply", &bytes, limits)?)?;
         peaks[index] = report.resource_usage().peak_staging_bytes();
         let (scene, evidence) = report.into_parts();
@@ -284,13 +298,11 @@ fn known_f32_point_columns_fit_without_geometric_spare_capacity() -> TestResult<
         for (attribute, expected) in [
             (primitive.positions().unwrap(), [0.0_f32, -0.0, 2.0]),
             (
-                primitive
-                    .normals(baozi_core::AttributeDomain::Vertex)
-                    .unwrap(),
+                primitive.normals(AttributeDomain::Vertex).unwrap(),
                 [0.0, 0.0, 1.0],
             ),
         ] {
-            let baozi_core::AttributeData::DenseF32 { lanes: 3, values } = attribute.data() else {
+            let AttributeData::DenseF32 { lanes: 3, values } = attribute.data() else {
                 panic!("the detached column must retain dense F32 storage");
             };
             assert_eq!(values.len(), count * 3);
@@ -299,8 +311,39 @@ fn known_f32_point_columns_fit_without_geometric_spare_capacity() -> TestResult<
                 expected.map(f32::to_bits)
             );
         }
+
+        let custom_data = |name| {
+            primitive
+                .attribute(AttributeSemanticRef::Custom(name), AttributeDomain::Vertex)
+                .expect("retained custom vertex attribute")
+                .data()
+        };
+        let AttributeData::DenseF32 { lanes: 1, values } = custom_data("ply:confidence") else {
+            panic!("custom confidence must retain dense F32 storage");
+        };
+        assert_eq!(values.len(), count);
+        assert_eq!(values[count - 1].to_bits(), CONFIDENCE.to_bits());
+
+        let AttributeData::DenseF64 { lanes: 1, values } = custom_data("ply:temperature") else {
+            panic!("custom temperature must retain dense F64 storage");
+        };
+        assert_eq!(values.len(), count);
+        assert_eq!(values[count - 1].to_bits(), TEMPERATURE.to_bits());
+
+        let AttributeData::DenseI32 { lanes: 1, values } = custom_data("ply:sample_id") else {
+            panic!("custom sample_id must retain dense I32 storage");
+        };
+        assert_eq!(values.len(), count);
+        assert_eq!(values[count - 1], SAMPLE_ID);
+
+        let AttributeData::DenseU32 { lanes: 1, values } = custom_data("ply:flags") else {
+            panic!("custom flags must retain dense U32 storage");
+        };
+        assert_eq!(values.len(), count);
+        assert_eq!(values[count - 1], FLAGS);
     }
-    assert_eq!(peaks[1] - peaks[0], 24);
+    // The extra row adds six built-in F32 scalars and one scalar of each custom storage type.
+    assert_eq!(peaks[1] - peaks[0], 44);
     Ok(())
 }
 

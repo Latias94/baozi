@@ -2202,23 +2202,19 @@ fn custom_accumulators<'session>(
         })?;
         let data = match ty {
             ScalarType::F32 => {
-                let mut values = ctx.vec("ply-custom-f32-values");
-                ctx.reserve(&mut values, element.count)?;
+                let values = ctx.vec_with_capacity("ply-custom-f32-values", element.count)?;
                 CustomAttributeData::F32(values)
             }
             ScalarType::F64 => {
-                let mut values = ctx.vec("ply-custom-f64-values");
-                ctx.reserve(&mut values, element.count)?;
+                let values = ctx.vec_with_capacity("ply-custom-f64-values", element.count)?;
                 CustomAttributeData::F64(values)
             }
             ScalarType::U8 | ScalarType::U16 | ScalarType::U32 => {
-                let mut values = ctx.vec("ply-custom-u32-values");
-                ctx.reserve(&mut values, element.count)?;
+                let values = ctx.vec_with_capacity("ply-custom-u32-values", element.count)?;
                 CustomAttributeData::U32(values)
             }
             ScalarType::I8 | ScalarType::I16 | ScalarType::I32 => {
-                let mut values = ctx.vec("ply-custom-i32-values");
-                ctx.reserve(&mut values, element.count)?;
+                let values = ctx.vec_with_capacity("ply-custom-i32-values", element.count)?;
                 CustomAttributeData::I32(values)
             }
         };
