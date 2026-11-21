@@ -164,8 +164,9 @@ drop their value before attribution through ordinary Rust field destruction.
 
 Retained-output classification occurs on the raw reservation before attribution handoff. It replaces
 the strong ledger edge with a `Weak` edge to the same ledger without refunding active live bytes.
-Erased attribution preserves the original ledger, dimension position and bytes and permits release
-only; its Arc/Weak coercion adds no allocation or header.
+The attribution keeps either that strong or weak edge, its dimension position and its byte count.
+Taking or merging the edge leaves an empty attribution with no ledger identity. The transfer adds
+no allocation or header.
 Pre-completion rollback upgrades that edge and releases after payload destruction. Direct completion
 checks work-row shape and physical storage residue, retires attribution and destroys the original
 ledger. Only the original owning host then unwraps the root into ordinary Scene or changed values.
@@ -205,8 +206,10 @@ it, even for the same source. Its checked identity sequence never wraps. Core se
 generation reservation and exhaustion. No-output completion checks work, scratch and final control
 without reserving a generation. Changed completion closes control owners before reserving one
 generation. Requested remains provisional under the first trusted Control, Ledger or ProductGraph
-cause, with later causes retained as supplemental. Completion returns the original typed
-`LedgerCause<D>`.
+cause, with later causes retained as supplemental. If outstanding storage still prevents terminal
+evidence after control disposal, completion returns the original typed `LedgerCause<D>`. If disposal
+releases all outstanding storage, completion can settle the resource rows with the original Ledger
+terminal class and code.
 
 Candidates own only actually changed domain storage and complete typed evidence. The nine optional
 `SceneTableChanges` slots exclude appearance payloads and profile sources, which current edits leave

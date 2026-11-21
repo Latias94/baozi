@@ -179,7 +179,8 @@ rechecks outstanding reservations, captures the original resource rows and retir
 attribution under one guard. Closing work is an infallible mode transition. Final control failures
 retain `ControlCause`. When outstanding reservations prevent final evidence extraction, completion
 returns the typed `LedgerCause<D>` from the first seal, even if disposing control owners releases
-some of those reservations.
+some of those reservations. When disposal releases them all, completion can capture the rows and
+returns the first seal's Ledger terminal class and code in the settled resource report.
 
 ### Parser Admission and Storage Identity
 
@@ -503,8 +504,9 @@ local completion failures expose original causes and do not fabricate normal res
 Persistent physical accounts, their snapshots and limits, membership, account leases and
 publication-lineage IDs are removed under [ADR0044](0044-retained-physical-storage-ownership-and-account-lineage.md).
 Private callback-free ledger invariants retain ordinary Rust failure semantics.
-Completion returns the original typed `LedgerCause<D>`. Core owns generation exhaustion. Counter
-budgets and actual storage ownership remain independent of that local cause.
+A completion that cannot settle its resource rows returns the owning typed `LedgerCause<D>`.
+Core owns generation exhaustion. Counter budgets and actual storage ownership remain independent of
+that local cause.
 
 ### Closed Ordinal Dimension Rows
 
