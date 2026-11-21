@@ -1,4 +1,4 @@
-use crate::descriptor::FormatDescriptor;
+use crate::descriptor::{FormatDescriptor, MAX_EXTENSION_BYTES};
 use crate::detection::{DetectionResult, DetectionScope};
 use crate::format::{
     BoundedFaultDetail, DetectionOutcome, Format, Probe, bounded_panic_detail,
@@ -77,6 +77,16 @@ impl RegistryBuilder {
         reserve_registry_vec(&mut entries, self.registrations.len())?;
         let mut by_id = HashMap::new();
         reserve_registry_map(&mut by_id, self.registrations.len())?;
+        let extension_count = self
+            .registrations
+            .values()
+            .try_fold(0_usize, |count, pending| {
+                count
+                    .checked_add(pending.descriptor.extensions().len())
+                    .ok_or(RegistryBuildError::AllocationFailed)
+            })?;
+        let mut by_extension = Vec::new();
+        reserve_registry_vec(&mut by_extension, extension_count)?;
         let mut unavailable = HashMap::new();
         reserve_registry_map(&mut unavailable, self.unavailable.len())?;
         let mut unavailable_order = Vec::new();
@@ -126,6 +136,12 @@ impl RegistryBuilder {
             let replaced =
                 by_id.insert(RegisteredFormatKey(Arc::clone(&pending.descriptor)), index);
             debug_assert!(replaced.is_none());
+            for extension_index in 0..pending.descriptor.extensions().len() {
+                by_extension.push(ExtensionIndexEntry {
+                    entry_index: index,
+                    extension_index,
+                });
+            }
             entries.push(FrozenRegistration {
                 registration: Arc::clone(&pending.registration),
                 descriptor: Arc::clone(&pending.descriptor),
@@ -138,10 +154,12 @@ impl RegistryBuilder {
             });
         }
 
+        by_extension.sort_unstable_by_key(|entry| (entry.extension(&entries), entry.entry_index));
         Ok(RegistrySnapshot {
             data: Arc::new(RegistryData {
                 entries,
                 by_id,
+                by_extension,
                 unavailable,
                 unavailable_order,
             }),
@@ -338,6 +356,31 @@ impl RegistrySnapshot {
         self.data.by_id.get(id).map(|&index| self.entry_at(index))
     }
 
+    /// Yields matching entry indices in stable format ID order.
+    pub(crate) fn extension_candidates<'registry>(
+        &'registry self,
+        extension: Option<&str>,
+    ) -> impl Iterator<Item = usize> + Clone + use<'registry> {
+        let mut normalized = [0; MAX_EXTENSION_BYTES];
+        let matching = if let Some(extension) = extension
+            && let Some(key) = normalized.get_mut(..extension.len())
+        {
+            key.copy_from_slice(extension.as_bytes());
+            key.make_ascii_lowercase();
+
+            let compare = |entry: &ExtensionIndexEntry| {
+                entry.extension(&self.data.entries).as_bytes().cmp(key)
+            };
+            let by_extension = &self.data.by_extension;
+            let first = by_extension.partition_point(|entry| compare(entry).is_lt());
+            let tail = &by_extension[first..];
+            &tail[..tail.partition_point(|entry| compare(entry).is_eq())]
+        } else {
+            &[]
+        };
+        matching.iter().map(|entry| entry.entry_index)
+    }
+
     pub(crate) fn format_id_at(&self, index: usize) -> &FormatId {
         self.data.entries[index].descriptor.id()
     }
@@ -356,8 +399,22 @@ impl fmt::Debug for RegistrySnapshot {
 struct RegistryData {
     entries: Vec<FrozenRegistration>,
     by_id: HashMap<RegisteredFormatKey, usize>,
+    by_extension: Vec<ExtensionIndexEntry>,
     unavailable: HashMap<Arc<FormatId>, FormatUnavailability>,
     unavailable_order: Vec<Arc<FormatId>>,
+}
+
+struct ExtensionIndexEntry {
+    entry_index: usize,
+    extension_index: usize,
+}
+
+impl ExtensionIndexEntry {
+    fn extension<'registry>(&self, entries: &'registry [FrozenRegistration]) -> &'registry str {
+        entries[self.entry_index]
+            .descriptor
+            .extension_at(self.extension_index)
+    }
 }
 
 struct RegisteredFormatKey(Arc<FormatDescriptor>);

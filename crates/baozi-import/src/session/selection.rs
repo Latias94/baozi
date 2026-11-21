@@ -6,7 +6,6 @@ use std::ops::Range;
 use baozi_core::FormatId;
 
 use crate::config::FormatSelection;
-use crate::descriptor::FormatDescriptor;
 use crate::detection::DetectionScope;
 use crate::error::{DetectionFailure, ImportCause, ScopeAbort, ScopeAbortCause};
 use crate::format::{DetectionOutcome, Probe, ReadConfidence};
@@ -69,17 +68,24 @@ impl<'plan> Selection<'_, 'plan> {
             FormatSelection::Preferred(id) => Some(id),
             FormatSelection::Automatic => None,
         };
-        if let Some(id) = preferred
-            && let Some(entry) = request.entry(id)
-        {
+        let preferred_index = if let Some(entry) = preferred.and_then(|id| request.entry(id)) {
             self.reserve(1)?;
             self.detect(&entry, None)?;
             if self.strongest(0..1).is_some_and(is_confirmation) {
                 return Ok(entry);
             }
-        }
+            Some(entry.index())
+        } else {
+            None
+        };
 
-        let extension_range = self.detect_candidates(preferred, true)?;
+        let registry = request.snapshot();
+        let extension_candidates = registry
+            .extension_candidates(self.hint.extension())
+            .filter(|&index| Some(index) != preferred_index);
+        let extension_count = extension_candidates.clone().count();
+        let extension_range =
+            self.detect_candidates(extension_candidates.clone(), extension_count)?;
         if let Some(strongest) = self.strongest(extension_range.clone())
             && is_confirmation(strongest)
         {
@@ -94,30 +100,25 @@ impl<'plan> Selection<'_, 'plan> {
             return self.ambiguous(extension_range, strongest);
         }
 
-        self.detect_candidates(preferred, false)?;
-        self.choose_content_match(preferred)
+        let mut detected_extensions = extension_candidates.peekable();
+        let content_candidates = (0..registry.len()).filter(|&index| {
+            Some(index) != preferred_index && detected_extensions.next_if_eq(&index).is_none()
+        });
+        let content_count =
+            registry.len() - extension_count - usize::from(preferred_index.is_some());
+        self.detect_candidates(content_candidates, content_count)?;
+        self.choose_content_match(preferred_index, extension_range)
     }
 
     fn detect_candidates(
         &mut self,
-        preferred: Option<&FormatId>,
-        with_matching_extension: bool,
+        candidates: impl Iterator<Item = usize>,
+        count: usize,
     ) -> Result<Range<usize>, ImportCause> {
         let registry = self.request.snapshot();
-        let hint = self.hint;
-        let extension = hint.extension();
-        let candidates = || {
-            registry
-                .descriptors()
-                .enumerate()
-                .filter(|(_, descriptor)| {
-                    Some(descriptor.id()) != preferred
-                        && matches_extension(extension, descriptor) == with_matching_extension
-                })
-        };
         let start = self.evidence.len();
-        self.reserve(candidates().count())?;
-        for (index, _) in candidates() {
+        self.reserve(count)?;
+        for index in candidates {
             self.detect(&registry.entry_at(index), None)?;
         }
         Ok(start..self.evidence.len())
@@ -171,15 +172,6 @@ impl<'plan> Selection<'_, 'plan> {
         })
     }
 
-    fn format_matches_extension(&self, id: &FormatId) -> bool {
-        let descriptor = self
-            .request
-            .snapshot()
-            .descriptor(id)
-            .expect("detector evidence belongs to the original frozen registry");
-        matches_extension(self.hint.extension(), descriptor)
-    }
-
     fn strongest(&self, range: Range<usize>) -> Option<ReadConfidence> {
         self.evidence[range]
             .iter()
@@ -198,7 +190,8 @@ impl<'plan> Selection<'_, 'plan> {
 
     fn choose_content_match(
         &mut self,
-        preferred: Option<&FormatId>,
+        preferred_index: Option<usize>,
+        extension_range: Range<usize>,
     ) -> Result<RegistryEntry<'plan>, ImportCause> {
         let Some(strongest) = self.strongest(0..self.evidence.len()) else {
             return Err(self.no_selection_cause());
@@ -213,13 +206,14 @@ impl<'plan> Selection<'_, 'plan> {
         if count == 1 && unique_unhinted_allowed {
             return Ok(self.entry(candidates().next().expect("one matching detector").format()));
         }
-        if let Some(preferred) = preferred
-            && let Some(evidence) = candidates().find(|evidence| evidence.format() == preferred)
+        if let Some(index) = preferred_index
+            && is_match(&self.evidence[0], strongest)
         {
-            return Ok(self.entry(evidence.format()));
+            return Ok(self.request.snapshot().entry_at(index));
         }
-        let mut extension_matches =
-            candidates().filter(|evidence| self.format_matches_extension(evidence.format()));
+        let mut extension_matches = self.evidence[extension_range.clone()]
+            .iter()
+            .filter(|evidence| is_match(evidence, strongest));
         if let Some(evidence) = extension_matches.next() {
             if extension_matches.next().is_none() {
                 return Ok(self.entry(evidence.format()));
@@ -227,7 +221,12 @@ impl<'plan> Selection<'_, 'plan> {
         } else if !unique_unhinted_allowed {
             return Err(self.no_selection_cause());
         }
-        self.ambiguous(0..self.evidence.len(), strongest)
+        let ambiguous_range = if unique_unhinted_allowed {
+            0..self.evidence.len()
+        } else {
+            extension_range
+        };
+        self.ambiguous(ambiguous_range, strongest)
     }
 
     fn no_selection_cause(&self) -> ImportCause {
@@ -259,10 +258,7 @@ impl<'plan> Selection<'_, 'plan> {
         range: Range<usize>,
         strongest: ReadConfidence,
     ) -> Result<RegistryEntry<'plan>, ImportCause> {
-        let eligible = |evidence: &&DetectionEvidence| {
-            is_match(evidence, strongest)
-                && (is_confirmation(strongest) || self.format_matches_extension(evidence.format()))
-        };
+        let eligible = |evidence: &&DetectionEvidence| is_match(evidence, strongest);
         let count = self.evidence[range.clone()].iter().filter(eligible).count();
         let mut format_ids = AccountedVec::new();
         self.store
@@ -272,18 +268,14 @@ impl<'plan> Selection<'_, 'plan> {
                 })
             })
             .map_err(scope_cause)?;
-        for evidence in self.evidence[range].iter() {
-            if is_match(evidence, strongest)
-                && (is_confirmation(strongest) || self.format_matches_extension(evidence.format()))
-            {
-                format_ids
-                    .try_push_reserved(evidence.format().clone())
-                    .map_err(|_| {
-                        scope_cause(ScopeAbortCause::DescriptorContract {
-                            code: "ambiguous-format-candidate-slots-not-admitted",
-                        })
-                    })?;
-            }
+        for evidence in self.evidence[range].iter().filter(eligible) {
+            format_ids
+                .try_push_reserved(evidence.format().clone())
+                .map_err(|_| {
+                    scope_cause(ScopeAbortCause::DescriptorContract {
+                        code: "ambiguous-format-candidate-slots-not-admitted",
+                    })
+                })?;
         }
         format_ids.sort_unstable();
         format_ids.dedup();
@@ -305,14 +297,6 @@ fn is_confirmation(confidence: ReadConfidence) -> bool {
 
 fn is_match(evidence: &DetectionEvidence, confidence: ReadConfidence) -> bool {
     matches!(evidence.outcome(), DetectionOutcome::Match(actual) if *actual == confidence)
-}
-
-fn matches_extension(extension: Option<&str>, descriptor: &FormatDescriptor) -> bool {
-    extension.is_some_and(|extension| {
-        descriptor
-            .extensions()
-            .any(|candidate| candidate.eq_ignore_ascii_case(extension))
-    })
 }
 
 fn scope_cause(cause: ScopeAbortCause) -> ImportCause {

@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 
 const MAX_DISPLAY_NAME_BYTES: usize = 128;
 const MAX_EXTENSION_COUNT: usize = 32;
-const MAX_EXTENSION_BYTES: usize = 32;
+pub(crate) const MAX_EXTENSION_BYTES: usize = 32;
 const MAX_MEDIA_TYPE_COUNT: usize = 32;
 const MAX_MEDIA_TYPE_BYTES: usize = 128;
 const MAX_DEPENDENCY_ROLE_COUNT: usize = 32;
@@ -729,6 +729,13 @@ impl FormatDescriptor {
             DescriptorStorage::Owned(declaration) => {
                 DescriptorIter::Owned(declaration.extensions.iter().map(Box::as_ref))
             }
+        }
+    }
+
+    pub(crate) fn extension_at(&self, index: usize) -> &str {
+        match &self.storage {
+            DescriptorStorage::Static(declaration) => declaration.extensions[index],
+            DescriptorStorage::Owned(declaration) => declaration.extensions[index].as_ref(),
         }
     }
 

@@ -69,6 +69,7 @@ enum ParseBehavior {
 struct TestImporter {
     id: &'static str,
     extension: &'static str,
+    extension_alias: Option<&'static str>,
     detector: DetectorBehavior,
     detector_calls: Option<Arc<AtomicUsize>>,
     parser: ParseBehavior,
@@ -79,10 +80,16 @@ impl TestImporter {
         Self {
             id,
             extension,
+            extension_alias: None,
             detector,
             detector_calls: None,
             parser: ParseBehavior::Success,
         }
+    }
+
+    fn with_extension_alias(mut self, alias: &'static str) -> Self {
+        self.extension_alias = Some(alias);
+        self
     }
 
     fn with_detector_calls(mut self, calls: Arc<AtomicUsize>) -> Self {
@@ -111,7 +118,7 @@ impl Format for TestImporter {
             FormatId::new(self.id).expect("qualified test format id"),
             "Detection Contract Test",
         )
-        .extensions([self.extension])
+        .extensions(std::iter::once(self.extension).chain(self.extension_alias))
         .encoding(FormatEncoding::Binary)
         .capabilities([(FormatCapability::Geometry, CapabilityStatus::Supported)])
         .build()
@@ -836,11 +843,12 @@ fn shared_extension_strong_ties_ignore_unrelated_matches_and_registration_order(
         let mut importers = [
             TestImporter::successful(zeta_id, "mesh", DetectorBehavior::Match(confidence))
                 .with_detector_calls(Arc::clone(&calls[0])),
-            TestImporter::successful(alpha_id, "mesh", DetectorBehavior::Match(confidence))
+            TestImporter::successful(alpha_id, "alpha", DetectorBehavior::Match(confidence))
+                .with_extension_alias("mesh")
                 .with_detector_calls(Arc::clone(&calls[1])),
             TestImporter::successful(
                 unrelated_id,
-                "unrelated",
+                "mesh-other",
                 DetectorBehavior::Match(ReadConfidence::Certain),
             )
             .with_detector_calls(Arc::clone(&calls[2])),
@@ -858,7 +866,7 @@ fn shared_extension_strong_ties_ignore_unrelated_matches_and_registration_order(
             let failure = operation_failure(
                 request
                     .read_bytes(
-                        AssetPath::new("asset.mesh").expect("valid source"),
+                        AssetPath::new("asset.MeSh").expect("valid source"),
                         b"primary",
                         ImportOperationControl::default(),
                     )

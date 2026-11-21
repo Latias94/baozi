@@ -105,17 +105,13 @@ Each consulted importer returns exactly one typed outcome:
 Detectors must be deterministic, bounded, side-effect free, and panic-contained where unwind is
 available. Their detail text follows diagnostic byte and sensitive-path bounds.
 
-For glTF, the leading `glTF` magic yields `Certain`. UTF-8 text that starts with `{` after an
-optional BOM and leading whitespace yields `Likely` when it contains the literal tokens `"asset"`,
-`"version"`, and `"2.0"`. A probe cut inside a UTF-8 code point can still match from its valid
-prefix. When neither signature matches, a case-insensitive `.gltf` or `.glb` extension yields
-`Maybe`.
-
-When all three checks miss, a partial probe yields `ProbeExhausted`. A complete probe of valid
-UTF-8 text with the same object prefix yields `InsufficientContentEvidence`. Other complete probes
-yield `NoMatch`. JSON escapes can hide the literal tokens. Forced selection can pass either
-inconclusive result to the existing glTF parser, which interprets escaped keys and validates the
-document. Automatic selection considers only matching outcomes.
+For glTF, the leading `glTF` magic yields `Certain`. A JSON object with a direct `asset` object
+and a supported major version in its `version` string yields `Likely`. The bounded scan reads
+escaped keys and values and skips unrelated members. It can match from a valid UTF-8 prefix when
+the probe ends inside a code point. A case-insensitive `.gltf` or `.glb` extension yields `Maybe`
+when the stronger signatures are absent. Without a signature or hint, a partial probe yields
+`ProbeExhausted`, a complete JSON object prefix yields `InsufficientContentEvidence`, and other
+complete inputs yield `NoMatch`. The selected parser checks the full document.
 
 ### Selection
 
@@ -145,6 +141,8 @@ Parser rejection after confirmation remains that parser's failure; it does not r
 
 Evidence records only actual calls, in invocation order. Cohort order and results are independent
 of registration insertion. Uncalled formats produce no outcome, work, fault or poison event.
+The frozen registry indexes declared suffixes in stable format order and borrows their text from
+the descriptors. A confirming extension cohort needs no scan of unrelated registrations.
 Automatic/preferred Detect progress reports actual completed calls with unknown total while
 fallback is undecided; Forced has the known total one. Every real boundary remains cancellable.
 `ReadHint` borrows the session's original source path through the synchronous callback, without
