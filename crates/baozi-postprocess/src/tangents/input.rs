@@ -14,7 +14,7 @@ use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
 
 pub(crate) struct TangentInput<'s> {
     corners: u32,
-    indices: Option<&'s [u32]>,
+    source_indices: Option<&'s [u32]>,
     positions: AttributeRef<'s>,
     normals: ProjectedNormals<'s>,
     origins: Option<SceneTriangleOrigins<'s>>,
@@ -78,13 +78,16 @@ pub(crate) fn generate(
         let mut uvs = [[0.0; 2]; 3];
         for local in 0..3 {
             let corner = 3 * face + local;
-            let vertex = run_unit(operation, || {
-                source.indices.map_or(corner, |ids| ids[corner] as usize)
+            let (original_corner, vertex) = run_unit(operation, || {
+                let original_corner = source
+                    .origins
+                    .map_or(corner, |origins| origins.triangles[face][local] as usize);
+                let vertex = source
+                    .source_indices
+                    .map_or(original_corner, |ids| ids[original_corner] as usize);
+                (original_corner, vertex)
             })?;
             positions[local] = read(source.positions, vertex, corner, face, operation)?;
-            let original_corner = source
-                .origins
-                .map_or(corner, |o| o.triangles[face][local] as usize);
             normals[local] = match source.normals {
                 ProjectedNormals::Authored(attribute) => {
                     read(attribute, vertex, original_corner, source_face, operation)?
@@ -355,7 +358,7 @@ impl<'a> TangentInput<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn projected(
         corners: u32,
-        indices: Option<&'a [u32]>,
+        source_indices: Option<&'a [u32]>,
         positions: AttributeRef<'a>,
         normals: ProjectedNormals<'a>,
         uvs: AttributeRef<'a>,
@@ -384,7 +387,7 @@ impl<'a> TangentInput<'a> {
         };
         Ok(Self {
             corners,
-            indices,
+            source_indices,
             positions,
             normals,
             uvs,

@@ -240,7 +240,7 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                     topology,
                     faces,
                     positions,
-                    generate_normal || generate_tangent,
+                    generate_normal,
                     operation,
                 )?;
                 let normals = if generate_normal {
@@ -265,6 +265,16 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                 };
                 (projection, normals)
             };
+            let ProjectedTriangles {
+                origins,
+                indices,
+                projected_indices,
+                corners,
+            } = projection;
+            if generate_tangent && origins.is_some() && projected_indices.is_none() {
+                operation.checkpoint()?;
+            }
+            drop(projected_indices);
             if let Some(normals) = &mut normals {
                 let reverse = match options.orientation {
                     NormalOrientation::StoredOrder => false,
@@ -317,29 +327,22 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                     ),
                 };
                 let source = crate::tangents::input::TangentInput::projected(
-                    projection.corners,
-                    projection.kernel_indices(),
+                    corners,
+                    indices,
                     positions,
                     source_normal,
                     uvs,
-                    projection.origins.as_ref().map(Origins::view),
+                    origins.as_ref().map(Origins::view),
                     tangent_wide,
                     operation,
                 )?;
                 Some(
-                    crate::tangents::input::generate(source, operation).map_err(|cause| {
-                        tangent_source_error(cause, target, projection.origins.as_ref())
-                    })?,
+                    crate::tangents::input::generate(source, operation)
+                        .map_err(|cause| tangent_source_error(cause, target, origins.as_ref()))?,
                 )
             } else {
                 None
             };
-            let ProjectedTriangles {
-                origins,
-                projected_indices,
-                ..
-            } = projection;
-            drop(projected_indices);
             #[cfg(test)]
             super::cleanup_tests::before_prepared_output(
                 operation,
