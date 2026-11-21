@@ -32,3 +32,20 @@ reuse established layout and capacity facts. The distinct renderer and compariso
 observer findings in the independent review still have their own acceptance cases.
 [Assimp normal writer](https://github.com/assimp/assimp/blob/a79ff6bbce54d3e01186a918dc6374ed55317426/code/PostProcessing/GenVertexNormalsProcess.cpp#L104-L230)
 · [Assimp failure handling](https://github.com/assimp/assimp/blob/a79ff6bbce54d3e01186a918dc6374ed55317426/code/Common/BaseProcess.cpp#L78-L92)
+
+## Normal map derivatives
+
+The renderer checks the determinant of the packed UV triangle in F64. Orthogonal
+UV edges of length `2^-40` now reach device planning, and the collinear control
+still returns `DegenerateNormalMapFrame`. In the shader, each derivative pair
+shares a positive scale and the normalized frame uses the determinant sign.
+This preserves the tangent orientation while removing the resolution-dependent
+absolute determinant threshold.
+
+On Chromium 158.0.8127.18, the same packed triangles produce 1,128 and 4,560
+covered pixels at 64×64 and 128×128 on SwiftShader and Apple Metal. The source
+UV and equivalent texture-transform fixtures now match the unit-scale RGBA
+readbacks byte for byte. The older shader set diagnostic bit 1 on all 4,560
+covered pixels at 128×128. The renderer suite passes 48 cases, with 30 explicit
+adapter skips. Strict renderer Clippy and formatting pass. These results concern
+the renderer consumer. [Renderer regression](../../tools/consumers/render-wgpu/tests/render_textures.rs)

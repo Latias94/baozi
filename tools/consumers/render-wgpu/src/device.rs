@@ -1238,12 +1238,13 @@ fn check_normal_map_triangles(
                 }
                 uv[i] = map.coordinate(raw);
             }
-            let a = std::array::from_fn(|i| f64::from(p[1][i] - p[0][i]));
-            let b = std::array::from_fn(|i| f64::from(p[2][i] - p[0][i]));
+            let a = std::array::from_fn(|i| f64::from(p[1][i]) - f64::from(p[0][i]));
+            let b = std::array::from_fn(|i| f64::from(p[2][i]) - f64::from(p[0][i]));
             let cross = crate::deformation::cross(a, b);
-            let d = (uv[1][0] - uv[0][0]) * (uv[2][1] - uv[0][1])
-                - (uv[1][1] - uv[0][1]) * (uv[2][0] - uv[0][0]);
-            if !d.is_finite() || d.abs() < 1e-20 || crate::deformation::dot(cross, cross) < 1e-30 {
+            let [origin, first, second] = uv.map(|point| point.map(f64::from));
+            let d = (first[0] - origin[0]) * (second[1] - origin[1])
+                - (first[1] - origin[1]) * (second[0] - origin[0]);
+            if !d.is_finite() || d == 0.0 || cross == [0.0; 3] {
                 return Err(Error::DegenerateNormalMapFrame {
                     draw: c.draw,
                     element: c.elements.start + element,

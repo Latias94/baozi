@@ -77,17 +77,27 @@ fn finite3(v: vec3<f32>) -> bool { return all(abs(v)<=vec3(3.4028234663852886e38
 fn component_scale(v: vec3<f32>) -> f32 { return max(abs(v.x),max(abs(v.y),abs(v.z))); }
 struct NormalResult { normal: vec3<f32>, failure: u32 }
 fn mapped_normal(n: vec3<f32>,px: vec3<f32>,py: vec3<f32>,ux: vec2<f32>,uy: vec2<f32>,sample: vec4<f32>,b: BindingParams) -> NormalResult {
-    let d=ux.x*uy.y-ux.y*uy.x;
     var result: NormalResult;
     result.normal=n;result.failure=0u;
-    if abs(d)<1e-20 || !finite3(n) { result.failure=1u;return result; }
-    let raw_t=(px*uy.y-py*ux.y)/d;
-    let raw_b=(-px*uy.x+py*ux.x)/d;
+    let uv_scale=max(max(abs(ux.x),abs(ux.y)),max(abs(uy.x),abs(uy.y)));
+    let position_scale=max(component_scale(px),component_scale(py));
+    if !(uv_scale>0.0 && uv_scale<=3.4028234663852886e38) ||
+       !(position_scale>0.0 && position_scale<=3.4028234663852886e38) {
+        result.failure=1u;return result;
+    }
+    let u=ux/uv_scale;let v=uy/uv_scale;
+    let x=px/position_scale;let y=py/position_scale;
+    let d=u.x*v.y-u.y*v.x;
+    if !(abs(d)>0.0) { result.failure=1u;return result; }
+    // The normalized frame only needs the sign of the UV determinant.
+    let raw_t=(x*v.y-y*u.y)*sign(d);
+    let raw_b=(-x*v.x+y*u.x)*sign(d);
     let projected=raw_t-n*dot(n,raw_t);
-    if dot(projected,projected)<1e-20 || !finite3(projected) { result.failure=2u;return result; }
-    let t=normalize(projected);
+    let tangent_scale=component_scale(projected);
+    if tangent_scale==0.0 || !finite3(projected) { result.failure=2u;return result; }
+    let t=normalize(projected/tangent_scale);
     let orientation=dot(cross(n,t),raw_b);
-    if abs(orientation)<1e-20 { result.failure=3u;return result; }
+    if !(abs(orientation)>0.0) { result.failure=3u;return result; }
     let bitangent=cross(n,t)*sign(orientation);
     var tangent_normal=sample.xyz*2.0-1.0;
     if b.select.w==2u { tangent_normal.z=sqrt(max(0.0,1.0-dot(tangent_normal.xy,tangent_normal.xy))); }

@@ -194,7 +194,10 @@ Every lit draw requires explicit evaluator frames for deformed shading.
 Active normal maps use separate world/selected-UV
 derivative frames for base and coat. This is not MikkTSpace or inferred authored
 tangent/UV association. Active tangent morphs with derivative normal maps,
-degenerate frames and mixed orientation elements fail explicitly. The CLI asks
+degenerate frames and mixed orientation elements fail explicitly. The shader
+normalizes the derivative magnitudes before constructing the frame so a uniform
+UV scale or viewport resolution change does not invalidate a nondegenerate map.
+The CLI asks
 the evaluator for `FramePolicy::MaterialNormalsOnly` and checks tangent-morph
 conflicts on draws with active derivative normal maps. Unlit draws keep their
 deformed positions and orientation for culling, with unused shading fields

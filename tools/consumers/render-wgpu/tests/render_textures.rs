@@ -491,6 +491,27 @@ fn static_lit_requires_explicit_evaluator_frames_and_degenerate_uv_fails() {
         TextureChannelSwizzle::RGB,
         ColorInterpretation::Data,
     ));
+    let replace_uv = |asset: &mut ApplicationAsset, values: [[f64; 2]; 3]| {
+        let mut draws = asset.take_draws();
+        draws[0].uv_streams[0].values.copy_from_slice(&values);
+        asset.replace_draws(draws).unwrap();
+    };
+    let scale = 2_f64.powi(-40);
+    replace_uv(&mut asset, [[0.0, 0.0], [scale, 0.0], [0.0, scale]]);
+    let evaluation = common::evaluated(&asset);
+    let frames = evaluated_frames(&evaluation).unwrap();
+    DevicePlan::prepare(
+        &asset,
+        &evaluation,
+        &frames,
+        DeviceLimits::default(),
+        Control::default(),
+    )
+    .unwrap();
+    replace_uv(
+        &mut asset,
+        [[0.0, 0.0], [scale, scale], [2.0 * scale, 2.0 * scale]],
+    );
     let evaluation = common::evaluated(&asset);
     let frames = evaluated_frames(&evaluation).unwrap();
     assert!(matches!(
@@ -503,6 +524,68 @@ fn static_lit_requires_explicit_evaluator_frames_and_degenerate_uv_fails() {
         ),
         Err(Error::DegenerateNormalMapFrame { .. })
     ));
+}
+
+#[test]
+#[ignore = "requires explicit named adapter; missing adapter fails"]
+fn normal_map_frame_is_invariant_to_uv_scale_and_render_size() {
+    let renderer = common::renderer();
+    let mut asset = common::asset(3);
+    asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
+    white(&mut asset);
+    uv(&mut asset, 1, vec![[0.0; 2]; 3]);
+    let normal = common::image(&mut asset, &[255, 128, 128, 255], 1, 1);
+    asset.materials[0].bindings.push(common::binding(
+        TextureRole::Normal,
+        normal,
+        1,
+        TextureChannelSwizzle::RGB,
+        ColorInterpretation::Data,
+    ));
+    let lights = [light([-1.0, 0.0, 0.0])];
+    for size in [64, 128] {
+        let mut reference = None;
+        for scale in [1.0, 2_f64.powi(-27), 2_f64.powi(-40)] {
+            let mut draws = asset.take_draws();
+            draws[0].uv_streams[0].values.copy_from_slice(&[
+                [0.0, 0.0],
+                [scale, 0.0],
+                [0.5 * scale, scale],
+            ]);
+            asset.replace_draws(draws).unwrap();
+            let evaluation = common::evaluated(&asset);
+            let frames = evaluated_frames(&evaluation).unwrap();
+            let plan = DevicePlan::prepare(
+                &asset,
+                &evaluation,
+                &frames,
+                DeviceLimits::default(),
+                Control::default(),
+            )
+            .unwrap();
+            let uploaded = renderer
+                .upload(
+                    &plan,
+                    common::camera(),
+                    RenderSettings {
+                        width: size,
+                        height: size,
+                        ..Default::default()
+                    },
+                    &lights,
+                    Control::default(),
+                )
+                .unwrap();
+            let frame = renderer.render(&uploaded, Control::default()).unwrap();
+            assert!(frame.diagnostics.iter().all(|&code| code == 0));
+            assert!(frame.pixel(size / 2 - 1, size / 2 - 1).unwrap()[0] > 0.1);
+            if let Some(reference) = &reference {
+                assert_eq!(&frame.linear_rgba, reference);
+            } else {
+                reference = Some(frame.linear_rgba);
+            }
+        }
+    }
 }
 
 #[test]
