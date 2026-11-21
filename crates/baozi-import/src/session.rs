@@ -28,13 +28,13 @@ use crate::scope::{
 use crate::source_scope::PendingSourceScopeRecord;
 use crate::store::ImportParserOutcome;
 use crate::store::{
-    ImportRootExecution, ImportStoreFailureCauseAuthority, ImportStorePlan, ImportStorePlanError,
-    ImportStoreReservation, ImportStoreSceneBoundary, ImportStoreSessionOwner,
-    ImportStoreTerminalOutcome, finish_scene, try_import_store_plan,
+    ImportRootExecution, ImportStoreFailureCauseAuthority, ImportStoreReservation,
+    ImportStoreSceneBoundary, ImportStoreSessionOwner, ImportStoreTerminalOutcome, finish_scene,
+    try_import_store_plan,
 };
 use baozi_core::FormatId;
 use baozi_io::{__semantic_identity::same_authority_resolver_v1, AssetIo, AssetPath};
-use baozi_operation::ControlCause;
+use baozi_operation::{ControlCause, LedgerLimits};
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -134,18 +134,6 @@ pub fn import_bytes(
     )
 }
 
-// Initialization temporaries end before the parser's call chain begins. These failures
-// have no session evidence and do not need the complete operation-failure owner.
-fn prepare_import_entry(
-    plan: Result<ImportStorePlan, ImportStorePlanError>,
-) -> Result<ImportStorePlan, ImportInitializationError> {
-    plan.map_err(|cause| match cause {
-        ImportStorePlanError::LedgerLimits(cause) => {
-            ImportInitializationError::ledger_limits(cause)
-        }
-    })
-}
-
 #[allow(
     clippy::result_large_err,
     reason = "the outer frame retains the complete owned import evidence through body cleanup"
@@ -156,12 +144,11 @@ fn run_import_session<'io, 'input>(
     input: PrimaryInput<'io, 'input>,
     resolver: ResolverBinding<'io>,
     control: ImportOperationControl,
-    plan: Result<ImportStorePlan, ImportStorePlanError>,
+    plan: Result<LedgerLimits<ImportDimension>, ImportInitializationError>,
 ) -> ImportResult<ImportReport> {
-    let plan = prepare_import_entry(plan).map_err(ImportRunError::initialization)?;
-    let store = ImportStoreSessionOwner::try_new(control, plan).map_err(|_| {
-        ImportRunError::retained_store_initialization("direct-operation-start-rejected")
-    })?;
+    let limits = plan.map_err(ImportRunError::initialization)?;
+    let store = ImportStoreSessionOwner::try_new(control, limits)
+        .map_err(ImportRunError::initialization)?;
     let mut data = ImportSessionData::new(request, source);
     let (finish, staging, report) = {
         #[cfg(feature = "tracing")]
@@ -974,9 +961,9 @@ mod tests {
                         PrimaryInput::Asset(&io),
                         ResolverBinding::custom(&DenyDependencies),
                         control,
-                        Err(ImportStorePlanError::LedgerLimits(
-                            LedgerLimitsError::Evidence { cause: injected },
-                        )),
+                        Err(ImportInitializationError::LedgerLimits {
+                            source: LedgerLimitsError::Evidence { cause: injected },
+                        }),
                     )
                 }))
             },
@@ -989,9 +976,9 @@ mod tests {
                 PrimaryInput::Asset(&io),
                 ResolverBinding::custom(&DenyDependencies),
                 control,
-                Err(ImportStorePlanError::LedgerLimits(
-                    LedgerLimitsError::Evidence { cause: injected },
-                )),
+                Err(ImportInitializationError::LedgerLimits {
+                    source: LedgerLimitsError::Evidence { cause: injected },
+                }),
             )
         }));
         let error = outcome

@@ -2,7 +2,7 @@ use crate::dependency::OptionalDependencyEvidence;
 use crate::descriptor::FormatDescriptor;
 use crate::diagnostic::RetainedDiagnostics;
 use crate::diagnostic::{DiagnosticSummary, ImportDiagnostic};
-use crate::error::ImportCause;
+use crate::error::{ImportCause, ScopeAbortCause};
 use crate::format::DetectionOutcome;
 use crate::ledger::{ImportDimension, ImportResourceUsage};
 use crate::loss::ImportLossEvidence;
@@ -11,14 +11,14 @@ use crate::resource_graph::ImportResources;
 use crate::source_scope::{PendingSourceScopeRecord, SourceScopeRecord};
 use baozi_core::{FormatId, SceneGenerationId, ValidatedScene};
 use baozi_io::AssetPath;
-use baozi_operation::{LedgerLimitsError, StoreCompletionError};
+use baozi_operation::{LedgerLimitsError, StoreCompletionError, StoreRuntimeError};
 use std::fmt;
 use std::sync::Arc;
 
 pub type ImportResult<T> = Result<T, ImportRunError>;
 
 /// A typed failure before an import session exists.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum ImportInitializationError {
     /// The owner-defined ledger limits could not be frozen.
@@ -26,24 +26,21 @@ pub enum ImportInitializationError {
         source: LedgerLimitsError<ImportDimension>,
     },
 
-    /// The retained-store host could not be created before any import IO began.
-    RetainedStore { code: &'static str },
+    /// The operation could not be started before any import IO began.
+    Operation {
+        source: StoreRuntimeError<ImportDimension>,
+    },
+
+    /// The session's initial state could not be admitted or allocated.
+    SessionStorage { source: ScopeAbortCause },
 }
 
 impl ImportInitializationError {
-    pub(crate) const fn ledger_limits(source: LedgerLimitsError<ImportDimension>) -> Self {
-        Self::LedgerLimits { source }
-    }
-
-    pub(crate) const fn retained_store(code: &'static str) -> Self {
-        Self::RetainedStore { code }
-    }
-
     /// Returns the limits error when policy freezing failed.
     pub const fn ledger_limits_error(&self) -> Option<&LedgerLimitsError<ImportDimension>> {
         match self {
             Self::LedgerLimits { source } => Some(source),
-            Self::RetainedStore { .. } => None,
+            Self::Operation { .. } | Self::SessionStorage { .. } => None,
         }
     }
 }
@@ -52,10 +49,11 @@ impl fmt::Display for ImportInitializationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::LedgerLimits { source } => source.fmt(formatter),
-            Self::RetainedStore { code } => {
+            Self::Operation { source } => source.fmt(formatter),
+            Self::SessionStorage { source } => {
                 write!(
                     formatter,
-                    "retained import store initialization failed: {code}"
+                    "import session storage admission failed: {source}"
                 )
             }
         }
@@ -66,17 +64,17 @@ impl std::error::Error for ImportInitializationError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::LedgerLimits { source } => Some(source),
-            Self::RetainedStore { .. } => None,
+            Self::Operation { source } => Some(source),
+            Self::SessionStorage { source } => Some(source),
         }
     }
 }
 
 /// A failure before or during one import invocation.
 ///
-/// Initialization failures occur before an import session or operation ledger
-/// exists and therefore cannot carry session evidence. Once initialization
-/// succeeds, ordinary failures retain complete [`ImportFailure`] evidence. A completion failure
-/// carries its original typed cause when no terminal evidence could be produced.
+/// Initialization failures occur before a session starts and carry the rejected admission's
+/// typed cause. Once initialization succeeds, ordinary failures retain complete [`ImportFailure`]
+/// evidence. A completion failure carries its original cause when terminal evidence is unavailable.
 #[derive(Debug)]
 #[non_exhaustive]
 #[allow(
@@ -99,12 +97,6 @@ pub enum ImportRunError {
 impl ImportRunError {
     pub(crate) const fn initialization(source: ImportInitializationError) -> Self {
         Self::Initialization { source }
-    }
-
-    pub(crate) const fn retained_store_initialization(code: &'static str) -> Self {
-        Self::Initialization {
-            source: ImportInitializationError::retained_store(code),
-        }
     }
 
     pub(crate) const fn operation(failure: ImportFailure) -> Self {
@@ -664,30 +656,5 @@ mod tests {
             .downcast_ref::<baozi_operation::LedgerCause<ImportDimension>>()
             .expect("completion keeps the original detailed Ledger cause");
         assert_eq!(ledger, &cause);
-    }
-
-    #[test]
-    fn retained_store_initialization_preserves_its_typed_error_on_mismatch() {
-        const CODE: &str = "retained-store-start-rejected";
-        let run_error = ImportRunError::retained_store_initialization(CODE);
-
-        let initialization_source = std::error::Error::source(&run_error)
-            .and_then(|source| source.downcast_ref::<ImportInitializationError>())
-            .expect("run error must retain the typed initialization source");
-        assert!(matches!(
-            initialization_source,
-            ImportInitializationError::RetainedStore { code } if *code == CODE
-        ));
-        assert!(std::error::Error::source(initialization_source).is_none());
-
-        let mismatched_error = run_error
-            .into_operation_failure()
-            .expect_err("retained-store initialization cannot be an operation failure");
-        assert!(matches!(
-            mismatched_error,
-            ImportRunError::Initialization {
-                source: ImportInitializationError::RetainedStore { code }
-            } if code == CODE
-        ));
     }
 }

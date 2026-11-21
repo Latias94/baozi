@@ -13,7 +13,7 @@ use baozi_operation::__retained_store_integration::authority::{
     StoreExecutionPolicy, StoreImporterBoundary,
 };
 use baozi_operation::{
-    ControlCause, DimensionPolicy, LedgerCause, LedgerLimits, LedgerLimitsError, StoreRuntimeError,
+    ControlCause, DimensionPolicy, LedgerCause, LedgerLimits, StoreRuntimeError,
 };
 
 use crate::error::ScopeAbortCause;
@@ -24,6 +24,7 @@ use crate::ledger::{
 };
 use crate::limits::ResourceLimits;
 use crate::metered_storage::AccountedVec;
+use crate::outcome::ImportInitializationError;
 
 pub(crate) use scene_activation::{ImportParserOutcome, ImportStoreSceneBoundary, finish_scene};
 
@@ -83,10 +84,6 @@ impl ImportStoreTerminalOutcome {
 pub(crate) type ImportStoreReservation =
     RetainedStoreReservation<ImportOperationOwner, ImportDimension>;
 
-pub(crate) struct ImportStorePlan {
-    limits: LedgerLimits<ImportDimension>,
-}
-
 /// The original operation and core-owned Scene candidate for one import session.
 ///
 /// Producer code borrows [`ImportRootExecution`] for parser work. The admitted state cell keeps
@@ -112,37 +109,12 @@ impl std::ops::Deref for ImportStoreSessionOwner {
     }
 }
 
-#[derive(Debug)]
-pub(crate) enum ImportStoreSessionStartError {
-    Start(StoreRuntimeError<ImportDimension>),
-    Storage(ScopeAbortCause),
-}
-
-impl fmt::Display for ImportStoreSessionStartError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Start(cause) => cause.fmt(formatter),
-            Self::Storage(cause) => cause.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for ImportStoreSessionStartError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Start(cause) => Some(cause),
-            Self::Storage(cause) => Some(cause),
-        }
-    }
-}
-
 #[allow(clippy::result_large_err)]
 impl ImportStoreSessionOwner {
     pub(crate) fn try_new(
         control: ImportOperationControl,
-        plan: ImportStorePlan,
-    ) -> Result<Self, ImportStoreSessionStartError> {
-        let ImportStorePlan { limits } = plan;
+        limits: LedgerLimits<ImportDimension>,
+    ) -> Result<Self, ImportInitializationError> {
         let policy = StoreExecutionPolicy {
             work_dimension: ImportDimension::WorkUnits as usize,
             scratch_dimension: ImportDimension::ScratchBytes as usize,
@@ -150,7 +122,7 @@ impl ImportStoreSessionOwner {
             semantic_bytes_dimension: Some(ImportDimension::CanonicalStringBytes as usize),
         };
         let mut operation = ImportStoreOperation::try_new(control, limits, policy)
-            .map_err(ImportStoreSessionStartError::Start)?;
+            .map_err(|source| ImportInitializationError::Operation { source })?;
         let mut storage = AccountedVec::new();
         storage
             .try_reserve_capacity(1, "import-session-state", |bytes| {
@@ -158,7 +130,7 @@ impl ImportStoreSessionOwner {
                     .reserve_initial_storage(ImportDimension::ScratchBytes as usize, bytes)
                     .map_err(|cause| ImportStoreHostError::from(cause).into_scope_abort_cause())
             })
-            .map_err(ImportStoreSessionStartError::Storage)?;
+            .map_err(|source| ImportInitializationError::SessionStorage { source })?;
         storage.push_reserved_infallible(ImportStoreSessionData {
             operation,
             pending: scene_activation::ImportPendingScene::Unsubmitted,
@@ -372,38 +344,12 @@ impl From<StoreRuntimeError<ImportDimension>> for ImportStoreHostError {
 
 pub(crate) fn try_import_store_plan(
     limits: &ResourceLimits,
-) -> Result<ImportStorePlan, ImportStorePlanError> {
-    let ledger_limits = LedgerLimits::new(
+) -> Result<LedgerLimits<ImportDimension>, ImportInitializationError> {
+    LedgerLimits::new(
         limits.max_live_bytes,
         &ImportDimension::ALL.map(|dimension| (dimension, dimension.policy(limits))),
     )
-    .map_err(ImportStorePlanError::LedgerLimits)?;
-    Ok(ImportStorePlan {
-        limits: ledger_limits,
-    })
-}
-
-#[derive(Debug)]
-pub(crate) enum ImportStorePlanError {
-    LedgerLimits(LedgerLimitsError<ImportDimension>),
-}
-
-impl fmt::Display for ImportStorePlanError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::LedgerLimits(cause) => {
-                write!(formatter, "cannot build import ledger limits: {cause}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for ImportStorePlanError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::LedgerLimits(cause) => Some(cause),
-        }
-    }
+    .map_err(|source| ImportInitializationError::LedgerLimits { source })
 }
 
 #[cfg(test)]
@@ -647,14 +593,14 @@ mod tests {
             ImportStoreSessionOwner::try_new(control, try_import_store_plan(&limits).unwrap());
         assert!(matches!(
             result,
-            Err(ImportStoreSessionStartError::Storage(ScopeAbortCause::Ledger(
-                LedgerCause::LimitExceeded {
+            Err(ImportInitializationError::SessionStorage {
+                source: ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
                     class: baozi_operation::CounterClass::Live,
                     dimension: ImportDimension::ScratchBytes,
                     value,
                     limit: 0,
-                }
-            ))) if value > 0
+                }),
+            }) if value > 0
         ));
         assert_eq!(callbacks.load(Ordering::Acquire), 0);
     }

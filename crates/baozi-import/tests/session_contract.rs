@@ -1593,6 +1593,51 @@ fn request_for_with_limits(importer: impl Format, limits: ResourceLimits) -> Imp
     )
 }
 
+#[test]
+fn session_storage_denial_keeps_the_original_ledger_cause_before_io() {
+    let mut limits = ResourceLimits::default();
+    limits.max_live_bytes = 0;
+    let request = request_for_with_limits(
+        RecordingImporter::plain("dev.baozi.test.initialization", "init"),
+        limits,
+    );
+    let path = AssetPath::new("asset.init").unwrap();
+    let io = SingleAuthorityQueryIo::new([(path.clone(), Arc::from(&b"asset"[..]))]);
+    let observer_calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&observer_calls);
+    let control = ImportOperationControl::default().with_progress_observer(move |_| {
+        observed.fetch_add(1, Ordering::AcqRel);
+        ProgressDecision::Continue
+    });
+
+    let error = request
+        .read_asset(&io, path, control)
+        .expect_err("a zero byte budget cannot admit session backing")
+        .into_operation_failure()
+        .expect_err("a rejected startup has no terminal evidence");
+    let initialization = error
+        .source()
+        .and_then(|source| source.downcast_ref::<baozi_import::ImportInitializationError>())
+        .expect("a startup denial carries its initialization error");
+    let storage = initialization
+        .source()
+        .and_then(|source| source.downcast_ref::<ScopeAbortCause>())
+        .expect("startup must retain the rejected storage admission");
+    let ledger = storage
+        .source()
+        .and_then(|source| source.downcast_ref::<LedgerCause<ImportDimension>>())
+        .expect("storage admission must retain the typed ledger denial");
+    assert!(matches!(ledger, LedgerCause::LimitExceeded {
+        class: baozi_operation::CounterClass::Live,
+        dimension: ImportDimension::ScratchBytes,
+        value,
+        limit: 0,
+    } if *value > 0));
+    assert_eq!(io.authority_queries.load(Ordering::Acquire), 0);
+    assert_eq!(io.opens.load(Ordering::Acquire), 0);
+    assert_eq!(observer_calls.load(Ordering::Acquire), 0);
+}
+
 fn lossy_request_for_with_limits(importer: impl Format, limits: ResourceLimits) -> ImportPlan {
     request_for_with_config(
         importer,
