@@ -819,7 +819,12 @@ pub(super) fn finish_smooth_buckets<E, K: Eq, T: ?Sized>(
                     if !active {
                         continue;
                     }
-                    precision::area_add(&mut area, cross_at(corner)).map_err(numeric_error)?;
+                    let cross = cross_at(corner);
+                    if wide {
+                        precision::area_add(&mut area, cross).map_err(numeric_error)?;
+                    } else {
+                        precision::area_add_f32(&mut area, cross);
+                    }
                 }
                 Ok(true)
             }) {

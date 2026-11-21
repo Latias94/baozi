@@ -68,14 +68,18 @@ pub(crate) fn generate_into<E>(
                     if state.first_corner == u32::MAX {
                         state.first_corner = corner as u32;
                     }
-                    precision::area_add(&mut state.area, cross).map_err(|issue| {
-                        Error::SmoothNumerical {
-                            vertex,
-                            group,
-                            corner: state.first_corner as usize,
-                            issue,
-                        }
-                    })?;
+                    if wide {
+                        precision::area_add(&mut state.area, cross).map_err(|issue| {
+                            Error::SmoothNumerical {
+                                vertex,
+                                group,
+                                corner: state.first_corner as usize,
+                                issue,
+                            }
+                        })?;
+                    } else {
+                        precision::area_add_f32(&mut state.area, cross);
+                    }
                 }
             }
             Ok(())

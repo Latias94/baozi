@@ -457,18 +457,43 @@ pub fn certified_uv_sign(estimate: Estimate) -> Result<f64, GeometryNumericIssue
 pub fn area_add(acc: &mut AreaAccumulator3, face: Estimate3) -> Result<(), GeometryNumericIssue> {
     for axis in 0..3 {
         checked(face.value[axis], face.abs_error[axis])?;
-        let (sum, residual) = two_sum(acc.sum[axis], face.value[axis]);
-        if residual != 0.0 {
-            let correction = acc.correction[axis] + residual;
-            acc.abs_error[axis] = up_add(acc.abs_error[axis], roundoff(correction));
-            acc.correction[axis] = correction;
-        }
-        acc.sum[axis] = sum;
-        acc.abs_error[axis] = up_add(acc.abs_error[axis], face.abs_error[axis]);
+        acc.add_axis(axis, face.value[axis], face.abs_error[axis]);
         checked(acc.sum[axis], acc.abs_error[axis])?;
         checked(acc.correction[axis], 0.0)?;
     }
     Ok(())
+}
+
+/// Accumulates crosses from `face_cross_f32`. The F32 product bound keeps their sums,
+/// corrections and error bounds below F64 overflow even for `u64::MAX` faces.
+pub fn area_add_f32(acc: &mut AreaAccumulator3, face: Estimate3) {
+    for axis in 0..3 {
+        acc.add_axis(axis, face.value[axis], face.abs_error[axis]);
+    }
+}
+
+impl AreaAccumulator3 {
+    fn add_axis(&mut self, axis: usize, value: f64, error: f64) {
+        if value != 0.0 {
+            let prior = self.sum[axis];
+            let sum = prior + value;
+            // FastTwoSum with the greater-magnitude operand first.
+            let residual = if prior.abs() >= value.abs() {
+                value - (sum - prior)
+            } else {
+                prior - (sum - value)
+            };
+            if residual != 0.0 {
+                let correction = self.correction[axis] + residual;
+                self.abs_error[axis] = up_add(self.abs_error[axis], roundoff(correction));
+                self.correction[axis] = correction;
+            }
+            self.sum[axis] = sum;
+        }
+        if error != 0.0 {
+            self.abs_error[axis] = up_add(self.abs_error[axis], error);
+        }
+    }
 }
 
 pub fn area_finish(acc: &AreaAccumulator3) -> Result<Estimate3, GeometryNumericIssue> {
