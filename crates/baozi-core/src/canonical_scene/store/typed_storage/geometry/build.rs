@@ -132,7 +132,6 @@ pub(in crate::canonical_scene::store) struct GeometryConstruction<'rows, 'input,
     relations: u64,
     semantic_cells: u64,
     completion_capacity: Option<CapacityPlan>,
-    max_scratch_bytes: u64,
 }
 
 impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
@@ -273,7 +272,6 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
             relations,
             semantic_cells,
             completion_capacity,
-            max_scratch_bytes: limits.max_scratch_bytes(),
         })
     }
 
@@ -352,17 +350,10 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                 .reserve(envelope)
                 .map_err(StoreRuntimeError::from)
                 .map_err(TypedStorageBuildError::Control)?;
-            storage
-                .execution()
-                .validate_live_owner(&reservation)
-                .map_err(StoreRuntimeError::from)
-                .map_err(TypedStorageBuildError::Control)?;
             let mut completed = CompletedPayloads {
                 payloads: Vec::new(),
                 reservation,
             };
-            plan.verify_preflight(0, 0)
-                .map_err(TypedStorageBuildError::Capacity)?;
             completed
                 .payloads
                 .try_reserve_exact(plan.allocator_additional())
@@ -370,11 +361,6 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
             let actual = plan
                 .finish(0, completed.payloads.capacity())
                 .map_err(TypedStorageBuildError::Capacity)?;
-            enforce_limit(
-                GeometryAuthoringLimit::ScratchBytes,
-                actual,
-                self.max_scratch_bytes,
-            )?;
             storage
                 .execution()
                 .resize(&mut completed.reservation, actual)

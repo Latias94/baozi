@@ -77,13 +77,13 @@ where
     pub(in crate::canonical_scene::store) fn try_allocate<PP, U>(
         execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
         capacities: [CapacityPlan; 5],
-        mut reservation: RetainedStoreReservation<O, D>,
+        envelope_bytes: u64,
     ) -> Result<Self, StoreRuntimeError<D>>
     where
         PP: ProgressPhase,
         U: ProgressUnit,
     {
-        execution.validate_live_owner(&reservation)?;
+        let mut reservation = execution.reserve(envelope_bytes)?;
         let camera_placements = allocate(capacities[0])?;
         let light_placements = allocate(capacities[1])?;
         let deformation_palette_maxima = allocate(capacities[2])?;

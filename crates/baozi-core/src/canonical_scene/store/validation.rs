@@ -63,10 +63,7 @@ where
             maximum: limits.max_scratch_bytes(),
         });
     }
-    let reservation = execution
-        .reserve(bytes)
-        .map_err(|cause| SceneRelationFailure::Runtime(cause.into()))?;
-    let mut owner = ScopedSceneRelationScratch::try_allocate(execution, capacities, reservation)
+    let mut owner = ScopedSceneRelationScratch::try_allocate(execution, capacities, bytes)
         .map_err(SceneRelationFailure::Runtime)?;
     if !owner
         .initialize(execution)
