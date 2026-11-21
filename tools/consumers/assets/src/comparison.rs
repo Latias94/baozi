@@ -652,7 +652,12 @@ fn visit_placements(
         return Ok(());
     }
     let nodes = scene.node_count();
-    if scene.root_count() == nodes && instances.len() <= nodes {
+    if instances.len() <= nodes
+        && (scene.root_count() == nodes
+            || instances
+                .clone()
+                .all(|instance| instance.node().parent().is_none()))
+    {
         for instance in instances {
             visit(
                 instance,

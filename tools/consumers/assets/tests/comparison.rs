@@ -520,9 +520,9 @@ fn shared_output_keeps_every_uv_tuple_matrix_and_draw_reference() {
 fn nonuniform_mesh_draw_ranges_keep_instance_order_after_native_teardown() {
     use baozi_asset_consumer::comparison::{Options, Stage, measure_file};
 
-    let corpus = Corpus::new();
+    let corpus = Corpus::empty();
     let triangle = serde_json::json!({"attributes": {"POSITION": 0}});
-    let document = serde_json::json!({
+    let mut document = serde_json::json!({
         "asset": {"version": "2.0"},
         "buffers": [{
             "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA",
@@ -542,9 +542,19 @@ fn nonuniform_mesh_draw_ranges_keep_instance_order_after_native_teardown() {
             {"mesh": 0, "translation": [1.0, 0.0, 0.0]},
             {"mesh": 1, "translation": [-4.0, 0.0, 0.0]}
         ],
-        "scenes": [{"nodes": [0, 1, 2]}],
+        "scenes": [{"nodes": [0, 1, 2, 3]}],
         "scene": 0
     });
+    // A selected branch without mesh placements exceeds F64 when composed in full.
+    let scale = 2_f32.powi(120);
+    let nodes = document["nodes"].as_array_mut().unwrap();
+    nodes.extend((3..12).map(|index| {
+        let mut node = serde_json::json!({"scale": [scale, scale, scale]});
+        if index < 11 {
+            node["children"] = serde_json::json!([index + 1]);
+        }
+        node
+    }));
     std::fs::write(corpus.0.join("nonuniform.gltf"), document.to_string()).unwrap();
     let output = measure_file(
         &corpus.0,
