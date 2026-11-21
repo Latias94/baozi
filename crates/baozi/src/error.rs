@@ -64,10 +64,16 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{CounterClass, LedgerCause};
 
     #[test]
     fn terminal_finalization_survives_the_facade_conversion() {
-        let cause = LedgerCause::LiveReservationsRemain { bytes: 17 };
+        let cause = LedgerCause::LimitExceeded {
+            class: CounterClass::Live,
+            dimension: ImportDimension::ScratchBytes,
+            value: 17,
+            limit: 16,
+        };
         let error = Error::from(ImportRunError::Finalization {
             source: cause.clone(),
         });
