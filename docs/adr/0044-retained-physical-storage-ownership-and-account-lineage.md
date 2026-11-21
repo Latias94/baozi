@@ -96,9 +96,10 @@ Private ledger synchronization does not cross allocator calls, extension callbac
 destruction. Counter contradictions use ordinary internal invariant failure semantics, not an
 application quarantine or physical fault-evidence product.
 
-Core stores ordinary inline values for nodes, spatial, deformation, animation, geometry directory,
-geometry fields, appearance rows, appearance payloads, profile sources, profile state and profile
-metadata. Each value and its Vec backing move with the owning Scene or staged change.
+Core stores ordinary inline values for nodes, spatial, geometry directory, geometry fields,
+appearance rows, appearance payloads, profile sources, profile state and profile metadata.
+Authored deformation and animation each have a unique owner. An omitted domain requires no
+domain allocation. Each value and its backing move with the owning Scene or staged change.
 Construction accounting belongs to the pending root rather than to
 each domain header or allocation.
 
@@ -126,6 +127,7 @@ successful execution exit and consuming completion retain their control checks. 
 backing is independent of the new candidate's reservation.
 IO/dependency/evidence owners and node/relation scratch retain separate reservations for their actual
 lifetimes. Independent inline leases use `RetainedStorage<T>` through `reservation.bind_storage`.
+A selected edit reads its triangle and face mappings from scratch attributed to its own operation.
 Selected edit evidence instead binds its own reservation into `StoreBuiltOutput` until the original
 operation accepts completion. Its public handoff then owns ordinary target/Corner/Face buffers;
 the inactive ledger attribution has no consumer in the published evidence and is retired there.

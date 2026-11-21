@@ -146,9 +146,16 @@ impl<'op, O: OperationOwner, D: Copy + fmt::Debug> ExclusiveStorage<'op, O, D> {
         &self,
         reservation: &LiveReservation<O, D>,
     ) -> Result<(), LedgerCause<D>> {
-        Ledger::<O, D>::check_reservation_in(
+        self.validate_attribution(&reservation.core.attribution)
+    }
+
+    pub(crate) fn validate_attribution(
+        &self,
+        attribution: &RetainedStorageAttribution,
+    ) -> Result<(), LedgerCause<D>> {
+        Ledger::<O, D>::check_attribution_in(
             self.state.shared().ok_or(LedgerCause::OwnerMismatch)?,
-            reservation,
+            attribution,
         )
     }
     pub(crate) fn reserve(

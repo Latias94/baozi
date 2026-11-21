@@ -172,6 +172,51 @@ impl<
         };
         Ok(StoreBuiltOutput::new(value, attribution))
     }
+
+    /// Validates borrowed scratch backing on the original ledger without consuming it.
+    pub fn validate_scratch_vec<T>(
+        &mut self,
+        source: &RetainedStorage<Vec<T>>,
+    ) -> Result<(), StoreRuntimeError<D>> {
+        if let Some(cause) = &self.sticky {
+            return Err(cause.clone());
+        }
+        let checked = (|| {
+            let attribution = source.attribution();
+            self.check_scratch_vec(source.as_ref(), attribution)?;
+            if let Some(attribution) = attribution {
+                let storage = &self.actions.context.parts.ordinary.storage;
+                storage
+                    .validate_attribution(attribution)
+                    .map_err(StoreRuntimeError::Ledger)?;
+            }
+            Ok(())
+        })();
+        self.preserve(checked).map_err(Into::into)
+    }
+
+    fn check_scratch_vec<T>(
+        &self,
+        values: &Vec<T>,
+        attribution: Option<&RetainedStorageAttribution>,
+    ) -> Result<(), StoreRuntimeError<D>> {
+        if self.actions.action_pending.is_some() {
+            return Err(StoreRuntimeError::ObservedWorkOutstanding);
+        }
+        let bytes = crate::ledger::capacity_bytes(values)
+            .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
+        let valid = match attribution {
+            Some(attribution) => {
+                attribution.is_at(self.policy.scratch_dimension) && attribution.bytes() == bytes
+            }
+            None => bytes == 0 && values.is_empty(),
+        };
+        if !valid {
+            return Err(StoreRuntimeError::ConstructionInvariantUnverified);
+        }
+        let ordinary = &self.actions.context.parts.ordinary;
+        ordinary.running().map_err(map_execution_error)
+    }
 }
 
 impl<
@@ -198,32 +243,12 @@ impl<
         }
         let mut source = source.into_parts();
         let merged = (|| {
-            if self.execution.actions.action_pending.is_some() {
-                return Err(StoreRuntimeError::ObservedWorkOutstanding);
-            }
-            let bytes = crate::ledger::capacity_bytes(&source.0)
-                .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
+            self.execution
+                .check_scratch_vec(&source.0, source.1.as_ref())?;
             let Some(attribution) = source.1.as_mut() else {
-                if bytes != 0 || !source.0.is_empty() {
-                    return Err(StoreRuntimeError::ConstructionInvariantUnverified);
-                }
-                return self
-                    .execution
-                    .actions
-                    .context
-                    .parts
-                    .ordinary
-                    .running()
-                    .map_err(map_execution_error);
+                return Ok(());
             };
-            if !attribution.is_at(self.execution.policy.scratch_dimension) {
-                return Err(StoreRuntimeError::ConstructionInvariantUnverified);
-            }
-            if attribution.bytes() != bytes {
-                return Err(StoreRuntimeError::ConstructionInvariantUnverified);
-            }
             let parts = &self.execution.actions.context.parts;
-            parts.ordinary.running().map_err(map_execution_error)?;
             parts
                 .ordinary
                 .storage

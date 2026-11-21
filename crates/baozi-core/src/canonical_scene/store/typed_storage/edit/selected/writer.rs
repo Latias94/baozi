@@ -29,6 +29,11 @@ where
         .get_mut(index)
         .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?
         .replacement;
+    if let Some(origins) = &edit.origins {
+        let execution = storage.execution();
+        execution.validate_scratch_vec(&origins.triangles)?;
+        execution.validate_scratch_vec(&origins.face_offsets)?;
+    }
     let primary = if !mapping.primary_changed {
         None
     } else {

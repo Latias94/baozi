@@ -193,7 +193,24 @@ fn terminal_cause(
 mod error_tests {
     use super::*;
     use crate::SceneEditCompileError;
+    use crate::operation::runtime::{ActiveRuntime, ScratchVec};
+    use baozi_core::__scene_integration::integration::{
+        SceneGeometryPlanStorage, SceneGeometryReplacement, SceneTriangleOriginBuffers,
+    };
+    use baozi_operation::__retained_store_integration::authority::RetainedStorage;
     use baozi_operation::StoreRuntimeError;
+
+    const QUAD_TRIANGLES: [[u32; 3]; 2] = [[0, 1, 2], [0, 2, 3]];
+    const QUAD_FACE_OFFSETS: [u32; 2] = [0, 2];
+
+    fn scratch_mapping<T: Copy>(
+        runtime: &mut ActiveRuntime<'_>,
+        values: &[T],
+    ) -> Result<RetainedStorage<Vec<T>>, StoreRuntimeError<PostProcessDimension>> {
+        let mut scratch = ScratchVec::new(runtime, values.len())?;
+        scratch.values_mut().extend_from_slice(values);
+        Ok(scratch.into_storage())
+    }
 
     #[test]
     fn core_limits_retain_resource_unit_and_actual_values() {
@@ -472,9 +489,6 @@ mod error_tests {
 
     #[test]
     fn topology_report_storage_rejection_keeps_the_original_scene_and_completed_usage() {
-        use baozi_core::__scene_integration::integration::{
-            SceneGeometryPlanStorage, SceneGeometryReplacement, SceneTriangleOriginBuffers,
-        };
         use baozi_operation::{CounterClass, DimensionPolicy, LedgerCause};
 
         let (mut scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
@@ -500,14 +514,10 @@ mod error_tests {
                     PostProcessDimension::OutcomeEvidence as usize,
                     DimensionPolicy::reservable_bytes(0, 0, 0),
                 )?;
-                let mut triangles = crate::operation::runtime::ScratchVec::new(runtime, 2)?;
-                triangles.values_mut().extend([[0, 1, 2], [0, 2, 3]]);
-                let mut face_offsets = crate::operation::runtime::ScratchVec::new(runtime, 2)?;
-                face_offsets.values_mut().extend([0, 2]);
                 let mut replacement = Some(SceneGeometryReplacement {
                     origins: Some(SceneTriangleOriginBuffers {
-                        triangles: triangles.into_storage(),
-                        face_offsets: face_offsets.into_storage(),
+                        triangles: scratch_mapping(runtime, &QUAD_TRIANGLES)?,
+                        face_offsets: scratch_mapping(runtime, &QUAD_FACE_OFFSETS)?,
                     }),
                     ..SceneGeometryReplacement::new(target)
                 });
@@ -555,5 +565,165 @@ mod error_tests {
             resources.consumed_work_actions()
         );
         assert_eq!(resources.terminal_control_cause(), None);
+    }
+
+    #[test]
+    fn topology_mapping_requires_receiving_operation() {
+        use crate::PostProcessBudgets;
+        use crate::operation::runtime::DirectEditOperation;
+        use PostProcessDimension::{OutcomeEvidence, SceneOutput, ScratchBytes, Work};
+        use baozi_core::SceneSnapshotLimits;
+        use baozi_operation::__retained_store_integration::authority::StoreExecutionPolicy;
+        use baozi_operation::{CounterClass, DimensionPolicy, LedgerCause, LedgerLimits};
+
+        let start = |budgets: PostProcessBudgets| {
+            let work = DimensionPolicy::counter(budgets.max_work_actions, budgets.max_work_actions);
+            let bytes = DimensionPolicy::reservable_bytes(0, 0, u64::MAX);
+            let limits = LedgerLimits::new(
+                budgets.storage_bytes,
+                &[
+                    (Work, work),
+                    (ScratchBytes, bytes),
+                    (SceneOutput, bytes),
+                    (OutcomeEvidence, bytes),
+                ],
+            )
+            .unwrap();
+            DirectEditOperation::try_new(
+                crate::PostProcessControl::default().into_runtime(),
+                limits,
+                StoreExecutionPolicy {
+                    work_dimension: Work as usize,
+                    scratch_dimension: ScratchBytes as usize,
+                    retained_dimension: SceneOutput as usize,
+                    semantic_bytes_dimension: None,
+                },
+            )
+            .unwrap()
+        };
+
+        let snapshot_limits = SceneSnapshotLimits::try_new(0, 0, 100_000).unwrap();
+        let run = |budgets, foreign_triangles: bool, foreign_face_offsets: bool| {
+            let (mut scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
+            let original = scene.capture_snapshot(snapshot_limits).unwrap().digest();
+            let target = scene
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap()
+                .id();
+            let mut payer = start(budgets);
+            let mut receiver = start(budgets);
+            let triangles = if foreign_triangles {
+                &mut payer
+            } else {
+                &mut receiver
+            }
+            .with_action_execution(|runtime| scratch_mapping(runtime, &QUAD_TRIANGLES))
+            .unwrap();
+            let face_offsets = if foreign_face_offsets {
+                &mut payer
+            } else {
+                &mut receiver
+            }
+            .with_action_execution(|runtime| scratch_mapping(runtime, &QUAD_FACE_OFFSETS))
+            .unwrap();
+            let mut replacement = Some(SceneGeometryReplacement {
+                origins: Some(SceneTriangleOriginBuffers {
+                    triangles,
+                    face_offsets,
+                }),
+                ..SceneGeometryReplacement::new(target)
+            });
+            let selection = receiver
+                .with_action_execution(|runtime| {
+                    SceneGeometryPlanStorage::try_collect(runtime, |_| {
+                        Ok::<_, StoreRuntimeError<_>>(replacement.take())
+                    })
+                })
+                .unwrap();
+            let completed = DirectEditTransaction::from_operation(&mut scene, receiver)
+                .edit_geometry(selection, OutcomeEvidence as usize, final_progress())
+                .unwrap();
+            let paid = payer.finish_without_output(None, final_progress()).unwrap();
+            assert_eq!(paid.terminal_cause, StoreTerminalCause::Success);
+
+            if let Some(evidence) = &completed.evidence {
+                assert!(!import.matches_scene(&scene));
+                let remap = evidence.remaps().next().unwrap();
+                assert_eq!(remap.corner_origins(), QUAD_TRIANGLES.as_flattened());
+                assert_eq!(remap.face_offsets(), &QUAD_FACE_OFFSETS);
+            } else {
+                assert!(import.matches_scene(&scene));
+                assert_eq!(
+                    scene.capture_snapshot(snapshot_limits).unwrap().digest(),
+                    original,
+                );
+            }
+            completed
+        };
+
+        let accepted = run(PostProcessBudgets::default(), false, false);
+        assert_eq!(accepted.terminal_cause, StoreTerminalCause::Success);
+        assert!(accepted.evidence.is_some());
+        let staging = accepted.resources.peak_staging_bytes();
+        assert_eq!(staging, 32);
+        let budgets = PostProcessBudgets {
+            storage_bytes: accepted.resources.peak_live_bytes() - staging / 2,
+            ..PostProcessBudgets::default()
+        };
+
+        let limited = run(budgets, false, false);
+        assert!(matches!(
+            limited.rejection,
+            Some(SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
+                LedgerCause::LimitExceeded {
+                    class: CounterClass::Live,
+                    limit,
+                    ..
+                }
+            ))) if limit == budgets.storage_bytes
+        ));
+        assert!(limited.evidence.is_none());
+
+        for (foreign_triangles, foreign_face_offsets) in
+            [(true, false), (false, true), (true, true)]
+        {
+            let completed = run(budgets, foreign_triangles, foreign_face_offsets);
+            assert!(completed.evidence.is_none());
+            assert!(matches!(
+                completed.rejection,
+                Some(SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
+                    LedgerCause::OwnerMismatch
+                )))
+            ));
+            assert!(
+                matches!(completed.terminal_cause, StoreTerminalCause::Failure(cause)
+                if cause.class() == StorePreparationFailureClass::Ledger)
+            );
+        }
+
+        let work_limited = run(
+            PostProcessBudgets {
+                max_work_actions: 1,
+                ..budgets
+            },
+            true,
+            true,
+        );
+        assert!(matches!(
+            work_limited.rejection,
+            Some(SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
+                LedgerCause::LimitExceeded {
+                    dimension: Work,
+                    class: CounterClass::Attempted,
+                    limit: 1,
+                    ..
+                }
+            )))
+        ));
+        assert_eq!(work_limited.resources.consumed_work(), 1);
     }
 }

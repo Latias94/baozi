@@ -16,6 +16,10 @@ impl<T> RetainedStorage<T> {
         }
     }
 
+    pub(crate) fn attribution(&self) -> Option<&RetainedStorageAttribution> {
+        self._attribution.as_ref()
+    }
+
     /// Keeps payload-before-attribution destruction order while consuming the physical owner.
     pub(crate) fn into_parts(self) -> (T, Option<RetainedStorageAttribution>) {
         (self.value, self._attribution)

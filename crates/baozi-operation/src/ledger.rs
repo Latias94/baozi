@@ -1148,17 +1148,16 @@ where
 
     #[cfg(test)]
     fn check_reservation(&self, reservation: &LiveReservation<O, D>) -> Result<(), LedgerCause<D>> {
-        Self::check_reservation_in(
+        Self::check_attribution_in(
             self.state.shared().ok_or(LedgerCause::OwnerMismatch)?,
-            reservation,
+            &reservation.core.attribution,
         )
     }
 
-    fn check_reservation_in(
+    fn check_attribution_in(
         storage: &SharedStorage,
-        reservation: &LiveReservation<O, D>,
+        attribution: &RetainedStorageAttribution,
     ) -> Result<(), LedgerCause<D>> {
-        let attribution = &reservation.core.attribution;
         if !attribution.is_owned_by(storage) {
             return Err(LedgerCause::OwnerMismatch);
         }
