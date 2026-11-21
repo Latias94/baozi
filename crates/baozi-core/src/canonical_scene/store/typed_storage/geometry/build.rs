@@ -681,26 +681,25 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                     .map_err(retained_build_error)?,
             )
         };
-        if !shape.has_position
-            && matches!(primitive.indices(), Presence::Present(GeometryIndicesAuthoring::Slice(indices)) if !indices.is_empty())
-        {
-            state.inferred_vertices =
-                infer_missing_position(primitive, state.inferred_vertices, storage.execution())?;
-        }
-        storage
-            .execution()
-            .run_unit(|| {
-                if !shape.has_position && state.inferred_vertices != 0 {
-                    Err(GeometryAuthoringSemanticError::MissingPosition {
+        if !shape.has_position {
+            let vertex_count = if matches!(primitive.indices(), Presence::Present(GeometryIndicesAuthoring::Slice(indices)) if !indices.is_empty())
+            {
+                infer_missing_position(primitive, state.inferred_vertices, storage.execution())?
+            } else {
+                state.inferred_vertices
+            };
+            if vertex_count != 0 {
+                let cause = storage
+                    .execution()
+                    .run_unit(|| GeometryAuthoringSemanticError::MissingPosition {
                         primitive: primitive_index,
-                        vertex_count: state.inferred_vertices,
+                        vertex_count,
                     })
-                } else {
-                    Ok(())
-                }
-            })
-            .map_err(StoreRuntimeError::from)
-            .map_err(TypedStorageBuildError::Control)??;
+                    .map_err(StoreRuntimeError::from)
+                    .map_err(TypedStorageBuildError::Control)?;
+                return Err(cause.into());
+            }
+        }
         let RetainedPrimitiveTopology {
             payload: topology,
             boundary_corners,
@@ -850,7 +849,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                     .map_err(StoreRuntimeError::from)
                     .map_err(TypedStorageBuildError::Control)??;
                 state.previous_attribute = Some(attribute_index);
-                if attribute.domain() == AttributeDomain::Vertex {
+                if !shape.has_position && attribute.domain() == AttributeDomain::Vertex {
                     state.inferred_vertices =
                         state.inferred_vertices.max(attribute_shape.element_count);
                 }
