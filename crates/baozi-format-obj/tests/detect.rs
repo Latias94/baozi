@@ -85,6 +85,21 @@ fn point_and_line_sources_are_detected_without_an_obj_extension() {
 }
 
 #[test]
+fn complete_obj_probe_can_find_geometry_after_a_long_comment_prefix() {
+    let mut bytes = b"#\n".repeat(63);
+    bytes.extend_from_slice(b"v 0 0 0\np 1\n");
+
+    assert_eq!(
+        detect("geometry.bin", &bytes, (bytes.len() - 1) as u64),
+        DetectionOutcome::Inconclusive(DetectionInconclusive::ProbeExhausted)
+    );
+    assert_eq!(
+        detect("geometry.bin", &bytes, bytes.len() as u64),
+        DetectionOutcome::Match(ReadConfidence::Likely)
+    );
+}
+
+#[test]
 fn complete_vertex_prefix_is_strong_obj_evidence_before_the_first_face() {
     let bytes = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
     let face_offset = bytes

@@ -61,7 +61,7 @@ fn scan_obj_text(text: &str) -> bool {
     let mut position_count = 0usize;
     let mut has_geometry = false;
 
-    for raw_line in text.lines().take(64) {
+    for raw_line in text.lines() {
         let line = raw_line.split_once('#').map_or(raw_line, |(head, _)| head);
         let mut tokens = line.split_whitespace();
         let Some(first) = tokens.next() else {
