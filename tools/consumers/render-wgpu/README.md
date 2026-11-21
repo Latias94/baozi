@@ -197,8 +197,9 @@ tangent/UV association. Active tangent morphs with derivative normal maps,
 degenerate frames and mixed orientation elements fail explicitly. The shader
 normalizes the derivative magnitudes before constructing the frame so a uniform
 UV scale or viewport resolution change does not invalidate a nondegenerate map.
-The CLI asks
-the evaluator for `FramePolicy::MaterialNormalsOnly` and checks tangent-morph
+The CLI prepares missing normals on lit glTF surfaces, including those using the
+implicit default material. Unlit position morphs can retain an absent normal field.
+The CLI asks the evaluator for `FramePolicy::MaterialNormalsOnly` and checks tangent-morph
 conflicts on draws with active derivative normal maps. Unlit draws keep their
 deformed positions and orientation for culling, with unused shading fields
 zeroed in the vertex buffer. A normals-only shading frame packs authored tangent

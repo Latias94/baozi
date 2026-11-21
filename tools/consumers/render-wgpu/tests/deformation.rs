@@ -1,5 +1,10 @@
 mod common;
-use std::{path::Path, sync::Arc};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use baozi::{
     AssetPath, AttributeDomain, AuthoredTransform, Axis, FrontFaceWinding, Handedness, Mat4,
@@ -7,13 +12,16 @@ use baozi::{
 };
 use baozi_asset_consumer::{
     ApplicationAsset, EvaluationError, EvaluationLimits, EvaluationRequest, FrameFailure,
-    FramePolicy, Influences, Instance, Node, Options, Result, SampleTime, Skin, TangentBasis,
-    TangentConventions, TangentEncoding, evaluate, process, process_file,
+    FramePolicy, Influences, Instance, Node, NormalPolicyCause, NormalPolicyFailure, Options,
+    Output, Result, SampleTime, Skin, TangentBasis, TangentConventions, TangentEncoding, evaluate,
+    process, process_file, process_file_for_render,
 };
 use baozi_render_wgpu::{
     Control, Error,
     deformation::evaluated_frames,
-    device::{DeviceLimits, DevicePlan, SOURCE_TANGENT, WORLD_TANGENT},
+    device::{
+        DeviceLimits, DevicePlan, SOURCE_NORMAL, SOURCE_TANGENT, VERTEX_STRIDE, WORLD_TANGENT,
+    },
 };
 use serde_json::json;
 
@@ -356,6 +364,163 @@ fn mixed_gltf_morph_draws_evaluate_only_the_frames_their_material_uses() -> Resu
         f32::from_le_bytes(lit_chunk.vertices[20..24].try_into()?),
         -1.0
     );
+    Ok(())
+}
+
+struct MorphFixtureDirectory(PathBuf);
+
+impl Drop for MorphFixtureDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn load_missing_normal_morph_fixture(unlit: bool) -> Result<Output> {
+    let positions = [
+        [0.0_f32, 1.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ];
+    let position_deltas = [[0.25, 0.0, 0.0]; 4];
+    let stream_bytes = std::mem::size_of_val(&positions);
+    let bytes: Vec<_> = positions
+        .into_iter()
+        .chain(position_deltas)
+        .flatten()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let mut document = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1]}],
+        "nodes": [{"mesh": 0}, {"mesh": 1}],
+        "meshes": [
+            {"weights": [0.5], "primitives": [
+                {"mode": 5, "attributes": {"POSITION": 0}, "targets": [{"POSITION": 1}]}
+            ]},
+            {"primitives": [{"mode": 5, "attributes": {"POSITION": 0}}]}
+        ],
+        "buffers": [{"uri": "mesh.bin", "byteLength": bytes.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": stream_bytes},
+            {"buffer": 0, "byteOffset": stream_bytes, "byteLength": stream_bytes}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+             "min": [0, 0, 0], "max": [1, 1, 1]},
+            {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3",
+             "min": [0.25, 0, 0], "max": [0.25, 0, 0]}
+        ]
+    });
+    if unlit {
+        document["extensionsUsed"] = json!(["KHR_materials_unlit"]);
+        document["materials"] = json!([{"extensions": {"KHR_materials_unlit": {}}}]);
+        document["meshes"][0]["primitives"][0]["material"] = json!(0);
+    }
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let pid = std::process::id();
+    let root = std::env::temp_dir().join(format!("baozi-render-morph-{pid}-{nonce}-{unlit}"));
+    fs::create_dir(&root)?;
+    let fixture = MorphFixtureDirectory(root);
+    fs::write(fixture.0.join("scene.gltf"), serde_json::to_vec(&document)?)?;
+    fs::write(fixture.0.join("mesh.bin"), bytes)?;
+    process_file_for_render(&fixture.0, "scene.gltf")
+}
+
+#[test]
+fn render_load_keeps_unlit_position_morph_and_completes_lit_strip() -> Result<()> {
+    let loaded = load_missing_normal_morph_fixture(true)?;
+    assert_eq!(loaded.metrics.selected_geometry_reconstructions, 1);
+    let asset = loaded.asset;
+    drop(loaded.import_evidence);
+    let [unlit, lit] = asset.draws() else {
+        panic!("expected an unlit strip and a default lit strip");
+    };
+    assert_eq!(unlit.indices, [0, 1, 2, 1, 3, 2]);
+    assert!(unlit.vertices.iter().all(|vertex| vertex.normal.is_none()));
+    assert!(lit.material.authored().is_none());
+    assert_eq!(lit.vertices.len(), 6);
+
+    let evaluation = evaluate(
+        &asset,
+        None,
+        SampleTime::Declared(0.0),
+        EvaluationRequest {
+            frames: FramePolicy::MaterialNormalsOnly,
+            limits: EvaluationLimits::default(),
+            cancellation: None,
+        },
+    )?;
+    let expected_positions = [
+        [-0.125, 1.0, 0.0],
+        [-0.125, 0.0, 0.0],
+        [-1.125, 0.0, 0.0],
+        [-0.125, 0.0, -1.0],
+    ];
+    assert_eq!(evaluation.draws[0].world_positions, expected_positions);
+    assert!(evaluation.draws[0].world_normals.is_none());
+    let frames = evaluated_frames(&evaluation)?;
+    let plan = DevicePlan::prepare(
+        &asset,
+        &evaluation,
+        &frames,
+        DeviceLimits::default(),
+        Control::default(),
+    )?;
+    let [unlit, lit] = plan.chunks() else {
+        panic!("expected one chunk per draw");
+    };
+    assert!(plan.materials()[unlit.compiled_material].unlit);
+    assert!(!plan.materials()[lit.compiled_material].unlit);
+    assert_eq!(unlit.indices.len(), 6);
+    assert_eq!(unlit.field_flags & SOURCE_NORMAL, 0);
+    assert_eq!(lit.indices.len(), 6);
+    assert_eq!(lit.field_flags & SOURCE_NORMAL, SOURCE_NORMAL);
+
+    let stride = VERTEX_STRIDE as usize;
+    let read_vec3 = |row: &[u8]| -> [f32; 3] {
+        std::array::from_fn(|lane| {
+            let offset = lane * 4;
+            f32::from_le_bytes(row[offset..offset + 4].try_into().unwrap())
+        })
+    };
+    assert_eq!(unlit.vertex_sources.len(), expected_positions.len());
+    for (&source, row) in unlit
+        .vertex_sources
+        .iter()
+        .zip(unlit.vertices.chunks_exact(stride))
+    {
+        let expected = expected_positions[source as usize];
+        assert_eq!(read_vec3(row), expected.map(|value| value as f32));
+    }
+    for (face, expected) in lit
+        .indices
+        .chunks_exact(3)
+        .zip([[0.0, 0.0, -1.0], [0.0, 1.0, 0.0]])
+    {
+        for &vertex in face {
+            let offset = vertex as usize * stride + 16;
+            assert_eq!(read_vec3(&lit.vertices[offset..]), expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn render_load_rejects_lit_position_morph_without_normals() -> Result<()> {
+    let failure = load_missing_normal_morph_fixture(false)
+        .unwrap_err()
+        .downcast::<NormalPolicyFailure>()?;
+    assert!(matches!(
+        failure.cause(),
+        NormalPolicyCause::ImplicitFlatMorphTargetsUnsupported {
+            mesh: 0,
+            primitive: 0,
+        }
+    ));
+    let report = failure.report();
+    assert!(report.evidence().matches_scene(report.scene()));
     Ok(())
 }
 

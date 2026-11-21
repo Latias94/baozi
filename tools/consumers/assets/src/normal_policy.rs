@@ -7,7 +7,7 @@ use std::{
 };
 
 use baozi::{
-    AttributeSemanticRef, FormatId, ImportReport, TopologyKind,
+    AttributeSemanticRef, FormatId, ImportReport, PrimitiveId, ShadingModel, TopologyKind,
     postprocess::{ExistingNormals, NormalMode, NormalOptions, TangentPolicy},
 };
 
@@ -119,19 +119,30 @@ impl Error for NormalPolicyFailure {
     }
 }
 
+pub(super) enum PreparationIntent {
+    WholeScene(NormalIntent),
+    Render,
+}
+
 pub(super) struct PreparationPlan {
     pub normals: Option<NormalOptions>,
     pub tangents: TangentPolicy,
+    /// Explicit targets for rendering glTF assets. `None` prepares the whole scene.
+    pub targets: Option<Vec<PrimitiveId>>,
 }
 
 pub(super) fn plan(
     report: &ImportReport,
-    intent: NormalIntent,
+    intent: PreparationIntent,
 ) -> Result<PreparationPlan, NormalPolicyCause> {
     // FormatId is a bounded inline value; this compares the selected registered identity,
     // not a source path, filename extension, display name or attribute-presence heuristic.
     let gltf = report.format().id()
         == &FormatId::new("org.baozi.gltf").expect("registered glTF identifier is valid");
+    let (intent, targets) = match intent {
+        PreparationIntent::WholeScene(intent) => (intent, None),
+        PreparationIntent::Render => (NormalIntent::SourceFormat, gltf.then(Vec::new)),
+    };
     let (normals, tangents) = match intent {
         NormalIntent::Preserve => (None, TangentPolicy::Preserve),
         NormalIntent::SourceFormat => (
@@ -143,7 +154,11 @@ pub(super) fn plan(
         ),
         NormalIntent::GeometryEdit { normals, tangents } => (Some(normals), tangents),
     };
-    let preparation = PreparationPlan { normals, tangents };
+    let mut preparation = PreparationPlan {
+        normals,
+        tangents,
+        targets,
+    };
     if intent != NormalIntent::SourceFormat {
         return Ok(preparation);
     }
@@ -165,14 +180,20 @@ pub(super) fn plan(
                 continue;
             }
             let (mut normal, mut tangent) = (false, false);
-            for attribute in source.attributes() {
+            for attribute in source.spatial_attributes() {
                 match attribute.semantic() {
                     AttributeSemanticRef::Normal => normal = true,
                     AttributeSemanticRef::Tangent => tangent = true,
                     _ => {}
                 }
             }
-            if normal {
+            // An omitted material uses the lit default during evaluation.
+            if normal
+                || (preparation.targets.is_some()
+                    && source
+                        .effective_material()
+                        .is_some_and(|material| material.shading_model() == ShadingModel::Unlit))
+            {
                 continue;
             }
             if !gltf {
@@ -202,6 +223,10 @@ pub(super) fn plan(
                 .is_some_and(|bound| bound.contains(&source.mesh().id()))
             {
                 return Err(NormalPolicyCause::ImplicitFlatSkinUnsupported { mesh, primitive });
+            }
+            if let Some(targets) = &mut preparation.targets {
+                targets.try_reserve(1)?;
+                targets.push(source.id());
             }
         }
     }
@@ -271,7 +296,10 @@ mod tests {
             "empty.payload",
             br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{}]}"#,
         )?;
-        let plan = plan(&report, NormalIntent::SourceFormat)?;
+        let plan = plan(
+            &report,
+            PreparationIntent::WholeScene(NormalIntent::SourceFormat),
+        )?;
         assert_eq!(
             plan.normals,
             Some(NormalOptions {

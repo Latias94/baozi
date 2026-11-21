@@ -1,6 +1,6 @@
-use baozi::{CameraProjection, LocalAxes, TargetSpace};
+use baozi::{CameraProjection, LocalAxes};
 use baozi_asset_consumer::{
-    EvaluationLimits, EvaluationRequest, FramePolicy, Options, SampleTime, evaluate, process_file,
+    EvaluationLimits, EvaluationRequest, FramePolicy, SampleTime, evaluate, process_file_for_render,
 };
 use baozi_render_wgpu::{
     Control,
@@ -133,15 +133,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
     };
-    // process_file destroys Scene/importer/IO before this function creates any GPU resource.
-    let loaded = process_file(
-        &root,
-        relative,
-        Options {
-            target: TargetSpace::STANDARD,
-            ..Default::default()
-        },
-    )?;
+    // The loader destroys Scene, importer, and IO before this function creates any GPU resource.
+    let loaded = process_file_for_render(&root, relative)?;
     let asset = loaded.asset;
     drop(loaded.import_evidence);
     let frame_policy = FramePolicy::MaterialNormalsOnly;

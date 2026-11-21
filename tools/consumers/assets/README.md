@@ -1,9 +1,9 @@
 # Offline Real-Asset Consumer
 
 This unpublished standalone application exercises the public Baozi API with unchanged upstream
-assets and actual capability-bound filesystem access. It imports a model and calls
-`prepare_triangles` once for all primitive IDs acquired from the imported Scene. Preparation lowers
-topology and applies the selected normal intent in one atomic transaction. Both preparation and
+assets and actual capability-bound filesystem access. It imports a model and prepares its surface
+primitives with `prepare_scene_triangles`. Preparation lowers topology and applies the selected
+normal intent in one atomic transaction. Both preparation and
 space conversion borrow the same `&mut ValidatedScene`, returning an owned `PostProcessReport`.
 Each successful call leaves that variable at the report's output generation; a rejected call
 retains its input Scene and generation and returns `PostProcessRunError` directly. Reports own
@@ -15,7 +15,7 @@ through the public borrowed readers. It does not construct a contributor graph.
 
 `process_file` and `process` use the shared triangle preparation workflow: TriangleList primitives
 are accepted, TriangleStrip/TriangleFan primitives are lowered to lists, and polygons are triangulated.
-Points and line modes, including LineLoop, are rejected during preparation.
+Points and line modes remain available to the application extractor.
 `Options::normal_intent` chooses the field task independently of lowering and space conversion:
 
 - `SourceFormat` (default) reads the successful import's registered FormatId. Static glTF/GLB
@@ -38,7 +38,11 @@ Face normals into application tuples while preserving source-vertex identity and
 Generated normals use `NormalOrientation::SceneFrontFace`, with `Options::source_assumptions`
 when needed. The default full-field completion may also generate Flat fields for static Unlit
 triangles; Unlit material behavior and all retained lighting fallback resources remain unchanged.
-There is no per-material second pipeline or silent switch to Smooth.
+
+`process_file_for_render` uses `TargetSpace::STANDARD`. For glTF and GLB it requests Flat
+completion only for lit surfaces that lack normals, including surfaces with an implicit default
+material. Unlit surfaces retain their authored field presence. The same application extractor
+reads triangle strips and fans that need no geometry edit in this target space.
 
 SourceFormat rejects implicit Flat completion when the primitive has authored tangents,
 declared morph targets (even at zero weights), or a mesh used by a bound-skin instance.

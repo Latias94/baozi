@@ -22,10 +22,11 @@ use baozi::{
     postprocess::{
         LengthRounding, NormalOrientation, PostProcessBudgets, PostProcessControl,
         PostProcessOutcome, PostProcessReport, SpaceConversionOptions, TrianglePreparationOptions,
-        convert_scene_space, prepare_scene_triangles,
+        convert_scene_space, prepare_scene_triangles, prepare_triangles,
     },
 };
 use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
+use normal_policy::{PreparationIntent, PreparationPlan};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -86,7 +87,35 @@ pub fn process_file(root: &Path, relative: &str, options: Options) -> Result<Out
     process(&io, AssetPath::new(relative)?, options)
 }
 
+/// Load a file in [`TargetSpace::STANDARD`], completing missing glTF normals on lit surfaces.
+pub fn process_file_for_render(root: &Path, relative: &str) -> Result<Output> {
+    let io = FileSystemAssetIo::from_capability(NativeDirectoryCapability::open_ambient(root)?);
+    process_with_intent(
+        &io,
+        AssetPath::new(relative)?,
+        Options {
+            target: TargetSpace::STANDARD,
+            ..Options::default()
+        },
+        PreparationIntent::Render,
+    )
+}
+
 pub fn process(io: &dyn AssetIo, source: AssetPath, options: Options) -> Result<Output> {
+    process_with_intent(
+        io,
+        source,
+        options,
+        PreparationIntent::WholeScene(options.normal_intent),
+    )
+}
+
+fn process_with_intent(
+    io: &dyn AssetIo,
+    source: AssetPath,
+    options: Options,
+    intent: PreparationIntent,
+) -> Result<Output> {
     let importer = Importer::new()?;
     let mut limits = ResourceLimitsOverlay::default();
     limits.max_work_units = Some(options.max_work_units);
@@ -107,33 +136,48 @@ pub fn process(io: &dyn AssetIo, source: AssetPath, options: Options) -> Result<
         ..Metrics::default()
     };
     let started = Instant::now();
-    let normal_policy::PreparationPlan { normals, tangents } =
-        match normal_policy::plan(&report, options.normal_intent) {
-            Ok(plan) => plan,
-            Err(cause) => return Err(Box::new(NormalPolicyFailure::new(report, cause))),
-        };
-    let (mut scene, import_evidence) = report.into_parts();
-    let report = prepare_scene_triangles(
-        &mut scene,
-        TrianglePreparationOptions {
-            normals,
-            tangents,
-            orientation: NormalOrientation::SceneFrontFace {
-                assume_unknown: options
-                    .source_assumptions
-                    .map(TargetSpace::front_face_winding),
-            },
-            budgets: options.postprocess_budgets,
-            ..TrianglePreparationOptions::default()
-        },
-        PostProcessControl::default(),
-    )?;
-    record(&mut metrics, &report);
-    metrics.selected_geometry_reconstructions = match report.outcome() {
-        PostProcessOutcome::Geometry(preparation) => preparation.geometry_reconstruction_count(),
-        PostProcessOutcome::Unchanged | PostProcessOutcome::SpaceConversion(_) => 0,
+    let PreparationPlan {
+        normals,
+        tangents,
+        targets,
+    } = match normal_policy::plan(&report, intent) {
+        Ok(plan) => plan,
+        Err(cause) => return Err(Box::new(NormalPolicyFailure::new(report, cause))),
     };
-    drop(report);
+    let (mut scene, import_evidence) = report.into_parts();
+    let preparation = TrianglePreparationOptions {
+        normals,
+        tangents,
+        orientation: NormalOrientation::SceneFrontFace {
+            assume_unknown: options
+                .source_assumptions
+                .map(TargetSpace::front_face_winding),
+        },
+        budgets: options.postprocess_budgets,
+        ..TrianglePreparationOptions::default()
+    };
+    let control = PostProcessControl::default();
+    // Conversion from glTF to STANDARD keeps winding. ApplicationAsset expands the remaining
+    // triangle strips and fans during extraction.
+    let preparation_report = match targets {
+        Some(targets) if targets.is_empty() => None,
+        Some(targets) => Some(prepare_triangles(
+            &mut scene,
+            &targets,
+            preparation,
+            control,
+        )?),
+        None => Some(prepare_scene_triangles(&mut scene, preparation, control)?),
+    };
+    if let Some(report) = preparation_report {
+        record(&mut metrics, &report);
+        metrics.selected_geometry_reconstructions = match report.outcome() {
+            PostProcessOutcome::Geometry(preparation) => {
+                preparation.geometry_reconstruction_count()
+            }
+            PostProcessOutcome::Unchanged | PostProcessOutcome::SpaceConversion(_) => 0,
+        };
+    }
     let report = convert_scene_space(
         &mut scene,
         SpaceConversionOptions {
