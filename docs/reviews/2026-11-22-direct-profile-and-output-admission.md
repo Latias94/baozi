@@ -210,3 +210,30 @@ observations. Ordinary acceptance still uses the unmodified clock and
 fresh child process for each sample. Machine records are in the
 `profile-descriptors-and-output-admission-20261122-prepare-page-groups.json`
 artifact and the sibling `-prepare-clock-mappings` directory.
+
+## Combined shared-header and backing admission
+
+An isolated Operation and Core trial admitted the new shared header in the
+same ledger update that transfers an existing vector into final storage.
+Owned F32 authoring and generated F32/F64 directions both used the trial.
+Numeric qualification preceded the combined byte admission. The vector
+allocation and scalar bits were preserved, and no final header was allocated
+before byte admission. The field still used the original transaction and
+terminal control.
+
+Two reversed 36-path rounds pass the original model and precision checks.
+The closed-interval medians below are elapsed microseconds.
+
+| Path | Reference Baozi | Trial Baozi | Trial-round Assimp |
+| --- | ---: | ---: | ---: |
+| OBJ1 file Prepare | 27.3330 / 25.4375 | 27.0205 / 25.2500 | 6.1665 / 5.3125 |
+| OBJ1 memory Prepare | 27.4370 / 25.9375 | 27.7920 / 25.2500 | 5.4790 / 4.8535 |
+| OBJ Grid128 file Pipeline | 10,334.6670 / 10,077.3960 | 10,848.7295 / 10,425.8540 | 9,089.8125 / 8,738.5835 |
+
+No path shows a repeated gain beyond both IQRs and the practical floor.
+The Grid128 file Pipeline regression passes that screen in both rounds.
+Retire the trial after the release comparison. The candidate's new unit
+assertions were drafted and remained unexecuted. The detached worktree was
+removed after confirming its complete diff matched the archived patch.
+The `combined-vector-admission-20261122` artifacts retain the source diff,
+the release hash and the raw comparison reports.
