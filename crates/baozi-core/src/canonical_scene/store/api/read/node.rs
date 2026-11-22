@@ -43,7 +43,7 @@ impl<'s> NodeRef<'s> {
 
     /// Preserves the authored matrix or TRS representation.
     pub fn authored_transform(self) -> AuthoredTransform {
-        self.scene.base_pose_transform(self.index)
+        self.row().transform
     }
 
     /// Returns the authored parent. A Scene root has no parent.
