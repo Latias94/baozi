@@ -136,6 +136,14 @@ impl LocalMapping {
         output_normal: None,
         output_tangent: None,
     };
+
+    fn replaced_slots(self, remove_tangents: bool) -> [Option<u32>; 2] {
+        [
+            self.normal.filter(|_| self.generated_normal),
+            self.tangent
+                .filter(|_| self.generated_tangent || remove_tangents),
+        ]
+    }
 }
 
 pub(in crate::canonical_scene::store) struct SelectionRow {
@@ -643,12 +651,12 @@ impl<'a> GeometrySelectionPlan<'a> {
                 None
             };
         }
-        let removed_before =
-            usize::from(m.generated_normal && m.normal.is_some_and(|index| index < local))
-                + usize::from(
-                    (m.generated_tangent || edit.remove_tangents)
-                        && m.tangent.is_some_and(|index| index < local),
-                );
+        let removed_before = m
+            .replaced_slots(edit.remove_tangents)
+            .into_iter()
+            .flatten()
+            .filter(|&index| index < local)
+            .count();
         let mut output = (local as usize).checked_sub(removed_before)?;
         for added in [
             m.output_normal.filter(|_| m.generated_normal),
@@ -770,45 +778,6 @@ enum AttributeOutput<'a> {
     Tangent,
 }
 
-struct AttributeOutputs<'a> {
-    source: std::slice::Iter<'a, StoredAttribute>,
-    normal: Option<AttributeDomain>,
-    tangent: bool,
-    remove_normals: bool,
-    remove_tangents: bool,
-}
-
-impl<'a> AttributeOutputs<'a> {
-    fn new(source: &'a [StoredAttribute], edit: &SceneGeometryReplacement) -> Self {
-        Self {
-            source: source.iter(),
-            normal: edit.normals.as_ref().map(|_| edit.normal_domain),
-            tangent: edit.tangents.is_some(),
-            remove_normals: edit.normals.is_some(),
-            remove_tangents: edit.remove_tangents || edit.tangents.is_some(),
-        }
-    }
-}
-
-impl<'a> Iterator for AttributeOutputs<'a> {
-    type Item = AttributeOutput<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if let Some(domain) = self.normal.take() {
-            return Some(AttributeOutput::Normal(domain));
-        }
-        for attribute in self.source.by_ref() {
-            if self.remove_normals && attribute.semantic == Semantic::Normal
-                || self.remove_tangents && attribute.semantic == Semantic::Tangent
-            {
-                continue;
-            }
-            return Some(AttributeOutput::Source(attribute));
-        }
-        std::mem::take(&mut self.tangent).then_some(AttributeOutput::Tangent)
-    }
-}
-
 fn plan_local<C: TypedStorageBuildControl>(
     source: &StoredPrimitive,
     edit: &SceneGeometryReplacement,
@@ -817,10 +786,11 @@ fn plan_local<C: TypedStorageBuildControl>(
 ) -> EditResult<(), C::Error> {
     let primary = source.primary();
     let attributes = primary.attributes();
-    let removes_tangent =
-        (edit.remove_tangents || mapping.generated_tangent) && mapping.tangent.is_some();
-    let removed = usize::from(mapping.generated_normal && mapping.normal.is_some())
-        + usize::from(removes_tangent);
+    let removed = mapping
+        .replaced_slots(edit.remove_tangents)
+        .into_iter()
+        .flatten()
+        .count();
     let added = usize::from(mapping.generated_normal) + usize::from(mapping.generated_tangent);
     mapping.primary_changed |= added != 0 || removed != 0;
     // Position precedes the primary block in logical order, with generated Normal first

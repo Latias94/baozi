@@ -49,8 +49,24 @@ where
                         capacity,
                         storage,
                     };
-                    for attribute in AttributeOutputs::new(primary.attributes(), edit) {
-                        writer.attribute(attribute, edit).map_err(map_build)?;
+                    if mapping.generated_normal {
+                        writer
+                            .attribute(AttributeOutput::Normal(edit.normal_domain), edit)
+                            .map_err(map_build)?;
+                    }
+                    let replaced = mapping.replaced_slots(edit.remove_tangents);
+                    let first = usize::from(source.position().is_some());
+                    for (slot, attribute) in (first..).zip(primary.attributes()) {
+                        if !replaced.contains(&Some(slot as u32)) {
+                            writer
+                                .attribute(AttributeOutput::Source(attribute), edit)
+                                .map_err(map_build)?;
+                        }
+                    }
+                    if mapping.generated_tangent {
+                        writer
+                            .attribute(AttributeOutput::Tangent, edit)
+                            .map_err(map_build)?;
                     }
                     let bytes = finish(&attributes, capacity).map_err(map_build)?;
                     Ok((AttributeBlockChanges { attributes, names }, bytes))
