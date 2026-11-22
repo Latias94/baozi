@@ -85,7 +85,7 @@ fn failed_shared_header_drops_the_complete_value_before_the_root_refund() {
         execution.run_unit(|| source.0.extend_from_slice(&[11, 17]))?;
         let source = source.1.bind_storage(source.0);
         execution.with_output_storage::<_, RuntimeError>(|storage| {
-            storage
+            let field = storage
                 .build_shared::<_, Infallible, 0>([], 0, |storage| {
                     let ledger = ledger_probe(storage.execution());
                     let bytes = storage.adopt_scratch_vec(source)?;
@@ -97,7 +97,9 @@ fn failed_shared_header_drops_the_complete_value_before_the_root_refund() {
                     };
                     Ok((value, 0))
                 })
-                .map_err(StoreOutputStorageBuildError::into_runtime)
+                .map_err(StoreOutputStorageBuildError::into_runtime);
+            assert!(matches!(field, Err(RuntimeError::AllocationFailed)));
+            Ok(())
         })
     });
     assert!(matches!(result, Err(RuntimeError::AllocationFailed)));
@@ -117,6 +119,11 @@ fn failed_shared_header_drops_the_complete_value_before_the_root_refund() {
         .finish_without_output(Some(9), test_final_progress())
         .unwrap();
     assert!(finished.output.is_none());
+    assert!(matches!(
+        finished.terminal_cause,
+        StoreTerminalCause::Failure(cause)
+            if cause.class() == StorePreparationFailureClass::ProductGraph
+    ));
     assert_eq!(finished.resources.attempted_work(), 1);
     assert_eq!(finished.resources.consumed_work(), 1);
 }
@@ -474,7 +481,7 @@ fn failed_unique_header_drops_the_complete_field_before_the_root_refund() {
     crate::retained::fail_next_final_owner_allocation();
     let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
         execution.with_output_storage::<_, RuntimeError>(|storage| {
-            storage
+            let field = storage
                 .build_unique::<_, Infallible, 0>([], 0, |storage| {
                     let execution = storage.execution();
                     let ledger = ledger_probe(execution);
@@ -486,7 +493,9 @@ fn failed_unique_header_drops_the_complete_field_before_the_root_refund() {
                     })?;
                     Ok((value, 0))
                 })
-                .map_err(StoreOutputStorageBuildError::into_runtime)
+                .map_err(StoreOutputStorageBuildError::into_runtime);
+            assert!(matches!(field, Err(RuntimeError::AllocationFailed)));
+            Ok(())
         })
     });
     assert!(matches!(result, Err(RuntimeError::AllocationFailed)));
@@ -501,6 +510,11 @@ fn failed_unique_header_drops_the_complete_field_before_the_root_refund() {
         .finish_without_output(Some(13), test_final_progress())
         .unwrap();
     assert!(finished.output.is_none());
+    assert!(matches!(
+        finished.terminal_cause,
+        StoreTerminalCause::Failure(cause)
+            if cause.class() == StorePreparationFailureClass::ProductGraph
+    ));
     assert_eq!(finished.resources.attempted_work(), 1);
     assert_eq!(finished.resources.consumed_work(), 1);
 }

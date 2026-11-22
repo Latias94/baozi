@@ -338,7 +338,11 @@ impl<
         let header_bytes =
             SharedOutputStorage::<T>::header_bytes().ok_or(StoreRuntimeError::AccountingOverflow);
         let value = self.build_common(capacities, semantic_bytes, header_bytes, build)?;
-        SharedOutputStorage::try_new(value).map_err(|()| StoreRuntimeError::AllocationFailed.into())
+        SharedOutputStorage::try_new(value).map_err(|()| {
+            self.execution
+                .reject(StoreRuntimeError::AllocationFailed)
+                .into()
+        })
     }
 
     pub fn build_unique<T, R: Copy, const N: usize>(
@@ -350,7 +354,11 @@ impl<
         let header_bytes =
             SharedOutputStorage::<T>::header_bytes().ok_or(StoreRuntimeError::AccountingOverflow);
         let value = self.build_common(capacities, semantic_bytes, header_bytes, build)?;
-        UniqueOutputStorage::try_new(value).map_err(|()| StoreRuntimeError::AllocationFailed.into())
+        UniqueOutputStorage::try_new(value).map_err(|()| {
+            self.execution
+                .reject(StoreRuntimeError::AllocationFailed)
+                .into()
+        })
     }
 
     fn build_common<T, R: Copy, const N: usize>(
