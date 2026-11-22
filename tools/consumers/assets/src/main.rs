@@ -166,7 +166,6 @@ fn run() -> Result<()> {
             "import_peak_live_bytes": metrics.import_peak_live_bytes,
             "max_postprocess_peak_live_bytes": metrics.max_postprocess_peak_live_bytes,
             "changed_operations": metrics.changed_operations,
-            "selected_geometry_reconstructions": metrics.selected_geometry_reconstructions,
         "allocations": allocations,
             "target": "left-handed Y-up centimeters; counter-clockwise fronts",
             "memory_note": "library counters are operation-local; application buffers and process RSS are separate"

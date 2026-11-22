@@ -22,7 +22,6 @@ use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelect
 #[derive(Clone, Copy)]
 pub(super) struct SelectionFacts {
     pub(super) field_effects: GeometryFieldEffects,
-    pub(super) reconstruction_work_items: u64,
     pub(super) reconstructed_primitive_count: u32,
     pub(super) removed_metadata: u32,
 }
@@ -32,7 +31,6 @@ impl SelectionFacts {
         input: &SceneStorage,
         plan: &GeometrySelectionPlan<'_>,
         output: &SelectedSceneChanges,
-        reconstruction_work_items: u64,
     ) -> Option<Self> {
         let source_metadata = input.tables.profile.state.metadata_entries.len();
         let output_metadata = output
@@ -41,7 +39,6 @@ impl SelectionFacts {
             .map_or(source_metadata, |profile| profile.metadata_entries.len());
         Some(Self {
             field_effects: plan.field_effects(),
-            reconstruction_work_items,
             reconstructed_primitive_count: u32::try_from(plan.reconstructed_primitive_count())
                 .ok()?,
             removed_metadata: u32::try_from(source_metadata.checked_sub(output_metadata)?).ok()?,

@@ -129,7 +129,7 @@ fn selected_geometry(importer: &Importer) -> Result<(), Box<dyn std::error::Erro
     let PostProcessOutcome::Geometry(preparation) = report.outcome() else {
         panic!("selected geometry must report its preparation");
     };
-    assert_eq!(preparation.geometry_reconstruction_count(), 1);
+    assert_eq!(preparation.reconstructed_primitive_count(), 2);
     assert_eq!(preparation.selected_target_count(), 2);
     assert_eq!(
         preparation.field_effects(),

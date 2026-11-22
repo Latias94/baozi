@@ -93,17 +93,13 @@ impl Drop for Generated {
     }
 }
 
-fn assert_released(output: &Output, changed: usize, reconstructions: u32) {
+fn assert_released(output: &Output, changed: usize) {
     assert!(output.import_evidence.loss_evidence().is_empty());
     assert_eq!(
         output.metrics.postprocess_work_action_contract,
         Some("typed-scene-preparation-actions/v1")
     );
     assert_eq!(output.metrics.changed_operations, changed);
-    assert_eq!(
-        output.metrics.selected_geometry_reconstructions,
-        reconstructions
-    );
 }
 
 fn assert_grid(asset: &ApplicationAsset, size: usize) {
@@ -278,7 +274,7 @@ fn generated_workflows(grids: &[usize], primitives: &[usize]) -> Result<()> {
                 assert_eq!(count(&case["source_counts"]["quad_faces"]), size * size);
                 assert_eq!(count(&case["expected"]["draw_vertices"]), (size + 1).pow(2));
                 assert_eq!(count(&case["expected"]["draw_indices"]), 6 * size * size);
-                assert_released(&output, 2, 1);
+                assert_released(&output, 2);
                 let asset = output.asset;
                 drop(output.import_evidence);
                 assert_grid(&asset, size);
@@ -288,7 +284,7 @@ fn generated_workflows(grids: &[usize], primitives: &[usize]) -> Result<()> {
                 assert_eq!(count(&case["source_counts"]["unique_position_rows"]), 4);
                 assert_eq!(count(&case["expected"]["draw_vertices"]), 4 * size);
                 assert_eq!(count(&case["expected"]["draw_indices"]), 6 * size);
-                assert_released(&output, 2, 1);
+                assert_released(&output, 2);
                 let asset = output.asset;
                 drop(output.import_evidence);
                 assert_shared_primitives(&asset, size, &image);
@@ -467,7 +463,7 @@ fn cesium_man_binds_keys_influences_and_image_survive_scene_drop() -> Result<()>
         assert_eq!(weights[vertex], floats(&sample["weights"]));
     }
     let output = process_file(&fixtures(), relative, Options::default())?;
-    assert_released(&output, 1, 0);
+    assert_released(&output, 1);
     let asset = output.asset;
     drop(output.import_evidence);
     // Every comparison below uses owned application data, after both Scene and evidence drop.

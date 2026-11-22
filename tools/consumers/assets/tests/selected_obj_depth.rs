@@ -279,7 +279,7 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
             _ => return Err("missing selected preparation report".into()),
         };
         assert_eq!(effects.selected_target_count(), 2);
-        assert_eq!(effects.geometry_reconstruction_count(), 1);
+        assert_eq!(effects.reconstructed_primitive_count(), 2);
         assert_eq!(
             effects.field_effects(),
             GeometryFieldEffects {

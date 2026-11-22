@@ -424,9 +424,6 @@ Consumer summaries separate import, postprocess and buffer extraction time.
 `postprocess_work_actions` sums the coordinate-conversion and triangle-preparation reports,
 with `postprocess_work_action_contract` identifying their bounded vocabulary;
 `changed_operations` counts changed reports from those two calls.
-`selected_geometry_reconstructions` comes from the preparation report's
-`geometry_reconstruction_count()` and records the actual selected transaction count. It is separate
-from the number of selected primitives, emitted draws and coordinate-conversion changes.
 Library ledgers cover their actual operation scopes; application-owned indexed
 buffers use application allocation accounting. Direct source origins identify
 declarations and do not claim exhaustive contributor tracing.

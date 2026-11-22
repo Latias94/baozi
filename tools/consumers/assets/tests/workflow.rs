@@ -655,7 +655,6 @@ fn polygon_selection_uses_one_geometry_publication_before_space_conversion() -> 
             .all(|d| d.vertices.len() == 4 && d.indices.len() == 6)
     );
     assert_eq!(output.metrics.changed_operations, 2);
-    assert_eq!(output.metrics.selected_geometry_reconstructions, 1);
     assert_eq!(
         output.asset.bounds(),
         Some([[-100.0, 0.0, 0.0], [0.0, 100.0, 100.0]])

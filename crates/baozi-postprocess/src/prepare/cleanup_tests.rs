@@ -415,7 +415,7 @@ fn changed_selection_preserves_generated_backing_and_drops_temporary_scratch_bef
     assert!(report.matches_scene(&scene));
     assert_eq!(report.input_generation(), input_target.generation());
     let evidence = crate::test_fixtures::geometry(&report);
-    assert_eq!(evidence.geometry_reconstruction_count(), 1);
+    assert_eq!(evidence.reconstructed_primitive_count(), 1);
     assert_eq!(evidence.selected_target_count(), 1);
     assert_eq!(
         evidence.field_effects(),

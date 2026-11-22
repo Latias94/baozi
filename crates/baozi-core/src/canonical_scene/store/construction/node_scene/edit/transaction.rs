@@ -343,16 +343,13 @@ where
     if pending.geometry.reconstructed_primitive_count() == 0 {
         return Ok(None);
     }
-    let before_retention = execution.consumed_work()?;
     execution
         .with_output_storage(|storage| {
             let changes = super::graph::construct_selected_edit(storage, &mut pending)?;
-            let reconstruction_work_items = storage.execution().consumed_work()? - before_retention;
             let facts = evidence::SelectionFacts::from_changes(
                 input.as_node_scene(),
                 &pending.geometry,
                 &changes,
-                reconstruction_work_items,
             )
             .ok_or_else(SceneEditRejection::construction_invariant)?;
             let remaps = evidence::build_selection_remaps(storage, &mut pending.geometry)?;

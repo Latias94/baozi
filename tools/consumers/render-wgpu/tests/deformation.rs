@@ -439,8 +439,8 @@ fn load_missing_normal_morph_fixture(unlit: bool) -> Result<Output> {
     };
     let loaded = process(&io, path.clone(), options)?;
     assert_eq!(
-        loaded.metrics.selected_geometry_reconstructions,
-        file.metrics.selected_geometry_reconstructions
+        loaded.metrics.changed_operations,
+        file.metrics.changed_operations
     );
     assert_eq!(loaded.asset.draws().len(), file.asset.draws().len());
     for (memory, file) in loaded.asset.draws().iter().zip(file.asset.draws()) {
@@ -462,7 +462,6 @@ fn load_missing_normal_morph_fixture(unlit: bool) -> Result<Output> {
 #[test]
 fn render_load_keeps_unlit_position_morph_and_completes_lit_strip() -> Result<()> {
     let loaded = load_missing_normal_morph_fixture(true)?;
-    assert_eq!(loaded.metrics.selected_geometry_reconstructions, 1);
     let asset = loaded.asset;
     drop(loaded.import_evidence);
     let [unlit, lit] = asset.draws() else {

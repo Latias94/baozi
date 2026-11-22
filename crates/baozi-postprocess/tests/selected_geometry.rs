@@ -789,7 +789,6 @@ fn one_changed_triangle_after_4095_points_fits_the_fixed_storage_budget() {
     let effects = common::geometry(&report);
     assert_eq!(effects.selected_target_count(), 4096);
     assert_eq!(effects.reconstructed_primitive_count(), 1);
-    assert_eq!(effects.geometry_reconstruction_count(), 1);
     assert_eq!(effects.remaps().len(), 0);
     assert_eq!(
         effects.field_effects(),
@@ -1482,7 +1481,7 @@ fn mixed_selection_retains_only_lowered_remaps_and_resolves_unchanged_siblings()
     ));
     let effects = common::geometry(&report);
     assert_eq!(effects.selected_target_count(), ids.len());
-    assert_eq!(effects.geometry_reconstruction_count(), 1);
+    assert_eq!(effects.reconstructed_primitive_count(), 1);
     assert_eq!(effects.field_effects(), GeometryFieldEffects::default());
     let after = field_bits(&scene);
     for (index, &id) in ids.iter().enumerate() {
@@ -1571,9 +1570,11 @@ fn scene_selection_matches_explicit_surfaces_and_retains_mixed_f64_targets() {
         let explicit_effects = common::geometry(&explicit_report);
         assert_eq!(effects.selected_target_count(), ids.len());
         assert_eq!(explicit_effects.selected_target_count(), 2);
-        assert_eq!(effects.geometry_reconstruction_count(), 1);
         let writes_normals = options.normals.is_some();
         let writes_tangents = matches!(options.tangents, TangentPolicy::Generate(_));
+        let changed = 1 + usize::from(writes_normals || writes_tangents);
+        assert_eq!(effects.reconstructed_primitive_count(), changed);
+        assert_eq!(explicit_effects.reconstructed_primitive_count(), changed);
         let expected_fields = GeometryFieldEffects {
             normal_writes: 2 * usize::from(writes_normals),
             tangent_writes: 2 * usize::from(writes_tangents),
@@ -1996,7 +1997,6 @@ fn cross_mesh_subsets_preserve_remap_order_and_unchanged_primitives() {
         }
         let effects = common::geometry(&report);
         assert_eq!(effects.selected_target_count(), selected_indices.len());
-        assert_eq!(effects.geometry_reconstruction_count(), 1);
         assert_eq!(effects.reconstructed_primitive_count(), 2);
         assert_eq!(effects.field_effects(), GeometryFieldEffects::default());
         for index in selected_indices {
@@ -2149,7 +2149,7 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
         [1, 2, 0, 2, 3, 0]
     );
     let preparation = common::geometry(&lowered);
-    assert_eq!(preparation.geometry_reconstruction_count(), 1);
+    assert_eq!(preparation.reconstructed_primitive_count(), 1);
 }
 
 #[test]
@@ -2253,7 +2253,6 @@ fn single_target_reconstruction_keeps_work_and_storage_independent_of_other_prim
             let resources = (
                 report.resources().consumed_work_actions(),
                 report.resources().peak_live_bytes(),
-                evidence.reconstruction_work_items(),
             );
             if let Some(expected) = baseline {
                 assert_eq!(resources, expected, "count={count}, selected={selected}");
@@ -2333,7 +2332,6 @@ fn fixed_primitive_reconstruction_is_linear_at_32_128_512_and_publishes_once() {
             prepare_triangles(&mut scene, &ids, recipe(), PostProcessControl::default()).unwrap();
         let proof = common::geometry(&report);
         assert_eq!(proof.selected_target_count(), count);
-        assert_eq!(proof.geometry_reconstruction_count(), 1);
         assert_eq!(proof.reconstructed_primitive_count(), count);
         assert_ne!(scene.generation(), generation);
         for input in ids {
@@ -2341,14 +2339,14 @@ fn fixed_primitive_reconstruction_is_linear_at_32_128_512_and_publishes_once() {
             assert_eq!(input.generation(), generation);
             assert_eq!(output.generation(), scene.generation());
         }
-        if let Some((old_work, old_reconstruction)) = previous {
-            assert!(report.resources().consumed_work_actions() <= old_work * 6);
-            assert!(proof.reconstruction_work_items() <= old_reconstruction * 4 + 32);
+        let work = report.resources().consumed_work_actions();
+        if let Some(old_work) = previous {
+            assert!(
+                work <= old_work * 4 + 32,
+                "{count} primitives: {work} actions"
+            );
         }
-        previous = Some((
-            report.resources().consumed_work_actions(),
-            proof.reconstruction_work_items(),
-        ));
+        previous = Some(work);
     }
 }
 
@@ -2623,7 +2621,7 @@ fn single_normal_call_reports_generated_tangent_and_tangent_only_replacement_tru
     )
     .unwrap();
     let normal_geometry = common::geometry(&normal_report);
-    assert_eq!(normal_geometry.geometry_reconstruction_count(), 1);
+    assert_eq!(normal_geometry.reconstructed_primitive_count(), 1);
     assert_eq!(normal_geometry.remaps().len(), 0);
     assert_eq!(
         normal_geometry.field_effects(),

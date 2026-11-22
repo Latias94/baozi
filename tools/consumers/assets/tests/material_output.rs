@@ -826,7 +826,6 @@ fn source_format_keeps_real_uv1_normal_map_fields_without_inventing_mikk_tangent
             let io = memory_io(&document, &payload)?;
             process(&io, AssetPath::new("appearance.gltf")?, Options::default())?
         };
-        assert_eq!(output.metrics.selected_geometry_reconstructions, 0);
         let asset = output.asset;
         drop(output.import_evidence);
         let binding = asset.materials[0]

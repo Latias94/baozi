@@ -64,7 +64,7 @@ fn selected_edit_preserves_implicit_assignment_without_inventing_a_source() {
     let PostProcessOutcome::Geometry(preparation) = report.outcome() else {
         panic!("selected geometry must report its preparation");
     };
-    assert_eq!(preparation.geometry_reconstruction_count(), 1);
+    assert_eq!(preparation.reconstructed_primitive_count(), targets.len());
     assert!(matches!(
         scene.material(input_material),
         Err(SceneLookupError::GenerationMismatch { .. })

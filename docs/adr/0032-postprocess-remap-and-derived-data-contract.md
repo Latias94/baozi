@@ -305,9 +305,9 @@ preserves the caller's original Scene. Single-target triangulation, Normal and T
 delegate to this engine; the previous production reconstruction implementations are deleted.
 
 `reconstructed_primitive_count()` counts the primitive owners actually rebuilt. A single target
-does not include unrelated source primitives in that fact. The reconstruction count describes
-the one published preparation, while its work observation includes actual selected-row inspection,
-changed-owner records and reversible preterminal swaps for a selected batch.
+reports only the owners rebuilt by that edit. The enclosing outcome identifies a changed
+preparation. Operation-wide resource evidence records completed work across discovery, creation
+of changed owners, and reversible preterminal swaps.
 
 The primitive table owns its rows directly. Each row owns attribute descriptions and names
 above independently retained complete attribute and topology payloads. Selected leaves untouched

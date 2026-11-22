@@ -21,8 +21,8 @@ use baozi::{
     ResourceLimitsOverlay, TargetSpace,
     postprocess::{
         LengthRounding, NormalOrientation, PostProcessBudgets, PostProcessControl,
-        PostProcessOutcome, PostProcessReport, SpaceConversionOptions, TrianglePreparationOptions,
-        convert_scene_space, prepare_scene_triangles, prepare_triangles,
+        PostProcessReport, SpaceConversionOptions, TrianglePreparationOptions, convert_scene_space,
+        prepare_scene_triangles, prepare_triangles,
     },
 };
 use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
@@ -71,7 +71,6 @@ pub struct Metrics {
     /// Maximum operation-local peak, not a sum or an aggregate physical-memory peak.
     pub max_postprocess_peak_live_bytes: u64,
     pub changed_operations: usize,
-    pub selected_geometry_reconstructions: u32,
 }
 
 #[derive(Debug)]
@@ -156,12 +155,6 @@ pub fn process(io: &dyn AssetIo, source: AssetPath, options: Options) -> Result<
     };
     if let Some(report) = preparation_report {
         record(&mut metrics, &report);
-        metrics.selected_geometry_reconstructions = match report.outcome() {
-            PostProcessOutcome::Geometry(preparation) => {
-                preparation.geometry_reconstruction_count()
-            }
-            PostProcessOutcome::Unchanged | PostProcessOutcome::SpaceConversion(_) => 0,
-        };
     }
     let report = convert_scene_space(
         &mut scene,

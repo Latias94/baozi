@@ -259,7 +259,6 @@ fn seven_modes_survive_real_preparation_and_owned_deformation_tuples() -> Result
             ..Options::default()
         },
     )?;
-    assert_eq!(output.metrics.selected_geometry_reconstructions, 1);
     assert_eq!(output.metrics.changed_operations, 1);
     assert!(output.import_evidence.loss_evidence().is_empty());
     let asset = output.asset;
@@ -420,7 +419,6 @@ fn two_point_loops_survive_real_preparation_without_a_surface() -> Result<()> {
             ..Options::default()
         },
     )?;
-    assert_eq!(output.metrics.selected_geometry_reconstructions, 0);
     assert_eq!(output.metrics.changed_operations, 0);
     let asset = output.asset;
     drop(io);

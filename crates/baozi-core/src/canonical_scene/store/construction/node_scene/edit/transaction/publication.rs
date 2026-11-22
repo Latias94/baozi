@@ -294,15 +294,6 @@ impl SceneGeometrySelectionEvidence {
     pub const fn output_generation(&self) -> SceneGenerationId {
         self.output_generation
     }
-    /// Completed work on the original executor for geometry and Profile materialization,
-    /// including metadata planning after generated fields move into geometry storage.
-    /// Selection planning, remap construction and row swaps are excluded.
-    pub const fn reconstruction_work_items(&self) -> u64 {
-        self.facts.reconstruction_work_items
-    }
-    pub const fn geometry_reconstruction_count(&self) -> u32 {
-        1
-    }
     pub const fn reconstructed_primitive_count(&self) -> u32 {
         self.facts.reconstructed_primitive_count
     }

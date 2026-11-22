@@ -612,7 +612,7 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
             PostProcessOutcome::Geometry(preparation) => preparation,
             _ => return Err("missing selected preparation".into()),
         };
-        assert_eq!(preparation.geometry_reconstruction_count(), 1);
+        assert_eq!(preparation.reconstructed_primitive_count(), 1);
         assert_eq!(preparation.selected_target_count(), 1);
         assert_eq!(preparation.field_effects(), GeometryFieldEffects::default());
         assert_eq!(preparation.remaps().len(), 1);
@@ -1262,7 +1262,6 @@ fn default_source_completion_keeps_the_folded_edge_flat_after_owner_destruction(
         output.import_evidence.format().id(),
         &baozi::FormatId::new("org.baozi.gltf")?
     );
-    assert_eq!(output.metrics.selected_geometry_reconstructions, 1);
     assert_eq!(output.metrics.changed_operations, 2);
     assert!(output.metrics.postprocess_work_actions > 0);
     assert_eq!(
@@ -1371,7 +1370,6 @@ fn authored_nongeometric_normals_are_preserved_with_their_bits() -> Result<()> {
             ..Options::default()
         },
     )?;
-    assert_eq!(output.metrics.selected_geometry_reconstructions, 0);
     assert_eq!(output.metrics.changed_operations, 0);
     for vertex in &output.asset.draws()[0].vertices {
         assert_eq!(
@@ -1560,7 +1558,6 @@ fn implicit_flat_tangent_precedes_morph_and_explicit_removal_is_supported() -> R
             tangents: TangentPolicy::Remove,
         },
     )?;
-    assert_eq!(output.metrics.selected_geometry_reconstructions, 1);
     assert!(
         output.asset.draws()[0]
             .vertices

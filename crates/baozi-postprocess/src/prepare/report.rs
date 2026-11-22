@@ -16,15 +16,7 @@ impl GeometryPreparationReport {
             selected_count,
         }
     }
-    /// Completed changed-geometry and Profile materialization work on the original executor,
-    /// including metadata planning after generated fields move into geometry storage.
-    /// Initial selection planning and detached report construction are excluded.
-    pub fn reconstruction_work_items(&self) -> u64 {
-        self.evidence.reconstruction_work_items()
-    }
-    pub fn geometry_reconstruction_count(&self) -> u32 {
-        self.evidence.geometry_reconstruction_count()
-    }
+    /// Primitives whose stored fields or topology changed in this preparation.
     pub fn reconstructed_primitive_count(&self) -> usize {
         self.evidence.reconstructed_primitive_count() as usize
     }

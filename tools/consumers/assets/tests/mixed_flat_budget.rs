@@ -123,7 +123,6 @@ fn public_gltf_flat_workflow_keeps_4095_point_draws_within_the_review_storage_bu
             "max_postprocess_peak_live_bytes": output.metrics.max_postprocess_peak_live_bytes,
             "peak_scope": "maximum of completed postprocess invocation peaks",
             "postprocess_work_actions": output.metrics.postprocess_work_actions,
-            "selected_geometry_reconstructions": output.metrics.selected_geometry_reconstructions,
             "changed_operations": output.metrics.changed_operations,
             "draws": asset.draws().len(),
             "draw_vertices": asset.vertex_count(),
@@ -138,7 +137,6 @@ fn public_gltf_flat_workflow_keeps_4095_point_draws_within_the_review_storage_bu
         "org.baozi.gltf"
     );
     assert!(output.import_evidence.loss_evidence().is_empty());
-    assert_eq!(output.metrics.selected_geometry_reconstructions, 1);
     assert_eq!(output.metrics.changed_operations, 2);
     assert_eq!(
         output.metrics.postprocess_work_action_contract,
