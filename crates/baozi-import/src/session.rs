@@ -396,13 +396,16 @@ impl<'a, 'session> ImportSession<'a, 'session> {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("baozi.parse").entered();
 
-        self.poll_boundary()?;
-        let effective_limits = self.request.limits().effective_for_selected_format(
+        let requested_limits = self.request.limits();
+        let effective_limits = requested_limits.effective_for_selected_format(
             entry.descriptor().text_profile(),
             primary.backend_hard_limit(),
         );
+        // Entering this root loan polls before tightening the selected format's limits.
         self.store
-            .with_root_execution(|exec| tighten_selected_format_limits(exec, &effective_limits))
+            .with_root_execution(|exec| {
+                tighten_selected_format_limits(exec, requested_limits, &effective_limits)
+            })
             .map_err(|cause| Self::scope_cause(cause.into_scope_abort_cause()))?;
         let invocation = self.request.invocation_for(entry).ok_or_else(|| {
             Self::scope_cause(ScopeAbortCause::DescriptorContract {

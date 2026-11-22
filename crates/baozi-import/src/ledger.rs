@@ -338,24 +338,30 @@ impl ImportResourceUsage {
 
 pub(crate) fn tighten_selected_format_limits(
     exec: &mut crate::store::ImportRootExecution<'_, '_>,
-    limits: &ResourceLimits,
+    requested: &ResourceLimits,
+    effective: &ResourceLimits,
 ) -> Result<(), ImportStoreHostError> {
-    // Selection follows acquisition. The format's raw cap bounds the verified payload;
-    // original request admission still owns any unused precharged read credit.
-    exec.tighten_dimension_policy(
-        ImportDimension::PrimaryBytes,
-        DimensionPolicy::reservable_bytes(
-            u64::MAX,
-            limits.max_primary_asset_bytes,
-            limits.max_live_bytes,
-        ),
-    )?;
+    // The selected raw cap applies to acquired payload. Acquisition keeps its original
+    // attempted read and live capacity allowances.
+    if effective.max_primary_asset_bytes < requested.max_primary_asset_bytes {
+        exec.tighten_dimension_policy(
+            ImportDimension::PrimaryBytes,
+            DimensionPolicy::reservable_bytes(
+                u64::MAX,
+                effective.max_primary_asset_bytes,
+                effective.max_live_bytes,
+            ),
+        )?;
+    }
     for dimension in [
         ImportDimension::DecodedTextBytes,
         ImportDimension::LineIndexBytes,
         ImportDimension::CanonicalStringBytes,
     ] {
-        exec.tighten_dimension_policy(dimension, dimension.policy(limits))?;
+        let bound = dimension.policy(effective);
+        if bound != dimension.policy(requested) {
+            exec.tighten_dimension_policy(dimension, bound)?;
+        }
     }
     Ok(())
 }
