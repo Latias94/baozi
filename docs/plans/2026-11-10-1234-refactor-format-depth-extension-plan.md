@@ -22,6 +22,16 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 22 November
 
+`f8d46ad8` writes metadata descriptors with their retained Profile values and
+shares callback-independent output work admission. Both original 110-path
+rounds pass every model and precision check. The rounds reach 1.2× on 81
+and 80 paths, and 3× on 108 paths each. Only OBJ1 Prepare in file and memory
+mode exceeds 3× in both rounds. All five whole-process RSS cases pass at
+0.463–1.592×. The exact source passes 3,114 workspace tests, and ten actual
+archives match 615 Rust members and run twelve offline configurations.
+U9 remains open on the two Prepare paths.
+[Absolute times, RSS and native attribution](../reviews/2026-11-22-direct-profile-and-output-admission.md)
+
 `038f1079` incorporates the authored node forest, lexical output work loans,
 and dependency seeds created on first use. Both original 110-path rounds pass
 all model and precision checks. Each reaches 1.2× on 80 paths. The 3× limit
