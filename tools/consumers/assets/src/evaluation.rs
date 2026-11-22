@@ -870,18 +870,20 @@ fn sample_curve(
         finite([interval, u], "key interval arithmetic")?;
         let b = upper * width;
         if interpolation == AnimationInterpolation::Linear {
+            // Compute the smaller weight from its time difference before it loses precision.
+            let weights = if u <= 0.5 {
+                [1.0 - u, u]
+            } else {
+                let lower_weight = (times[upper] - time) / interval;
+                [lower_weight, 1.0 - lower_weight]
+            };
             if rotation {
                 budget.work(1)?;
                 let first = std::array::from_fn(|lane| values[a + lane]);
                 let second = std::array::from_fn(|lane| values[b + lane]);
-                output.copy_from_slice(&slerp(first, second, u, index)?);
+                output.copy_from_slice(&slerp(first, second, weights, index)?);
             } else {
-                let (lower_weight, upper_weight) = if u <= 0.5 {
-                    (1.0 - u, u)
-                } else {
-                    let lower_weight = (times[upper] - time) / interval;
-                    (lower_weight, 1.0 - lower_weight)
-                };
+                let [lower_weight, upper_weight] = weights;
                 for (lane, out) in output.iter_mut().enumerate() {
                     budget.work(1)?;
                     *out = lower_weight * f64::from(values[a + lane])
@@ -961,7 +963,12 @@ fn two_sum(a: f64, b: f64) -> (f64, f64) {
     (sum, residual)
 }
 
-fn slerp(first: [f32; 4], second: [f32; 4], u: f64, channel: usize) -> Result<[f64; 4]> {
+fn slerp(
+    first: [f32; 4],
+    second: [f32; 4],
+    [lower_weight, upper_weight]: [f64; 2],
+    channel: usize,
+) -> Result<[f64; 4]> {
     let first = first.map(f64::from);
     let second = second.map(f64::from);
     // The F32 inputs have been validated finite. Their squares and norms fit in F64.
@@ -981,12 +988,12 @@ fn slerp(first: [f32; 4], second: [f32; 4], u: f64, channel: usize) -> Result<[f
     let second = second.map(|value| value / signed_norm);
     // The caller normalizes the interpolated quaternion before composing its matrix.
     Ok(if cosine == 1.0 {
-        std::array::from_fn(|lane| (1.0 - u) * first[lane] + u * second[lane])
+        std::array::from_fn(|lane| lower_weight * first[lane] + upper_weight * second[lane])
     } else {
         let angle = cosine.acos();
         let denominator = angle.sin();
-        let a = ((1.0 - u) * angle).sin() / denominator;
-        let b = (u * angle).sin() / denominator;
+        let a = (lower_weight * angle).sin() / denominator;
+        let b = (upper_weight * angle).sin() / denominator;
         std::array::from_fn(|lane| a * first[lane] + b * second[lane])
     })
 }

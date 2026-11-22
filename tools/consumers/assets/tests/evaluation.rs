@@ -383,6 +383,36 @@ fn linear_translation_preserves_the_residual_near_the_last_key() -> Result<()> {
 }
 
 #[test]
+fn linear_rotation_preserves_the_residual_near_the_last_key() -> Result<()> {
+    let mut asset = asset();
+    let radius = 2.0_f32.powi(53);
+    asset.nodes[0].transform = translation(radius);
+    asset.nodes[0].children.push(1);
+    asset.nodes.push(node(0.0));
+    asset.instances[0].node = 1;
+    edit_draw(&mut asset, |draw| {
+        draw.vertices[0].position = [f64::from(radius), 0.0, 0.0];
+    });
+    let time = 1.0_f64.next_down();
+    for first_time in [0.0, 3.0 * 2.0_f64.powi(-54)] {
+        set_channels(
+            &mut asset,
+            vec![first_time, 1.0],
+            [channel(
+                ChannelTarget::Rotation(1),
+                Interpolation::Linear,
+                &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+            )],
+        )?;
+        let remaining_angle = std::f64::consts::PI * (1.0 - time) / (1.0 - first_time);
+        let expected = f64::from(radius) * remaining_angle.sin();
+        near(at(&asset, time)?.draws[0].world_positions[0][1], expected);
+        assert_eq!(at(&asset, 1.0)?.draws[0].world_positions[0], [0.0; 3]);
+    }
+    Ok(())
+}
+
+#[test]
 fn constant_cubic_translation_keeps_world_positions_stationary() -> Result<()> {
     let mut asset = asset();
     let offset = 2.0_f32.powi(53);
