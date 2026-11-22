@@ -114,7 +114,7 @@ fn text_copy_preserves_utf8_across_the_chunk_boundary_and_charges_bytes() {
 }
 
 #[test]
-fn metadata_payloads_follow_producer_order_and_descriptors_only_compute_ranges() {
+fn metadata_payloads_follow_producer_order_and_descriptors_use_written_ranges() {
     let key_a = NamespacedName::new("test:a").unwrap();
     let key_b = NamespacedName::new("test:b").unwrap();
     let entries = [
@@ -152,9 +152,9 @@ fn metadata_payloads_follow_producer_order_and_descriptors_only_compute_ranges()
         &mut Measure,
     )
     .unwrap();
-    let plan = construction.metadata_plan();
+    let plan = construction.metadata_plan().unwrap();
     let mut control = Control::default();
-    let (payloads, _) = plan.build(&construction, &mut control).unwrap();
+    let ((payloads, descriptors), _) = construction.build_metadata(&[], &mut control).unwrap();
     assert_eq!(
         payloads
             .f64s
@@ -165,36 +165,16 @@ fn metadata_payloads_follow_producer_order_and_descriptors_only_compute_ranges()
     );
     assert_eq!(payloads.u64s, [u64::MAX]);
     assert_eq!(control.strings, plan.text_bytes() as u64);
-    let mut cursor = MetadataDescriptorCursor::default();
-    let first = cursor
-        .entry(
-            CanonicalMetadataOwner::Entity(CanonicalProfileOwner::SyntheticRoot),
-            key_a.as_str(),
-            entries[0].value(),
-        )
-        .unwrap();
-    let second = cursor
-        .entry(
-            CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Scene),
-            key_a.as_str(),
-            entries[1].value(),
-        )
-        .unwrap();
-    let third = cursor
-        .entry(
-            CanonicalMetadataOwner::Entity(CanonicalProfileOwner::SyntheticRoot),
-            key_b.as_str(),
-            entries[2].value(),
-        )
-        .unwrap();
-    assert!(cursor.matches(&payloads));
-    let StoredMetadataValue::F64(first) = first.value else {
+    let [scene_a, root_a, root_b] = descriptors.as_slice() else {
+        panic!("expected three retained descriptors")
+    };
+    let StoredMetadataValue::F64(first) = root_a.value else {
         panic!("f64 tag changed")
     };
-    let StoredMetadataValue::F64(second) = second.value else {
+    let StoredMetadataValue::F64(second) = scene_a.value else {
         panic!("f64 tag changed")
     };
-    let StoredMetadataValue::U64(third) = third.value else {
+    let StoredMetadataValue::U64(third) = root_b.value else {
         panic!("u64 tag changed")
     };
     assert_eq!(first.start(), 0);
@@ -229,26 +209,25 @@ fn finite_metadata_checks_complete_the_attempt_and_denial_preserves_the_control_
         &mut Measure,
     )
     .unwrap();
-    let plan = construction.metadata_plan();
     let mut control = Control::default();
     assert!(matches!(
-        plan.build(&construction, &mut control),
+        construction.build_metadata(&[], &mut control),
         Err(ProfileStorageBuildError::Semantic(
             ProfileAuthoringSemanticError::MetadataNonFinite { entry: 0 }
         ))
     ));
-    assert_eq!(control.completed, 1 + 6 + 2);
+    assert_eq!(control.completed, 6 + 2);
     let mut control = Control {
-        deny_before: Some(1 + 6 + 1),
+        deny_before: Some(6 + 1),
         ..Control::default()
     };
     assert!(matches!(
-        plan.build(&construction, &mut control),
+        construction.build_metadata(&[], &mut control),
         Err(ProfileStorageBuildError::Storage(
-            TypedStorageBuildError::Control(8)
+            TypedStorageBuildError::Control(7)
         ))
     ));
-    assert_eq!(control.completed, 8);
+    assert_eq!(control.completed, 7);
 }
 
 #[test]

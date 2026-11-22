@@ -1,4 +1,4 @@
-//! Source-bound descriptor measurement for the three actual retained profile owners.
+//! Source-bound measurement of retained source and metadata backing.
 
 use baozi_operation::StorePlanError;
 
@@ -9,16 +9,15 @@ use crate::canonical_scene::store::production::{
 use crate::extension::{ExtensionArrayRef, ExtensionValueRef};
 use crate::provenance::SourceObjectLocator;
 
-use super::build::{MetadataStoragePlan, ProfileStatePlan, SourceStoragePlan};
+use super::build::{MetadataStoragePlan, SourceStoragePlan};
 use super::*;
 
 #[derive(Debug)]
 pub(in crate::canonical_scene::store) struct ProfileConstruction<'input, 'nodes> {
     pub(super) input: ProfileAuthoringBatch<'input>,
     pub(super) owners: ProfileOwnerCatalog<'nodes>,
-    pub(super) sources: SourceStoragePlan,
-    pub(super) metadata: MetadataStoragePlan,
-    pub(super) state: ProfileStatePlan,
+    sources: SourceStoragePlan,
+    metadata: Option<MetadataStoragePlan>,
 }
 
 impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
@@ -135,9 +134,12 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
         cells = add(cells, sum(pools)?)?;
         let entities = sum([rows[0], rows[1]])?;
         let relations = sum([rows[1], origins, entries])?;
-        let source_plan = SourceStoragePlan::new(rows).map_err(plan_error)?;
-        let metadata_plan = MetadataStoragePlan::new(pools).map_err(plan_error)?;
-        let state = ProfileStatePlan::for_output(origins, entries).map_err(plan_error)?;
+        let sources = SourceStoragePlan::new(rows, origins).map_err(plan_error)?;
+        let metadata = if entries == 0 {
+            None
+        } else {
+            Some(MetadataStoragePlan::new(pools, entries).map_err(plan_error)?)
+        };
         for (limit, actual, maximum) in [
             (
                 ProfileAuthoringLimit::Entities,
@@ -157,20 +159,18 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
         Ok(Self {
             input,
             owners,
-            sources: source_plan,
-            metadata: metadata_plan,
-            state,
+            sources,
+            metadata,
         })
     }
 
-    pub(in crate::canonical_scene::store) const fn source_plan(&self) -> SourceStoragePlan {
-        self.sources
+    pub(in crate::canonical_scene::store) const fn source_plan(&self) -> &SourceStoragePlan {
+        &self.sources
     }
-    pub(in crate::canonical_scene::store) const fn metadata_plan(&self) -> MetadataStoragePlan {
-        self.metadata
-    }
-    pub(in crate::canonical_scene::store) const fn state_plan(&self) -> ProfileStatePlan {
-        self.state
+    pub(in crate::canonical_scene::store) const fn metadata_plan(
+        &self,
+    ) -> Option<&MetadataStoragePlan> {
+        self.metadata.as_ref()
     }
 }
 

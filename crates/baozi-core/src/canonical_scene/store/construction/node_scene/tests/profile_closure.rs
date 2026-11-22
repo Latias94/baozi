@@ -473,7 +473,7 @@ fn interleaved_entity_and_source_metadata_keep_independent_ordered_buckets_and_v
                 if actual == owner.map_or(CanonicalMetadataOwner::SourceObject(0), |_| CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Scene)))
             );
         }
-        let duplicate = [entries[2], entries[0], entries[2]];
+        let duplicate = [entries[1], entries[2], entries[0], entries[2], entries[3]];
         assert!(matches!(
             rejection(
                 input.with_metadata(MetadataAuthoringBatch::new(&duplicate)),
@@ -481,8 +481,8 @@ fn interleaved_entity_and_source_metadata_keep_independent_ordered_buckets_and_v
                 SceneValidationLimits::default()
             ),
             ProfileAuthoringSemanticError::DuplicateMetadataKey {
-                first: 0,
-                duplicate: 2
+                first: 1,
+                duplicate: 3
             }
         ));
     });
@@ -992,7 +992,15 @@ fn actual_retention_work_accepts_exact_cost_and_stops_at_the_next_unaffordable_a
 fn missing_origins_are_valid_and_local_nodes_keep_their_actual_direct_sources() {
     with_retained(ProfileAuthoringBatch::empty(), 2, |profile| {
         assert!(profile.state.source_origins.is_empty());
-        assert!(profile.state.metadata_entries.is_empty());
+        let metadata = &profile.metadata;
+        assert_eq!(profile.state.metadata_entries.capacity(), 0);
+        assert_eq!(metadata.text.capacity(), 0);
+        assert_eq!(metadata.bytes.capacity(), 0);
+        assert_eq!(metadata.bools.capacity(), 0);
+        assert_eq!(metadata.i64s.capacity(), 0);
+        assert_eq!(metadata.u64s.capacity(), 0);
+        assert_eq!(metadata.f64s.capacity(), 0);
+        assert_eq!(metadata.f32s.capacity(), 0);
     });
     with_source_inventory(|input| {
         let origins = [

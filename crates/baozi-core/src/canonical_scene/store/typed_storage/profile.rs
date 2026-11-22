@@ -96,6 +96,20 @@ pub(in crate::canonical_scene::store) struct MetadataPayloads {
     pub(in crate::canonical_scene::store) f32s: Vec<f32>,
 }
 
+impl MetadataPayloads {
+    pub(in crate::canonical_scene::store) const fn empty() -> Self {
+        Self {
+            text: String::new(),
+            bytes: Vec::new(),
+            bools: Vec::new(),
+            i64s: Vec::new(),
+            u64s: Vec::new(),
+            f64s: Vec::new(),
+            f32s: Vec::new(),
+        }
+    }
+}
+
 /// Each variant fixes its scalar pool and its fixed arity or array element shape.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) enum StoredMetadataValue {

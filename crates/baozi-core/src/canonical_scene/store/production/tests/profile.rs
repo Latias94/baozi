@@ -293,11 +293,13 @@ fn measurement_is_allocation_free_and_payload_cardinality_does_not_walk_values()
             large_control.completed, small_control.completed,
             "descriptor measurement must not visit each dense scalar"
         );
+        let small = small.metadata_plan().unwrap().capacities();
+        let large = large.metadata_plan().unwrap().capacities();
         assert_eq!(
-            large.metadata_plan().capacities()[6].desired_capacity()
-                - small.metadata_plan().capacities()[6].desired_capacity(),
+            large[6].desired_capacity() - small[6].desired_capacity(),
             1023 * 3
         );
+        assert_eq!(large[7].desired_capacity(), 1);
     });
 }
 
@@ -433,9 +435,10 @@ fn sparse_profile_does_not_allocate_for_unannotated_owner_domains() {
     assert_eq!(allocation.count_total, 0);
     let plan = result.unwrap();
     assert!(
-        plan.state_plan()
+        plan.source_plan()
             .capacities()
             .iter()
             .all(|plan| plan.desired_capacity() == 0)
     );
+    assert!(plan.metadata_plan().is_none());
 }

@@ -1,11 +1,12 @@
-//! Build source payloads and sparse descriptors inside the pending output.
+//! Retain the source closure and metadata inside the pending output.
 
 use std::fmt::Debug;
 
 use crate::canonical_scene::store::typed_storage::profile::build::ProfileStorageBuildError;
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
 use crate::canonical_scene::store::typed_storage::profile::{
-    ProfileAuthoringFailure, ProfileAuthoringSemanticError, ProfileStorage,
+    MetadataPayloads, ProfileAuthoringFailure, ProfileAuthoringSemanticError, ProfileState,
+    ProfileStorage,
 };
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputStorage, StoreOutputStorageBuildError,
@@ -25,40 +26,34 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let source_plan = construction.source_plan();
-    let metadata_plan = construction.metadata_plan();
-    let state_plan = construction.state_plan();
-    let sources = storage
+    let (sources, source_origins) = storage
         .build_inline(
             source_plan.capacities(),
             source_plan.text_bytes() as u64,
             |storage| {
-                source_plan
-                    .build(&construction, storage.execution())
+                construction
+                    .build_sources(storage.execution())
                     .map_err(map_profile_build)
             },
         )
         .map_err(map_rejection)?;
-    let metadata = storage
-        .build_inline(
-            metadata_plan.capacities(),
-            metadata_plan.text_bytes() as u64,
-            |storage| {
-                metadata_plan
-                    .build(&construction, storage.execution())
+    let (metadata, metadata_entries) = if let Some(plan) = construction.metadata_plan() {
+        storage
+            .build_inline(plan.capacities(), plan.text_bytes() as u64, |storage| {
+                construction
+                    .build_metadata(&sources.sources, storage.execution())
                     .map_err(map_profile_build)
-            },
-        )
-        .map_err(map_rejection)?;
-    let state = storage
-        .build_inline(state_plan.capacities(), 0, |storage| {
-            state_plan
-                .build_fresh(&construction, &metadata, storage.execution())
-                .map_err(map_profile_build)
-        })
-        .map_err(map_rejection)?;
+            })
+            .map_err(map_rejection)?
+    } else {
+        (MetadataPayloads::empty(), Vec::new())
+    };
     Ok(ProfileStorage {
         sources,
-        state,
+        state: ProfileState {
+            source_origins,
+            metadata_entries,
+        },
         metadata,
     })
 }
