@@ -22,6 +22,24 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 23 November
 
+`c852553f` qualifies `15a56b75` with the borrowed embedded-image path and
+the decoded URI length rule. The two original 110-path rounds pass all
+model and precision checks. They reach 1.2× on 81 and 80 paths and 3× on
+101 and 103 paths. Seven paths exceed 3× twice. All five RSS medians pass
+at 0.465–1.589×. Rust 1.95 passes 3,129 workspace tests with six skips,
+31 doctests, the independent consumers, strict checks and ten actual
+archive rehearsals. U9 remains open on timing.
+[Complete measurements and source verification](../reviews/2026-11-23-borrowed-image-runtime.md)
+
+The image-specific comparison retains identical encoded bytes and face
+counts in Baozi and Assimp. Peak Import live storage for the 1 MiB PNG
+control falls from 3,173,700 to 1,076,068 B. Khronos Validator accepts both
+literal and percent-escaped URI controls with zero errors or warnings.
+The URI test also verifies the caller's decoded path limit before dependency
+IO. [Image and URI qualification](../reviews/2026-11-23-gltf-borrowed-images.md)
+
+### Earlier direct resource-label checkpoint
+
 `8daa562d` qualifies the direct resource-label runtime `75201171` with the
 original two rounds of 110 paths and five same-method RSS comparisons.
 All model and precision checks pass. The two rounds reach 1.2× on 81 and
