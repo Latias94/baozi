@@ -503,6 +503,101 @@ fn large_palette_rejects_at_growth_after_material_and_chunk_headers_are_admitted
 }
 
 #[test]
+fn textured_mask_fan_orders_fit_the_same_plan_budget() {
+    const TRIANGLES: usize = 1024;
+    let mut asset = common::asset(TRIANGLES + 1);
+    let texture = common::image(&mut asset, &[255, 255, 255, 255, 255, 255, 255, 0], 2, 1);
+    let material = &mut asset.materials[0];
+    material.alpha_mode = AlphaMode::mask(0.5).unwrap();
+    material.factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
+        PbrMetallicRoughnessFactors::try_new([1.0; 3], 1.0, 1.0, 1.0).unwrap(),
+    ));
+    material.bindings.push(common::binding(
+        TextureRole::BaseColor,
+        texture,
+        0,
+        TextureChannelSwizzle::RGBA,
+        ColorInterpretation::SrgbColor,
+    ));
+    edit_draw(&mut asset, |draw| {
+        let mut uvs = Vec::with_capacity(draw.vertices.len());
+        for (index, vertex) in draw.vertices.iter_mut().enumerate() {
+            let [x, y] = if index == 0 {
+                [0.0, 0.0]
+            } else {
+                let angle = std::f64::consts::TAU * (index - 1) as f64 / TRIANGLES as f64;
+                [0.875 * angle.cos(), 0.875 * angle.sin()]
+            };
+            let alpha = match index {
+                0 => 0.75,
+                1 => 1.0,
+                _ => 0.25,
+            };
+            vertex.position = [2.0 * x, 2.0 * y, -2.0].map(|lane| f64::from(lane as f32));
+            vertex.color = Some([1.0, 1.0, 1.0, alpha]);
+            uvs.push([(x + 1.0) / 2.0, (1.0 - y) / 2.0].map(|lane| f64::from(lane as f32)));
+        }
+        draw.uv_streams.push(UvStream {
+            set: 0,
+            domain: AttributeDomain::Vertex,
+            values: uvs,
+        });
+    });
+
+    // The two triangles incident to ring vertex 1 have the rarer interval.
+    for rotation in [0, 2] {
+        edit_draw(&mut asset, |draw| {
+            draw.indices = (0..TRIANGLES as u32)
+                .flat_map(|i| [0, i + 1, (i + 1) % TRIANGLES as u32 + 1])
+                .collect();
+            draw.indices.rotate_left(rotation * 3);
+        });
+        let evaluated = common::evaluated(&asset);
+        let indices = &asset.draws()[0].indices;
+        // The smaller cap splits the override run just before its last triangle in both orders.
+        for (triangles_per_chunk, expected_vertices, expected_gpu_bytes) in
+            [(TRIANGLES, 1026, 80_048), (TRIANGLES - 2, 1030, 80_368)]
+        {
+            let limits = DeviceLimits {
+                index_width: IndexWidth::U16,
+                max_indices_per_chunk: (triangles_per_chunk * 3) as u32,
+                max_plan_bytes: 128 * 1024,
+                ..Default::default()
+            };
+            let plan = DevicePlan::prepare(&asset, &evaluated, &[], limits, Control::default())
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "fan rotation {rotation} with {triangles_per_chunk} triangles per chunk failed: {error}"
+                    )
+                });
+            assert_eq!(plan.gpu_bytes(), expected_gpu_bytes);
+            assert_eq!(plan.chunks().len(), TRIANGLES.div_ceil(triangles_per_chunk));
+            let vertices: usize = plan.chunks().iter().map(|c| c.vertex_sources.len()).sum();
+            assert_eq!(vertices, expected_vertices);
+            for (index, chunk) in plan.chunks().iter().enumerate() {
+                let start = index * triangles_per_chunk;
+                let end = (start + triangles_per_chunk).min(TRIANGLES);
+                assert_eq!(chunk.elements, start..end);
+                let source = &indices[start * 3..end * 3];
+                assert_eq!(chunk.indices.len(), source.len());
+                for (local, source) in chunk.indices.chunks_exact(3).zip(source.chunks_exact(3)) {
+                    let mapped =
+                        [local[0], local[1], local[2]].map(|i| chunk.vertex_sources[i as usize]);
+                    assert_eq!(mapped.as_slice(), source);
+                    let start = local[0] as usize * VERTEX_STRIDE as usize;
+                    let bounds = [12, 28].map(|lane| {
+                        let offset = start + lane;
+                        f32::from_le_bytes(chunk.vertices[offset..offset + 4].try_into().unwrap())
+                    });
+                    let max = if source[1..].contains(&1) { 1.0 } else { 0.75 };
+                    assert_eq!(bounds, [0.25, max]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn plan_capacity_counts_headers_material_uv_storage_and_live_draw_scratch() {
     let mut asset = common::asset(1000);
     edit_draw(&mut asset, |draw| {

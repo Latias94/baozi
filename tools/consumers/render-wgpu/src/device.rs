@@ -234,10 +234,21 @@ struct MaskVertex {
     alpha: [u32; 2],
 }
 
-struct MaskCorner {
-    triangle: usize,
+struct MaskOverrideRun {
+    start: usize,
     vertex: u32,
     alpha: [u32; 2],
+    count: u32,
+}
+
+// The count fits in the previous per-corner record's padding on 64-bit targets.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<MaskOverrideRun>() == 24);
+
+impl MaskOverrideRun {
+    fn end(&self) -> usize {
+        self.start + self.count as usize
+    }
 }
 
 // Other corners can use any slot for the source. Its first use may leave the
@@ -258,7 +269,7 @@ impl SharedCorner {
 #[derive(Default)]
 struct MaskVertices {
     vertices: Vec<MaskVertex>,
-    overrides: Vec<MaskCorner>,
+    overrides: Vec<MaskOverrideRun>,
 }
 
 impl MaskVertices {
@@ -283,7 +294,7 @@ impl MaskVertices {
             });
         }
         let cutoff = material.has_unit_texture_alpha().then_some(cutoff);
-        let max_corners = (source.indices.len() / 3) as u64;
+        let max_runs = (source.indices.len() / 3) as u64;
         for (triangle, corners) in source.indices.chunks_exact(3).enumerate() {
             planning.charge(3)?;
             let alpha = |index: u32| {
@@ -304,12 +315,22 @@ impl MaskVertices {
             if entry.alpha == [u32::MAX; 2] {
                 entry.alpha = bounds;
             } else if entry.alpha != bounds {
+                if let Some(run) = layout.overrides.last_mut()
+                    && run.end() == triangle
+                    && run.vertex == vertex
+                    && run.alpha == bounds
+                    && run.count < u32::MAX
+                {
+                    run.count += 1;
+                    continue;
+                }
                 let count = layout.overrides.len() + 1;
-                planning.grow(&mut layout.overrides, count, max_corners)?;
-                layout.overrides.push(MaskCorner {
-                    triangle,
+                planning.grow(&mut layout.overrides, count, max_runs)?;
+                layout.overrides.push(MaskOverrideRun {
+                    start: triangle,
                     vertex,
                     alpha: bounds,
+                    count: 1,
                 });
             }
         }
@@ -317,36 +338,33 @@ impl MaskVertices {
             return Ok(layout);
         }
 
-        // Only provoking corners with conflicting intervals need another vertex slot.
-        // Sort those uses once by identity and restore encounter order for chunking.
+        // Assign one slot per conflicting identity, then restore source order for chunking.
         let count = layout.overrides.len() as u64;
         let sort_work = mul(count, u64::from(count.ilog2()) + 1)?;
         planning.charge(sort_work)?;
         layout
             .overrides
-            .sort_unstable_by_key(|corner| (corner.vertex, corner.alpha));
+            .sort_unstable_by_key(|run| (run.vertex, run.alpha));
         let maximum = add(layout.vertices.len() as u64, count)?;
         let mut previous = None;
         let mut slot = 0;
-        for corner in &mut layout.overrides {
+        for run in &mut layout.overrides {
             planning.charge(1)?;
-            let key = (corner.vertex, corner.alpha);
+            let key = (run.vertex, run.alpha);
             if previous != Some(key) {
                 slot = u32::try_from(layout.vertices.len())
                     .map_err(|_| Error::InvalidLimit("mask vertex variants"))?;
                 planning.grow(&mut layout.vertices, slot as usize + 1, maximum)?;
                 layout.vertices.push(MaskVertex {
-                    source: corner.vertex,
-                    alpha: corner.alpha,
+                    source: run.vertex,
+                    alpha: run.alpha,
                 });
                 previous = Some(key);
             }
-            corner.vertex = slot;
+            run.vertex = slot;
         }
         planning.charge(sort_work)?;
-        layout
-            .overrides
-            .sort_unstable_by_key(|corner| corner.triangle);
+        layout.overrides.sort_unstable_by_key(|run| run.start);
         planning.charge(0)?;
         Ok(layout)
     }
@@ -779,7 +797,7 @@ impl<'a> DevicePlan<'a> {
                     };
                 let masked = material.alpha_mode.mask_cutoff().is_some();
                 let mask_vertices = MaskVertices::new(source, material, &mut planning)?;
-                let mut first_corners = mask_vertices.overrides.iter().peekable();
+                let mut overrides = mask_vertices.overrides.iter().peekable();
                 let vertex_slots = source.vertices.len().max(mask_vertices.vertices.len());
                 let mut shared_corners = Vec::<SharedCorner>::new();
                 if !mask_vertices.overrides.is_empty() {
@@ -866,10 +884,8 @@ impl<'a> DevicePlan<'a> {
                         if chunk.orientation != 0 && chunk.orientation != parity {
                             break;
                         }
-                        let alternative = first_corners
-                            .peek()
-                            .filter(|corner| corner.triangle == cursor);
-                        let first = alternative.map_or(element[0], |corner| corner.vertex);
+                        let alternative = overrides.peek().filter(|run| run.start <= cursor);
+                        let first = alternative.map_or(element[0], |run| run.vertex);
                         let first_source = element[0] as usize;
                         let first_missing = lookup[first as usize] == u32::MAX;
                         let unbound = shared_corners
@@ -1034,12 +1050,13 @@ impl<'a> DevicePlan<'a> {
                             entry.has_interval = true;
                         }
                         chunk.indices.extend(slots.map(|v| lookup[v as usize]));
-                        if alternative.is_some() {
-                            first_corners.next();
-                        }
                         chunk.orientation = parity;
                         row_count = add(row_count, added_rows)?;
                         cursor += 1;
+                        // A chunk split retries the same triangle with the run still active.
+                        if alternative.is_some_and(|run| run.end() == cursor) {
+                            overrides.next();
+                        }
                     }
                     chunk.elements.end = cursor;
                     output_vertices = add(output_vertices, chunk.vertex_sources.len() as u64)?;
@@ -1199,7 +1216,7 @@ impl<'a> DevicePlan<'a> {
                 )?);
                 planning.release(mul(
                     mask_vertices.overrides.capacity() as u64,
-                    size_of::<MaskCorner>() as u64,
+                    size_of::<MaskOverrideRun>() as u64,
                 )?);
                 drop((lookup, shared_corners, mask_vertices));
             }
