@@ -11,7 +11,8 @@ use baozi::{
 };
 
 use crate::{
-    AnimationCurve, ApplicationAsset, ChannelTarget, Clip, DrawBuffer, TangentEncoding,
+    AnimationCurve, ApplicationAsset, ChannelTarget, Clip, DrawBuffer, MorphStream,
+    TangentEncoding,
     animation::{SampleSources, time_rate},
 };
 
@@ -487,12 +488,7 @@ pub fn evaluate(
                 None
             };
             let weights = &morph_weights[instance_index];
-            validate_deformation(
-                draw,
-                weights.len(),
-                skin.map(|(_, palette)| palette.len()),
-                &mut budget,
-            )?;
+            validate_influences(draw, skin.map(|(_, palette)| palette.len()), &mut budget)?;
             let shading_frames = match (request.frames, draw.material.effective()) {
                 (FramePolicy::PositionOnly, _) => false,
                 (FramePolicy::MaterialNormalsOnly, Some(material)) => {
@@ -509,7 +505,6 @@ pub fn evaluate(
             let (has_normals, has_tangents) = if shading_frames {
                 validate_frames(
                     draw,
-                    weights,
                     request.frames,
                     instance_index,
                     draw_index,
@@ -518,6 +513,14 @@ pub fn evaluate(
             } else {
                 (false, false)
             };
+            let active_morphs = select_morph_streams(
+                draw,
+                weights,
+                (has_normals, has_tangents),
+                request.frames,
+                (instance_index, draw_index),
+                &mut budget,
+            )?;
             let mut positions = budget.reserved(draw.vertices.len(), Storage::Output)?;
             let mut world_positions = budget.reserved(draw.vertices.len(), Storage::Output)?;
             let mut world_normals = has_normals
@@ -534,11 +537,11 @@ pub fn evaluate(
                 let mut position = vertex.position;
                 let mut normal = vertex.normal.filter(|_| has_normals);
                 let mut tangent = if has_tangents { vertex.tangent } else { None };
-                if !draw.morphs.is_empty() {
+                if !active_morphs.is_empty() {
                     let mut position_sum = (Some(&mut position[..]), [0.0; 3]);
                     let mut normal_sum = (normal.as_mut().map(|v| &mut v[..]), [0.0; 3]);
                     let mut tangent_sum = (tangent.as_mut().map(|v| &mut v[..3]), [0.0; 3]);
-                    for stream in &draw.morphs {
+                    for &(stream, weight) in &active_morphs {
                         budget.work(1)?;
                         let (output, residuals) = match stream.semantic {
                             MorphDeltaSemantic::Position => &mut position_sum,
@@ -546,7 +549,6 @@ pub fn evaluate(
                             MorphDeltaSemantic::Tangent => &mut tangent_sum,
                         };
                         if let Some(output) = output {
-                            let weight = weights[stream.target];
                             for ((value, residual), delta) in output
                                 .iter_mut()
                                 .zip(residuals)
@@ -1072,24 +1074,11 @@ fn world_transforms(
     Ok(world)
 }
 
-fn validate_deformation(
+fn validate_influences(
     draw: &DrawBuffer,
-    width: usize,
     palette: Option<usize>,
     budget: &mut Budget<'_>,
 ) -> Result<()> {
-    for stream in &draw.morphs {
-        budget.work(1)?;
-        if stream.target >= width || stream.values.len() != draw.vertices.len() {
-            return Err(EvaluationError::InvalidAsset("invalid morph stream"));
-        }
-        for delta in &stream.values {
-            budget.work(1)?;
-            if !delta.iter().all(|value| value.is_finite()) {
-                return Err(EvaluationError::InvalidAsset("invalid morph stream"));
-            }
-        }
-    }
     if let Some(palette) = palette {
         let rows = draw
             .influences
@@ -1148,7 +1137,6 @@ impl FrameLocation {
 
 fn validate_frames(
     draw: &DrawBuffer,
-    weights: &[f64],
     policy: FramePolicy,
     instance: usize,
     draw_index: usize,
@@ -1194,12 +1182,37 @@ fn validate_frames(
             }
         }
     }
-    if policy == FramePolicy::TriangleUvDerivative {
-        for stream in &draw.morphs {
-            budget.work(1)?;
-            if stream.semantic != MorphDeltaSemantic::Tangent || weights[stream.target] == 0.0 {
-                continue;
-            }
+    Ok((normals, tangents))
+}
+
+fn select_morph_streams<'a>(
+    draw: &'a DrawBuffer,
+    weights: &[f64],
+    (normals, tangents): (bool, bool),
+    policy: FramePolicy,
+    (instance, draw_index): (usize, usize),
+    budget: &mut Budget<'_>,
+) -> Result<Vec<(&'a MorphStream, f64)>> {
+    let needs = |semantic| match semantic {
+        MorphDeltaSemantic::Position => true,
+        MorphDeltaSemantic::Normal => normals,
+        MorphDeltaSemantic::Tangent => tangents,
+    };
+    let mut count = 0;
+    for stream in &draw.morphs {
+        budget.work(1)?;
+        // Installed delta rows are immutable, but callers may edit the weight table.
+        let weight = *weights
+            .get(stream.target)
+            .ok_or(EvaluationError::InvalidAsset("invalid morph stream"))?;
+        if weight == 0.0 {
+            continue;
+        }
+        if needs(stream.semantic) {
+            count += 1;
+        } else if policy == FramePolicy::TriangleUvDerivative
+            && stream.semantic == MorphDeltaSemantic::Tangent
+        {
             for (vertex, delta) in stream.values.iter().enumerate() {
                 budget.work(1)?;
                 if delta.iter().any(|value| *value != 0.0) {
@@ -1213,7 +1226,19 @@ fn validate_frames(
             }
         }
     }
-    Ok((normals, tangents))
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    // Reserve only applied streams; keep their input order for compensated summation.
+    let mut active = budget.reserved(count, Storage::Scratch)?;
+    for stream in &draw.morphs {
+        budget.work(1)?;
+        let weight = weights[stream.target];
+        if weight != 0.0 && needs(stream.semantic) {
+            active.push((stream, weight));
+        }
+    }
+    Ok(active)
 }
 
 struct EvaluatedFrame {

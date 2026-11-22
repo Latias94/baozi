@@ -845,6 +845,65 @@ fn pinned_rigged_simple_matches_raw_source_positions_and_normals_at_key_and_midp
 }
 
 #[test]
+fn zero_morph_weights_keep_vertex_bits_with_only_one_extra_stream_visit() -> Result<()> {
+    let mut asset = asset();
+    asset.mesh_morph_weights[0] = vec![-0.0];
+    edit_draw(&mut asset, |draw| {
+        draw.vertices[0].position[0] = -0.0;
+        draw.vertices.resize(256, draw.vertices[0].clone());
+    });
+    let control = sampled(&asset, FramePolicy::PositionOnly)?;
+    edit_draw(&mut asset, |draw| {
+        draw.morphs.push(MorphStream {
+            target: 0,
+            semantic: MorphDeltaSemantic::Position,
+            values: vec![[-1.0, 0.0, 0.0]; 256],
+        });
+    });
+    let mut request = request(FramePolicy::PositionOnly);
+    request.limits.max_work_units = control.accounting.work_units + 1;
+    let output = evaluate(&asset, None, SampleTime::Declared(0.0), request)?;
+    assert_eq!(
+        output.accounting.scratch_bytes,
+        control.accounting.scratch_bytes
+    );
+    assert_eq!(output.morph_weights[0][0].to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(
+        output.draws[0].positions[0][0].to_bits(),
+        (-0.0_f64).to_bits()
+    );
+    for (value, expected) in output.draws[0]
+        .world_positions
+        .iter()
+        .zip(&control.draws[0].world_positions)
+    {
+        assert_eq!(value.map(f64::to_bits), expected.map(f64::to_bits));
+    }
+    Ok(())
+}
+
+#[test]
+fn draw_installation_rejects_invalid_morph_payload_without_replacing_the_draw() {
+    let mut original = asset();
+    let vertices = original.draws()[0].vertices.as_ptr();
+    for values in [Vec::new(), vec![[f32::NAN, 0.0, 0.0]]] {
+        let mut replacement = asset().take_draws();
+        replacement[0].morphs.push(MorphStream {
+            target: 0,
+            semantic: MorphDeltaSemantic::Position,
+            values,
+        });
+        let error = original.replace_draws(replacement).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<EvaluationError>(),
+            Some(EvaluationError::InvalidAsset("invalid morph stream"))
+        ));
+        assert_eq!(original.draws()[0].vertices.as_ptr(), vertices);
+        assert!(original.draws()[0].morphs.is_empty());
+    }
+}
+
+#[test]
 fn pinned_morph_cube_matches_effective_static_rotation_and_changing_shading_at_key_and_midpoint()
 -> Result<()> {
     // Same upstream pin. POSITION/NORMAL/TANGENT = 2/0/1; target deltas = 3..8;

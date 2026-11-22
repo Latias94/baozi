@@ -317,6 +317,11 @@ orthogonalized, and tangent W includes reflection parity. The approximation trea
 locally constant. A missing normal for a requested tangent, a singular map, a degenerate frame,
 or mixed element orientation fails the requested evaluation.
 
+Morph deltas copied from a validated Scene remain aligned with the detached draw's vertices.
+`replace_draws` checks that alignment and delta finiteness before installing an edited draw.
+Evaluation selects the streams needed by each draw's effective weights and frame policy. Both
+signs of zero weight leave the authored vertex unchanged.
+
 `FrozenWeightNormalsOnly` requests normals and orientation. The unchanged untextured
 AnimatedMorphCube needs this policy because one source tangent is parallel to its normal.
 `MaterialNormalsOnly` chooses the same normal calculation for lit draws and evaluates only

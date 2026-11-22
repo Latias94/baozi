@@ -12,7 +12,7 @@ use baozi::{
     postprocess::{ListAttribute, ListVertices, PrimitiveVertex, list_vertices},
 };
 
-use crate::{Result, animation::AnimationStorage};
+use crate::{EvaluationError, Result, animation::AnimationStorage};
 
 /// This application chooses F64 positions/normals/tangents and linear COLOR_0.
 /// UVs live in parallel per-draw streams, with every retained set participating in indexing.
@@ -472,6 +472,7 @@ impl ApplicationAsset {
 
     /// Replaces all draw rows atomically and rebuilds their mesh membership in linear work.
     /// Draws need not be grouped by mesh; each mesh retains the original draw ordinals.
+    /// Morph streams must have one finite delta per draw vertex.
     pub fn replace_draws(&mut self, draws: Vec<DrawBuffer>) -> Result<()> {
         let (ranges, indices) = index_draws(self.mesh_count(), &draws)?;
         self.draws = draws;
@@ -930,6 +931,16 @@ fn index_draws(mesh_count: usize, draws: &[DrawBuffer]) -> Result<(Vec<Range<usi
         let range = ranges
             .get_mut(draw.mesh)
             .ok_or("draw mesh is out of range")?;
+        if draw.morphs.iter().any(|stream| {
+            stream.values.len() != draw.vertices.len()
+                || stream
+                    .values
+                    .iter()
+                    .flatten()
+                    .any(|value| !value.is_finite())
+        }) {
+            return Err(EvaluationError::InvalidAsset("invalid morph stream").into());
+        }
         range.end += 1;
     }
     let mut offset = 0;
