@@ -190,6 +190,7 @@ extension or forced selection, according to the common selection policy.
   domain, interpolation, retained channel order, and non-contiguous source indexes preserved through
   canonical storage. Whole clips outside the selected scene are scope omissions; mixed-target clips
   require explicit `SourceSemanticLoss` authority before outside channels may be filtered.
+  Each selected clip name must fit `max_string_bytes` in UTF-8 before its buffers are opened.
   Channel source indices are local to each source clip, retain gaps after filtering and may
   repeat across clips. Canonical channel rows and metadata owners remain globally distinct.
   Channels with the same input and output accessors, interpolation, target kind, and value

@@ -18,6 +18,7 @@ use std::sync::atomic::Ordering;
 
 const ANIMATION_CELLS: u64 = 38;
 const FILTERED_ANIMATION_CELLS: u64 = 40;
+const CLIP_NAME_LIMIT: usize = 1_024;
 
 fn controlled_animation_result(
     document: &[u8],
@@ -116,6 +117,39 @@ fn external_animation_keeps_distinct_acquired_resource_identities() -> TestResul
     assert_eq!(report.resources().acquired().len(), 3);
     let snapshot = scene_snapshot(&report);
     assert_eq!(snapshot.profile_resource_count(), 3);
+    Ok(())
+}
+
+#[test]
+fn selected_animation_name_byte_limit_is_enforced_before_dependency_io() -> TestResult<()> {
+    let source = "animation/clip-name.gltf";
+    let mut document = serde_json::from_slice::<serde_json::Value>(base_animation_json())?;
+    document["buffers"][0]["uri"] = serde_json::json!("data.bin");
+    let mut name = "é".repeat(CLIP_NAME_LIMIT / 2);
+    document["animations"][0]["name"] = serde_json::Value::String(name.clone());
+    let mut options = sidecar_options();
+    options.limits.max_string_bytes = CLIP_NAME_LIMIT;
+
+    let (report, diagnostics) = import_assets(
+        source,
+        [
+            (source, serde_json::to_vec(&document)?),
+            ("animation/data.bin", base_animation_bin()),
+        ],
+        options.clone(),
+    )?;
+    assert!(diagnostics.is_empty());
+    let scene = report.scene();
+    let clip = scene.animation_clips().next().unwrap();
+    assert_eq!(clip.name(), Some(name.as_str()));
+
+    name.push('x');
+    document["animations"][0]["name"] = serde_json::Value::String(name);
+    options.limits.max_dependency_references = 0;
+    let (result, diagnostics) =
+        import_assets_result(source, [(source, serde_json::to_vec(&document)?)], options)?;
+    assert!(diagnostics.is_empty());
+    assert_resource_limit(&expected_error(result)?, "max_string_bytes");
     Ok(())
 }
 
@@ -543,11 +577,13 @@ fn mixed_target_animation_requires_source_semantic_loss_authority() -> TestResul
 
 #[test]
 fn whole_animation_outside_selected_scene_is_scope_omission_without_loss() -> TestResult<()> {
-    let document = outside_animation_glb();
+    let document = outside_animation_glb(CLIP_NAME_LIMIT + 1);
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_string_bytes = CLIP_NAME_LIMIT;
     let (report, diagnostics) = import_assets(
         "outside-animation.glb",
         [("outside-animation.glb", document)],
-        GltfTestOptions::memory(),
+        options,
     )?;
 
     assert!(diagnostics.is_empty());
@@ -1204,7 +1240,7 @@ fn filtered_animation_glb() -> Vec<u8> {
     animation_glb(json.as_bytes(), &bin)
 }
 
-fn outside_animation_glb() -> Vec<u8> {
+fn outside_animation_glb(name_bytes: usize) -> Vec<u8> {
     let json = replace_once(
         base_animation_json(),
         "\"scenes\": [{ \"nodes\": [0] }],\n  \"nodes\": [{ \"name\": \"AnimatedNode\" }]",
@@ -1213,6 +1249,11 @@ fn outside_animation_glb() -> Vec<u8> {
     let selected_target = "\"target\": { \"node\": 0";
     assert_eq!(json.matches(selected_target).count(), 3);
     let json = json.replace(selected_target, "\"target\": { \"node\": 1");
+    let json = replace_once(
+        json,
+        r#""name": "TRS""#,
+        &format!(r#""name": "{}""#, "x".repeat(name_bytes)),
+    );
     animation_glb(json.as_bytes(), &base_animation_bin())
 }
 

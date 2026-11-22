@@ -1,7 +1,7 @@
 use super::{
     AccessorContract, AccessorOwner, BufferData, ContentError, GEOMETRY_POLL_INTERVAL,
-    MeshInstanceStorage, Result, authoring_u32, gltf_parse_error, to_u64, try_vec_capacity,
-    try_vec_filled, validate_accessor,
+    MeshInstanceStorage, Result, authoring_u32, enforce_usize_limit, gltf_parse_error, to_u64,
+    try_vec_capacity, try_vec_filled, validate_accessor,
 };
 use crate::document::schema as json;
 use baozi_import::ParseContext;
@@ -451,9 +451,15 @@ fn preflight_inner<'scope, 'document>(
             .checked_sub(materialization_offset)
             .ok_or_else(|| ctx.allocation_failure("gltf-animation-materialization-range"))?;
         if animation_selected {
-            total_name_bytes = total_name_bytes
-                .checked_add(animation.name().map_or(0, str::len))
-                .ok_or_else(|| ctx.allocation_failure("gltf-animation-name-bytes"))?;
+            let name = animation.name();
+            if let Some(name) = name {
+                let name_bytes = name.len();
+                let string_limit = ctx.limits().max_string_bytes;
+                enforce_usize_limit(ctx, "max_string_bytes", name_bytes, string_limit)?;
+                total_name_bytes = total_name_bytes
+                    .checked_add(name_bytes)
+                    .ok_or_else(|| ctx.allocation_failure("gltf-animation-name-bytes"))?;
+            }
             logical_cells = logical_cells
                 .checked_add(animation_cells)
                 .ok_or_else(|| ctx.allocation_failure("gltf-animation-total-cells"))?;
@@ -462,7 +468,7 @@ fn preflight_inner<'scope, 'document>(
                 .ok_or_else(|| ctx.allocation_failure("gltf-animation-retained-channel-count"))?;
             clips.try_push_reserved(AnimationClipContract {
                 source_index: animation_index,
-                name: animation.name(),
+                name,
                 materialization_offset,
                 materialization_count,
                 retained_channel_count: animation_retained_channel_count,
