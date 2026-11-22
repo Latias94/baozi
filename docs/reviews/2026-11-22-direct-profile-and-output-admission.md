@@ -116,12 +116,47 @@ Clippy, formatting and diff checks pass. The complete all-feature workspace
 run passes 3,114 tests with six existing skips, run
 `68894b56-989b-40d8-80e2-084c5fcb9c40`. All 31 workspace doctests pass.
 Strict workspace Clippy passes across all targets and features. The pinned
-Assimp controls pass ten F32 and seven F64 CTest cases. Ten actual archives
-match 615 Rust members and ten READMEs byte for byte. Twelve offline consumer configurations
-build and execute. Independent-format and glTF conformance tests each pass
-eight from the archives, with one existing glTF export-only skip.
+Assimp controls pass ten F32 and seven F64 CTest cases. Assets passes 178
+tests with one skip and the separate 512-cell scale workflow. Scene passes
+ten, glTF conformance passes eight with one export-only skip, and the
+renderer passes 52 with 31 native-adapter skips. Both consumer Clippy
+suites, 16 fuzz-library tests, all fuzz binary checks, formatting and diff
+checks pass. The complete run verifies 966 frozen inputs.
+
+Ten actual archives match 615 Rust members and ten READMEs byte for byte.
+Twelve offline consumer configurations build and execute. Independent-format
+and glTF conformance tests each pass eight from the archives, with one
+existing glTF export-only skip.
 
 Raw measurements, source freezes, archive members and traces are under
 `profile-descriptors-and-output-admission-20261122` in
 `target/review/format-depth-execution`. The two remaining timing paths keep
 U9 open. [Public requirement mapping](2026-11-21-format-depth-acceptance.md#plan-and-acceptance-examples)
+
+## Combined edit-path trial
+
+One isolated build combines direct edit startup, fewer scratch-owner states,
+separate generated and source field writers, common dense Position triplet
+binding, and shared byte admission arithmetic. Two reversed comparisons
+each cover 24 original Prepare and Pipeline paths. Every model and precision
+check passes. For each path, the difference stays inside at least one source
+IQR in one or both rounds. Values are elapsed medians in microseconds.
+
+| Path | Reference Baozi | Trial Baozi | Trial-round Assimp |
+| --- | ---: | ---: | ---: |
+| OBJ1 file Prepare | 23.6455 / 22.8540 | 28.2085 / 23.9585 | 5.5415 / 4.2705 |
+| OBJ1 memory Prepare | 24.5420 / 24.2920 | 28.8125 / 27.7920 | 5.2080 / 5.4375 |
+| OBJ1 memory Pipeline | 155.8335 / 158.5210 | 177.0835 / 168.6875 | 859.5830 / 830.1250 |
+
+The trial executable has SHA-256
+`e78520fd15991fe4cab2e9ca50fda3f5fd3354a7836fefc88b5f9f657641babc`.
+Its native OBJ1 memory Prepare trace observes 17,994 instructions and 20
+first-mapped main-image code pages. The reference trace observes 17,935
+instructions and 18 pages. Core field retention accounts for 2,846
+inclusive instructions in the trial and 2,794 in the reference. The
+trial's model, image identity and gap checks pass. The release and native
+observations support retiring the combined patch. Source and archive
+qualification belongs to `f8d46ad8`.
+
+The `prepare-edit-owners-20261122` artifacts retain the exact patch, release
+identity, both paired rounds and native counts.
