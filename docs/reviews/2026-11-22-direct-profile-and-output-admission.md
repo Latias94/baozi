@@ -160,3 +160,53 @@ qualification belongs to `f8d46ad8`.
 
 The `prepare-edit-owners-20261122` artifacts retain the exact patch, release
 identity, both paired rounds and native counts.
+
+## Action and storage trials
+
+The first trial reused the output writer's scoped work borrow for selected
+geometry actions. The second replaced two fixed-edit ledger vectors with
+inline rows and enlarged the shared ledger state. Both used fresh processes,
+two reversed rounds and the original endpoint clocks. The subsets cover 24
+and 36 paths respectively per round. All model and precision checks pass.
+Median elapsed times are in microseconds.
+
+| Trial and path | Reference Baozi | Trial Baozi | Trial-round Assimp |
+| --- | ---: | ---: | ---: |
+| Scoped actions, OBJ1 file Prepare | 23.9160 / 22.2920 | 25.2080 / 26.5000 | 4.8125 / 5.0840 |
+| Scoped actions, OBJ1 memory Prepare | 24.0000 / 25.0420 | 25.6870 / 25.2710 | 4.8330 / 4.8750 |
+| Inline rows, OBJ1 memory Prepare | 23.8960 / 23.3125 | 24.1245 / 24.4580 | 5.3335 / 4.8750 |
+| Inline rows, OBJ Grid128 file Import | 9,928.1460 / 9,682.0620 | 10,299.1250 / 10,104.1875 | 7,932.8125 / 7,917.3545 |
+| Inline rows, OBJ Grid128 memory Import | 9,672.3960 / 9,441.1875 | 9,924.1455 / 9,940.7710 | 7,768.1670 / 7,797.1870 |
+
+Neither trial improves a path beyond both Baozi IQRs and its timing floor
+in both rounds. Both Grid128 Import regressions meet that threshold. The
+scoped action trial passes 1,168 library tests with six skips, strict
+library Clippy and formatting. The inline row trial reaches release build,
+formatting and comparison checks. Both worktrees were removed after their
+changes matched the archived patches byte for byte. The artifacts use the
+`lexical-geometry-actions-20261122` and `inline-edit-roles-20261122` prefixes.
+
+## Cost of the three first-use page groups
+
+An intervention on the unchanged `f8d46ad8` worker reads selected main-image
+code pages before the original memory Prepare clock. First-touch stacks from
+the Processor Trace assign each of the 18 pages to one group. The observer
+verifies the remaining set on every invocation. Each of two reversed rounds
+keeps 20 fresh processes per treatment after three warmups, with identical
+model and precision output. Timings are diagnostic medians in microseconds.
+
+| Pages read before Prepare | Pages | Elapsed R1 / R2 | System CPU R1 / R2 |
+| --- | ---: | ---: | ---: |
+| None | 0 | 16.8540 / 14.9790 | 9.5 / 9.0 |
+| Generation | 6 | 12.1245 / 13.6670 | 7.0 / 8.5 |
+| Field installation | 6 | 12.0625 / 11.8960 | 6.0 / 6.5 |
+| Startup and completion | 6 | 13.0415 / 12.1250 | 7.0 / 6.0 |
+| All three groups | 18 | 5.5625 / 6.7085 | 1.0 / 1.0 |
+
+The treatment keeps the same arithmetic, allocation and final checks while
+changing page residency. The differences are non-additive because pages
+can contain functions used by more than one stage. These are instrumented
+observations. Ordinary acceptance still uses the unmodified clock and
+fresh child process for each sample. Machine records are in the
+`profile-descriptors-and-output-admission-20261122-prepare-page-groups.json`
+artifact and the sibling `-prepare-clock-mappings` directory.
