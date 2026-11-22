@@ -345,18 +345,17 @@ edges also initializes the matrix slots and admits a temporary queue of node ind
 source nodes that construction takes 2N work units. The query checks complete work and requested
 capacity before allocation, then checks actual capacity before initialization. The byte limit
 covers the table and any queue, while `allocated_bytes()` describes the retained table.
-Bounds-query work counts visited instances, effective morph weights, primitives, inspected
-attributes and logical Position elements.
+Bounds-query work counts visited instances, effective morph weights, primitives and logical
+Position elements. The query reads each primitive's Position field directly.
 Sparse Position arithmetic transforms each explicit row once and the default once if any logical
 row is implicit. Rows are visited in source order, with the default evaluated at the first missing
 ordinal; a numeric error therefore identifies that same first failing logical vertex. Empty and
 fully explicit sparse fields do not evaluate their unused default. Remaining implicit rows retain
 one work unit each, admitted in batches of at most 256 with cancellation checked before every
 batch. An exhausted budget reports its first denied unit before reaching any later explicit row
-or default evaluation. The logical work allowance, first excess value, and zero-byte bounds-query
-contract remain unchanged; only repeated default transformation is removed. For one primitive
-with one Position field, logical counts 16, 4096, and 65536 still require 19, 4099, and 65539 units
-per placement, even when the only explicit row is the final vertex.
+or default evaluation. For one primitive without effective morph weights, logical Position counts
+16, 4096, and 65536 require 18, 4098, and 65538 units per placement, even when the only explicit
+row is the final vertex.
 Bounds queries allocate no heap storage and scan only the requested placement unless the caller
 explicitly asks for the complete Scene. Cancellation is polled throughout and before success.
 These derived allocations belong to the query, independently of import/postprocess retained-storage

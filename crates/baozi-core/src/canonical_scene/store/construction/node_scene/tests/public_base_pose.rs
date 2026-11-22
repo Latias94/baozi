@@ -336,7 +336,7 @@ fn public_bounds_retain_affine_point_residuals_after_translation_cancels() {
         .base_pose_world_transforms(SpatialQueryLimits::new(1, 0), None)
         .unwrap();
     let instance = scene.mesh_instances().next().unwrap();
-    let limits = SpatialQueryLimits::new(6, 0);
+    let limits = SpatialQueryLimits::new(5, 0);
     let expected = Some(Aabb {
         min: [0.0, -1.0, 0.0],
         max: [1.0, 0.0, 1.0],
@@ -929,7 +929,7 @@ fn precision_contract_public_f64_dense_and_sparse_bounds_preserve_logical_values
         for ((instance, expected), logical_count) in
             scene.mesh_instances().zip(expected).zip([3, 3, 2, 2, 0])
         {
-            let work = 3 + logical_count;
+            let work = 2 + logical_count;
             assert_eq!(
                 table.instance_bounds(instance, SpatialQueryLimits::new(work, 0), None),
                 Ok(expected)
@@ -944,7 +944,7 @@ fn precision_contract_public_f64_dense_and_sparse_bounds_preserve_logical_values
             );
         }
         assert_eq!(
-            table.scene_bounds(&scene, SpatialQueryLimits::new(25, 0), None),
+            table.scene_bounds(&scene, SpatialQueryLimits::new(20, 0), None),
             Ok(extent)
         );
     });
@@ -1014,13 +1014,13 @@ fn sparse_bounds_preserve_logical_limits_without_heap_storage() {
                 min: [0.0; 3],
                 max: [1.0, 2.0, 3.0],
             });
-            let work = 3 + u64::from(logical_count);
+            let work = 2 + u64::from(logical_count);
             let allocations = allocation_counter::measure(|| {
                 assert_eq!(
                     table.instance_bounds(instance, SpatialQueryLimits::new(work, 0), None),
                     Ok(expected)
                 );
-                for maximum in [0, 3, 4, 258, 259, 260, work - 1] {
+                for maximum in [0, 2, 3, 257, 258, 259, work - 1] {
                     if maximum < work {
                         assert_eq!(
                             table.instance_bounds(
@@ -1040,7 +1040,7 @@ fn sparse_bounds_preserve_logical_limits_without_heap_storage() {
                     table.scene_bounds(&scene, SpatialQueryLimits::new(2 * work, 0), None),
                     Ok(expected)
                 );
-                for maximum in [work + 4, 2 * work - 1] {
+                for maximum in [work + 3, 2 * work - 1] {
                     assert_eq!(
                         table.scene_bounds(&scene, SpatialQueryLimits::new(maximum, 0), None),
                         Err(SpatialQueryError::LimitExceeded {
@@ -1086,7 +1086,7 @@ fn sparse_bounds_ignore_numeric_defaults_when_empty_or_fully_explicit() {
         let scene = repeated_position_scene(position, transform);
         let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
         let before = snapshot_digest(&scene);
-        let work = 3 + u64::from(logical_count);
+        let work = 2 + u64::from(logical_count);
         let instance = scene.mesh_instances().next().unwrap();
         assert_eq!(
             table.instance_bounds(instance, SpatialQueryLimits::new(work, 0), None),
@@ -1174,7 +1174,7 @@ fn sparse_bounds_keep_source_order_for_numeric_errors_and_logical_admission() {
             vertex,
             source,
         });
-        let work = 4 + u64::from(vertex);
+        let work = 3 + u64::from(vertex);
         assert_eq!(table.instance_bounds(instance, UNLIMITED, None), expected);
         assert_eq!(table.scene_bounds(&scene, UNLIMITED, None), expected);
         assert_eq!(
@@ -1499,8 +1499,8 @@ fn morph_overrides_take_precedence_and_nonzero_weights_reject_even_empty_geometr
                 min: [2.0, 3.0, 4.0],
                 max: [2.0, 3.0, 4.0],
             });
-            // Instance + two effective weights + primitive + Position + logical vertices.
-            let exact_work = if positions.is_empty() { 5 } else { 6 };
+            // Instance + two effective weights + primitive + logical vertices.
+            let exact_work = if positions.is_empty() { 4 } else { 5 };
             assert_eq!(
                 table.instance_bounds(zero, SpatialQueryLimits::new(exact_work, 0), None),
                 Ok(expected)
@@ -1730,30 +1730,30 @@ fn spatial_limits_charge_combined_live_bytes_and_complete_query_work() {
         min: [0.0; 3],
         max: [1.0, 1.0, 0.0],
     });
-    // One instance, one primitive, the Position descriptor, three vertices.
+    // One instance, one primitive, three vertices.
     let allocations = allocation_counter::measure(|| {
         assert_eq!(
-            table.instance_bounds(instance, SpatialQueryLimits::new(6, 0), None),
+            table.instance_bounds(instance, SpatialQueryLimits::new(5, 0), None),
             Ok(expected)
         );
         assert_eq!(
-            table.instance_bounds(instance, SpatialQueryLimits::new(5, 0), None),
+            table.instance_bounds(instance, SpatialQueryLimits::new(4, 0), None),
             Err(SpatialQueryError::LimitExceeded {
                 limit: SpatialQueryLimit::Work,
-                actual: 6,
-                maximum: 5
+                actual: 5,
+                maximum: 4
             })
         );
         assert_eq!(
-            table.scene_bounds(&scene, SpatialQueryLimits::new(12, 0), None),
+            table.scene_bounds(&scene, SpatialQueryLimits::new(10, 0), None),
             Ok(expected)
         );
         assert_eq!(
-            table.scene_bounds(&scene, SpatialQueryLimits::new(11, 0), None),
+            table.scene_bounds(&scene, SpatialQueryLimits::new(9, 0), None),
             Err(SpatialQueryError::LimitExceeded {
                 limit: SpatialQueryLimit::Work,
-                actual: 12,
-                maximum: 11
+                actual: 10,
+                maximum: 9
             })
         );
     });

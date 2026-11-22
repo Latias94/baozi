@@ -6,9 +6,8 @@ use baozi_operation::CancellationToken;
 use thiserror::Error;
 
 use crate::{
-    Aabb, AttributeData, AttributeSemanticRef, MeshInstanceId, MeshInstanceRef, NodeId, NodeRef,
-    NumericConversionError, PrimitiveId, SceneEntityKind, SceneGenerationId, SceneLookupError,
-    ValidatedScene,
+    Aabb, AttributeData, MeshInstanceId, MeshInstanceRef, NodeId, NodeRef, NumericConversionError,
+    PrimitiveId, SceneEntityKind, SceneGenerationId, SceneLookupError, ValidatedScene,
 };
 
 const IDENTITY: [[f64; 4]; 4] = [
@@ -24,7 +23,7 @@ const IDENTITY: [[f64; 4]; 4] = [
 /// A forest with child edges also counts one unit per node for slot initialization.
 /// A single-node world query counts one unit per node on its ancestor path, including itself.
 /// Bounds-query work counts visited instances, effective morph weights, primitives,
-/// inspected attribute descriptors, and logical Position elements.
+/// and logical Position elements.
 /// Point transformations use fixed-size F64 arithmetic.
 /// Sparse bounds transform explicit rows and, at its first omitted ordinal, the default once.
 /// Repeated implicit rows keep their logical work charges in batches of at most 256, with a
@@ -270,16 +269,7 @@ impl BasePoseWorldTransforms {
         let mut bounds = None;
         for primitive in mesh.primitives() {
             query.step()?;
-            let mut positions = None;
-            for attribute in primitive.attributes() {
-                query.step()?;
-                if attribute.semantic() == AttributeSemanticRef::Position {
-                    positions = Some(attribute);
-                    break;
-                }
-            }
-            let Some(positions) = positions else {
-                // Central validation permits missing Position only for zero vertices.
+            let Some(positions) = primitive.positions() else {
                 continue;
             };
             let mut include = |vertex: u32, position: [f64; 3]| {
