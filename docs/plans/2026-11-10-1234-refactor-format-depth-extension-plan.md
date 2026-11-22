@@ -22,17 +22,19 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 22 November
 
-The source through `8d97084d` passes all original model and precision checks
-in both 14-case, 110-path rounds. Eighty-one and eighty paths are within
+The source through `ba2c8e56` passes all original model and precision checks
+in both 14-case, 110-path rounds. Eighty and seventy-nine paths are within
 1.2×. OBJ1 file Prepare, OBJ1 memory Prepare and STL1 memory Import exceed 3×
-in both rounds. All five same-method whole-process RSS ratios are 0.466–1.598.
+in both rounds. All five same-method whole-process RSS ratios are 0.463–1.587×.
 Workspace nextest passes 3,112 tests with six existing skips and all 31
 doctests pass. The strict checks and public consumers pass. Ten exact
 crates exercise twelve offline configurations and both independent suites.
-Display names retain complete decoded UTF-8, and sparse comparison
-placements use their actual ancestors. U9 remains open on per-path timing.
-[Current timing and checks](../reviews/2026-11-22-display-and-placements-qualification.md)
-· [220 medians and IQRs](../reviews/2026-11-22-display-and-placements-lanes.csv)
+The glTF detector and parser share decimal version parsing, and checked capacity
+plans return their representable byte count directly. U9 remains open on
+per-path timing.
+[Current timing and checks](../reviews/2026-11-22-capacity-and-versions-qualification.md)
+· [220 medians and IQRs](../reviews/2026-11-22-capacity-and-versions-lanes.csv)
+· [Display names and sparse placements](../reviews/2026-11-22-display-and-placements-qualification.md)
 
 The prior `65ac38b8` checkpoint retains its complete qualification, including
 the ten exact archives, twelve offline configurations and independent-format
