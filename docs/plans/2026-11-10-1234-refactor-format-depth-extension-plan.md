@@ -22,15 +22,20 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 22 November
 
-The rendering and morph evaluation follow-up at `e6ec52fd` keeps eighty
-paths within 1.2× in both original 110-path rounds. The same three small
-endpoints miss 3×. The five whole-process RSS ratios are 0.464–1.587×.
-The two texture cases retain their full expected coverage on both WebGPU
-backends, and inactive morphs fit the original 20,000-unit frame allowance
-on all three fixed upstream models. The package sources and the independent
-consumers match the tested archive snapshot. The empty Profile and primitive
-row address trials show no separated timing improvement in either direction.
-[Current small-call medians and consumer checks](../reviews/2026-11-22-coverage-and-morph-evaluation.md#complete-assimp-comparison)
+The measured source through `36e37bff` keeps 79 and 78 paths within 1.2×
+in the two original 110-path rounds. The same three small endpoints miss
+3×. The five whole-process RSS ratios are 0.464–1.584×. The current
+ten archives match 619 Rust members and exercise all twelve offline
+configurations. Renderer preparation accepts injected AssetIo through the
+existing options. Core installs fields using its resolved replacement slots.
+[Current absolute medians, package and behavior checks](../reviews/2026-11-22-render-intent-and-field-slots.md)
+
+The rendering and morph evaluation checkpoint `e6ec52fd` keeps eighty
+paths within 1.2× in both rounds. Both texture cases retain their full
+expected coverage on SwiftShader and Apple Metal. Inactive morphs fit the
+20,000-unit frame allowance on all three fixed upstream models. The empty
+Profile and primitive row address trials show no separated timing change.
+[Rendering and morph verification](../reviews/2026-11-22-coverage-and-morph-evaluation.md)
 · [Core trial results](../reviews/2026-11-22-empty-profile-and-primitive-address-trials.md)
 
 The source through `ba2c8e56` passes all original model and precision checks
