@@ -1040,13 +1040,12 @@ impl DependencyCache {
             .map_err(|cause| DependencyCacheCapacityError::Work(cause.into_scope_abort_cause()))?;
 
         // Candidate initialization, reinsertion, and move admission all precede this commit.
+        if let Some(slots) = replacement_index {
+            self.index.install(slots);
+        }
         if let Some(entries) = replacement_entries.as_mut() {
             entries.append(&mut self.entries);
             std::mem::swap(&mut self.entries, entries);
-        }
-        if let Some(slots) = replacement_index {
-            self.index.slots = slots;
-            self.index.tombstones = 0;
         }
 
         Ok(DependencyCacheCapacityActual {
@@ -1238,12 +1237,12 @@ impl DependencyCache {
         exec: &mut ImportRootExecution<'_, '_>,
         identity: &DependencyIdentity,
     ) -> Result<DependencyIndexProbe, ScopeAbortCause> {
-        if self.index.slots.is_empty() {
+        let Some(hash_builder) = self.index.hash_builder.as_ref() else {
             return Ok(DependencyIndexProbe::empty());
-        }
+        };
         DependencyIndex::try_probe_slots(
             &self.index.slots,
-            &self.index.hash_builder,
+            hash_builder,
             identity,
             |record_index| {
                 self.entries
@@ -1297,6 +1296,9 @@ impl DependencyCache {
         exec: &mut ImportRootExecution<'_, '_>,
         slots: &mut [usize],
     ) -> Result<(), DependencyCacheCapacityError> {
+        let Some(hash_builder) = self.index.hash_builder.as_ref() else {
+            return Ok(());
+        };
         for (record_index, slot) in self.entries.iter().enumerate() {
             charge_cache_work(exec, 1).map_err(DependencyCacheCapacityError::Work)?;
             let DependencyCacheRecordSlot::Occupied(record) = slot else {
@@ -1304,7 +1306,7 @@ impl DependencyCache {
             };
             let probe = DependencyIndex::try_probe_slots(
                 slots,
-                &self.index.hash_builder,
+                hash_builder,
                 &record.identity,
                 |_| false,
                 || charge_cache_work(exec, 1),
@@ -1346,7 +1348,7 @@ struct DependencyCacheRecord {
 struct DependencyIndex {
     slots: Vec<usize>,
     tombstones: usize,
-    hash_builder: RandomState,
+    hash_builder: Option<RandomState>,
     capacity_reservation: Option<ImportStoreReservation>,
 }
 
@@ -1355,9 +1357,16 @@ impl DependencyIndex {
         Self {
             slots: Vec::new(),
             tombstones: 0,
-            hash_builder: RandomState::new(),
+            hash_builder: None,
             capacity_reservation: None,
         }
+    }
+
+    fn install(&mut self, slots: Vec<usize>) {
+        // The first admitted table starts empty. Rebuilds keep the existing seed.
+        self.hash_builder.get_or_insert_with(RandomState::new);
+        self.slots = slots;
+        self.tombstones = 0;
     }
 
     #[cfg(test)]
@@ -1366,7 +1375,12 @@ impl DependencyIndex {
         identity: &DependencyIdentity,
         matches: impl FnMut(usize) -> bool,
     ) -> DependencyIndexProbe {
-        Self::probe_slots(&self.slots, &self.hash_builder, identity, matches)
+        Self::probe_slots(
+            &self.slots,
+            self.hash_builder.as_ref().unwrap(),
+            identity,
+            matches,
+        )
     }
 
     #[cfg(test)]
@@ -1773,7 +1787,7 @@ mod tests {
             .map(|index| indexed_identity(authority, "cache-work", index))
             .collect::<Vec<_>>();
         let mut cache = DependencyCache::new();
-        cache.index.hash_builder = hash_builder.clone();
+        cache.index.hash_builder = Some(hash_builder.clone());
         for identity in &identities {
             prepare_cache_capacity(exec, &mut cache);
             let reservation = reserve_scratch(exec, identity.path().as_str().len() as u64);
@@ -1817,12 +1831,13 @@ mod tests {
                             let mut cache = DependencyCache::new();
                             prepare_cache_capacity(exec, &mut cache);
                             let mask = cache.index.slots.len() - 1;
+                            let hash_builder = cache.index.hash_builder.as_ref().unwrap();
                             // Four real keys with one home slot make early and late failures
                             // deterministic after key selection, regardless of RandomState's seed.
                             let identities = (0..10_000)
                                 .map(|index| indexed_identity(&authority, "collision", index))
                                 .filter(|identity| {
-                                    cache.index.hash_builder.hash_one(identity) as usize & mask == 0
+                                    hash_builder.hash_one(identity) as usize & mask == 0
                                 })
                                 .take(4)
                                 .collect::<Vec<_>>();
@@ -2254,6 +2269,7 @@ mod tests {
     #[test]
     fn dependency_cache_capacity_distinguishes_entry_and_index_ledger_evidence() {
         let mut cache = DependencyCache::new();
+        assert!(cache.index.hash_builder.is_none());
         let plan = cache.capacity_plan().unwrap();
         let entry_envelope = plan.temporary_envelope_bytes(DependencyCacheStorage::Entries);
         let index_envelope = plan.temporary_envelope_bytes(DependencyCacheStorage::Index);
@@ -2266,6 +2282,7 @@ mod tests {
             let mut index_reservation = reserve_scratch(exec, index_envelope);
 
             let actual = cache.apply_capacity_plan(exec, plan).unwrap();
+            assert!(cache.index.hash_builder.is_some());
             let entry_bytes = actual
                 .retained_bytes(DependencyCacheStorage::Entries)
                 .unwrap();
@@ -2324,7 +2341,7 @@ mod tests {
         let authority = AuthorityDomain::new();
         let mut identities = Vec::with_capacity(ENTRY_COUNT);
         let mut index = DependencyIndex::new();
-        index.slots = vec![DEPENDENCY_INDEX_EMPTY; ENTRY_COUNT * 2];
+        index.install(vec![DEPENDENCY_INDEX_EMPTY; ENTRY_COUNT * 2]);
         let mut insertion_probes = 0_usize;
 
         for record_index in 0..ENTRY_COUNT {
@@ -2419,7 +2436,7 @@ mod tests {
             .map(|record_index| indexed_identity(&authority, "stable", record_index))
             .collect::<Vec<_>>();
         let mut index = DependencyIndex::new();
-        index.slots = vec![DEPENDENCY_INDEX_EMPTY; ENTRY_COUNT * 4];
+        index.install(vec![DEPENDENCY_INDEX_EMPTY; ENTRY_COUNT * 4]);
         for (record_index, identity) in identities.iter().enumerate() {
             let probe = index.probe(identity, |candidate| {
                 identities
