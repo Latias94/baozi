@@ -325,7 +325,7 @@ fn generate(
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert_eq!(
         report.operation(),
-        PostProcessOperation::GenerateNormals { target, options }
+        PostProcessOperation::GenerateNormals { target }
     );
     assert!(report.matches_scene(&scene));
     assert!(!import_evidence.matches_scene(&scene));
@@ -446,10 +446,7 @@ fn reject(fixture: &Fixture, mode: NormalMode) -> NormalIssue {
     else {
         panic!("expected a numerical normal rejection: {failure:?}");
     };
-    assert_eq!(
-        *operation,
-        PostProcessOperation::GenerateNormals { target, options }
-    );
+    assert_eq!(*operation, PostProcessOperation::GenerateNormals { target });
     issue.clone()
 }
 

@@ -39,6 +39,6 @@ pub fn generate_normals(
             ..Default::default()
         },
         control,
-        PostProcessOperation::GenerateNormals { target, options },
+        PostProcessOperation::GenerateNormals { target },
     )
 }

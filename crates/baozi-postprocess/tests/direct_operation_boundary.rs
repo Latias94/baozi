@@ -125,7 +125,6 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
         error.operation(),
         PostProcessOperation::PrepareTriangles {
             input_generation: generation,
-            options,
         }
     );
     let PostProcessRunError::Invocation { failure, .. } = &error else {

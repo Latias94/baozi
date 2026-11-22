@@ -170,7 +170,7 @@ fn assert_rejected(
     };
     assert_eq!(
         *operation,
-        PostProcessOperation::GenerateTangents { target, options }
+        PostProcessOperation::GenerateTangents { target }
     );
     assert!(expected(cause), "unexpected cause: {cause:?}");
     assert_eq!(snapshot(&scene).digest(), before.digest());
@@ -196,10 +196,7 @@ fn ordinary_and_mirrored_uvs_publish_corner_tangents_and_detached_evidence() {
         assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
         assert_eq!(
             report.operation(),
-            PostProcessOperation::GenerateTangents {
-                target: input,
-                options
-            }
+            PostProcessOperation::GenerateTangents { target: input }
         );
         assert_eq!(report.input_generation(), input.generation());
         assert_eq!(report.output_generation(), scene.generation());
@@ -605,10 +602,7 @@ fn polygons_and_degenerate_frames_reject_without_partial_publication() {
     else {
         panic!("expected a polygon topology rejection: {failure:?}");
     };
-    assert_eq!(
-        *operation,
-        PostProcessOperation::GenerateNormals { target, options }
-    );
+    assert_eq!(*operation, PostProcessOperation::GenerateNormals { target });
     assert!(import_evidence.matches_scene(&scene));
     assert_eq!(snapshot(&scene).digest(), before.digest());
     let triangle = String::from_utf8(TRIANGLE.to_vec()).unwrap();
@@ -719,7 +713,6 @@ fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocatio
         *operation,
         PostProcessOperation::PrepareTriangles {
             input_generation: generation,
-            options
         }
     );
     let PostProcessCause::Runtime(

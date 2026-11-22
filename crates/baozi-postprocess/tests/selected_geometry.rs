@@ -1218,7 +1218,6 @@ fn caller_order_lookup_failures_precede_valid_duplicates_and_unsupported_topolog
             rejection.operation(),
             PostProcessOperation::PrepareTriangles {
                 input_generation: generation,
-                options,
             }
         );
         let PostProcessRunError::Rejected {
@@ -1472,13 +1471,12 @@ fn mixed_selection_retains_only_lowered_remaps_and_resolves_unchanged_siblings()
     let output_generation = scene.generation();
     let output_targets = targets(&scene);
     assert_ne!(output_generation, generation);
-    assert!(matches!(
+    assert_eq!(
         report.operation(),
-        baozi_postprocess::PostProcessOperation::PrepareTriangles {
-            input_generation,
-            options: reported,
-        } if input_generation == generation && reported == options
-    ));
+        PostProcessOperation::PrepareTriangles {
+            input_generation: generation,
+        }
+    );
     let effects = common::geometry(&report);
     assert_eq!(effects.selected_target_count(), ids.len());
     assert_eq!(effects.reconstructed_primitive_count(), 1);

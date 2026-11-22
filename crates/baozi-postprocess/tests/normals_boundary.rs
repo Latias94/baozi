@@ -838,13 +838,7 @@ fn smooth_normals_cross_uv_seams_and_keep_authored_data() {
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert_eq!(
         report.operation(),
-        PostProcessOperation::GenerateNormals {
-            target,
-            options: NormalOptions {
-                mode: NormalMode::Smooth,
-                ..NormalOptions::default()
-            }
-        }
+        PostProcessOperation::GenerateNormals { target }
     );
     assert!(!import_evidence.matches_scene(&scene));
     let geometry = common::geometry(&report);
@@ -1072,10 +1066,7 @@ fn normal_generation_and_detached_evidence_cross_threads_on_a_one_mib_stack() {
     std::thread::spawn(move || {
         assert_eq!(
             report.operation(),
-            PostProcessOperation::GenerateNormals {
-                target,
-                options: NormalOptions::default()
-            }
+            PostProcessOperation::GenerateNormals { target }
         );
         assert_eq!(report.input_generation(), target.generation());
         assert_eq!(report.output_generation(), output_generation);
@@ -1140,10 +1131,7 @@ fn degenerate_and_cancelled_generation_return_the_original_scene() {
         else {
             panic!("expected a normal rejection: {failure:?}");
         };
-        assert_eq!(
-            *operation,
-            PostProcessOperation::GenerateNormals { target, options }
-        );
+        assert_eq!(*operation, PostProcessOperation::GenerateNormals { target });
         assert!(matches!(
             (cancelled, cause),
             (

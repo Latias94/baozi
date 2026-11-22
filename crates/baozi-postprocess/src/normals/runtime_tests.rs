@@ -94,7 +94,7 @@ fn run(stop: usize, panic: bool) -> usize {
         assert_eq!(original.indices(), Some([0, 1, 2, 0, 3, 1].as_slice()));
         assert_eq!(
             failure.operation(),
-            PostProcessOperation::GenerateNormals { target, options }
+            PostProcessOperation::GenerateNormals { target }
         );
         let expected = if panic {
             ControlCause::CancellationSignalPanicked

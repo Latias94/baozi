@@ -300,10 +300,7 @@ fn compact_smooth_normals_feed_combined_and_later_tangents() {
         assert!(!import.matches_scene(&scene));
         assert_eq!(
             normals.operation(),
-            PostProcessOperation::GenerateNormals {
-                target: input,
-                options
-            }
+            PostProcessOperation::GenerateNormals { target: input }
         );
         let geometry = common::geometry(&normals);
         let primitive = if combined {
@@ -575,10 +572,7 @@ fn tangent_stage_rejection_retains_the_requested_normal_operation() {
     else {
         panic!("expected a tangent-stage rejection: {failure:?}");
     };
-    assert_eq!(
-        *operation,
-        PostProcessOperation::GenerateNormals { target, options }
-    );
+    assert_eq!(*operation, PostProcessOperation::GenerateNormals { target });
     assert!(import.matches_scene(&scene));
     let primitive = scene.primitive(target).unwrap();
     assert!(primitive.normals(AttributeDomain::Face).is_none());
@@ -627,10 +621,7 @@ fn valid_multiple_attribute_domains_fail_with_a_capability_error_before_replacem
         else {
             panic!("expected a normal rejection: {failure:?}");
         };
-        assert_eq!(
-            *operation,
-            PostProcessOperation::GenerateNormals { target, options }
-        );
+        assert_eq!(*operation, PostProcessOperation::GenerateNormals { target });
         assert!(matches!(
             (fields, cause),
             (

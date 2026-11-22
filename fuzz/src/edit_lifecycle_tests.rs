@@ -2,9 +2,8 @@ use baozi::{
     AttributeData, AttributeDomain, AttributeRef, Handedness, SceneLookupError, SceneSpaceField,
     SourceSpaceError, TopologyKind,
     postprocess::{
-        GeometryFieldEffects, GeometryPreparationReport, NormalMode, PostProcessCause,
-        PostProcessOperation, PostProcessOutcome, PostProcessReport, PostProcessRunDisposition,
-        PostProcessRunError,
+        GeometryFieldEffects, GeometryPreparationReport, PostProcessCause, PostProcessOperation,
+        PostProcessOutcome, PostProcessReport, PostProcessRunDisposition, PostProcessRunError,
     },
 };
 
@@ -81,17 +80,15 @@ fn quad_seed_really_changes_triangulation() {
 
 #[test]
 fn smooth_and_flat_seeds_really_generate_normals() {
-    for (seed, mode, corners, domain, normal_rows) in [
+    for (seed, corners, domain, normal_rows) in [
         (
             include_bytes!("../corpus/edit_lifecycle/normals_smooth.bin").as_slice(),
-            NormalMode::Smooth,
             6,
             AttributeDomain::Vertex,
             4,
         ),
         (
             include_bytes!("../corpus/edit_lifecycle/normals_flat.bin").as_slice(),
-            NormalMode::Flat,
             3,
             AttributeDomain::Face,
             1,
@@ -101,10 +98,9 @@ fn smooth_and_flat_seeds_really_generate_normals() {
         let report = changed(&run.normals);
         assert!(run.triangulation.is_none());
         assert!(run.conversion.is_none());
-        let PostProcessOperation::GenerateNormals { target, options } = report.operation() else {
+        let PostProcessOperation::GenerateNormals { target } = report.operation() else {
             panic!("the seed must directly generate normals");
         };
-        assert_eq!(options.mode, mode);
         let effects = geometry(report);
         assert_eq!(effects.remaps().len(), 0);
         assert_eq!(
@@ -133,10 +129,9 @@ fn replacement_seed_changes_authored_normals() {
     ))
     .unwrap();
     let report = changed(&run.normals);
-    let PostProcessOperation::GenerateNormals { target, options } = report.operation() else {
+    let PostProcessOperation::GenerateNormals { target } = report.operation() else {
         panic!("the seed must directly replace normals");
     };
-    assert_eq!(options.mode, NormalMode::Smooth);
     let effects = geometry(report);
     assert_eq!(effects.remaps().len(), 0);
     assert_eq!(
@@ -267,7 +262,7 @@ fn complete_workflows_reacquire_ids_across_all_three_publications() {
         );
         assert_eq!(normals.output_generation(), conversion.input_generation());
         assert_eq!(conversion.output_generation(), run.scene.generation());
-        let PostProcessOperation::GenerateNormals { target, .. } = normals.operation() else {
+        let PostProcessOperation::GenerateNormals { target } = normals.operation() else {
             panic!("the workflow must directly generate normals");
         };
         assert_eq!(
@@ -346,7 +341,7 @@ fn missing_source_conventions_reject_without_changing_the_input() {
         matches!(
             error,
             PostProcessRunError::Rejected {
-                operation: PostProcessOperation::ConvertSpace { input_generation, .. },
+                operation: PostProcessOperation::ConvertSpace { input_generation },
                 cause: PostProcessCause::SourceSpace(SourceSpaceError::MissingSourceConvention {
                     field: SceneSpaceField::Handedness
                 }),

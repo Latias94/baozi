@@ -117,7 +117,6 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
                 failure.operation(),
                 PostProcessOperation::PrepareTriangles {
                     input_generation: generation,
-                    options,
                 }
             );
             let expected = ControlCause::Cancelled {

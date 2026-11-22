@@ -45,7 +45,6 @@ pub fn prepare_triangles(
     let _span = tracing::info_span!("baozi.postprocess.prepare_triangles").entered();
     let operation = PostProcessOperation::PrepareTriangles {
         input_generation: input.generation(),
-        options,
     };
     run(
         input,
@@ -77,7 +76,6 @@ pub fn prepare_scene_triangles(
     let _span = tracing::info_span!("baozi.postprocess.prepare_scene_triangles").entered();
     let operation = PostProcessOperation::PrepareTriangles {
         input_generation: input.generation(),
-        options,
     };
     run(input, Selection::Scene, options, control, operation)
 }

@@ -1757,7 +1757,7 @@ fn static_completion_budget_denial_keeps_the_real_producer_failure_and_input() -
         for error in [failure.as_ref(), &rejected] {
             assert!(matches!(
                 error.operation(),
-                PostProcessOperation::PrepareTriangles { options, .. } if options.budgets == budgets
+                PostProcessOperation::PrepareTriangles { .. }
             ));
             let budget_denied = match error {
                 PostProcessRunError::Rejected {

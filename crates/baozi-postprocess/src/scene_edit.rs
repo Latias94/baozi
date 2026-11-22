@@ -308,7 +308,6 @@ mod error_tests {
             failure.operation(),
             PostProcessOperation::ConvertSpace {
                 input_generation: generation,
-                options
             },
         );
         assert_eq!(scene.generation(), generation);

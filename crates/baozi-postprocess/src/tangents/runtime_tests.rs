@@ -95,7 +95,7 @@ fn run(stop: usize, panic: bool) -> usize {
         assert_eq!(after.preview(), before.preview());
         assert_eq!(
             failure.operation(),
-            PostProcessOperation::GenerateTangents { target, options }
+            PostProcessOperation::GenerateTangents { target }
         );
         let expected = if panic {
             ControlCause::CancellationSignalPanicked

@@ -19,9 +19,11 @@ Postprocess builds the report without swapping a root or returning a wrong-evide
 | `PostProcessOutcome::SpaceConversion(SpaceConversionReport)` | Effective source/target declarations and conversion effects |
 
 Common `operation()`, `resources()`, `input_generation()`, `output_generation()`, `disposition()`
-and `matches_scene()` remain available on the report. The operation records the request; the
-outcome records what happened. Triangulation, Normal generation, Tangent generation and combined
-preparation all construct the same `GeometryPreparationReport` directly from selected evidence.
+and `matches_scene()` remain available on the report. `operation()` identifies the operation kind
+and its input generation or exact primitive target. Callers own the requested options. The report
+records execution facts, including actual outputs and resource usage. Triangulation, Normal
+generation, Tangent generation and combined preparation all construct the same
+`GeometryPreparationReport` directly from selected evidence.
 
 `prepare_scene_triangles` uses the existing immutable topology summary to finish unchanged
 when every surface is already a triangle list, no normals are requested, and tangents are
@@ -236,13 +238,13 @@ failures use native Rust panic and mutex semantics. Generation failure and local
 failures reject the current output and preserve the caller's original Scene. Unexpected generation
 panics unwind normally and destroy the private candidate.
 
-`PostProcessRunError::operation()` identifies the requested edit. `Rejected` owns one
+`PostProcessRunError::operation()` returns the same operation identity. `Rejected` owns one
 `PostProcessCause` with the actual work and resource observations. Match the cause for
 unsupported topology, numerical issues, or the original `ControlCause` or runtime ledger
 error. The source chain retains typed errors from lookup, control, storage and conversion.
 Later terminal control is available through the resource observations.
 
-`Invocation` owns the original `PostProcessInvocationFailure` and the requested operation.
+`Invocation` owns the original `PostProcessInvocationFailure` and the operation identity.
 Its cause distinguishes limits, startup and completion. Inspect `control_cause()` for
 observed control details and `preparation_resources()` for any completed discovery prefix.
 The complete error can outlive the caller's Scene.

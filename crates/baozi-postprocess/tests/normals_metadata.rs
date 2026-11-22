@@ -774,7 +774,6 @@ fn assert_changed_report(
     report: &PostProcessReport,
     scene: &ValidatedScene,
     input: PrimitiveId,
-    options: NormalOptions,
     replaced: bool,
     removed: bool,
     removed_metadata: u32,
@@ -782,10 +781,7 @@ fn assert_changed_report(
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert_eq!(
         report.operation(),
-        PostProcessOperation::GenerateNormals {
-            target: input,
-            options
-        }
+        PostProcessOperation::GenerateNormals { target: input }
     );
     assert_eq!(report.input_generation(), input.generation());
     assert_eq!(report.output_generation(), scene.generation());
@@ -862,10 +858,7 @@ fn default_tangent_rejection_returns_the_original_scene_and_all_metadata() {
         };
         assert_eq!(
             *operation,
-            PostProcessOperation::GenerateNormals {
-                target: input,
-                options
-            }
+            PostProcessOperation::GenerateNormals { target: input }
         );
         assert_finished(resources);
         drop(import_evidence);
@@ -941,7 +934,7 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
         PostProcessControl::default(),
     )
     .expect("explicit replacement/removal must publish");
-    let first_target = assert_changed_report(&first_report, &scene, input, options, true, true, 2);
+    let first_target = assert_changed_report(&first_report, &scene, input, true, true, 2);
     assert!(!import_evidence.matches_scene(&scene));
     let first_snapshot = snapshot(&scene);
     assert_eq!(
@@ -986,15 +979,7 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
         PostProcessControl::default(),
     )
     .expect("the newly published target must support another operation");
-    let second_target = assert_changed_report(
-        &second_report,
-        &scene,
-        first_target,
-        options,
-        true,
-        false,
-        0,
-    );
+    let second_target = assert_changed_report(&second_report, &scene, first_target, true, false, 0);
     assert!(!first_report.matches_scene(&scene));
     let first_geometry = common::geometry(&first_report);
     assert!(matches!(
@@ -1045,7 +1030,7 @@ fn add_and_remove_keeps_the_attribute_count_and_retains_a_detached_effect_report
         PostProcessControl::default(),
     )
     .expect("adding Normal and removing Tangent must keep the total attribute count");
-    let output = assert_changed_report(&report, &scene, input, options, false, true, 2);
+    let output = assert_changed_report(&report, &scene, input, false, true, 2);
     let after = snapshot(&scene);
     assert_eq!(after.attribute_count(), before.attribute_count());
     assert_eq!(after.profile_source_count(), before.profile_source_count());

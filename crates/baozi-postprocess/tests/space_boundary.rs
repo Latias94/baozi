@@ -183,10 +183,7 @@ fn triangulate_generate_and_convert_preserves_vertex_identity_and_corner_pairing
         assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
         assert_eq!(
             report.operation(),
-            PostProcessOperation::ConvertSpace {
-                input_generation,
-                options: conversion
-            }
+            PostProcessOperation::ConvertSpace { input_generation }
         );
         assert_ne!(scene.generation(), input_generation);
         assert!(report.matches_scene(&scene));

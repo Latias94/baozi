@@ -34,6 +34,6 @@ pub fn generate_tangents(
             ..Default::default()
         },
         control,
-        PostProcessOperation::GenerateTangents { target, options },
+        PostProcessOperation::GenerateTangents { target },
     )
 }

@@ -189,9 +189,9 @@ A direct operation's input-to-final relation is complete without compiled-step w
 remap-composition engine, or an intermediate Scene generation. A future composed executor must define
 its own concrete report requirements alongside its implementation.
 
-`convert_scene_space` is a direct whole-Scene operation. Its descriptor contains the exact input
-generation and `SpaceConversionOptions`; it does not manufacture a single-primitive target. Known
-source declarations and explicit assumptions resolve before collection traversal. The same closed
+`convert_scene_space` is a direct whole-Scene operation. Its operation identity contains the exact
+input generation. The caller supplies and owns the requested `SpaceConversionOptions`. Known source
+declarations and explicit assumptions resolve before collection traversal. The same closed
 Scene-edit transaction resolves those facts from its stored source and prepares one exact-source
 plan for nodes, geometry, deformation, animation, spatial declarations and appearance, preserving
 direct source and metadata references. Resolution is private to the transaction; no detached

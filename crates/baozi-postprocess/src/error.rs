@@ -133,7 +133,7 @@ pub enum PostProcessRunError {
 }
 
 impl PostProcessRunError {
-    /// Returns the original requested operation, including its input generation.
+    /// Returns the operation kind and its input generation or exact primitive target.
     pub const fn operation(&self) -> PostProcessOperation {
         match self {
             Self::Rejected { operation, .. } | Self::Invocation { operation, .. } => *operation,

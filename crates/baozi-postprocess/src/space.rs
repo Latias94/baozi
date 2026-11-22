@@ -65,7 +65,6 @@ pub fn convert_scene_space(
     let _span = tracing::info_span!("baozi.postprocess.convert_space").entered();
     let operation = PostProcessOperation::ConvertSpace {
         input_generation: input.generation(),
-        options,
     };
     let plan = match plan_runtime() {
         Ok(plan) => plan,

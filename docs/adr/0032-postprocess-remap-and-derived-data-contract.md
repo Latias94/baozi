@@ -68,10 +68,11 @@ generation, contents and owners intact.
 three success outcomes: `Unchanged`, `Geometry(GeometryPreparationReport)` and
 `SpaceConversion(SpaceConversionReport)`. Unchanged has no effects. All geometry entry points
 construct the same owned `GeometryPreparationReport` directly from completed selection evidence.
-Space conversion retains its source/target declarations and conversion effects in its own outcome.
-Common `operation()`, `resources()`, `input_generation()`, `output_generation()`, `disposition()`
-and `matches_scene()` remain on the report. The concrete operation describes the request; callers
-match actual outcomes and inspect field counts.
+Space conversion retains the effective source and target declarations and conversion effects in its
+own outcome. Common `operation()`, `resources()`, `input_generation()`, `output_generation()`,
+`disposition()` and `matches_scene()` remain on the report. `operation()` identifies the operation
+kind and its input generation or exact primitive target. Callers own the requested options. The
+report records execution facts, including actual field effects and resource usage.
 An unchanged outcome derives its output generation from the input operation. Changed outcomes
 read the committed generation from their geometry or space evidence.
 
@@ -168,7 +169,7 @@ ledger or candidate. These are actual unchanged exits, not retries after changed
 
 ### Invocation Errors and Resource Evidence
 
-`PostProcessRunError` identifies the requested `PostProcessOperation` through `operation()`.
+`PostProcessRunError::operation()` returns the same `PostProcessOperation` identity.
 `Rejected` owns one `PostProcessCause` and the observed resource usage. Binding, numerical
 adapters and Core construction each supply their typed cause to the same consuming finish.
 The report retains any later terminal control in its resource observations.

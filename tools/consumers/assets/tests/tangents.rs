@@ -97,7 +97,7 @@ fn textured_box_generated_tangents_survive_reflection_and_scene_destruction() ->
     }
     assert_eq!(
         generated.operation(),
-        PostProcessOperation::GenerateTangents { target, options }
+        PostProcessOperation::GenerateTangents { target }
     );
     assert_eq!(
         geometry.field_effects(),

@@ -378,6 +378,6 @@ fn common_primitive_scale_includes_the_used_sparse_default() {
     };
     assert_eq!(
         *operation,
-        PostProcessOperation::GenerateTangents { target, options }
+        PostProcessOperation::GenerateTangents { target }
     );
 }

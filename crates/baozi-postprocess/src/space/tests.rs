@@ -64,7 +64,6 @@ fn conversion_cancellation_during_planning_validation_and_publication_releases_a
                 error.operation(),
                 PostProcessOperation::ConvertSpace {
                     input_generation: generation,
-                    options: conversion_options,
                 }
             );
             let expected = ControlCause::Cancelled {

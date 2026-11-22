@@ -290,7 +290,6 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
         generated.operation(),
         PostProcessOperation::GenerateNormals {
             target: normal_target,
-            options,
         }
     );
     assert_eq!(

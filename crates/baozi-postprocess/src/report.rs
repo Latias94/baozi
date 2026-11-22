@@ -1,34 +1,22 @@
 use baozi_core::{PrimitiveId, SceneGenerationId, ValidatedScene};
 
-use crate::{
-    GeometryPreparationReport, NormalOptions, PostProcessResourceEvidence, SpaceConversionOptions,
-    SpaceConversionReport, TangentOptions,
-};
+use crate::{GeometryPreparationReport, PostProcessResourceEvidence, SpaceConversionReport};
 
-/// The concrete operation evaluated against an input Scene.
+/// The kind and input identity of a post-process operation.
+///
+/// Callers own the requested options. Reports and errors retain execution evidence.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PostProcessOperation {
     /// Triangulate one generation-qualified input primitive.
     Triangulate { target: PrimitiveId },
-    /// Generate a normal field with explicit authored-field treatment.
-    GenerateNormals {
-        target: PrimitiveId,
-        options: NormalOptions,
-    },
-    /// Generate one corner tangent field from explicitly selected normal and UV fields.
-    GenerateTangents {
-        target: PrimitiveId,
-        options: TangentOptions,
-    },
-    PrepareTriangles {
-        input_generation: SceneGenerationId,
-        options: crate::TrianglePreparationOptions,
-    },
+    /// Generate a normal field for one generation-qualified input primitive.
+    GenerateNormals { target: PrimitiveId },
+    /// Generate one corner tangent field for one generation-qualified input primitive.
+    GenerateTangents { target: PrimitiveId },
+    /// Prepare triangles in the input Scene generation.
+    PrepareTriangles { input_generation: SceneGenerationId },
     /// Convert the complete input Scene using explicit spatial declarations.
-    ConvertSpace {
-        input_generation: SceneGenerationId,
-        options: SpaceConversionOptions,
-    },
+    ConvertSpace { input_generation: SceneGenerationId },
 }
 
 impl std::fmt::Display for PostProcessOperation {
@@ -47,14 +35,10 @@ impl PostProcessOperation {
     pub(crate) const fn input_generation(self) -> SceneGenerationId {
         match self {
             Self::Triangulate { target }
-            | Self::GenerateNormals { target, .. }
-            | Self::GenerateTangents { target, .. } => target.generation(),
-            Self::ConvertSpace {
-                input_generation, ..
-            }
-            | Self::PrepareTriangles {
-                input_generation, ..
-            } => input_generation,
+            | Self::GenerateNormals { target }
+            | Self::GenerateTangents { target } => target.generation(),
+            Self::ConvertSpace { input_generation }
+            | Self::PrepareTriangles { input_generation } => input_generation,
         }
     }
 }
@@ -114,7 +98,7 @@ impl PostProcessReport {
         }
     }
 
-    /// Returns the concrete operation and its input target.
+    /// Returns the operation kind and its input generation or exact primitive target.
     pub const fn operation(&self) -> PostProcessOperation {
         self.operation
     }
