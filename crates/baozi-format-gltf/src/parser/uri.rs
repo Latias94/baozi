@@ -103,14 +103,15 @@ pub(super) fn relative_path<'scope, 'uri>(
     value: &'uri str,
     resource: Resource,
 ) -> Result<RelativePath<'scope, 'uri>> {
-    {
-        let argument_0 = ctx.limits().max_string_bytes;
-        enforce_usize_limit(ctx, "max_string_bytes", value.len(), argument_0)
-    }?;
-    {
-        let argument_0 = ctx.limits().max_path_length;
-        enforce_usize_limit(ctx, "max_path_length", value.len(), argument_0)
-    }?;
+    let string_limit = ctx.limits().max_string_bytes;
+    enforce_usize_limit(ctx, "max_string_bytes", value.len(), string_limit)?;
+    let path_limit = ctx.limits().max_path_length;
+    // One path byte can occupy at most one three-byte escape in the source.
+    if value.len() > path_limit.saturating_mul(3) {
+        return Err(ctx
+            .resource_limit_exceeded("max_path_length", to_u64(path_limit))
+            .into());
+    }
     if value.is_empty() {
         return Err(resource.invalid("external URI path is empty"));
     }
@@ -198,6 +199,7 @@ pub(super) fn relative_path<'scope, 'uri>(
     } else {
         value
     };
+    enforce_usize_limit(ctx, "max_path_length", path.len(), path_limit)?;
     reject_controls(ctx, path, resource)?;
     if has_escape {
         Ok(RelativePath::Decoded(decoded))

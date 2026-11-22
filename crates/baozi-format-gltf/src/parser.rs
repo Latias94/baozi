@@ -756,10 +756,6 @@ fn load_external_buffer<'scope>(
     buffer_index: usize,
     declared_length: usize,
 ) -> Result<BufferData<'scope>> {
-    {
-        let argument_0 = ctx.limits().max_string_bytes;
-        enforce_usize_limit(ctx, "max_string_bytes", uri.len(), argument_0)
-    }?;
     let reference = uri::relative_path(ctx, uri, uri::Resource::Buffer(buffer_index))?;
     let origin = ctx.root_origin();
     let outcome = ctx.dependency(&origin, &external_buffer_role(), reference.as_str())?;

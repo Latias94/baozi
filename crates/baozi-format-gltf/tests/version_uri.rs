@@ -8,9 +8,9 @@ use baozi_import::{
 };
 use base64::Engine as _;
 use common::{
-    GltfTestOptions, TestResult, assert_gltf_failure, expected_error, glb_with_json, gltf_failure,
-    import_assets, import_assets_result, sidecar_options, triangle_bin, triangle_gltf,
-    triangle_png,
+    GltfTestOptions, TestResult, assert_gltf_failure, assert_resource_limit, expected_error,
+    glb_with_json, gltf_failure, import_assets, import_assets_result, sidecar_options,
+    triangle_bin, triangle_gltf, triangle_png,
 };
 use serde_json::{Value, json};
 
@@ -237,23 +237,27 @@ fn compatible_minor_versions_are_accepted_and_minimums_are_negotiated_numericall
 
 #[test]
 fn utf8_paths_and_percent_encoded_paths_have_identical_canonical_resources() -> TestResult<()> {
+    const IMAGE_PATH: &str = "textures/grande_sphère.png";
     let mut previous_resources = None;
     let mut previous_profile_digest = None;
     for (buffer, image) in [
-        ("géométrie.bin", "textures/grande_sphère.png"),
+        ("géométrie.bin", IMAGE_PATH),
         ("g%C3%A9om%C3%A9trie.bin", "textures/grande_sph%c3%a8re.png"),
     ] {
         let mut document: Value = serde_json::from_slice(&triangle_gltf())?;
         document["buffers"][0]["uri"] = json!(buffer);
         document["images"][0]["uri"] = json!(image);
+        let document = serde_json::to_vec(&document)?;
+        let mut options = sidecar_options();
+        options.limits.max_path_length = IMAGE_PATH.len();
         let (report, diagnostics) = import_assets(
             "models/uri.gltf",
             [
-                ("models/uri.gltf", serde_json::to_vec(&document)?),
+                ("models/uri.gltf", document.clone()),
                 ("models/géométrie.bin", triangle_bin()),
                 ("models/textures/grande_sphère.png", triangle_png()),
             ],
-            sidecar_options(),
+            options.clone(),
         )?;
         assert!(diagnostics.is_empty());
         let identities = report
@@ -301,6 +305,15 @@ fn utf8_paths_and_percent_encoded_paths_have_identical_canonical_resources() -> 
             assert_ne!(snapshot.digest(), previous);
         }
         previous_profile_digest = Some(snapshot.digest());
+
+        options.limits.max_path_length -= 1;
+        options.limits.max_dependency_references = 0;
+        let (result, diagnostics) =
+            import_assets_result("models/uri.gltf", [("models/uri.gltf", document)], options)?;
+        assert!(diagnostics.is_empty());
+        let failure = expected_error(result)?;
+        assert_resource_limit(&failure, "max_path_length");
+        assert!(failure.source_scope_record().is_none());
     }
     Ok(())
 }

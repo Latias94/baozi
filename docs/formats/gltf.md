@@ -743,6 +743,7 @@ with the explicit restrictions listed below.
 - Selected external buffers and images share one relative IRI path decoder. Literal non-ASCII
   characters and their UTF-8 percent encodings identify the same resource. Escapes are decoded
   exactly once; `+` stays a literal plus sign, and `%252F` identifies literal `%2F` filename text.
+  `max_string_bytes` bounds the authored URI, and `max_path_length` bounds the decoded reference.
   An escaped `#` is filename text rather than a fragment. Malformed escapes, invalid decoded UTF-8,
   control characters, and unescaped ASCII whitespace are `gltf.invalid_reference` failures.
 - URI schemes other than the supported embedded `data:` profile, authorities, absolute paths,
