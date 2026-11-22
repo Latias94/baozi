@@ -17,7 +17,7 @@ use crate::identity::SceneGenerationId;
 use crate::namespaced::NamespacedName;
 use crate::provenance::{ResourceIdentity, SourceObjectKind, SourceObjectLocator};
 use crate::scene_space::SceneSpace;
-use crate::{FormatId, SceneValidationLimits};
+use crate::{FormatId, MetadataOwnerRef, MetadataValueRef, SceneValidationLimits};
 
 const TANGENTS: [[f32; 4]; 6] = [[1.0, 0.0, 0.0, 1.0]; 6];
 fn source_scene(had_tangent: bool) -> NodeSceneSuccessParts {
@@ -190,11 +190,13 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
         let edits = [replacement];
         let original = &input.as_node_scene().tables.profile;
         let metadata_count = original.state.metadata_entries.len();
+        let entries_before = original.state.metadata_entries.as_ptr();
         let sources_before = original.sources.sources.as_ptr();
         let metadata_before = original.metadata.bytes.as_ptr();
         let output = publish_selected_edit(&mut input, &edits);
         let profile = &input.as_node_scene().tables.profile;
         assert_eq!(profile.state.metadata_entries.len(), metadata_count);
+        assert_eq!(profile.state.metadata_entries.as_ptr(), entries_before);
         assert_eq!(profile.sources.sources.as_ptr(), sources_before);
         assert_eq!(profile.metadata.bytes.as_ptr(), metadata_before);
         let tangent = input
@@ -207,6 +209,18 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
             .attributes()
             .nth(3)
             .unwrap();
+        assert_eq!(tangent.domain(), AttributeDomain::Corner);
+        let tangent_entry = input
+            .metadata_entries()
+            .find(|entry| entry.owner() == MetadataOwnerRef::Entity(tangent.metadata_owner()));
+        assert_eq!(tangent_entry.is_some(), had_tangent);
+        if let Some(entry) = tangent_entry {
+            assert_eq!(entry.key(), "test:retained");
+            assert!(matches!(
+                entry.value(),
+                MetadataValueRef::String("old tangent")
+            ));
+        }
         assert!(
             input
                 .source_origin(tangent.metadata_owner())

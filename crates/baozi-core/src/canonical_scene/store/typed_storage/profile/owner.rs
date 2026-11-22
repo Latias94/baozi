@@ -1,9 +1,12 @@
 use super::ProfileAuthoringSemanticError;
 use crate::canonical_scene::store::production::{MetadataAuthoringOwner, ProfileOwner};
-use crate::canonical_scene::store::typed_storage::{GeometryStorage, authoring_node_index};
+use crate::canonical_scene::store::typed_storage::indices::PrimitiveAttributeSlot;
+use crate::canonical_scene::store::typed_storage::{
+    GeometryStorage, PrimitiveAttributes, authoring_node_index,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(in crate::canonical_scene::store) enum CanonicalProfileOwner {
+pub(in crate::canonical_scene::store) enum CanonicalProfileOwner<A = u32> {
     Scene,
     SyntheticRoot,
     Node(u32),
@@ -16,7 +19,7 @@ pub(in crate::canonical_scene::store) enum CanonicalProfileOwner {
     Material(u32),
     LogicalMesh(u32),
     Primitive(u32),
-    Attribute { primitive: u32, local: u32 },
+    Attribute { primitive: u32, local: A },
     MeshInstance(u32),
     Skin(u32),
     MorphDefinition(u32),
@@ -27,9 +30,54 @@ pub(in crate::canonical_scene::store) enum CanonicalProfileOwner {
 
 /// Metadata can belong to an entity or a retained source object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(in crate::canonical_scene::store) enum CanonicalMetadataOwner {
-    Entity(CanonicalProfileOwner),
+pub(in crate::canonical_scene::store) enum CanonicalMetadataOwner<A = u32> {
+    Entity(CanonicalProfileOwner<A>),
     SourceObject(u32),
+}
+
+pub(in crate::canonical_scene::store) type StoredMetadataOwner =
+    CanonicalMetadataOwner<PrimitiveAttributeSlot>;
+
+impl CanonicalMetadataOwner<PrimitiveAttributeSlot> {
+    pub(in crate::canonical_scene::store) fn canonical(
+        self,
+        geometry: &GeometryStorage,
+    ) -> Option<CanonicalMetadataOwner> {
+        use CanonicalProfileOwner as Owner;
+
+        let entity = match self {
+            Self::Entity(owner) => owner,
+            Self::SourceObject(source) => {
+                return Some(CanonicalMetadataOwner::SourceObject(source));
+            }
+        };
+        Some(CanonicalMetadataOwner::Entity(match entity {
+            Owner::Scene => Owner::Scene,
+            Owner::SyntheticRoot => Owner::SyntheticRoot,
+            Owner::Node(index) => Owner::Node(index),
+            Owner::Camera(index) => Owner::Camera(index),
+            Owner::Light(index) => Owner::Light(index),
+            Owner::Image(index) => Owner::Image(index),
+            Owner::Sampler(index) => Owner::Sampler(index),
+            Owner::Texture(index) => Owner::Texture(index),
+            Owner::TextureBinding(index) => Owner::TextureBinding(index),
+            Owner::Material(index) => Owner::Material(index),
+            Owner::LogicalMesh(index) => Owner::LogicalMesh(index),
+            Owner::Primitive(index) => Owner::Primitive(index),
+            Owner::Attribute { primitive, local } => Owner::Attribute {
+                primitive,
+                local: geometry
+                    .primitive_attributes(primitive as usize)?
+                    .local_for_slot(local)?,
+            },
+            Owner::MeshInstance(index) => Owner::MeshInstance(index),
+            Owner::Skin(index) => Owner::Skin(index),
+            Owner::MorphDefinition(index) => Owner::MorphDefinition(index),
+            Owner::MorphDelta(index) => Owner::MorphDelta(index),
+            Owner::AnimationClip(index) => Owner::AnimationClip(index),
+            Owner::AnimationChannel(index) => Owner::AnimationChannel(index),
+        }))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +128,16 @@ impl<'nodes> ProfileOwnerCatalog<'nodes> {
         &self,
         owner: ProfileOwner,
     ) -> Result<CanonicalProfileOwner, ProfileAuthoringSemanticError> {
+        self.normalize_entity(owner, |attributes, local| {
+            ((local as usize) < attributes.len()).then_some(local)
+        })
+    }
+
+    fn normalize_entity<A>(
+        &self,
+        owner: ProfileOwner,
+        attribute_local: impl FnOnce(PrimitiveAttributes<'_>, u32) -> Option<A>,
+    ) -> Result<CanonicalProfileOwner<A>, ProfileAuthoringSemanticError> {
         Ok(match owner {
             ProfileOwner::Scene => CanonicalProfileOwner::Scene,
             ProfileOwner::SyntheticRoot => CanonicalProfileOwner::SyntheticRoot,
@@ -140,14 +198,14 @@ impl<'nodes> ProfileOwnerCatalog<'nodes> {
             {
                 CanonicalProfileOwner::AnimationChannel(index)
             }
-            ProfileOwner::Attribute { primitive, local }
-                if self
+            ProfileOwner::Attribute { primitive, local } => CanonicalProfileOwner::Attribute {
+                primitive,
+                local: self
                     .geometry
                     .primitive_attributes(primitive as usize)
-                    .is_some_and(|attributes| (local as usize) < attributes.len()) =>
-            {
-                CanonicalProfileOwner::Attribute { primitive, local }
-            }
+                    .and_then(|attributes| attribute_local(attributes, local))
+                    .ok_or(ProfileAuthoringSemanticError::OwnerOutOfRange { owner })?,
+            },
             _ => return Err(ProfileAuthoringSemanticError::OwnerOutOfRange { owner }),
         })
     }
@@ -157,11 +215,11 @@ impl<'nodes> ProfileOwnerCatalog<'nodes> {
         owner: MetadataAuthoringOwner,
         source_count: u32,
         entry: usize,
-    ) -> Result<CanonicalMetadataOwner, ProfileAuthoringSemanticError> {
+    ) -> Result<StoredMetadataOwner, ProfileAuthoringSemanticError> {
         match owner {
-            MetadataAuthoringOwner::Entity(owner) => {
-                self.normalize(owner).map(CanonicalMetadataOwner::Entity)
-            }
+            MetadataAuthoringOwner::Entity(owner) => self
+                .normalize_entity(owner, |attributes, local| attributes.slot_for_local(local))
+                .map(StoredMetadataOwner::Entity),
             MetadataAuthoringOwner::SourceObject(source) => {
                 let source_index = source.index();
                 if source_index >= source_count {
@@ -171,9 +229,16 @@ impl<'nodes> ProfileOwnerCatalog<'nodes> {
                         source_count,
                     });
                 }
-                Ok(CanonicalMetadataOwner::SourceObject(source_index))
+                Ok(StoredMetadataOwner::SourceObject(source_index))
             }
         }
+    }
+
+    pub(super) fn canonical_metadata_owner(
+        &self,
+        owner: StoredMetadataOwner,
+    ) -> Option<CanonicalMetadataOwner> {
+        owner.canonical(self.geometry)
     }
 }
 

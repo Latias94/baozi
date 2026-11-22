@@ -281,7 +281,11 @@ impl<'scene> NodeSceneProfileCursor<'scene> {
     pub(in crate::canonical_scene::store) fn next_metadata_entry(
         &mut self,
     ) -> NodeSceneSemanticResult<Option<NodeSceneProfileMetadataEntry<'scene>>> {
-        self.metadata.next(self.tables.state, self.tables.metadata)
+        self.metadata.next(
+            self.tables.state,
+            self.tables.metadata,
+            self.tables.geometry,
+        )
     }
     pub(in crate::canonical_scene::store) fn finish(self) -> NodeSceneSemanticResult<()> {
         if self.next_resource != self.resource_count()

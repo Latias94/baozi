@@ -13,8 +13,8 @@ use crate::canonical_scene::store::typed_storage::profile::construction::Profile
 use crate::extension::{ExtensionArrayRef, ExtensionValueRef};
 
 use super::super::{
-    MetadataPayloads, ProfileAuthoringSemanticError, StoredMetadataEntry, StoredMetadataValue,
-    StoredSource, TableRange, TextRange,
+    MetadataPayloads, ProfileAuthoringSemanticError, ProfileOwnerCatalog, StoredMetadataEntry,
+    StoredMetadataValue, StoredSource, TableRange, TextRange,
 };
 use super::{
     ProfileBuildResult, allocate_text, ensure_room, finish_text, semantic_unit, sort_rows, text,
@@ -91,7 +91,7 @@ impl ProfileConstruction<'_, '_> {
         }
         // Pool offsets preserve author order within each owner without an all-owner directory.
         sort_rows(&mut entries, |row| (row.owner, row.key.0.start()), control)?;
-        validate_key_order(&entries, &pools.text, control)?;
+        validate_key_order(&entries, &pools.text, self.owners, control)?;
         let bytes = backing_bytes([
             finish_text(&pools.text, p[0])?,
             finish(&pools.bytes, p[1])?,
@@ -259,6 +259,7 @@ fn finite_values<T: FiniteScalar, C: TypedStorageBuildControl>(
 fn validate_key_order<C: TypedStorageBuildControl>(
     entries: &[StoredMetadataEntry],
     text: &str,
+    owners: ProfileOwnerCatalog<'_>,
     control: &mut C,
 ) -> ProfileBuildResult<(), C::Error> {
     for pair in entries.windows(2) {
@@ -282,7 +283,9 @@ fn validate_key_order<C: TypedStorageBuildControl>(
                 _ => ProfileAuthoringSemanticError::MetadataKeyOrder {
                     previous: first,
                     entry: duplicate,
-                    owner: entry.owner,
+                    owner: owners
+                        .canonical_metadata_owner(entry.owner)
+                        .ok_or(TypedStorageBuildError::Invariant)?,
                 },
             }
             .into());

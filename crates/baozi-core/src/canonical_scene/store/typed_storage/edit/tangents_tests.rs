@@ -342,7 +342,6 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         assert_eq!(allocation.bytes_total, 0);
         let mut plan = plan.unwrap();
         let mapping = plan.mapping(0);
-        assert_eq!(mapping.output_tangent, Some(3));
         assert_eq!(mapping.normal, Some(1));
         assert_eq!(mapping.tangent, had_tangent.then_some(3));
 
@@ -351,16 +350,6 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
                 execution.with_output_storage(|storage| plan.retain(storage))
             })
             .unwrap();
-        let output_fields: Vec<Vec<_>> = source
-            .primitives()
-            .iter()
-            .enumerate()
-            .map(|(primitive, row)| {
-                (0..row.attributes().len() as u32)
-                    .map(|local| plan.output_attribute(primitive as u32, local))
-                    .collect()
-            })
-            .collect();
         let source_facts = geometry_facts(&source);
         let output = finish_geometry_edit(operation, source.data, output);
         let source = source_facts;
@@ -414,40 +403,34 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             output.primitives()[2].field_backings(),
             source.primitives()[2].fields_backing
         );
-        for (primitive, fields) in output_fields.iter().enumerate() {
+        for (primitive, output_primitive) in output.primitives().iter().enumerate() {
+            let source_primitive = &source.primitives()[primitive];
             assert_eq!(
-                std::ptr::from_ref(&output.primitives()[primitive]) as usize,
-                source.primitives()[primitive].owner_backing
+                std::ptr::from_ref(output_primitive) as usize,
+                source_primitive.owner_backing
             );
             assert_eq!(
-                output.primitives()[primitive]
+                output_primitive
                     .secondary()
                     .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
-                source.primitives()[primitive].secondary_backing,
+                source_primitive.secondary_backing,
             );
-            for (source_local, &output_local) in fields.iter().enumerate() {
-                let expected =
+            for source_local in 0..source_primitive.attributes().len() {
+                let destination =
                     source_local + usize::from(primitive == 1 && source_local >= 3 && !had_tangent);
-                assert_eq!(output_local, Some(expected as u32));
-                let destination = output_local.unwrap() as usize;
                 if primitive == 1 && destination == 3 {
                     continue;
                 }
-                let (destination_attribute, destination_names) = output.primitives()[primitive]
-                    .attribute(destination)
-                    .unwrap();
-                let (source_attribute, source_names) = source.primitives()[primitive]
-                    .attribute(source_local)
-                    .unwrap();
+                let (destination_attribute, destination_names) =
+                    output_primitive.attribute(destination).unwrap();
+                let (source_attribute, source_names) =
+                    source_primitive.attribute(source_local).unwrap();
+                assert_eq!(destination_attribute.semantic, source_attribute.semantic);
                 assert!(std::ptr::eq(
                     destination_attribute.payload.as_ref(),
                     source_attribute.payload.as_ref()
                 ));
                 if let Semantic::Custom(source_name) = source_attribute.semantic {
-                    assert_eq!(
-                        destination_attribute.semantic,
-                        Semantic::Custom(source_name)
-                    );
                     assert_eq!(
                         source_name.get(destination_names),
                         Some(source_name.get(source_names).unwrap())
@@ -456,6 +439,7 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             }
         }
         let (row, primary_names) = output.primitives()[1].attribute(3).unwrap();
+        assert_eq!(row.semantic, Semantic::Tangent);
         assert_eq!(row.domain, AttributeDomain::Corner);
         assert_eq!(row.tangent_conventions, Some(GENERATED_CONVENTIONS));
         assert!(primary_names.is_empty());
@@ -626,8 +610,6 @@ fn generated_f64_tangents_have_independent_fields_and_preserve_candidate_bits() 
             &mut Control::default(),
         )
         .unwrap();
-        let tangent_row = plan.mapping(0).output_tangent.unwrap() as usize;
-
         let output = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| plan.retain(storage))
@@ -637,10 +619,8 @@ fn generated_f64_tangents_have_independent_fields_and_preserve_candidate_bits() 
         let output = finish_geometry_edit(operation, source.data, output);
         let source = source_facts;
         let output = &output;
-        let row = output.primitives()[1]
-            .attributes()
-            .get(tangent_row)
-            .unwrap();
+        let row = output.primitives()[1].attributes().get(3).unwrap();
+        assert_eq!(row.semantic, Semantic::Tangent);
         assert_eq!(row.domain, AttributeDomain::Corner);
         assert_eq!(row.tangent_conventions, Some(GENERATED_CONVENTIONS));
         let Payload::DenseF64(values) = row.payload.as_ref() else {
@@ -788,8 +768,7 @@ fn sparse_f64_is_shared_through_tangent_addition_and_replacement() {
             &mut Control::default(),
         )
         .unwrap();
-        let output_row = plan.output_attribute(1, source_row as u32).unwrap() as usize;
-        assert_eq!(output_row, source_row + usize::from(!had_tangent));
+        let output_row = source_row + usize::from(!had_tangent);
 
         let output = operation
             .with_output_execution(|execution| {

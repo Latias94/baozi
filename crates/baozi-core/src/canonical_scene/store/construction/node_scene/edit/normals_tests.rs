@@ -1,7 +1,5 @@
 //! Regression coverage for typed edits against an actual retained, centrally validated source.
 
-use crate::canonical_scene::store::production::CanonicalMetadataOwner;
-
 #[path = "appearance_tests.rs"]
 mod appearance_tests;
 #[path = "normals_tests/source_metadata_tests.rs"]
@@ -44,7 +42,10 @@ use crate::identity::SceneGenerationId;
 use crate::namespaced::NamespacedName;
 use crate::provenance::{ResourceIdentity, SourceObjectKind, SourceObjectLocator};
 use crate::scene_space::SceneSpace;
-use crate::{FormatId, SceneValidationLimits};
+use crate::{
+    FormatId, MetadataArrayRef, MetadataOwnerRef, MetadataValueRef, SceneProfileOwner,
+    SceneValidationLimits,
+};
 
 use super::super::tests::{direct_scene_edit_operation, publish_selected_edit, publish_space_edit};
 use super::super::transaction::{
@@ -96,6 +97,7 @@ impl TypedStorageValidationControl for Control {
 fn source_scene_with_reservation(
     normal: bool,
     tangent: bool,
+    additional_uv_entries: usize,
     reserve: impl FnOnce() -> Result<
         crate::identity::ReservedSceneGeneration,
         crate::identity::SceneGenerationError,
@@ -272,6 +274,19 @@ fn source_scene_with_reservation(
         },
     ));
     metadata.reverse();
+    let uv_keys = (0..additional_uv_entries)
+        .map(|index| NamespacedName::new(format!("test:uv_{index:04}")).expect("UV key"))
+        .collect::<Vec<_>>();
+    metadata.extend(uv_keys.iter().enumerate().map(|(index, key)| {
+        MetadataAuthoringEntry::new(
+            ProfileOwner::Attribute {
+                primitive: 0,
+                local: texcoord_index,
+            },
+            key,
+            ExtensionValueRef::U64(index as u64),
+        )
+    }));
     let profile =
         ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&metadata));
     let input = SceneAuthoringBatch::new(
@@ -509,91 +524,84 @@ fn origin(tables: &SceneTables, owner: CanonicalProfileOwner) -> Option<u32> {
         .map(|row| row.source)
 }
 
-fn assert_metadata(tables: &SceneTables, normal: bool, uv_local: u32) {
-    let profile = &tables.profile;
-    let pools = &profile.metadata;
-    let attribute_semantic = |primitive, local| {
-        tables
-            .geometry
-            .primitive_attributes(primitive)
-            .unwrap()
-            .get(local)
-            .unwrap()
-            .semantic
-    };
-    let mut entries = profile.state.metadata_entries.iter();
+fn assert_metadata(input: &ValidatedScene, normal: bool, uv_local: u32) {
+    let mesh = input.meshes().next().unwrap();
+    let mut primitives = mesh.primitives();
+    let first = primitives.next().unwrap();
+    let second_primitive = primitives.next().unwrap();
+    let mut entries = input.metadata_entries();
     if normal {
         let entry = entries.next().expect("normal metadata");
-        assert_eq!(entry.key.get_str(&pools.text), Some("test:normal"));
+        let attribute = first.attributes().nth(1).unwrap();
+        assert_eq!(attribute.semantic(), crate::AttributeSemanticRef::Normal);
         assert_eq!(
-            entry.owner,
-            CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
-                primitive: 0,
-                local: 1,
-            })
+            entry.owner(),
+            MetadataOwnerRef::Entity(attribute.metadata_owner())
         );
-        assert_eq!(attribute_semantic(0, 1), StoredAttributeSemantic::Normal);
-        let StoredMetadataValue::String(value) = entry.value else {
-            panic!("normal metadata type");
-        };
-        assert_eq!(value.get_str(&pools.text), Some("normal α"));
+        assert_eq!(entry.key(), "test:normal");
+        assert!(matches!(
+            entry.value(),
+            MetadataValueRef::String("normal α")
+        ));
     }
     let uv = entries.next().expect("UV metadata");
-    assert_eq!(uv.key.get_str(&pools.text), Some("test:uv"));
+    let uv_attribute = first.attributes().nth(uv_local as usize).unwrap();
     assert_eq!(
-        uv.owner,
-        CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
+        uv_attribute.semantic(),
+        crate::AttributeSemanticRef::Texcoord(0)
+    );
+    let uv_owner = uv_attribute.metadata_owner();
+    assert_eq!(
+        uv_owner.descriptor(),
+        SceneProfileOwner::Attribute {
             primitive: 0,
-            local: uv_local,
-        })
+            local: uv_local
+        }
     );
-    assert_eq!(
-        attribute_semantic(0, uv_local as usize),
-        StoredAttributeSemantic::Texcoord(0)
-    );
-    let StoredMetadataValue::F64Array(range) = uv.value else {
+    assert_eq!(uv.owner(), MetadataOwnerRef::Entity(uv_owner));
+    assert_eq!(uv.key(), "test:uv");
+    let MetadataValueRef::DenseArray(MetadataArrayRef::F64(values)) = uv.value() else {
         panic!("F64 metadata type");
     };
-    let values = range.get(&pools.f64s).expect("F64 metadata range");
-    assert_eq!(
+    assert!(
         values
             .iter()
             .map(|value| value.to_bits())
-            .collect::<Vec<_>>(),
-        METADATA_SCALARS.map(f64::to_bits)
+            .eq(METADATA_SCALARS.map(f64::to_bits))
     );
+    for index in 0..input.metadata_count() - 2 - usize::from(normal) {
+        let entry = entries.next().expect("additional UV metadata");
+        assert_eq!(entry.owner(), MetadataOwnerRef::Entity(uv_owner));
+        assert_eq!(entry.key(), format!("test:uv_{index:04}"));
+        assert!(matches!(entry.value(), MetadataValueRef::U64(value) if value == index as u64));
+    }
     let second = entries.next().expect("second primitive metadata");
-    assert_eq!(second.key.get_str(&pools.text), Some("test:second"));
-    assert_eq!(
-        second.owner,
-        CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
-            primitive: 1,
-            local: 1,
-        })
-    );
+    let attribute = second_primitive.attributes().nth(1).unwrap();
     assert!(matches!(
-        attribute_semantic(1, 1),
-        StoredAttributeSemantic::Custom(_)
+        attribute.semantic(),
+        crate::AttributeSemanticRef::Custom(_)
     ));
-    let StoredMetadataValue::Bytes {
+    assert_eq!(
+        second.owner(),
+        MetadataOwnerRef::Entity(attribute.metadata_owner())
+    );
+    assert_eq!(second.key(), "test:second");
+    let MetadataValueRef::Bytes {
         media_type,
         payload,
-    } = second.value
+    } = second.value()
     else {
         panic!("second primitive bytes metadata");
     };
-    assert_eq!(
-        media_type.get_str(&pools.text),
-        Some("application/octet-stream")
-    );
-    assert_eq!(payload.get(&pools.bytes), Some(SECOND_PAYLOAD.as_slice()));
+    assert_eq!(media_type, "application/octet-stream");
+    assert_eq!(payload, SECOND_PAYLOAD);
     assert!(entries.next().is_none());
 }
 
 #[test]
-fn selected_metadata_membership_checks_generated_and_unchanged_local_fields() {
+fn selected_metadata_removal_charges_its_lookup_before_access() {
     let NodeSceneSuccessParts { scene, .. } =
-        source_scene_with_reservation(true, true, SceneGenerationId::reserve);
+        source_scene_with_reservation(true, true, 0, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
     let primitive = input
         .meshes()
@@ -617,15 +625,6 @@ fn selected_metadata_membership_checks_generated_and_unchanged_local_fields() {
         &mut Control::default(),
     )
     .unwrap();
-    assert!(geometry.contains_output_attribute(0, 1));
-    assert!(geometry.contains_output_attribute(0, 4));
-    assert!(!geometry.contains_output_attribute(0, 5));
-    assert!(geometry.contains_output_attribute(1, 0));
-    assert!(geometry.contains_output_attribute(1, 1));
-    assert!(!geometry.contains_output_attribute(1, 2));
-    assert!(!geometry.contains_output_attribute(2, 0));
-    assert_eq!(geometry.output_attribute(1, 1), Some(1));
-    assert_eq!(geometry.output_attribute(1, 2), None);
 
     struct DenyComparison {
         completed: u64,
@@ -659,7 +658,7 @@ fn selected_metadata_membership_checks_generated_and_unchanged_local_fields() {
     }
     let entries = &input.as_node_scene().tables.profile.state.metadata_entries;
     let mut counted = Control::default();
-    assert!(super::changes_attribute_metadata(&geometry, entries, &mut counted).unwrap());
+    assert!(super::removes_attribute_metadata(&geometry, entries, &mut counted).unwrap());
     assert!(counted.0 > 0);
     for deny_at in 0..counted.0 {
         let mut control = DenyComparison {
@@ -667,7 +666,7 @@ fn selected_metadata_membership_checks_generated_and_unchanged_local_fields() {
             deny_at,
         };
         assert!(matches!(
-            super::changes_attribute_metadata(&geometry, entries, &mut control),
+            super::removes_attribute_metadata(&geometry, entries, &mut control),
             Err(crate::canonical_scene::store::typed_storage::build::TypedStorageBuildError::Control(cause))
                 if cause == deny_at
         ));
@@ -678,7 +677,7 @@ fn selected_metadata_membership_checks_generated_and_unchanged_local_fields() {
 #[test]
 fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_metadata() {
     let NodeSceneSuccessParts { scene, .. } =
-        source_scene_with_reservation(true, true, SceneGenerationId::reserve);
+        source_scene_with_reservation(true, true, 0, SceneGenerationId::reserve);
     let mut input = ValidatedScene::from_node_scene(scene);
 
     let mut replacement = SceneGeometryReplacement::new(
@@ -705,7 +704,7 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
         entries_before
     );
     assert_eq!(output.evidence.removed_metadata_entries(), 1);
-    assert_metadata(scene_tables(&input), true, 2);
+    assert_metadata(&input, true, 2);
     assert_eq!(
         origin(
             scene_tables(&input),
@@ -766,100 +765,121 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
 
 #[test]
 fn adding_smooth_normals_keeps_other_primitive_owners_and_metadata_payloads() {
-    let NodeSceneSuccessParts { scene, .. } =
-        source_scene_with_reservation(false, false, SceneGenerationId::reserve);
-    let mut input = ValidatedScene::from_node_scene(scene);
+    let work = [0, 4096].map(|additional_uv_entries| {
+        let NodeSceneSuccessParts { scene, .. } = source_scene_with_reservation(
+            false,
+            false,
+            additional_uv_entries,
+            SceneGenerationId::reserve,
+        );
+        let mut input = ValidatedScene::from_node_scene(scene);
 
-    let mut replacement = SceneGeometryReplacement::new(
-        input
-            .meshes()
-            .next()
+        let mut replacement = SceneGeometryReplacement::new(
+            input
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap()
+                .id(),
+        );
+        replacement.normals = Some(VectorValues::F32(&GENERATED_NORMALS));
+        replacement.remove_tangents = false;
+        let edits = [replacement];
+
+        let entries_before = scene_tables(&input).profile.state.metadata_entries.as_ptr();
+        let metadata_before = metadata_backing(&scene_tables(&input).profile);
+        let unchanged_primitive =
+            std::ptr::from_ref(&scene_tables(&input).geometry.primitives()[1]);
+        let output = publish_selected_edit(&mut input, &edits);
+
+        assert_eq!(
+            scene_tables(&input).profile.state.metadata_entries.as_ptr(),
+            entries_before
+        );
+        assert_eq!(output.evidence.removed_metadata_entries(), 0);
+        assert_metadata(&input, false, 2);
+        if additional_uv_entries == 0 {
+            let snapshot = input
+                .capture_snapshot(
+                    crate::SceneSnapshotLimits::try_new(16_384, 32, 1_000_000).unwrap(),
+                )
+                .unwrap();
+            assert!(snapshot.preview().contains(
+                "profile_metadata[0] owner_kind=12 owner_primitive=0 owner_local=2 key=test:uv "
+            ));
+        }
+        assert_eq!(
+            origin(
+                scene_tables(&input),
+                CanonicalProfileOwner::Attribute {
+                    primitive: 0,
+                    local: 1
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            origin(
+                scene_tables(&input),
+                CanonicalProfileOwner::Attribute {
+                    primitive: 0,
+                    local: 2
+                }
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            origin(
+                scene_tables(&input),
+                CanonicalProfileOwner::Attribute {
+                    primitive: 1,
+                    local: 1
+                }
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            metadata_backing(&scene_tables(&input).profile),
+            metadata_before
+        );
+
+        assert_eq!(
+            std::ptr::from_ref(&scene_tables(&input).geometry.primitives()[1]),
+            unchanged_primitive
+        );
+        let output_geometry = &scene_tables(&input).geometry;
+        let StoredAttributePayload::DenseF32(values) = output_geometry.primitives()[0]
+            .attributes()
+            .get(1)
             .unwrap()
-            .primitives()
-            .next()
-            .unwrap()
-            .id(),
-    );
-    replacement.normals = Some(VectorValues::F32(&GENERATED_NORMALS));
-    replacement.remove_tangents = false;
-    let edits = [replacement];
+            .payload
+            .as_ref()
+        else {
+            panic!("generated normals retain F32 width")
+        };
+        assert_eq!(
+            values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            GENERATED_NORMALS
+                .as_flattened()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>()
+        );
 
-    let entries_before = scene_tables(&input).profile.state.metadata_entries.as_ptr();
-    let metadata_before = metadata_backing(&scene_tables(&input).profile);
-    let unchanged_primitive = std::ptr::from_ref(&scene_tables(&input).geometry.primitives()[1]);
-    let output = publish_selected_edit(&mut input, &edits);
-
-    assert_ne!(
-        scene_tables(&input).profile.state.metadata_entries.as_ptr(),
-        entries_before
-    );
-    assert_eq!(output.evidence.removed_metadata_entries(), 0);
-    assert_metadata(scene_tables(&input), false, 2);
+        output.resources.consumed_work()
+    });
     assert_eq!(
-        origin(
-            scene_tables(&input),
-            CanonicalProfileOwner::Attribute {
-                primitive: 0,
-                local: 1
-            }
-        ),
-        None
+        work[0], work[1],
+        "UV metadata count must not price a normal-only edit"
     );
-    assert_eq!(
-        origin(
-            scene_tables(&input),
-            CanonicalProfileOwner::Attribute {
-                primitive: 0,
-                local: 2
-            }
-        ),
-        Some(0)
-    );
-    assert_eq!(
-        origin(
-            scene_tables(&input),
-            CanonicalProfileOwner::Attribute {
-                primitive: 1,
-                local: 1
-            }
-        ),
-        Some(0)
-    );
-    assert_eq!(
-        metadata_backing(&scene_tables(&input).profile),
-        metadata_before
-    );
-
-    assert_eq!(
-        std::ptr::from_ref(&scene_tables(&input).geometry.primitives()[1]),
-        unchanged_primitive
-    );
-    let output_geometry = &scene_tables(&input).geometry;
-    let StoredAttributePayload::DenseF32(values) = output_geometry.primitives()[0]
-        .attributes()
-        .get(1)
-        .unwrap()
-        .payload
-        .as_ref()
-    else {
-        panic!("generated normals retain F32 width")
-    };
-    assert_eq!(
-        values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-        GENERATED_NORMALS
-            .as_flattened()
-            .iter()
-            .map(|v| v.to_bits())
-            .collect::<Vec<_>>()
-    );
-
-    drop(output);
 }
 
 #[test]
 fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
     let NodeSceneSuccessParts { scene, .. } =
-        source_scene_with_reservation(true, false, SceneGenerationId::reserve);
+        source_scene_with_reservation(true, false, 0, SceneGenerationId::reserve);
     let mut input = ValidatedScene::from_node_scene(scene);
 
     let mut replacement = SceneGeometryReplacement::new(
@@ -879,7 +899,7 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
     let metadata_before = metadata_backing(&scene_tables(&input).profile);
     let output = publish_selected_edit(&mut input, &edits);
 
-    assert_metadata(scene_tables(&input), true, 2);
+    assert_metadata(&input, true, 2);
     assert_eq!(
         origin(
             scene_tables(&input),
@@ -1072,7 +1092,7 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
     use crate::scene_space::{Axis, FrontFaceWinding, Handedness};
     use crate::space_conversion::{SpaceConversion, TargetSpace};
     let NodeSceneSuccessParts { scene, .. } =
-        source_scene_with_reservation(false, false, SceneGenerationId::reserve);
+        source_scene_with_reservation(false, false, 0, SceneGenerationId::reserve);
     let mut input = ValidatedScene::from_node_scene(scene);
     let target = TargetSpace::try_new(
         Handedness::Right,
@@ -1113,7 +1133,7 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
         scene_tables(&input).profile.state.metadata_entries.as_ptr(),
         entries_before
     );
-    assert_metadata(scene_tables(&input), false, 1);
+    assert_metadata(&input, false, 1);
     let geometry = &scene_tables(&input).geometry;
     assert_eq!(
         geometry.primitives()[0].indices(),
@@ -1139,7 +1159,7 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
 fn declaration_only_conversion_preserves_node_geometry_and_metadata_backing() {
     use crate::space_conversion::{SpaceConversion, TargetSpace};
     let NodeSceneSuccessParts { scene, .. } =
-        source_scene_with_reservation(false, false, SceneGenerationId::reserve);
+        source_scene_with_reservation(false, false, 0, SceneGenerationId::reserve);
     let mut input = ValidatedScene::from_node_scene(scene);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::UNKNOWN,
@@ -1189,7 +1209,7 @@ fn declaration_only_conversion_preserves_node_geometry_and_metadata_backing() {
         entries_before
     );
     assert_eq!(tables.spatial.space, SceneSpace::STANDARD_TARGET);
-    assert_metadata(tables, false, 1);
+    assert_metadata(&input, false, 1);
 }
 
 #[test]

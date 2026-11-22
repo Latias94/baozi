@@ -476,15 +476,13 @@ that attribute and only its owner-local metadata. No tangent generation is impli
 Corner, and Face identities, indices, other attributes, and unrelated primitive values remain
 unchanged, including dense/sparse encoding and scalar bits.
 
-The concrete attribute mapping inserts a new Normal in canonical semantic order, maps a replacement
-to the old Normal, removes a deleted Tangent, and remaps only local owners in the edited primitive.
-Fresh Scene construction admits Profile owners against the final typed tables. A selected edit
-checks the changed attribute slots and retains already admitted owners for other fields and entities.
-Generated Normal descriptors have no invented source origin. Surviving declarations retain their
-direct source references and metadata descriptors follow the actual owner mapping. Pure reindexing
-retains the metadata payload owner in the Scene. Actual deletion compacts surviving pools under
-separately admitted storage and work. Removed metadata entry counts describe real deleted
-descriptors.
+Prepared fields retain canonical semantic order. Profile authoring binds attribute metadata to
+its Position, Normal, Tangent, or secondary field slot. Public owner descriptors and snapshots
+resolve that slot to the current primitive-local attribute ordinal. Adding a direction field or
+replacing the sole field in its family leaves the metadata descriptors and payloads in place.
+Generated directions have no authored source origin. A removed Tangent can own metadata that
+must be released, so the edit searches for that owner and compacts the surviving entries and
+payloads when it finds a match. Removed entry counts report the actual deletion.
 
 Postprocess moves generated values with their original scratch admission into the consuming
 selection. The selected writer qualifies those actual values and destination relations, then adopts

@@ -1,4 +1,4 @@
-//! Stage selected attribute metadata rewrites while preserving source facts.
+//! Compact metadata for the authored Tangents removed by a selected edit.
 
 #[cfg(test)]
 #[path = "normals_tests.rs"]
@@ -9,13 +9,14 @@ mod tangents_tests;
 
 use super::SceneEditCompileError;
 use super::transaction::SceneEditRejection;
-use crate::canonical_scene::store::production::{CanonicalMetadataOwner, CanonicalProfileOwner};
+use crate::canonical_scene::store::production::{CanonicalProfileOwner, StoredMetadataOwner};
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, capacity, finish, push,
 };
 use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan;
+use crate::canonical_scene::store::typed_storage::indices::PrimitiveAttributeSlot;
 use crate::canonical_scene::store::typed_storage::profile::edit_metadata::{
-    MetadataEditCursor, MetadataEditPlan, MetadataOwnerEdit,
+    MetadataEditCursor, MetadataEditPlan, MetadataOwnerRemoval,
 };
 use crate::canonical_scene::store::typed_storage::profile::{
     ProfileChanges, ProfileStorage, StoredMetadataEntry,
@@ -26,53 +27,37 @@ use baozi_operation::__retained_store_integration::authority::{
 use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
 };
-use std::fmt::Debug;
+use std::{cmp::Ordering, fmt::Debug};
 
-fn changes_attribute_metadata<C: TypedStorageBuildControl>(
+fn removes_attribute_metadata<C: TypedStorageBuildControl>(
     geometry: &GeometrySelectionPlan<'_>,
     entries: &[StoredMetadataEntry],
     control: &mut C,
 ) -> BuildResult<bool, C::Error> {
-    if entries.is_empty() {
+    if geometry.field_effects().tangent_removals == 0 || entries.is_empty() {
         return Ok(false);
     }
     for index in 0..geometry.len() {
-        let Some(local) = geometry.first_affected_attribute_slot(index) else {
+        let Some(primitive) = geometry.removed_tangent_primitive(index) else {
             continue;
         };
-        let primitive = u32::try_from(geometry.mapping(index).row)
-            .map_err(|_| TypedStorageBuildError::Invariant)?;
-        let first_owner =
-            CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute { primitive, local });
+        let primitive = u32::try_from(primitive).map_err(|_| TypedStorageBuildError::Invariant)?;
+        // Selection qualification rejects ambiguous Tangent edits.
+        let owner = StoredMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
+            primitive,
+            local: PrimitiveAttributeSlot::Tangent(0),
+        });
         let mut start = 0;
         let mut end = entries.len();
         while start < end {
             let middle = start + (end - start) / 2;
-            let before = control
-                .run_unit(|| entries[middle].owner < first_owner)
-                .map_err(TypedStorageBuildError::Control)?;
-            if before {
-                start = middle + 1;
-            } else {
-                end = middle;
-            }
-        }
-        for entry in &entries[start..] {
-            let changed = control
-                .run_unit(|| match entry.owner {
-                    CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
-                        primitive: owner_primitive,
-                        local,
-                    }) if owner_primitive == primitive => {
-                        Some(geometry.output_attribute(primitive, local) != Some(local))
-                    }
-                    _ => None,
-                })
-                .map_err(TypedStorageBuildError::Control)?;
-            match changed {
-                Some(true) => return Ok(true),
-                Some(false) => {}
-                None => break,
+            match control
+                .run_unit(|| entries[middle].owner.cmp(&owner))
+                .map_err(TypedStorageBuildError::Control)?
+            {
+                Ordering::Less => start = middle + 1,
+                Ordering::Greater => end = middle,
+                Ordering::Equal => return Ok(true),
             }
         }
     }
@@ -80,7 +65,6 @@ fn changes_attribute_metadata<C: TypedStorageBuildControl>(
 }
 
 pub(super) struct ProfileMetadataRewrite<'view, 'scene> {
-    geometry: &'view GeometrySelectionPlan<'scene>,
     entries: CapacityPlan,
     metadata: MetadataEditPlan<&'view GeometrySelectionPlan<'scene>>,
 }
@@ -95,21 +79,16 @@ impl<'view, 'scene> ProfileMetadataRewrite<'view, 'scene> {
             TypedStorageBuildError::Control(cause) => SceneEditRejection::Runtime(cause),
             _ => SceneEditCompileError::InvalidSource.into(),
         };
-        let changes_metadata =
-            changes_attribute_metadata(geometry, &source.state.metadata_entries, control)
-                .map_err(map_planning_error)?;
-        if !changes_metadata {
+        if !removes_attribute_metadata(geometry, &source.state.metadata_entries, control)
+            .map_err(map_planning_error)?
+        {
             return Ok(None);
         }
         let metadata =
             MetadataEditPlan::try_new(source, geometry, control).map_err(map_planning_error)?;
         let entries = capacity::<StoredMetadataEntry>(u64::from(metadata.output_entries()))
             .map_err(StoreRuntimeError::Plan)?;
-        Ok(Some(Self {
-            geometry,
-            entries,
-            metadata,
-        }))
+        Ok(Some(Self { entries, metadata }))
     }
 
     fn build_entries<C: TypedStorageBuildControl>(
@@ -119,31 +98,16 @@ impl<'view, 'scene> ProfileMetadataRewrite<'view, 'scene> {
     ) -> BuildResult<(Vec<StoredMetadataEntry>, u64), C::Error> {
         let mut metadata_entries = allocate(self.entries)?;
         let mut cursor = MetadataEditCursor::new();
-        for &entry in source {
+        for entry in source {
             let entry = control
                 .run_unit(|| {
-                    let Some(owner) = self.geometry.output_owner(entry.owner) else {
+                    if self.metadata.removes_owner(entry.owner) {
                         return Ok(None);
-                    };
-                    // Retained owners were qualified with the source Scene.
-                    if let CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
-                        primitive,
-                        local,
-                    }) = owner
-                        && owner != entry.owner
-                        && !self.geometry.contains_output_attribute(primitive, local)
-                    {
-                        return Err(TypedStorageBuildError::Invariant);
                     }
-                    let mut entry = if self.metadata.rewrites_payloads() {
-                        cursor
-                            .remap(entry)
-                            .ok_or(TypedStorageBuildError::Invariant)?
-                    } else {
-                        entry
-                    };
-                    entry.owner = owner;
-                    Ok(Some(entry))
+                    cursor
+                        .remap(*entry)
+                        .map(Some)
+                        .ok_or(TypedStorageBuildError::Invariant)
                 })
                 .map_err(TypedStorageBuildError::Control)??;
             if let Some(entry) = entry {
@@ -165,23 +129,17 @@ impl<'view, 'scene> ProfileMetadataRewrite<'view, 'scene> {
         U: ProgressUnit,
         D: Copy + Debug + Send + Sync + 'static,
     {
-        let metadata = if self.metadata.rewrites_payloads() {
-            Some(
-                storage
-                    .build_inline(
-                        self.metadata.capacities(),
-                        self.metadata.text_bytes() as u64,
-                        |storage| {
-                            self.metadata
-                                .build_payloads(source, storage.execution())
-                                .map_err(StoreOutputStorageBuildError::from)
-                        },
-                    )
-                    .map_err(StoreOutputStorageBuildError::into_runtime)?,
+        let metadata = storage
+            .build_inline(
+                self.metadata.capacities(),
+                self.metadata.text_bytes() as u64,
+                |storage| {
+                    self.metadata
+                        .build_payloads(source, storage.execution())
+                        .map_err(StoreOutputStorageBuildError::from)
+                },
             )
-        } else {
-            None
-        };
+            .map_err(StoreOutputStorageBuildError::into_runtime)?;
         let metadata_entries = storage
             .build_inline([self.entries], 0, |storage| {
                 self.build_entries(&source.state.metadata_entries, storage.execution())
@@ -195,19 +153,14 @@ impl<'view, 'scene> ProfileMetadataRewrite<'view, 'scene> {
     }
 }
 
-impl MetadataOwnerEdit for &GeometrySelectionPlan<'_> {
-    fn output_owner(self, owner: CanonicalMetadataOwner) -> Option<CanonicalMetadataOwner> {
+impl MetadataOwnerRemoval for &GeometrySelectionPlan<'_> {
+    fn removes_owner(self, owner: StoredMetadataOwner) -> bool {
         match owner {
-            CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
+            StoredMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
                 primitive,
-                local,
-            }) => self.output_attribute(primitive, local).map(|local| {
-                CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
-                    primitive,
-                    local,
-                })
-            }),
-            _ => Some(owner),
+                local: PrimitiveAttributeSlot::Tangent(0),
+            }) => self.removes_tangent_at(primitive as usize),
+            _ => false,
         }
     }
 }

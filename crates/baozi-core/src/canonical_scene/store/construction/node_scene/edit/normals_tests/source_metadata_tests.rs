@@ -1,7 +1,8 @@
 use super::*;
 use crate::canonical_scene::store::construction::node_scene::semantic::profile::NodeSceneProfileTables;
 use crate::canonical_scene::store::construction::node_scene::tests::profile_fixture;
-use crate::canonical_scene::store::production::SourceOriginAuthoring;
+use crate::canonical_scene::store::production::{SourceOriginAuthoring, StoredMetadataOwner};
+use crate::canonical_scene::store::typed_storage::indices::PrimitiveAttributeSlot;
 use crate::space_conversion::TargetSpace;
 
 const JSON: &[u8] = br#" { "array": [1e+02, null, {"escaped":"\u0061"}] } "#;
@@ -178,7 +179,7 @@ fn assert_source_payload(scene_tables: &SceneTables, keeps_tangent_metadata: boo
     let (node, extras) = profile.state.metadata_entries.split_first().unwrap();
     assert_eq!(
         node.owner,
-        CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Node(1))
+        StoredMetadataOwner::Entity(CanonicalProfileOwner::Node(1))
     );
     assert_eq!(node.key.get_str(&profile.metadata.text), Some("test:label"));
     let StoredMetadataValue::String(label) = node.value else {
@@ -186,11 +187,11 @@ fn assert_source_payload(scene_tables: &SceneTables, keeps_tangent_metadata: boo
     };
     assert_eq!(label.get_str(&profile.metadata.text), Some("authored node"));
     let owners = [
-        CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
+        StoredMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
             primitive: 0,
-            local: 2,
+            local: PrimitiveAttributeSlot::Tangent(0),
         }),
-        CanonicalMetadataOwner::SourceObject(2),
+        StoredMetadataOwner::SourceObject(2),
     ];
     let expected = if keeps_tangent_metadata {
         assert_eq!(

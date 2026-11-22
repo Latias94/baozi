@@ -344,9 +344,6 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     )
     .unwrap();
     assert_eq!(plan.mapping(0).normal, Some(1));
-    assert_eq!(plan.mapping(0).output_normal, Some(1));
-    assert_eq!(plan.output_attribute(0, 1), Some(1));
-    assert!(plan.contains_output_attribute(0, 1));
     let position = std::ptr::from_ref(source.primitives()[0].attribute(0).unwrap().0);
     let source_facts = fixtures::geometry_facts(&source);
     let (retained, work) = retain(plan, operation);
@@ -588,8 +585,6 @@ fn generated_face_normals_use_output_faces_while_authored_fields_follow_source_f
             continue;
         }
         let plan = plan.unwrap();
-        assert_eq!(plan.output_attribute(0, 1), Some(1));
-        assert_eq!(plan.output_attribute(0, 2), Some(2));
         let (changes, _) = retain(plan, operation);
         let GeometryChanges::Single { fields, .. } = changes else {
             panic!("one primitive changes")
@@ -1488,14 +1483,16 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         )
         .unwrap();
         assert_eq!(plan.mapping(0).normal, Some(normal));
-        assert_eq!(plan.output_attribute(0, normal), Some(normal));
-        assert_eq!(plan.mapping(0).output_tangent, Some(4));
         let source_facts = fixtures::geometry_facts(&source);
         let (retained, _) = retain(plan, operation);
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
         let output = &retained;
         // Changed field descriptors and Tangent payload; Position, three Normals, and UV keep actual aliases.
+        assert_eq!(
+            output.primitives()[0].attributes()[4].semantic,
+            Semantic::Tangent
+        );
         let Payload::DenseF64(values) = output.primitives()[0]
             .attributes()
             .get(4)
@@ -1589,9 +1586,6 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         &mut Control::default(),
     )
     .unwrap();
-    let output_fields: Vec<_> = (0..source.primitives()[0].attributes().len() as u32)
-        .map(|local| plan.output_attribute(0, local))
-        .collect();
     let source_facts = fixtures::geometry_facts(&source);
     let (mut retained, _) = retain(plan, operation);
     source_facts.assert_reversible(&mut source.data, &mut retained);
@@ -1627,13 +1621,11 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
             source.primitives()[0].attributes()[index].payload.as_ref()
         ));
     }
-    for (offset, output_field) in output_fields[2..5].iter().enumerate() {
-        let index = offset + 2;
+    for index in 2..5 {
         assert!(!std::ptr::eq(
             output.primitives()[0].attributes()[index].payload.as_ref(),
             source.primitives()[0].attributes()[index].payload.as_ref()
         ));
-        assert_eq!(*output_field, Some(index as u32));
     }
     let Payload::SparseF64 {
         indices,
@@ -1744,7 +1736,6 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
         &mut Control::default(),
     )
     .unwrap();
-    assert_eq!(plan.output_attribute(0, 1), Some(1));
     let source_facts = fixtures::geometry_facts(&source);
     let (first, _) = retain(plan, operation);
     let first = fixtures::apply_geometry_changes(source.data, first);
@@ -1854,7 +1845,7 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
 
 #[test]
 fn selected_tangent_changes_release_or_borrow_the_primary_text_as_one_block() {
-    for (replace, remove) in [(false, true), (true, false), (false, false)] {
+    for (replace, remove) in [(false, true), (true, false), (true, true), (false, false)] {
         let mut fixtures = GeometryFixtures::new();
         let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
         let mut attributes = source_attributes(&mut fixtures, TopologyKind::TriangleList);
@@ -1930,14 +1921,25 @@ fn selected_tangent_changes_release_or_borrow_the_primary_text_as_one_block() {
             &mut Control::default(),
         )
         .unwrap();
-        let custom_local = if remove { 2 } else { 3 };
-        assert_eq!(plan.output_attribute(0, 2), (!remove).then_some(2));
-        assert_eq!(plan.output_attribute(0, 3), Some(custom_local));
+        let removes_tangent = remove && !replace;
+        assert_eq!(
+            plan.field_effects().tangent_removals,
+            usize::from(removes_tangent)
+        );
+        let custom_local = if removes_tangent { 2 } else { 3 };
         let facts = fixtures::geometry_facts(&source);
         let (mut changes, _) = retain(plan, operation);
         facts.assert_reversible(&mut source.data, &mut changes);
         let output = fixtures::apply_geometry_changes(source.data, changes);
         let primitive = &output.primitives()[0];
+        assert_eq!(
+            primitive
+                .attributes()
+                .iter()
+                .filter(|attribute| attribute.semantic == Semantic::Tangent)
+                .count(),
+            usize::from(!removes_tangent)
+        );
         assert_eq!(
             std::ptr::from_ref(primitive) as usize,
             facts.primitives()[0].owner_backing,

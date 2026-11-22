@@ -118,8 +118,6 @@ pub(in crate::canonical_scene::store) struct LocalMapping {
     pub project_secondary: bool,
     pub normal: Option<u32>,
     pub tangent: Option<u32>,
-    pub output_normal: Option<u32>,
-    pub output_tangent: Option<u32>,
 }
 
 impl LocalMapping {
@@ -133,9 +131,12 @@ impl LocalMapping {
         project_secondary: false,
         normal: None,
         tangent: None,
-        output_normal: None,
-        output_tangent: None,
     };
+
+    fn removes_authored_tangent(self, remove_tangents: bool) -> bool {
+        // The authoring buffer may already have been consumed by the geometry writer.
+        remove_tangents && !self.generated_tangent && self.tangent.is_some()
+    }
 
     fn replaced_slots(self, remove_tangents: bool) -> [Option<u32>; 2] {
         [
@@ -417,7 +418,7 @@ impl<'a> GeometrySelectionPlan<'a> {
             field_effects.tangent_replacements +=
                 usize::from(writes_tangent && mapping.tangent.is_some());
             field_effects.tangent_removals +=
-                usize::from(!writes_tangent && edit.remove_tangents && mapping.tangent.is_some());
+                usize::from(mapping.removes_authored_tangent(edit.remove_tangents));
             stats.attribute_count = stats
                 .attribute_count
                 .checked_sub(primitive.attributes().len())
@@ -571,107 +572,20 @@ impl<'a> GeometrySelectionPlan<'a> {
         })
     }
 
-    pub(in crate::canonical_scene::store) fn contains_output_attribute(
-        &self,
-        primitive: u32,
-        local: u32,
-    ) -> bool {
-        let index = self
-            .rows
-            .partition_point(|row| row.mapping.row < primitive as usize);
-        match self
-            .rows
-            .get(index)
-            .filter(|row| row.mapping.row == primitive as usize)
-        {
-            Some(row) => (local as usize) < row.mapping.output_count,
-            None => self
-                .source
-                .primitive_attributes(primitive as usize)
-                .is_some_and(|attributes| attributes.get(local as usize).is_some()),
-        }
-    }
-
-    /// Existing slots before this bound keep their metadata owner.
-    pub(in crate::canonical_scene::store) fn first_affected_attribute_slot(
+    pub(in crate::canonical_scene::store) fn removed_tangent_primitive(
         &self,
         index: usize,
-    ) -> Option<u32> {
+    ) -> Option<usize> {
         let row = &self.rows[index];
-        let mapping = row.mapping;
-        let mut first = None;
-        for (changed, old, new) in [
-            (
-                mapping.generated_normal,
-                mapping.normal,
-                mapping.output_normal,
-            ),
-            (
-                mapping.generated_tangent || row.replacement.remove_tangents,
-                mapping.tangent,
-                mapping.output_tangent,
-            ),
-        ] {
-            if changed && old != new {
-                first = first.into_iter().chain(old).chain(new).min();
-            }
-        }
-        first.filter(|&local| {
-            (local as usize) < self.source.primitives()[mapping.row].attributes().len()
-        })
+        row.mapping
+            .removes_authored_tangent(row.replacement.remove_tangents)
+            .then_some(row.mapping.row)
     }
 
-    pub(in crate::canonical_scene::store) fn output_attribute(
-        &self,
-        primitive: u32,
-        local: u32,
-    ) -> Option<u32> {
-        self.source
-            .primitive_attributes(primitive as usize)?
-            .get(local as usize)?;
-        let index = self
-            .rows
-            .partition_point(|row| row.mapping.row < primitive as usize);
-        let Some(row) = self
-            .rows
-            .get(index)
-            .filter(|row| row.mapping.row == primitive as usize)
-        else {
-            return Some(local);
-        };
-        let m = row.mapping;
-        let edit = &row.replacement;
-        if m.normal == Some(local) && m.generated_normal {
-            return m.output_normal;
-        }
-        if m.tangent == Some(local) && (m.generated_tangent || edit.remove_tangents) {
-            return if m.generated_tangent {
-                m.output_tangent
-            } else {
-                None
-            };
-        }
-        let removed_before = m
-            .replaced_slots(edit.remove_tangents)
-            .into_iter()
-            .flatten()
-            .filter(|&index| index < local)
-            .count();
-        let mut output = (local as usize).checked_sub(removed_before)?;
-        for added in [
-            m.output_normal.filter(|_| m.generated_normal),
-            m.output_tangent.filter(|_| m.generated_tangent),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if added as usize <= output {
-                output += 1;
-            }
-        }
-        (output < m.output_count)
-            .then(|| u32::try_from(output).ok())
-            .flatten()
+    pub(in crate::canonical_scene::store) fn removes_tangent_at(&self, primitive: usize) -> bool {
+        self.rows
+            .binary_search_by_key(&primitive, |row| row.mapping.row)
+            .is_ok_and(|index| self.removed_tangent_primitive(index).is_some())
     }
 }
 
@@ -793,18 +707,8 @@ fn plan_local<C: TypedStorageBuildControl>(
         .count();
     let added = usize::from(mapping.generated_normal) + usize::from(mapping.generated_tangent);
     mapping.primary_changed |= added != 0 || removed != 0;
-    // Position precedes the primary block in logical order, with generated Normal first
-    // in that block and generated Tangent last. Each replaces at most one authored field.
-    let has_position = source.position().is_some();
     mapping.primary_output_count = attributes.len() - removed + added;
-    mapping.output_count = usize::from(has_position) + mapping.primary_output_count;
-    if mapping.generated_normal {
-        mapping.output_normal = Some(u32::from(has_position));
-    }
-    if mapping.generated_tangent {
-        mapping.output_tangent =
-            Some(u32::try_from(mapping.output_count - 1).map_err(|_| overflow())?);
-    }
+    mapping.output_count = usize::from(source.position().is_some()) + mapping.primary_output_count;
     if let Some(secondary) = source.secondary() {
         let attributes = secondary.as_ref().attributes();
         mapping.output_count = mapping

@@ -1,8 +1,16 @@
 use super::*;
 
+use crate::canonical_scene::store::production::CanonicalProfileOwner;
+use crate::canonical_scene::store::typed_storage::indices::PrimitiveAttributeSlot;
 use std::mem::discriminant;
 
 use StoredMetadataValue as Value;
+
+impl MetadataOwnerRemoval for StoredMetadataOwner {
+    fn removes_owner(self, owner: StoredMetadataOwner) -> bool {
+        self == owner
+    }
+}
 
 #[derive(Default)]
 struct Control {
@@ -72,17 +80,13 @@ fn store<T: Copy>(pool: &mut Vec<T>, values: &[T]) -> TableRange<T> {
 fn add(
     entries: &mut Vec<StoredMetadataEntry>,
     pools: &mut MetadataPayloads,
-    owner: CanonicalProfileOwner,
+    owner: StoredMetadataOwner,
     key: &str,
     value: impl FnOnce(&mut MetadataPayloads) -> StoredMetadataValue,
 ) {
     let key = store_text(&mut pools.text, key);
     let value = value(pools);
-    entries.push(StoredMetadataEntry {
-        owner: CanonicalMetadataOwner::Entity(owner),
-        key,
-        value,
-    });
+    entries.push(StoredMetadataEntry { owner, key, value });
 }
 
 fn lengths(pools: &MetadataPayloads) -> [usize; 7] {
@@ -97,14 +101,16 @@ fn lengths(pools: &MetadataPayloads) -> [usize; 7] {
     ]
 }
 
-const DELETED: CanonicalProfileOwner = CanonicalProfileOwner::Attribute {
+const SCENE: StoredMetadataOwner = StoredMetadataOwner::Entity(CanonicalProfileOwner::Scene);
+const DELETED: StoredMetadataOwner =
+    StoredMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
+        primitive: 0,
+        local: PrimitiveAttributeSlot::Tangent(0),
+    });
+const KEPT: StoredMetadataOwner = StoredMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
     primitive: 0,
-    local: 1,
-};
-const KEPT: CanonicalProfileOwner = CanonicalProfileOwner::Attribute {
-    primitive: 0,
-    local: 2,
-};
+    local: PrimitiveAttributeSlot::Secondary(0),
+});
 
 fn mixed_fixture() -> (
     Vec<StoredMetadataEntry>,
@@ -114,27 +120,15 @@ fn mixed_fixture() -> (
 ) {
     let mut entries = vec![];
     let mut p = empty_payloads();
-    add(
-        &mut entries,
-        &mut p,
-        CanonicalProfileOwner::Scene,
-        "test:a",
-        |p| Value::String(store_text(&mut p.text, "first α")),
-    );
-    add(
-        &mut entries,
-        &mut p,
-        CanonicalProfileOwner::Scene,
-        "test:b",
-        |p| Value::I64(store(&mut p.i64s, &[-1])),
-    );
-    add(
-        &mut entries,
-        &mut p,
-        CanonicalProfileOwner::Scene,
-        "test:c",
-        |p| Value::Vec2(store(&mut p.f32s, &[-0.0, 1.0])),
-    );
+    add(&mut entries, &mut p, SCENE, "test:a", |p| {
+        Value::String(store_text(&mut p.text, "first α"))
+    });
+    add(&mut entries, &mut p, SCENE, "test:b", |p| {
+        Value::I64(store(&mut p.i64s, &[-1]))
+    });
+    add(&mut entries, &mut p, SCENE, "test:c", |p| {
+        Value::Vec2(store(&mut p.f32s, &[-0.0, 1.0]))
+    });
     let start = lengths(&p);
     add(&mut entries, &mut p, DELETED, "test:a", |p| {
         Value::BoolArray(store(&mut p.bools, &[1, 0]))
@@ -325,15 +319,13 @@ fn deletion_compacts_every_pool_and_preserves_all_twenty_variants_and_bits() {
     let mut planning = Control::default();
     let mut sealed = None;
     let allocations = allocation_counter::measure(|| {
-        sealed = Some(
-            MetadataEditPlan::for_entries(&entries, &source, Some(DELETED), &mut planning).unwrap(),
-        );
+        sealed =
+            Some(MetadataEditPlan::for_entries(&entries, &source, DELETED, &mut planning).unwrap());
     });
     assert_eq!(allocations.count_total, 0);
     let plan = sealed.unwrap();
     assert_eq!(planning.completed, entries.len() as u64);
     assert_eq!(planning.copied_bytes, 0);
-    assert!(plan.rewrites_payloads());
     assert_eq!(plan.removed_entries(), 7);
     assert_eq!(plan.output_entries(), 23);
     let mut copying = Control::default();
@@ -370,11 +362,7 @@ fn deletion_compacts_every_pool_and_preserves_all_twenty_variants_and_bits() {
     );
 
     let mut cursor = MetadataEditCursor::new();
-    let mut mapped = vec![];
-    for &entry in entries
-        .iter()
-        .filter(|entry| entry.owner != CanonicalMetadataOwner::Entity(DELETED))
-    {
+    for &entry in entries.iter().filter(|entry| entry.owner != DELETED) {
         let after = cursor.remap(entry).unwrap();
         assert_eq!(after.owner, entry.owner);
         assert_eq!(
@@ -382,37 +370,22 @@ fn deletion_compacts_every_pool_and_preserves_all_twenty_variants_and_bits() {
             entry.key.get_str(&source.text)
         );
         assert_same_value(entry.value, &source, after.value, &output);
-        mapped.push(after);
+        assert!(validate_entry_ranges(after, &output).is_some());
     }
     assert!(cursor.counts.matches(&output));
-    // Compact output descriptors retain readable ranges and all original value tags.
-    assert!(MetadataEditPlan::for_entries(&mapped, &output, None, &mut Control::default()).is_ok());
 }
 
 #[test]
-fn no_deletion_keeps_existing_payload_ranges_and_capacities() {
+fn compaction_requires_metadata_for_a_removed_owner() {
     let (entries, p, _, _) = mixed_fixture();
-    for deleted in [
-        None,
-        Some(CanonicalProfileOwner::Attribute {
-            primitive: 0,
-            local: 0,
-        }),
-    ] {
-        let mut plan = None;
-        let allocations = allocation_counter::measure(|| {
-            plan = Some(
-                MetadataEditPlan::for_entries(&entries, &p, deleted, &mut Control::default())
-                    .unwrap(),
-            );
-        });
-        assert_eq!(allocations.count_total, 0);
-        let plan = plan.unwrap();
-        assert!(!plan.rewrites_payloads());
-        assert_eq!(plan.removed_entries(), 0);
-        assert_eq!(plan.output_entries(), entries.len() as u32);
-        assert_eq!(plan.capacities().map(|p| p.desired_capacity()), lengths(&p));
-    }
+    let absent = StoredMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
+        primitive: 1,
+        local: PrimitiveAttributeSlot::Tangent(0),
+    });
+    assert!(matches!(
+        MetadataEditPlan::for_entries(&entries, &p, absent, &mut Control::default()),
+        Err(TypedStorageBuildError::Invariant)
+    ));
 }
 
 #[test]
@@ -422,26 +395,18 @@ fn canonical_descriptors_can_gather_interleaved_producer_pool_ranges() {
     add(&mut entries, &mut source, KEPT, "test:a", |p| {
         Value::F64(store(&mut p.f64s, &[-0.0]))
     });
-    add(
-        &mut entries,
-        &mut source,
-        CanonicalProfileOwner::Scene,
-        "test:a",
-        |p| Value::F64(store(&mut p.f64s, &[f64::from_bits(1)])),
-    );
+    add(&mut entries, &mut source, SCENE, "test:a", |p| {
+        Value::F64(store(&mut p.f64s, &[f64::from_bits(1)]))
+    });
     add(&mut entries, &mut source, DELETED, "test:a", |p| {
         Value::String(store_text(&mut p.text, "remove"))
     });
     add(&mut entries, &mut source, KEPT, "test:b", |p| {
         Value::U64(store(&mut p.u64s, &[u64::MAX]))
     });
-    add(
-        &mut entries,
-        &mut source,
-        CanonicalProfileOwner::Scene,
-        "test:b",
-        |p| Value::String(store_text(&mut p.text, "keep α")),
-    );
+    add(&mut entries, &mut source, SCENE, "test:b", |p| {
+        Value::String(store_text(&mut p.text, "keep α"))
+    });
     entries.sort_by(|left, right| {
         left.owner.cmp(&right.owner).then_with(|| {
             left.key
@@ -450,17 +415,8 @@ fn canonical_descriptors_can_gather_interleaved_producer_pool_ranges() {
         })
     });
     assert_ne!(entries[0].key.0.start(), 0);
-    let shared =
-        MetadataEditPlan::for_entries(&entries, &source, None, &mut Control::default()).unwrap();
-    assert!(!shared.rewrites_payloads());
-    assert_eq!(shared.output_entries(), 5);
-    assert_eq!(
-        shared.capacities().map(|plan| plan.desired_capacity()),
-        lengths(&source)
-    );
     let plan =
-        MetadataEditPlan::for_entries(&entries, &source, Some(DELETED), &mut Control::default())
-            .unwrap();
+        MetadataEditPlan::for_entries(&entries, &source, DELETED, &mut Control::default()).unwrap();
     let mut copying = Control::default();
     let output = plan
         .build_entries(&entries, &source, &mut copying)
@@ -477,10 +433,7 @@ fn canonical_descriptors_can_gather_interleaved_producer_pool_ranges() {
     );
     assert_eq!(output.u64s, [u64::MAX]);
     let mut cursor = MetadataEditCursor::new();
-    for &entry in entries
-        .iter()
-        .filter(|entry| entry.owner != CanonicalMetadataOwner::Entity(DELETED))
-    {
+    for &entry in entries.iter().filter(|entry| entry.owner != DELETED) {
         let compact = cursor.remap(entry).unwrap();
         assert_eq!(
             entry.key.get_str(&source.text),
@@ -515,13 +468,14 @@ fn each_planning_and_copy_action_observes_cancellation_including_skipped_entries
             reject_before: Some(position),
             ..Control::default()
         };
+        let result = MetadataEditPlan::for_entries(&entries, &p, DELETED, &mut control);
         assert!(
-            matches!(MetadataEditPlan::for_entries(&entries, &p, Some(DELETED), &mut control), Err(TypedStorageBuildError::Control(actual)) if actual == position)
+            matches!(result, Err(TypedStorageBuildError::Control(actual)) if actual == position)
         );
         assert_eq!(control.completed, position);
     }
-    let plan = MetadataEditPlan::for_entries(&entries, &p, Some(DELETED), &mut Control::default())
-        .unwrap();
+    let plan =
+        MetadataEditPlan::for_entries(&entries, &p, DELETED, &mut Control::default()).unwrap();
     let mut completed = Control::default();
     plan.build_entries(&entries, &p, &mut completed).unwrap();
     assert_eq!(completed.completed, 3 + 12 + 6 + 2);
@@ -551,11 +505,10 @@ fn each_planning_and_copy_action_observes_cancellation_including_skipped_entries
 fn deleting_the_only_owner_leaves_no_unreferenced_payload() {
     let (mut entries, p) = tiny_fixture();
     for entry in &mut entries {
-        entry.owner = CanonicalMetadataOwner::Entity(DELETED);
+        entry.owner = DELETED;
     }
-    let plan = MetadataEditPlan::for_entries(&entries, &p, Some(DELETED), &mut Control::default())
-        .unwrap();
-    assert!(plan.rewrites_payloads());
+    let plan =
+        MetadataEditPlan::for_entries(&entries, &p, DELETED, &mut Control::default()).unwrap();
     assert_eq!(plan.output_entries(), 0);
     assert_eq!(plan.removed_entries(), 3);
     assert_eq!(plan.capacities().map(|p| p.desired_capacity()), [0; 7]);
@@ -564,8 +517,6 @@ fn deleting_the_only_owner_leaves_no_unreferenced_payload() {
     assert_eq!(lengths(&output), [0; 7]);
     assert_eq!(copying.completed, 3);
     assert_eq!(copying.copied_bytes, 0);
-    let empty = MetadataEditPlan::for_entries(&[], &output, None, &mut Control::default()).unwrap();
-    assert!(!empty.rewrites_payloads());
 }
 
 #[test]
@@ -600,18 +551,15 @@ fn every_empty_array_keeps_its_type_when_prior_payload_is_deleted() {
     ] {
         add(&mut entries, &mut p, KEPT, key, |_| value);
     }
-    let plan = MetadataEditPlan::for_entries(&entries, &p, Some(DELETED), &mut Control::default())
-        .unwrap();
+    let plan =
+        MetadataEditPlan::for_entries(&entries, &p, DELETED, &mut Control::default()).unwrap();
     let output = plan
         .build_entries(&entries, &p, &mut Control::default())
         .unwrap()
         .0;
     assert_eq!(lengths(&output), [9 * 6, 0, 0, 0, 0, 0, 0]);
     let mut cursor = MetadataEditCursor::new();
-    for &before in entries
-        .iter()
-        .filter(|entry| entry.owner == CanonicalMetadataOwner::Entity(KEPT))
-    {
+    for &before in entries.iter().filter(|entry| entry.owner == KEPT) {
         let after = cursor.remap(before).unwrap();
         assert_same_value(before.value, &p, after.value, &output);
     }
@@ -622,7 +570,7 @@ fn every_empty_array_keeps_its_type_when_prior_payload_is_deleted() {
 fn invalid_range_arithmetic_and_shapes_leave_the_descriptor_cursor_unchanged() {
     let mut cursor = MetadataEditCursor::new();
     let entry = StoredMetadataEntry {
-        owner: CanonicalMetadataOwner::Entity(KEPT),
+        owner: KEPT,
         key: TextRange(TableRange::new(0, 6)),
         value: Value::I64(TableRange::new(0, 1)),
     };
@@ -673,7 +621,7 @@ fn planning_rejects_unreadable_ranges_and_invalid_arities() {
         let (mut entries, mut p) = tiny_fixture();
         corrupt(&mut entries, &mut p);
         assert!(matches!(
-            MetadataEditPlan::for_entries(&entries, &p, Some(DELETED), &mut Control::default()),
+            MetadataEditPlan::for_entries(&entries, &p, DELETED, &mut Control::default()),
             Err(TypedStorageBuildError::Invariant)
         ));
     }
@@ -682,8 +630,8 @@ fn planning_rejects_unreadable_ranges_and_invalid_arities() {
 #[test]
 fn copying_rejects_out_of_bounds_ranges_and_incomplete_source_descriptors() {
     let (entries, p) = tiny_fixture();
-    let plan = MetadataEditPlan::for_entries(&entries, &p, Some(DELETED), &mut Control::default())
-        .unwrap();
+    let plan =
+        MetadataEditPlan::for_entries(&entries, &p, DELETED, &mut Control::default()).unwrap();
     let mut invalid = entries.clone();
     invalid[2].value = Value::I64Array(TableRange::new(usize::MAX, 2));
     assert!(matches!(

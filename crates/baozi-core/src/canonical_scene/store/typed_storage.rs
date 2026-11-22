@@ -103,9 +103,7 @@ impl SelectedSceneChanges {
                     &mut tables.profile.state.metadata_entries,
                     profile.metadata_entries,
                 ),
-                metadata: profile
-                    .metadata
-                    .map(|owner| std::mem::replace(&mut tables.profile.metadata, owner)),
+                metadata: std::mem::replace(&mut tables.profile.metadata, profile.metadata),
             }),
         }
     }

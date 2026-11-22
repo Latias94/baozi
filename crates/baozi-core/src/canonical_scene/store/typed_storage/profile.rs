@@ -14,6 +14,7 @@ pub(in crate::canonical_scene::store) mod owner;
 pub(in crate::canonical_scene::store) use error::{
     ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,
 };
+use owner::StoredMetadataOwner;
 pub(in crate::canonical_scene::store) use owner::{
     CanonicalMetadataOwner, CanonicalProfileOwner, ProfileOwnerCatalog,
 };
@@ -24,10 +25,10 @@ pub(in crate::canonical_scene::store) struct ProfileStorage {
     pub(in crate::canonical_scene::store) metadata: MetadataPayloads,
 }
 
-/// A selected edit replaces the descriptors and may also compact their payload pools.
+/// Replacement descriptors and compacted payloads after a selected field deletion.
 pub(in crate::canonical_scene::store) struct ProfileChanges {
     pub(in crate::canonical_scene::store) metadata_entries: Vec<StoredMetadataEntry>,
-    pub(in crate::canonical_scene::store) metadata: Option<MetadataPayloads>,
+    pub(in crate::canonical_scene::store) metadata: MetadataPayloads,
 }
 
 pub(in crate::canonical_scene::store) struct SourcePayloads {
@@ -140,7 +141,7 @@ pub(in crate::canonical_scene::store) enum StoredMetadataValue {
 
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct StoredMetadataEntry {
-    pub(in crate::canonical_scene::store) owner: CanonicalMetadataOwner,
+    pub(in crate::canonical_scene::store) owner: StoredMetadataOwner,
     pub(in crate::canonical_scene::store) key: TextRange,
     pub(in crate::canonical_scene::store) value: StoredMetadataValue,
 }

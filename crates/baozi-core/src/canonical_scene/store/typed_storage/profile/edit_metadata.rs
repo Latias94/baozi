@@ -1,14 +1,11 @@
-//! Concrete metadata compaction when an explicitly authorized edit removes one owner.
+//! Compact metadata payloads and descriptor ranges after an edit removes owners.
 //!
-//! The Scene edit supplies owner mapping. Planning records descriptor changes while gathering
-//! surviving actual ranges into compact pools. A plan that removes no entries keeps the source
-//! payloads in place instead of calling `build_payloads` or remapping descriptor ranges.
+//! The Scene edit supplies the removal predicate. Planning counts surviving ranges for the
+//! payload pools, and descriptor compaction preserves each surviving owner.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
-use crate::canonical_scene::store::production::CanonicalMetadataOwner;
-#[cfg(test)]
-use crate::canonical_scene::store::production::CanonicalProfileOwner;
+use crate::canonical_scene::store::production::StoredMetadataOwner;
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_bytes,
     backing_bytes, capacity, finish,
@@ -21,39 +18,33 @@ use super::{TableRange, TextRange};
 #[cfg(test)]
 mod tests;
 
-pub(in crate::canonical_scene::store) trait MetadataOwnerEdit:
+pub(in crate::canonical_scene::store) trait MetadataOwnerRemoval:
     Copy
 {
-    fn output_owner(self, owner: CanonicalMetadataOwner) -> Option<CanonicalMetadataOwner>;
-}
-#[cfg(test)]
-impl MetadataOwnerEdit for Option<CanonicalProfileOwner> {
-    fn output_owner(self, owner: CanonicalMetadataOwner) -> Option<CanonicalMetadataOwner> {
-        (self.map(CanonicalMetadataOwner::Entity) != Some(owner)).then_some(owner)
-    }
+    fn removes_owner(self, owner: StoredMetadataOwner) -> bool;
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::canonical_scene::store) struct MetadataEditPlan<D> {
-    owners: D,
+pub(in crate::canonical_scene::store) struct MetadataEditPlan<R> {
+    removals: R,
     input_entries: u32,
     output_entries: u32,
-    removed_entries: u32,
     capacities: [CapacityPlan; 7],
 }
 
-impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
+impl<R: MetadataOwnerRemoval> MetadataEditPlan<R> {
     /// Scans descriptors once, with no payload-sized allocation or payload traversal.
+    /// At least one entry must belong to a removed owner.
     /// The caller supplies the already validated source used later by `build_payloads`.
     pub(in crate::canonical_scene::store) fn try_new<C: TypedStorageBuildControl>(
         profile: &ProfileStorage,
-        owners: D,
+        removals: R,
         control: &mut C,
     ) -> BuildResult<Self, C::Error> {
         Self::for_entries(
             &profile.state.metadata_entries,
             &profile.metadata,
-            owners,
+            removals,
             control,
         )
     }
@@ -61,29 +52,29 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
     fn for_entries<C: TypedStorageBuildControl>(
         entries: &[StoredMetadataEntry],
         payloads: &MetadataPayloads,
-        owners: D,
+        removals: R,
         control: &mut C,
     ) -> BuildResult<Self, C::Error> {
         let input_entries =
             u32::try_from(entries.len()).map_err(|_| TypedStorageBuildError::Invariant)?;
         let mut output = MetadataEditCursor::new();
         let mut output_entries = 0_u32;
-        let mut removed_entries = 0_u32;
         for entry in entries {
             control
                 .run_unit(|| {
                     let entry = *entry;
                     validate_entry_ranges(entry, payloads)?;
-                    if owners.output_owner(entry.owner).is_some() {
+                    if !removals.removes_owner(entry.owner) {
                         output.remap(entry)?;
                         output_entries = output_entries.checked_add(1)?;
-                    } else {
-                        removed_entries = removed_entries.checked_add(1)?;
                     }
                     Some(())
                 })
                 .map_err(TypedStorageBuildError::Control)?
                 .ok_or(TypedStorageBuildError::Invariant)?;
+        }
+        if output_entries == input_entries {
+            return Err(TypedStorageBuildError::Invariant);
         }
         let counts = output.counts;
         let capacities = [
@@ -102,16 +93,14 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
             })
         });
         Ok(Self {
-            owners,
+            removals,
             input_entries,
             output_entries,
-            removed_entries,
             capacities: [text?, bytes?, bools?, i64s?, u64s?, f64s?, f32s?],
         })
     }
 
     /// Text bytes, payload bytes, bools, i64s, u64s, f64s, then f32s.
-    /// These capacities need admission only when `rewrites_payloads` is true.
     pub(in crate::canonical_scene::store) const fn capacities(self) -> [CapacityPlan; 7] {
         self.capacities
     }
@@ -120,8 +109,11 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
         self.capacities[0].desired_capacity()
     }
 
-    pub(in crate::canonical_scene::store) const fn rewrites_payloads(self) -> bool {
-        self.removed_entries != 0
+    pub(in crate::canonical_scene::store) fn removes_owner(
+        &self,
+        owner: StoredMetadataOwner,
+    ) -> bool {
+        self.removals.removes_owner(owner)
     }
 
     pub(in crate::canonical_scene::store) const fn output_entries(self) -> u32 {
@@ -130,7 +122,7 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
 
     #[cfg(test)]
     pub(in crate::canonical_scene::store) const fn removed_entries(self) -> u32 {
-        self.removed_entries
+        self.input_entries - self.output_entries
     }
 
     /// Builds only payload pools, inside the caller's pending output storage admission.
@@ -165,7 +157,7 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
         let mut kept = 0_u32;
         for entry in entries {
             let entry = control
-                .run_unit(|| self.owners.output_owner(entry.owner).map(|_| *entry))
+                .run_unit(|| (!self.removes_owner(entry.owner)).then_some(*entry))
                 .map_err(TypedStorageBuildError::Control)?;
             let Some(entry) = entry else {
                 continue;
@@ -216,7 +208,7 @@ impl MetadataCounts {
     }
 }
 
-/// Compact descriptor ranges only; the Scene edit maps each returned owner separately.
+/// Compact descriptor ranges while preserving the stored owner.
 #[derive(Clone, Copy, Default)]
 pub(in crate::canonical_scene::store) struct MetadataEditCursor {
     counts: MetadataCounts,
@@ -227,7 +219,7 @@ impl MetadataEditCursor {
         Self::default()
     }
 
-    /// Call exactly once per kept entry, in source order, only for a payload-rewriting plan.
+    /// Call exactly once per kept entry, in source order.
     /// Failure leaves the cursor unchanged. Empty arrays retain their original variant.
     /// The caller charges its descriptor-building action; this cursor never reads payloads.
     pub(in crate::canonical_scene::store) fn remap(

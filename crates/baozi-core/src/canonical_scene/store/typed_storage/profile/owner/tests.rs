@@ -1,4 +1,6 @@
 use super::*;
+use crate::AttributeDomain::{Corner, Vertex};
+use crate::TopologyKind;
 use crate::canonical_scene::store::production::NodeLocalId;
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
@@ -6,31 +8,40 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
 };
 use crate::canonical_scene::store::typed_storage::{
     StoredAttribute, StoredAttributePayload, StoredAttributeSemantic, StoredLogicalMesh,
-    StoredPrimitiveView, TableRange,
+    StoredPrimitiveView, StoredTangentConventions, TableRange,
 };
-use crate::{AttributeDomain, TopologyKind};
 
 #[test]
 fn owner_membership_uses_direct_nodes_and_actual_primitive_fields() {
+    use PrimitiveAttributeSlot as Slot;
+    use StoredAttributeSemantic as Semantic;
+
     let mut fixtures = GeometryFixtures::new();
     let attributes = [
-        StoredAttributeSemantic::Position,
-        StoredAttributeSemantic::Normal,
-        StoredAttributeSemantic::Position,
+        (Semantic::Position, Vertex, 3),
+        (Semantic::Normal, Vertex, 3),
+        (Semantic::Normal, Corner, 3),
+        (Semantic::Tangent, Vertex, 4),
+        (Semantic::Tangent, Corner, 4),
+        (Semantic::Texcoord(0), Vertex, 2),
+        (Semantic::Texcoord(2), Vertex, 2),
+        (Semantic::Tangent, Vertex, 4),
+        (Semantic::Texcoord(0), Vertex, 2),
     ]
-    .map(|semantic| StoredAttribute {
+    .map(|(semantic, domain, lanes)| StoredAttribute {
         semantic,
-        tangent_conventions: None,
+        tangent_conventions: (semantic == Semantic::Tangent)
+            .then_some(StoredTangentConventions::UNKNOWN),
         source_origin: None,
-        domain: AttributeDomain::Vertex,
-        lanes: 3,
+        domain,
+        lanes,
         element_count: 0,
         payload: fixtures.field(StoredAttributePayload::DenseF32(FiniteScalarPool::fixture(
             &[],
         ))),
     });
     let mut attributes = attributes.into_iter();
-    let primitives = [2, 1, 0].map(|count| {
+    let primitives = [7, 2, 0].map(|count| {
         fixtures.primitive(
             StoredPrimitiveView {
                 topology: TopologyKind::Points,
@@ -105,27 +116,59 @@ fn owner_membership_uses_direct_nodes_and_actual_primitive_fields() {
         empty_nodes.normalize(ProfileOwner::SyntheticRoot).unwrap(),
         CanonicalProfileOwner::SyntheticRoot,
     );
-    for (primitive, local) in [(0, 0), (0, 1), (1, 0)] {
-        assert_eq!(
-            catalog
-                .normalize(ProfileOwner::Attribute { primitive, local })
-                .unwrap(),
-            CanonicalProfileOwner::Attribute { primitive, local },
-        );
-    }
-    for (primitive, local) in [
-        (0, 2),
-        (1, 1),
-        (1, 2),
-        (2, 0),
-        (3, 0),
-        (u32::MAX, 0),
-        (0, u32::MAX),
+    let mut previous = None;
+    for (primitive, local, slot) in [
+        (0, 0, Slot::Position),
+        (0, 1, Slot::Normal(0)),
+        (0, 2, Slot::Normal(1)),
+        (0, 3, Slot::Tangent(0)),
+        (0, 4, Slot::Tangent(1)),
+        (0, 5, Slot::Secondary(0)),
+        (0, 6, Slot::Secondary(1)),
+        (1, 0, Slot::Tangent(0)),
+        (1, 1, Slot::Secondary(0)),
     ] {
+        let owner = ProfileOwner::Attribute { primitive, local };
+        let canonical = CanonicalProfileOwner::Attribute { primitive, local };
+        assert_eq!(catalog.normalize(owner).unwrap(), canonical);
+        let stored = catalog
+            .normalize_metadata(MetadataAuthoringOwner::Entity(owner), 0, 0)
+            .unwrap();
+        assert_eq!(
+            stored,
+            StoredMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
+                primitive,
+                local: slot,
+            }),
+        );
+        assert_eq!(
+            stored.canonical(&geometry),
+            Some(CanonicalMetadataOwner::Entity(canonical)),
+        );
+        assert!(previous.is_none_or(|previous| previous < stored));
+        previous = Some(stored);
+    }
+    for (primitive, local) in [(0, 7), (1, 2), (2, 0), (3, 0), (u32::MAX, 0), (0, u32::MAX)] {
         let owner = ProfileOwner::Attribute { primitive, local };
         assert!(matches!(
             catalog.normalize(owner),
             Err(ProfileAuthoringSemanticError::OwnerOutOfRange { owner: actual }) if actual == owner
         ));
+        assert!(matches!(
+            catalog.normalize_metadata(MetadataAuthoringOwner::Entity(owner), 0, 0),
+            Err(ProfileAuthoringSemanticError::OwnerOutOfRange { owner: actual }) if actual == owner
+        ));
+    }
+    for (primitive, slot) in [
+        (0, Slot::Normal(2)),
+        (0, Slot::Tangent(2)),
+        (0, Slot::Secondary(2)),
+        (1, Slot::Position),
+    ] {
+        let stored = StoredMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
+            primitive,
+            local: slot,
+        });
+        assert_eq!(stored.canonical(&geometry), None);
     }
 }

@@ -2,7 +2,7 @@ use crate::canonical_scene::store::production::CanonicalMetadataOwner;
 use crate::canonical_scene::store::typed_storage::profile::{
     MetadataPayloads, ProfileState, StoredMetadataValue,
 };
-use crate::canonical_scene::store::typed_storage::{TableRange, TextRange};
+use crate::canonical_scene::store::typed_storage::{GeometryStorage, TableRange, TextRange};
 
 use super::super::{NodeSceneSemanticResult, invariant};
 
@@ -86,6 +86,7 @@ impl<'scene> MetadataCursor<'scene> {
         &mut self,
         state: &'scene ProfileState,
         pools: &'scene MetadataPayloads,
+        geometry: &GeometryStorage,
     ) -> NodeSceneSemanticResult<Option<NodeSceneProfileMetadataEntry<'scene>>> {
         if self.next_entry == state.metadata_entries.len() {
             return Ok(None);
@@ -98,10 +99,12 @@ impl<'scene> MetadataCursor<'scene> {
         if key.is_empty() {
             return Err(invariant("validated profile metadata key is empty"));
         }
-        if self
-            .previous_owner
-            .is_some_and(|previous| entry.owner < previous)
-            || self.previous_owner == Some(entry.owner)
+        let owner = entry
+            .owner
+            .canonical(geometry)
+            .ok_or_else(|| invariant("validated profile metadata owner is outside its fields"))?;
+        if self.previous_owner.is_some_and(|previous| owner < previous)
+            || self.previous_owner == Some(owner)
                 && self
                     .previous_key
                     .is_some_and(|previous| previous.as_bytes() >= key.as_bytes())
@@ -112,13 +115,9 @@ impl<'scene> MetadataCursor<'scene> {
         }
         let value = self.read_value(pools, entry.value)?;
         self.next_entry += 1;
-        self.previous_owner = Some(entry.owner);
+        self.previous_owner = Some(owner);
         self.previous_key = Some(key);
-        Ok(Some(NodeSceneProfileMetadataEntry {
-            owner: entry.owner,
-            key,
-            value,
-        }))
+        Ok(Some(NodeSceneProfileMetadataEntry { owner, key, value }))
     }
 
     pub(super) fn finish(

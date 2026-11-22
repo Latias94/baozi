@@ -3,7 +3,7 @@ use std::slice;
 
 use baozi_operation::__retained_store_integration::authority::UniqueOutputStorage;
 
-use super::super::StoredAttribute;
+use super::super::{StoredAttribute, StoredAttributeSemantic};
 
 /// Descriptors and block-local text have one physical owner.
 pub(in crate::canonical_scene::store) struct StoredAttributeBlock {
@@ -71,6 +71,15 @@ impl std::fmt::Debug for StoredAttributeBlock {
     }
 }
 
+/// A field's ordinal within its storage family. Variant order follows canonical local order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(in crate::canonical_scene::store) enum PrimitiveAttributeSlot {
+    Position,
+    Normal(u32),
+    Tangent(u32),
+    Secondary(u32),
+}
+
 /// Canonical local order over Position and the two descriptor slices.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct PrimitiveAttributes<'a> {
@@ -118,6 +127,57 @@ impl<'a> PrimitiveAttributes<'a> {
         } else {
             self.secondary.get(local - self.primary.len())
         }
+    }
+
+    pub(in crate::canonical_scene::store) fn slot_for_local(
+        &self,
+        local: u32,
+    ) -> Option<PrimitiveAttributeSlot> {
+        let position_count = usize::from(self.position.is_some());
+        let Some(index) = (local as usize).checked_sub(position_count) else {
+            return Some(PrimitiveAttributeSlot::Position);
+        };
+        if let Some(attribute) = self.primary.get(index) {
+            return Some(match attribute.semantic {
+                StoredAttributeSemantic::Normal => PrimitiveAttributeSlot::Normal(index as u32),
+                StoredAttributeSemantic::Tangent => {
+                    PrimitiveAttributeSlot::Tangent(index.checked_sub(self.normal_count())? as u32)
+                }
+                _ => return None,
+            });
+        }
+        let index = index - self.primary.len();
+        (index < self.secondary.len()).then_some(PrimitiveAttributeSlot::Secondary(index as u32))
+    }
+
+    pub(in crate::canonical_scene::store) fn local_for_slot(
+        &self,
+        slot: PrimitiveAttributeSlot,
+    ) -> Option<u32> {
+        let index = match slot {
+            PrimitiveAttributeSlot::Position => return self.position.map(|_| 0),
+            PrimitiveAttributeSlot::Normal(index) => {
+                let index = index as usize;
+                (self.primary.get(index)?.semantic == StoredAttributeSemantic::Normal)
+                    .then_some(index)?
+            }
+            PrimitiveAttributeSlot::Tangent(index) => {
+                let index = self.normal_count().checked_add(index as usize)?;
+                (self.primary.get(index)?.semantic == StoredAttributeSemantic::Tangent)
+                    .then_some(index)?
+            }
+            PrimitiveAttributeSlot::Secondary(index) => {
+                let index = index as usize;
+                self.secondary.get(index)?;
+                self.primary.len() + index
+            }
+        };
+        u32::try_from(usize::from(self.position.is_some()) + index).ok()
+    }
+
+    fn normal_count(&self) -> usize {
+        self.primary
+            .partition_point(|attribute| attribute.semantic == StoredAttributeSemantic::Normal)
     }
 
     pub(in crate::canonical_scene::store) fn iter(&self) -> PrimitiveAttributesIter<'a> {

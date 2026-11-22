@@ -22,7 +22,7 @@ use crate::geometry::TopologyKind;
 mod attributes;
 
 pub(in crate::canonical_scene::store) use attributes::{
-    AttributeBlockChanges, PrimitiveAttributes, StoredAttributeBlock,
+    AttributeBlockChanges, PrimitiveAttributeSlot, PrimitiveAttributes, StoredAttributeBlock,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

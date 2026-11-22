@@ -7,7 +7,9 @@ use crate::canonical_scene::store::construction::node_scene::semantic::profile::
     NodeSceneProfileTables,
 };
 pub use crate::canonical_scene::store::production::input::source::SessionOpaqueReason as ProfileSessionOpaqueReason;
-use crate::canonical_scene::store::production::{CanonicalMetadataOwner, CanonicalProfileOwner};
+use crate::canonical_scene::store::production::{
+    CanonicalMetadataOwner, CanonicalProfileOwner, StoredMetadataOwner,
+};
 use crate::canonical_scene::store::typed_storage::TableRange;
 use crate::canonical_scene::store::typed_storage::profile::{
     MetadataPayloads, StoredMetadataValue,
@@ -173,7 +175,7 @@ impl<'s> SourceIdentityRef<'s> {
             .read_profile()
             .state
             .metadata_entries;
-        let owner = CanonicalMetadataOwner::SourceObject(self.source.index() as u32);
+        let owner = StoredMetadataOwner::SourceObject(self.source.index() as u32);
         let start = entries.partition_point(|entry| entry.owner < owner);
         let end = entries.partition_point(|entry| entry.owner <= owner);
         (start..end).map(move |row| MetadataEntryRef {
@@ -261,14 +263,12 @@ pub struct MetadataEntryRef<'s> {
 
 impl<'s> MetadataEntryRef<'s> {
     pub fn owner(self) -> MetadataOwnerRef<'s> {
-        match self
-            .scene
-            .as_node_scene()
-            .read_profile()
-            .state
-            .metadata_entries[self.row]
+        let scene = self.scene.as_node_scene();
+        let owner = scene.read_profile().state.metadata_entries[self.row]
             .owner
-        {
+            .canonical(scene.read_geometry())
+            .expect("validated metadata owner");
+        match owner {
             CanonicalMetadataOwner::Entity(owner) => {
                 MetadataOwnerRef::Entity(EntityMetadataOwner::new(self.scene, owner))
             }
