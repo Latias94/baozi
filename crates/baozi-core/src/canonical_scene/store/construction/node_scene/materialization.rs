@@ -6,7 +6,6 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
-use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::{
     GeometryAuthoringFailure, SceneAuthoringBatch, ScopedAuthoringControl, geometry_metrics,
     remaining_limits_after, validate_scene_input_envelope,
@@ -15,8 +14,8 @@ use crate::canonical_scene::store::typed_storage::geometry::build::{
     GeometryConstruction, GeometryConstructionRejection,
 };
 use crate::canonical_scene::store::validation::{SceneRelationFailure, validate_scene_relations};
+use crate::{SceneValidationError, SceneValidationLimits};
 
-use super::super::SceneConstructionStartError;
 #[cfg(test)]
 use super::NodeSceneBuildFaults;
 use super::{NodeSceneConstructionRejection, SceneCandidate};
@@ -247,24 +246,33 @@ where
         NodeSceneConstructionRejection::Materialization(cause).into()
     }
 }
-/// A single-use, authority-free description for a fresh Scene.
-pub(in crate::canonical_scene::store) struct NodeSceneConstruction<
-    'common,
-    'geometry,
-    'source,
-    E = Infallible,
-> {
+
+/// The submitted canonical Scene batch and its admitted limits.
+///
+/// Materialization consumes the batch. The import session supplies the operation and storage
+/// authority for that call.
+///
+/// ```compile_fail,E0599
+/// fn duplicate<'common, 'geometry, 'source>(
+///     construction: baozi_core::__scene_integration::integration::SceneConstruction<'common, 'geometry, 'source>,
+/// ) -> baozi_core::__scene_integration::integration::SceneConstruction<'common, 'geometry, 'source> {
+///     construction.clone()
+/// }
+/// ```
+#[must_use = "a SceneConstruction must be submitted to one import session owner"]
+pub struct SceneConstruction<'common, 'geometry, 'source, E = Infallible> {
     input: SceneAuthoringBatch<'common, 'geometry, 'source, E>,
     limits: SceneValidationLimits,
     #[cfg(test)]
     faults: NodeSceneBuildFaults,
 }
 
-impl<'common, 'geometry, 'source, E: Copy> NodeSceneConstruction<'common, 'geometry, 'source, E> {
-    pub(in crate::canonical_scene::store) fn try_new(
+impl<'common, 'geometry, 'source, E: Copy> SceneConstruction<'common, 'geometry, 'source, E> {
+    /// Admits a complete authoring batch before acquiring operation or storage authority.
+    pub fn try_new(
         input: SceneAuthoringBatch<'common, 'geometry, 'source, E>,
         limits: SceneValidationLimits,
-    ) -> Result<Self, SceneConstructionStartError> {
+    ) -> Result<Self, SceneValidationError> {
         validate_scene_input_envelope(&input, limits)?;
         Ok(Self {
             input,
@@ -280,7 +288,12 @@ impl<'common, 'geometry, 'source, E: Copy> NodeSceneConstruction<'common, 'geome
         self
     }
 
-    pub(in crate::canonical_scene::store) fn materialize<O, PP, U, D>(
+    /// Builds and centrally validates the actual tables through the original operation controls.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the concrete semantic and runtime rejection remains inline without allocating"
+    )]
+    pub fn materialize<O, PP, U, D>(
         self,
         execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
         common_functions: SceneCommonFunctions<O, PP, U, D>,

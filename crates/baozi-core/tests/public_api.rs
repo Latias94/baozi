@@ -18,27 +18,22 @@ fn scene_construction_is_nameable_only_as_one_opaque_value() {
         _: baozi_core::__scene_integration::integration::SceneConstruction<'_, '_, '_>,
     ) {
     }
-    fn accepts_error(_: baozi_core::__scene_integration::integration::SceneConstructionStartError) {
-    }
-
     let _: fn(baozi_core::__scene_integration::integration::SceneConstruction<'_, '_, '_>) =
         accepts_construction;
-    let _: fn(baozi_core::__scene_integration::integration::SceneConstructionStartError) =
-        accepts_error;
 }
 
 #[test]
 fn scene_bridge_is_available_without_feature_authority() {
     use baozi_core::__scene_integration::authoring::SceneAuthoringBatch;
     use baozi_core::__scene_integration::integration::{
-        SceneCandidate, SceneConstruction, SceneConstructionStartError, SceneDirectCompletion,
+        SceneCandidate, SceneConstruction, SceneDirectCompletion,
     };
 
     fn accepts_session_types(_: SceneCandidate, _: SceneDirectCompletion) {}
     let _: fn(SceneCandidate, SceneDirectCompletion) = accepts_session_types;
 
     fn _admit_authority_free_input(input: SceneAuthoringBatch<'_, '_, '_>) {
-        let _: Result<SceneConstruction<'_, '_, '_>, SceneConstructionStartError> =
+        let _: Result<SceneConstruction<'_, '_, '_>, baozi_core::SceneValidationError> =
             SceneConstruction::try_new(input, baozi_core::SceneValidationLimits::default());
     }
 }

@@ -3,9 +3,8 @@
     reason = "direct construction errors preserve their original bounded causes without allocating"
 )]
 
+#[cfg(test)]
 use thiserror::Error;
-
-use super::production::SceneInputEnvelopeError;
 
 pub(super) mod node_scene;
 
@@ -84,14 +83,13 @@ pub(crate) struct SceneConstructionLimits {
     pub(crate) consumed_work: u64,
 }
 
+#[cfg(test)]
 #[derive(Debug, Error)]
 pub(crate) enum SceneConstructionStartError {
     #[error("canonical Scene input envelope could not be admitted before operation start")]
-    InputEnvelope(#[from] SceneInputEnvelopeError),
-    #[cfg(test)]
+    InputEnvelope(#[from] crate::SceneValidationError),
     #[error("canonical Scene ledger limits are invalid")]
     LedgerLimits(#[from] baozi_operation::LedgerLimitsError<TestDimension>),
-    #[cfg(test)]
     #[error("the canonical Scene direct operation could not start")]
     Runtime(#[from] baozi_operation::StoreRuntimeError<TestDimension>),
 }

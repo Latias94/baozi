@@ -1,6 +1,5 @@
 use crate::AnimationCurveKind;
 
-use crate::SceneValidationLimits;
 use crate::appearance::{
     AlphaMode, ColorInterpretation, MaterialFactors, MaterialSemantics, ShadingModel,
     TextureBindingSemantics, TextureBlendOperation, TextureChannelSwizzle, TextureRole,
@@ -15,6 +14,9 @@ use crate::canonical_scene::store::typed_storage::profile::construction::Profile
 use crate::canonical_scene::store::typed_storage::profile::{
     ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,
 };
+use crate::{
+    SceneValidationDomain, SceneValidationError, SceneValidationLimit, SceneValidationLimits,
+};
 
 use super::super::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring,
@@ -24,10 +26,9 @@ use super::super::{
     ImageAuthoring, ImageLocalId, LightLocalId, MaterialAuthoring, MaterialBindingAuthoring,
     NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence, ProfileAuthoringBatch,
     ProfileOwnerCatalog, ProfileOwnerCounts, SamplerAuthoring, SamplerLocalId, SceneAuthoringBatch,
-    SceneInputEnvelopeError, SkinAuthoring, SpatialAuthoringBatch, SpatialConstruction,
-    TextureAuthoring, TextureLocalId, animation_metrics, appearance_metrics, deformation_metrics,
-    geometry_metrics, node_metrics, remaining_limits_after, spatial_metrics,
-    validate_scene_input_envelope,
+    SkinAuthoring, SpatialAuthoringBatch, SpatialConstruction, TextureAuthoring, TextureLocalId,
+    animation_metrics, appearance_metrics, deformation_metrics, geometry_metrics, node_metrics,
+    remaining_limits_after, spatial_metrics, validate_scene_input_envelope,
 };
 use super::{MetadataAuthoringBatch, TestControl, measure_node_shape, profile_fixture, trs};
 use crate::LocalAxes;
@@ -116,8 +117,9 @@ fn scene_envelope_rejects_top_level_input_limit_overflow() {
             &node_limit_input.batch(),
             SceneValidationLimits::default().with_max_nodes(1),
         ),
-        Err(SceneInputEnvelopeError::LimitExceeded {
-            limit: "nodes",
+        Err(SceneValidationError::LimitExceeded {
+            domain: SceneValidationDomain::Scene,
+            limit: SceneValidationLimit::Nodes,
             actual: 2,
             maximum: 1,
         })
@@ -128,8 +130,9 @@ fn scene_envelope_rejects_top_level_input_limit_overflow() {
             &entity_limit_input.batch(),
             SceneValidationLimits::default().with_max_entities(1),
         ),
-        Err(SceneInputEnvelopeError::LimitExceeded {
-            limit: "entity lower bound",
+        Err(SceneValidationError::LimitExceeded {
+            domain: SceneValidationDomain::Scene,
+            limit: SceneValidationLimit::Entities,
             actual: 4,
             maximum: 1,
         })
@@ -341,7 +344,7 @@ fn large_typed_tables_validate_envelope_without_traversal_or_allocation() {
         validate_scene_input_envelope(&input, limits).unwrap();
         assert!(matches!(
             validate_scene_input_envelope(&input, limits.with_max_entities(entities - 1)),
-            Err(SceneInputEnvelopeError::LimitExceeded { limit: "entity lower bound", actual, maximum })
+            Err(SceneValidationError::LimitExceeded { domain: SceneValidationDomain::Scene, limit: SceneValidationLimit::Entities, actual, maximum })
                 if actual == entities && maximum == entities - 1
         ));
     });

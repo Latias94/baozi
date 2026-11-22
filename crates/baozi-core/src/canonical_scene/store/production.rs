@@ -94,7 +94,7 @@ pub(super) use input::{NodeAuthoringNode, NodeLocalId, NodeParent};
 pub(super) use input::{Presence, SceneAuthoringBatch};
 pub(super) use scene::{
     SceneAuthoringAggregateError, SceneAuthoringAggregateLimit, SceneDomainMetrics,
-    SceneInputEnvelopeError, remaining_limits_after, validate_scene_input_envelope,
+    remaining_limits_after, validate_scene_input_envelope,
 };
 
 pub(super) use scene::{

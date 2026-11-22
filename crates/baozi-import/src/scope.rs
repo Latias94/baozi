@@ -425,17 +425,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         })?;
         let terminal = self.terminal;
         let construction = SceneConstruction::try_new(input, scene_validation_limits(self.limits))
-            .map_err(|cause| {
-                latch_abort(
-                    terminal,
-                    match cause.scene_validation_error() {
-                        Some(detail) => ScopeAbortCause::SceneValidation(detail),
-                        None => ScopeAbortCause::DescriptorContract {
-                            code: "canonical-scene-request-rejected",
-                        },
-                    },
-                )
-            })?;
+            .map_err(|cause| latch_abort(terminal, ScopeAbortCause::SceneValidation(cause)))?;
         self.store_owner
             .submit_scene(construction)
             .map_err(|cause| {

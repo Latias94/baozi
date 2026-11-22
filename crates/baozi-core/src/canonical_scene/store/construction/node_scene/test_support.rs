@@ -16,8 +16,8 @@ use super::super::{
     final_progress,
 };
 use super::{
-    NodeSceneBuildFaults, NodeSceneConstruction, NodeSceneConstructionRejection, SceneCandidate,
-    SceneCommonFunctions, SceneDirectCompletion, SceneStorage,
+    NodeSceneBuildFaults, NodeSceneConstructionRejection, SceneCandidate, SceneCommonFunctions,
+    SceneConstruction, SceneDirectCompletion, SceneStorage,
 };
 
 fn execution_plan(
@@ -49,7 +49,7 @@ fn execution_plan(
 #[must_use = "the admitted Scene input must be materialized or deliberately dropped"]
 pub(in crate::canonical_scene::store) struct NodeSceneTestTransaction<'common, 'geometry, 'source> {
     operation: SceneDirectOperation,
-    construction: NodeSceneConstruction<'common, 'geometry, 'source>,
+    construction: SceneConstruction<'common, 'geometry, 'source>,
 }
 
 impl<'common, 'geometry, 'source> NodeSceneTestTransaction<'common, 'geometry, 'source> {
@@ -72,7 +72,7 @@ impl<'common, 'geometry, 'source> NodeSceneTestTransaction<'common, 'geometry, '
         input: SceneAuthoringBatch<'common, 'geometry, 'source>,
         validation_limits: SceneValidationLimits,
     ) -> Result<Self, SceneConstructionStartError> {
-        let construction = NodeSceneConstruction::try_new(input, validation_limits)?;
+        let construction = SceneConstruction::try_new(input, validation_limits)?;
         let (ledger, policy) = execution_plan(limits)?;
         let operation = SceneDirectOperation::try_new(control, ledger, policy)?;
         Ok(Self {

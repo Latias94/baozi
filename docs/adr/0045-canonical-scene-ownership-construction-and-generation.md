@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-17
+updated: 2026-11-22
 authors:
   - Codex
 decision_type: architecture
@@ -13,7 +13,7 @@ evidence:
   - docs/knowledge/engineering/verification/2026-07-10T023259Z-baozi-canonical-architecture-plan-review-passed.md
   - docs/knowledge/engineering/verification/2026-08-19T152712Z-post-u4-authority-reset-review.md
   - docs/conformance/contracts.toml
-  - crates/baozi-core/src/canonical_scene/store/api/construction.rs
+  - crates/baozi-core/src/canonical_scene/store/construction/node_scene/materialization.rs
   - crates/baozi-core/src/canonical_scene/store/api/scene.rs
   - docs/plans/2026-10-29-001-refactor-library-delivery-plan.md
   - crates/baozi-core/src/canonical_scene/store/typed_storage.rs
@@ -82,6 +82,10 @@ the internal activation state machine.
 hidden integration seam. Format code submits typed authoring values through the outer
 `ParseContext`; import creates and consumes that description with its sole operation owner. Format
 code cannot own, inspect, replace, serialize, clone, or reactivate unpublished canonical storage.
+
+Construction checks top-level collection counts and the entity lower bound together before
+domain allocation. The synthetic root contributes to the node and entity limits. A rejected
+count or limit returns `SceneValidationError` directly through `ParseContext`.
 
 The same sealed description determines:
 

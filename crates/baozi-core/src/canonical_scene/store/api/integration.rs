@@ -16,11 +16,6 @@
 //! fn replace_tables(candidate: SceneCandidate) { let _ = candidate.candidate; }
 //! ```
 
-use std::fmt::Debug;
-
-use baozi_operation::__retained_store_integration::authority::StoreOutputExecution;
-use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
-
 pub use super::super::construction::node_scene::edit::SceneEditCompileError;
 pub use super::super::construction::node_scene::edit::transaction::{
     GeometryFieldEffects, SceneEditDirectCompletion, SceneEditGenerationRejection,
@@ -30,39 +25,10 @@ pub use super::super::construction::node_scene::edit::transaction::{
     SceneSpaceEditCandidate, SceneTriangleOriginBuffers, SceneTriangleOrigins,
 };
 pub use super::super::construction::node_scene::{
-    SceneBuiltTables, SceneCandidate, SceneCommonFunctions, SceneCommonInput,
+    SceneBuiltTables, SceneCandidate, SceneCommonFunctions, SceneCommonInput, SceneConstruction,
     SceneConstructionRejection, SceneDirectCompletion, SceneGeometryOutput, SceneHead,
     SceneHeadFunction, SceneTailFunction, finish_scene_tail,
 };
 pub use super::super::typed_storage::edit::{
     SceneGeneratedVectorBuffer, VectorValues as SceneVectorValues,
 };
-pub use super::construction::{SceneConstruction, SceneConstructionStartError};
-
-impl<E: Copy> SceneConstruction<'_, '_, '_, E> {
-    /// Builds and centrally validates the actual tables through the original operation controls.
-    #[allow(
-        clippy::result_large_err,
-        reason = "the concrete semantic and runtime rejection remains inline without allocating"
-    )]
-    pub fn materialize<O, PP, U, D>(
-        self,
-        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
-        common_functions: SceneCommonFunctions<O, PP, U, D>,
-        validation_phase: PP,
-        validation_unit: U,
-    ) -> Result<SceneCandidate, SceneConstructionRejection<D, E>>
-    where
-        O: OperationOwner,
-        PP: ProgressPhase,
-        U: ProgressUnit,
-        D: Copy + Debug + Send + Sync + 'static,
-    {
-        self.into_node_scene_construction().materialize(
-            execution,
-            common_functions,
-            validation_phase,
-            validation_unit,
-        )
-    }
-}

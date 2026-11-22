@@ -1,206 +1,127 @@
 use thiserror::Error;
 
-use crate::SceneValidationLimits;
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
 use crate::canonical_scene::store::typed_storage::appearance::construction::AppearanceConstruction;
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
+use crate::{
+    SceneInputCollection, SceneValidationDomain, SceneValidationError, SceneValidationLimit,
+    SceneValidationLimits,
+};
 
 use super::input::{Presence, SceneAuthoringBatch};
 use crate::canonical_scene::store::typed_storage::deformation::construction::DeformationConstruction;
 use crate::canonical_scene::store::typed_storage::node::build::NodeConstruction;
 use crate::canonical_scene::store::typed_storage::spatial::construction::SpatialConstruction;
 
-/// Checks top-level count domains and input-envelope limits.
-///
-/// Nested shape, scratch, references, and semantics remain the responsibility of the controlled
-/// domain validators. Only top-level lengths are read here, with no input-sized traversal.
+/// Checks top-level counts before any controlled domain validation or allocation.
+/// The entity lower bound excludes collections that describe edges or nested storage.
 pub(in crate::canonical_scene::store) fn validate_scene_input_envelope<E>(
     input: &SceneAuthoringBatch<'_, '_, '_, E>,
     limits: SceneValidationLimits,
-) -> Result<(), SceneInputEnvelopeError> {
-    let shape = SceneTopLevelShape::from_input(input);
-    shape.require_top_level_count_domains()?;
+) -> Result<(), SceneValidationError> {
+    use SceneInputCollection as Collection;
+    use SceneValidationLimit as Limit;
 
-    let canonical_nodes = shape.canonical_node_count()?;
-    require_envelope_limit("nodes", canonical_nodes, limits.max_nodes())?;
+    let spatial = input.spatial();
+    let nodes = input.nodes();
+    let appearance = input.appearance();
+    let geometry = input.geometry();
+    let deformation = input.deformation();
+    let animation = input.animations();
+    let profile = input.profile();
+    let roots = match nodes.roots() {
+        Presence::Absent => 0,
+        Presence::Present(roots) => roots.len(),
+    };
+    let lights = spatial.lights().len();
+    let metadata = profile.metadata().entries().len();
+
+    let maximum = u64::from(u32::MAX);
+    let authored_nodes = nodes.nodes().len() as u64;
+    require_count_domain(Collection::Nodes, authored_nodes, maximum - 1)?;
+    let canonical_nodes = authored_nodes + 1;
+    let mut entities = canonical_nodes;
+    for (collection, count, contributes_entities) in [
+        (Collection::Cameras, spatial.cameras().len(), true),
+        (Collection::Lights, lights, true),
+        (Collection::Roots, roots, false),
+        (Collection::Images, appearance.images().len(), true),
+        (Collection::Samplers, appearance.samplers().len(), true),
+        (Collection::Textures, appearance.textures().len(), true),
+        (
+            Collection::MaterialBindings,
+            appearance.bindings().len(),
+            true,
+        ),
+        (Collection::Materials, appearance.materials().len(), true),
+        (
+            Collection::LogicalMeshes,
+            geometry.logical_meshes().len(),
+            true,
+        ),
+        (Collection::Primitives, geometry.primitives().len(), true),
+        (Collection::Attributes, geometry.attributes().len(), true),
+        (
+            Collection::MeshInstances,
+            geometry.mesh_instances().len(),
+            true,
+        ),
+        (Collection::Skins, deformation.skins().len(), true),
+        (
+            Collection::MorphTargetDefinitions,
+            deformation.morph_target_definitions().len(),
+            true,
+        ),
+        (
+            Collection::LogicalMorphs,
+            deformation.logical_meshes().len(),
+            false,
+        ),
+        (
+            Collection::PrimitiveDeformations,
+            deformation.primitives().len(),
+            false,
+        ),
+        (
+            Collection::MeshInstanceDeformations,
+            deformation.mesh_instances().len(),
+            false,
+        ),
+        (Collection::AnimationClips, animation.clips().len(), true),
+        (
+            Collection::AnimationChannels,
+            animation.channels().len(),
+            true,
+        ),
+        (Collection::Resources, profile.resources().len(), true),
+        (
+            Collection::SourceIdentities,
+            profile.source_identities().len(),
+            true,
+        ),
+        (
+            Collection::SourceOrigins,
+            profile.source_origins().len(),
+            false,
+        ),
+        (Collection::MetadataEntries, metadata, false),
+    ] {
+        let count = count as u64;
+        require_count_domain(collection, count, maximum)?;
+        if contributes_entities {
+            // Every contributing collection fits u32 and the list has fixed length.
+            entities += count;
+        }
+    }
+
+    require_envelope_limit(Limit::Nodes, canonical_nodes, limits.max_nodes())?;
+    require_envelope_limit(Limit::Entities, entities, limits.max_entities())?;
+    require_envelope_limit(Limit::Lights, lights as u64, limits.max_lights())?;
     require_envelope_limit(
-        "entity lower bound",
-        shape.entity_lower_bound(canonical_nodes)?,
-        limits.max_entities(),
-    )?;
-    require_envelope_limit(
-        "lights",
-        usize_to_u64(shape.lights, "light count")?,
-        limits.max_lights(),
-    )?;
-    require_envelope_limit(
-        "metadata entries",
-        usize_to_u64(shape.metadata_entries, "metadata entry count")?,
+        Limit::MetadataEntries,
+        metadata as u64,
         limits.max_metadata_entries(),
-    )?;
-
-    Ok(())
-}
-
-#[derive(Debug, Clone, Copy)]
-struct SceneTopLevelShape {
-    cameras: usize,
-    lights: usize,
-    roots: usize,
-    nodes: usize,
-    images: usize,
-    samplers: usize,
-    textures: usize,
-    material_bindings: usize,
-    materials: usize,
-    logical_meshes: usize,
-    primitives: usize,
-    attributes: usize,
-    mesh_instances: usize,
-    skins: usize,
-    morph_target_definitions: usize,
-    logical_morphs: usize,
-    primitive_deformations: usize,
-    mesh_instance_deformations: usize,
-    animation_clips: usize,
-    animation_channels: usize,
-    resources: usize,
-    source_identities: usize,
-    source_origins: usize,
-    metadata_entries: usize,
-}
-
-impl SceneTopLevelShape {
-    fn from_input<E>(input: &SceneAuthoringBatch<'_, '_, '_, E>) -> Self {
-        let spatial = input.spatial();
-        let nodes = input.nodes();
-        let appearance = input.appearance();
-        let geometry = input.geometry();
-        let deformation = input.deformation();
-        let animations = input.animations();
-        let profile = input.profile();
-        Self {
-            cameras: spatial.cameras().len(),
-            lights: spatial.lights().len(),
-            roots: match nodes.roots() {
-                Presence::Absent => 0,
-                Presence::Present(roots) => roots.len(),
-            },
-            nodes: nodes.nodes().len(),
-            images: appearance.images().len(),
-            samplers: appearance.samplers().len(),
-            textures: appearance.textures().len(),
-            material_bindings: appearance.bindings().len(),
-            materials: appearance.materials().len(),
-            logical_meshes: geometry.logical_meshes().len(),
-            primitives: geometry.primitives().len(),
-            attributes: geometry.attributes().len(),
-            mesh_instances: geometry.mesh_instances().len(),
-            skins: deformation.skins().len(),
-            morph_target_definitions: deformation.morph_target_definitions().len(),
-            logical_morphs: deformation.logical_meshes().len(),
-            primitive_deformations: deformation.primitives().len(),
-            mesh_instance_deformations: deformation.mesh_instances().len(),
-            animation_clips: animations.clips().len(),
-            animation_channels: animations.channels().len(),
-            resources: profile.resources().len(),
-            source_identities: profile.source_identities().len(),
-            source_origins: profile.source_origins().len(),
-            metadata_entries: profile.metadata().entries().len(),
-        }
-    }
-
-    fn require_top_level_count_domains(self) -> Result<(), SceneInputEnvelopeError> {
-        let maximum = u64::from(u32::MAX);
-        require_count_domain("authored nodes", self.nodes, maximum.saturating_sub(1))?;
-        for (collection, count) in [
-            ("cameras", self.cameras),
-            ("lights", self.lights),
-            ("authored roots", self.roots),
-            ("images", self.images),
-            ("samplers", self.samplers),
-            ("textures", self.textures),
-            ("material bindings", self.material_bindings),
-            ("materials", self.materials),
-            ("logical meshes", self.logical_meshes),
-            ("primitives", self.primitives),
-            ("attributes", self.attributes),
-            ("mesh instances", self.mesh_instances),
-            ("skins", self.skins),
-            ("morph target definitions", self.morph_target_definitions),
-            ("logical morphs", self.logical_morphs),
-            ("primitive deformation", self.primitive_deformations),
-            ("mesh instance deformation", self.mesh_instance_deformations),
-            ("animation clips", self.animation_clips),
-            ("animation channels", self.animation_channels),
-            ("observed resources", self.resources),
-            ("source identities", self.source_identities),
-            ("source origins", self.source_origins),
-            ("metadata entries", self.metadata_entries),
-        ] {
-            require_count_domain(collection, count, maximum)?;
-        }
-        Ok(())
-    }
-
-    fn canonical_node_count(self) -> Result<u64, SceneInputEnvelopeError> {
-        usize_to_u64(self.nodes, "canonical node count")?
-            .checked_add(1)
-            .ok_or(SceneInputEnvelopeError::AccountingOverflow {
-                dimension: "canonical node count",
-            })
-    }
-
-    fn entity_lower_bound(self, canonical_nodes: u64) -> Result<u64, SceneInputEnvelopeError> {
-        [
-            canonical_nodes,
-            usize_to_u64(self.cameras, "spatial entity lower bound")?,
-            usize_to_u64(self.lights, "spatial entity lower bound")?,
-            usize_to_u64(self.images, "appearance entity lower bound")?,
-            usize_to_u64(self.samplers, "appearance entity lower bound")?,
-            usize_to_u64(self.textures, "appearance entity lower bound")?,
-            usize_to_u64(self.material_bindings, "appearance entity lower bound")?,
-            usize_to_u64(self.materials, "appearance entity lower bound")?,
-            usize_to_u64(self.logical_meshes, "geometry entity lower bound")?,
-            usize_to_u64(self.primitives, "geometry entity lower bound")?,
-            usize_to_u64(self.attributes, "geometry entity lower bound")?,
-            usize_to_u64(self.mesh_instances, "geometry entity lower bound")?,
-            usize_to_u64(self.skins, "deformation entity lower bound")?,
-            usize_to_u64(
-                self.morph_target_definitions,
-                "deformation entity lower bound",
-            )?,
-            usize_to_u64(self.animation_clips, "animation entity lower bound")?,
-            usize_to_u64(self.animation_channels, "animation entity lower bound")?,
-            usize_to_u64(self.resources, "profile entity lower bound")?,
-            usize_to_u64(self.source_identities, "profile entity lower bound")?,
-        ]
-        .into_iter()
-        .try_fold(0_u64, u64::checked_add)
-        .ok_or(SceneInputEnvelopeError::AccountingOverflow {
-            dimension: "entity lower bound",
-        })
-    }
-}
-
-#[derive(Debug, Error)]
-pub(crate) enum SceneInputEnvelopeError {
-    #[error(
-        "Scene input collection {collection} count {count} exceeds canonical maximum {maximum}"
-    )]
-    CountDomain {
-        collection: &'static str,
-        count: u64,
-        maximum: u64,
-    },
-    #[error("Scene input envelope accounting overflowed for {dimension}")]
-    AccountingOverflow { dimension: &'static str },
-    #[error("Scene input envelope {limit} {actual} exceeds configured maximum {maximum}")]
-    LimitExceeded {
-        limit: &'static str,
-        actual: u64,
-        maximum: u64,
-    },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,14 +234,15 @@ pub(in crate::canonical_scene::store) fn remaining_limits_after(
 }
 
 fn require_envelope_limit(
-    limit: &'static str,
+    limit: SceneValidationLimit,
     actual: u64,
     maximum: u64,
-) -> Result<(), SceneInputEnvelopeError> {
+) -> Result<(), SceneValidationError> {
     if actual <= maximum {
         Ok(())
     } else {
-        Err(SceneInputEnvelopeError::LimitExceeded {
+        Err(SceneValidationError::LimitExceeded {
+            domain: SceneValidationDomain::Scene,
             limit,
             actual,
             maximum,
@@ -329,24 +251,19 @@ fn require_envelope_limit(
 }
 
 fn require_count_domain(
-    collection: &'static str,
-    count: usize,
+    collection: SceneInputCollection,
+    actual: u64,
     maximum: u64,
-) -> Result<(), SceneInputEnvelopeError> {
-    let count = usize_to_u64(count, "input collection count")?;
-    if count <= maximum {
+) -> Result<(), SceneValidationError> {
+    if actual <= maximum {
         Ok(())
     } else {
-        Err(SceneInputEnvelopeError::CountDomain {
+        Err(SceneValidationError::InputCountDomainExceeded {
             collection,
-            count,
+            actual,
             maximum,
         })
     }
-}
-
-fn usize_to_u64(value: usize, dimension: &'static str) -> Result<u64, SceneInputEnvelopeError> {
-    u64::try_from(value).map_err(|_| SceneInputEnvelopeError::AccountingOverflow { dimension })
 }
 
 fn remaining(
