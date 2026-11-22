@@ -40,3 +40,25 @@ the matched OBJ1 trace. The outstanding comparison includes discovery,
 installation and reversible edit completion.
 [STL page attribution](2026-11-22-display-and-placements-qualification.md#first-use-cost-in-the-current-stl-import)
 · [OBJ page residency](2026-11-21-current-first-use-residency.md)
+
+Two source reviews checked whether those traced intervals could lose a whole
+responsibility. STL1 installs one resource, one source object and two origin
+edges, with no metadata. The mesh and primitive origins answer separate
+public queries about the same source. The Scene's sanitized resource label
+and the report's acquired-resource path can differ for an independent format.
+The loader writes 48 bytes of Position and Face Normal directly into final
+storage. Profile retention and the original geometry writer therefore still
+have concrete duties on that input. Assimp fills its final mesh arrays and
+attaches them to a node, with less source provenance in its STL representation.
+[Assimp STL output writer](https://github.com/assimp/assimp/blob/a79ff6bbce54d3e01186a918dc6374ed55317426/code/AssetLib/STL/STLLoader.cpp#L471-L547)
+
+OBJ1 appends a Face Normal to an empty primary attribute block. Its old
+field-filter loop visits zero fields. The measured Core writer still admits
+the descriptor and payload header, checks the generated vectors and adopts
+their original backing. Assimp's normal pass installs its final array directly,
+and an exception destroys the partially modified scene. Baozi preserves the
+caller's original Scene and its handles on failure. Sharing resolved field
+slots simplifies edits with existing fields. The empty OBJ1 loop cannot
+account for the remaining gap.
+[Assimp normal installation](https://github.com/assimp/assimp/blob/a79ff6bbce54d3e01186a918dc6374ed55317426/code/PostProcessing/GenVertexNormalsProcess.cpp#L174-L229)
+· [Assimp failure cleanup](https://github.com/assimp/assimp/blob/a79ff6bbce54d3e01186a918dc6374ed55317426/code/Common/BaseProcess.cpp#L78-L92)
