@@ -289,8 +289,9 @@ one smoothing bucket therefore have the same area units.
 
 When selected participants have disjoint source vertex ranges, preparation runs
 their local generators without building shared corner keys. The range scan costs
-at most the corner count in vertex reads and uses bounded work actions. Potentially
-overlapping ranges still use exact source vertex and smoothing-group matching.
+at most the corner count in vertex reads. Three or more participants sort one interval
+per primitive in bounded work actions. Potentially overlapping ranges still use exact
+source vertex and smoothing-group matching in the original preparation order.
 
 The source-bound selection stores its first actual replacement inline. A second replacement
 admits the heap table against the original operation's scratch budget. Backing owned by a
@@ -459,9 +460,10 @@ uniformity after F64 magnitude collection when needed and actual face evaluation
 groups and source-sparse domains use the general key sort. Both routes share the same cross,
 accumulation, normalization and publication logic; allocation/work/control rejection never
 silently selects another route.
-If direct Vertex accumulation needs an exact replay, it releases its accumulators and reuses
-the existing output with the ordered bucket writer. Complete Vertex coverage retains that
-domain. Partial coverage expands the finished rows to Corner order.
+If direct Vertex accumulation needs an exact replay, it orders the source corners by vertex
+and revisits the incident faces of each uncertain vertex. Certified rows and accumulated
+values stay in place. Complete Vertex coverage retains that domain. Partial coverage expands
+the finished rows to Corner order.
 Cursor scratch changes actual work/peak evidence without changing the options or scene-value
 contract. Every bounded physical leaf retains immediate completion and the shared control bound.
 

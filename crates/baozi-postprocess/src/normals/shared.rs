@@ -42,7 +42,7 @@ pub(crate) struct SharedContributions {
 
 impl SharedContributions {
     pub(crate) fn group<'a>(
-        members: impl Iterator<Item = (NormalInput<'a>, &'a [[u32; 2]])> + Clone,
+        members: impl ExactSizeIterator<Item = (NormalInput<'a>, &'a [[u32; 2]])> + Clone,
         operation: &mut ActiveRuntime<'_>,
     ) -> Result<Option<Self>, InputError> {
         observe(operation, WorkEvent::Checkpoint)?;
@@ -388,16 +388,21 @@ impl SharedContributions {
 }
 
 fn may_share_source_vertices<'a>(
-    members: impl Iterator<Item = (NormalInput<'a>, &'a [[u32; 2]])>,
+    members: impl ExactSizeIterator<Item = (NormalInput<'a>, &'a [[u32; 2]])>,
     operation: &mut ActiveRuntime<'_>,
 ) -> Result<bool, InputError> {
-    let mut earlier_min = u64::MAX;
-    let mut earlier_max = 0;
+    let mut earlier = None;
+    let mut ranges = (members.len() > 2)
+        .then(|| ScratchVec::new(operation, members.len()))
+        .transpose()?;
     let action = Action::SharedVertexBounds;
     for (source, rows) in members {
         // Keep the range scan bounded by the corners the grouping pass would visit.
         if rows.len() > source.corner_count as usize {
             return Ok(true);
+        }
+        if rows.is_empty() {
+            continue;
         }
         let mut minimum = u64::MAX;
         let mut maximum = 0;
@@ -409,13 +414,30 @@ fn may_share_source_vertices<'a>(
                     maximum = maximum.max(vertex);
                 }
             })?;
-            // Overlap only calls for the exact grouping pass. Disjoint bounds rule out sharing.
-            if earlier_min <= earlier_max && minimum <= earlier_max && earlier_min <= maximum {
+            if earlier.is_some_and(|(low, high)| minimum <= high && low <= maximum) {
                 return Ok(true);
             }
         }
-        earlier_min = earlier_min.min(minimum);
-        earlier_max = earlier_max.max(maximum);
+        if let Some(ranges) = &mut ranges {
+            run_unit(operation, || ranges.values_mut().push((minimum, maximum)))?;
+        } else {
+            earlier = Some((minimum, maximum));
+        }
+    }
+    if let Some(mut ranges) = ranges {
+        // Sort just the interval summaries. Member and corner order stay unchanged.
+        kernel::heapsort(
+            ranges.values_mut(),
+            Action::HeapStep,
+            |left, right| left < right,
+            &mut |event| observe(operation, event),
+        )
+        .map_err(InputError::Kernel)?;
+        for pair in ranges.values().windows(2) {
+            if run_unit(operation, || pair[1].0 <= pair[0].1)? {
+                return Ok(true);
+            }
+        }
     }
     Ok(false)
 }

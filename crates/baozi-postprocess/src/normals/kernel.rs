@@ -1244,10 +1244,10 @@ fn stable_vertex_order<E>(
 }
 
 // Callers break ties by original corner order for deterministic accumulation.
-pub(super) fn heapsort<E>(
-    order: &mut [usize],
+pub(super) fn heapsort<E, T: Copy>(
+    order: &mut [T],
     step_action: Action,
-    less: impl Fn(usize, usize) -> bool,
+    less: impl Fn(T, T) -> bool,
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<(), Error<E>> {
     for root in (0..order.len() / 2).rev() {
@@ -1263,12 +1263,12 @@ pub(super) fn heapsort<E>(
     Ok(())
 }
 
-fn sift_down<E>(
-    order: &mut [usize],
+fn sift_down<E, T: Copy>(
+    order: &mut [T],
     mut root: usize,
     end: usize,
     step_action: Action,
-    less: &impl Fn(usize, usize) -> bool,
+    less: &impl Fn(T, T) -> bool,
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<(), Error<E>> {
     // This bound also keeps 2 * root + 1 in range without overflowing.

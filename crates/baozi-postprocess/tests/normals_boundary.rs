@@ -348,6 +348,91 @@ fn selected_obj_partitions_with_disjoint_source_vertices_fit_the_local_normal_bu
 }
 
 #[test]
+fn disjoint_selected_smoothing_is_independent_of_source_vertex_order() {
+    const SIDE: usize = 32;
+    const VERTICES: usize = (SIDE + 1) * (SIDE + 1);
+
+    for order in [[0, 1, 2], [0, 2, 1]] {
+        let mut source = String::from("o panels\ns 1\nvt 0 0\nvt 1 0\nvt 0 1\n");
+        let mut first = [0; 3];
+        for (block, panel) in order.into_iter().enumerate() {
+            first[panel] = 1 + block * VERTICES;
+            for y in 0..=SIDE {
+                for x in 0..=SIDE {
+                    let x = panel * (SIDE + 4) + x;
+                    writeln!(source, "v {x} {y} 0").unwrap();
+                }
+            }
+        }
+        for panel in 0..3 {
+            writeln!(source, "v {} -1 0", panel * (SIDE + 4)).unwrap();
+        }
+        for (panel, &start) in first.iter().enumerate() {
+            for y in 0..SIDE {
+                for x in 0..SIDE {
+                    let a = start + y * (SIDE + 1) + x;
+                    let b = a + 1;
+                    let c = b + SIDE + 1;
+                    let d = c - 1;
+                    if panel == 1 {
+                        writeln!(source, "f {a}/1 {b}/2 {c}/3\nf {a}/1 {c}/2 {d}/3").unwrap();
+                    } else {
+                        writeln!(source, "f {a} {b} {c}\nf {a} {c} {d}").unwrap();
+                    }
+                }
+            }
+        }
+        for (panel, &start) in first.iter().enumerate() {
+            // One unselected primitive shares an edge with each selected panel.
+            writeln!(
+                source,
+                "f {}/1 {start}/2 {}/3",
+                start + 1,
+                3 * VERTICES + 1 + panel
+            )
+            .unwrap();
+        }
+        let mut scene = import_obj(source.as_bytes()).into_parts().0;
+        let selected = {
+            let mut primitives = scene.meshes().last().unwrap().primitives();
+            assert_eq!(primitives.len(), 4);
+            std::array::from_fn::<_, 3, _>(|_| primitives.next().unwrap().id())
+        };
+        let report = prepare_triangles(
+            &mut scene,
+            &selected,
+            TrianglePreparationOptions {
+                budgets: PostProcessBudgets {
+                    max_work_actions: 4_096,
+                    storage_bytes: 256 * 1024,
+                },
+                ..smooth_options()
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap();
+        let geometry = common::geometry(&report);
+        assert_eq!(geometry.field_effects().normal_writes, 3);
+        for target in selected {
+            let primitive = geometry.resolve_primitive(&scene, target).unwrap();
+            let values = primitive.normals(AttributeDomain::Vertex).unwrap().data();
+            let AttributeData::DenseF32 { lanes: 3, values } = values else {
+                panic!("expected Vertex normals");
+            };
+            assert_eq!(values.len(), 3 * VERTICES);
+            assert!(values.chunks_exact(3).all(|row| row == [0.0, 0.0, 1.0]));
+        }
+        assert!(
+            last_mesh_primitives(&scene)
+                .last()
+                .unwrap()
+                .spatial_attributes()
+                .all(|field| field.semantic() != AttributeSemanticRef::Normal)
+        );
+    }
+}
+
+#[test]
 fn obj_opposing_shared_contributions_reject_even_when_local_normals_exist() {
     let source = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 0 0 0\n\
         s 1\nf 1/1 2/1 3/1\nf 1/2 3/2 2/2\n";
