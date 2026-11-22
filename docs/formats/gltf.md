@@ -76,8 +76,7 @@ extension or forced selection, according to the common selection policy.
 - Dense and sparse accessors for every admitted accessor use, including geometry, indices,
   influences, morph deltas, animation inputs/outputs and inverse bind matrices. Sparse accessors
   accept an optional base bufferView or implicit zero source components and apply replacements
-  before normalized integer conversion. Canonical materialization uses the existing bounded
-  dense collectors; source sparsity does not reduce logical cardinality or allocation admission.
+  before normalized integer conversion. Logical admission accounts for the full accessor count.
 - Accessors with neither a buffer view nor a sparse descriptor read as implicit zeros without
   allocating a source zero buffer. Positive logical counts and semantic constraints still apply;
   zero normals, tangents or rotation keys do not become valid through this storage form. An
@@ -124,11 +123,16 @@ extension or forced selection, according to the common selection policy.
   importer retains only that joint-associated prefix; extra trailing matrices do not create
   joints or canonical matrix rows. Accessor schema and complete source ranges remain checked.
   The retained prefix must contain finite affine matrices; an absent accessor supplies identities.
-- VEC3 POSITION/NORMAL/TANGENT morph deltas in the FLOAT or quantization encodings above, with equal target width across morph-bearing
-  primitives, zero deltas for empty targets or primitives without targets, zero mesh defaults when
-  weights are absent, and complete node weight overrides. Delta streams require the corresponding
-  base semantic. Cardinality, finite values, ordered POSITION bounds, and morph-cell admission are
-  checked before canonical publication; unsupported morph semantics are rejected explicitly.
+- VEC3 POSITION/NORMAL/TANGENT morph deltas in the FLOAT or quantization encodings above, with
+  equal target width across morph-bearing primitives, zero deltas for empty targets or primitives
+  without targets, zero mesh defaults when weights are absent, and complete node weight overrides.
+  Delta streams require the corresponding base semantic. An implicit-zero accessor with sparse
+  replacements retains its selectors and decoded XYZ tuples in Core, including explicit zero
+  tuples and FLOAT signed zeros. Unlisted vertices read as zero. An accessor with a base bufferView
+  or without sparse replacements produces a dense delta stream. The full logical stream supplies
+  finite-value and bounds validation and counts toward work and morph-cell limits. Live memory
+  admission accounts for the physical index and value allocations. Unsupported morph semantics
+  are rejected explicitly.
 - Perspective and orthographic camera projection data. The canonical projection retains the
   decoded F64 parameters. Orthographic `znear` accepts positive values and canonicalizes
   an authored zero to positive zero.

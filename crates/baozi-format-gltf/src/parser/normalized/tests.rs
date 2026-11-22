@@ -353,6 +353,7 @@ fn build_fixture<'scope, 'bytes>(
             let argument_0 = morph::MorphDeltaStorage {
                 semantic: MorphDeltaSemantic::Position,
                 values: values(scope, &[0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 3.0])?,
+                sparse: None,
             };
             one(scope, argument_0)
         }?,

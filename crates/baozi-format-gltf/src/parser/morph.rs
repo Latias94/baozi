@@ -1,4 +1,5 @@
 use super::*;
+use crate::document::Accessor;
 use baozi_import::ParseContext;
 use baozi_import::authoring::{
     MorphDeltaAuthoring, MorphDeltaPayloadAuthoring, MorphDeltaSemantic,
@@ -34,6 +35,12 @@ pub(super) struct MorphTargetStorage {
 pub(super) struct MorphDeltaStorage<'scope> {
     pub(super) semantic: MorphDeltaSemantic,
     pub(super) values: MeteredVec<'scope, f32>,
+    pub(super) sparse: Option<SparseMorphStorage<'scope>>,
+}
+
+pub(super) struct SparseMorphStorage<'scope> {
+    logical_count: u32,
+    indices: MeteredVec<'scope, u32>,
 }
 
 pub(super) struct MorphStorage<'scope> {
@@ -273,6 +280,81 @@ pub(super) fn preflight<'scope>(
     Ok(contracts)
 }
 
+fn read_delta<'scope>(
+    ctx: &mut ParseContext<'scope, '_>,
+    accessor: Accessor<'_>,
+    buffers: &[Option<BufferData<'_>>],
+    vertices: usize,
+    semantic: MorphDeltaSemantic,
+) -> Result<MorphDeltaStorage<'scope>> {
+    let mut bounds = accessor::MeshAccessorBounds::<3>::new(
+        accessor.row(),
+        accessor.index(),
+        semantic == MorphDeltaSemantic::Position,
+    )?;
+    let bound = accessor::bind(ctx, accessor, buffers)?;
+    let mut samples = bound.samples::<3>().ok_or_else(|| {
+        GltfFailure::invalid_accessor(Some(accessor.index()), "invalid morph accessor shape")
+    })?;
+    let sparse_count = bound.implicit_sparse_count();
+    let mut sparse = sparse_count
+        .map(|count| -> Result<_> {
+            Ok(SparseMorphStorage {
+                logical_count: authoring_u32(ctx, vertices, "gltf-morph-logical-count")?,
+                indices: try_vec_capacity(ctx, count, "gltf-morph-delta-indices")?,
+            })
+        })
+        .transpose()?;
+    let count = sparse_count
+        .unwrap_or(vertices)
+        .checked_mul(3)
+        .ok_or_else(|| ctx.allocation_failure("gltf-morph-value-count"))?;
+    let mut values = try_vec_capacity(ctx, count, "gltf-morph-delta-values")?;
+    let mut completed_rows = 0;
+    for (row, (sample, overridden)) in
+        std::iter::from_fn(|| samples.next_with_sparse_override()).enumerate()
+    {
+        if row >= vertices {
+            return Err(GltfFailure::invalid_accessor(
+                Some(accessor.index()),
+                "glTF morph delta exceeds its admitted count",
+            )
+            .into());
+        }
+        if row.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
+            let rows = (vertices - row).min(GEOMETRY_POLL_INTERVAL);
+            ctx.charge_batch([
+                (ImportWorkClass::WorkUnits, to_u64(rows) * 3),
+                (ImportWorkClass::MorphCells, to_u64(rows) * 3),
+            ])?;
+        }
+        bounds.observe(&sample)?;
+        if let Some(storage) = &mut sparse {
+            if overridden {
+                // Explicit zero rows carry the same authored selector as nonzero overrides.
+                storage.indices.try_push_reserved(row as u32)?;
+                values.try_extend_from_slice_reserved(&sample.decoded)?;
+            }
+        } else {
+            values.try_extend_from_slice_reserved(&sample.decoded)?;
+        }
+        completed_rows = row + 1;
+        #[cfg(test)]
+        crate::control_tests::morph_vec3_completed(completed_rows, sample.decoded);
+    }
+    if completed_rows != vertices || values.len() != count {
+        return Err(gltf_parse_error(
+            "glTF morph delta value count changed after preflight",
+        ));
+    }
+    bounds.finish()?;
+    Ok(MorphDeltaStorage {
+        semantic,
+        values,
+        sparse,
+    })
+}
+
 pub(super) fn build_storage<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
     document: &crate::document::Document<'_>,
@@ -367,73 +449,18 @@ pub(super) fn build_storage<'scope>(
                     }
                     let delta_start = storage.deltas.len();
                     if let Some(target) = source_targets.get(target_index) {
-                        for (attribute_semantic, semantic, accessor) in target_accessors(target) {
+                        for (_, semantic, accessor) in target_accessors(target) {
                             let Some(accessor) = accessor else { continue };
                             let accessor =
                                 document.accessors().nth(accessor.value()).ok_or_else(|| {
                                     gltf_parse_error("glTF morph accessor disappeared")
                                 })?;
-                            let mut bounds = accessor::MeshAccessorBounds::<3>::new(
-                                accessor.row(),
-                                accessor.index(),
-                                attribute_semantic == Semantic::Positions,
-                            )?;
-                            let values = accessor::bind(ctx, accessor, buffers)?
-                                .samples::<3>()
-                                .ok_or_else(|| {
-                                    GltfFailure::invalid_accessor(
-                                        Some(accessor.index()),
-                                        "invalid morph accessor shape",
-                                    )
-                                })?;
-                            let count = vertices
-                                .checked_mul(3)
-                                .ok_or_else(|| ctx.allocation_failure("gltf-morph-value-count"))?;
-                            let mut output =
-                                try_vec_capacity(ctx, count, "gltf-morph-delta-values")?;
-                            for (row, sample) in values.enumerate() {
-                                if row.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-                                    let rows = (vertices - row).min(GEOMETRY_POLL_INTERVAL);
-                                    ctx.charge_batch([
-                                        (ImportWorkClass::WorkUnits, to_u64(rows) * 3),
-                                        (ImportWorkClass::MorphCells, to_u64(rows) * 3),
-                                    ])?;
-                                }
-                                {
-                                    if output.len() >= count {
-                                        return Err(GltfFailure::invalid_accessor(
-                                            Some(accessor.index()),
-                                            "glTF morph delta exceeds its admitted count",
-                                        )
-                                        .into());
-                                    }
-                                    bounds.observe(&sample)?;
-                                    output.try_extend_from_slice_reserved(&sample.decoded)?;
-                                };
-                                #[cfg(test)]
-                                crate::control_tests::morph_vec3_completed(
-                                    output.len() / 3,
-                                    sample.decoded,
-                                );
-                            }
-                            if output.len() != count {
-                                return Err(gltf_parse_error(
-                                    "glTF morph delta value count changed after preflight",
-                                ));
-                            }
-                            bounds.finish()?;
-                            {
-                                ctx.charge_batch([
-                                    (ImportWorkClass::WorkUnits, 1),
-                                    (ImportWorkClass::MorphCells, 0),
-                                ])?;
-                                {
-                                    storage.deltas.try_push_reserved(MorphDeltaStorage {
-                                        semantic,
-                                        values: output,
-                                    })
-                                }
-                            }?;
+                            let delta = read_delta(ctx, accessor, buffers, vertices, semantic)?;
+                            ctx.charge_batch([
+                                (ImportWorkClass::WorkUnits, 1),
+                                (ImportWorkClass::MorphCells, 0),
+                            ])?;
+                            storage.deltas.try_push_reserved(delta)?;
                         }
                     }
                     ctx.poll()?;
@@ -459,12 +486,16 @@ pub(super) fn build_storage<'scope>(
 }
 
 pub(super) fn delta_authoring<'a>(delta: &'a MorphDeltaStorage<'_>) -> MorphDeltaAuthoring<'a> {
-    MorphDeltaAuthoring::new(
-        delta.semantic,
-        MorphDeltaPayloadAuthoring::Dense {
-            values: delta.values.as_slice(),
+    let values = delta.values.as_slice();
+    let payload = match &delta.sparse {
+        Some(sparse) => MorphDeltaPayloadAuthoring::Sparse {
+            logical_count: sparse.logical_count,
+            indices: sparse.indices.as_slice(),
+            values,
         },
-    )
+        None => MorphDeltaPayloadAuthoring::Dense { values },
+    };
+    MorphDeltaAuthoring::new(delta.semantic, payload)
 }
 
 pub(super) fn target_authoring<'a>(

@@ -1,6 +1,6 @@
 mod common;
 
-use baozi_core::AttributeElement;
+use baozi_core::{AttributeElement, MorphDeltaData};
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{AttributeDomain, Mat4, MorphDeltaSemantic, Vec3};
 use baozi_import::{
@@ -455,8 +455,8 @@ fn zero_base_normalized_rgb_colors_keep_opaque_alpha_for_implicit_vertices() -> 
 
 #[test]
 fn sparse_position_normal_and_tangent_morphs_match_dense_typed_deltas() -> TestResult<()> {
-    for with_base in [false, true] {
-        let (mut sparse, [mut base, indices, values]) = sparse_triangle(5121, with_base)?;
+    for (component, with_base) in [(5121, false), (5125, false), (5121, true)] {
+        let (mut sparse, [mut base, indices, values]) = sparse_triangle(component, with_base)?;
         let (mut dense, mut binary) = dense_triangle()?;
         if with_base {
             preserve_first_vertex(&mut binary);
@@ -518,6 +518,21 @@ fn sparse_position_normal_and_tangent_morphs_match_dense_typed_deltas() -> TestR
             let actual_delta = actual_target.delta(semantic).unwrap();
             let expected_delta = expected_target.delta(semantic).unwrap();
             assert_eq!(actual_delta.len(), 3);
+            match (with_base, actual_delta.data()) {
+                (true, MorphDeltaData::Dense { .. }) => {}
+                (
+                    false,
+                    MorphDeltaData::Sparse {
+                        logical_count,
+                        indices,
+                        ..
+                    },
+                ) => {
+                    assert_eq!(logical_count, 3);
+                    assert_eq!(indices, &[1, 2]);
+                }
+                (_, data) => panic!("unexpected morph storage {data:?}"),
+            }
             for vertex in 0..3 {
                 assert_eq!(
                     actual_delta.data().value(vertex),

@@ -289,6 +289,14 @@ pub(crate) struct Sample<const N: usize> {
 
 pub(crate) struct Samples<'bytes, const N: usize>(Raw<'bytes, N>);
 
+impl<const N: usize> Samples<'_, N> {
+    pub(crate) fn next_with_sparse_override(&mut self) -> Option<(Sample<N>, bool)> {
+        let sparse_position = self.0.sparse_position;
+        let sample = self.next()?;
+        Some((sample, self.0.sparse_position != sparse_position))
+    }
+}
+
 impl<const N: usize> Iterator for Samples<'_, N> {
     type Item = Sample<N>;
 
@@ -309,6 +317,13 @@ impl<const N: usize> Iterator for Samples<'_, N> {
 impl<const N: usize> ExactSizeIterator for Samples<'_, N> {}
 
 impl<'bytes> Bound<'bytes> {
+    pub(crate) fn implicit_sparse_count(self) -> Option<usize> {
+        match (self.base, self.sparse) {
+            (None, Some(sparse)) => Some(sparse.count),
+            _ => None,
+        }
+    }
+
     fn raw<const N: usize>(self) -> Option<Raw<'bytes, N>> {
         (lanes(self.dimension) == N).then_some(Raw {
             bound: self,

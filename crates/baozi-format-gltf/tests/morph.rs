@@ -1,5 +1,6 @@
 mod common;
 
+use baozi_core::MorphDeltaData;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{MorphDeltaSemantic, Vec3};
 use baozi_import::{ImportCause, ImportReport, ScopeAbortCause};
@@ -162,6 +163,90 @@ fn imports_dense_morphs_zero_targets_and_instance_overrides() -> TestResult<()> 
     )?;
     assert!(diagnostics.is_empty());
     assert_morphs(&report);
+    Ok(())
+}
+
+#[test]
+fn sparse_morphs_fit_live_budget_and_keep_authored_rows() -> TestResult<()> {
+    const VERTICES: usize = 12_288;
+    const TARGETS: usize = 32;
+    let triangle = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let mut binary = triangle.repeat(VERTICES / 3);
+    let selectors = [1_u16, u16::try_from(VERTICES - 1)?];
+    let deltas = [-0.0_f32, 0.0, 0.0, 0.5, -0.25, 1.5];
+    let indices_offset = binary.len();
+    binary.extend(selectors.into_iter().flat_map(u16::to_le_bytes));
+    let values_offset = binary.len();
+    binary.extend(deltas.into_iter().flat_map(f32::to_le_bytes));
+    let document = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{
+            "attributes": {"POSITION": 0},
+            "targets": vec![json!({"POSITION": 1}); TARGETS]
+        }]}],
+        "buffers": [{"byteLength": binary.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": indices_offset},
+            {"buffer": 0, "byteOffset": indices_offset, "byteLength": values_offset - indices_offset},
+            {"buffer": 0, "byteOffset": values_offset, "byteLength": binary.len() - values_offset}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": VERTICES, "type": "VEC3",
+             "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"componentType": 5126, "count": VERTICES, "type": "VEC3",
+             "min": [0, -0.25, 0], "max": [0.5, 0, 1.5],
+             "sparse": {"count": selectors.len(),
+                        "indices": {"bufferView": 1, "componentType": 5123},
+                        "values": {"bufferView": 2}}}
+        ]
+    });
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_morph_cells = TARGETS * (3 + VERTICES * 3);
+    // The dense delta arrays alone would need over 4 MiB.
+    options.limits.max_live_bytes = 2 * 1024 * 1024;
+    let (report, diagnostics) = import_assets(
+        "sparse-morph.glb",
+        [("sparse-morph.glb", glb(&document, &binary))],
+        options,
+    )?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let targets = report
+        .scene()
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .morph_targets();
+    assert_eq!(targets.len(), TARGETS);
+    for target in targets {
+        let data = target.delta(MorphDeltaSemantic::Position).unwrap().data();
+        let MorphDeltaData::Sparse {
+            logical_count,
+            indices,
+            values,
+        } = data
+        else {
+            panic!("expected sparse morph data");
+        };
+        assert_eq!(logical_count as usize, VERTICES);
+        assert_eq!(indices, &selectors.map(u32::from));
+        assert_eq!(values.len(), deltas.len());
+        for (&actual, expected) in values.iter().zip(deltas) {
+            assert_eq!(actual.to_bits(), expected.to_bits());
+        }
+        assert_eq!(data.value(0), Some(Vec3::ZERO));
+        assert_eq!(data.value(1).unwrap().x.to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(data.value(VERTICES - 1), Some(Vec3::new(0.5, -0.25, 1.5)));
+        assert_eq!(data.value(VERTICES), None);
+    }
     Ok(())
 }
 
