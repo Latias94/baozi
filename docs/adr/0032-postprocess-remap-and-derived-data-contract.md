@@ -317,9 +317,8 @@ generated fields acquire their own new storage. One target does not reconstruct 
 descriptors or a primitive directory. A selected batch retains only actual changed owners and row
 addresses. Its original executor applies bounded swaps while the Scene is exclusively hidden; the
 same row buffer holds displaced owners for rollback on any rejection or unwind. Space uses the
-same publication guard when a conversion changes a strict subset of rows. Multiple changes
-covering the whole table prepare their final replacement in order, with no per-row destination
-indices or preterminal mutation loop. Selected single-row retention
+same publication guard. Multiple changes covering the whole table omit per-row destination
+indices and apply the same bounded, reversible swaps in table order. Selected single-row retention
 uses the changed selection index already located by planning rather than scanning the request again.
 Neither path has an ancestor-geometry edge.
 Old Normal/Tangent payloads can therefore be released independently of surviving Position/UV/index
