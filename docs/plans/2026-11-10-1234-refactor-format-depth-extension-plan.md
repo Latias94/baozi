@@ -22,6 +22,15 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 22 November
 
+`4d3a58e4` passes all original geometry and precision checks in two 14-case,
+110-path rounds. The rounds reach 1.2× on 78 and 77 paths and 3× on 106 paths
+each. The same four paths exceed 3×. All five whole-process peak RSS medians
+pass at 0.466–1.595× Assimp. The exact source passes 3,114 workspace tests, 31
+doctests, strict checks and public consumers. Ten archives match 616 Rust
+members and run twelve offline configurations plus the independent format
+and glTF suites. U9 remains open on per-path timing.
+[Medians, memory and exact-source qualification](../reviews/2026-11-22-current-format-depth-qualification.md)
+
 `24557777` removes the separate static builder and complete-batch submission
 entry. The four built-ins and independent format submit one composable batch.
 The focused 60 Import tests and eight independent-format tests pass. Both
