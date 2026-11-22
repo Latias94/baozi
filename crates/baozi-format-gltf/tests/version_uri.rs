@@ -493,6 +493,29 @@ fn uri_failures_retain_source_indexes_after_omitted_resources() -> TestResult<()
 }
 
 #[test]
+fn escaping_image_path_is_rejected_by_the_dependency_owner() -> TestResult<()> {
+    const SOURCE: &str = "models/uri.gltf";
+    let (result, diagnostics) = import_assets_result(
+        SOURCE,
+        [(SOURCE, document_with_uri("../../outside.png", true)?)],
+        sidecar_options(),
+    )?;
+    let failure = expected_error(result)?;
+    assert!(diagnostics.is_empty());
+    let ImportCause::Scope(abort) = failure.cause() else {
+        panic!("expected a dependency scope rejection");
+    };
+    assert!(matches!(
+        abort.cause(),
+        ScopeAbortCause::Path(baozi_io::PathError::Escape)
+    ));
+    let context = abort.dependency_context().unwrap();
+    assert!(context.normalized_path().is_none());
+    assert!(context.target_identity().is_none());
+    Ok(())
+}
+
+#[test]
 fn decoded_paths_still_require_dependency_authorization() -> TestResult<()> {
     for image in [false, true] {
         let mut options = GltfTestOptions::memory();

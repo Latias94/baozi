@@ -422,21 +422,13 @@ fn preflight_appearance_strings(
             let ImageSource::Uri { uri, .. } = image.source() else {
                 continue;
             };
-            enforce_usize_limit(ctx, "max_string_bytes", uri.len(), string_limit)?;
             if is_data_uri(uri) {
-                continue;
+                enforce_usize_limit(ctx, "max_string_bytes", uri.len(), string_limit)?;
+            } else {
+                // Qualify glTF URI syntax before dependency I/O. The import session resolves
+                // the logical path and Core admits the label actually retained in the Scene.
+                uri::relative_path(ctx, uri, uri::Resource::Image(index))?;
             }
-            let reference = uri::relative_path(ctx, uri, uri::Resource::Image(index))?;
-            let reference = reference.as_str();
-            let resolution_bytes = texture_path_resolution_allowance(ctx, reference)?;
-            let _resolution_allowance = ctx.backend_allowance(resolution_bytes)?;
-            let source = ctx.source();
-            let amount = to_u64(source.as_str().len().saturating_add(reference.len()));
-            ctx.charge_batch([(ImportWorkClass::WorkUnits, amount)])?;
-            let resolved = source.resolve_from_file(reference).map_err(|error| {
-                GltfFailure::invalid_reference("texture-uri", Some(index), error)
-            })?;
-            add_repeated_string_bytes(ctx, &mut bytes, resolved.as_str().len(), limit)?;
         }
         for (index, sampler) in gltf.samplers().enumerate() {
             let selected = {
@@ -492,34 +484,6 @@ fn preflight_appearance_strings(
         ctx.poll()?;
         value
     }
-}
-
-fn texture_path_resolution_allowance(
-    ctx: &mut ParseContext<'_, '_>,
-    reference: &str,
-) -> Result<u64> {
-    let source_bytes = ctx
-        .source()
-        .as_str()
-        .len()
-        .checked_add(reference.len())
-        .ok_or_else(|| ctx.allocation_failure("gltf-texture-path-resolution"))?;
-    let component_count = ctx
-        .source()
-        .as_str()
-        .split('/')
-        .count()
-        .checked_add(reference.split(['/', '\\']).count())
-        .ok_or_else(|| ctx.allocation_failure("gltf-texture-path-resolution"))?;
-    let component_storage = size_of::<String>()
-        .checked_add(size_of::<&str>())
-        .and_then(|bytes| bytes.checked_mul(component_count))
-        .ok_or_else(|| ctx.allocation_failure("gltf-texture-path-resolution"))?;
-    let allowance = source_bytes
-        .checked_mul(6)
-        .and_then(|bytes| bytes.checked_add(component_storage))
-        .ok_or_else(|| ctx.allocation_failure("gltf-texture-path-resolution"))?;
-    Ok(to_u64(allowance))
 }
 
 fn add_repeated_string_bytes(

@@ -142,7 +142,7 @@ fn actual_shared_texture_name_limit_rejects_before_dependency_io() -> TestResult
 }
 
 #[test]
-fn repeated_resolved_texture_uri_uses_canonical_budget() -> TestResult<()> {
+fn retained_appearance_and_source_strings_use_canonical_budget() -> TestResult<()> {
     let document = String::from_utf8(triangle_gltf())
         .expect("fixture is valid utf-8")
         .replace(
@@ -158,6 +158,7 @@ fn repeated_resolved_texture_uri_uses_canonical_budget() -> TestResult<()> {
         [
             ("models/deep/scene.gltf", document),
             ("models/deep/triangle.bin", triangle_bin()),
+            ("models/deep/textures/base.png", triangle_png()),
         ],
         options,
     )?;

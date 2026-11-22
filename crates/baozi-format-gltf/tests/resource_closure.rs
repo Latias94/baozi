@@ -427,6 +427,11 @@ fn long_logical_paths_preserve_selected_resource_declarations() -> TestResult<()
         ];
         let mut options = sidecar_options();
         options.limits.max_string_bytes = 1_024;
+        if path_bytes > 512 {
+            // The Scene keeps three short generated identities. Each acquired path
+            // stays in the separate resource observations without a second string charge.
+            options.limits.max_canonical_string_bytes = 1_024;
+        }
         let (report, diagnostics) = import_assets(
             &primary,
             assets.map(|(path, bytes)| (path, bytes.to_vec())),
