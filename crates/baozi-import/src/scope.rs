@@ -2882,7 +2882,7 @@ impl StorageIdentity<'_> {
             resource,
             CapacityPlanError::CapacityEnvelopeViolated {
                 policy_revision: baozi_operation::CAPACITY_POLICY_REVISION,
-                desired_capacity: 1,
+                minimum_capacity: 1,
                 envelope_capacity: 1,
                 actual_capacity: 2,
             },

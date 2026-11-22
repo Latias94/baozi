@@ -346,7 +346,7 @@ impl<T> AccountedVec<T> {
                 resource,
                 CapacityPlanError::CapacityEnvelopeViolated {
                     policy_revision: baozi_operation::CAPACITY_POLICY_REVISION,
-                    desired_capacity: candidate_plan.desired_capacity(),
+                    minimum_capacity: candidate_plan.desired_capacity(),
                     envelope_capacity: candidate_plan.envelope_capacity(),
                     actual_capacity: replacement.values.capacity(),
                 },
@@ -530,7 +530,7 @@ impl AccountedVec<u8> {
                 RESOURCE,
                 CapacityPlanError::CapacityEnvelopeViolated {
                     policy_revision: baozi_operation::CAPACITY_POLICY_REVISION,
-                    desired_capacity: capacity,
+                    minimum_capacity: capacity,
                     envelope_capacity: capacity,
                     actual_capacity: actual,
                 },

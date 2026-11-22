@@ -200,7 +200,7 @@ fn startup_rejects_actual_storage_capacity_outside_the_envelope() {
             cause: LedgerEvidenceError::Capacity {
                 purpose: LedgerEvidencePurpose::Dimensions,
                 cause: CapacityPlanError::CapacityEnvelopeViolated {
-                    desired_capacity: 1,
+                    minimum_capacity: 1,
                     envelope_capacity: 1,
                     actual_capacity: 2,
                     ..

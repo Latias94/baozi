@@ -123,23 +123,36 @@ fn plan_rejects_stale_overflow_and_envelope_violation() {
         plan.finish(0, 5),
         Err(CapacityPlanError::CapacityEnvelopeViolated {
             policy_revision: 1,
-            desired_capacity: 3,
+            minimum_capacity: 3,
             envelope_capacity: 4,
             actual_capacity: 5,
         })
     ));
-    let spare = CapacityPlan::for_type::<u32>(2, 8, 3).unwrap();
+    let spare = CapacityPlan::for_type::<u32>(2, 8, 5).unwrap();
     assert_eq!(spare.envelope_delta_bytes(), 0);
+    assert_eq!(spare.desired_capacity(), 5);
+    let violation = spare.finish(2, 7).unwrap_err();
     assert!(matches!(
-        spare.finish(2, 7),
-        Err(CapacityPlanError::CapacityEnvelopeViolated {
-            desired_capacity: 3,
+        violation,
+        CapacityPlanError::CapacityEnvelopeViolated {
+            minimum_capacity: 8,
             envelope_capacity: 8,
             actual_capacity: 7,
             ..
-        })
+        }
     ));
+    assert_eq!(
+        violation.to_string(),
+        "capacity policy revision 1 required 8..=8, allocator reported 7"
+    );
     assert_eq!(spare.finish(2, 8).unwrap(), 0);
+    assert_eq!(
+        CapacityPlan::for_type::<u32>(2, 4, 5)
+            .unwrap()
+            .finish(2, 7)
+            .unwrap(),
+        12
+    );
     assert_eq!(
         CapacityPlan::for_type::<u8>(0, 0, usize::MAX),
         Err(CapacityPlanError::CapacityOverflow)

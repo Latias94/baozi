@@ -211,12 +211,11 @@ impl CapacityPlan {
         if self.element_size == 0 {
             return Ok(0);
         }
-        if capacity < self.desired_capacity.max(self.original_capacity)
-            || capacity > self.envelope_capacity
-        {
+        let minimum_capacity = self.desired_capacity.max(self.original_capacity);
+        if capacity < minimum_capacity || capacity > self.envelope_capacity {
             return Err(CapacityPlanError::CapacityEnvelopeViolated {
                 policy_revision: CAPACITY_POLICY_REVISION,
-                desired_capacity: self.desired_capacity,
+                minimum_capacity,
                 envelope_capacity: self.envelope_capacity,
                 actual_capacity: capacity,
             });
@@ -272,7 +271,7 @@ pub enum CapacityPlanError {
     },
     CapacityEnvelopeViolated {
         policy_revision: u32,
-        desired_capacity: usize,
+        minimum_capacity: usize,
         envelope_capacity: usize,
         actual_capacity: usize,
     },
@@ -310,12 +309,12 @@ impl fmt::Display for CapacityPlanError {
             ),
             Self::CapacityEnvelopeViolated {
                 policy_revision,
-                desired_capacity,
+                minimum_capacity,
                 envelope_capacity,
                 actual_capacity,
             } => write!(
                 formatter,
-                "capacity policy revision {policy_revision} required {desired_capacity}..={envelope_capacity}, allocator reported {actual_capacity}"
+                "capacity policy revision {policy_revision} required {minimum_capacity}..={envelope_capacity}, allocator reported {actual_capacity}"
             ),
         }
     }
