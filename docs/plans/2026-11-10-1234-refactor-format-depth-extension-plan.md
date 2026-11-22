@@ -22,6 +22,20 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 22 November
 
+The `91009b62` worker passes the original model and precision checks across
+both 110-path rounds. Baozi is within 1.2× on 80 and 79 paths, and within 3×
+on 107 paths in each round. OBJ1 Prepare exceeds 3× in both I/O modes.
+STL1 memory Import exceeds it in the first round and memory Extract in the
+second. All five whole-process RSS ratios are 0.465–1.573×. Disjoint
+selected OBJ strips now prepare under the original memory and work limits.
+Preparation reports give actual field effects and total resource usage.
+The same production inputs pass 3,113 workspace tests, 31 doctests,
+strict workspace and consumer checks, and the public 512-cell workflow.
+Ten archives match 619 Rust members, exercise twelve offline configurations,
+and run the independent format and glTF suites.
+U9 remains open on per-path timing.
+[Absolute timing, memory and trial results](../reviews/2026-11-22-selected-smoothing-and-small-preparation.md)
+
 The measured source through `36e37bff` keeps 79 and 78 paths within 1.2×
 in the two original 110-path rounds. The same three small endpoints miss
 3×. The five whole-process RSS ratios are 0.464–1.584×. The current
