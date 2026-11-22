@@ -217,7 +217,6 @@ impl Format for WorkImporter {
                     if self.case != Case::Progress && completed == 1 {
                         assert!(result.is_err());
                         assert!(context.charge(ImportWorkClass::WorkUnits, 1).is_err());
-                        assert!(context.backend_allowance(1).is_err());
                         let mut values = context.vec::<u8>("late-storage");
                         assert!(context.reserve(&mut values, 1).is_err());
                         assert!(support::submit_minimal_scene(context).is_err());

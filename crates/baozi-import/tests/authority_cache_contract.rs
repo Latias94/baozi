@@ -1,6 +1,7 @@
 mod support;
 
 use baozi_core::FormatId;
+use baozi_import::authoring::{ImageAuthoring, Presence, SceneAuthoringBatch};
 use baozi_import::{
     AuthorizedDependency, CapabilityStatus, CauseOwner, CompiledOptions,
     DependencyCacheDisposition, DependencyPolicyError, DependencyReference, DependencyRequirement,
@@ -316,6 +317,7 @@ struct DependencySequenceImporter {
     roles: Vec<(DependencyRoleId, DependencyRequirement)>,
     steps: Vec<DependencyStep>,
     observations: Arc<Mutex<Vec<SnapshotObservation>>>,
+    publish_images: bool,
 }
 
 impl DependencySequenceImporter {
@@ -331,6 +333,7 @@ impl DependencySequenceImporter {
             roles,
             steps,
             observations: Arc::new(Mutex::new(Vec::new())),
+            publish_images: false,
         }
     }
 
@@ -376,11 +379,19 @@ impl Format for DependencySequenceImporter {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
+        let mut images = context.vec("authority-cache-images");
         for step in &self.steps {
             let observation = match step.requirement {
                 DependencyRequirement::Required => {
                     let snapshot =
                         support::required_root_dependency(context, &step.role, step.raw_reference)?;
+                    if self.publish_images {
+                        let resource = context.resource(&snapshot)?;
+                        context.push(
+                            &mut images,
+                            ImageAuthoring::session_resource(resource, Presence::Absent),
+                        )?;
+                    }
                     SnapshotObservation {
                         bytes: snapshot.bytes().to_vec(),
                         cache_disposition: snapshot.cache_disposition(),
@@ -402,6 +413,17 @@ impl Format for DependencySequenceImporter {
                 .lock()
                 .expect("observation mutex must remain usable")
                 .push(observation);
+        }
+        if self.publish_images {
+            return context.submit(
+                SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]).with_appearance(
+                    images.as_slice(),
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                ),
+            );
         }
         support::submit_minimal_scene(context)
     }
@@ -496,17 +518,27 @@ fn observations(log: &Arc<Mutex<Vec<SnapshotObservation>>>) -> Vec<SnapshotObser
 #[test]
 fn same_logical_path_in_distinct_authority_domains_has_distinct_snapshots() {
     let source = AssetPath::new("models/asset.authority-domains").unwrap();
-    let dependency_path = source.resolve_from_file("shared.bin").unwrap();
+    for (reference, label) in [
+        ("shared.bin", "models/shared.bin"),
+        ("asset.authority-domains", "session/resource/1"),
+    ] {
+        assert_distinct_authority_resources(&source, reference, label);
+    }
+}
+
+fn assert_distinct_authority_resources(source: &AssetPath, reference: &'static str, label: &str) {
+    let dependency_path = source.resolve_from_file(reference).unwrap();
     let buffer_role = role("buffer.required");
-    let importer = DependencySequenceImporter::new(
+    let mut importer = DependencySequenceImporter::new(
         "dev.baozi.test.authority-domains",
         "authority-domains",
         vec![(buffer_role.clone(), DependencyRequirement::Required)],
         vec![
-            required(&buffer_role, "shared.bin"),
-            required(&buffer_role, "shared.bin"),
+            required(&buffer_role, reference),
+            required(&buffer_role, reference),
         ],
     );
+    importer.publish_images = true;
     let observation_log = importer.observation_log();
     let request = prepared_request(importer, ImportConfigOverlay::default());
     let resolver = AlternatingNamespaceResolver::new(
@@ -518,9 +550,9 @@ fn same_logical_path_in_distinct_authority_domains_has_distinct_snapshots() {
         resolver.backends[1].authority_domain(),
         "the fixture must exercise distinct authority domains"
     );
-    let primary = primary_io(&source);
+    let primary = primary_io(source);
 
-    let report = import_with_resolver(&request, &primary, source, &resolver)
+    let report = import_with_resolver(&request, &primary, source.clone(), &resolver)
         .expect("distinct authority domains must both resolve");
 
     assert_eq!(
@@ -553,6 +585,21 @@ fn same_logical_path_in_distinct_authority_domains_has_distinct_snapshots() {
         class.identity().stability(),
         ResourceIdentityStability::SessionOpaque(_)
     )));
+    let scene = report.scene();
+    assert_eq!(
+        scene
+            .profile_resources()
+            .map(|resource| resource.identity())
+            .collect::<Vec<_>>(),
+        [source.as_str(), label, "session/resource/2"],
+    );
+    assert_eq!(
+        scene
+            .images()
+            .map(|image| image.encoded_bytes())
+            .collect::<Vec<_>>(),
+        [b"authority-a", b"authority-b"],
+    );
 }
 
 #[test]

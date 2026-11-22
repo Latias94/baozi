@@ -1,25 +1,25 @@
 //! Session-owned resource registration for ordinary format authoring.
 
 use super::*;
+use crate::MeteredVec;
 use crate::authoring::{
     MAX_RESOURCE_IDENTITY_LEN, ObservedResourceAuthoring, ResourceIdentity, ResourceIdentityError,
     ResourceIdentityLocalId, SessionOpaqueReason,
 };
 use crate::dependency::SharedDependencySnapshot;
 use crate::metered_storage::capacity_plan_cause;
-use crate::{MeteredOpaqueAllowance, MeteredVec};
 
 const GENERATED_PREFIX: &str = "session/resource/";
 
-pub(crate) struct AuthoringResource<'session> {
-    pub(crate) identity: AuthoringResourceIdentity<'session>,
+pub(crate) struct AuthoringResource {
+    pub(crate) identity: AuthoringResourceIdentity,
     pub(crate) snapshot: Arc<SharedDependencySnapshot>,
 }
 
-pub(crate) struct AuthoringResourceIdentity<'session> {
+pub(crate) struct AuthoringResourceIdentity {
     // Release the identity allocation before its invocation byte reservation.
     pub(crate) value: ResourceIdentity,
-    _storage: MeteredOpaqueAllowance<'session>,
+    _storage: ImportStoreReservation,
     pub(crate) reason: SessionOpaqueReason,
 }
 
@@ -59,7 +59,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
 
     fn register_resource(
         &mut self,
-        resources: &mut MeteredVec<'session, AuthoringResource<'session>>,
+        resources: &mut MeteredVec<'session, AuthoringResource>,
         dependency: &DependencySnapshot<'session>,
     ) -> ParseResult<ResourceIdentityLocalId> {
         let snapshot = dependency.shared_snapshot();
@@ -72,7 +72,9 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         let id = resource_id(self, ordinal)?;
         let path = dependency.identity().path().as_str();
         let mut collision = path == self.primary.source().as_str();
-        if !collision {
+        // The registered resolver stays within one authority. A repeated path has already
+        // returned its cached authoring ID above. Custom resolvers can mix authorities.
+        if !collision && matches!(self.resolver, ResolverBinding::Custom(_)) {
             for resource in resources.as_slice() {
                 let other = resource.identity.value.as_str();
                 let work = if other.len() == path.len() {
@@ -142,11 +144,11 @@ fn resource_id(
         .map_err(|_| context.resource_limit_exceeded("scene-resource-count", u64::from(u32::MAX)))
 }
 
-fn resource_identity<'session>(
-    context: &mut ParseContext<'session, '_>,
+fn resource_identity(
+    context: &mut ParseContext<'_, '_>,
     path: Option<&str>,
     ordinal: usize,
-) -> ParseResult<AuthoringResourceIdentity<'session>> {
+) -> ParseResult<AuthoringResourceIdentity> {
     if let Some(path) = path
         && !path.starts_with(GENERATED_PREFIX)
         && let Some(identity) = copy_identity(context, path, SessionOpaqueReason::CallerLabel)?
@@ -175,20 +177,22 @@ fn resource_identity<'session>(
         .ok_or_else(|| context.descriptor_contract_failure("authoring-resource-identity-rejected"))
 }
 
-fn copy_identity<'session>(
-    context: &mut ParseContext<'session, '_>,
+fn copy_identity(
+    context: &mut ParseContext<'_, '_>,
     value: &str,
     reason: SessionOpaqueReason,
-) -> ParseResult<Option<AuthoringResourceIdentity<'session>>> {
+) -> ParseResult<Option<AuthoringResourceIdentity>> {
     if value.len() > MAX_RESOURCE_IDENTITY_LEN {
         return Ok(None);
     }
     const RESOURCE: &str = "scene-resource-identity";
-    let plan = CapacityPlan::for_type::<u8>(0, 0, value.len())
+    let plan = CapacityPlan::for_exact_type::<u8>(value.len())
         .map_err(|cause| latch_abort(context.terminal, capacity_plan_cause(RESOURCE, cause)))?;
     let bytes = plan.envelope_delta_bytes();
     let storage = context.with_services(|services| {
-        services.metered_opaque_allowance(ImportStorageClass::FormatNormalization, bytes)
+        services
+            .reserve_storage_cause(ImportStorageClass::FormatNormalization, bytes)
+            .map_err(|cause| services.abort(cause))
     })?;
     let value = match ResourceIdentity::new(value) {
         Ok(value) => value,

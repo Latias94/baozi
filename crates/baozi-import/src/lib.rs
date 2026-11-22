@@ -100,9 +100,7 @@ pub use ledger::{
 };
 pub use limits::{ResourceLimits, ResourceLimitsOverlay};
 pub use loss::{ImportLossDisposition, ImportLossEvidence, ImportLossSubject};
-pub use metered_storage::{
-    MeteredDecodedText, MeteredOpaqueAllowance, MeteredOrderedMap, MeteredString, MeteredVec,
-};
+pub use metered_storage::{MeteredDecodedText, MeteredOrderedMap, MeteredString, MeteredVec};
 pub use options::{
     CompiledOptions, FormatOptionEnvelope, FormatOptionEnvelopeError, FormatOptionLayers,
     FormatOptionPayload, FormatOptionReader, FormatOptionSchema, FormatOptionSchemaId,

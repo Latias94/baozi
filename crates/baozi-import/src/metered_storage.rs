@@ -96,15 +96,6 @@ pub struct MeteredDecodedText<'scope> {
     pub(crate) resource: &'static str,
 }
 
-/// A scoped conservative allowance for opaque backend allocations.
-///
-/// This owner is deliberately non-transferable to canonical scene storage.
-#[must_use = "opaque backend work must retain its scoped allocation allowance"]
-pub struct MeteredOpaqueAllowance<'scope> {
-    pub(crate) reservation: Option<ImportStoreReservation>,
-    pub(crate) scope: std::marker::PhantomData<&'scope ()>,
-}
-
 /// Independent session identity and the session's sole terminal latch.
 /// This contains no store, context, execution or control capability.
 #[derive(Clone, Copy)]
@@ -199,14 +190,6 @@ impl MeteredDecodedText<'_> {
 
     pub fn allocator_slack_bytes(&self) -> u64 {
         self.allocator_slack
-            .as_ref()
-            .map_or(0, ImportStoreReservation::bytes)
-    }
-}
-
-impl MeteredOpaqueAllowance<'_> {
-    pub fn bytes(&self) -> u64 {
-        self.reservation
             .as_ref()
             .map_or(0, ImportStoreReservation::bytes)
     }

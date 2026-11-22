@@ -346,15 +346,6 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         self.with_services(|services| values.try_insert(services, key, value))
     }
 
-    pub fn backend_allowance(
-        &mut self,
-        bytes: u64,
-    ) -> ParseResult<MeteredOpaqueAllowance<'session>> {
-        self.with_services(|services| {
-            services.metered_opaque_allowance(ImportStorageClass::BackendDecode, bytes)
-        })
-    }
-
     pub fn decoded_text(
         &mut self,
         len: usize,

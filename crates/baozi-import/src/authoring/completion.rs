@@ -6,7 +6,7 @@ use crate::{FormatFailureEvidenceProducer, ParseContext, ParseResult};
 pub(crate) fn submit<E: Copy + FormatFailureEvidenceProducer>(
     context: &mut ParseContext<'_, '_>,
     input: SceneAuthoringBatch<'_, '_, '_, E>,
-    acquired: &[crate::scope::AuthoringResource<'_>],
+    acquired: &[crate::scope::AuthoringResource],
 ) -> ParseResult<()> {
     let profile = input.profile();
     if !profile.resources().is_empty() {

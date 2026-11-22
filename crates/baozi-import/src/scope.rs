@@ -25,9 +25,8 @@ use crate::ledger::{ImportDimension, ImportProgressPhase, ImportProgressUnit};
 use crate::limits::ResourceLimits;
 use crate::loss::{ImportLossDisposition, ImportLossEvidence, ImportLossSubject};
 use crate::metered_storage::{
-    AccountedVec, MeteredDecodedText, MeteredOpaqueAllowance, MeteredOrderedMap, MeteredString,
-    MeteredVec, StorageIdentity, metered_replacement_plan_with_element_size,
-    metered_vec_replacement_plan,
+    AccountedVec, MeteredDecodedText, MeteredOrderedMap, MeteredString, MeteredVec,
+    StorageIdentity, metered_replacement_plan_with_element_size, metered_vec_replacement_plan,
 };
 use crate::primary::PrimarySource;
 use crate::resource_graph::{
@@ -216,8 +215,7 @@ pub struct ParseContext<'session, 'inv: 'session> {
     format_failure_storage: &'session RefCell<FailureEvidenceStorage>,
     dependency_failure: RefCell<Option<DependencyResolutionContext>>,
     dependency_failure_context: RefCell<Option<DependencyFailureContext>>,
-    authoring_resources:
-        Option<crate::MeteredVec<'session, resources::AuthoringResource<'session>>>,
+    authoring_resources: Option<crate::MeteredVec<'session, resources::AuthoringResource>>,
     callback_active: Cell<bool>,
     terminal: &'session RefCell<Option<ScopeAbortCause>>,
     store_owner: &'inv mut ImportStoreSessionOwner,
@@ -575,27 +573,6 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
             class,
             resource,
         }
-    }
-
-    /// Reserves an opaque backend allowance that cannot be transferred into a Scene value.
-    pub fn metered_opaque_allowance(
-        &mut self,
-        class: ImportStorageClass,
-        bytes: u64,
-    ) -> ParseResult<MeteredOpaqueAllowance<'session>> {
-        self.preflight_active()?;
-        let reservation = if bytes == 0 {
-            None
-        } else {
-            Some(
-                self.reserve_storage_cause(class, bytes)
-                    .map_err(|cause| self.abort(cause))?,
-            )
-        };
-        Ok(MeteredOpaqueAllowance {
-            reservation,
-            scope: PhantomData,
-        })
     }
 
     /// Creates a decoded text owner with separate logical-length and allocator-slack accounting.

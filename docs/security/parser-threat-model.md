@@ -154,13 +154,12 @@ root is host-authorized namespace content under the default model.
 ## Resource and Availability Boundary
 
 Every import has independent limits for attempted/consumed work, live reservations, committed output,
-assets, graph structure, attributes/topology, animation, strings/metadata, diagnostics, and relevant
-backend decode allowances. Failed optional work is not refunded.
+assets, graph structure, attributes/topology, animation, strings/metadata and diagnostics. Attempted
+optional work counts against the same limits.
 
-An opaque allowance is accounting evidence, not proof of containment. If Baozi cannot enforce a finite
-input/work/memory envelope before a backend can amplify hostile data, that backend path fails
-first-party admission regardless of maturity label. Once baseline bounds pass, sustained sanitizer,
-RSS, oracle, target, or packaging history remains maturity evidence rather than an admission waiver.
+Built-in parsers use metered storage for decoded data. First-party admission requires a finite
+input, work and memory envelope before a backend can amplify hostile data. Sanitizer, RSS, oracle,
+target and packaging history establish maturity after the baseline bounds pass.
 
 The host owns aggregate admission:
 

@@ -1104,7 +1104,6 @@ impl Format for TerminalLatchImporter {
                 .is_ok(),
             );
             record_late_success(context.charge(ImportWorkClass::WorkUnits, 1).is_ok());
-            record_late_success(context.backend_allowance(1).is_ok());
             record_late_success(
                 context
                     .reserve(&mut resize_storage, resize_capacity)
