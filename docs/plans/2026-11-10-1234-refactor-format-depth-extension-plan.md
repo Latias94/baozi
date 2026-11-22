@@ -22,6 +22,17 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 22 November
 
+The rendering and morph evaluation follow-up at `e6ec52fd` keeps eighty
+paths within 1.2× in both original 110-path rounds. The same three small
+endpoints miss 3×. The five whole-process RSS ratios are 0.464–1.587×.
+The two texture cases retain their full expected coverage on both WebGPU
+backends, and inactive morphs fit the original 20,000-unit frame allowance
+on all three fixed upstream models. The package sources and the independent
+consumers match the tested archive snapshot. The empty Profile and primitive
+row address trials show no separated timing improvement in either direction.
+[Current small-call medians and consumer checks](../reviews/2026-11-22-coverage-and-morph-evaluation.md#complete-assimp-comparison)
+· [Core trial results](../reviews/2026-11-22-empty-profile-and-primitive-address-trials.md)
+
 The source through `ba2c8e56` passes all original model and precision checks
 in both 14-case, 110-path rounds. Eighty and seventy-nine paths are within
 1.2×. OBJ1 file Prepare, OBJ1 memory Prepare and STL1 memory Import exceed 3×
@@ -32,7 +43,7 @@ crates exercise twelve offline configurations and both independent suites.
 The glTF detector and parser share decimal version parsing, and checked capacity
 plans return their representable byte count directly. U9 remains open on
 per-path timing.
-[Current timing and checks](../reviews/2026-11-22-capacity-and-versions-qualification.md)
+[Capacity and version checkpoint](../reviews/2026-11-22-capacity-and-versions-qualification.md)
 · [220 medians and IQRs](../reviews/2026-11-22-capacity-and-versions-lanes.csv)
 · [Display names and sparse placements](../reviews/2026-11-22-display-and-placements-qualification.md)
 

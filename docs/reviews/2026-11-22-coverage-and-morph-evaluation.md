@@ -79,3 +79,27 @@ suite skips 31 tests that require a named DX12 or Vulkan adapter. Machine-local
 receipts use `inactive-morph-20261122`, `mask-and-opacity-20261122` and
 `consumer-repairs-20261122` under `target/review/format-depth-execution`.
 [Tetrahedron and animation controls](2026-11-22-animation-interval-and-smoothing-qualification.md)
+
+## Complete Assimp comparison
+
+The `e6ec52fd` worker passes both original 14-case, 110-path geometry and
+precision rounds. Eighty paths per round are within 1.2× Assimp 6.0.6, and
+107 per round are within 3×. Medians are microseconds, round one / round two.
+
+| Path | Baozi | Assimp | Ratio |
+| --- | ---: | ---: | ---: |
+| OBJ1 file Prepare | 24.0000 / 24.7500 | 5.0625 / 5.0205 | 4.741 / 4.930 |
+| OBJ1 memory Prepare | 25.2710 / 23.7290 | 4.7500 / 5.0630 | 5.320 / 4.687 |
+| STL1 memory Import | 59.2290 / 55.0205 | 18.6250 / 17.1460 | 3.180 / 3.209 |
+| Grid128 memory Pipeline | 9,427.8960 / 10,015.1455 | 8,157.3960 / 8,548.6455 | 1.156 / 1.172 |
+| GLB32 memory Import | 237.8120 / 251.2710 | 155.9785 / 150.1460 | 1.525 / 1.674 |
+| OBJ16384 memory Extract | 42.2085 / 42.2705 | 169.1250 / 175.3540 | 0.250 / 0.241 |
+
+Five Darwin peak RSS comparisons, using unchanged memory Pipeline commands,
+range from 0.464× to 1.587×. The ten archives still match the final revision's
+619 Rust source files and READMEs byte for byte. The sources used by the
+twelve offline configurations and independent-format and glTF suites also
+match the tested package snapshot. The consumer changes have their own
+verification above. The ordinary worker SHA-256 is
+`5d51ff7a3c1a509110f82a2e3e0bd2d473858b35d5dae7edfb5886fb8deb00df`.
+U9 remains open on the three timing paths. [All 220 medians and IQRs](2026-11-22-coverage-and-morph-lanes.csv)
