@@ -6,6 +6,8 @@ use crate::concrete_store::StoreWorkError;
 use crate::concrete_store::output::{
     StoreExecutionPolicy, StoreOutputOrigin, StoreOutputStorageBuildError,
 };
+use crate::ledger::WorkView;
+use crate::retained::ExecutionOrdinaryStorage;
 
 fn record_output_failure<D>(
     failure: &Cell<Option<PreparationFailureCode>>,
@@ -28,6 +30,25 @@ fn reject_output_work<D: Clone>(
 ) -> StoreWorkError<D> {
     record_output_failure(failure, &cause);
     StoreWorkError::from_runtime(sticky.get_or_insert(cause).clone())
+}
+
+// Share the preflight between callback types. The callback only receives its admitted work.
+#[inline(never)]
+fn admit_output_work<'work, O: OperationOwner, D: Copy + fmt::Debug>(
+    ordinary: &mut ExecutionOrdinaryStorage<'_, O, D>,
+    work: &'work mut WorkView<'_, D>,
+    sticky: &mut Option<StoreRuntimeError<D>>,
+    position: usize,
+    amount: u16,
+    cost: u16,
+) -> Result<ObservedWork<'work>, StoreWorkError<D>> {
+    ordinary.before_action(cost).map_err(|cause| {
+        reject_output_work(ordinary.failure, sticky, map_execution_error(cause))
+    })?;
+    work.admit_observed(position, u64::from(amount))
+        .map_err(|cause| {
+            reject_output_work(ordinary.failure, sticky, StoreRuntimeError::Ledger(cause))
+        })
 }
 
 /// The original numeric execution region. No domain output or semantic proof lives here.
@@ -145,24 +166,14 @@ impl<
         }
         let parts = &mut self.actions.context.parts;
         let ordinary = &mut parts.ordinary;
-        ordinary.before_action(cost).map_err(|cause| {
-            reject_output_work(
-                ordinary.failure,
-                &mut self.sticky,
-                map_execution_error(cause),
-            )
-        })?;
-        let mut work = parts
-            .work
-            .work
-            .admit_observed(self.actions.work_position, u64::from(amount))
-            .map_err(|cause| {
-                reject_output_work(
-                    ordinary.failure,
-                    &mut self.sticky,
-                    StoreRuntimeError::Ledger(cause),
-                )
-            })?;
+        let mut work = admit_output_work(
+            ordinary,
+            &mut parts.work.work,
+            &mut self.sticky,
+            self.actions.work_position,
+            amount,
+            cost,
+        )?;
         // The callback cannot tighten this borrowed row. Keep its unfinished marker through
         // unwind, with the lexical loan owning the admitted amount until normal return.
         self.actions.action_pending = Some(cost);
