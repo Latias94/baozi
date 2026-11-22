@@ -177,6 +177,8 @@ pub enum ScopeAbortCause {
     Diagnostic(DiagnosticCause),
     /// A bounded producer-local semantic rejection from Scene submission.
     SceneValidation(baozi_core::SceneValidationError),
+    /// The original allocation failure while building the submitted Scene.
+    SceneAllocation(baozi_operation::StoreRuntimeError<ImportDimension>),
     FormatRecoveryRejectedByConformance {
         code: DiagnosticCode,
     },
@@ -218,7 +220,9 @@ impl ScopeAbortCause {
         match self {
             Self::Path(_) | Self::AssetOpen(_) | Self::AssetRead(_) => CauseOwner::Io,
             Self::DependencyPolicy(_) => CauseOwner::DependencyPolicy,
-            Self::Control(_) | Self::CapacityEnvelope { .. } => CauseOwner::Operation,
+            Self::Control(_) | Self::SceneAllocation(_) | Self::CapacityEnvelope { .. } => {
+                CauseOwner::Operation
+            }
             Self::SceneValidation(_) => CauseOwner::Core,
             Self::TrustedExtension { .. } => CauseOwner::TrustedExtension,
             Self::Ledger(_)
@@ -246,6 +250,7 @@ impl fmt::Display for ScopeAbortCause {
             Self::Control(error) => error.fmt(formatter),
             Self::Diagnostic(error) => error.fmt(formatter),
             Self::SceneValidation(error) => error.fmt(formatter),
+            Self::SceneAllocation(error) => error.fmt(formatter),
             Self::FormatRecoveryRejectedByConformance { code } => write!(
                 formatter,
                 "format recovery {} was rejected by the active conformance contract",
@@ -302,6 +307,7 @@ impl Error for ScopeAbortCause {
             Self::Control(error) => Some(error),
             Self::Diagnostic(error) => Some(error),
             Self::SceneValidation(error) => Some(error),
+            Self::SceneAllocation(error) => Some(error),
             Self::FormatFailureDetail(error) => Some(error),
             Self::CapacityEnvelope { cause, .. } => Some(cause),
             Self::OptionTypeMismatch

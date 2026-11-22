@@ -3,7 +3,7 @@ use baozi_core::__scene_integration::integration::{
     SceneConstructionRejection, SceneGeometryOutput, SceneHead, finish_scene_tail,
 };
 use baozi_operation::__retained_store_integration::authority::StoreOutputStorage;
-use baozi_operation::{ControlCause, FinalProgress, LedgerCause};
+use baozi_operation::{ControlCause, FinalProgress, LedgerCause, StoreRuntimeError};
 
 use crate::ledger::{
     ImportDimension, ImportOperationOwner, ImportProgressPhase, ImportProgressUnit,
@@ -141,19 +141,25 @@ impl ImportStoreSessionOwner {
                 let detail = rejection.scene_validation_error();
                 let source_error = rejection.source_error();
                 let control_cause = rejection.control_cause().cloned();
-                let ledger_cause = match rejection.runtime_error() {
-                    Some(baozi_operation::StoreRuntimeError::Ledger(cause)) => Some(cause.clone()),
+                let runtime_cause = match rejection.runtime_error() {
+                    Some(StoreRuntimeError::Ledger(cause)) => {
+                        Some(ImportStoreActivationError::Ledger(cause.clone()))
+                    }
+                    Some(
+                        cause @ (StoreRuntimeError::AllocationFailed
+                        | StoreRuntimeError::BatchAllocationFailed),
+                    ) => Some(ImportStoreActivationError::Allocation(cause.clone())),
                     _ => None,
                 };
-                let cause_authority = match (detail, ledger_cause.is_some(), source_error.is_some())
-                {
-                    (_, _, true) => ImportStoreFailureCauseAuthority::OriginalImport,
-                    (Some(detail), _, false) => {
-                        ImportStoreFailureCauseAuthority::SceneValidation(detail)
-                    }
-                    (None, true, false) => ImportStoreFailureCauseAuthority::OriginalImport,
-                    (None, false, false) => ImportStoreFailureCauseAuthority::OperationTerminal,
-                };
+                let cause_authority =
+                    match (detail, runtime_cause.is_some(), source_error.is_some()) {
+                        (_, _, true) => ImportStoreFailureCauseAuthority::OriginalImport,
+                        (Some(detail), _, false) => {
+                            ImportStoreFailureCauseAuthority::SceneValidation(detail)
+                        }
+                        (None, true, false) => ImportStoreFailureCauseAuthority::OriginalImport,
+                        (None, false, false) => ImportStoreFailureCauseAuthority::OperationTerminal,
+                    };
                 data.pending = ImportPendingScene::Rejected {
                     code: rejection.stable_code(),
                     control_cause: control_cause.clone(),
@@ -166,8 +172,8 @@ impl ImportStoreSessionOwner {
                     ImportStoreActivationError::Control(cause)
                 } else if let Some(detail) = detail {
                     ImportStoreActivationError::SceneValidation(detail)
-                } else if let Some(cause) = ledger_cause {
-                    ImportStoreActivationError::Ledger(cause)
+                } else if let Some(cause) = runtime_cause {
+                    cause
                 } else if let Some(cause) = source_error {
                     ImportStoreActivationError::Source(cause)
                 } else if rejection.is_authoring_rejection() {

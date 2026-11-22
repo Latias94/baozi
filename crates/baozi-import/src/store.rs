@@ -236,6 +236,7 @@ pub(crate) enum ImportStoreActivationError<E = std::convert::Infallible> {
     StoreUnavailable(ImportStoreHostError),
     Control(ControlCause),
     Ledger(LedgerCause<ImportDimension>),
+    Allocation(StoreRuntimeError<ImportDimension>),
     AuthoringRejected,
     SceneValidation(baozi_core::SceneValidationError),
     Source(E),
@@ -248,6 +249,7 @@ impl<E> fmt::Display for ImportStoreActivationError<E> {
             Self::StoreUnavailable(cause) => cause.fmt(formatter),
             Self::Control(cause) => cause.fmt(formatter),
             Self::Ledger(cause) => cause.fmt(formatter),
+            Self::Allocation(cause) => cause.fmt(formatter),
             Self::AuthoringRejected => {
                 formatter.write_str("canonical Scene authoring was rejected")
             }
@@ -266,6 +268,7 @@ impl<E: fmt::Debug> std::error::Error for ImportStoreActivationError<E> {
             Self::StoreUnavailable(cause) => Some(cause),
             Self::Control(cause) => Some(cause),
             Self::Ledger(cause) => Some(cause),
+            Self::Allocation(cause) => Some(cause),
             Self::SceneValidation(cause) => Some(cause),
             Self::AuthoringRejected | Self::MaterializationFailed | Self::Source(_) => None,
         }

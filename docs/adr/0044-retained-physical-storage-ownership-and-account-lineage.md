@@ -91,6 +91,9 @@ action unwinds reach the output-root catch. The leaf provides no recovery or det
 after a writer suppresses a control failure or catches an action unwind. Shared header allocation stays fallible,
 with its actual layout admitted. Physical allocation-count quotas remain removed; expected capacity,
 layout, allocation and invocation-limit failures retain their typed causes.
+An allocator refusal while building a submitted Scene surfaces as `ScopeAbortCause::SceneAllocation`
+with the original Operation error. A budget denial keeps its ledger dimension and values. A later
+control cause remains supplemental after the allocator refusal has latched.
 
 Private ledger synchronization does not cross allocator calls, extension callbacks or payload
 destruction. Counter contradictions use ordinary internal invariant failure semantics, not an

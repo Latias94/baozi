@@ -1188,6 +1188,7 @@ pub(crate) fn unavailable_disposition(cause: &ScopeAbortCause) -> ResourceUnavai
         | ScopeAbortCause::SourceSemanticLossRejectedByLossPolicy { .. }
         | ScopeAbortCause::FormatFailureDetail(_)
         | ScopeAbortCause::Allocation { .. }
+        | ScopeAbortCause::SceneAllocation(_)
         | ScopeAbortCause::CapacityEnvelope { .. }
         | ScopeAbortCause::SceneValidation(_)
         | ScopeAbortCause::OptionTypeMismatch

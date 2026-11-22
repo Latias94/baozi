@@ -431,6 +431,9 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
                     crate::store::ImportStoreActivationError::Ledger(cause) => {
                         return latch_abort(terminal, ScopeAbortCause::Ledger(cause));
                     }
+                    crate::store::ImportStoreActivationError::Allocation(cause) => {
+                        return latch_abort(terminal, ScopeAbortCause::SceneAllocation(cause));
+                    }
                     crate::store::ImportStoreActivationError::SceneValidation(detail) => {
                         return latch_abort(terminal, ScopeAbortCause::SceneValidation(detail));
                     }
