@@ -124,9 +124,7 @@ where
 {
     let plan = CapacityPlan::for_type::<T>(0, 0, input.len())
         .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-    let bytes = plan
-        .envelope_delta_bytes()
-        .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
+    let bytes = plan.envelope_delta_bytes();
     let mut reservation = execution.reserve_retained(dimension, bytes)?;
     let mut values = Vec::new();
     if values

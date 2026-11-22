@@ -622,9 +622,7 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         self.preflight_active()?;
         let plan = CapacityPlan::with_element_size(0, 0, decoded_len, 1)
             .map_err(|cause| self.capacity_plan_error(resource, cause))?;
-        let envelope = plan
-            .envelope_delta_bytes()
-            .map_err(|cause| self.capacity_plan_error(resource, cause))?;
+        let envelope = plan.envelope_delta_bytes();
         let decoded_bytes =
             u64::try_from(decoded_len).map_err(|_| self.allocation_failure(resource))?;
         let slack_bytes = envelope.checked_sub(decoded_bytes).ok_or_else(|| {
@@ -1000,9 +998,7 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
             .map_err(|cause| self.abort(cause.into_scope_abort_cause()))?;
         let source_plan = CapacityPlan::for_type::<u8>(0, 0, source.path().as_str().len())
             .map_err(|cause| self.capacity_plan_error("loss-evidence-source", cause))?;
-        let source_envelope = source_plan
-            .envelope_delta_bytes()
-            .map_err(|cause| self.capacity_plan_error("loss-evidence-source", cause))?;
+        let source_envelope = source_plan.envelope_delta_bytes();
         let mut reservation = self
             .store
             .reserve_retained(ImportDimension::LossEvidenceBytes, source_envelope)
@@ -1697,9 +1693,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
     ) -> Result<MeteredDependencyPath, ScopeAbortCause> {
         let plan = CapacityPlan::for_type::<u8>(0, 0, source.as_str().len())
             .map_err(|cause| capacity_plan_cause(resource, cause))?;
-        let envelope = plan
-            .envelope_delta_bytes()
-            .map_err(|cause| capacity_plan_cause(resource, cause))?;
+        let envelope = plan.envelope_delta_bytes();
         let reservation = self.reserve_dependency_storage_cause(envelope)?;
         let path = source
             .try_clone()
@@ -2677,9 +2671,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
     ) -> ParseResult<(AssetPath, ImportStoreReservation)> {
         let plan = CapacityPlan::for_type::<u8>(0, 0, path.as_str().len())
             .map_err(|cause| self.capacity_plan_error(resource, cause))?;
-        let bytes = plan
-            .envelope_delta_bytes()
-            .map_err(|cause| self.capacity_plan_error(resource, cause))?;
+        let bytes = plan.envelope_delta_bytes();
         let mut reservation = self
             .reserve_dependency_storage_cause(bytes)
             .map_err(|cause| self.abort(cause))?;
@@ -3849,8 +3841,7 @@ fn dependency_normalization_capacity_envelope(
     plans.into_iter().try_fold(0_u64, |total, plan| {
         let bytes = plan
             .map_err(|cause| capacity_plan_cause(resource, cause))?
-            .envelope_delta_bytes()
-            .map_err(|cause| capacity_plan_cause(resource, cause))?;
+            .envelope_delta_bytes();
         total
             .checked_add(bytes)
             .ok_or(ScopeAbortCause::ResourceLimit {
@@ -6049,7 +6040,7 @@ mod tests {
                             } else {
                                 metered_vec_replacement_plan::<u32>(len, capacity, len + additional)
                             }.unwrap();
-                            let admitted = replacement.envelope_delta_bytes().unwrap();
+                            let admitted = replacement.envelope_delta_bytes();
                             let live = exec.store.dimension_state(dimension).unwrap().live_bytes();
                             assert_eq!(live, baseline + old_bytes);
                             let limit = live + admitted - shortfall;
@@ -6183,7 +6174,7 @@ mod tests {
                                 values.len() + 1,
                             )
                             .unwrap();
-                            let new = replacement.envelope_delta_bytes().unwrap();
+                            let new = replacement.envelope_delta_bytes();
                             let limit = live - old + new;
                             exec.store
                                 .tighten_dimension_policy(

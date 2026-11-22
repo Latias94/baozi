@@ -261,8 +261,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
             .map_err(|_| overflow("geometry completion prefix capacity"))?;
             enforce_limit(
                 GeometryAuthoringLimit::ScratchBytes,
-                plan.envelope_delta_bytes()
-                    .map_err(|_| overflow("geometry completion prefix bytes"))?,
+                plan.envelope_delta_bytes(),
                 limits.max_scratch_bytes(),
             )?;
             Some(plan)
@@ -349,9 +348,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
         D: Copy + Debug + Send + Sync + 'static,
     {
         let mut completed_payloads = if let Some(plan) = self.completion_capacity {
-            let envelope = plan
-                .envelope_delta_bytes()
-                .map_err(TypedStorageBuildError::Capacity)?;
+            let envelope = plan.envelope_delta_bytes();
             let reservation = storage
                 .execution()
                 .reserve(envelope)

@@ -1599,7 +1599,7 @@ fn retained_combined_admission_preserves_action_prefix_and_checks_bytes_before_a
             .unwrap()
             .into_iter()
             .chain(shape.payload_capacities().unwrap())
-            .map(|capacity| capacity.envelope_delta_bytes().unwrap())
+            .map(|capacity| capacity.envelope_delta_bytes())
             .sum();
 
         for (work, text, retained) in [
@@ -1804,7 +1804,7 @@ fn retained_exact_final_bytes_and_one_short_keep_scratch_and_retained_independen
             .unwrap()
             .into_iter()
             .chain(shape.payload_capacities().unwrap())
-            .map(|capacity| capacity.envelope_delta_bytes().unwrap())
+            .map(|capacity| capacity.envelope_delta_bytes())
             .sum();
         assert_eq!(envelope, final_bytes);
 
@@ -2118,7 +2118,7 @@ fn retained_long_payload_cancellation_and_signal_unwind_release_partial_storage(
                 .unwrap()
                 .into_iter()
                 .chain(shape.payload_capacities().unwrap())
-                .map(|capacity| capacity.envelope_delta_bytes().unwrap())
+                .map(|capacity| capacity.envelope_delta_bytes())
                 .sum();
             let polls = Arc::new(AtomicUsize::new(0));
             let at = Arc::new(AtomicUsize::new(usize::MAX));

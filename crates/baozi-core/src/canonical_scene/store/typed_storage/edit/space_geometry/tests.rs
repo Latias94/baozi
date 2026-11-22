@@ -1793,7 +1793,7 @@ fn complete_space_conversion_retains_dense_field_groups_and_original_rows() {
     let capacity = plan.row_capacity.unwrap();
     assert_eq!(capacity.desired_capacity(), 2);
     assert_eq!(
-        capacity.envelope_delta_bytes().unwrap(),
+        capacity.envelope_delta_bytes(),
         (2 * std::mem::size_of::<PrimitiveFieldChanges>()) as u64
     );
     let mut operation = fixture_operation();

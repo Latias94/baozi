@@ -152,9 +152,7 @@ impl<'b, 'op: 'b, 'session: 'b> ParseStorage<'b, 'op, 'session> {
         values: &MeteredVec<'session, T>,
         plan: CapacityPlan,
     ) -> ParseResult<MeteredVec<'session, T>> {
-        let admitted = plan
-            .envelope_delta_bytes()
-            .map_err(|cause| values.identity.capacity_error(values.resource, cause))?;
+        let admitted = plan.envelope_delta_bytes();
         let mut token = self.reserve(values.identity, values.class, admitted)?;
         let mut replacement = Vec::new();
         if fail_next_metered_allocation() {
@@ -257,9 +255,7 @@ impl<'b, 'op: 'b, 'session: 'b> ParseStorage<'b, 'op, 'session> {
             1,
         )
         .map_err(|cause| value.identity.capacity_error(value.resource, cause))?;
-        let admitted = replacement_plan
-            .envelope_delta_bytes()
-            .map_err(|cause| value.identity.capacity_error(value.resource, cause))?;
+        let admitted = replacement_plan.envelope_delta_bytes();
         let mut token = self.reserve(value.identity, value.class, admitted)?;
         let mut replacement = String::new();
         replacement

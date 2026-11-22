@@ -352,8 +352,7 @@ fn long_observations_identity_is_admitted_before_its_path_is_cloned() {
         .unwrap();
         let path_envelope = CapacityPlan::for_type::<u8>(0, 0, source.value().as_str().len())
             .unwrap()
-            .envelope_delta_bytes()
-            .unwrap();
+            .envelope_delta_bytes();
         assert!(matches!(
             resource_identity(exec, source.value(), ResourceSessionOpaqueReason::UnregisteredResolverIdentity, "test-observations-path"),
             Err(ResourceGraphError::Scope(ScopeAbortCause::Ledger(
@@ -514,8 +513,7 @@ fn public_identity_budget_rejects_before_a_copy_can_escape() {
         let path = AssetPath::new("models/primary.asset").unwrap();
         let path_envelope = CapacityPlan::for_type::<u8>(0, 0, path.as_str().len())
             .unwrap()
-            .envelope_delta_bytes()
-            .unwrap();
+            .envelope_delta_bytes();
         assert!(matches!(
             resource_identity(
                 exec,

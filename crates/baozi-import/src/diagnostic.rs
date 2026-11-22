@@ -456,14 +456,13 @@ impl DiagnosticCapacityPlans {
     }
 
     fn payload_envelope_bytes(self) -> Result<u64, CapacityPlanError> {
-        let source = self.source.envelope_delta_bytes()?;
-        let object_path = match self.object_path {
-            Some(plan) => plan.envelope_delta_bytes()?,
-            None => 0,
-        };
-        let message = self.message.envelope_delta_bytes()?;
+        let source = self.source.envelope_delta_bytes();
+        let object_path = self
+            .object_path
+            .map_or(0, CapacityPlan::envelope_delta_bytes);
+        let message = self.message.envelope_delta_bytes();
         let detail_string = CapacityPlan::for_type::<u8>(0, 0, MAX_DIAGNOSTIC_DETAIL_STRING_BYTES)?
-            .envelope_delta_bytes()?
+            .envelope_delta_bytes()
             .checked_mul(MAX_DIAGNOSTIC_DETAILS as u64)
             .ok_or(CapacityPlanError::CapacityOverflow)?;
         source
@@ -471,10 +470,6 @@ impl DiagnosticCapacityPlans {
             .and_then(|bytes| bytes.checked_add(message))
             .and_then(|bytes| bytes.checked_add(detail_string))
             .ok_or(CapacityPlanError::CapacityOverflow)
-    }
-
-    fn structural_envelope_bytes(self) -> Result<u64, CapacityPlanError> {
-        self.details.envelope_delta_bytes()
     }
 }
 
@@ -639,7 +634,7 @@ impl DiagnosticSink {
             Ok::<_, CapacityPlanError>((
                 plans,
                 plans.payload_envelope_bytes()?,
-                plans.structural_envelope_bytes()?,
+                plans.details.envelope_delta_bytes(),
             ))
         });
         let (capacity_plans, payload_capacity_envelope, structural_capacity_envelope) =

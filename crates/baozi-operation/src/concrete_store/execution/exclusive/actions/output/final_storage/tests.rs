@@ -42,9 +42,7 @@ fn scratch_vec_with_classification<T>(
 ) -> Result<(Vec<T>, RetainedStoreReservation<TestOwner, TestDimension>), RuntimeError> {
     let plan = CapacityPlan::for_type::<T>(0, 0, count)
         .map_err(|cause| RuntimeError::Plan(cause.into()))?;
-    let bytes = plan
-        .envelope_delta_bytes()
-        .map_err(|cause| RuntimeError::Plan(cause.into()))?;
+    let bytes = plan.envelope_delta_bytes();
     let mut reservation = if retained {
         execution
             .actions
@@ -546,14 +544,13 @@ fn nested_fields_keep_the_parent_envelope_and_shrink_only_their_own_contribution
     let independent_plan = CapacityPlan::for_type::<u8>(0, 0, 2).unwrap();
     let parent_plan = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
     let child_plan = CapacityPlan::for_type::<u8>(0, 0, 5).unwrap();
-    let parent_envelope = parent_plan.envelope_delta_bytes().unwrap();
-    let child_envelope = child_plan.envelope_delta_bytes().unwrap();
+    let parent_envelope = parent_plan.envelope_delta_bytes();
+    let child_envelope = child_plan.envelope_delta_bytes();
     let ((root, independent), origin) = operation
         .with_output_execution::<_, RuntimeError>(|execution| {
-            let mut reservation = execution.actions.reserve_retained(
-                keys.dimension,
-                independent_plan.envelope_delta_bytes().unwrap(),
-            )?;
+            let mut reservation = execution
+                .actions
+                .reserve_retained(keys.dimension, independent_plan.envelope_delta_bytes())?;
             let mut bytes = Vec::<u8>::new();
             bytes
                 .try_reserve_exact(independent_plan.allocator_additional())
@@ -664,8 +661,8 @@ fn incremental_dimension_and_aggregate_limits_accept_exact_and_deny_one_short_be
     let keys = test_keys();
     let first_plan = CapacityPlan::for_type::<u8>(0, 0, 4).unwrap();
     let second_plan = CapacityPlan::for_type::<u8>(0, 0, 8).unwrap();
-    let first_envelope = first_plan.envelope_delta_bytes().unwrap();
-    let retained_envelope = first_envelope + second_plan.envelope_delta_bytes().unwrap();
+    let first_envelope = first_plan.envelope_delta_bytes();
+    let retained_envelope = first_envelope + second_plan.envelope_delta_bytes();
     for aggregate in [false, true] {
         for one_short in [false, true] {
             let limit = retained_envelope + (if aggregate { 8 } else { 0 }) - u64::from(one_short);
@@ -917,10 +914,10 @@ fn nested_failures_drop_every_partial_payload_before_root_refund_and_keep_real_w
     let first_plan = CapacityPlan::for_type::<u8>(0, 0, 4).unwrap();
     let child_plan = CapacityPlan::for_type::<u8>(0, 0, 4).unwrap();
     let parent_plan = CapacityPlan::for_type::<u8>(0, 0, 8).unwrap();
-    let charged = first_plan.envelope_delta_bytes().unwrap()
-        + parent_plan.envelope_delta_bytes().unwrap()
+    let charged = first_plan.envelope_delta_bytes()
+        + parent_plan.envelope_delta_bytes()
         + SharedOutputStorage::<Payload>::header_bytes().unwrap()
-        + child_plan.envelope_delta_bytes().unwrap();
+        + child_plan.envelope_delta_bytes();
     for failure in [
         Failure::Semantic,
         Failure::ActionUnwind,

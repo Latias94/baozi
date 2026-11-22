@@ -54,10 +54,7 @@ impl DetectionCandidates {
         let plan =
             CapacityPlan::for_type::<OwnedDetectionCandidates>(0, 0, 1).map_err(capacity_error)?;
         let mut storage = exec
-            .reserve_retained(
-                ImportDimension::ScratchBytes,
-                plan.envelope_delta_bytes().map_err(capacity_error)?,
-            )
+            .reserve_retained(ImportDimension::ScratchBytes, plan.envelope_delta_bytes())
             .map_err(|cause| cause.into_scope_abort_cause())?;
         let mut owned = Vec::new();
         plan.verify_preflight(owned.len(), owned.capacity())
@@ -660,9 +657,9 @@ impl FormatFailureEvidenceCapacityPlan {
     }
 
     pub(crate) fn envelope_bytes(self) -> Result<u64, CapacityPlanError> {
-        let owner = self.owner.envelope_delta_bytes()?;
-        let entries = self.entries.envelope_delta_bytes()?;
-        let text = self.text.envelope_delta_bytes()?;
+        let owner = self.owner.envelope_delta_bytes();
+        let entries = self.entries.envelope_delta_bytes();
+        let text = self.text.envelope_delta_bytes();
         owner
             .checked_add(entries)
             .and_then(|bytes| bytes.checked_add(text))

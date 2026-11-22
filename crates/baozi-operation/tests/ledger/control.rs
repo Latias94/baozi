@@ -86,8 +86,7 @@ fn final_observer_can_release_the_same_direct_ledger_storage_without_blocking() 
     let payload = direct_storage(&mut operation, 7);
     let admitted_bytes = CapacityPlan::for_type::<u8>(0, 0, payload.as_ref().len())
         .unwrap()
-        .envelope_delta_bytes()
-        .unwrap();
+        .envelope_delta_bytes();
     assert_eq!(payload.as_ref(), &[42; 7]);
     *slot.lock().unwrap() = Some(payload);
     let work_before_finish = operation
@@ -135,8 +134,7 @@ fn assert_final_control_failure(
     let payload = direct_storage(&mut operation, 5);
     let admitted_bytes = CapacityPlan::for_type::<u8>(0, 0, payload.as_ref().len())
         .unwrap()
-        .envelope_delta_bytes()
-        .unwrap();
+        .envelope_delta_bytes();
     assert_eq!(payload.as_ref(), &[42; 5]);
     let work_before_finish = operation
         .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {

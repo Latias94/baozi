@@ -371,11 +371,7 @@ impl<
                 return Err(StoreRuntimeError::ConstructionInvariantUnverified.into());
             }
             envelope = envelope
-                .checked_add(
-                    capacity
-                        .envelope_delta_bytes()
-                        .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?,
-                )
+                .checked_add(capacity.envelope_delta_bytes())
                 .ok_or(StoreRuntimeError::AccountingOverflow)?;
         }
         self.execution.charge_semantic_bytes(semantic_bytes)?;

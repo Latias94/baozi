@@ -189,9 +189,7 @@ impl<T> ScratchVec<T> {
     ) -> Result<Self, StoreRuntimeError<PostProcessDimension>> {
         let plan = CapacityPlan::for_type::<T>(0, 0, count)
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-        let bytes = plan
-            .envelope_delta_bytes()
-            .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
+        let bytes = plan.envelope_delta_bytes();
         let mut reservation = operation.reserve(bytes)?;
         let mut values = Vec::new();
         if values

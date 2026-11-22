@@ -149,7 +149,7 @@ fn inline_storage_destroys_payload_before_refund_and_outlives_the_completed_ledg
             assert!(!probe.is_available());
             assert_eq!(
                 finished.resources.peak_live_bytes(),
-                capacity.envelope_delta_bytes().unwrap()
+                capacity.envelope_delta_bytes()
             );
             let (storage, generation) = finished.output.unwrap();
             let storage = storage.into_inner();
@@ -313,7 +313,7 @@ fn run_builder_case(
 #[test]
 fn inline_capacity_budget_rejection_does_not_enter_the_builder() {
     let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
-    let envelope = capacity.envelope_delta_bytes().unwrap();
+    let envelope = capacity.envelope_delta_bytes();
     let mut built = false;
     let (result, counters) = run_builder_case(8, OperationControl::default(), |storage| {
         let execution = storage.execution();
@@ -365,7 +365,7 @@ fn builder_work_rejection_keeps_the_actual_prefix_and_drops_prepared_before_refu
             .live_bytes();
         let dropped_at_bytes = Cell::new(0);
         let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
-        let envelope = capacity.envelope_delta_bytes().unwrap();
+        let envelope = capacity.envelope_delta_bytes();
         let result = storage.build_inline::<(), Infallible, 1>([capacity], 0, |storage| {
             let execution = storage.execution();
             let prepared = Prepared {
@@ -426,7 +426,7 @@ fn builder_returned_semantic_rejection_counts_the_normally_returned_action() {
             .unwrap()
             .live_bytes();
         let capacity = CapacityPlan::for_type::<u8>(0, 0, 4).unwrap();
-        let envelope = capacity.envelope_delta_bytes().unwrap();
+        let envelope = capacity.envelope_delta_bytes();
         let error = storage
             .build_inline::<(), u8, 1>([capacity], 0, |storage| {
                 let execution = storage.execution();
@@ -770,7 +770,7 @@ fn builder_panics_and_cancellation_keep_prefix_and_drop_payload_before_refund() 
             .unwrap()
             .current_live_bytes();
         let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
-        let admitted_bytes = capacity.envelope_delta_bytes().unwrap();
+        let admitted_bytes = capacity.envelope_delta_bytes();
         let dropped_at = Cell::new(None);
         let mut original_control = None;
         let mut completed = 0;

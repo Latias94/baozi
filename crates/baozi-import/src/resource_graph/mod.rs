@@ -304,12 +304,8 @@ impl ResourceGraph {
         if !plan.requires_apply() {
             return Ok(());
         }
-        let entry_envelope = plan
-            .temporary_envelope_bytes(DependencyCacheStorage::Entries)
-            .map_err(dependency_cache_error)?;
-        let index_envelope = plan
-            .temporary_envelope_bytes(DependencyCacheStorage::Index)
-            .map_err(dependency_cache_error)?;
+        let entry_envelope = plan.temporary_envelope_bytes(DependencyCacheStorage::Entries);
+        let index_envelope = plan.temporary_envelope_bytes(DependencyCacheStorage::Index);
         let mut entry_reservation = self
             .cache
             .take_capacity_reservation(DependencyCacheStorage::Entries);
@@ -1064,9 +1060,7 @@ fn reference_detail(
     let plan = CapacityPlan::for_type::<u8>(0, 0, end).map_err(|cause| {
         ResourceGraphError::Scope(capacity_plan_cause("resource-reference-detail", cause))
     })?;
-    let bytes = plan.envelope_delta_bytes().map_err(|cause| {
-        ResourceGraphError::Scope(capacity_plan_cause("resource-reference-detail", cause))
-    })?;
+    let bytes = plan.envelope_delta_bytes();
     let mut storage = exec
         .reserve_retained(ImportDimension::ScratchBytes, bytes)
         .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
@@ -1138,9 +1132,7 @@ fn clone_owned_path(
 ) -> Result<(AssetPath, ImportStoreReservation), ResourceGraphError> {
     let plan = CapacityPlan::for_type::<u8>(0, 0, source.as_str().len())
         .map_err(|cause| ResourceGraphError::Scope(capacity_plan_cause(resource, cause)))?;
-    let bytes = plan
-        .envelope_delta_bytes()
-        .map_err(|cause| ResourceGraphError::Scope(capacity_plan_cause(resource, cause)))?;
+    let bytes = plan.envelope_delta_bytes();
     let mut reservation = exec
         .reserve_retained(ImportDimension::ScratchBytes, bytes)
         .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
@@ -1757,8 +1749,7 @@ mod tests {
                 .cache
                 .capacity_plan()
                 .unwrap()
-                .temporary_envelope_bytes(DependencyCacheStorage::Entries)
-                .unwrap();
+                .temporary_envelope_bytes(DependencyCacheStorage::Entries);
 
             let failure = graph
                 .reserve_acquisition_capacity(exec)

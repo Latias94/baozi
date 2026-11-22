@@ -132,9 +132,7 @@ impl<O: OperationOwner, D: Copy + Debug + Send + Sync + 'static> SceneGeometryPl
     ) -> Result<SelectionHeap<O, D>, StoreRuntimeError<D>> {
         let plan = CapacityPlan::for_type::<SelectionRow>(0, 0, count)
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-        let bytes = plan
-            .envelope_delta_bytes()
-            .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
+        let bytes = plan.envelope_delta_bytes();
         let reservation = operation.reserve(bytes)?;
         let mut storage = SelectionHeap {
             rows: Vec::new(),

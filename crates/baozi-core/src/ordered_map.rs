@@ -84,7 +84,7 @@ impl<K, V> OrderedMapCapacityPlan<K, V> {
     /// Returns the complete replacement allocation that must be admitted before preparation.
     pub fn replacement_envelope_bytes(&self) -> Result<u64, OrderedMapError> {
         CapacityPlan::for_type::<(K, V)>(0, 0, self.inner.envelope_capacity())
-            .and_then(CapacityPlan::envelope_delta_bytes)
+            .map(CapacityPlan::envelope_delta_bytes)
             .map_err(OrderedMapError::CapacityPlan)
     }
 }

@@ -89,7 +89,7 @@ impl ReplacementCapacityPlan {
     }
 
     /// Returns the complete replacement envelope that must be admitted alongside the source.
-    pub fn candidate_envelope_bytes(self) -> Result<u64, CapacityPlanError> {
+    pub const fn candidate_envelope_bytes(self) -> u64 {
         self.candidate.envelope_delta_bytes()
     }
 }
@@ -181,16 +181,8 @@ impl CapacityPlan {
     }
 
     /// Returns the reservation increase required before allocator entry.
-    pub fn envelope_delta_bytes(self) -> Result<u64, CapacityPlanError> {
-        if self.element_size == 0 {
-            return Ok(0);
-        }
-        checked_bytes(
-            self.envelope_capacity
-                .checked_sub(self.original_capacity)
-                .ok_or(CapacityPlanError::CapacityOverflow)?,
-            self.element_size,
-        )
+    pub const fn envelope_delta_bytes(self) -> u64 {
+        self.delta_bytes(self.envelope_capacity)
     }
 
     /// Rejects use after the source container changed.
@@ -219,7 +211,9 @@ impl CapacityPlan {
         if self.element_size == 0 {
             return Ok(0);
         }
-        if capacity < self.desired_capacity || capacity > self.envelope_capacity {
+        if capacity < self.desired_capacity.max(self.original_capacity)
+            || capacity > self.envelope_capacity
+        {
             return Err(CapacityPlanError::CapacityEnvelopeViolated {
                 policy_revision: CAPACITY_POLICY_REVISION,
                 desired_capacity: self.desired_capacity,
@@ -227,17 +221,13 @@ impl CapacityPlan {
                 actual_capacity: capacity,
             });
         }
-        checked_bytes(
-            capacity.checked_sub(self.original_capacity).ok_or(
-                CapacityPlanError::CapacityEnvelopeViolated {
-                    policy_revision: CAPACITY_POLICY_REVISION,
-                    desired_capacity: self.desired_capacity,
-                    envelope_capacity: self.envelope_capacity,
-                    actual_capacity: capacity,
-                },
-            )?,
-            self.element_size,
-        )
+        Ok(self.delta_bytes(capacity))
+    }
+
+    const fn delta_bytes(self, capacity: usize) -> u64 {
+        // The constructor proves the full envelope fits both usize and u64 bytes.
+        // The two callers only use capacities between the original and the envelope.
+        ((capacity - self.original_capacity) * self.element_size) as u64
     }
 }
 

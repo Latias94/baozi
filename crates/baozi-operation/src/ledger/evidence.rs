@@ -11,9 +11,7 @@ pub(super) fn try_allocate_dimension_rows<T>(
     let mut rows = Vec::new();
     let plan = CapacityPlan::for_type::<T>(0, rows.capacity(), count)
         .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
-    let envelope_bytes = plan
-        .envelope_delta_bytes()
-        .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
+    let envelope_bytes = plan.envelope_delta_bytes();
     let admitted = current_administrative_bytes
         .checked_add(envelope_bytes)
         .ok_or(LedgerEvidenceError::Capacity {
@@ -127,9 +125,7 @@ impl<'a, T> StorageCandidate<'a, T> {
         plan: CapacityPlan,
         purpose: LedgerEvidencePurpose,
     ) -> Result<Self, LedgerEvidenceError> {
-        let bytes = plan
-            .envelope_delta_bytes()
-            .map_err(|cause| LedgerEvidenceError::Capacity { purpose, cause })?;
+        let bytes = plan.envelope_delta_bytes();
         let admission = StorageAdmission::new(storage, bytes, purpose)?;
         Ok(Self {
             values: Vec::new(),
@@ -390,8 +386,7 @@ mod tests {
             let envelope =
                 ReplacementCapacityPlan::for_type::<u64>(2, original_capacity, desired_capacity)
                     .expect("replacement plan")
-                    .candidate_envelope_bytes()
-                    .expect("replacement envelope");
+                    .candidate_envelope_bytes();
             let limit = baseline + original_bytes + envelope;
             storage.write().evidence_byte_limit = limit - 1;
             let refused = try_grow_selected_evidence_vec(

@@ -291,7 +291,7 @@ impl RelationsPlan {
             .into_iter()
             .try_fold(0_u64, |total, plan| {
                 total
-                    .checked_add(plan.envelope_delta_bytes()?)
+                    .checked_add(plan.envelope_delta_bytes())
                     .ok_or(RelationsQueryError::SizeOverflow)
             })?;
         usize::try_from(bytes).map_err(|_| RelationsQueryError::SizeOverflow)?;

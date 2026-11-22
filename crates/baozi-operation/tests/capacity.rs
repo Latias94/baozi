@@ -6,7 +6,7 @@ fn fresh_and_growing_vectors_request_only_desired_capacity() {
     let fresh_plan = CapacityPlan::for_type::<u8>(fresh.len(), fresh.capacity(), 3)
         .expect("fresh capacity plan");
     assert_eq!(fresh_plan.envelope_capacity(), 4);
-    assert_eq!(fresh_plan.envelope_delta_bytes().unwrap(), 4);
+    assert_eq!(fresh_plan.envelope_delta_bytes(), 4);
     assert_eq!(fresh_plan.allocator_additional(), 3);
     fresh_plan
         .verify_preflight(fresh.len(), fresh.capacity())
@@ -66,7 +66,7 @@ fn growable_replacement_promotes_the_source_envelope_to_the_candidate_request() 
     assert_eq!(plan.source().envelope_capacity(), 4);
     assert_eq!(plan.candidate().desired_capacity(), 4);
     assert_eq!(plan.candidate().allocator_additional(), 4);
-    assert_eq!(plan.candidate_envelope_bytes().unwrap(), 4);
+    assert_eq!(plan.candidate_envelope_bytes(), 4);
     plan.verify_source(3, 3).unwrap();
 
     let wider = ReplacementCapacityPlan::for_type::<u8>(4, 4, 5)
@@ -128,6 +128,18 @@ fn plan_rejects_stale_overflow_and_envelope_violation() {
             actual_capacity: 5,
         })
     ));
+    let spare = CapacityPlan::for_type::<u32>(2, 8, 3).unwrap();
+    assert_eq!(spare.envelope_delta_bytes(), 0);
+    assert!(matches!(
+        spare.finish(2, 7),
+        Err(CapacityPlanError::CapacityEnvelopeViolated {
+            desired_capacity: 3,
+            envelope_capacity: 8,
+            actual_capacity: 7,
+            ..
+        })
+    ));
+    assert_eq!(spare.finish(2, 8).unwrap(), 0);
     assert_eq!(
         CapacityPlan::for_type::<u8>(0, 0, usize::MAX),
         Err(CapacityPlanError::CapacityOverflow)
@@ -144,7 +156,7 @@ fn zero_sized_values_need_no_allocator_or_live_byte_admission() {
         plan.verify_preflight(values.len(), values.capacity())
             .unwrap();
         assert_eq!(plan.allocator_additional(), 0);
-        assert_eq!(plan.envelope_delta_bytes().unwrap(), 0);
+        assert_eq!(plan.envelope_delta_bytes(), 0);
         assert_eq!(plan.finish(values.len(), values.capacity()).unwrap(), 0);
     }
 }

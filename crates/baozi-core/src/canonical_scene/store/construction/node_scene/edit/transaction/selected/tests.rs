@@ -1551,8 +1551,7 @@ fn remap_output_capacity_denials_keep_the_source_and_original_ledger_cause() {
     let face_admission =
         baozi_operation::CapacityPlan::for_type::<u32>(0, 0, row.face_offsets.len())
             .unwrap()
-            .envelope_delta_bytes()
-            .unwrap();
+            .envelope_delta_bytes();
     let (bytes, scratch) = probe
         .operation
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|runtime| {

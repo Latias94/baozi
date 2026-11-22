@@ -186,9 +186,7 @@ fn copy_identity<'session>(
     const RESOURCE: &str = "scene-resource-identity";
     let plan = CapacityPlan::for_type::<u8>(0, 0, value.len())
         .map_err(|cause| latch_abort(context.terminal, capacity_plan_cause(RESOURCE, cause)))?;
-    let bytes = plan
-        .envelope_delta_bytes()
-        .map_err(|cause| latch_abort(context.terminal, capacity_plan_cause(RESOURCE, cause)))?;
+    let bytes = plan.envelope_delta_bytes();
     let storage = context.with_services(|services| {
         services.metered_opaque_allowance(ImportStorageClass::FormatNormalization, bytes)
     })?;

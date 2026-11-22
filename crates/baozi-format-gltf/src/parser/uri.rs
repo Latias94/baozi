@@ -59,9 +59,7 @@ pub(super) fn profile_identity<'scope>(
     }
     let plan = CapacityPlan::for_type::<u8>(0, 0, label.len())
         .map_err(|_| ctx.allocation_failure("gltf-profile-identity"))?;
-    let envelope = plan
-        .envelope_delta_bytes()
-        .map_err(|_| ctx.allocation_failure("gltf-profile-identity"))?;
+    let envelope = plan.envelope_delta_bytes();
     let storage = ctx.backend_allowance(envelope)?;
     let value = ResourceIdentity::new(label.as_str()).map_err(|cause| match cause {
         baozi_import::authoring::ResourceIdentityError::AllocationFailed => {

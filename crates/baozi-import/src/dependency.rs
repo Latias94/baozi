@@ -323,13 +323,12 @@ impl DependencyFailureContext {
         let detail_plan =
             CapacityPlan::for_type::<DependencyFailureDetails>(0, 0, 1).map_err(capacity_error)?;
         let text_plans = text.map(|text| CapacityPlan::for_type::<u8>(0, 0, text.len()));
-        let mut envelope = detail_plan.envelope_delta_bytes().map_err(capacity_error)?;
+        let mut envelope = detail_plan.envelope_delta_bytes();
         for plan in &text_plans {
             let bytes = plan
                 .as_ref()
                 .map_err(|cause| capacity_error(*cause))?
-                .envelope_delta_bytes()
-                .map_err(capacity_error)?;
+                .envelope_delta_bytes();
             envelope = envelope
                 .checked_add(bytes)
                 .ok_or_else(|| capacity_error(CapacityPlanError::CapacityOverflow))?;
@@ -1510,20 +1509,13 @@ impl DependencyCacheCapacityPlan {
         self.entry_replacement.is_some() || self.index_replacement.is_some()
     }
 
-    pub(crate) fn temporary_envelope_bytes(
-        self,
-        storage: DependencyCacheStorage,
-    ) -> Result<u64, DependencyCacheCapacityError> {
+    pub(crate) fn temporary_envelope_bytes(self, storage: DependencyCacheStorage) -> u64 {
         match storage {
-            DependencyCacheStorage::Entries => self.entry_replacement.map_or(Ok(0), |plan| {
-                plan.candidate_envelope_bytes()
-                    .map_err(|cause| DependencyCacheCapacityError::Capacity { storage, cause })
-            }),
-            DependencyCacheStorage::Index => self.index_replacement.map_or(Ok(0), |replacement| {
-                replacement
-                    .allocation
-                    .envelope_delta_bytes()
-                    .map_err(|cause| DependencyCacheCapacityError::Capacity { storage, cause })
+            DependencyCacheStorage::Entries => self
+                .entry_replacement
+                .map_or(0, ReplacementCapacityPlan::candidate_envelope_bytes),
+            DependencyCacheStorage::Index => self.index_replacement.map_or(0, |replacement| {
+                replacement.allocation.envelope_delta_bytes()
             }),
         }
     }
@@ -1741,7 +1733,7 @@ mod tests {
             DependencyCacheStorage::Index,
         ]
         .map(|storage| {
-            let bytes = plan.temporary_envelope_bytes(storage).unwrap();
+            let bytes = plan.temporary_envelope_bytes(storage);
             (storage, (bytes != 0).then(|| reserve_scratch(exec, bytes)))
         });
         let actual = cache.apply_capacity_plan(exec, plan).unwrap();
@@ -1990,13 +1982,11 @@ mod tests {
                     assert_eq!(plan.entry_replacement.is_some(), !tombstones);
                     let entry_candidate = reserve_scratch(
                         exec,
-                        plan.temporary_envelope_bytes(DependencyCacheStorage::Entries)
-                            .unwrap(),
+                        plan.temporary_envelope_bytes(DependencyCacheStorage::Entries),
                     );
                     let index_candidate = reserve_scratch(
                         exec,
-                        plan.temporary_envelope_bytes(DependencyCacheStorage::Index)
-                            .unwrap(),
+                        plan.temporary_envelope_bytes(DependencyCacheStorage::Index),
                     );
                     let before = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
                     exec.tighten_dimension_policy(
@@ -2088,13 +2078,11 @@ mod tests {
                     let plan = cache.capacity_plan().unwrap();
                     let entry_candidate = reserve_scratch(
                         exec,
-                        plan.temporary_envelope_bytes(DependencyCacheStorage::Entries)
-                            .unwrap(),
+                        plan.temporary_envelope_bytes(DependencyCacheStorage::Entries),
                     );
                     let index_candidate = reserve_scratch(
                         exec,
-                        plan.temporary_envelope_bytes(DependencyCacheStorage::Index)
-                            .unwrap(),
+                        plan.temporary_envelope_bytes(DependencyCacheStorage::Index),
                     );
                     let before = calls.load(Ordering::Acquire);
                     cancel_at.store(before + cancel_after, Ordering::Release);
@@ -2149,13 +2137,11 @@ mod tests {
             assert_eq!(plan.index_replacement.unwrap().slots, 512);
             let entry_candidate = reserve_scratch(
                 exec,
-                plan.temporary_envelope_bytes(DependencyCacheStorage::Entries)
-                    .unwrap(),
+                plan.temporary_envelope_bytes(DependencyCacheStorage::Entries),
             );
             let index_candidate = reserve_scratch(
                 exec,
-                plan.temporary_envelope_bytes(DependencyCacheStorage::Index)
-                    .unwrap(),
+                plan.temporary_envelope_bytes(DependencyCacheStorage::Index),
             );
             let before = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
             exec.tighten_dimension_policy(
@@ -2269,12 +2255,8 @@ mod tests {
     fn dependency_cache_capacity_distinguishes_entry_and_index_ledger_evidence() {
         let mut cache = DependencyCache::new();
         let plan = cache.capacity_plan().unwrap();
-        let entry_envelope = plan
-            .temporary_envelope_bytes(DependencyCacheStorage::Entries)
-            .unwrap();
-        let index_envelope = plan
-            .temporary_envelope_bytes(DependencyCacheStorage::Index)
-            .unwrap();
+        let entry_envelope = plan.temporary_envelope_bytes(DependencyCacheStorage::Entries);
+        let index_envelope = plan.temporary_envelope_bytes(DependencyCacheStorage::Index);
         assert!(entry_envelope > 0);
         assert!(index_envelope > 0);
 

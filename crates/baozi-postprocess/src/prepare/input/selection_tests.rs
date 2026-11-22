@@ -653,8 +653,7 @@ fn unordered_backing_stays_identical_through_adoption_and_failure_release() {
                 assert_eq!(*limit, actual);
                 let normal_bytes = baozi_operation::CapacityPlan::for_type::<[f32; 3]>(0, 0, 1)
                     .unwrap()
-                    .envelope_delta_bytes()
-                    .unwrap();
+                    .envelope_delta_bytes();
                 assert_eq!(*value, actual + normal_bytes);
             }
             _ => unreachable!(),

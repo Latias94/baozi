@@ -567,8 +567,7 @@ fn scratch_allocation_between_leaves_reuses_the_same_invocation_budget_after_dro
     let scratch_limit = test_startup_scratch_bytes(&mut scene)
         + CapacityPlan::for_type::<u8>(0, 0, 3)
             .unwrap()
-            .envelope_delta_bytes()
-            .unwrap();
+            .envelope_delta_bytes();
     let (operation, initial) = with_operation(&polls, |operation, initial| {
         let mut physical = [0; 2];
         operation

@@ -263,9 +263,7 @@ impl Host {
                         .map_err(|cause| {
                             StoreRuntimeError::<PostProcessDimension>::Plan(cause.into())
                         })?;
-                    let bytes = plan.envelope_delta_bytes().map_err(|cause| {
-                        StoreRuntimeError::<PostProcessDimension>::Plan(cause.into())
-                    })?;
+                    let bytes = plan.envelope_delta_bytes();
                     self.admit_selection(bytes, options)?;
                     self.control
                         .checkpoint()

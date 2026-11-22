@@ -94,7 +94,7 @@ fn direct_storage(operation: &mut Direct, length: usize) -> RetainedStorage<Vec<
     let plan = CapacityPlan::for_type::<u8>(0, 0, length).unwrap();
     operation
         .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
-            let bytes = plan.envelope_delta_bytes().unwrap();
+            let bytes = plan.envelope_delta_bytes();
             let mut reservation =
                 actions.reserve_retained(Dimension::OutputBytes as usize, bytes)?;
             let mut values = Vec::new();

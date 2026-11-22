@@ -45,7 +45,7 @@ pub(in crate::canonical_scene::store) fn relation_scratch_capacities(
     let bytes = capacities
         .iter()
         .try_fold(0_u64, |sum, plan| {
-            sum.checked_add(plan.envelope_delta_bytes().ok()?)
+            sum.checked_add(plan.envelope_delta_bytes())
         })
         .ok_or(StorePlanError::SizeOverflow)?;
     Ok((capacities, bytes))

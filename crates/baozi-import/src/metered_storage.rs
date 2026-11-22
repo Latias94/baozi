@@ -310,9 +310,7 @@ impl<T> AccountedVec<T> {
             required_capacity,
         )
         .map_err(|cause| capacity_plan_cause(resource, cause))?;
-        let admitted = replacement_plan
-            .candidate_envelope_bytes()
-            .map_err(|cause| capacity_plan_cause(resource, cause))?;
+        let admitted = replacement_plan.candidate_envelope_bytes();
         let capacity = if admitted == 0 {
             None
         } else {
@@ -826,9 +824,7 @@ mod tests {
                 assert_eq!(replacement.desired_capacity(), expected_envelope);
                 assert_eq!(replacement.envelope_capacity(), expected_envelope);
                 assert_eq!(
-                    replacement
-                        .envelope_delta_bytes()
-                        .expect("small vector envelope bytes must fit"),
+                    replacement.envelope_delta_bytes(),
                     u64::try_from(
                         expected_envelope
                             .checked_mul(std::mem::size_of::<T>())
@@ -845,7 +841,7 @@ mod tests {
         let replacement = metered_replacement_plan_with_element_size(0, 0, 5, 1)
             .expect("small string capacity plan must fit");
         assert_eq!(replacement.envelope_capacity(), 8);
-        assert_eq!(replacement.envelope_delta_bytes().unwrap(), 8);
+        assert_eq!(replacement.envelope_delta_bytes(), 8);
     }
 
     #[test]

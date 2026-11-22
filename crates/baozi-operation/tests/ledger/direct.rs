@@ -19,10 +19,8 @@ fn tracked_storage(
     let plan = CapacityPlan::for_type::<u8>(0, 0, 7).unwrap();
     operation
         .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
-            let mut reservation = actions.reserve_retained(
-                Dimension::OutputBytes as usize,
-                plan.envelope_delta_bytes().unwrap(),
-            )?;
+            let mut reservation = actions
+                .reserve_retained(Dimension::OutputBytes as usize, plan.envelope_delta_bytes())?;
             let mut values = Vec::new();
             values
                 .try_reserve_exact(plan.allocator_additional())

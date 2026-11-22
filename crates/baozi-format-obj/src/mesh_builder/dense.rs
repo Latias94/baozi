@@ -10,9 +10,8 @@ fn envelope<T>(len: usize) -> Option<u64> {
         return Some(0);
     }
     CapacityPlan::for_type::<T>(0, 0, len.max(4))
-        .ok()?
-        .envelope_delta_bytes()
         .ok()
+        .map(CapacityPlan::envelope_delta_bytes)
 }
 
 pub(super) fn eligible(corners: usize, position_sources: usize) -> bool {
