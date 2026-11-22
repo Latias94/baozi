@@ -130,7 +130,7 @@ pub(super) fn submit(context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
         GeometryLogicalMeshAuthoring::new(AuthoringRange::new(1, 1)),
     ];
     context.submit(
-        StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
+        SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]).with_geometry(
             &meshes,
             &primitives,
             &mut attributes,

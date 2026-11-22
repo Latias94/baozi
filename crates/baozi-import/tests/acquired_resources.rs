@@ -19,7 +19,7 @@ use baozi_import::authoring::{
     ProfileAuthoringBatch, ProfileOwner, ResourceIdentity, ResourceIdentityLocalId,
     SceneAuthoringBatch, SceneSpace, SessionOpaqueReason, SourceIdentityAuthoring,
     SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring,
-    SpatialAuthoringBatch, StaticSceneBuilder,
+    SpatialAuthoringBatch,
 };
 use baozi_import::{
     CauseOwner, CompiledOptions, DependencyCacheDisposition, DependencyRequirement,
@@ -264,7 +264,7 @@ impl Format for ResourceImporter {
                 assert!(context.resource(&texture).is_err());
                 assert!(
                     context
-                        .submit(StaticSceneBuilder::new(Presence::Present(&[]), &[]))
+                        .submit(SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]))
                         .is_err()
                 );
                 return Ok(());
@@ -274,7 +274,7 @@ impl Format for ResourceImporter {
                 assert!(context.resource(&texture).is_err());
                 assert!(
                     context
-                        .submit(StaticSceneBuilder::new(Presence::Present(&[]), &[]))
+                        .submit(SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]))
                         .is_err()
                 );
                 return Ok(());
@@ -293,7 +293,7 @@ impl Format for ResourceImporter {
                 ExtensionValueRef::U64(23),
             )];
             return context.submit(
-                StaticSceneBuilder::new(Presence::Present(&[]), &[])
+                SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[])
                     .with_appearance(images.as_slice(), &[], &[], &[], &[])
                     .with_profile(ProfileAuthoringBatch::new(
                         &[],
@@ -340,7 +340,7 @@ impl Format for ResourceImporter {
         )
         .with_source_origins(if fine { &fine_origins } else { &[] });
         if self.mode == Mode::BulkInput {
-            context.submit_complete(SceneAuthoringBatch::new(
+            context.submit(SceneAuthoringBatch::new(
                 SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
                 NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
                 AppearanceAuthoringBatch::new(images.as_slice(), &[], &[], &[], &[]),
@@ -351,7 +351,7 @@ impl Format for ResourceImporter {
             ))?;
         } else {
             context.submit(
-                StaticSceneBuilder::new(Presence::Present(&[]), &[])
+                SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[])
                     .with_appearance(images.as_slice(), &[], &[], &[], &[])
                     .with_profile(profile),
             )?;

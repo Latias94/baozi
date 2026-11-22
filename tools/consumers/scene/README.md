@@ -20,7 +20,7 @@ rejection while the input Scene and generation remain available to the caller.
 The custom fixture implements `Format` with `Options = NoFormatOptions` and compiles its defaults
 through `NoFormatOptions::compile_defaults`. Its `parse` method receives the typed options and a
 `ParseContext`, then submits the original hierarchy, geometry, appearance, camera and light rows
-through `ParseContext::submit` with `StaticSceneBuilder`.
+through `ParseContext::submit` with `SceneAuthoringBatch`.
 
 The separate [external format crate](fixtures/external-format/src/lib.rs) reads a small binary
 dialect with dynamic F64 positions, U32 topology and F64 Corner UVs. It adds a typed vertex-cap

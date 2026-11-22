@@ -57,7 +57,7 @@ Both STL authoring paths borrow the selected registered format identity from a l
 and direct LogicalMesh/Primitive origins, all associated with primary resource zero. No Document
 source or unrelated owner origin is synthesized.
 
-STL leaves profile resource rows empty in `StaticSceneBuilder` and calls
+STL leaves profile resource rows empty in `SceneAuthoringBatch` and calls
 `ParseContext::submit`. The host validates and borrows the label of primary
 resource zero until the Scene writer retains it.
 The builder defaults to unknown space and absent spatial,

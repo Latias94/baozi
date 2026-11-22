@@ -8,19 +8,17 @@ use crate::obj::{
 use crate::parser::usize_amount;
 use crate::{FORMAT_ID, ObjFailure, material_texture_role};
 use baozi_import::authoring::{
-    AlphaMode, AnimationAuthoringBatch, AppearanceAuthoringBatch, AttributeDomain,
-    AttributeSemantic, AuthoredTransform, AuthoringRange, Color, CustomAttributeSemantic,
-    DeformationAuthoringBatch, ExtensionValueRef, FormatId, GeometryAttributeAuthoring,
-    GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
-    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, GeometryValueSource, ImageAuthoring,
-    ImageLocalId, LegacyMaterialFactors, LogicalMeshLocalId, MaterialAuthoring,
-    MaterialBindingAuthoring, MaterialFactors, MaterialLocalId, MetadataAuthoringBatch,
-    MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
-    Presence, ProfileAuthoringBatch, ProfileOwner, ResourceIdentityLocalId, SamplerAuthoring,
-    SamplerLocalId, SceneAuthoringBatch, SceneSpace, ShadingModel as CanonicalShadingModel,
-    SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
-    SourceOriginAuthoring, SpatialAuthoringBatch, TextureAuthoring, TextureBlendOperation,
-    TextureLocalId, Vec3,
+    AlphaMode, AttributeDomain, AttributeSemantic, AuthoredTransform, AuthoringRange, Color,
+    CustomAttributeSemantic, ExtensionValueRef, FormatId, GeometryAttributeAuthoring,
+    GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
+    GeometryTopologyAuthoring, GeometryValueSource, ImageAuthoring, ImageLocalId,
+    LegacyMaterialFactors, LogicalMeshLocalId, MaterialAuthoring, MaterialBindingAuthoring,
+    MaterialFactors, MaterialLocalId, MetadataAuthoringBatch, MetadataAuthoringEntry,
+    NamespacedName, NodeAuthoringNode, NodeLocalId, Presence, ProfileAuthoringBatch, ProfileOwner,
+    ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId, SceneAuthoringBatch,
+    ShadingModel as CanonicalShadingModel, SourceIdentityAuthoring, SourceIdentityLocalId,
+    SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring, TextureAuthoring,
+    TextureBlendOperation, TextureLocalId, Vec3,
 };
 use baozi_import::{
     DiagnosticCode, ImportWorkClass, MeteredVec, ParseContext, ParseResult, SourceScopeEntityKind,
@@ -949,7 +947,7 @@ pub(crate) fn scene_from_parsed<'session>(
         )?;
     }
     drop(smoothing);
-    submit_complete_batch(
+    submit_batch(
         context,
         &parsed,
         &materials,
@@ -1176,7 +1174,7 @@ struct PendingMetadata<'input> {
     value: BorrowedMetadataValue<'input>,
 }
 
-fn submit_complete_batch<'session>(
+fn submit_batch<'session>(
     context: &mut ParseContext<'session, '_>,
     parsed: &ParsedObj<'session>,
     materials: &MeteredVec<'session, BuiltMaterial<'_, 'session>>,
@@ -1871,39 +1869,29 @@ fn submit_complete_batch<'session>(
         source_identities
     };
 
-    let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
-    let node_batch = NodeAuthoringBatch::new(Presence::Present(roots.as_slice()), nodes.as_slice());
-    let appearance = AppearanceAuthoringBatch::new(
-        images.as_slice(),
-        samplers.as_slice(),
-        textures.as_slice(),
-        material_bindings.as_slice(),
-        material_authoring.as_slice(),
-    );
-    let geometry = GeometryAuthoringBatch::new(
-        logical_meshes.as_slice(),
-        primitives.as_slice(),
-        attributes.as_mut_slice(),
-        mesh_instances.as_slice(),
-    );
-    let deformation = DeformationAuthoringBatch::empty();
-    let animations = AnimationAuthoringBatch::empty();
     let profile = ProfileAuthoringBatch::new(
         &[],
         source_identities.as_slice(),
         MetadataAuthoringBatch::new(metadata_entries.as_slice()),
     )
     .with_source_origins(source_origins.as_slice());
-    let input = SceneAuthoringBatch::new(
-        spatial,
-        node_batch,
-        appearance,
-        geometry,
-        deformation,
-        animations,
-        profile,
-    );
-    context.submit_complete(input)
+    context.submit(
+        SceneAuthoringBatch::from_nodes(Presence::Present(roots.as_slice()), nodes.as_slice())
+            .with_geometry(
+                logical_meshes.as_slice(),
+                primitives.as_slice(),
+                attributes.as_mut_slice(),
+                mesh_instances.as_slice(),
+            )
+            .with_appearance(
+                images.as_slice(),
+                samplers.as_slice(),
+                textures.as_slice(),
+                material_bindings.as_slice(),
+                material_authoring.as_slice(),
+            )
+            .with_profile(profile),
+    )
 }
 
 fn append_material_metadata<'session, 'input>(

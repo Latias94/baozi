@@ -11,8 +11,8 @@ use baozi_import::authoring::{
     GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, ImageAuthoring, ImageLocalId,
     LightDefinition, LightKind, LightLocalId, LocalAxes, LogicalMeshLocalId, MaterialAuthoring,
     MaterialBindingAuthoring, MaterialFactors, NodeAuthoringNode, NodeLocalId, NodeParent,
-    Presence, SamplerAuthoring, SamplerLocalId, SamplerState, ShadingModel, SheenFactors,
-    StaticSceneBuilder, TangentBasisConvention, TangentConventions, TangentHandednessEncoding,
+    Presence, SamplerAuthoring, SamplerLocalId, SamplerState, SceneAuthoringBatch, ShadingModel,
+    SheenFactors, TangentBasisConvention, TangentConventions, TangentHandednessEncoding,
     TextureAuthoring, TextureBlendOperation, TextureChannelSwizzle, TextureLocalId, TextureRole,
     TextureSourceKey, TextureStrength, TextureTransform, ThicknessFactors, TransmissionFactors,
 };
@@ -183,7 +183,7 @@ impl Format for CustomScene {
         .unwrap()
         .with_name("lengths")];
         scope.submit(
-            StaticSceneBuilder::new(Presence::Present(&roots), &nodes)
+            SceneAuthoringBatch::from_nodes(Presence::Present(&roots), &nodes)
                 .with_scene_space(&baozi::SceneSpace::STANDARD_TARGET)
                 .with_spatial_definitions(&cameras, &lights)
                 .with_appearance(&images, &samplers, &textures, &bindings, &materials)

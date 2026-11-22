@@ -5,8 +5,8 @@ use crate::authoring::{
     AttributeDomain, AttributeSemantic, AuthoringRange, GeometryAttributeAuthoring,
     GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
     MaterialAssignment, MetadataAuthoringBatch, Presence, ProfileAuthoringBatch, ProfileOwner,
-    ResourceIdentityLocalId, SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind,
-    SourceObjectLocator, SourceOriginAuthoring, StaticSceneBuilder,
+    ResourceIdentityLocalId, SceneAuthoringBatch, SourceIdentityAuthoring, SourceIdentityLocalId,
+    SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring,
 };
 use crate::ledger::ImportOperationControl;
 use crate::store::try_import_store_plan;
@@ -51,7 +51,7 @@ fn assert_receiver_stopped(context: &mut ParseContext<'_, '_>, expected: &'stati
     assert!(context.poll().is_err());
     assert!(
         context
-            .submit(StaticSceneBuilder::new(Presence::Present(&[]), &[]))
+            .submit(SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]))
             .is_err()
     );
     assert!(context.source_scope_record.borrow().is_none());
@@ -136,7 +136,7 @@ fn geometry_binding_moves_original_scalar_and_triple_backings_into_the_published
                 )];
                 context
                     .submit(
-                        StaticSceneBuilder::new(Presence::Present(&[]), &[])
+                        SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[])
                             .with_geometry(&meshes, &primitives, &mut attributes, &[])
                             .with_profile(
                                 ProfileAuthoringBatch::new(
@@ -248,7 +248,7 @@ fn geometry_binding_preserves_reserved_empty_capacity_and_needs_no_token_for_tru
         )];
         context
             .submit(
-                StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
+                SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]).with_geometry(
                     &meshes,
                     &primitives,
                     &mut attributes,
@@ -642,7 +642,7 @@ impl crate::Format for ForeignFailureFormat {
         _options: &Self::Options,
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
-        context.submit(StaticSceneBuilder::new(Presence::Present(&[]), &[]))?;
+        context.submit(SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]))?;
         Err(FOREIGN_FAILURE.with(|slot| slot.borrow_mut().take().unwrap()))
     }
 }

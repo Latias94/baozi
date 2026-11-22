@@ -277,7 +277,7 @@ impl Format for CameraLightImporter {
             ProfileOwner::Scene,
             SourceIdentityLocalId::new(0),
         )];
-        context.submit_complete(SceneAuthoringBatch::new(
+        context.submit(SceneAuthoringBatch::new(
             SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &cameras, &lights),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
             AppearanceAuthoringBatch::empty(),

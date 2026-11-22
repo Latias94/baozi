@@ -1,12 +1,10 @@
 use crate::{PlyFailure, PlyFailureCode};
 use baozi_import::authoring::{
-    AnimationAuthoringBatch, AppearanceAuthoringBatch, AttributeDomain, AttributeSemantic,
-    AuthoredTransform, AuthoringRange, CustomAttributeSemantic, DeformationAuthoringBatch,
-    ExtensionValueRef, GeometryAttributeAuthoring, GeometryAuthoringBatch,
-    GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
-    GeometryTopologyAuthoring, LogicalMeshLocalId, MetadataAuthoringBatch, MetadataAuthoringEntry,
-    NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence,
-    ProfileAuthoringBatch, ProfileOwner, SceneAuthoringBatch, SceneSpace, SpatialAuthoringBatch,
+    AttributeDomain, AttributeSemantic, AuthoredTransform, AuthoringRange, CustomAttributeSemantic,
+    ExtensionValueRef, GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring,
+    GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
+    LogicalMeshLocalId, MetadataAuthoringBatch, MetadataAuthoringEntry, NamespacedName,
+    NodeAuthoringNode, NodeLocalId, Presence, ProfileOwner, SceneAuthoringBatch,
 };
 use baozi_import::{
     DiagnosticByteRange, DiagnosticCode, ImportWorkClass, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS,
@@ -1797,25 +1795,16 @@ fn scene_from_parsed<'session>(
         (ImportWorkClass::GraphEdges, 1),
         (ImportWorkClass::GraphDepth, 2),
     ])?;
-    let geometry = GeometryAuthoringBatch::new(
-        &logical_meshes,
-        &primitives,
-        attributes.as_mut_slice(),
-        &mesh_instances,
-    );
-    let node_batch = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
-    let profile = ProfileAuthoringBatch::empty()
-        .with_metadata(MetadataAuthoringBatch::new(metadata_entries.as_slice()));
-    let scene_space = SceneSpace::UNKNOWN;
-    ctx.submit_complete(SceneAuthoringBatch::new(
-        SpatialAuthoringBatch::new(&scene_space, &[], &[]),
-        node_batch,
-        AppearanceAuthoringBatch::empty(),
-        geometry,
-        DeformationAuthoringBatch::empty(),
-        AnimationAuthoringBatch::empty(),
-        profile,
-    ))
+    ctx.submit(
+        SceneAuthoringBatch::from_nodes(Presence::Present(&roots), &nodes)
+            .with_geometry(
+                &logical_meshes,
+                &primitives,
+                attributes.as_mut_slice(),
+                &mesh_instances,
+            )
+            .with_metadata(MetadataAuthoringBatch::new(metadata_entries.as_slice())),
+    )
 }
 
 trait RowReader {

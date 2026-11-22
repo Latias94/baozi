@@ -314,7 +314,7 @@ impl Format for MetadataImporter {
             ),
         ]);
         let space = SceneSpace::UNKNOWN;
-        context.submit_complete(SceneAuthoringBatch::new(
+        context.submit(SceneAuthoringBatch::new(
             SpatialAuthoringBatch::new(&space, &[], &[]),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
             AppearanceAuthoringBatch::empty(),

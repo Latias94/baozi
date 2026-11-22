@@ -176,7 +176,7 @@ impl Format for SourceFixture {
                 ExtensionValueRef::String("canonical tangent annotation"),
             ),
         ];
-        scope.submit_complete(SceneAuthoringBatch::new(
+        scope.submit(SceneAuthoringBatch::new(
             SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &[], &[]),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
             AppearanceAuthoringBatch::empty(),

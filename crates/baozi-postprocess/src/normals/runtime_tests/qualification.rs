@@ -641,7 +641,7 @@ impl baozi_import::Format for SparseTriangle {
         use baozi_import::authoring::{
             AttributeSemantic, AuthoringRange, GeometryAttributeAuthoring,
             GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-            Presence, StaticSceneBuilder,
+            Presence, SceneAuthoringBatch,
         };
         let mut positions = [GeometryAttributeAuthoring::sparse_f32(
             AttributeSemantic::Position,
@@ -660,7 +660,7 @@ impl baozi_import::Format for SparseTriangle {
         )];
         let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
         context.submit(
-            StaticSceneBuilder::new(Presence::Present(&[]), &[])
+            SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[])
                 .with_scene_space(&baozi_core::SceneSpace::STANDARD_TARGET)
                 .with_geometry(&meshes, &primitives, &mut positions, &[]),
         )

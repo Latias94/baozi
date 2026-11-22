@@ -1,5 +1,5 @@
 use super::*;
-use crate::authoring::{Presence, StaticSceneBuilder};
+use crate::authoring::{Presence, SceneAuthoringBatch};
 use crate::ledger::{ImportTerminalCause, ImportTerminalFailureClass};
 use crate::store::{
     ImportParserOutcome, ImportStoreHostError, ImportStoreTerminalOutcome, finish_scene,
@@ -132,9 +132,8 @@ fn provisional_observations_keep_paths_and_tables_through_terminal_completion() 
         spelling_backing,
         unavailable_backing,
     ) = staged;
-    let input = StaticSceneBuilder::new(Presence::Present(&[]), &[]);
-    let construction =
-        SceneConstruction::try_new(input.into_batch(), scene_validation_limits(&limits)).unwrap();
+    let input = SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]);
+    let construction = SceneConstruction::try_new(input, scene_validation_limits(&limits)).unwrap();
     owner.submit_scene(construction).unwrap();
     assert!(matches!(
         finish_scene(owner.into_finish(ImportParserOutcome::Accepted)).unwrap(),

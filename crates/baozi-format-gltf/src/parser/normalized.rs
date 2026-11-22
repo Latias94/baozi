@@ -706,7 +706,7 @@ pub(super) fn submit<'session>(
     )
     .with_source_origins(selected_sources.origins());
     let animations = animation_storage.authoring_tables(context)?;
-    context.submit_complete(SceneAuthoringBatch::new(
+    context.submit(SceneAuthoringBatch::new(
         spatial,
         node_batch,
         appearance,

@@ -7,7 +7,7 @@ use baozi_core::{
 };
 use baozi_import::authoring::{
     AttributeSemantic, AuthoringRange, GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring,
-    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, Presence, StaticSceneBuilder,
+    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, Presence, SceneAuthoringBatch,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -187,7 +187,7 @@ impl Format for Model {
         }
         let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
         context.submit(
-            StaticSceneBuilder::new(Presence::Present(&[]), &[])
+            SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[])
                 .with_scene_space(&SceneSpace::STANDARD_TARGET)
                 .with_geometry(&meshes, &primitives, &mut attributes, &[]),
         )

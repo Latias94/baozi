@@ -10,8 +10,8 @@ option and nested material/texture dependencies, then submits borrowed authoring
 same host that produces owned Scenes for built-ins. The [scene consumer](../../tools/consumers/scene)
 exercises this crate against both local dependencies and extracted package archives.
 
-A format implements `Format`, reads through `ParseContext`, and submits `StaticSceneBuilder` or
-`SceneAuthoringBatch`. Start with the data your source actually contains; omitted domains receive
+A format implements `Format`, reads through `ParseContext`, and submits a `SceneAuthoringBatch`.
+Start with the data your source actually contains. Omitted domains receive
 their final defaults from Core. Scratch vectors collect parse results without exposing a ledger,
 raw storage authority, validation proof or publication token to the format. Keep normal generation,
 triangulation and application buffer layout as explicit consumer operations.
@@ -129,8 +129,7 @@ the public parser interface.
 - Continue after optional dependency unavailability only through the resolver's explicit non-abort
   outcome, after it records bounded diagnostic/loss evidence under descriptor and caller policy.
 - Stage owned authoring payloads and borrowed descriptor tables, then call `ParseContext::submit`
-  with a `StaticSceneBuilder`, or `submit_complete` with a `SceneAuthoringBatch`. Both use one
-  completion path. The host supplies default deformation input and resolves
+  with a `SceneAuthoringBatch`. The host supplies default deformation input and resolves
   automatically registered resources. Supply metadata, animation and optional
   direct declaration origins when present.
   Reuse `selected_format_id()` for declarations belonging to this registered parser. Source-only
@@ -160,7 +159,7 @@ the public parser interface.
   `ParseContext` or charge removed staging copies. Use `Infallible` for prevalidated byte views,
   or a `Copy + FormatFailureEvidenceProducer` error to preserve format-specific details through
   the existing bounded error capture. Slice inputs remain appropriate when parsing actually
-  collects rows, as in PLY. `StaticSceneBuilder::new` supports empty and slice-only submissions
+  collects rows, as in PLY. `SceneAuthoringBatch::from_nodes` supports empty and slice-only submissions
   without a type annotation; `with_geometry` infers a numerical source's error type.
 - When multiple descriptors intentionally use the same final numeric values, author the first
   normally and use `GeometryAttributeAuthoring::shared` with its `GeometryAttributeLocalId`

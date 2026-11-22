@@ -19,9 +19,8 @@ use baozi_import::authoring::{
     MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
     Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner, SamplerAuthoring,
     SamplerLocalId, SamplerState, SceneAuthoringBatch, SceneSpace, ShadingModel, SkinAuthoring,
-    SkinMatrixSpaces, SpatialAuthoringBatch, StaticSceneBuilder, TextureAuthoring,
-    TextureBlendOperation, TextureChannelSwizzle, TextureLocalId, TextureRole, TextureStrength,
-    TextureTransform,
+    SkinMatrixSpaces, SpatialAuthoringBatch, TextureAuthoring, TextureBlendOperation,
+    TextureChannelSwizzle, TextureLocalId, TextureRole, TextureStrength, TextureTransform,
 };
 use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DetectionOutcome, DetectionResult,
@@ -193,7 +192,7 @@ fn submit_numerical_source(scope: &mut ParseContext<'_, '_>, input: Input) -> Pa
         LogicalMeshLocalId::new(0),
     )];
     scope.submit(
-        StaticSceneBuilder::new(Presence::Present(&roots), &nodes).with_geometry(
+        SceneAuthoringBatch::from_nodes(Presence::Present(&roots), &nodes).with_geometry(
             &meshes,
             &primitives,
             &mut attributes[..attribute_count as usize],
@@ -491,7 +490,7 @@ fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResul
     if matches!(input, Input::InvalidSceneSpace) {
         scene_space.unit_scale_to_meters = Some(0.0);
     }
-    scope.submit_complete(SceneAuthoringBatch::new(
+    scope.submit(SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&scene_space, &[], &[]),
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         appearance,

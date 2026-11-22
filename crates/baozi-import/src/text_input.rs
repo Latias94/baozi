@@ -1685,7 +1685,7 @@ fn usize_to_u64(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authoring::{Presence, StaticSceneBuilder};
+    use crate::authoring::{Presence, SceneAuthoringBatch};
     use crate::{
         CapabilityStatus, ConformancePolicy, DetectionOutcome, DetectionResult, DetectionScope,
         Format, FormatCapability, FormatDescriptor, FormatEncoding, ImportCause,
@@ -1797,7 +1797,7 @@ mod tests {
             context: &mut ParseContext<'_, '_>,
         ) -> ParseResult<()> {
             (self.parse)(context)?;
-            context.submit(StaticSceneBuilder::new(Presence::Present(&[]), &[]))
+            context.submit(SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]))
         }
     }
 

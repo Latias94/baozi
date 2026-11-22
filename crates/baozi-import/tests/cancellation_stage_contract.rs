@@ -2,7 +2,7 @@ mod support;
 
 use baozi_core::{Color, FormatId, LightDefinition, LightKind, LocalAxes};
 use baozi_import::authoring::{
-    AuthoredTransform, LightLocalId, NodeAuthoringNode, NodeLocalId, Presence, StaticSceneBuilder,
+    AuthoredTransform, LightLocalId, NodeAuthoringNode, NodeLocalId, Presence, SceneAuthoringBatch,
 };
 use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DependencyRequirement, DependencyRoleId,
@@ -225,7 +225,7 @@ impl Format for DeepSceneImporter {
         );
         let nodes = vec![node; VALIDATION_NODE_COUNT];
         context.submit(
-            StaticSceneBuilder::new(Presence::Present(&roots), &nodes)
+            SceneAuthoringBatch::from_nodes(Presence::Present(&roots), &nodes)
                 .with_spatial_definitions(&[], &lights),
         )
     }

@@ -899,7 +899,7 @@ mod reader_adoption_tests {
     use baozi_import::authoring::{
         AttributeSemantic, AuthoringRange, GeometryAttributeAuthoring,
         GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-        Presence, StaticSceneBuilder,
+        Presence, SceneAuthoringBatch,
     };
     use baozi_import::{
         CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -1017,7 +1017,7 @@ mod reader_adoption_tests {
             )];
             let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
             scope.submit(
-                StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
+                SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]).with_geometry(
                     &meshes,
                     &primitives,
                     &mut attributes,
@@ -1226,7 +1226,7 @@ mod reader_adoption_tests {
         )];
         let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
         scope.submit(
-            StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
+            SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]).with_geometry(
                 &meshes,
                 &primitives,
                 &mut attributes,

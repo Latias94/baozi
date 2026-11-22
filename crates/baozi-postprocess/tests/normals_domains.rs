@@ -3,7 +3,7 @@ mod common;
 use baozi_core::{AttributeData, AttributeDomain, AttributeSemanticRef, FormatId};
 use baozi_import::authoring::{
     AttributeSemantic, AuthoringRange, GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring,
-    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, Presence, StaticSceneBuilder,
+    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, Presence, SceneAuthoringBatch,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -442,7 +442,7 @@ impl Format for DomainImporter {
         )];
         let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
         context.submit(
-            StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
+            SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]).with_geometry(
                 &meshes,
                 &primitives,
                 &mut attributes,

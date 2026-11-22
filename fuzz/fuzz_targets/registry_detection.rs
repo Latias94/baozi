@@ -249,7 +249,7 @@ impl Format for SyntheticImporter {
         let nodes = [];
         let scene_space = SceneSpace::UNKNOWN;
 
-        scope.submit_complete(SceneAuthoringBatch::new(
+        scope.submit(SceneAuthoringBatch::new(
             SpatialAuthoringBatch::new(&scene_space, &[], &[]),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
             AppearanceAuthoringBatch::empty(),

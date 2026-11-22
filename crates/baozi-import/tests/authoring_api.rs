@@ -19,13 +19,13 @@ fn custom_importers_receive_one_authority_free_authoring_surface() {
     );
 
     fn accepts_input(_: SceneAuthoringBatch<'_, '_, '_>) {}
-    fn submit_complete(
+    fn submit(
         context: &mut ParseContext<'_, '_>,
         input: SceneAuthoringBatch<'_, '_, '_>,
     ) -> ParseResult<()> {
-        context.submit_complete(input)
+        context.submit(input)
     }
 
     accepts_input(input);
-    let _ = submit_complete;
+    let _ = submit;
 }

@@ -373,7 +373,7 @@ mod color_domains {
         AttributeSemantic, AuthoredTransform, AuthoringRange, GeometryAttributeAuthoring,
         GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
         GeometryTopologyAuthoring, LogicalMeshLocalId, NodeAuthoringNode, NodeLocalId, Presence,
-        SceneSpace, StaticSceneBuilder, TangentBasisConvention, TangentConventions,
+        SceneAuthoringBatch, SceneSpace, TangentBasisConvention, TangentConventions,
         TangentHandednessEncoding,
     };
     use baozi_import::{
@@ -519,7 +519,7 @@ mod color_domains {
                 LogicalMeshLocalId::new(0),
             )];
             scope.submit(
-                StaticSceneBuilder::new(Presence::Present(&roots), &nodes)
+                SceneAuthoringBatch::from_nodes(Presence::Present(&roots), &nodes)
                     .with_scene_space(&SceneSpace::STANDARD_TARGET)
                     .with_geometry(&meshes, &primitives, &mut attributes, &instances),
             )

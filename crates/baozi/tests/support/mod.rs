@@ -20,7 +20,7 @@ pub(crate) fn submit_minimal_scene(scope: &mut ParseContext<'_, '_>) -> ParseRes
     let nodes = [];
     let scene_space = SceneSpace::UNKNOWN;
 
-    scope.submit_complete(SceneAuthoringBatch::new(
+    scope.submit(SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&scene_space, &[], &[]),
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         AppearanceAuthoringBatch::empty(),
@@ -50,7 +50,7 @@ pub(crate) fn submit_invalid_parent_scene(scope: &mut ParseContext<'_, '_>) -> P
     ];
     let scene_space = SceneSpace::UNKNOWN;
 
-    scope.submit_complete(SceneAuthoringBatch::new(
+    scope.submit(SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&scene_space, &[], &[]),
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         AppearanceAuthoringBatch::empty(),
@@ -97,7 +97,7 @@ pub(crate) fn submit_point_geometry_scene(scope: &mut ParseContext<'_, '_>) -> P
     )];
     let scene_space = SceneSpace::UNKNOWN;
 
-    scope.submit_complete(SceneAuthoringBatch::new(
+    scope.submit(SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&scene_space, &[], &[]),
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         AppearanceAuthoringBatch::empty(),

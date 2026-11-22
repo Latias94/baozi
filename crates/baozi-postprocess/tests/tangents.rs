@@ -17,8 +17,8 @@ use baozi_import::authoring::{
     PrimitiveMorphTargetAuthoring, ProfileAuthoringBatch, ProfileOwner, ResourceIdentity,
     ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace, SessionOpaqueReason,
     SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
-    SourceOriginAuthoring, SpatialAuthoringBatch, StaticSceneBuilder, TangentBasisConvention,
-    TangentConventions, TangentHandednessEncoding,
+    SourceOriginAuthoring, SpatialAuthoringBatch, TangentBasisConvention, TangentConventions,
+    TangentHandednessEncoding,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -1012,7 +1012,7 @@ impl Format for FieldImporter {
         let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
         let Fixture::Morph { semantic, .. } = self.0 else {
             return context.submit(
-                StaticSceneBuilder::new(Presence::Present(&[]), &[])
+                SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[])
                     .with_scene_space(&SceneSpace::STANDARD_TARGET)
                     .with_geometry(&meshes, &primitives, &mut attributes, &[]),
             );
@@ -1069,7 +1069,7 @@ impl Format for FieldImporter {
             ProfileOwner::Scene,
             SourceIdentityLocalId::new(0),
         )];
-        context.submit_complete(SceneAuthoringBatch::new(
+        context.submit(SceneAuthoringBatch::new(
             SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &[], &[]),
             NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
             AppearanceAuthoringBatch::empty(),

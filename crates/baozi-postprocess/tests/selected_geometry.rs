@@ -9,7 +9,7 @@ use baozi_import::authoring::{
     AttributeSemantic, AuthoringRange, ExtensionValueRef, GeometryAttributeAuthoring,
     GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
     MetadataAuthoringBatch, MetadataAuthoringEntry, NamespacedName, Presence,
-    ProfileAuthoringBatch, ProfileOwner, StaticSceneBuilder,
+    ProfileAuthoringBatch, ProfileOwner, SceneAuthoringBatch,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -130,7 +130,7 @@ fn submit_smoothing<Scalar: 'static>(
         primitives.len() as u32,
     ))];
     context.submit(
-        StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
+        SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]).with_geometry(
             &meshes,
             &primitives,
             &mut fields,
@@ -410,7 +410,7 @@ impl Format for Importer {
             }
         }
         context.submit(
-            StaticSceneBuilder::new(Presence::Present(&[]), &[])
+            SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[])
                 .with_scene_space(&space)
                 .with_geometry(&meshes, &primitives, &mut attributes, &[])
                 .with_profile(ProfileAuthoringBatch::new(

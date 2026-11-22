@@ -21,8 +21,8 @@ use baozi_import::authoring::{
     SamplerAuthoring, SamplerLocalId, SamplerState, SceneAuthoringBatch, SceneSpace,
     SessionOpaqueReason, ShadingModel, SourceIdentityAuthoring, SourceIdentityLocalId,
     SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch,
-    StaticSceneBuilder, TextureAuthoring, TextureBlendOperation, TextureChannelSwizzle,
-    TextureLocalId, TextureRole, TextureStrength, TextureTransform,
+    TextureAuthoring, TextureBlendOperation, TextureChannelSwizzle, TextureLocalId, TextureRole,
+    TextureStrength, TextureTransform,
 };
 use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DetectionOutcome, DetectionResult,
@@ -120,8 +120,11 @@ impl Format for CustomImporter {
                 )
             });
             return scope.submit(
-                StaticSceneBuilder::new(Presence::Present(&roots[..count]), &nodes[..count])
-                    .with_spatial_definitions(&[], &lights[..count]),
+                SceneAuthoringBatch::from_nodes(
+                    Presence::Present(&roots[..count]),
+                    &nodes[..count],
+                )
+                .with_spatial_definitions(&[], &lights[..count]),
             );
         }
         if matches!(self.input, Input::EmptyPresent | Input::EmptyAbsent) {
@@ -130,7 +133,7 @@ impl Format for CustomImporter {
             } else {
                 Presence::Absent
             };
-            return scope.submit(StaticSceneBuilder::new(roots, &[]));
+            return scope.submit(SceneAuthoringBatch::from_nodes(roots, &[]));
         }
 
         if matches!(self.input, Input::InvalidSourceOrigin) {
@@ -143,7 +146,7 @@ impl Format for CustomImporter {
                 Presence::Absent,
             )];
             return scope.submit(
-                StaticSceneBuilder::new(Presence::Present(&[]), &[])
+                SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[])
                     .with_appearance(&images, &[], &[], &[], &[])
                     .with_profile(ProfileAuthoringBatch::empty().with_source_origins(&origins)),
             );
@@ -186,7 +189,7 @@ impl Format for CustomImporter {
                 Presence::Absent,
             )];
             return scope.submit(
-                StaticSceneBuilder::new(Presence::Present(&[]), &[])
+                SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[])
                     .with_appearance(&images, &[], &[], &[], &[])
                     .with_profile(profile),
             );
@@ -288,7 +291,7 @@ impl Format for CustomImporter {
         let instances = &instances[..row_count];
 
         if matches!(self.input, Input::BulkDefault) {
-            return scope.submit_complete(SceneAuthoringBatch::new(
+            return scope.submit(SceneAuthoringBatch::new(
                 SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
                 NodeAuthoringBatch::new(roots, nodes),
                 AppearanceAuthoringBatch::empty(),
@@ -300,7 +303,7 @@ impl Format for CustomImporter {
         }
 
         // The submission helper aligns empty deformation rows without inventing source origins.
-        let mut builder = StaticSceneBuilder::new(roots, nodes)
+        let mut builder = SceneAuthoringBatch::from_nodes(roots, nodes)
             .with_geometry(meshes, primitives, attributes, instances);
         if matches!(self.input, Input::Metadata) {
             let key = baozi_core::NamespacedName::new("fixture:temperature").unwrap();

@@ -1,6 +1,7 @@
 use std::convert::Infallible;
 
 use crate::entity::AuthoredTransform;
+use crate::scene_space::SceneSpace;
 
 pub(in crate::canonical_scene::store) mod animation;
 pub(in crate::canonical_scene::store) mod appearance;
@@ -198,7 +199,11 @@ impl<'a> ProfileAuthoringBatch<'a> {
 /// publication cannot observe a node graph without its spatial foundation or
 /// the appearance, geometry, deformation, and animation domains that qualify
 /// the same Scene, or without its source identities and metadata.
+/// Start with [`Self::from_nodes`] for a static source and add its present domains,
+/// or use [`Self::new`] for complete domain tables. The batch borrows its input
+/// through submission. Omitted spatial declarations remain unknown.
 #[derive(Debug)]
+#[must_use = "submit the Scene authoring batch through ParseContext::submit"]
 pub struct SceneAuthoringBatch<'common, 'geometry, 'source, E = Infallible> {
     spatial: spatial::SpatialAuthoringBatch<'common>,
     nodes: NodeAuthoringBatch<'common>,
@@ -209,7 +214,105 @@ pub struct SceneAuthoringBatch<'common, 'geometry, 'source, E = Infallible> {
     profile: ProfileAuthoringBatch<'common>,
 }
 
+impl<'common, 'geometry, 'source> SceneAuthoringBatch<'common, 'geometry, 'source> {
+    /// Starts from the actual root declaration and nodes with the other domains empty.
+    pub const fn from_nodes(
+        roots: Presence<&'common [NodeLocalId]>,
+        nodes: &'common [NodeAuthoringNode<'common>],
+    ) -> Self {
+        Self::new(
+            spatial::SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+            NodeAuthoringBatch::new(roots, nodes),
+            appearance::AppearanceAuthoringBatch::empty(),
+            geometry::GeometryAuthoringBatch::empty(),
+            deformation::DeformationAuthoringBatch::empty(),
+            animation::AnimationAuthoringBatch::empty(),
+            ProfileAuthoringBatch::empty(),
+        )
+    }
+}
+
 impl<'common, 'geometry, 'source, E> SceneAuthoringBatch<'common, 'geometry, 'source, E> {
+    /// Uses explicit source space declarations without transforming any data.
+    pub const fn with_scene_space(mut self, scene_space: &'common SceneSpace) -> Self {
+        self.spatial = spatial::SpatialAuthoringBatch::new(
+            scene_space,
+            self.spatial.cameras(),
+            self.spatial.lights(),
+        );
+        self
+    }
+
+    /// Borrows complete camera and light definitions. Their placement belongs to the nodes.
+    pub const fn with_spatial_definitions(
+        mut self,
+        cameras: &'common [crate::CameraProjection],
+        lights: &'common [crate::LightDefinition],
+    ) -> Self {
+        self.spatial =
+            spatial::SpatialAuthoringBatch::new(self.spatial.scene_space(), cameras, lights);
+        self
+    }
+
+    /// Borrows geometry in authoring order and exclusively lends the attribute rows.
+    /// The source readers determine the batch's numerical source error type.
+    pub const fn with_geometry<S>(
+        self,
+        logical_meshes: &'geometry [geometry::GeometryLogicalMeshAuthoring<'source>],
+        primitives: &'geometry [geometry::GeometryPrimitiveAuthoring<'source, S>],
+        attributes: &'geometry mut [geometry::GeometryAttributeAuthoring<'source, S>],
+        mesh_instances: &'geometry [geometry::GeometryMeshInstanceAuthoring],
+    ) -> SceneAuthoringBatch<'common, 'geometry, 'source, S> {
+        SceneAuthoringBatch::new(
+            self.spatial,
+            self.nodes,
+            self.appearance,
+            geometry::GeometryAuthoringBatch::new(
+                logical_meshes,
+                primitives,
+                attributes,
+                mesh_instances,
+            ),
+            self.deformation,
+            self.animations,
+            self.profile,
+        )
+    }
+
+    /// Borrows appearance and keeps session-resource references for submission.
+    pub const fn with_appearance(
+        mut self,
+        images: &'common [appearance::ImageAuthoring<'common>],
+        samplers: &'common [appearance::SamplerAuthoring],
+        textures: &'common [appearance::TextureAuthoring],
+        bindings: &'common [appearance::MaterialBindingAuthoring<'common>],
+        materials: &'common [appearance::MaterialAuthoring<'common>],
+    ) -> Self {
+        self.appearance = appearance::AppearanceAuthoringBatch::new(
+            images, samplers, textures, bindings, materials,
+        );
+        self
+    }
+
+    /// Adds metadata while preserving the supplied source identities and origins.
+    pub const fn with_metadata(
+        mut self,
+        metadata: metadata::MetadataAuthoringBatch<'common>,
+    ) -> Self {
+        self.profile = self.profile.with_metadata(metadata);
+        self
+    }
+
+    /// Borrows animation channels and their source data.
+    pub const fn with_animations(
+        mut self,
+        animations: animation::AnimationAuthoringBatch<'common>,
+    ) -> Self {
+        self.animations = animations;
+        self
+    }
+
+    /// Borrows deformation input. Empty tables request the corresponding geometry-aligned defaults.
     pub const fn with_deformation(
         mut self,
         deformation: deformation::DeformationAuthoringBatch<'common>,
@@ -218,6 +321,7 @@ impl<'common, 'geometry, 'source, E> SceneAuthoringBatch<'common, 'geometry, 'so
         self
     }
 
+    /// Supplies observed resources, direct source identities and origins, and metadata.
     pub const fn with_profile(mut self, profile: ProfileAuthoringBatch<'common>) -> Self {
         self.profile = profile;
         self

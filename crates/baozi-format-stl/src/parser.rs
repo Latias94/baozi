@@ -6,8 +6,8 @@ use baozi_import::authoring::{
     GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, LogicalMeshLocalId, MaterialAuthoring,
     MaterialFactors, MaterialLocalId, MetadataAuthoringBatch, NodeAuthoringNode, NodeLocalId,
     PbrMetallicRoughnessFactors, Presence, ProfileAuthoringBatch, ProfileOwner,
-    ResourceIdentityLocalId, ShadingModel, SourceIdentityAuthoring, SourceIdentityLocalId,
-    SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring, StaticSceneBuilder,
+    ResourceIdentityLocalId, SceneAuthoringBatch, ShadingModel, SourceIdentityAuthoring,
+    SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring,
 };
 use baozi_import::{
     ImportWorkClass, MeteredString, MeteredVec, ParseContext, ParseFailure, ParseResult,
@@ -227,7 +227,7 @@ fn scene_from_one_mesh<'input>(
     let profile =
         ProfileAuthoringBatch::new(&[], &source_identities, MetadataAuthoringBatch::empty())
             .with_source_origins(&source_origins);
-    let builder = StaticSceneBuilder::new(Presence::Present(&roots), &nodes)
+    let builder = SceneAuthoringBatch::from_nodes(Presence::Present(&roots), &nodes)
         .with_appearance(&[], &[], &[], &[], &materials)
         .with_profile(profile);
     match mesh.colors {
@@ -381,7 +381,7 @@ fn scene_from_parsed_meshes<'session>(
     .with_source_origins(source_origins.as_slice());
 
     context.submit(
-        StaticSceneBuilder::new(Presence::Present(roots.as_slice()), nodes.as_slice())
+        SceneAuthoringBatch::from_nodes(Presence::Present(roots.as_slice()), nodes.as_slice())
             .with_geometry(
                 logical_meshes.as_slice(),
                 primitives.as_slice(),

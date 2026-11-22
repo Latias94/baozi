@@ -137,9 +137,12 @@ impl Format for WorldBoundsFixture {
             ..SceneSpace::STANDARD_TARGET
         };
         scope.submit(
-            baozi_import::authoring::StaticSceneBuilder::new(Presence::Present(&roots), &nodes)
-                .with_scene_space(&space)
-                .with_geometry(&meshes, &primitives, &mut attributes, &instances),
+            baozi_import::authoring::SceneAuthoringBatch::from_nodes(
+                Presence::Present(&roots),
+                &nodes,
+            )
+            .with_scene_space(&space)
+            .with_geometry(&meshes, &primitives, &mut attributes, &instances),
         )
     }
 }

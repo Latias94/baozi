@@ -209,7 +209,7 @@ fn copy_identity<'session>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authoring::{Presence, StaticSceneBuilder};
+    use crate::authoring::{Presence, SceneAuthoringBatch};
     use crate::ledger::ImportOperationControl;
     use crate::store::try_import_store_plan;
 
@@ -273,7 +273,7 @@ mod tests {
                 assert!(context.poll().is_err());
                 assert!(
                     context
-                        .submit(StaticSceneBuilder::new(Presence::Present(&[]), &[]))
+                        .submit(SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]))
                         .is_err()
                 );
             });

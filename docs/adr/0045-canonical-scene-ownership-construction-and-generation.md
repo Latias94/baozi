@@ -177,9 +177,9 @@ reversible swaps install those fields and restore their original owners on rejec
 ### Submission and Pending Owner Separation
 
 The public parser contract is `Format::parse(...) -> ParseResult<()>`. The outer
-`ParseContext::submit(StaticSceneBuilder)` and `submit_complete(SceneAuthoringBatch)` also
-return `ParseResult<()>`; they install the session's private pending owner rather than returning a
-descriptor. There is no public `SceneDraft` or parser-held candidate to return, clone, or pair later.
+`ParseContext::submit(SceneAuthoringBatch)` also returns `ParseResult<()>` and installs the session's
+private pending owner. The same batch can start from only the root declaration and nodes or from
+complete domain tables. There is no public `SceneDraft` or parser-held candidate to return, clone, or pair later.
 Parser service loans end before synchronous construction borrows the same original operation.
 Parser-local storage may remain alive to supply borrowed authoring input and is released before
 direct completion.

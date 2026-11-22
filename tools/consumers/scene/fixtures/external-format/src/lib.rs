@@ -20,7 +20,7 @@ use baozi_import::authoring::{
     GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
     ImageAuthoring, ImageLocalId, LogicalMeshLocalId, MaterialAuthoring, MaterialBindingAuthoring,
     MaterialFactors, MaterialLocalId, NodeAuthoringNode, NodeLocalId, Presence,
-    ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId, ShadingModel, StaticSceneBuilder,
+    ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId, ShadingModel, SceneAuthoringBatch,
     TextureAuthoring, TextureBlendOperation, TextureChannelSwizzle, TextureLocalId, TextureRole,
     TextureStrength, TextureTransform,
 };
@@ -487,7 +487,7 @@ fn parse(context: &mut ParseContext<'_, '_>, options: &ExternalOptions) -> Parse
     )
     .expect("fixed material semantics")];
     context.submit(
-        StaticSceneBuilder::new(Presence::Present(&roots), &nodes)
+        SceneAuthoringBatch::from_nodes(Presence::Present(&roots), &nodes)
             .with_geometry(&meshes, &primitives, &mut attributes, &instances)
             .with_appearance(
                 appearance.images.as_slice(),

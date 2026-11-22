@@ -23,7 +23,6 @@ use baozi_import::authoring::{
     ProfileAuthoringBatch, ProfileOwner, ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace,
     SkinAuthoring, SkinLocalId, SkinMatrixSpaces, SourceIdentityAuthoring, SourceIdentityLocalId,
     SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch,
-    StaticSceneBuilder,
 };
 use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DetectionOutcome, DetectionResult,
@@ -154,7 +153,7 @@ impl Format for IndependentFormat {
         });
         if matches!(self.0, Input::StaticOmitted) {
             return scope.submit(
-                StaticSceneBuilder::new(Presence::Present(&roots), &nodes).with_geometry(
+                SceneAuthoringBatch::from_nodes(Presence::Present(&roots), &nodes).with_geometry(
                     &meshes,
                     &primitives,
                     &mut attributes,
@@ -349,7 +348,7 @@ impl Format for IndependentFormat {
         } else {
             ProfileAuthoringBatch::empty()
         };
-        scope.submit_complete(SceneAuthoringBatch::new(
+        scope.submit(SceneAuthoringBatch::new(
             SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
             AppearanceAuthoringBatch::empty(),

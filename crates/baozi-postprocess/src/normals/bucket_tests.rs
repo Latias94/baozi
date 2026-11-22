@@ -769,7 +769,7 @@ impl baozi_import::Format for DirectGeometry {
         use baozi_import::authoring::{
             AttributeSemantic, AuthoringRange, GeometryAttributeAuthoring,
             GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-            Presence, StaticSceneBuilder,
+            Presence, SceneAuthoringBatch,
         };
         let semantic = AttributeSemantic::Position;
         let domain = AttributeDomain::Vertex;
@@ -820,7 +820,7 @@ impl baozi_import::Format for DirectGeometry {
         )];
         let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
         context.submit(
-            StaticSceneBuilder::new(Presence::Present(&[]), &[])
+            SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[])
                 .with_scene_space(&baozi_core::SceneSpace::STANDARD_TARGET)
                 .with_geometry(&meshes, &primitives, &mut positions, &[]),
         )

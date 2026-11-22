@@ -193,7 +193,7 @@ sequenceDiagram
     Session->>Parser: parse typed Options with exclusive ParseContext
     Parser->>Parse: source, typed writers, dependency and bounded checkpoints
     Parse-->>Parser: session-owned values and source snapshots
-    Parser->>Parse: submit or submit_complete
+    Parser->>Parse: submit
     Parse->>Parse: complete absent authoring domains
     Parse->>Core: one complete SceneConstruction
     Core-->>Session: retain private validated candidate or failure
@@ -233,9 +233,9 @@ enter the terminal result.
 
 ### Candidate Submission and Scene Activation
 
-`ParseContext::submit(StaticSceneBuilder)` and `submit_complete(SceneAuthoringBatch)` return
-`ParseResult<()>`. Both inputs pass through one authoring completion path before canonical
-construction. Missing deformation tables align with geometry; actual document/resource identities
+`ParseContext::submit(SceneAuthoringBatch)` returns `ParseResult<()>`.
+Authoring completion prepares the batch for canonical construction. Missing deformation tables align
+with geometry. Actual document and resource identities
 and direct source origins supply present source facts without an all-owner coverage or digest proof.
 Existing finer source locators and local IDs remain intact.
 Metadata, deformation and animation compose over the same data-only tables. Authoring allocations
@@ -245,7 +245,7 @@ for the final batch. No self-referential prepared object or second canonical mod
 The attribute-row table is lent exclusively; completed compatible F32 buffers can transfer their
 original ordinary storage owner at the final checked write. Ending the loan does not destroy
 unvisited owned fields. The producer releases those fields and remaining scratch before parser
-return and original-operation completion. The aggregate and builder are non-Copy; borrowed-only
+return and original-operation completion. The batch is non-Copy; borrowed-only
 reuse constructs a new exclusive request. Local completed resources shorten their common-domain
 borrow independently of the attribute-row and source lifetimes.
 

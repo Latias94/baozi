@@ -1,6 +1,6 @@
 use super::*;
 use crate::authoring::{
-    AuthoredTransform, NodeAuthoringNode, NodeLocalId, Presence, StaticSceneBuilder,
+    AuthoredTransform, NodeAuthoringNode, NodeLocalId, Presence, SceneAuthoringBatch,
 };
 use crate::{
     CapabilityStatus, CompiledOptions, DependencyRequirement, DependencyRoleId, DetectionOutcome,
@@ -105,7 +105,10 @@ impl Format for RetainedOutputImporter {
             Presence::Absent,
             Presence::Absent,
         )];
-        context.submit(StaticSceneBuilder::new(Presence::Present(&roots), &nodes))
+        context.submit(SceneAuthoringBatch::from_nodes(
+            Presence::Present(&roots),
+            &nodes,
+        ))
     }
 }
 
@@ -531,7 +534,10 @@ impl Format for ParserCompletion {
             Presence::Absent,
             Presence::Absent,
         )];
-        context.submit(StaticSceneBuilder::new(Presence::Present(&roots), &nodes))?;
+        context.submit(SceneAuthoringBatch::from_nodes(
+            Presence::Present(&roots),
+            &nodes,
+        ))?;
         match self {
             Self::FailureAfterSubmission => Err(failure.unwrap()),
             Self::PanicAfterSubmission => panic!("parser panic after a validated candidate"),

@@ -84,7 +84,7 @@ pub(super) fn submit(
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     context.submit(
-        StaticSceneBuilder::new(Presence::Present(&[]), &[]).with_geometry(
+        SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[]).with_geometry(
             &meshes,
             &primitives,
             &mut attributes,

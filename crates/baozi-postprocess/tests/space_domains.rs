@@ -7,9 +7,9 @@ use baozi_core::{
 use baozi_import::authoring::{
     AttributeSemantic, AuthoredTransform, AuthoringRange, CustomAttributeSemantic,
     GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring,
-    GeometryTopologyAuthoring, NodeAuthoringNode, NodeLocalId, Presence, Quat, SceneSpace,
-    StaticSceneBuilder, TangentBasisConvention, TangentConventions, TangentHandednessEncoding,
-    UvOrigin, Vec3,
+    GeometryTopologyAuthoring, NodeAuthoringNode, NodeLocalId, Presence, Quat, SceneAuthoringBatch,
+    SceneSpace, TangentBasisConvention, TangentConventions, TangentHandednessEncoding, UvOrigin,
+    Vec3,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -195,7 +195,7 @@ impl Format for DomainImporter {
             }
         };
         context.submit(
-            StaticSceneBuilder::new(Presence::Present(&[NodeLocalId::new(0)]), &nodes)
+            SceneAuthoringBatch::from_nodes(Presence::Present(&[NodeLocalId::new(0)]), &nodes)
                 .with_scene_space(&space)
                 .with_geometry(&meshes, &primitives, &mut attributes, &[]),
         )

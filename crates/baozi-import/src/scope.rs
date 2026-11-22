@@ -395,14 +395,6 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     /// storage before returning from the format; ending this loan does not release that backing.
     pub fn submit<E: Copy + FormatFailureEvidenceProducer>(
         &mut self,
-        input: crate::authoring::StaticSceneBuilder<'_, '_, '_, E>,
-    ) -> ParseResult<()> {
-        self.submit_complete(input.into_batch())
-    }
-
-    /// Submits complete domain tables with the same field ownership and cleanup as [`Self::submit`].
-    pub fn submit_complete<E: Copy + FormatFailureEvidenceProducer>(
-        &mut self,
         input: SceneAuthoringBatch<'_, '_, '_, E>,
     ) -> ParseResult<()> {
         preflight_terminal(self.terminal)?;

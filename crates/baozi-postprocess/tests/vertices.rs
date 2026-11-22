@@ -18,7 +18,6 @@ use baozi_import::authoring::{
     ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace, SessionOpaqueReason, SkinAuthoring,
     SkinLocalId, SkinMatrixSpaces, SourceIdentityAuthoring, SourceIdentityLocalId,
     SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch,
-    StaticSceneBuilder,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -242,7 +241,7 @@ fn submit_rich(context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
         LogicalMeshLocalId::new(0),
     )];
     context.submit(
-        StaticSceneBuilder::new(Presence::Present(&roots), &nodes)
+        SceneAuthoringBatch::from_nodes(Presence::Present(&roots), &nodes)
             .with_scene_space(&SceneSpace::STANDARD_TARGET)
             .with_geometry(&meshes, &primitives, &mut attributes, &instances),
     )
@@ -296,7 +295,7 @@ fn submit_simple(context: &mut ParseContext<'_, '_>, fixture: Fixture) -> ParseR
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     context.submit(
-        StaticSceneBuilder::new(Presence::Present(&[]), &[])
+        SceneAuthoringBatch::from_nodes(Presence::Present(&[]), &[])
             .with_scene_space(&SceneSpace::STANDARD_TARGET)
             .with_geometry(&meshes, &primitives, &mut attributes, &[]),
     )
@@ -518,7 +517,7 @@ fn submit_deformed(
         ProfileOwner::Scene,
         SourceIdentityLocalId::new(0),
     )];
-    context.submit_complete(SceneAuthoringBatch::new(
+    context.submit(SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &[], &[]),
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         AppearanceAuthoringBatch::empty(),

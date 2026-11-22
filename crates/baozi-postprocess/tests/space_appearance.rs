@@ -7,7 +7,7 @@ use baozi_import::authoring::{
     Handedness, ImageAuthoring, ImageLocalId, LegacyMaterialFactors, MaterialAuthoring,
     MaterialBindingAuthoring, MaterialFactors, NodeAuthoringNode, NodeLocalId,
     PbrMetallicRoughnessFactors, PbrSpecularGlossinessFactors, Presence, SamplerAuthoring,
-    SamplerLocalId, SamplerState, SceneSpace, ShadingModel, SheenFactors, StaticSceneBuilder,
+    SamplerLocalId, SamplerState, SceneAuthoringBatch, SceneSpace, ShadingModel, SheenFactors,
     TextureAuthoring, TextureBlendOperation, TextureChannelSwizzle, TextureLocalId, TextureRole,
     TextureSourceKey, TextureStrength, TextureTransform, ThicknessFactors, TransmissionFactors,
     Vec2, Vec3,
@@ -249,7 +249,7 @@ impl Format for AppearanceImporter {
             .unwrap(),
         ];
         context.submit(
-            StaticSceneBuilder::new(Presence::Present(&roots), &nodes)
+            SceneAuthoringBatch::from_nodes(Presence::Present(&roots), &nodes)
                 .with_appearance(&images, &samplers, &textures, &bindings, &materials)
                 .with_scene_space(&SceneSpace::STANDARD_TARGET),
         )

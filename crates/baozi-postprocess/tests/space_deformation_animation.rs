@@ -564,7 +564,7 @@ impl Format for DeformationAnimationImporter {
         space
             .validate_complete()
             .expect("fixture space must declare complete spatial and UV conventions");
-        context.submit_complete(SceneAuthoringBatch::new(
+        context.submit(SceneAuthoringBatch::new(
             SpatialAuthoringBatch::new(&space, &[], &[]),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
             AppearanceAuthoringBatch::empty(),
