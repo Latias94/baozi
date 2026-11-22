@@ -287,6 +287,11 @@ its own scale. Primitives are connected by actual shared keys. The scale covers 
 logical Position domain of each member, including its used sparse default. Contributions to
 one smoothing bucket therefore have the same area units.
 
+When selected participants have disjoint source vertex ranges, preparation runs
+their local generators without building shared corner keys. The range scan costs
+at most the corner count in vertex reads and uses bounded work actions. Potentially
+overlapping ranges still use exact source vertex and smoothing-group matching.
+
 The source-bound selection stores its first actual replacement inline. A second replacement
 admits the heap table against the original operation's scratch budget. Backing owned by a
 generated field or a topology projection has its own admission. The selection binds its

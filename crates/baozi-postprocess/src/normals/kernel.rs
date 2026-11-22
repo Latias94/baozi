@@ -39,6 +39,7 @@ pub(crate) enum Action {
         sparse: bool,
         wide: bool,
     },
+    SharedVertexBounds,
     SharedFaceKey,
     SharedCornerScan,
     SharedComponentScan {
@@ -89,6 +90,7 @@ impl Action {
             | Self::FaceEvaluate { .. }
             | Self::DirectFaceAccumulate { .. }
             | Self::SharedFaceEvaluate { .. }
+            | Self::SharedVertexBounds
             | Self::SharedFaceKey
             | Self::SharedCornerScan
             | Self::SharedComponentScan { .. }
@@ -137,6 +139,7 @@ impl Action {
                 .element_cost()
                     + 16
             }
+            Self::SharedVertexBounds => 4,
             Self::SharedFaceKey | Self::SharedCornerScan => 12,
             Self::SharedComponentScan { root_steps } => {
                 Self::SharedCornerScan.element_cost() + 2 * root_steps as u16 + 12

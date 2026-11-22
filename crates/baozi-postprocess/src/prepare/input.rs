@@ -716,10 +716,19 @@ impl<'scene> SharedNormals<'scene> {
         project(first, operation)?;
         visit_shared_members(following(), mesh, selection, options, operation, project)?;
 
-        let mut contributions = SharedContributions::group(
+        let mut pending = Self {
+            members,
+            next: 0,
+            failure: None,
+        };
+        let members = &mut pending.members;
+        let Some(mut contributions) = SharedContributions::group(
             members.values().iter().map(SharedMember::source),
             operation,
-        )?;
+        )?
+        else {
+            return Ok(Some(pending));
+        };
         let mut sharing_count = 0;
         let root_steps = wide_positions.then(|| count.ilog2() as u8 + 1);
         contributions.mark_shared(operation, root_steps, |left, right| {
@@ -736,11 +745,7 @@ impl<'scene> SharedNormals<'scene> {
             }
         })?;
         if sharing_count == 0 {
-            return Ok(Some(Self {
-                members,
-                next: 0,
-                failure: None,
-            }));
+            return Ok(Some(pending));
         }
         if let Some(root_steps) = root_steps {
             measure_shared_components(members.values_mut(), root_steps, operation)?;
@@ -776,7 +781,7 @@ impl<'scene> SharedNormals<'scene> {
         if sharing_count != count {
             contributions.retain_shared(operation, |index| members.values()[index].shared)?;
         }
-        let failure = contributions
+        pending.failure = contributions
             .finish(
                 operation,
                 members.values_mut(),
@@ -794,11 +799,7 @@ impl<'scene> SharedNormals<'scene> {
                 members.values_mut().truncate(member);
                 (target, cause.into())
             });
-        Ok(Some(Self {
-            members,
-            next: 0,
-            failure,
-        }))
+        Ok(Some(pending))
     }
 
     #[inline(never)]

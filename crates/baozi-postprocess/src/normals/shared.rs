@@ -44,8 +44,11 @@ impl SharedContributions {
     pub(crate) fn group<'a>(
         members: impl Iterator<Item = (NormalInput<'a>, &'a [[u32; 2]])> + Clone,
         operation: &mut ActiveRuntime<'_>,
-    ) -> Result<Self, InputError> {
+    ) -> Result<Option<Self>, InputError> {
         observe(operation, WorkEvent::Checkpoint)?;
+        if !may_share_source_vertices(members.clone(), operation)? {
+            return Ok(None);
+        }
         let mut corner_count = 0_usize;
         for (source, _) in members.clone() {
             corner_count = run_unit(operation, || {
@@ -100,12 +103,12 @@ impl SharedContributions {
         )
         .map_err(InputError::Kernel)?;
         observe(operation, WorkEvent::Checkpoint)?;
-        Ok(Self {
+        Ok(Some(Self {
             evaluate_until: faces.values().len(),
             faces,
             order,
             face_failure: None,
-        })
+        }))
     }
 
     pub(crate) fn mark_shared(
@@ -382,6 +385,39 @@ impl SharedContributions {
         control(WorkEvent::Checkpoint)?;
         Ok(failure)
     }
+}
+
+fn may_share_source_vertices<'a>(
+    members: impl Iterator<Item = (NormalInput<'a>, &'a [[u32; 2]])>,
+    operation: &mut ActiveRuntime<'_>,
+) -> Result<bool, InputError> {
+    let mut earlier_min = u64::MAX;
+    let mut earlier_max = 0;
+    let action = Action::SharedVertexBounds;
+    for (source, rows) in members {
+        // Keep the range scan bounded by the corners the grouping pass would visit.
+        if rows.len() > source.corner_count as usize {
+            return Ok(true);
+        }
+        let mut minimum = u64::MAX;
+        let mut maximum = 0;
+        for chunk in rows.chunks(action.chunk_len()) {
+            run_copy_action(operation, action, || {
+                for &row in chunk {
+                    let vertex = source_vertex(row);
+                    minimum = minimum.min(vertex);
+                    maximum = maximum.max(vertex);
+                }
+            })?;
+            // Overlap only calls for the exact grouping pass. Disjoint bounds rule out sharing.
+            if earlier_min <= earlier_max && minimum <= earlier_max && earlier_min <= maximum {
+                return Ok(true);
+            }
+        }
+        earlier_min = earlier_min.min(minimum);
+        earlier_max = earlier_max.max(maximum);
+    }
+    Ok(false)
 }
 
 impl NormalInput<'_> {

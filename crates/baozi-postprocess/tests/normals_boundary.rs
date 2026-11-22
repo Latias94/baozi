@@ -5,10 +5,10 @@ use baozi_core::{
 };
 use baozi_postprocess::{
     CancellationOrigin, ControlCause, ExistingNormals, GeometryFieldEffects, NormalIssue,
-    NormalMode, NormalOptions, PostProcessCancellationToken, PostProcessCause, PostProcessControl,
-    PostProcessOperation, PostProcessRunDisposition, PostProcessRunError, TangentIssue,
-    TangentOptions, TangentPolicy, TrianglePreparationOptions, generate_normals, generate_tangents,
-    prepare_scene_triangles, prepare_triangles,
+    NormalMode, NormalOptions, PostProcessBudgets, PostProcessCancellationToken, PostProcessCause,
+    PostProcessControl, PostProcessOperation, PostProcessRunDisposition, PostProcessRunError,
+    TangentIssue, TangentOptions, TangentPolicy, TrianglePreparationOptions, generate_normals,
+    generate_tangents, prepare_scene_triangles, prepare_triangles,
 };
 use common::import_obj;
 use std::fmt::Write as _;
@@ -270,6 +270,81 @@ fn obj_disjoint_smoothing_groups_keep_face_normals_for_explicit_tangents() {
     )
     .unwrap();
     assert_eq!(common::geometry(&report).field_effects().tangent_writes, 1);
+}
+
+#[test]
+fn selected_obj_partitions_with_disjoint_source_vertices_fit_the_local_normal_budget() {
+    const SIDE: usize = 32;
+    let mut source = String::new();
+    for x in 0..=3 * SIDE {
+        for y in 0..=SIDE {
+            writeln!(source, "v {x} {y} 0").unwrap();
+        }
+    }
+    source.push_str("vt 0 0\nvt 0 0 0\ns 1\n");
+    let vertex = |x, y| 1 + x * (SIDE + 1) + y;
+    for part in 0..3 {
+        let uv = if part == 1 { 2 } else { 1 };
+        for x in part * SIDE..(part + 1) * SIDE {
+            for y in 0..SIDE {
+                let [a, b, c, d] = [
+                    vertex(x, y),
+                    vertex(x + 1, y),
+                    vertex(x + 1, y + 1),
+                    vertex(x, y + 1),
+                ];
+                writeln!(
+                    source,
+                    "f {a}/{uv} {b}/{uv} {c}/{uv}\nf {a}/{uv} {c}/{uv} {d}/{uv}"
+                )
+                .unwrap();
+            }
+        }
+    }
+    let mut scene = import_obj(source.as_bytes()).into_parts().0;
+    let primitives: Vec<_> = last_mesh_primitives(&scene).collect();
+    assert_eq!(primitives.len(), 3);
+    for primitive in &primitives {
+        assert!(
+            primitive
+                .attribute(
+                    AttributeSemanticRef::SmoothingVertex,
+                    AttributeDomain::Vertex
+                )
+                .is_some()
+        );
+    }
+    let selected = [primitives[0].id(), primitives[2].id()];
+    let report = prepare_triangles(
+        &mut scene,
+        &selected,
+        TrianglePreparationOptions {
+            budgets: PostProcessBudgets {
+                max_work_actions: 4_096,
+                storage_bytes: 192 * 1024,
+            },
+            ..smooth_options()
+        },
+        PostProcessControl::default(),
+    )
+    .unwrap();
+    assert_eq!(common::geometry(&report).field_effects().normal_writes, 2);
+    for (index, primitive) in last_mesh_primitives(&scene).enumerate() {
+        let normals = primitive.normals(AttributeDomain::Vertex);
+        if index == 1 {
+            assert!(
+                primitive
+                    .spatial_attributes()
+                    .all(|attribute| { attribute.semantic() != AttributeSemanticRef::Normal })
+            );
+        } else {
+            let AttributeData::DenseF32 { lanes: 3, values } = normals.unwrap().data() else {
+                panic!("local vertex normals");
+            };
+            assert_eq!(values.len(), 3 * (SIDE + 1).pow(2));
+            assert!(values.chunks_exact(3).all(|n| n == [0.0, 0.0, 1.0]));
+        }
+    }
 }
 
 #[test]
