@@ -22,6 +22,21 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 23 November
 
+`fe251c7b` retains attribute metadata through Normal insertion and Tangent
+replacement. The edit reconstructs metadata only for an actual removed
+owner. Editing the triangle with 4,096 UV entries added drops from 12,314
+to six work actions and from 295,312 to 256 B of live storage. Public
+attribute owners and snapshot v1 continue to use current local ordinals.
+
+Both original 110-path rounds pass their output checks. They reach 1.2×
+on 80 and 81 paths and 3× on 103 and 101 paths. Seven paths exceed 3× in
+both rounds. All five RSS medians pass at 0.466–1.575×. Rust 1.95 passes
+3,129 workspace tests with six skips, 31 doctests, strict checks, independent
+consumers and ten exact archives. U9 remains open on timing.
+[Storage results and complete current comparison](../reviews/2026-11-23-stable-field-metadata.md)
+
+### Earlier borrowed-image checkpoint
+
 `c852553f` qualifies `15a56b75` with the borrowed embedded-image path and
 the decoded URI length rule. The two original 110-path rounds pass all
 model and precision checks. They reach 1.2× on 81 and 80 paths and 3× on
