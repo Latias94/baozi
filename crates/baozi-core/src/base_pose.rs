@@ -1,6 +1,6 @@
 //! Derived queries over authored node base poses, without Scene mutation or time sampling.
 
-use std::{fmt, mem::size_of};
+use std::{alloc::Layout, fmt, mem::size_of};
 
 use baozi_operation::CancellationToken;
 use thiserror::Error;
@@ -22,6 +22,8 @@ const IDENTITY: [[f64; 4]; 4] = [
 /// World-table work counts one unit per source node for evaluation and final output.
 /// A forest with child edges also counts one unit per node for slot initialization.
 /// A single-node world query counts one unit per node on its ancestor path, including itself.
+/// Placement visits account for work and scratch capacity as described by
+/// [`ValidatedScene::visit_base_pose_placements`].
 /// Bounds-query work counts visited instances, effective morph weights, primitives,
 /// and logical Position elements.
 /// Point transformations use fixed-size F64 arithmetic.
@@ -479,6 +481,51 @@ impl ValidatedScene {
             transforms: WorldTransforms::Many(transforms),
         })
     }
+
+    /// Visits each mesh instance in [`Self::mesh_instances`] order with its authored
+    /// base-pose local-to-world matrix in column-major F64.
+    ///
+    /// Evaluates only placement nodes and their ancestors, using the same root-to-leaf
+    /// composition and numeric checks as [`Self::base_pose_world_transforms`]. All placements
+    /// share one work and scratch budget. A single placement uses the work and path storage of
+    /// [`NodeRef::base_pose_world_transform`]. Otherwise, the query charges one unit per
+    /// placement, plus one unit per distinct node entered in the temporary arena while resolving
+    /// nonroot paths. It checks the arena's requested and actual capacities. Root placements
+    /// evaluate their authored transform directly without using the arena. Empty and all-root
+    /// visits require no heap storage.
+    ///
+    /// Cancellation is polled at entry, during evaluation, before each callback and before
+    /// returning. A failure can leave the callback with a prefix of the results. Scratch limits
+    /// cover the query's heap storage. The caller owns any allocations made by the callback.
+    pub fn visit_base_pose_placements<'scene>(
+        &'scene self,
+        limits: SpatialQueryLimits,
+        cancellation: Option<&CancellationToken>,
+        mut visit: impl FnMut(MeshInstanceRef<'scene>, [[f64; 4]; 4]),
+    ) -> Result<(), SpatialQueryError> {
+        let mut query = Query::new(limits, cancellation)?;
+        let mut instances = self.mesh_instances();
+        if instances.len() == 1 {
+            let instance = instances.next().expect("one validated placement");
+            let world = instance.node().base_pose_world_transform_in(&mut query)?;
+            visit(instance, world);
+            return query.poll();
+        }
+
+        let mut worlds = PlacementWorlds(Vec::new());
+        for instance in instances {
+            query.step()?;
+            let node = instance.node();
+            let world = if node.parent().is_none() {
+                node.authored_transform().local_columns_f64()
+            } else {
+                worlds.resolve(self, node, &mut query)?
+            };
+            query.poll()?;
+            visit(instance, world);
+        }
+        query.poll()
+    }
 }
 
 impl NodeRef<'_> {
@@ -493,6 +540,13 @@ impl NodeRef<'_> {
         cancellation: Option<&CancellationToken>,
     ) -> Result<[[f64; 4]; 4], SpatialQueryError> {
         let mut query = Query::new(limits, cancellation)?;
+        self.base_pose_world_transform_in(&mut query)
+    }
+
+    fn base_pose_world_transform_in(
+        self,
+        query: &mut Query<'_>,
+    ) -> Result<[[f64; 4]; 4], SpatialQueryError> {
         let mut root = self;
         let mut child_count = 0;
         loop {
@@ -535,6 +589,114 @@ impl NodeRef<'_> {
         }
         query.poll()?;
         Ok(world)
+    }
+}
+
+struct PlacementWorld {
+    world: [[f64; 4]; 4],
+    node: u32,
+    children: [u32; 2],
+}
+
+// Each trie entry stores a node and its world matrix. Links use arena indices, with zero
+// denoting absence since the first entry is the trie root. Following the key's low bits
+// first spreads nearby source indices. At depth 32 the prefix fixes the entire key.
+struct PlacementWorlds(Vec<PlacementWorld>);
+
+impl PlacementWorlds {
+    fn resolve(
+        &mut self,
+        scene: &ValidatedScene,
+        mut node: NodeRef<'_>,
+        query: &mut Query<'_>,
+    ) -> Result<[[f64; 4]; 4], SpatialQueryError> {
+        let start = self.0.len();
+        let mut parent_world = 'ancestors: loop {
+            query.poll()?;
+            let key = node.id().index();
+            let mut link = None;
+            if !self.0.is_empty() {
+                let mut slot = 0;
+                let mut bits = key;
+                loop {
+                    let entry = &self.0[slot];
+                    if entry.node == key {
+                        // A validated ancestor path cannot revisit one of its pending entries.
+                        break 'ancestors Some(entry.world);
+                    }
+                    let branch = (bits & 1) as usize;
+                    bits >>= 1;
+                    let child = entry.children[branch];
+                    if child == 0 {
+                        link = Some((slot, branch));
+                        break;
+                    }
+                    slot = child as usize;
+                }
+            }
+            let slot = self.append(key, query)?;
+            if let Some((parent, branch)) = link {
+                self.0[parent].children[branch] = slot;
+            }
+            let Some(parent) = node.parent() else {
+                break None;
+            };
+            node = parent;
+        };
+
+        // The newly appended suffix is the uncached path in leaf-to-root order.
+        for entry in self.0[start..].iter_mut().rev() {
+            query.poll()?;
+            let local = scene
+                .base_pose_transform(entry.node as usize)
+                .local_columns_f64();
+            entry.world = if let Some(parent) = parent_world {
+                compose(parent, local).map_err(|source| SpatialQueryError::TransformNumeric {
+                    node: NodeId::new(scene.generation(), entry.node),
+                    source,
+                })?
+            } else {
+                local
+            };
+            parent_world = Some(entry.world);
+        }
+        Ok(parent_world.expect("placement or cached ancestor evaluated"))
+    }
+
+    fn append(&mut self, node: u32, query: &mut Query<'_>) -> Result<u32, SpatialQueryError> {
+        query.step()?;
+        let len = self.0.len();
+        let slot = u32::try_from(len).map_err(|_| SpatialQueryError::SizeOverflow)?;
+        if len == self.0.capacity() {
+            let row_bytes = size_of::<PlacementWorld>();
+            let budget =
+                usize::try_from(query.limits.max_bytes / row_bytes as u64).unwrap_or(usize::MAX);
+            // Cap doubling by the budget. If it cannot fit one more row, report that row's
+            // required capacity before calling the allocator.
+            let capacity = len
+                .saturating_mul(2)
+                .min(budget)
+                .min(isize::MAX as usize / row_bytes)
+                .min(u32::MAX as usize)
+                .max(len + 1);
+            let bytes = |capacity| {
+                Layout::array::<PlacementWorld>(capacity)
+                    .ok()
+                    .and_then(|layout| u64::try_from(layout.size()).ok())
+                    .ok_or(SpatialQueryError::SizeOverflow)
+            };
+            query.bytes(bytes(capacity)?)?;
+            self.0
+                .try_reserve_exact(capacity - len)
+                .map_err(|_| SpatialQueryError::AllocationFailed)?;
+            query.bytes(bytes(self.0.capacity())?)?;
+        }
+        self.0.push(PlacementWorld {
+            world: IDENTITY,
+            node,
+            children: [0; 2],
+        });
+        Ok(slot)
     }
 }
 

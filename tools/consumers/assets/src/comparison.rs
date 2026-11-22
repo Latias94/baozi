@@ -5,8 +5,8 @@ use std::{collections::HashMap, fmt, path::Path, time::Instant};
 use baozi::{
     AssetPath, AttributeData, AttributeDomain, AttributeElement, AttributeRef,
     AttributeSemanticRef, ImportConfigOverlay, ImportOperationControl, ImportRequest,
-    ImportRequestLayer, Importer, MeshInstanceRef, OptionCompileLimits, PrimitiveRef,
-    ResourceLimitsOverlay, SpatialQueryError, SpatialQueryLimits, TopologyKind, ValidatedScene,
+    ImportRequestLayer, Importer, OptionCompileLimits, PrimitiveRef, ResourceLimitsOverlay,
+    SpatialQueryLimits, TopologyKind, ValidatedScene,
     postprocess::{
         NormalOptions, PostProcessControl, TriangleLowering, TrianglePreparationOptions,
         prepare_scene_triangles,
@@ -16,6 +16,8 @@ use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
 use serde_json::{Value, json};
 
 use crate::Result;
+
+const PLACEMENT_LIMITS: SpatialQueryLimits = SpatialQueryLimits::new(200_000_000, 256 << 20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -625,7 +627,7 @@ fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
         draws.len() * scene.mesh_instance_count()
     };
     placements.try_reserve_exact(placement_count)?;
-    visit_placements(scene, |instance, world| {
+    scene.visit_base_pose_placements(PLACEMENT_LIMITS, None, |instance, world| {
         let range = first_draw.as_ref().map_or_else(
             || 0..draws.len(),
             |first_draw| first_draw[&instance.mesh().id()].clone(),
@@ -635,81 +637,6 @@ fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
         }
     })?;
     Ok(Output { draws, placements })
-}
-
-fn visit_placements(
-    scene: &ValidatedScene,
-    mut visit: impl FnMut(MeshInstanceRef<'_>, [[f64; 4]; 4]),
-) -> std::result::Result<(), SpatialQueryError> {
-    let limits = SpatialQueryLimits::new(200_000_000, 256 << 20);
-    let mut instances = scene.mesh_instances();
-    if instances.len() == 1 {
-        let instance = instances.next().expect("one validated placement");
-        visit(
-            instance,
-            instance.node().base_pose_world_transform(limits, None)?,
-        );
-        return Ok(());
-    }
-    let nodes = scene.node_count();
-    if instances.len() <= nodes
-        && (scene.root_count() == nodes
-            || instances
-                .clone()
-                .all(|instance| instance.node().parent().is_none()))
-    {
-        for instance in instances {
-            visit(
-                instance,
-                instance.node().authored_transform().local_columns_f64(),
-            );
-        }
-    } else if instances.len() < nodes
-        && let Some(work) = placement_path_work(instances.clone(), nodes as u64, limits.max_work())
-    {
-        // Core charges one unit per path node, so the preflight admits the sum for all calls.
-        // Each query releases its path storage before the next one starts.
-        let path_limits = SpatialQueryLimits::new(work, limits.max_bytes());
-        for instance in instances {
-            visit(
-                instance,
-                instance
-                    .node()
-                    .base_pose_world_transform(path_limits, None)?,
-            );
-        }
-    } else {
-        // Reuse each composed transform when walking a hierarchy or revisiting many nodes.
-        let transforms = scene.base_pose_world_transforms(limits, None)?;
-        for instance in instances {
-            visit(instance, transforms.node_transform(instance.node().id())?);
-        }
-    }
-    Ok(())
-}
-
-fn placement_path_work<'scene>(
-    instances: impl Iterator<Item = MeshInstanceRef<'scene>>,
-    node_count: u64,
-    work_limit: u64,
-) -> Option<u64> {
-    // With child edges, Core charges one initialization and one evaluation per table node.
-    // Reserve the table's work for a fallback. The path scan and queries each cost one unit
-    // per path node, so together they must cost less than the table to take the sparse path.
-    let table_work = 2 * node_count;
-    let max_work = (node_count - 1).min(work_limit.saturating_sub(table_work));
-    let mut work = 0;
-    for instance in instances {
-        let mut node = Some(instance.node());
-        while let Some(ancestor) = node {
-            if work == max_work {
-                return None;
-            }
-            work += 1;
-            node = ancestor.parent();
-        }
-    }
-    Some(work)
 }
 
 fn reserved<T>(count: usize) -> Result<Vec<T>> {
@@ -838,7 +765,7 @@ fn observe_scene(
             Ok(())
         })?;
     }
-    visit_placements(scene, |instance, world| {
+    scene.visit_base_pose_placements(PLACEMENT_LIMITS, None, |instance, world| {
         let count = instance.mesh().primitive_count();
         observation.placements += count;
         observation.translation_x_sum += world[3][0] * count as f64;
@@ -896,6 +823,7 @@ impl Output {
 #[cfg(test)]
 mod reader_adoption_tests {
     use super::*;
+    use baozi::SpatialQueryError;
     use baozi_import::authoring::{
         AttributeSemantic, AuthoringRange, GeometryAttributeAuthoring,
         GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
@@ -1279,11 +1207,12 @@ mod reader_adoption_tests {
         assert_eq!(table.allocated_bytes(), 256);
         let allocations = allocation_counter::measure(|| {
             let mut expected = scene.mesh_instances();
-            visit_placements(&scene, |instance, world| {
-                assert_eq!(instance.id(), expected.next().unwrap().id());
-                assert_field_bits(&world, &table.node_transform(instance.node().id()).unwrap());
-            })
-            .unwrap();
+            scene
+                .visit_base_pose_placements(PLACEMENT_LIMITS, None, |instance, world| {
+                    assert_eq!(instance.id(), expected.next().unwrap().id());
+                    assert_field_bits(&world, &table.node_transform(instance.node().id()).unwrap());
+                })
+                .unwrap();
             assert_eq!(expected.len(), 0);
         });
         assert_eq!(allocations.count_total, 0);

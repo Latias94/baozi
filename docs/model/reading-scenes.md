@@ -306,6 +306,11 @@ the authored parent and returns `None` at a root. The scoped query charges one w
 node on the path, including the requested node, and checks the actual capacity of its temporary
 path. A root query uses no heap storage.
 
+`scene.visit_base_pose_placements(limits, cancellation, |instance, world| ...)` visits mesh
+instances in publication order. It evaluates their ancestor paths under one query budget and
+reuses shared ancestor matrices. Empty and all-root visits use no heap storage. The callback can
+observe a prefix if the query fails or is cancelled.
+
 The named pose is the authored node base pose. Clips may be present, but these queries do not
 sample a time or interpolate animation. Node transforms are available even for nodes participating
 in skinning or morph animation. Query a placement with

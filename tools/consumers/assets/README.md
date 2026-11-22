@@ -439,6 +439,7 @@ measurements belong to the revision-qualified
 The separate geometry-only [Assimp comparison protocol](../../../docs/testing/assimp-comparison.md)
 uses `--comparison` in this executable. It measures explicit import/preparation/extraction/pipeline
 lifetimes in source space and copies only selected F64 fields plus independent draw placements.
+Placement matrices use the mesh instance nodes and their ancestors in the authored base pose.
 It does not perform the full material/image/animation extraction above.
 Preparation borrows that endpoint's imported Scene in place and drops its report before the
 preparation clock stops. Applicable endpoints still invoke preparation

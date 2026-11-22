@@ -626,7 +626,7 @@ fn nonuniform_mesh_draw_ranges_keep_instance_order_after_native_teardown() {
 }
 
 #[test]
-fn sparse_child_placements_ignore_an_unrepresentable_helper_branch() {
+fn shared_ancestor_placements_ignore_an_unrepresentable_branch_at_every_stage() {
     use baozi::{Importer, SpatialQueryError, SpatialQueryLimits};
     use baozi_asset_consumer::comparison::{Options, Stage, measure_file};
     use serde_json::json;
@@ -647,43 +647,40 @@ fn sparse_child_placements_ignore_an_unrepresentable_helper_branch() {
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
         "nodes": [
             {"mesh": 0, "translation": [-4, 0, 0]},
-            {"mesh": 0, "translation": [2, 0, 0]},
-            {}
+            {"mesh": 0, "translation": [2, 0, 0]}
         ],
-        "scenes": [{"nodes": []}], "scene": 0
+        "scenes": [{"nodes": [2, 11]}], "scene": 0
     });
     let scale = [2_f32.powi(120); 3];
     let nodes = document["nodes"].as_array_mut().unwrap();
-    nodes.extend((3..12).map(|index| {
+    nodes.extend((2..=10).map(|index| match index {
+        2 => json!({"children": [3], "translation": [10, 0, 0], "scale": [2, 3, 4]}),
+        10 => json!({"children": [1, 0], "translation": [2.0_f32.powi(-30), 0, 0]}),
+        _ => json!({"children": [index + 1]}),
+    }));
+    nodes.extend((11..20).map(|index| {
         let mut node = json!({"scale": scale});
-        if index < 11 {
+        if index < 19 {
             node["children"] = json!([index + 1]);
         }
         node
     }));
 
-    for (roots, helper, [sx, sy, sz], translations) in [
-        (
-            &[2, 0, 3][..],
-            json!({"children": [1]}),
-            [1.0; 3],
-            [2.0, -4.0],
-        ),
-        (
-            &[2, 3][..],
-            json!({"children": [1, 0], "translation": [10, 0, 0], "scale": [2, 3, 4]}),
-            [2.0, 3.0, 4.0],
-            [14.0, 2.0],
-        ),
-    ] {
-        document["scenes"][0]["nodes"] = json!(roots);
-        document["nodes"][2] = helper;
+    let translations = [14.0, 2.0].map(|x| x + 2.0_f64.powi(-29));
+    for extra_root in [false, true] {
+        // The two placement paths have 20 nodes in total. Adding an unplaced root used
+        // to move this fixture across the comparison's whole-forest fallback threshold.
+        if extra_root {
+            document["nodes"].as_array_mut().unwrap().push(json!({}));
+            document["scenes"][0]["nodes"] = json!([2, 11, 20]);
+        }
         let source = serde_json::to_vec(&document).unwrap();
         let (scene, _) = Importer::new()
             .unwrap()
             .read_bytes(asset, &source)
             .unwrap()
             .into_parts();
+        assert_eq!(scene.node_count(), 20 + usize::from(extra_root));
         assert!(matches!(
             scene.base_pose_world_transforms(SpatialQueryLimits::new(100, 4096), None),
             Err(SpatialQueryError::TransformNumeric { .. })
@@ -704,7 +701,7 @@ fn sparse_child_placements_ignore_an_unrepresentable_helper_branch() {
                     ..Options::default()
                 },
             )
-            .unwrap_or_else(|error| panic!("{stage:?}, roots {roots:?}: {error}"));
+            .unwrap_or_else(|error| panic!("{stage:?}, extra root {extra_root}: {error}"));
             let observation = &result.summary["observation"];
             assert_eq!(observation["placements"], 2);
             assert_eq!(observation["area"].as_f64(), Some(0.5));
@@ -712,8 +709,11 @@ fn sparse_child_placements_ignore_an_unrepresentable_helper_branch() {
                 observation["translation_x_sum"].as_f64(),
                 Some(translations.iter().sum())
             );
-            if matches!(stage, Stage::Extract | Stage::Pipeline) {
-                let output = result.output.unwrap();
+            assert_eq!(
+                result.output.is_some(),
+                matches!(stage, Stage::Extract | Stage::Pipeline)
+            );
+            if let Some(output) = result.output {
                 assert_eq!(output.draws.len(), 1);
                 assert_eq!(
                     output.draws[0].positions,
@@ -722,14 +722,15 @@ fn sparse_child_placements_ignore_an_unrepresentable_helper_branch() {
                 assert_eq!(output.placements.len(), 2);
                 for (placement, x) in output.placements.iter().zip(translations) {
                     assert_eq!(placement.draw, 0);
+                    let expected = [
+                        [2.0, 0.0, 0.0, 0.0],
+                        [0.0, 3.0, 0.0, 0.0],
+                        [0.0, 0.0, 4.0, 0.0],
+                        [x, 0.0, 0.0, 1.0],
+                    ];
                     assert_eq!(
-                        placement.world,
-                        [
-                            [sx, 0.0, 0.0, 0.0],
-                            [0.0, sy, 0.0, 0.0],
-                            [0.0, 0.0, sz, 0.0],
-                            [x, 0.0, 0.0, 1.0],
-                        ]
+                        placement.world.map(|column| column.map(f64::to_bits)),
+                        expected.map(|column| column.map(f64::to_bits)),
                     );
                 }
             }

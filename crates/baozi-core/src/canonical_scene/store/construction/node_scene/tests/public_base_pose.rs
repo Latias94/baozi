@@ -146,6 +146,231 @@ fn shared_triangle_scene() -> ValidatedScene {
     )
 }
 
+fn placement_scene(owners: &[u32]) -> ValidatedScene {
+    let roots = [NodeLocalId::new(10), NodeLocalId::new(11)];
+    let nodes: [_; 21] = std::array::from_fn(|index| {
+        let index = index as u32;
+        let parent = match index {
+            0..=1 => parent(2, index),
+            2..=9 => parent(index + 1, 0),
+            10 | 11 => Presence::Absent,
+            _ => parent(index - 1, 0),
+        };
+        let mut matrix = Mat4::IDENTITY;
+        matrix.cols[0][3] = -0.0;
+        match index {
+            0 => matrix.cols[3][0] = -4.0,
+            1 => matrix.cols[3][0] = 2.0,
+            2 => matrix.cols[3][0] = 2.0_f32.powi(-30),
+            10 => {
+                matrix.cols[0][0] = 2.0;
+                matrix.cols[3][0] = 10.0;
+            }
+            11..=19 => matrix.cols[0][0] = 2.0_f32.powi(120),
+            _ => {}
+        }
+        NodeAuthoringNode::new(
+            parent,
+            AuthoredTransform::try_matrix(matrix).unwrap(),
+            Presence::Absent,
+            Presence::Absent,
+        )
+    });
+    let mut attributes = [GeometryAttributeAuthoring::f32(
+        AttributeSemantic::Position,
+        AttributeDomain::Vertex,
+        3,
+        &[0.0; 3],
+        Presence::Absent,
+    )];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 1),
+    )];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let instances: Vec<_> = owners
+        .iter()
+        .map(|&owner| {
+            GeometryMeshInstanceAuthoring::new(NodeLocalId::new(owner), LogicalMeshLocalId::new(0))
+        })
+        .collect();
+    publish_static_scene(
+        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
+    )
+}
+
+#[test]
+fn base_pose_placements_share_ancestor_work_capacity_and_matrix_bits() {
+    let row_bytes = size_of::<([[f64; 4]; 4], [u32; 3])>() as u64;
+    let bytes = 11 * row_bytes;
+    let cases = [(&[1, 0][..], 1, 1), (&[1, 11, 0, 1][..], 3, 2)];
+    for (owners, work_prefix, bytes_prefix) in cases {
+        let scene = placement_scene(owners);
+        let work = owners.len() as u64 + 11;
+        let mut expected = scene.mesh_instances().zip(owners);
+        scene
+            .visit_base_pose_placements(
+                SpatialQueryLimits::new(work, bytes),
+                None,
+                |instance, world| {
+                    let (published, &owner) = expected.next().unwrap();
+                    assert_eq!(instance.id(), published.id());
+                    assert_eq!(instance.node().id().index(), owner);
+                    let reference = published
+                        .node()
+                        .base_pose_world_transform(SpatialQueryLimits::new(10, 256), None)
+                        .unwrap();
+                    assert_eq!(
+                        world.map(|column| column.map(f64::to_bits)),
+                        reference.map(|column| column.map(f64::to_bits)),
+                    );
+                },
+            )
+            .unwrap();
+        assert!(expected.next().is_none());
+
+        for (limits, limit, actual, maximum, prefix_len) in [
+            (
+                SpatialQueryLimits::new(work - 1, bytes),
+                SpatialQueryLimit::Work,
+                work,
+                work - 1,
+                work_prefix,
+            ),
+            (
+                SpatialQueryLimits::new(work, bytes - 1),
+                SpatialQueryLimit::Bytes,
+                bytes,
+                bytes - 1,
+                bytes_prefix,
+            ),
+        ] {
+            let mut seen = 0;
+            assert_eq!(
+                scene.visit_base_pose_placements(limits, None, |instance, _| {
+                    assert_eq!(instance.node().id().index(), owners[seen]);
+                    seen += 1;
+                }),
+                Err(SpatialQueryError::LimitExceeded {
+                    limit,
+                    actual,
+                    maximum,
+                })
+            );
+            assert_eq!(seen, prefix_len);
+        }
+    }
+}
+
+#[test]
+fn base_pose_placements_with_one_child_use_the_single_node_path_limits() {
+    let scene = placement_scene(&[1]);
+    let bytes = 9 * size_of::<crate::NodeRef<'_>>() as u64;
+    let mut seen = 0;
+    scene
+        .visit_base_pose_placements(SpatialQueryLimits::new(10, bytes), None, |_, world| {
+            assert_eq!(world[3][0], 14.0 + 2.0_f64.powi(-29));
+            seen += 1;
+        })
+        .unwrap();
+    assert_eq!(seen, 1);
+    assert_eq!(
+        scene.visit_base_pose_placements(
+            SpatialQueryLimits::new(10, bytes - 1),
+            None,
+            |_, _| panic!("path capacity denied"),
+        ),
+        Err(SpatialQueryError::LimitExceeded {
+            limit: SpatialQueryLimit::Bytes,
+            actual: bytes,
+            maximum: bytes - 1,
+        })
+    );
+}
+
+#[test]
+fn base_pose_placements_report_overflow_at_the_requested_ancestor() {
+    let scene = placement_scene(&[1, 20]);
+    let overflow = Err(SpatialQueryError::TransformNumeric {
+        node: scene.nodes().nth(19).unwrap().id(),
+        source: NumericConversionError::NonFiniteOutput,
+    });
+    let mut seen = 0;
+    assert_eq!(
+        scene.visit_base_pose_placements(SpatialQueryLimits::new(22, 4096), None, |instance, _| {
+            assert_eq!(instance.node().id().index(), 1);
+            seen += 1;
+        },),
+        overflow,
+    );
+    assert_eq!(seen, 1);
+    assert_eq!(
+        scene
+            .base_pose_world_transforms(SpatialQueryLimits::new(42, 4096), None)
+            .map(|_| ()),
+        overflow,
+    );
+}
+
+#[test]
+fn base_pose_placements_with_only_roots_or_no_instances_use_no_heap() {
+    for owners in [&[][..], &[10][..], &[11, 10, 10][..]] {
+        let scene = placement_scene(owners);
+        let allocations = allocation_counter::measure(|| {
+            let mut seen = 0;
+            scene
+                .visit_base_pose_placements(
+                    SpatialQueryLimits::new(owners.len() as u64, 0),
+                    None,
+                    |instance, world| {
+                        assert_eq!(instance.node().id().index(), owners[seen]);
+                        assert_eq!(world[0][3].to_bits(), (-0.0_f64).to_bits());
+                        seen += 1;
+                    },
+                )
+                .unwrap();
+            assert_eq!(seen, owners.len());
+        });
+        assert_eq!(allocations.count_total, 0);
+    }
+}
+
+#[test]
+fn base_pose_placements_check_cancellation_at_entry_between_visits_and_on_return() {
+    let scene = placement_scene(&[1, 0]);
+    for cancel_after in 0..=2 {
+        let cancellation = CancellationToken::new();
+        if cancel_after == 0 {
+            cancellation.cancel();
+        }
+        let limits = if cancel_after == 0 {
+            SpatialQueryLimits::new(0, 0)
+        } else {
+            SpatialQueryLimits::new(13, 1600)
+        };
+        let mut seen = 0;
+        let allocations = allocation_counter::measure(|| {
+            assert_eq!(
+                scene.visit_base_pose_placements(limits, Some(&cancellation), |_, _| {
+                    seen += 1;
+                    if seen == cancel_after {
+                        cancellation.cancel();
+                    }
+                }),
+                Err(SpatialQueryError::Cancelled),
+            );
+        });
+        assert_eq!(seen, cancel_after);
+        assert_eq!(allocations.count_current, 0);
+        if cancel_after == 0 {
+            assert_eq!(allocations.count_total, 0);
+        }
+    }
+}
+
 #[test]
 fn precision_contract_public_world_transforms_retain_f64_residual() {
     let roots = [NodeLocalId::new(1)];
