@@ -2,21 +2,22 @@ use crate::{
     AssetIo, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetPath, AuthorityDomain,
     MemoryAssetInsertError, OpenedAsset,
 };
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-type MemoryAssetEntry = (AssetPath, Arc<[u8]>);
+type MemoryAssetIndex = HashMap<AssetPath, Arc<[u8]>>;
 
 #[derive(Debug, Clone)]
 pub struct MemoryAssetIo {
     domain: AuthorityDomain,
-    assets: Arc<RwLock<Vec<MemoryAssetEntry>>>,
+    assets: Arc<RwLock<MemoryAssetIndex>>,
 }
 
 impl Default for MemoryAssetIo {
     fn default() -> Self {
         Self {
             domain: AuthorityDomain::new(),
-            assets: Arc::new(RwLock::new(Vec::new())),
+            assets: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 }
@@ -40,23 +41,21 @@ impl MemoryAssetIo {
             .assets
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match assets.binary_search_by(|(candidate, _)| candidate.cmp(&path)) {
-            Ok(index) => Ok(Some(std::mem::replace(&mut assets[index].1, bytes))),
-            Err(index) => {
-                try_reserve_entries(&mut assets, 1)?;
-                assets.insert(index, (path, bytes));
-                Ok(None)
-            }
+        if let Some(previous) = assets.get_mut(&path) {
+            return Ok(Some(std::mem::replace(previous, bytes)));
         }
+        try_reserve_entries(&mut assets, 1)?;
+        assets.insert(path, bytes);
+        Ok(None)
     }
 }
 
 fn try_reserve_entries(
-    entries: &mut Vec<MemoryAssetEntry>,
+    entries: &mut MemoryAssetIndex,
     additional: usize,
 ) -> Result<(), MemoryAssetInsertError> {
     entries
-        .try_reserve_exact(additional)
+        .try_reserve(additional)
         .map_err(|_| MemoryAssetInsertError::AllocationFailed)
 }
 
@@ -66,21 +65,18 @@ impl AssetIo for MemoryAssetIo {
     }
 
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
-        let retained_path = path.try_clone().map_err(|_| {
-            AssetOpenError::new(AssetOpenStage::Open, AssetOpenErrorKind::CapacityExceeded)
-        })?;
         let bytes = {
             let assets = self
                 .assets
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let index = assets
-                .binary_search_by(|(candidate, _)| candidate.cmp(path))
-                .map_err(|_| {
-                    AssetOpenError::new(AssetOpenStage::Open, AssetOpenErrorKind::NotFound)
-                })?;
-            Arc::clone(&assets[index].1)
+            Arc::clone(assets.get(path).ok_or_else(|| {
+                AssetOpenError::new(AssetOpenStage::Open, AssetOpenErrorKind::NotFound)
+            })?)
         };
+        let retained_path = path.try_clone().map_err(|_| {
+            AssetOpenError::new(AssetOpenStage::Open, AssetOpenErrorKind::CapacityExceeded)
+        })?;
         OpenedAsset::from_shared_bytes(self.domain.clone(), retained_path, bytes)
     }
 }
@@ -241,16 +237,15 @@ mod tests {
     }
 
     #[test]
-    fn insertion_is_sorted_and_replacement_does_not_grow_the_index() {
+    fn reverse_order_insertions_keep_exact_paths_and_replacement_keeps_capacity() {
         let io = MemoryAssetIo::new();
         let first = Arc::<[u8]>::from(&b"first"[..]);
+        let replacement = Arc::<[u8]>::from(&b"replacement"[..]);
+        let replaced_path = AssetPath::new("entries/0128.bin").unwrap();
 
-        for name in ["z.bin", "a.bin", "m.bin"] {
-            io.try_insert(
-                AssetPath::new(name).expect("valid path"),
-                Arc::clone(&first),
-            )
-            .expect("asset inserted");
+        for index in (0..257).rev() {
+            let path = AssetPath::new(format!("entries/{index:04}.bin")).unwrap();
+            assert!(io.try_insert(path, Arc::clone(&first)).unwrap().is_none());
         }
 
         let capacity_before_replacement = io
@@ -259,36 +254,43 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .capacity();
         let previous = io
-            .try_insert(
-                AssetPath::new("m.bin").expect("valid path"),
-                Arc::from(&b"replacement"[..]),
-            )
+            .try_insert(replaced_path.clone(), Arc::clone(&replacement))
             .expect("asset replaced")
             .expect("previous payload");
-        let assets = io
-            .assets
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        assert_eq!(previous.as_ref(), b"first");
-        assert_eq!(assets.capacity(), capacity_before_replacement);
+        assert!(Arc::ptr_eq(&previous, &first));
         assert_eq!(
-            assets
-                .iter()
-                .map(|(path, _)| path.as_str())
-                .collect::<Vec<_>>(),
-            ["a.bin", "m.bin", "z.bin"]
+            io.assets
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .capacity(),
+            capacity_before_replacement,
         );
+        for index in 0..257 {
+            let path = AssetPath::new(format!("entries/{index:04}.bin")).unwrap();
+            let opened = io.open(&path).unwrap();
+            let expected = if path == replaced_path {
+                &replacement
+            } else {
+                &first
+            };
+            assert!(opened.matches_identity(&io.authority_domain(), &path));
+            assert!(Arc::ptr_eq(opened.shared_bytes().unwrap(), expected));
+        }
     }
 
     #[test]
     fn allocation_failure_is_typed_and_leaves_entries_unchanged() {
-        let mut entries = Vec::new();
+        let mut entries = HashMap::new();
+        let path = AssetPath::new("existing.bin").unwrap();
+        let bytes = Arc::<[u8]>::from(&b"retained"[..]);
+        entries.insert(path.clone(), Arc::clone(&bytes));
 
         let error = try_reserve_entries(&mut entries, usize::MAX)
             .expect_err("impossible capacity must fail");
 
         assert_eq!(error, MemoryAssetInsertError::AllocationFailed);
-        assert!(entries.is_empty());
+        assert_eq!(entries.len(), 1);
+        assert!(Arc::ptr_eq(&entries[&path], &bytes));
     }
 }

@@ -16,22 +16,23 @@ measure internal backend steps or promise syscall latency, RSS or wall time.
 There is no backend pricing query or weighted opaque-open budget. Native
 implementations retain their actual path, link-target and retry limits;
 `max_work_units` does not supply a cost-sensitive cumulative ceiling on those
-internal operations. `MemoryAssetIo` clones share namespace insertions and
-replacements while already opened payloads retain their original bytes.
+internal operations. `MemoryAssetIo` uses a hash table for exact normalized
+path lookup and amortized insertion. Clones share insertions and replacements.
+Already opened payloads retain their original bytes.
 
-`ImmutableMemoryAssetIo` freezes a unique normalized path table and shares its
-payloads across clones. Construction does not hash the namespace. Import records
-the complete content digest of each acquired snapshot and the original dependency
-requests; IO supplies no replay or namespace-absence proof. `AssetIo` requires
-`Send`, `Sync` and `RefUnwindSafe`, and can borrow a local backend during an import.
+`ImmutableMemoryAssetIo` sorts a complete set of unique normalized paths
+and shares the frozen table and its payloads across clones. Import records
+acquired resource identities, byte lengths and original dependency requests.
+`AssetIo` requires `Send`, `Sync` and `RefUnwindSafe`, and can borrow a local
+backend during an import.
 
 Both memory providers open their existing immutable payload through
 `OpenedAsset::from_shared_bytes`. Custom providers can use that same constructor
 with their own `Arc<[u8]>`. A pristine opened shared asset exposes its original
-backing through `shared_bytes`; Baozi retains it for the primary import without
-allocating another payload. Actual logical byte limits still apply to each
-invocation. Reader-backed primaries and dependency snapshots retain their normal
-bounded acquisition storage, and `read_chunk` works with either opened backing.
+backing through `shared_bytes`. Baozi retains that backing for both primary and
+dependency acquisition. Actual logical byte limits still apply to each
+invocation. Reader-backed inputs use bounded snapshot storage. `read_chunk`
+works with either backing.
 
 Native filesystem experiments live in the separate, unpublished
 [`baozi-native-io-candidate` workspace](https://github.com/Latias94/baozi/tree/main/candidates/baozi-native-io).
