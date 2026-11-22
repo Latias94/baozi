@@ -920,7 +920,7 @@ fn converted_values_changed<C: TypedStorageBuildControl>(
 }
 
 fn capacity<T>(count: usize) -> Result<CapacityPlan, StorePlanError> {
-    CapacityPlan::for_type::<T>(0, 0, count).map_err(StorePlanError::Capacity)
+    CapacityPlan::for_exact_type::<T>(count).map_err(StorePlanError::Capacity)
 }
 fn flip_triangles(primitive: &StoredPrimitive, conversion: SpaceConversion) -> bool {
     conversion.reverse_winding() && primitive.topology == TopologyKind::TriangleList

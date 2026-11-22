@@ -99,7 +99,7 @@ where
     if remap_count == 0 {
         return Ok(Vec::new());
     }
-    let capacity = CapacityPlan::for_type::<TopologyRemapRow>(0, 0, remap_count)
+    let capacity = CapacityPlan::for_exact_type::<TopologyRemapRow>(remap_count)
         .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
     storage
         .build_inline([capacity], 0, |storage| {

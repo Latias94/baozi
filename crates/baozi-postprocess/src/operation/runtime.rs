@@ -187,10 +187,10 @@ impl<T> ScratchVec<T> {
         operation: &mut ActiveRuntime<'_>,
         count: usize,
     ) -> Result<Self, StoreRuntimeError<PostProcessDimension>> {
-        let plan = CapacityPlan::for_type::<T>(0, 0, count)
+        let plan = CapacityPlan::for_exact_type::<T>(count)
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
         let bytes = plan.envelope_delta_bytes();
-        let mut reservation = operation.reserve(bytes)?;
+        let reservation = operation.reserve(bytes)?;
         let mut values = Vec::new();
         if values
             .try_reserve_exact(plan.allocator_additional())
@@ -199,16 +199,10 @@ impl<T> ScratchVec<T> {
             reservation.release_storage(values);
             return Err(StoreRuntimeError::AllocationFailed);
         }
-        let actual = match plan.finish(values.len(), values.capacity()) {
-            Ok(bytes) => bytes,
-            Err(cause) => {
-                reservation.release_storage(values);
-                return Err(StoreRuntimeError::Plan(cause.into()));
-            }
-        };
-        if let Err(cause) = operation.resize(&mut reservation, actual) {
+        // An exact plan either confirms the admitted bytes or rejects the allocation.
+        if let Err(cause) = plan.finish(values.len(), values.capacity()) {
             reservation.release_storage(values);
-            return Err(cause);
+            return Err(StoreRuntimeError::Plan(cause.into()));
         }
         Ok(Self {
             values: Some(values),

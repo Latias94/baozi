@@ -66,7 +66,7 @@ impl<const N: usize> VectorValues<'_, N> {
 }
 
 fn capacity<T, E>(count: usize) -> EditResult<CapacityPlan, E> {
-    CapacityPlan::for_type::<T>(0, 0, count).map_err(TypedStorageBuildError::Capacity)
+    CapacityPlan::for_exact_type::<T>(count).map_err(TypedStorageBuildError::Capacity)
 }
 
 fn allocate<T, E>(plan: CapacityPlan) -> EditResult<Vec<T>, E> {

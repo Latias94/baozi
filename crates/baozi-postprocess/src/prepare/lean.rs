@@ -259,7 +259,7 @@ impl Host {
                         next: 0,
                     }
                 } else {
-                    let plan = CapacityPlan::for_type::<PrimitiveRef<'_>>(0, 0, targets.len())
+                    let plan = CapacityPlan::for_exact_type::<PrimitiveRef<'_>>(targets.len())
                         .map_err(|cause| {
                             StoreRuntimeError::<PostProcessDimension>::Plan(cause.into())
                         })?;
@@ -283,7 +283,6 @@ impl Host {
                         StoreRuntimeError::<PostProcessDimension>::Plan(cause.into())
                     })?;
                     self.peak_staging = storage.bytes;
-                    self.admit_selection(storage.bytes, options)?;
                     #[cfg(test)]
                     selection_tests::storage_ready(
                         (self.attempted, self.consumed),
