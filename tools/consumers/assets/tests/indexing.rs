@@ -157,7 +157,7 @@ fn owned_corner(draw: &DrawBuffer, index: usize) -> CornerBits {
                 (
                     stream.target,
                     stream.semantic,
-                    stream.values[index].map(f32::to_bits),
+                    stream.payload.value(index).unwrap().map(f32::to_bits),
                 )
             })
             .collect(),
@@ -175,7 +175,7 @@ fn assert_reconstruction(asset: &ApplicationAsset, expected: &[Vec<CornerBits>])
             assert_eq!(rows.weights.len(), rows.joints.len());
         }
         for stream in &draw.morphs {
-            assert_eq!(stream.values.len(), draw.vertices.len());
+            assert_eq!(stream.payload.len(), draw.vertices.len());
         }
         let mut visited = vec![false; draw.vertices.len()];
         let mut next = 0;

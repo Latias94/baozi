@@ -580,7 +580,7 @@ fn retained_morph_streams_are_relative_and_precede_static_or_skin_dequantization
                 MorphDeltaSemantic::Tangent,
             ]) {
                 assert_eq!(
-                    (stream.target, stream.semantic, stream.values.len()),
+                    (stream.target, stream.semantic, stream.payload.len()),
                     (0, semantic, 3)
                 );
                 let expected: [f32; 3] = match semantic {
@@ -594,7 +594,9 @@ fn retained_morph_streams_are_relative_and_precede_static_or_skin_dequantization
                     MorphDeltaSemantic::Normal => [0.503937, 0.0, 0.0],
                     MorphDeltaSemantic::Tangent => [0.0, 0.503937, 0.0],
                 };
-                for value in &stream.values {
+                let values = stream.payload.explicit_values();
+                assert_eq!(values.len(), 3);
+                for value in values {
                     assert_eq!(value.map(f32::to_bits), expected.map(f32::to_bits));
                 }
             }

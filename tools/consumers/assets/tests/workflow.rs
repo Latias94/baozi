@@ -10,9 +10,9 @@ use baozi::{
     },
 };
 use baozi_asset_consumer::{
-    ApplicationAsset, ChannelTarget, EvaluationLimits, EvaluationRequest, FramePolicy, MorphStream,
-    NormalIntent, NormalPolicyCause, NormalPolicyFailure, Options, Result, SampleTime, evaluate,
-    process, process_file,
+    ApplicationAsset, ChannelTarget, EvaluationLimits, EvaluationRequest, FramePolicy,
+    MorphPayload, MorphStream, NormalIntent, NormalPolicyCause, NormalPolicyFailure, Options,
+    Result, SampleTime, evaluate, process, process_file,
 };
 use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
 use serde_json::Value;
@@ -364,7 +364,7 @@ fn morph_streams_and_weight_animation_remain_app_owned() -> Result<()> {
     assert_eq!((draw.vertices.len(), draw.indices.len()), (24, 36));
     assert!(draw.vertices.iter().all(|v| v.tangent.is_some()));
     assert_eq!(draw.morphs.len(), 6);
-    assert!(draw.morphs.iter().all(|m| m.values.len() == 24));
+    assert!(draw.morphs.iter().all(|m| m.payload.len() == 24));
     assert_eq!(
         asset.mesh_morph_weights[asset.instances[0].mesh],
         [0.0, 0.0]
@@ -375,7 +375,12 @@ fn morph_streams_and_weight_animation_remain_app_owned() -> Result<()> {
         .iter()
         .find(|m| m.target == 0 && m.semantic == MorphDeltaSemantic::Position)
         .unwrap();
-    let max_y = first.values.iter().map(|v| v[1]).fold(0.0, f32::max);
+    let max_y = first
+        .payload
+        .explicit_values()
+        .iter()
+        .map(|v| v[1])
+        .fold(0.0, f32::max);
     assert!((max_y - 1.893253).abs() < 0.00001);
     let clip = &asset.animations()[0];
     assert_eq!(clip.name.as_deref(), Some("Square"));
@@ -444,8 +449,14 @@ fn unchanged_morph_primitives_keep_source_json_after_edits_and_scene_drop() -> R
                 .iter()
                 .find(|m| m.target == 0 && m.semantic == MorphDeltaSemantic::Position)
                 .unwrap();
-            assert_eq!(delta.values.len(), draw.vertices.len());
-            assert!((delta.values.iter().map(|v| v[1]).fold(0.0, f32::max) - 20.0).abs() < 0.00001);
+            assert_eq!(delta.payload.len(), draw.vertices.len());
+            let max_y = delta
+                .payload
+                .explicit_values()
+                .iter()
+                .map(|v| v[1])
+                .fold(0.0, f32::max);
+            assert!((max_y - 20.0).abs() < 0.00001);
         }
         assert_eq!(
             asset.images[0].encoded_bytes,
@@ -492,7 +503,9 @@ fn unchanged_morph_primitives_keep_source_json_after_edits_and_scene_drop() -> R
             draw.morphs.push(MorphStream {
                 target: 0,
                 semantic: MorphDeltaSemantic::Normal,
-                values: vec![[0.0; 3]; draw.vertices.len()],
+                payload: MorphPayload::Dense {
+                    values: vec![[0.0; 3]; draw.vertices.len()],
+                },
             });
         }
         asset.replace_draws(draws)?;

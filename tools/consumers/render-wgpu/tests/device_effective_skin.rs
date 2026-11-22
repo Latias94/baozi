@@ -7,9 +7,9 @@ use baozi::{
 };
 use baozi_asset_consumer::{
     ApplicationAsset, DrawBuffer, EvaluatedAsset, EvaluationError, EvaluationLimits,
-    EvaluationRequest, FrameFailure, FramePolicy, Influences, Instance, Material, MorphStream,
-    Node, Result, SampleTime, Skin, TangentBasis, TangentConventions, TangentEncoding, Vertex,
-    evaluate,
+    EvaluationRequest, FrameFailure, FramePolicy, Influences, Instance, Material, MorphPayload,
+    MorphStream, Node, Result, SampleTime, Skin, TangentBasis, TangentConventions, TangentEncoding,
+    Vertex, evaluate,
 };
 use baozi_render_wgpu::{
     Control, Error,
@@ -265,12 +265,16 @@ fn cancelling_morphs_keep_the_base_triangle_and_small_residual() -> Result<()> {
             draw.morphs.push(MorphStream {
                 target,
                 semantic: MorphDeltaSemantic::Position,
-                values: vec![[delta, 0.0, 0.0]; 3],
+                payload: MorphPayload::Dense {
+                    values: vec![[delta, 0.0, 0.0]; 3],
+                },
             });
             draw.morphs.push(MorphStream {
                 target,
                 semantic: MorphDeltaSemantic::Normal,
-                values: vec![[0.0; 3]; 3],
+                payload: MorphPayload::Dense {
+                    values: vec![[0.0; 3]; 3],
+                },
             });
         }
         asset.replace_draws(vec![draw])?;

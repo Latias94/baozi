@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use baozi::{AssetPath, Importer, MemoryAssetIo, MorphDeltaSemantic, TopologyKind};
-use baozi_asset_consumer::{ApplicationAsset, Result};
+use baozi_asset_consumer::{ApplicationAsset, MorphPayload, Result};
 use serde_json::json;
 
 #[test]
@@ -82,9 +82,18 @@ fn sparse_geometry_and_zero_base_morph_survive_owned_application_extraction() ->
     );
     let morph = draw.morphs.first().ok_or("missing sparse morph")?;
     assert_eq!(morph.semantic, MorphDeltaSemantic::Position);
-    assert_eq!(
-        morph.values,
-        [[0.0, 0.0, 0.0], [0.0, 0.0, 0.25], [0.0, 0.0, -0.5]]
-    );
+    let MorphPayload::Sparse {
+        logical_count,
+        indices,
+        values,
+    } = &morph.payload
+    else {
+        panic!("expected detached sparse morph rows");
+    };
+    assert_eq!(*logical_count, 3);
+    assert_eq!(indices.as_slice(), [1, 2]);
+    assert_eq!(values.as_slice(), [[0.0, 0.0, 0.25], [0.0, 0.0, -0.5]]);
+    assert_eq!(morph.payload.value(0).unwrap().map(f32::to_bits), [0; 3]);
+    assert_eq!(morph.payload.value(3), None);
     Ok(())
 }

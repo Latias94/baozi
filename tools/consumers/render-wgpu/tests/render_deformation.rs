@@ -27,16 +27,20 @@ fn morph_lit_and_normal_map_readback_uses_evaluated_world_frame() {
         MorphStream {
             target: 0,
             semantic: MorphDeltaSemantic::Position,
-            values: draws[0]
-                .vertices
-                .iter()
-                .map(|v| [0.0, 0.0, v.position[1] as f32])
-                .collect(),
+            payload: MorphPayload::Dense {
+                values: draws[0]
+                    .vertices
+                    .iter()
+                    .map(|v| [0.0, 0.0, v.position[1] as f32])
+                    .collect(),
+            },
         },
         MorphStream {
             target: 0,
             semantic: MorphDeltaSemantic::Normal,
-            values: vec![[0.0, -normal, normal - 1.0]; 3],
+            payload: MorphPayload::Dense {
+                values: vec![[0.0, -normal, normal - 1.0]; 3],
+            },
         },
     ];
     draws[0].uv_streams = vec![UvStream {

@@ -18,8 +18,8 @@ use baozi::{
 };
 use baozi_asset_consumer::{
     ApplicationAsset, ChannelTarget, EvaluationLimits, EvaluationRequest, FramePolicy,
-    NormalIntent, NormalPolicyCause, NormalPolicyFailure, Options, Output, Result, SampleTime,
-    evaluate, process,
+    MorphPayload, NormalIntent, NormalPolicyCause, NormalPolicyFailure, Options, Output, Result,
+    SampleTime, evaluate, process,
 };
 use serde_json::json;
 
@@ -160,7 +160,7 @@ fn flat_normal_seams_reindex_morphs_and_influences_after_scene_drop() -> Result<
         (morph.target, morph.semantic),
         (0, MorphDeltaSemantic::Position)
     );
-    assert_eq!(morph.values.len(), 6);
+    assert_eq!(morph.payload.len(), 6);
     let rows = draw
         .influences
         .as_ref()
@@ -185,13 +185,140 @@ fn flat_normal_seams_reindex_morphs_and_influences_after_scene_drop() -> Result<
         assert!(vertex.tangent.is_none());
         assert!(draw.uv_streams.is_empty());
         assert_eq!(
-            morph.values[index].map(f32::to_bits),
+            morph.payload.value(index).unwrap().map(f32::to_bits),
             POSITION_DELTAS[source].map(f32::to_bits)
         );
         let range = rows.offsets[index]..rows.offsets[index + 1];
         assert_eq!(&rows.joints[range.clone()], JOINTS[source].as_slice());
         let weights: [f32; 4] = rows.weights[range].try_into()?;
         assert_eq!(weights.map(f32::to_bits), WEIGHTS[source].map(f32::to_bits));
+    }
+    Ok(())
+}
+
+#[test]
+fn sparse_gltf_morph_rows_survive_flat_normal_seams_and_weighted_evaluation() -> Result<()> {
+    const LARGE: f32 = (1_u64 << 60) as f32;
+    let selectors = [[0_u8, 1], [1, 2]];
+    let deltas = [
+        [[-0.0, 0.0, 0.0], [LARGE, 0.0, 0.25]],
+        [[-LARGE, 0.125, -0.5], [0.0; 3]],
+    ];
+    let mut binary: Vec<_> = selectors.into_iter().flatten().collect();
+    binary.extend(
+        deltas
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(f32::to_le_bytes),
+    );
+    let mut document: serde_json::Value = serde_json::from_slice(&folded_quad_gltf()?)?;
+    document["buffers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"uri": "sparse-morphs.bin", "byteLength": binary.len()}));
+    document["meshes"][0]["weights"] = json!([0, 0]);
+    document["meshes"][0]["primitives"][0]["targets"] = json!([{"POSITION": 5}, {"POSITION": 6}]);
+    for (target, (min, max)) in [
+        ([0.0; 3], [LARGE, 0.0, 0.25]),
+        ([-LARGE, 0.0, -0.5], [0.0, 0.125, 0.0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let views = document["bufferViews"].as_array_mut().unwrap();
+        let view = views.len();
+        views.extend([
+            json!({"buffer": 1, "byteOffset": target * 2, "byteLength": 2}),
+            json!({"buffer": 1, "byteOffset": 4 + target * 24, "byteLength": 24}),
+        ]);
+        document["accessors"].as_array_mut().unwrap().push(json!({
+            "componentType": 5126, "count": 4, "type": "VEC3", "min": min, "max": max,
+            "sparse": {"count": 2, "indices": {"bufferView": view, "componentType": 5121},
+                       "values": {"bufferView": view + 1}}
+        }));
+    }
+    let mut asset = {
+        let io = MemoryAssetIo::new();
+        let source = AssetPath::new("sparse-seams.gltf")?;
+        io.try_insert(source.clone(), Arc::from(serde_json::to_vec(&document)?))?;
+        io.try_insert(AssetPath::new("sparse-morphs.bin")?, Arc::from(binary))?;
+        let report = Importer::new()?.read_asset(&io, source)?;
+        let (mut scene, _) = report.into_parts();
+        let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+        let target = primitive.id();
+        generate_normals(
+            &mut scene,
+            target,
+            NormalOptions {
+                mode: NormalMode::Flat,
+                ..NormalOptions::default()
+            },
+            TangentPolicy::default(),
+            PostProcessControl::default(),
+        )?;
+        ApplicationAsset::from_scene(&scene)?
+    };
+
+    let source_delta = |target: usize, source: u32| {
+        selectors[target]
+            .iter()
+            .position(|&index| u32::from(index) == source)
+            .map_or([0.0; 3], |row| deltas[target][row])
+    };
+    let draw = &asset.draws()[0];
+    assert_eq!(draw.vertices.len(), CORNERS.len());
+    assert_eq!(draw.indices, [0, 1, 2, 3, 4, 5]);
+    assert_eq!(draw.morphs.len(), 2);
+    let remapped_indices: [&[u32]; 2] = [&[1, 2, 3, 4], &[0, 2, 3]];
+    for (target, expected_indices) in remapped_indices.into_iter().enumerate() {
+        let morph = &draw.morphs[target];
+        assert_eq!(
+            (morph.target, morph.semantic),
+            (target, MorphDeltaSemantic::Position)
+        );
+        let MorphPayload::Sparse {
+            logical_count,
+            indices,
+            values,
+        } = &morph.payload
+        else {
+            panic!("detached glTF morph lost sparse storage");
+        };
+        assert_eq!(*logical_count, CORNERS.len());
+        assert_eq!(indices.as_slice(), expected_indices);
+        assert_eq!(values.len(), expected_indices.len());
+        for (vertex, source) in CORNERS.into_iter().enumerate() {
+            assert_eq!(
+                morph.payload.value(vertex).unwrap().map(f32::to_bits),
+                source_delta(target, source).map(f32::to_bits)
+            );
+        }
+        assert_eq!(morph.payload.value(CORNERS.len()), None);
+    }
+
+    // The last sample cancels both large X deltas and must recover the authored X position.
+    for weights in [[0.0, -0.0], [0.5, 0.0], [0.0, -0.25], [0.5, 0.5]] {
+        asset.mesh_morph_weights[0].copy_from_slice(&weights);
+        let output = evaluate(
+            &asset,
+            None,
+            SampleTime::Declared(0.0),
+            EvaluationRequest {
+                frames: FramePolicy::PositionOnly,
+                limits: EvaluationLimits::default(),
+                cancellation: None,
+            },
+        )?;
+        for (vertex, source) in CORNERS.into_iter().enumerate() {
+            let expected: [f64; 3] = std::array::from_fn(|lane| {
+                let first = f64::from(weights[0]) * f64::from(source_delta(0, source)[lane]);
+                let second = f64::from(weights[1]) * f64::from(source_delta(1, source)[lane]);
+                f64::from(POSITIONS[source as usize][lane]) + (first + second)
+            });
+            assert_eq!(output.draws[0].positions[vertex], expected);
+            assert_eq!(output.draws[0].world_positions[vertex], expected);
+        }
     }
     Ok(())
 }
@@ -890,7 +1017,7 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
             BOUND_WEIGHTS.map(f32::to_bits)
         );
         assert_eq!(
-            draw.morphs[0].values[vertex],
+            draw.morphs[0].payload.value(vertex).unwrap(),
             if source == 1 || source == 3 {
                 BOUND_DELTAS[source]
             } else {
@@ -1140,7 +1267,7 @@ fn bound_skin_morph_and_flat_normal_seams_evaluate_after_every_source_owner_is_d
                 },
             );
             point(
-                draw.morphs[0].values[vertex].map(f64::from),
+                draw.morphs[0].payload.value(vertex).unwrap().map(f64::from),
                 h(BOUND_DELTAS[source].map(f64::from)),
             );
             let range = rows.offsets[vertex]..rows.offsets[vertex + 1];

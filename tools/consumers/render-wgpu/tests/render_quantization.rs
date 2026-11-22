@@ -341,7 +341,7 @@ fn upload_sample(
             MorphDeltaSemantic::Tangent => [0.0, if quantized { SN63 } else { 0.5 }, 0.0],
         };
         assert_eq!(morph.target, 0);
-        assert_eq!(morph.values, [expected; 3]);
+        assert_eq!(morph.payload.explicit_values(), [expected; 3]);
     }
     let evaluation = evaluate(
         &asset,

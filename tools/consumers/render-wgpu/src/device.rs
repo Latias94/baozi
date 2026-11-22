@@ -751,7 +751,7 @@ impl<'a> DevicePlan<'a> {
                         && morph.semantic == baozi::MorphDeltaSemantic::Tangent
                         && weight != 0.0
                     {
-                        for values in morph.values.chunks(256) {
+                        for values in morph.payload.explicit_values().chunks(256) {
                             planning.charge(mul(values.len() as u64, 3)?)?;
                             if values.iter().flatten().any(|&v| v != 0.0) {
                                 return Err(Error::UnsupportedTangentMorphNormalMap { draw });

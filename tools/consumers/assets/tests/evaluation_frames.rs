@@ -10,8 +10,8 @@ use baozi_asset_consumer::{
     AnimationCurve, AnimationTimeTrack, ApplicationAsset, Channel, ChannelTarget, Clip, DrawBuffer,
     EvaluatedAsset, EvaluatedDraw, EvaluationError, EvaluationLimit, EvaluationLimits,
     EvaluationMatrix, EvaluationRequest, FrameFailure, FramePolicy, Influences, Instance,
-    MorphStream, Node, Result, SampleTime, Skin, TangentBasis, TangentConventions, TangentEncoding,
-    Vertex, evaluate,
+    MorphPayload, MorphStream, Node, Result, SampleTime, Skin, TangentBasis, TangentConventions,
+    TangentEncoding, Vertex, evaluate,
 };
 use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
 
@@ -210,7 +210,9 @@ fn one_joint_morph(weight: f32) -> ApplicationAsset {
             draw.morphs.push(MorphStream {
                 target: 0,
                 semantic,
-                values: vec![delta],
+                payload: MorphPayload::Dense {
+                    values: vec![delta],
+                },
             });
         });
     }
@@ -358,7 +360,9 @@ fn omitted_normal_delta_matches_explicit_zero_with_an_active_position_morph() ->
             .iter_mut()
             .find(|stream| stream.semantic == MorphDeltaSemantic::Normal)
             .unwrap()
-            .values[0] = [0.0; 3];
+            .payload = MorphPayload::Dense {
+            values: vec![[0.0; 3]],
+        };
     });
     let explicit = sampled(&asset, FramePolicy::FrozenWeight)?;
     edit_draw(&mut asset, |draw| {
@@ -399,7 +403,9 @@ fn derivative_profile_rejects_nonzero_tangent_morphs_without_changing_the_positi
             .iter_mut()
             .find(|stream| stream.semantic == MorphDeltaSemantic::Tangent)
             .unwrap()
-            .values[0] = [0.0; 3];
+            .payload = MorphPayload::Dense {
+            values: vec![[0.0; 3]],
+        };
     });
     let derivative = sampled(&asset, FramePolicy::TriangleUvDerivative)?;
     assert!(derivative.draws[0].world_tangents.is_none());
@@ -413,8 +419,45 @@ fn derivative_profile_rejects_nonzero_tangent_morphs_without_changing_the_positi
             .iter_mut()
             .find(|stream| stream.semantic == MorphDeltaSemantic::Tangent)
             .unwrap()
-            .values[0] = [2.0, 0.0, 0.0];
+            .payload = MorphPayload::Dense {
+            values: vec![[2.0, 0.0, 0.0]],
+        };
     });
+    sampled(&asset, FramePolicy::TriangleUvDerivative)?;
+    Ok(())
+}
+
+#[test]
+fn derivative_profile_reports_the_draw_vertex_of_a_nonzero_sparse_tangent() -> Result<()> {
+    let mut asset = asset();
+    asset.mesh_morph_weights[0] = vec![0.5];
+    edit_draw(&mut asset, |draw| {
+        draw.vertices.resize(5, draw.vertices[0].clone());
+        draw.morphs.push(MorphStream {
+            target: 0,
+            semantic: MorphDeltaSemantic::Tangent,
+            payload: MorphPayload::Sparse {
+                logical_count: 5,
+                indices: vec![1, 4],
+                values: vec![[-0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            },
+        });
+    });
+    assert!(matches!(
+        evaluate(
+            &asset,
+            None,
+            SampleTime::Declared(0.0),
+            request(FramePolicy::TriangleUvDerivative)
+        ),
+        Err(EvaluationError::Frame {
+            instance: 0,
+            draw: 0,
+            vertex: 4,
+            reason: FrameFailure::UnsupportedTangentMorphNormalMap,
+        })
+    ));
+    asset.mesh_morph_weights[0][0] = -0.0;
     sampled(&asset, FramePolicy::TriangleUvDerivative)?;
     Ok(())
 }
@@ -432,7 +475,9 @@ fn normal_only_requests_do_not_certify_unused_authored_tangents() -> Result<()> 
             .iter_mut()
             .find(|stream| stream.semantic == MorphDeltaSemantic::Tangent)
             .unwrap()
-            .values[0] = [0.0; 3];
+            .payload = MorphPayload::Dense {
+            values: vec![[0.0; 3]],
+        };
     });
     frame_failure(&asset, FrameFailure::DegenerateTangent);
     let before = source_bits(&asset);
@@ -756,7 +801,8 @@ fn source_bits(asset: &ApplicationAsset) -> Vec<u64> {
         for stream in &draw.morphs {
             bits.extend(
                 stream
-                    .values
+                    .payload
+                    .explicit_values()
                     .iter()
                     .flatten()
                     .map(|v| u64::from(v.to_bits())),
@@ -857,7 +903,11 @@ fn zero_morph_weights_keep_vertex_bits_with_only_one_extra_stream_visit() -> Res
         draw.morphs.push(MorphStream {
             target: 0,
             semantic: MorphDeltaSemantic::Position,
-            values: vec![[-1.0, 0.0, 0.0]; 256],
+            payload: MorphPayload::Sparse {
+                logical_count: 256,
+                indices: vec![255],
+                values: vec![[-1.0, 0.0, 0.0]],
+            },
         });
     });
     let mut request = request(FramePolicy::PositionOnly);
@@ -883,17 +933,102 @@ fn zero_morph_weights_keep_vertex_bits_with_only_one_extra_stream_visit() -> Res
 }
 
 #[test]
+fn active_sparse_zero_rows_follow_dense_signed_zero_arithmetic() -> Result<()> {
+    let mut asset = asset();
+    asset.mesh_morph_weights[0] = vec![-1.0];
+    asset.instances.push(Instance {
+        node: 0,
+        mesh: 0,
+        skin: None,
+        morph_weights: Some(vec![0.0]),
+    });
+    edit_draw(&mut asset, |draw| {
+        draw.vertices[0].position[0] = -0.0;
+        draw.vertices.resize(3, draw.vertices[0].clone());
+        draw.morphs.push(MorphStream {
+            target: 0,
+            semantic: MorphDeltaSemantic::Position,
+            payload: MorphPayload::Sparse {
+                logical_count: 3,
+                indices: vec![1, 2],
+                values: vec![[-0.0, 0.0, 0.0], [0.0; 3]],
+            },
+        });
+    });
+    let one_active = sampled(&asset, FramePolicy::PositionOnly)?;
+    asset.instances[1].morph_weights = None;
+    let sparse = sampled(&asset, FramePolicy::PositionOnly)?;
+    assert_eq!(
+        one_active.accounting.scratch_bytes,
+        sparse.accounting.scratch_bytes
+    );
+    edit_draw(&mut asset, |draw| {
+        draw.morphs[0].payload = MorphPayload::Dense {
+            values: vec![[0.0; 3], [-0.0, 0.0, 0.0], [0.0; 3]],
+        };
+    });
+    let dense = sampled(&asset, FramePolicy::PositionOnly)?;
+    for output in [&sparse, &dense] {
+        assert_eq!(output.draws.len(), 2);
+        for draw in &output.draws {
+            assert_eq!(draw.positions.len(), 3);
+            for (position, x) in draw.positions.iter().zip([-0.0_f64, 0.0, -0.0]) {
+                assert_eq!(position[0].to_bits(), x.to_bits());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn draw_installation_rejects_invalid_morph_payload_without_replacing_the_draw() {
     let mut original = asset();
     let vertices = original.draws()[0].vertices.as_ptr();
-    for values in [Vec::new(), vec![[f32::NAN, 0.0, 0.0]]] {
-        let mut replacement = asset().take_draws();
-        replacement[0].morphs.push(MorphStream {
+    for payload in [
+        MorphPayload::Dense { values: Vec::new() },
+        MorphPayload::Dense {
+            values: vec![[f32::NAN, 0.0, 0.0]; 3],
+        },
+        MorphPayload::Sparse {
+            logical_count: 4,
+            indices: vec![2],
+            values: vec![[0.0; 3]],
+        },
+        MorphPayload::Sparse {
+            logical_count: 3,
+            indices: vec![2],
+            values: Vec::new(),
+        },
+        MorphPayload::Sparse {
+            logical_count: 3,
+            indices: vec![3],
+            values: vec![[0.0; 3]],
+        },
+        MorphPayload::Sparse {
+            logical_count: 3,
+            indices: vec![2, 1],
+            values: vec![[0.0; 3]; 2],
+        },
+        MorphPayload::Sparse {
+            logical_count: 3,
+            indices: vec![1, 1],
+            values: vec![[0.0; 3]; 2],
+        },
+        MorphPayload::Sparse {
+            logical_count: 3,
+            indices: vec![2],
+            values: vec![[f32::INFINITY, 0.0, 0.0]],
+        },
+    ] {
+        let mut draws = asset().take_draws();
+        let draw = &mut draws[0];
+        draw.vertices.resize(3, draw.vertices[0].clone());
+        draw.morphs.push(MorphStream {
             target: 0,
             semantic: MorphDeltaSemantic::Position,
-            values,
+            payload,
         });
-        let error = original.replace_draws(replacement).unwrap_err();
+        let error = original.replace_draws(draws).unwrap_err();
         assert!(matches!(
             error.downcast_ref::<EvaluationError>(),
             Some(EvaluationError::InvalidAsset("invalid morph stream"))
@@ -952,7 +1087,7 @@ fn pinned_morph_cube_matches_effective_static_rotation_and_changing_shading_at_k
         );
         for stream in &asset.draws()[0].morphs {
             if stream.semantic == MorphDeltaSemantic::Tangent {
-                assert!(stream.values[degenerate].iter().all(|value| *value == 0.0));
+                assert_eq!(stream.payload.value(degenerate), Some([0.0; 3]));
             }
         }
         assert!(matches!(

@@ -177,9 +177,11 @@ This is a concrete extraction example, not a new canonical representation or a g
   complete joint/weight row once, preserving empty rows, all lanes, their sequence, and F32 bits.
   The core's separate source-order ordinals remain outside this selected application layout.
   Every authored Position, Normal, and Tangent morph delta stream uses the same indexed vertex
-  order. Missing sparse entries use the public logical value read, and no new stream is synthesized.
-  Representatives record expanded output tuple ordinals, so morph reads address that same tuple
-  even when strips, fans, and loops repeat or reorder source Corners.
+  order. `MorphPayload` stores dense rows or sparse indices and rows. A sparse source row is
+  copied to every draw vertex that represents it, including separate representatives at seams.
+  `value(vertex)` returns the logical delta and reads omitted rows as +0. `explicit_values()`
+  borrows only the stored rows, preserving authored zeros and their signs. The remap uses source
+  vertex indices even when strips, fans, and loops repeat or reorder source Corners.
   Influences and morph deltas are Vertex-domain values, so source identity guarantees their
   equivalence within a key. Any future selected Corner/Face deformation fields must also extend
   that key or keep their tuples separate.
@@ -319,8 +321,10 @@ locally constant. A missing normal for a requested tangent, a singular map, a de
 or mixed element orientation fails the requested evaluation.
 
 Morph deltas copied from a validated Scene remain aligned with the detached draw's vertices.
-`replace_draws` checks that alignment and delta finiteness before installing an edited draw.
-Evaluation selects the streams needed by each draw's effective weights and frame policy. Both
+`replace_draws` checks the domain, finite rows, and ordered, in-bounds sparse indices before
+installing an edited draw. Evaluation selects streams by effective weight and frame policy, and
+reuses the active list across draws in a sample. Each active sparse stream advances a cursor in
+draw vertex order. Its stored and implicit rows follow the same weighted sum as dense rows. Both
 signs of zero weight leave the authored vertex unchanged.
 
 `FrozenWeightNormalsOnly` requests normals and orientation. The unchanged untextured

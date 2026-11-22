@@ -1,8 +1,8 @@
 mod common;
 use baozi::*;
 use baozi_asset_consumer::{
-    ApplicationAsset, DrawBuffer, Influences, MorphStream, TangentBasis, TangentConventions,
-    TangentEncoding, UvStream,
+    ApplicationAsset, DrawBuffer, Influences, MorphPayload, MorphStream, TangentBasis,
+    TangentConventions, TangentEncoding, UvStream,
 };
 use baozi_render_wgpu::{Control, Error, deformation::evaluated_frames, device::*};
 
@@ -76,9 +76,19 @@ fn complete_rows_morphs_inactive_uvs_and_no_narrow_weld() {
         .map(|(stream, semantic)| MorphStream {
             target: 0,
             semantic,
-            values: (0..7)
-                .map(|i| [i as f32, -0.0, stream as f32 + 0.25])
-                .collect(),
+            payload: if stream == 1 {
+                MorphPayload::Sparse {
+                    logical_count: 7,
+                    indices: vec![0, 2, 6],
+                    values: vec![[0.0, -0.0, 1.25], [2.0, -0.0, 1.25], [6.0, -0.0, 1.25]],
+                }
+            } else {
+                MorphPayload::Dense {
+                    values: (0..7)
+                        .map(|i| [i as f32, -0.0, stream as f32 + 0.25])
+                        .collect(),
+                }
+            },
         })
         .collect();
     });
@@ -246,9 +256,18 @@ fn complete_rows_morphs_inactive_uvs_and_no_narrow_weld() {
             assert_eq!(map, c.vertex_sources.as_slice());
             assert!(std::ptr::eq(morph, &asset.draws()[0].morphs[stream]));
             for &source in map {
+                let expected = if stream == 1 && ![0, 2, 6].contains(&source) {
+                    [0.0; 3]
+                } else {
+                    [source as f32, -0.0, stream as f32 + 0.25]
+                };
                 assert_eq!(
-                    morph.values[source as usize].map(f32::to_bits),
-                    [source as f32, -0.0, stream as f32 + 0.25].map(f32::to_bits)
+                    morph
+                        .payload
+                        .value(source as usize)
+                        .unwrap()
+                        .map(f32::to_bits),
+                    expected.map(f32::to_bits)
                 );
             }
         }

@@ -13,7 +13,7 @@ use baozi::{
 use baozi_asset_consumer::{
     AnimationCurve, AnimationTimeTrack, ApplicationAsset, Channel, ChannelTarget, Clip, DrawBuffer,
     EvaluatedAsset, EvaluationError, EvaluationLimits, EvaluationRequest, FramePolicy, Influences,
-    Instance, MorphStream, Node, Result, SampleTime, Skin, Vertex, evaluate,
+    Instance, MorphPayload, MorphStream, Node, Result, SampleTime, Skin, Vertex, evaluate,
 };
 use serde_json::{Value, json};
 
@@ -220,7 +220,9 @@ fn add_morph(asset: &mut ApplicationAsset, default: f32) {
         draw.morphs.push(MorphStream {
             target: 0,
             semantic: MorphDeltaSemantic::Position,
-            values: vec![[2.0, 0.0, 0.0]],
+            payload: MorphPayload::Dense {
+                values: vec![[2.0, 0.0, 0.0]],
+            },
         });
     });
 }
@@ -1049,7 +1051,9 @@ fn morph_precedence_is_per_instance_and_source_default_is_immutable() -> Result<
         draw.morphs.push(MorphStream {
             target: 1,
             semantic: MorphDeltaSemantic::Position,
-            values: vec![[4.0, 0.0, 0.0]],
+            payload: MorphPayload::Dense {
+                values: vec![[4.0, 0.0, 0.0]],
+            },
         });
     });
     point(
@@ -1642,7 +1646,7 @@ fn public_import_copy_drop_preserves_animation_skin_and_weight_contracts() -> Re
             assert_eq!(channel.post_extrapolation, Extrapolation::Constant);
         }
     }
-    assert_eq!(source.draws()[0].morphs[0].values[1], [0.0; 3]);
+    assert_eq!(source.draws()[0].morphs[0].payload.value(1), Some([0.0; 3]));
     let sampled = evaluate(
         &source,
         Some(0),

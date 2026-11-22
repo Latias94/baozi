@@ -296,7 +296,7 @@ fn seven_modes_survive_real_preparation_and_owned_deformation_tuples() -> Result
             (morph.target, morph.semantic),
             (0, MorphDeltaSemantic::Position)
         );
-        assert_eq!(morph.values.len(), draw.vertices.len());
+        assert_eq!(morph.payload.len(), draw.vertices.len());
         let mut representatives = Vec::new();
         for (&packed, source) in draw.indices.iter().zip(sources) {
             let packed = usize::try_from(packed)?;
@@ -330,7 +330,7 @@ fn seven_modes_survive_real_preparation_and_owned_deformation_tuples() -> Result
                 UVS[source].map(|v| f64::from(v).to_bits())
             );
             assert_eq!(
-                morph.values[packed].map(f32::to_bits),
+                morph.payload.value(packed).unwrap().map(f32::to_bits),
                 DELTAS[source].map(f32::to_bits)
             );
             let range = rows.offsets[packed]..rows.offsets[packed + 1];

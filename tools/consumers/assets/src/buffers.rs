@@ -4,11 +4,11 @@ use baozi::{
     Aabb, AttributeData, AttributeDomain, AttributeElement, AttributeRef, AttributeSemanticRef,
     AuthoredTransform, BasePoseWorldTransforms, CameraProjection, CancellationToken,
     ColorInterpretation, LightDefinition, Mat4, MaterialAssignment, MaterialFactors,
-    MetadataOwnerRef, MetadataValueRef, MorphDeltaSemantic, PrimitiveId, SamplerState,
-    SceneProfileOwner, SceneSpaceRef, SkinMatrixSpaces, SourceObjectLocatorRef, SpatialQueryError,
-    SpatialQueryLimits, StructuralSourceObjectLocator, TangentBasisRef, TangentEncodingRef,
-    TextureBlendOperation, TextureChannelSwizzle, TextureRole, TextureStrength, TextureTransform,
-    TopologyKind, ValidatedScene,
+    MetadataOwnerRef, MetadataValueRef, MorphDeltaData, MorphDeltaSemantic, PrimitiveId,
+    SamplerState, SceneProfileOwner, SceneSpaceRef, SkinMatrixSpaces, SourceObjectLocatorRef,
+    SpatialQueryError, SpatialQueryLimits, StructuralSourceObjectLocator, TangentBasisRef,
+    TangentEncodingRef, TextureBlendOperation, TextureChannelSwizzle, TextureRole, TextureStrength,
+    TextureTransform, TopologyKind, ValidatedScene,
     postprocess::{ListAttribute, ListVertices, PrimitiveVertex, list_vertices},
 };
 
@@ -186,7 +186,127 @@ fn vertex_index(vertex_count: usize) -> Result<u32> {
 pub struct MorphStream {
     pub target: usize,
     pub semantic: MorphDeltaSemantic,
-    pub values: Vec<[f32; 3]>,
+    pub payload: MorphPayload,
+}
+
+/// Owned F32x3 deltas in draw vertex order.
+#[derive(Debug)]
+pub enum MorphPayload {
+    Dense {
+        values: Vec<[f32; 3]>,
+    },
+    /// Each stored row has a strictly increasing draw vertex index. Omitted rows are +0.
+    Sparse {
+        logical_count: usize,
+        indices: Vec<u32>,
+        values: Vec<[f32; 3]>,
+    },
+}
+
+impl MorphPayload {
+    /// The number of draw vertices in the stream, including implicit zeros.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Dense { values } => values.len(),
+            Self::Sparse { logical_count, .. } => *logical_count,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Borrows the stored rows, including explicitly authored zero deltas.
+    pub fn explicit_values(&self) -> &[[f32; 3]] {
+        match self {
+            Self::Dense { values } | Self::Sparse { values, .. } => values,
+        }
+    }
+
+    /// Reads the logical delta at a draw vertex in O(1) for dense or O(log rows) for sparse.
+    /// An omitted sparse row reads as +0. A vertex outside the logical domain returns `None`.
+    pub fn value(&self, vertex: usize) -> Option<[f32; 3]> {
+        match self {
+            Self::Dense { values } => values.get(vertex).copied(),
+            Self::Sparse {
+                logical_count,
+                indices,
+                values,
+            } => {
+                if vertex >= *logical_count {
+                    return None;
+                }
+                let row = u32::try_from(vertex)
+                    .ok()
+                    .and_then(|vertex| indices.binary_search(&vertex).ok());
+                match row {
+                    Some(row) => values.get(row).copied(),
+                    None => Some([0.0; 3]),
+                }
+            }
+        }
+    }
+
+    fn is_valid_for(&self, vertex_count: usize) -> bool {
+        if self.len() != vertex_count {
+            return false;
+        }
+        if let Self::Sparse {
+            indices, values, ..
+        } = self
+            && (indices.len() != values.len()
+                || indices
+                    .last()
+                    .is_some_and(|&index| index as usize >= vertex_count)
+                || indices.windows(2).any(|pair| pair[0] >= pair[1]))
+        {
+            return false;
+        }
+        self.explicit_values()
+            .iter()
+            .flatten()
+            .all(|value| value.is_finite())
+    }
+}
+
+fn remap_morph(data: MorphDeltaData<'_>, sources: &[u32]) -> Result<MorphPayload> {
+    match data {
+        MorphDeltaData::Dense { values } => {
+            let rows = values.as_chunks::<3>().0;
+            let mut values = Vec::new();
+            values.try_reserve_exact(sources.len())?;
+            for &source in sources {
+                let row = rows
+                    .get(source as usize)
+                    .ok_or("source vertex is outside the morph stream")?;
+                values.push(*row);
+            }
+            Ok(MorphPayload::Dense { values })
+        }
+        MorphDeltaData::Sparse {
+            indices, values, ..
+        } => {
+            let rows = values.as_chunks::<3>().0;
+            let mut draw_indices = Vec::new();
+            let mut draw_values = Vec::new();
+            // Draw order produces sorted indices and visits each representative at a seam.
+            if !indices.is_empty() {
+                for (vertex, source) in sources.iter().enumerate() {
+                    if let Ok(row) = indices.binary_search(source) {
+                        draw_indices.try_reserve(1)?;
+                        draw_values.try_reserve(1)?;
+                        draw_indices.push(vertex_index(vertex)?);
+                        draw_values.push(rows[row]);
+                    }
+                }
+            }
+            Ok(MorphPayload::Sparse {
+                logical_count: sources.len(),
+                indices: draw_indices,
+                values: draw_values,
+            })
+        }
+    }
 }
 
 /// A retained UV set in output vertex order. No set, domain, transform, or origin is inferred.
@@ -472,7 +592,8 @@ impl ApplicationAsset {
 
     /// Replaces all draw rows atomically and rebuilds their mesh membership in linear work.
     /// Draws need not be grouped by mesh; each mesh retains the original draw ordinals.
-    /// Morph streams must have one finite delta per draw vertex.
+    /// Morph streams must match the draw vertex count and contain finite rows.
+    /// Sparse indices must be strictly increasing, in bounds and paired with the stored rows.
     pub fn replace_draws(&mut self, draws: Vec<DrawBuffer>) -> Result<()> {
         let (ranges, indices) = index_draws(self.mesh_count(), &draws)?;
         self.draws = draws;
@@ -735,20 +856,11 @@ impl ApplicationAsset {
                 if let Some(sources) = indexed.morph_source_vertices {
                     for (target_index, target) in morph_targets.enumerate() {
                         for delta in target.deltas() {
-                            let data = delta.data();
-                            let mut values = Vec::new();
-                            values.try_reserve_exact(sources.len())?;
-                            for &vertex in &sources {
-                                let v = data
-                                    .value(vertex as usize)
-                                    .ok_or("source vertex is outside the morph stream")?;
-                                values.push([v.x, v.y, v.z]);
-                            }
                             morphs.try_reserve(1)?;
                             morphs.push(MorphStream {
                                 target: target_index,
                                 semantic: delta.semantic(),
-                                values,
+                                payload: remap_morph(delta.data(), &sources)?,
                             });
                         }
                     }
@@ -931,14 +1043,11 @@ fn index_draws(mesh_count: usize, draws: &[DrawBuffer]) -> Result<(Vec<Range<usi
         let range = ranges
             .get_mut(draw.mesh)
             .ok_or("draw mesh is out of range")?;
-        if draw.morphs.iter().any(|stream| {
-            stream.values.len() != draw.vertices.len()
-                || stream
-                    .values
-                    .iter()
-                    .flatten()
-                    .any(|value| !value.is_finite())
-        }) {
+        if draw
+            .morphs
+            .iter()
+            .any(|stream| !stream.payload.is_valid_for(draw.vertices.len()))
+        {
             return Err(EvaluationError::InvalidAsset("invalid morph stream").into());
         }
         range.end += 1;

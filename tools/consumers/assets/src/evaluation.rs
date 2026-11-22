@@ -11,7 +11,7 @@ use baozi::{
 };
 
 use crate::{
-    AnimationCurve, ApplicationAsset, ChannelTarget, Clip, DrawBuffer, MorphStream,
+    AnimationCurve, ApplicationAsset, ChannelTarget, Clip, DrawBuffer, MorphPayload, MorphStream,
     TangentEncoding,
     animation::{SampleSources, time_rate},
 };
@@ -426,6 +426,7 @@ pub fn evaluate(
         local_transforms.push(matrix);
     }
     let world_transforms = world_transforms(asset, &local_transforms, &mut budget)?;
+    let mut active_morphs = Vec::new();
     for (instance_index, instance) in asset.instances.iter().enumerate() {
         budget.work(1)?;
         let world = world_transforms[instance.node];
@@ -513,12 +514,13 @@ pub fn evaluate(
             } else {
                 (false, false)
             };
-            let active_morphs = select_morph_streams(
+            select_morph_streams(
                 draw,
                 weights,
                 (has_normals, has_tangents),
                 request.frames,
                 (instance_index, draw_index),
+                &mut active_morphs,
                 &mut budget,
             )?;
             let mut positions = budget.reserved(draw.vertices.len(), Storage::Output)?;
@@ -541,20 +543,19 @@ pub fn evaluate(
                     let mut position_sum = (Some(&mut position[..]), [0.0; 3]);
                     let mut normal_sum = (normal.as_mut().map(|v| &mut v[..]), [0.0; 3]);
                     let mut tangent_sum = (tangent.as_mut().map(|v| &mut v[..3]), [0.0; 3]);
-                    for &(stream, weight) in &active_morphs {
+                    for active in &mut active_morphs {
                         budget.work(1)?;
-                        let (output, residuals) = match stream.semantic {
+                        let delta = active.value_at_next_vertex(vertex_index);
+                        let (output, residuals) = match active.stream.semantic {
                             MorphDeltaSemantic::Position => &mut position_sum,
                             MorphDeltaSemantic::Normal => &mut normal_sum,
                             MorphDeltaSemantic::Tangent => &mut tangent_sum,
                         };
                         if let Some(output) = output {
-                            for ((value, residual), delta) in output
-                                .iter_mut()
-                                .zip(residuals)
-                                .zip(stream.values[vertex_index])
+                            for ((value, residual), delta) in
+                                output.iter_mut().zip(residuals).zip(delta)
                             {
-                                let (sum, low) = two_sum(*value, weight * f64::from(delta));
+                                let (sum, low) = two_sum(*value, active.weight * f64::from(delta));
                                 *value = sum;
                                 *residual += low;
                             }
@@ -1185,14 +1186,46 @@ fn validate_frames(
     Ok((normals, tangents))
 }
 
+struct ActiveMorphStream<'a> {
+    stream: &'a MorphStream,
+    weight: f64,
+    next_sparse_row: usize,
+}
+
+impl ActiveMorphStream<'_> {
+    fn value_at_next_vertex(&mut self, vertex: usize) -> [f32; 3] {
+        match &self.stream.payload {
+            MorphPayload::Dense { values } => values[vertex],
+            MorphPayload::Sparse {
+                indices, values, ..
+            } => {
+                // The vertex loop is monotonic, so one comparison suffices for each visit.
+                let row = self.next_sparse_row;
+                if indices
+                    .get(row)
+                    .is_some_and(|&index| index as usize == vertex)
+                {
+                    self.next_sparse_row += 1;
+                    values[row]
+                } else {
+                    // The implicit +0 is multiplied by the weight just like a stored row.
+                    [0.0; 3]
+                }
+            }
+        }
+    }
+}
+
 fn select_morph_streams<'a>(
     draw: &'a DrawBuffer,
     weights: &[f64],
     (normals, tangents): (bool, bool),
     policy: FramePolicy,
     (instance, draw_index): (usize, usize),
+    active: &mut Vec<ActiveMorphStream<'a>>,
     budget: &mut Budget<'_>,
-) -> Result<Vec<(&'a MorphStream, f64)>> {
+) -> Result<()> {
+    active.clear();
     let needs = |semantic| match semantic {
         MorphDeltaSemantic::Position => true,
         MorphDeltaSemantic::Normal => normals,
@@ -1213,9 +1246,13 @@ fn select_morph_streams<'a>(
         } else if policy == FramePolicy::TriangleUvDerivative
             && stream.semantic == MorphDeltaSemantic::Tangent
         {
-            for (vertex, delta) in stream.values.iter().enumerate() {
+            for (row, delta) in stream.payload.explicit_values().iter().enumerate() {
                 budget.work(1)?;
                 if delta.iter().any(|value| *value != 0.0) {
+                    let vertex = match &stream.payload {
+                        MorphPayload::Dense { .. } => row,
+                        MorphPayload::Sparse { indices, .. } => indices[row] as usize,
+                    };
                     let location = FrameLocation {
                         instance,
                         draw: draw_index,
@@ -1227,18 +1264,24 @@ fn select_morph_streams<'a>(
         }
     }
     if count == 0 {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    // Reserve only applied streams; keep their input order for compensated summation.
-    let mut active = budget.reserved(count, Storage::Scratch)?;
+    if active.capacity() < count {
+        *active = budget.reserved(count, Storage::Scratch)?;
+    }
+    // Keep applied streams in input order for compensated summation.
     for stream in &draw.morphs {
         budget.work(1)?;
         let weight = weights[stream.target];
         if weight != 0.0 && needs(stream.semantic) {
-            active.push((stream, weight));
+            active.push(ActiveMorphStream {
+                stream,
+                weight,
+                next_sparse_row: 0,
+            });
         }
     }
-    Ok(active)
+    Ok(())
 }
 
 struct EvaluatedFrame {
