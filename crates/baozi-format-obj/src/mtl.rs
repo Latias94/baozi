@@ -114,6 +114,11 @@ pub(crate) fn interruptible_str_eq(
     }
     let left = left.as_bytes();
     let right = right.as_bytes();
+    // A differing first byte resolves the name without a full comparison batch.
+    if left.first() != right.first() {
+        context.charge(ImportWorkClass::WorkUnits, 1)?;
+        return Ok(false);
+    }
     for start in (0..left.len()).step_by(parser::SCAN_CHUNK_BYTES) {
         let end = start
             .saturating_add(parser::SCAN_CHUNK_BYTES)

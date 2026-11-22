@@ -360,6 +360,44 @@ fn repeated_active_material_stays_within_work_budget() -> TestResult<()> {
 }
 
 #[test]
+fn alternating_long_material_names_stay_within_work_budget() -> TestResult<()> {
+    let suffix = "a".repeat(127);
+    let names = [format!("A{suffix}"), format!("B{suffix}")];
+    let mut obj = String::from("v 0 0 0\nv 1 0 0\nv 0 1 0\nmtllib paint.mtl\n");
+    for index in 0..512 {
+        writeln!(obj, "usemtl {}\nf 1 2 3", names[index % 2])?;
+    }
+    let mtl = format!(
+        "newmtl {}\nKd 1 0 0\nnewmtl {}\nKd 0 0 1\n",
+        names[0], names[1]
+    );
+    let mut limits = ResourceLimits::default();
+    limits.max_work_units = 520_000;
+    let report = import_assets(
+        "model.obj",
+        [("model.obj", obj.as_bytes()), ("paint.mtl", mtl.as_bytes())],
+        limits,
+    )?;
+    assert!(report.diagnostics().is_empty());
+    let scene = report.scene();
+    assert_eq!(scene.mesh_count(), 1);
+    assert_eq!(scene.primitive_count(), 512);
+    assert_eq!(scene.material_count(), 2);
+    let materials: Vec<_> = scene.materials().collect();
+    for (material, name) in materials.iter().zip(&names) {
+        assert_eq!(material.name(), Some(name.as_str()));
+    }
+    for (index, primitive) in scene.meshes().next().unwrap().primitives().enumerate() {
+        assert_eq!(primitive.face_count(), 1);
+        assert_eq!(
+            primitive.authored_material().unwrap().id(),
+            materials[index % 2].id()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn unused_material_switches_do_not_intern_or_resolve_names() -> TestResult<()> {
     for material_count in [64_usize, 128, 256, 512] {
         let names = (0..material_count / 2)
