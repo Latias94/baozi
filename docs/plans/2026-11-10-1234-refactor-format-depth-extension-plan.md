@@ -22,6 +22,16 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 22 November
 
+On `3fb433ad`, shared Scene authoring admits domain counts in one pass
+and returns the original typed validation cause. The paired Grid128 Import
+comparison records a repeated improvement in file and memory mode. Both
+complete 110-path rounds pass the original geometry and precision checks.
+The two rounds reach 1.2× on 78 and 79 paths, and 3× on 104 and 103.
+All five whole-process RSS ratios are 0.464–1.582×. Ten local archives
+match 618 Rust members and run all twelve offline configurations, including
+the independent format and glTF suites. U9 remains open on per-path timing.
+[Current medians, memory and package evidence](../reviews/2026-11-22-typed-authoring-admission.md)
+
 The `91009b62` worker passes the original model and precision checks across
 both 110-path rounds. Baozi is within 1.2× on 80 and 79 paths, and within 3×
 on 107 paths in each round. OBJ1 Prepare exceeds 3× in both I/O modes.

@@ -139,39 +139,37 @@ let report = prepare_triangles(
     },
     PostProcessControl::default(),
 )?;
+assert!(!import_evidence.matches_scene(&scene));
 assert!(report.matches_scene(&scene));
 let PostProcessOutcome::Geometry(preparation) = report.outcome() else {
     unreachable!("the polygon requires triangle preparation");
 };
-assert_eq!(preparation.geometry_reconstruction_count(), 1);
-let target = preparation.target(0).unwrap().output_target();
-assert_eq!(scene.primitive(target)?.normals(AttributeDomain::Vertex).unwrap().len(), 4);
+assert_eq!(preparation.reconstructed_primitive_count(), 1);
+assert_eq!(preparation.field_effects().normal_writes, 1);
+let primitive = preparation.resolve_primitive(&scene, target)?;
+assert_eq!(primitive.normals(AttributeDomain::Vertex).unwrap().len(), 4);
 ```
 
 Import evidence retains its original generation; the postprocess report identifies the output.
 The nongeneric `PostProcessReport` exposes `outcome()` as `Unchanged`,
 `Geometry(GeometryPreparationReport)`, or `SpaceConversion(SpaceConversionReport)`.
-All geometry operations use one owned preparation report. Its borrowed target rows describe actual
-effects: optional `normal_mode()` and generated Normal/Tangent Attribute IDs, authored-field
-replacement flags and Tangent removal. Preserving a Normal while generating a Tangent is a changed
-`Geometry` outcome with no generated Normal ID or mode. Removed metadata is counted for the whole
-selection by `GeometryPreparationReport::removed_metadata_entries()`.
-Generated Smooth normals can use Vertex or Corner rows according to the actual indexed domain
-and smoothing groups. Read the field's domain when selecting it for a later standalone Tangent
-operation; combined preparation uses the generated field directly.
+The geometry preparation report counts evaluated targets, reconstructed primitives, and actual
+Normal and Tangent writes, replacements and removals. Read the fields from the output primitive
+and the total metadata removals from `GeometryPreparationReport::removed_metadata_entries()`.
+Smooth normals use Vertex, Corner or Face rows according to the topology, indices and smoothing
+groups. Choose the actual field domain for a later standalone Tangent operation. Combined
+preparation uses the generated field directly.
 Direct operations exclusively borrow the Scene and return a report. A typed error leaves the
 caller's Scene and generation unchanged; no recovery or result-unpacking step is needed.
 The selected request accepts any number of current-generation primitive IDs. It plans and
 reconstructs geometry once, then publishes one generation. Duplicate/stale IDs, a later target
-failure, cancellation, or exhausted `PostProcessBudgets` preserve the original Scene. Reports retain
-final-generation IDs for every selected target, including unchanged targets in a mixed request.
-Lowering preserves exact strip/fan assembly and polygon Corner/Face origins. Triangulation rejects malformed or
-numerically unresolved polygons. Its report owns the actual Corner/Face relation independently of
-either Scene. A lowered target's `triangulation_remap()` borrows that relation with checked
-generation, owner and range queries; its slices borrow the report and remain usable after Scene
-destruction while the report lives. Triangles still retain separate attribute domains; this
-operation does not produce a vertex buffer. The `triangle_vertices` reader described below supplies
-their draw-order tuples.
+failure, cancellation, or exhausted `PostProcessBudgets` preserve the original Scene.
+`resolve_primitive` uses the input ID and the final Scene to resolve a surviving primitive, including
+unchanged siblings. Lowering preserves exact strip/fan assembly and polygon Corner/Face origins.
+Triangulation rejects malformed or numerically unresolved polygons. The report's `remaps()` borrows
+the actual Corner/Face relation for each lowered primitive. Its checked queries remain usable after
+Scene destruction while the report lives. Triangles retain separate attribute domains. The
+`triangle_vertices` reader described below supplies their draw-order tuples.
 
 Normal generation preserves authored normals by default. `ExistingNormals::Replace` explicitly
 replaces them, and `TangentPolicy::Remove` authorizes deleting invalidated tangents and their

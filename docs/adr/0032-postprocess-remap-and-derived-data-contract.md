@@ -261,8 +261,8 @@ and metadata follow the actual owner mapping; generated owners receive no invent
 current primitive/attribute directory is rebuilt while unchanged complete field/topology owners
 remain shared. Changed or projected streams acquire their own admitted backing.
 
-The geometry report owns selected evidence independently of the Scene's lifetime. A lowered target's
-`triangulation_remap()` lends `TriangulationRemap<'_>` over its retained Corner origins and Face offsets.
+The geometry report owns topology evidence independently of the Scene's lifetime. Its `remaps()`
+lends `TriangulationRemap<'_>` values over the retained Corner origins and Face offsets of lowered targets.
 The same checked source mapping supplies construction and evidence; selected edits do not replay
 the constructor as another value validator. Actual destination relations and source-field precision
 obligations remain mandatory.
