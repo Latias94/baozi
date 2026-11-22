@@ -301,6 +301,14 @@ fn implicit_descriptor_bounds_may_differ_from_zero_values_but_stored_morph_bound
             .unwrap()
             .delta(MorphDeltaSemantic::Position)
             .unwrap();
+        assert!(matches!(
+            delta.data(),
+            baozi_core::MorphDeltaData::Sparse {
+                logical_count: 1,
+                indices: [],
+                values: [],
+            }
+        ));
         assert_eq!(delta.data().value(0), Some(Vec3::ZERO));
         assert_no_dependencies(&report);
     }

@@ -296,7 +296,11 @@ fn read_delta<'scope>(
     let mut samples = bound.samples::<3>().ok_or_else(|| {
         GltfFailure::invalid_accessor(Some(accessor.index()), "invalid morph accessor shape")
     })?;
-    let sparse_count = bound.implicit_sparse_count();
+    let count_changed = || gltf_parse_error("glTF morph delta value count changed after preflight");
+    if samples.len() != vertices {
+        return Err(count_changed());
+    }
+    let sparse_count = bound.implicit_base_override_count();
     let mut sparse = sparse_count
         .map(|count| -> Result<_> {
             Ok(SparseMorphStorage {
@@ -310,42 +314,41 @@ fn read_delta<'scope>(
         .checked_mul(3)
         .ok_or_else(|| ctx.allocation_failure("gltf-morph-value-count"))?;
     let mut values = try_vec_capacity(ctx, count, "gltf-morph-delta-values")?;
-    let mut completed_rows = 0;
-    for (row, (sample, overridden)) in
-        std::iter::from_fn(|| samples.next_with_sparse_override()).enumerate()
-    {
-        if row >= vertices {
-            return Err(GltfFailure::invalid_accessor(
-                Some(accessor.index()),
-                "glTF morph delta exceeds its admitted count",
-            )
-            .into());
+    if let Some(storage) = &mut sparse {
+        let overrides = count / 3;
+        // Logical admission includes every implicit row; only explicit values need decoding.
+        ctx.charge_batch([(ImportWorkClass::MorphCells, to_u64(vertices) * 3)])?;
+        if overrides < vertices {
+            bounds.observe_stored([0.0; 3])?;
         }
-        if row.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-            let rows = (vertices - row).min(GEOMETRY_POLL_INTERVAL);
+        for start in (0..overrides).step_by(GEOMETRY_POLL_INTERVAL) {
+            let rows = (overrides - start).min(GEOMETRY_POLL_INTERVAL);
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, to_u64(rows) * 3)])?;
+            for _ in 0..rows {
+                let (row, sample) = samples.next_override().ok_or_else(count_changed)?;
+                bounds.observe(&sample)?;
+                // Explicit zero rows carry the same authored selector as nonzero overrides.
+                storage.indices.try_push_reserved(row as u32)?;
+                values.try_extend_from_slice_reserved(&sample.decoded)?;
+                #[cfg(test)]
+                crate::control_tests::morph_vec3_completed(storage.indices.len(), sample.decoded);
+            }
+        }
+    } else {
+        for start in (0..vertices).step_by(GEOMETRY_POLL_INTERVAL) {
+            let rows = (vertices - start).min(GEOMETRY_POLL_INTERVAL);
             ctx.charge_batch([
                 (ImportWorkClass::WorkUnits, to_u64(rows) * 3),
                 (ImportWorkClass::MorphCells, to_u64(rows) * 3),
             ])?;
-        }
-        bounds.observe(&sample)?;
-        if let Some(storage) = &mut sparse {
-            if overridden {
-                // Explicit zero rows carry the same authored selector as nonzero overrides.
-                storage.indices.try_push_reserved(row as u32)?;
+            for _ in 0..rows {
+                let sample = samples.next().ok_or_else(count_changed)?;
+                bounds.observe(&sample)?;
                 values.try_extend_from_slice_reserved(&sample.decoded)?;
+                #[cfg(test)]
+                crate::control_tests::morph_vec3_completed(values.len() / 3, sample.decoded);
             }
-        } else {
-            values.try_extend_from_slice_reserved(&sample.decoded)?;
         }
-        completed_rows = row + 1;
-        #[cfg(test)]
-        crate::control_tests::morph_vec3_completed(completed_rows, sample.decoded);
-    }
-    if completed_rows != vertices || values.len() != count {
-        return Err(gltf_parse_error(
-            "glTF morph delta value count changed after preflight",
-        ));
     }
     bounds.finish()?;
     Ok(MorphDeltaStorage {

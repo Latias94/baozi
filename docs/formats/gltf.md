@@ -81,7 +81,8 @@ extension or forced selection, according to the common selection policy.
   allocating a source zero buffer. Positive logical counts and semantic constraints still apply;
   zero normals, tangents or rotation keys do not become valid through this storage form. An
   authored `byteOffset` requires a view. Pure implicit-zero descriptors retain the specification's
-  min/max exception; stored dense/sparse morph positions retain actual-data bounds validation.
+  min/max exception and morph streams keep their logical count with no stored rows. Stored
+  dense or sparse morph positions retain actual-data bounds validation.
 - Known schema fields distinguish absence from authored `null`. Null is rejected where another
   type is required, including in structurally checked omitted objects; `extras: null` remains
   exact descriptive JSON. Unsigned integer fields accept mathematically integral JSON decimal
@@ -129,10 +130,10 @@ extension or forced selection, according to the common selection policy.
   Delta streams require the corresponding base semantic. An implicit-zero accessor with sparse
   replacements retains its selectors and decoded XYZ tuples in Core, including explicit zero
   tuples and FLOAT signed zeros. Unlisted vertices read as zero. An accessor with a base bufferView
-  or without sparse replacements produces a dense delta stream. The full logical stream supplies
-  finite-value and bounds validation and counts toward work and morph-cell limits. Live memory
-  admission accounts for the physical index and value allocations. Unsupported morph semantics
-  are rejected explicitly.
+  produces a dense delta stream. An implicit-zero accessor decodes only explicit rows and includes
+  zero in its bounds if any logical row remains implicit. The full logical count contributes to
+  the morph-cell limit. Decoding work and live bytes follow the physical values and selectors.
+  Unsupported morph semantics are rejected explicitly.
 - Perspective and orthographic camera projection data. The canonical projection retains the
   decoded F64 parameters. Orthographic `znear` accepts positive values and canonicalizes
   an authored zero to positive zero.

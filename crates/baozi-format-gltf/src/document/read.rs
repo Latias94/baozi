@@ -20,6 +20,22 @@ struct Sparse<'bytes> {
     count: usize,
 }
 
+impl<'bytes> Sparse<'bytes> {
+    fn index(self, ordinal: usize) -> Option<usize> {
+        let start = ordinal * self.index_size;
+        raw_component(
+            self.indices.get(start..start + self.index_size)?,
+            self.index_size,
+        )
+        .map(|index| index as usize)
+    }
+
+    fn value_bytes(self, ordinal: usize, width: usize) -> Option<&'bytes [u8]> {
+        let start = ordinal * width;
+        self.values.get(start..start + width)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Bound<'bytes> {
     base: Option<Stream<'bytes>>,
@@ -179,6 +195,14 @@ fn raw_component(bytes: &[u8], size: usize) -> Option<u32> {
         _ => return None,
     })
 }
+fn raw_components<const N: usize>(bytes: &[u8], size: usize) -> Option<[u32; N]> {
+    let mut result = [0; N];
+    for (lane, value) in result.iter_mut().enumerate() {
+        *value = raw_component(bytes.get(lane * size..(lane + 1) * size)?, size)?;
+    }
+    Some(result)
+}
+
 pub(crate) fn normalized_u8(value: u8) -> f32 {
     (f64::from(value) / 255.0) as f32
 }
@@ -221,23 +245,16 @@ impl<const N: usize> Iterator for Raw<'_, N> {
         if let Some(sparse) = self.bound.sparse
             && self.sparse_position < sparse.count
         {
-            let start = self.sparse_position * sparse.index_size;
-            let index = raw_component(
-                sparse.indices.get(start..start + sparse.index_size)?,
-                sparse.index_size,
-            )? as usize;
+            let index = sparse.index(self.sparse_position)?;
             if index == self.position {
-                let start = self.sparse_position * width;
-                bytes = Some(sparse.values.get(start..start + width)?);
+                bytes = Some(sparse.value_bytes(self.sparse_position, width)?);
                 self.sparse_position += 1;
             }
         }
-        let mut result = [0; N];
-        if let Some(bytes) = bytes {
-            for (lane, value) in result.iter_mut().enumerate() {
-                *value = raw_component(bytes.get(lane * size..(lane + 1) * size)?, size)?;
-            }
-        }
+        let result = match bytes {
+            Some(bytes) => raw_components(bytes, size)?,
+            None => [0; N],
+        };
         self.position += 1;
         Some(result)
     }
@@ -290,10 +307,24 @@ pub(crate) struct Sample<const N: usize> {
 pub(crate) struct Samples<'bytes, const N: usize>(Raw<'bytes, N>);
 
 impl<const N: usize> Samples<'_, N> {
-    pub(crate) fn next_with_sparse_override(&mut self) -> Option<(Sample<N>, bool)> {
-        let sparse_position = self.0.sparse_position;
-        let sample = self.next()?;
-        Some((sample, self.0.sparse_position != sparse_position))
+    fn decode(&self, raw: [u32; N]) -> Sample<N> {
+        let component = self.0.bound.component;
+        Sample {
+            stored: raw.map(|value| float(component, false, value)),
+            decoded: raw.map(|value| float(component, self.0.bound.normalized, value)),
+        }
+    }
+
+    /// Visits the next explicit row after the selected accessor's indices have been validated.
+    pub(crate) fn next_override(&mut self) -> Option<(usize, Sample<N>)> {
+        let sparse = self.0.bound.sparse?;
+        let ordinal = self.0.sparse_position;
+        let row = sparse.index(ordinal)?;
+        let size = component_size(self.0.bound.component);
+        let raw = raw_components(sparse.value_bytes(ordinal, size * N)?, size)?;
+        self.0.position = row + 1;
+        self.0.sparse_position += 1;
+        Some((row, self.decode(raw)))
     }
 }
 
@@ -302,11 +333,7 @@ impl<const N: usize> Iterator for Samples<'_, N> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let raw = self.0.next()?;
-        let component = self.0.bound.component;
-        Some(Sample {
-            stored: raw.map(|value| float(component, false, value)),
-            decoded: raw.map(|value| float(component, self.0.bound.normalized, value)),
-        })
+        Some(self.decode(raw))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -317,11 +344,11 @@ impl<const N: usize> Iterator for Samples<'_, N> {
 impl<const N: usize> ExactSizeIterator for Samples<'_, N> {}
 
 impl<'bytes> Bound<'bytes> {
-    pub(crate) fn implicit_sparse_count(self) -> Option<usize> {
-        match (self.base, self.sparse) {
-            (None, Some(sparse)) => Some(sparse.count),
-            _ => None,
-        }
+    /// The number of stored overrides when the source base is implicit zero.
+    pub(crate) fn implicit_base_override_count(self) -> Option<usize> {
+        self.base
+            .is_none()
+            .then_some(self.sparse.map_or(0, |sparse| sparse.count))
     }
 
     fn raw<const N: usize>(self) -> Option<Raw<'bytes, N>> {

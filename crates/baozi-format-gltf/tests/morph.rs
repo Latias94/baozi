@@ -210,6 +210,8 @@ fn sparse_morphs_fit_live_budget_and_keep_authored_rows() -> TestResult<()> {
     options.limits.max_morph_cells = TARGETS * (3 + VERTICES * 3);
     // The dense delta arrays alone would need over 4 MiB.
     options.limits.max_live_bytes = 2 * 1024 * 1024;
+    // Scanning every implicit XYZ would use this entire work allowance on morph values alone.
+    options.limits.max_work_units = (TARGETS * VERTICES * 3) as u64;
     let (report, diagnostics) = import_assets(
         "sparse-morph.glb",
         [("sparse-morph.glb", glb(&document, &binary))],
