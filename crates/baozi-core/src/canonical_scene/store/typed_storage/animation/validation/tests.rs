@@ -79,19 +79,17 @@ fn fixture_with_geometry(change: impl FnOnce(&mut GeometryFixtureData)) -> Fixtu
         camera: None,
         light: None,
     };
-    let trs = StoredTransform::from_authored(AuthoredTransform::identity_trs());
+    let trs = AuthoredTransform::identity_trs();
     let nodes = NodeStorage {
         nodes: vec![
-            node(StoredTransform::Synthetic, TableRange::new(0, 3)),
             node(trs, TableRange::new(3, 0)),
             node(
-                StoredTransform::from_authored(
-                    AuthoredTransform::try_matrix(Mat4::IDENTITY).unwrap(),
-                ),
+                AuthoredTransform::try_matrix(Mat4::IDENTITY).unwrap(),
                 TableRange::new(3, 0),
             ),
             node(trs, TableRange::new(3, 0)),
         ],
+        root_count: 3,
         children: vec![StoredNodeIndex(1), StoredNodeIndex(2), StoredNodeIndex(3)],
         names: Vec::new(),
     };
@@ -802,16 +800,15 @@ fn instances_sharing_one_logical_mesh_have_distinct_morph_targets() {
 #[test]
 fn one_shared_mark_array_uses_actual_node_and_instance_indices_without_a_root_slot() {
     let mut fixture = fixture();
-    fixture.nodes.nodes.push(fixture.nodes.nodes[3]);
-    fixture.storage.channels[0].target = StoredAnimationTarget::NodeTranslation(StoredNodeIndex(4));
+    fixture.storage.channels[0].target = StoredAnimationTarget::NodeTranslation(StoredNodeIndex(3));
     let requirements = AnimationValidationScratchRequirements::try_new(
         fixture.storage.channels.len(),
-        fixture.nodes.nodes.len(),
+        fixture.nodes.authored_node_count(),
         fixture.geometry.mesh_instances().len(),
     )
     .unwrap();
-    assert_eq!(requirements.target_marks, 14);
-    let mut marks = [0; 14];
+    assert_eq!(requirements.target_marks, 11);
+    let mut marks = [0; 11];
     let mut control = Control::default();
     assert_eq!(
         fixture.storage.validate_relations(
@@ -824,9 +821,9 @@ fn one_shared_mark_array_uses_actual_node_and_instance_indices_without_a_root_sl
         Ok(Ok(true))
     );
     assert_eq!(control.completed, 10);
-    assert_eq!(marks[9], 1);
-    assert_eq!(marks[12], 0);
-    assert_eq!(marks[13], 3);
+    assert_eq!(marks[6], 1);
+    assert_eq!(marks[9], 0);
+    assert_eq!(marks[10], 3);
 }
 
 #[test]
@@ -853,7 +850,7 @@ fn control_interruption_and_unexecuted_actions_are_distinct_from_semantic_failur
 }
 
 #[test]
-fn broken_private_ranges_and_synthetic_targets_remain_invariants() {
+fn broken_private_ranges_and_zero_node_targets_remain_invariants() {
     let mut fixture = fixture();
     fixture.storage.curves[0].values = TableRange::new(usize::MAX, 3);
     let error = fixture
@@ -917,6 +914,7 @@ fn channel_free_storage_has_no_marks_or_payload_actions() {
     let requirements =
         AnimationValidationScratchRequirements::try_new(0, usize::MAX, usize::MAX).unwrap();
     assert_eq!(requirements.target_marks, 0);
-    assert!(AnimationValidationScratchRequirements::try_new(1, 0, 2).is_none());
+    let requirements = AnimationValidationScratchRequirements::try_new(1, 0, 2).unwrap();
+    assert_eq!(requirements.target_marks, 2);
     assert!(AnimationValidationScratchRequirements::try_new(1, usize::MAX, 2).is_none());
 }

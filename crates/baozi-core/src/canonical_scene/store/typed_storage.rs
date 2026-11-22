@@ -256,42 +256,25 @@ impl TextRange {
 
 /// Authored rows retain the original closed value and its Matrix/TRS component bits.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum StoredTransform {
-    Synthetic,
-    Authored(AuthoredTransform),
-}
-
-impl StoredTransform {
-    pub(super) const fn from_authored(authored: AuthoredTransform) -> Self {
-        Self::Authored(authored)
-    }
-
-    pub(super) const fn authored(self) -> Option<AuthoredTransform> {
-        match self {
-            Self::Synthetic => None,
-            Self::Authored(authored) => Some(authored),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
 pub(super) struct StoredNode {
     pub(super) children: TableRange<StoredNodeIndex>,
     pub(super) parent: StoredNodeIndex,
-    pub(super) transform: StoredTransform,
+    pub(super) transform: AuthoredTransform,
     pub(super) name: Option<TextRange>,
     pub(super) camera: Option<u32>,
     pub(super) light: Option<u32>,
 }
 
-/// Row zero is synthetic; authored local indices are final public node indices.
+/// Authored rows in local order. Root references occupy the prefix of `children`.
 pub(super) struct NodeStorage {
     pub(super) nodes: Vec<StoredNode>,
+    pub(super) root_count: usize,
     pub(super) children: Vec<StoredNodeIndex>,
     pub(super) names: Vec<u8>,
 }
 
-/// Projects a producer-local node into the final stored row after checking its real domain.
+/// Encodes a producer-local node reference after checking its real domain.
+/// Zero is reserved for an absent parent.
 pub(in crate::canonical_scene::store) fn authoring_node_index(
     local: u32,
     authored_node_count: usize,
@@ -303,18 +286,15 @@ pub(in crate::canonical_scene::store) fn authoring_node_index(
 
 impl NodeStorage {
     pub(in crate::canonical_scene::store) const fn authored_node_count(&self) -> usize {
-        self.nodes
-            .len()
-            .checked_sub(1)
-            .expect("a node owner includes its synthetic root")
+        self.nodes.len()
     }
 
-    pub(in crate::canonical_scene::store) fn source_root_count(&self) -> usize {
-        self.nodes
-            .first()
-            .expect("a node owner includes its synthetic root")
-            .children
-            .len()
+    pub(in crate::canonical_scene::store) const fn source_root_count(&self) -> usize {
+        self.root_count
+    }
+
+    pub(super) const fn root_range(&self) -> TableRange<StoredNodeIndex> {
+        TableRange::new(0, self.root_count)
     }
 
     pub(in crate::canonical_scene::store) fn source_edge_count(&self) -> usize {
@@ -325,12 +305,12 @@ impl NodeStorage {
 
     #[cfg(test)]
     pub(super) fn source_node(&self, index: usize) -> Option<&StoredNode> {
-        self.nodes.get(index.checked_add(1)?)
+        self.nodes.get(index)
     }
 
     #[cfg(test)]
     pub(super) fn roots(&self) -> Option<&[StoredNodeIndex]> {
-        self.nodes.first()?.children.get(&self.children)
+        self.root_range().get(&self.children)
     }
 }
 

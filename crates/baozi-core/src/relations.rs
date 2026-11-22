@@ -76,8 +76,8 @@ pub enum RelationsQueryError {
 /// O(1) per item. Lookups allocate nothing and check generation before range.
 ///
 /// Roots have no parent. Instance rows preserve Scene inventory order, including distinct
-/// placements sharing a mesh. Nodes without placements have an empty row. The internal
-/// synthetic root is excluded from the index and every returned handle.
+/// placements sharing a mesh. Nodes without placements have an empty row. Each row and handle
+/// identifies an authored node.
 ///
 /// This index owns no Scene, resource payload, provenance or import accounting and may outlive
 /// the source Scene. Its handles address only that generation. Derive a new index after any
@@ -104,7 +104,7 @@ impl SceneRelations {
         self.generation
     }
 
-    /// Number of public nodes, excluding the internal synthetic root.
+    /// Number of authored nodes in the index.
     pub fn node_count(&self) -> usize {
         self.parents.len()
     }

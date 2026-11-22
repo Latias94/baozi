@@ -84,7 +84,7 @@ fn assert_original_source(input: &ValidatedScene, generation: SceneGenerationId)
         input.as_node_scene().tables.spatial.space,
         crate::SceneSpace::UNKNOWN
     );
-    assert_eq!(input.as_node_scene().read_nodes().nodes.len(), 2);
+    assert_eq!(input.as_node_scene().read_nodes().nodes.len(), 1);
     let primitive = input.meshes().next().unwrap().primitives().next().unwrap();
     assert!(
         primitive

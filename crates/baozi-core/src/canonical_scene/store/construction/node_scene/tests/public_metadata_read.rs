@@ -18,7 +18,7 @@ const JSON: &[u8] = br#" { "nested": [null, {"x": 1e+02}], "escape": "\u0061" } 
 const PRECISE: f64 = f64::from_bits(0x3ff0_0000_0000_0001);
 
 pub(super) fn build_metadata_scene() -> NodeSceneSuccessParts {
-    // The child precedes its root in local order; its final stored row remains one.
+    // The child precedes its root in local order and keeps authored ordinal one.
     let roots = [NodeLocalId::new(1)];
     let node_rows = [
         NodeAuthoringNode::new(

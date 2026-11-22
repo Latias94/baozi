@@ -954,3 +954,17 @@ Returned allocated bytes still describe only retained output. This explicit quer
 trade replaces the previous one-allocation and N-action policy; no hidden import-time schedule
 or uncharged traversal buffer preserves the old optimization. Numerical composition stays F64
 and the Scene/generation stay unchanged on all query results.
+
+### 2026-11-22: Store the authored forest directly
+
+Each physical node row owns one `AuthoredTransform` in producer-local order. Root references
+occupy the prefix of the same table that holds ordered child references. The root count identifies
+that prefix, and node-relative child ranges address the rest of the table. Parent, placement,
+skin, animation, and profile references keep one-based authored ordinals. Zero continues to
+encode an absent parent, and public `NodeId` indices remain zero-based.
+
+The synthetic root remains a logical projection owner for provenance, metadata, and the
+diagnostic snapshot. Node, depth, relation, and entity limits keep counting that logical root
+and its edges. Physical storage admission counts the actual authored rows and reference backing.
+An empty forest needs no node or reference allocation. Space conversion copies the root prefix
+with the child references and converts each authored transform directly.

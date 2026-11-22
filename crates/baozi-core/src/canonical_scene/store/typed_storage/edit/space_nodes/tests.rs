@@ -56,27 +56,17 @@ fn nodes() -> NodeStorage {
     NodeStorage {
         nodes: vec![
             StoredNode {
-                children: TableRange::new(0, 1),
-                parent: StoredNodeIndex(0),
-                transform: StoredTransform::Synthetic,
-                name: None,
-                camera: None,
-                light: None,
-            },
-            StoredNode {
                 children: TableRange::new(1, 1),
                 parent: StoredNodeIndex(0),
-                transform: StoredTransform::from_authored(
-                    AuthoredTransform::try_matrix(Mat4 {
-                        cols: [
-                            [1.0, 0.0, 6.0, 0.0],
-                            [2.0, 0.0, 0.0, 0.0],
-                            [0.0, 3.0, 1.0, 0.0],
-                            [4.0, 5.0, 7.0, 1.0],
-                        ],
-                    })
-                    .unwrap(),
-                ),
+                transform: AuthoredTransform::try_matrix(Mat4 {
+                    cols: [
+                        [1.0, 0.0, 6.0, 0.0],
+                        [2.0, 0.0, 0.0, 0.0],
+                        [0.0, 3.0, 1.0, 0.0],
+                        [4.0, 5.0, 7.0, 1.0],
+                    ],
+                })
+                .unwrap(),
                 name: Some(TextRange(TableRange::new(0, 6))),
                 camera: Some(0),
                 light: None,
@@ -84,19 +74,18 @@ fn nodes() -> NodeStorage {
             StoredNode {
                 children: TableRange::new(2, 0),
                 parent: StoredNodeIndex(1),
-                transform: StoredTransform::from_authored(
-                    AuthoredTransform::try_trs(
-                        Vec3::new(1.0, -2.0, 3.0),
-                        Quat::IDENTITY,
-                        Vec3::new(-2.0, 0.0, 4.0),
-                    )
-                    .unwrap(),
-                ),
+                transform: AuthoredTransform::try_trs(
+                    Vec3::new(1.0, -2.0, 3.0),
+                    Quat::IDENTITY,
+                    Vec3::new(-2.0, 0.0, 4.0),
+                )
+                .unwrap(),
                 name: Some(TextRange(TableRange::new(6, 5))),
                 camera: None,
                 light: Some(1),
             },
         ],
+        root_count: 1,
         children: vec![StoredNodeIndex(1), StoredNodeIndex(2)],
         names: b"parentchild".to_vec(),
     }
@@ -105,17 +94,28 @@ fn nodes() -> NodeStorage {
 #[test]
 fn matrix_and_trs_preserve_authored_form_hierarchy_and_singular_scale() {
     let source = nodes();
-    let plan = NodeSpacePlan::try_new(&source, conversion(), &mut Control::default()).unwrap();
+    let mut planning = Control::default();
+    let plan = NodeSpacePlan::try_new(&source, conversion(), &mut planning).unwrap();
+    assert_eq!(planning.work, 2);
     let mut build = Control::default();
     let actual = plan.materialize(&mut build).unwrap().0;
-    assert_eq!(build.work, 16);
+    assert_eq!(build.work, 15);
+    assert_eq!(actual.nodes.len(), 2);
+    assert_eq!(actual.source_root_count(), 1);
     assert_eq!(actual.children, source.children);
-    assert_eq!(actual.nodes[1].camera, Some(0));
-    assert_eq!(actual.nodes[2].light, Some(1));
-    assert_eq!(actual.nodes[1].children, TableRange::new(1, 1));
-    assert_eq!(actual.nodes[2].children, TableRange::new(2, 0));
     assert_eq!(actual.names, b"parentchild");
-    let authored_matrix = actual.nodes[1].transform.authored().unwrap();
+    let parent = actual.source_node(0).unwrap();
+    let child = actual.source_node(1).unwrap();
+    assert!(actual.source_node(2).is_none());
+    assert_eq!(parent.parent, StoredNodeIndex(0));
+    assert_eq!(child.parent, StoredNodeIndex(1));
+    assert_eq!(parent.camera, Some(0));
+    assert_eq!(child.light, Some(1));
+    assert_eq!(parent.children, TableRange::new(1, 1));
+    assert_eq!(child.children, TableRange::new(2, 0));
+    assert_eq!(parent.name.unwrap().get(&actual.names), Some("parent"));
+    assert_eq!(child.name.unwrap().get(&actual.names), Some("child"));
+    let authored_matrix = parent.transform;
     assert!(authored_matrix.authored_trs().is_none());
     let matrix = authored_matrix.authored_matrix().unwrap();
     assert_eq!(
@@ -129,7 +129,7 @@ fn matrix_and_trs_preserve_authored_form_hierarchy_and_singular_scale() {
             ]
         }
     );
-    let authored_trs = actual.nodes[2].transform.authored().unwrap();
+    let authored_trs = child.transform;
     assert!(authored_trs.authored_matrix().is_none());
     let trs = authored_trs.authored_trs().unwrap();
     assert_eq!(trs.translation(), Vec3::new(-100.0, -200.0, 300.0));
@@ -140,14 +140,12 @@ fn matrix_and_trs_preserve_authored_form_hierarchy_and_singular_scale() {
 #[test]
 fn numeric_error_identifies_the_public_node_before_materialization() {
     let mut source = nodes();
-    source.nodes[2].transform = StoredTransform::from_authored(
-        AuthoredTransform::try_trs(
-            Vec3::new(f32::MAX, 0.0, 0.0),
-            Quat::IDENTITY,
-            Vec3::new(1.0, 1.0, 1.0),
-        )
-        .unwrap(),
-    );
+    source.nodes[1].transform = AuthoredTransform::try_trs(
+        Vec3::new(f32::MAX, 0.0, 0.0),
+        Quat::IDENTITY,
+        Vec3::new(1.0, 1.0, 1.0),
+    )
+    .unwrap();
     assert!(matches!(
         NodeSpacePlan::try_new(&source, conversion(), &mut Control::default()),
         Err(NodeSpacePlanError::Numeric {
@@ -181,13 +179,7 @@ fn every_materialization_action_can_stop_without_mutating_the_source() {
         );
         assert_eq!(source.names, b"parentchild");
         assert_eq!(
-            source.nodes[1]
-                .transform
-                .authored()
-                .unwrap()
-                .authored_matrix()
-                .unwrap()
-                .cols[3][0],
+            source.nodes[0].transform.authored_matrix().unwrap().cols[3][0],
             4.0
         );
     }

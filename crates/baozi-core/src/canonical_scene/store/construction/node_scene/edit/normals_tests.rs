@@ -1357,7 +1357,7 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
             .read_nodes()
             .nodes
             .iter()
-            .map(|node| node.transform.authored())
+            .map(|node| node.transform)
             .collect();
         let backings_before = motion_backings(&input);
         let metadata = metadata_backing(&scene_tables(&input).profile);
@@ -1389,11 +1389,7 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
                 .iter()
                 .zip(&input.as_node_scene().read_nodes().nodes)
             {
-                match (*before, after.transform.authored()) {
-                    (Some(before), Some(after)) => assert!(after.has_same_authored_bits(before)),
-                    (None, None) => {}
-                    _ => panic!("cancellation changed authored node presence"),
-                }
+                assert!(after.transform.has_same_authored_bits(*before));
             }
         }
         polls.load(Ordering::Relaxed)
@@ -1463,10 +1459,8 @@ fn spatial_conversion_preserves_camera_and_light_correspondence() {
     )
     .unwrap();
     assert!(
-        tables.nodes.nodes[1]
+        tables.nodes.nodes[0]
             .transform
-            .authored()
-            .unwrap()
             .has_same_authored_bits(expected)
     );
     assert_eq!(origin(tables, CanonicalProfileOwner::Scene), Some(0));

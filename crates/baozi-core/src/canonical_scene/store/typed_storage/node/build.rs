@@ -11,7 +11,7 @@ use crate::canonical_scene::store::typed_storage::spatial::{
     SpatialAuthoringSemanticError, SpatialStorage,
 };
 use crate::canonical_scene::store::typed_storage::{
-    NodeStorage, StoredNode, StoredNodeIndex, StoredTransform, TableRange, TextRange,
+    NodeStorage, StoredNode, StoredNodeIndex, TableRange, TextRange,
 };
 
 use super::measure::{check_limit, local_index, overflow};
@@ -49,16 +49,12 @@ pub(in crate::canonical_scene::store) struct NodeStorageShape {
 
 impl NodeStorageShape {
     pub(in crate::canonical_scene::store) fn for_shape(
-        canonical_nodes: u64,
-        children: u64,
+        nodes: u64,
         name_bytes: u64,
     ) -> Result<Self, StorePlanError> {
-        if canonical_nodes.checked_sub(1) != Some(children) {
-            return Err(StorePlanError::InvalidStorageShape);
-        }
         Ok(Self {
-            nodes: capacity::<StoredNode>(canonical_nodes)?,
-            children: capacity::<StoredNodeIndex>(children)?,
+            nodes: capacity::<StoredNode>(nodes)?,
+            children: capacity::<StoredNodeIndex>(nodes)?,
             names: capacity::<u8>(name_bytes)?,
         })
     }
@@ -66,9 +62,11 @@ impl NodeStorageShape {
     pub(in crate::canonical_scene::store) fn for_storage(
         source: &NodeStorage,
     ) -> Result<Self, StorePlanError> {
+        if source.nodes.len() != source.children.len() {
+            return Err(StorePlanError::InvalidStorageShape);
+        }
         Self::for_shape(
             u64::try_from(source.nodes.len()).map_err(|_| StorePlanError::SizeOverflow)?,
-            u64::try_from(source.children.len()).map_err(|_| StorePlanError::SizeOverflow)?,
             u64::try_from(source.names.len()).map_err(|_| StorePlanError::SizeOverflow)?,
         )
     }
@@ -91,19 +89,6 @@ impl NodeConstruction<'_> {
         let (nodes, roots) = self.source();
         let shape = self.storage_shape();
         let mut rows = allocate(shape.nodes)?;
-        push(
-            &mut rows,
-            shape.nodes,
-            StoredNode {
-                children: TableRange::new(0, self.source_root_count()),
-                parent: StoredNodeIndex(0),
-                transform: StoredTransform::Synthetic,
-                name: None,
-                camera: None,
-                light: None,
-            },
-            &mut control,
-        )?;
         for source in nodes {
             push(
                 &mut rows,
@@ -115,7 +100,7 @@ impl NodeConstruction<'_> {
                         Presence::Absent => 0,
                         Presence::Present(parent) => parent.node().index() + 1,
                     }),
-                    transform: StoredTransform::from_authored(source.authored_transform()),
+                    transform: source.authored_transform(),
                     name: None,
                     camera: None,
                     light: None,
@@ -125,7 +110,7 @@ impl NodeConstruction<'_> {
         }
         let mut children = allocate(shape.children)?;
         build_graph(
-            &mut rows[1..],
+            &mut rows,
             roots,
             &mut children,
             self.maximum_depth(),
@@ -138,6 +123,7 @@ impl NodeConstruction<'_> {
             u32::try_from(spatial.lights.len()).map_err(|_| TypedStorageBuildError::Invariant)?;
         let mut storage = NodeStorage {
             nodes: rows,
+            root_count: roots.len(),
             children,
             names: allocate(shape.names)?,
         };
@@ -146,7 +132,7 @@ impl NodeConstruction<'_> {
         for (local, source) in nodes.iter().copied().enumerate() {
             control
                 .run_unit(|| -> Result<(), NodeStorageBuildError<C::Error>> {
-                    let row = &mut storage.nodes[local + 1];
+                    let row = &mut storage.nodes[local];
                     let end = offset
                         .checked_add(row.children.len())
                         .ok_or(TypedStorageBuildError::Invariant)?;
@@ -229,7 +215,7 @@ fn write_children<C: TypedStorageBuildControl>(
                 let Presence::Present(parent) = source.parent() else {
                     return Ok(());
                 };
-                let stored_parent = parent.node().index() as usize + 1;
+                let stored_parent = parent.node().index() as usize;
                 let range = storage
                     .nodes
                     .get(stored_parent)

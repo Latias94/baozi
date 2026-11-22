@@ -82,7 +82,7 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
         shape
             .capacities()
             .map(|capacity| capacity.desired_capacity()),
-        [3, 2, 0]
+        [2, 2, 0]
     );
     assert_eq!(
         bytes,
@@ -94,24 +94,10 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
         storage.roots(),
         Some(&[StoredNodeIndex(2), StoredNodeIndex(1)][..])
     );
-    assert!(matches!(
-        storage.nodes[0].transform,
-        StoredTransform::Synthetic
-    ));
-    let matrix = storage
-        .source_node(1)
-        .unwrap()
-        .transform
-        .authored()
-        .unwrap();
+    let matrix = storage.source_node(1).unwrap().transform;
     assert_eq!(matrix.authored_matrix(), Some(Mat4::IDENTITY));
     assert!(matrix.authored_trs().is_none());
-    let trs = storage
-        .source_node(0)
-        .unwrap()
-        .transform
-        .authored()
-        .unwrap();
+    let trs = storage.source_node(0).unwrap().transform;
     assert!(trs.authored_matrix().is_none());
     assert!(trs.has_same_authored_bits(AuthoredTransform::identity_trs()));
     assert_eq!(
@@ -124,7 +110,7 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
         Some("")
     );
     assert!(storage.source_node(0).unwrap().name.is_none());
-    for node in &storage.nodes[1..] {
+    for node in &storage.nodes {
         assert_eq!(node.children.get(&storage.children), Some(&[][..]));
     }
     assert!(storage.source_node(2).is_none());

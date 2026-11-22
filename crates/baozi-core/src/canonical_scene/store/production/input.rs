@@ -130,9 +130,8 @@ impl<'a> NodeAuthoringNode<'a> {
 /// Borrowed node-domain input supplied by a format producer.
 ///
 /// `roots` is explicit because an absent source field and a present empty root list
-/// carry different source semantics. Root slice order defines the synthetic root's
-/// ordered children; each non-root node carries its source child ordinal. Local node
-/// identifiers index `nodes`.
+/// carry different source semantics. The root slice gives the source root order.
+/// Each non-root node carries its source child ordinal. Local node identifiers index `nodes`.
 #[derive(Debug, Clone, Copy)]
 pub struct NodeAuthoringBatch<'a> {
     roots: Presence<&'a [NodeLocalId]>,

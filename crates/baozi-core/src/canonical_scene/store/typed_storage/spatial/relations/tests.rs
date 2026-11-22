@@ -1,7 +1,5 @@
 use super::*;
-use crate::canonical_scene::store::typed_storage::{
-    StoredNode, StoredNodeIndex, StoredTransform, TableRange,
-};
+use crate::canonical_scene::store::typed_storage::{StoredNode, StoredNodeIndex, TableRange};
 use crate::entity::{AuthoredTransform, CameraProjection, LightDefinition, LightKind};
 use crate::{Color, LocalAxes, Mat4, SceneSpace};
 
@@ -50,27 +48,24 @@ fn spatial(cameras: usize, lights: usize) -> SpatialStorage {
 }
 
 fn nodes(placements: &[(Option<u32>, Option<u32>)]) -> NodeStorage {
-    let mut nodes = vec![StoredNode {
-        children: TableRange::new(0, 0),
-        parent: StoredNodeIndex(0),
-        transform: StoredTransform::Synthetic,
-        name: None,
-        camera: None,
-        light: None,
-    }];
-    nodes.extend(placements.iter().map(|&(camera, light)| StoredNode {
-        children: TableRange::new(0, 0),
-        parent: StoredNodeIndex(0),
-        transform: StoredTransform::from_authored(
-            AuthoredTransform::try_matrix(Mat4::IDENTITY).unwrap(),
-        ),
-        name: None,
-        camera,
-        light,
-    }));
+    let root_count = placements.len();
+    let nodes = placements
+        .iter()
+        .map(|&(camera, light)| StoredNode {
+            children: TableRange::new(root_count, 0),
+            parent: StoredNodeIndex(0),
+            transform: AuthoredTransform::try_matrix(Mat4::IDENTITY).unwrap(),
+            name: None,
+            camera,
+            light,
+        })
+        .collect();
     NodeStorage {
         nodes,
-        children: Vec::new(),
+        root_count,
+        children: (1..=root_count)
+            .map(|index| StoredNodeIndex(u32::try_from(index).unwrap()))
+            .collect(),
         names: Vec::new(),
     }
 }
@@ -95,15 +90,24 @@ fn multiple_placements_visit_only_authored_nodes_and_each_declaration_once() {
 }
 
 #[test]
-fn empty_authored_tables_need_no_synthetic_or_fabricated_action() {
+fn empty_forest_needs_no_node_actions_and_reports_typed_orphans() {
     let nodes = nodes(&[]);
-    let spatial = spatial(0, 0);
     let mut control = Control::default();
     assert_eq!(
-        validate_placement_relations(&nodes, &spatial, &mut [], &mut [], &mut control),
+        validate_placement_relations(&nodes, &spatial(0, 0), &mut [], &mut [], &mut control),
         Ok(Ok(true))
     );
     assert_eq!(control.work, 0);
+    assert_eq!(
+        validate_placement_relations(&nodes, &spatial(1, 1), &mut [0], &mut [0], &mut control),
+        Ok(Err(SpatialRelationError::OrphanCamera { camera: 0 }))
+    );
+    assert_eq!(control.work, 1);
+    assert_eq!(
+        validate_placement_relations(&nodes, &spatial(0, 1), &mut [], &mut [0], &mut control),
+        Ok(Err(SpatialRelationError::OrphanLight { light: 0 }))
+    );
+    assert_eq!(control.work, 2);
 }
 
 #[test]

@@ -2,7 +2,6 @@
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
-use crate::entity::AuthoredTransform;
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::build::{
@@ -10,7 +9,7 @@ use super::super::build::{
     backing_bytes, finish,
 };
 use super::super::node::build::NodeStorageShape;
-use super::super::{NodeStorage, StoredNode, StoredTransform};
+use super::super::{NodeStorage, StoredNode};
 
 #[cfg(test)]
 mod tests;
@@ -23,7 +22,6 @@ pub(in crate::canonical_scene::store) enum NodeSpacePlanError<E> {
         source: NumericConversionError,
     },
     Plan(StorePlanError),
-    Invariant,
 }
 
 #[derive(Clone, Copy)]
@@ -42,28 +40,20 @@ impl<'a> NodeSpacePlan<'a> {
     ) -> Result<Self, NodeSpacePlanError<C::Error>> {
         let shape = NodeStorageShape::for_storage(source).map_err(NodeSpacePlanError::Plan)?;
         let mut changes_storage = false;
-        for (row, node) in source.nodes.iter().enumerate() {
+        for (index, node) in source.nodes.iter().enumerate() {
+            let authored = node.transform;
             let changed = control
                 .run_unit(|| {
-                    if row == 0 {
-                        return matches!(node.transform, StoredTransform::Synthetic)
-                            .then_some(false)
-                            .ok_or(NodeSpacePlanError::Invariant);
-                    }
-                    let authored = node
-                        .transform
-                        .authored()
-                        .ok_or(NodeSpacePlanError::Invariant)?;
                     conversion
                         .authored_transform(authored)
-                        .map(|converted| !same_transform(authored, converted))
-                        .map_err(|source| NodeSpacePlanError::Numeric {
-                            node: row - 1,
-                            source,
-                        })
+                        .map(|converted| !authored.has_same_authored_bits(converted))
                 })
-                .map_err(NodeSpacePlanError::Control)?;
-            changes_storage |= changed?;
+                .map_err(NodeSpacePlanError::Control)?
+                .map_err(|source| NodeSpacePlanError::Numeric {
+                    node: index,
+                    source,
+                })?;
+            changes_storage |= changed;
         }
         Ok(Self {
             source,
@@ -93,29 +83,17 @@ impl<'a> NodeSpacePlan<'a> {
         let mut nodes = allocate(node_capacity)?;
         let mut children = allocate(child_capacity)?;
         let mut names = allocate(name_capacity)?;
-        for (index, &row) in self.source.nodes.iter().enumerate() {
+        for &row in &self.source.nodes {
             if nodes.len() >= node_capacity.desired_capacity() || nodes.len() == nodes.capacity() {
                 return Err(TypedStorageBuildError::Invariant);
             }
             control
                 .run_unit(|| {
-                    let row = if index == 0 {
-                        row
-                    } else {
-                        let authored = row
-                            .transform
-                            .authored()
-                            .ok_or(TypedStorageBuildError::Invariant)?;
-                        let converted = self
-                            .conversion
-                            .authored_transform(authored)
-                            .map_err(|_| TypedStorageBuildError::Invariant)?;
-                        StoredNode {
-                            transform: StoredTransform::from_authored(converted),
-                            ..row
-                        }
-                    };
-                    nodes.push(row);
+                    let transform = self
+                        .conversion
+                        .authored_transform(row.transform)
+                        .map_err(|_| TypedStorageBuildError::Invariant)?;
+                    nodes.push(StoredNode { transform, ..row });
                     Ok(())
                 })
                 .map_err(TypedStorageBuildError::Control)??;
@@ -135,56 +113,11 @@ impl<'a> NodeSpacePlan<'a> {
         Ok((
             NodeStorage {
                 nodes,
+                root_count: self.source.source_root_count(),
                 children,
                 names,
             },
             bytes,
         ))
-    }
-}
-
-fn same_transform(source: AuthoredTransform, actual: AuthoredTransform) -> bool {
-    match (source.authored_matrix(), actual.authored_matrix()) {
-        (Some(source), Some(actual)) => source
-            .cols
-            .iter()
-            .flatten()
-            .zip(actual.cols.iter().flatten())
-            .all(|(source, actual)| source.to_bits() == actual.to_bits()),
-        (None, None) => {
-            let Some(source) = source.authored_trs() else {
-                return false;
-            };
-            let Some(actual) = actual.authored_trs() else {
-                return false;
-            };
-            [
-                source.translation().x,
-                source.translation().y,
-                source.translation().z,
-                source.rotation().x,
-                source.rotation().y,
-                source.rotation().z,
-                source.rotation().w,
-                source.scale().x,
-                source.scale().y,
-                source.scale().z,
-            ]
-            .map(f32::to_bits)
-                == [
-                    actual.translation().x,
-                    actual.translation().y,
-                    actual.translation().z,
-                    actual.rotation().x,
-                    actual.rotation().y,
-                    actual.rotation().z,
-                    actual.rotation().w,
-                    actual.scale().x,
-                    actual.scale().y,
-                    actual.scale().z,
-                ]
-                .map(f32::to_bits)
-        }
-        _ => false,
     }
 }

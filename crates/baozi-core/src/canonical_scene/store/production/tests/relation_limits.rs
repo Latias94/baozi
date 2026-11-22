@@ -409,8 +409,8 @@ fn node_attachments_consume_scene_relation_limits_before_spatial_definitions() {
         .build(&spatial, &mut control)
         .expect("node attachments bind the actual spatial tables")
         .0;
-    assert_eq!(actual.nodes[1].camera, Some(0));
-    assert_eq!(actual.nodes[1].light, Some(0));
+    assert_eq!(actual.nodes[0].camera, Some(0));
+    assert_eq!(actual.nodes[0].light, Some(0));
 
     assert!(matches!(
         expect_node_semantic(measure_nodes(

@@ -6,7 +6,7 @@ use super::{ValidatedScene, checked_index};
 use crate::entity::AuthoredTransform;
 use crate::identity::{NodeId, SceneEntityKind, SceneLookupError};
 
-/// One source node borrowed from an immutable Scene. The synthetic root is hidden.
+/// One source node borrowed from an immutable Scene.
 #[derive(Clone, Copy)]
 pub struct NodeRef<'s> {
     scene: &'s ValidatedScene,
@@ -27,7 +27,7 @@ impl<'s> NodeRef<'s> {
     }
 
     fn row(self) -> &'s StoredNode {
-        &self.scene.as_node_scene().read_nodes().nodes[self.index + 1]
+        &self.scene.as_node_scene().read_nodes().nodes[self.index]
     }
 
     pub fn id(self) -> NodeId {
@@ -123,8 +123,8 @@ impl ValidatedScene {
     ) -> impl ExactSizeIterator<Item = NodeId> + '_ {
         let nodes = self.as_node_scene().read_nodes();
         let generation = self.generation();
-        nodes.nodes[parent.map_or(0, |index| index + 1)]
-            .children
+        parent
+            .map_or_else(|| nodes.root_range(), |index| nodes.nodes[index].children)
             .get(&nodes.children)
             .expect("validated node child range")
             .iter()
@@ -132,13 +132,10 @@ impl ValidatedScene {
     }
 
     pub(crate) fn base_pose_transform(&self, node: usize) -> AuthoredTransform {
-        self.as_node_scene().read_nodes().nodes[node + 1]
-            .transform
-            .authored()
-            .expect("validated source node retains an authored transform")
+        self.as_node_scene().read_nodes().nodes[node].transform
     }
 
-    /// Returns the source node count, excluding the internal synthetic root.
+    /// Returns the number of authored nodes.
     pub fn node_count(&self) -> usize {
         self.as_node_scene().read_nodes().authored_node_count()
     }
@@ -154,7 +151,7 @@ impl ValidatedScene {
     }
 
     pub fn roots(&self) -> NodeChildren<'_> {
-        NodeChildren::new(self, self.as_node_scene().read_nodes().nodes[0].children)
+        NodeChildren::new(self, self.as_node_scene().read_nodes().root_range())
     }
 
     pub fn node(&self, id: NodeId) -> Result<NodeRef<'_>, SceneLookupError> {

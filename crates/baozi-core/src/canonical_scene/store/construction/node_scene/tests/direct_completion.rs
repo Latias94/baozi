@@ -1193,6 +1193,7 @@ fn optional_motion_owners_charge_their_exact_allocation_and_backing() {
     let mut baseline = operation(OperationControl::default());
     let candidate = build(&mut baseline, empty_deformation, empty_animation).unwrap();
     let baseline_bytes = live_bytes(&mut baseline);
+    assert_eq!(baseline_bytes, 0);
     drop(candidate);
     assert_eq!(live_bytes(&mut baseline), 0);
 
@@ -1236,7 +1237,10 @@ fn optional_motion_owners_charge_their_exact_allocation_and_backing() {
             assert_eq!(clip.channel_count(), 0);
         }
 
-        let (limits, policy) = execution_plan(u64::MAX, required - 1);
+        let Some(one_short) = required.checked_sub(1) else {
+            continue;
+        };
+        let (limits, policy) = execution_plan(u64::MAX, one_short);
         let mut operation =
             SceneOperation::try_new(OperationControl::default(), limits, policy).unwrap();
         let rejection = build(&mut operation, deformation, animation).err().unwrap();

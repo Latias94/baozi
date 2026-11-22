@@ -109,7 +109,6 @@ fn map_node_space<D>(error: NodeSpacePlanError<StoreRuntimeError<D>>) -> SceneEd
             SceneSpaceConversionIssue::NumericNode { node, source }.into()
         }
         NodeSpacePlanError::Plan(error) => StoreRuntimeError::Plan(error).into(),
-        NodeSpacePlanError::Invariant => SceneEditRejection::construction_invariant(),
     }
 }
 

@@ -36,7 +36,7 @@ impl<'scene> NodeSceneDeformationJointCursor<'scene> {
         Ok(Some(source))
     }
 
-    /// These remain canonical typed node indices; row zero is the synthetic root.
+    /// The stored joint references use one-based authored ordinals.
     pub(in crate::canonical_scene::store) const fn into_slice(self) -> &'scene [StoredNodeIndex] {
         self.canonical_nodes
     }

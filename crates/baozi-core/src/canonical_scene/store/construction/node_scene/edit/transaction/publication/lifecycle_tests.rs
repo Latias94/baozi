@@ -102,7 +102,7 @@ fn spatial_evidence_and_resource_facts_survive_scene_release() {
     assert_eq!(spatial.lights.len(), 1);
     assert_eq!(spatial.lights[0].kind().range(), Some(50.0));
     assert_eq!(spatial.lights[0].intensity().to_bits(), 10.0_f32.to_bits());
-    assert_eq!(scene.as_node_scene().read_nodes().nodes.len(), 2);
+    assert_eq!(scene.as_node_scene().read_nodes().nodes.len(), 1);
     drop(scene);
     assert_eq!(evidence.target(), target);
     assert_eq!(evidence.triangle_corner_order(), [0, 2, 1]);
@@ -193,5 +193,5 @@ fn host_unwind_after_completion_keeps_the_committed_scene_readable() {
         scene.as_node_scene().tables.spatial.space,
         crate::SceneSpace::STANDARD_TARGET
     );
-    assert_eq!(scene.as_node_scene().read_nodes().nodes.len(), 2);
+    assert_eq!(scene.as_node_scene().read_nodes().nodes.len(), 1);
 }

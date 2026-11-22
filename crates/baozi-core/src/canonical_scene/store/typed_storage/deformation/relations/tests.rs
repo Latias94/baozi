@@ -7,8 +7,7 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
 };
 use crate::canonical_scene::store::typed_storage::{
     StoredAttribute, StoredAttributePayload, StoredAttributeSemantic, StoredLogicalMesh,
-    StoredLogicalMeshIndex, StoredMeshInstance, StoredNode, StoredTangentConventions,
-    StoredTransform, TextRange,
+    StoredLogicalMeshIndex, StoredMeshInstance, StoredNode, StoredTangentConventions, TextRange,
 };
 use crate::deform::{SkinMatrixCorrection, SkinMatrixSpace, SkinMatrixSpaces};
 use crate::entity::AuthoredTransform;
@@ -84,17 +83,9 @@ fn fixture_with_geometry_and_fields(
     let nodes = NodeStorage {
         nodes: vec![
             StoredNode {
-                children: TableRange::new(0, 1),
-                parent: StoredNodeIndex(0),
-                transform: StoredTransform::Synthetic,
-                name: None,
-                camera: None,
-                light: None,
-            },
-            StoredNode {
                 children: TableRange::new(1, 1),
                 parent: StoredNodeIndex(0),
-                transform: StoredTransform::from_authored(AuthoredTransform::identity_trs()),
+                transform: AuthoredTransform::identity_trs(),
                 name: None,
                 camera: None,
                 light: None,
@@ -102,12 +93,13 @@ fn fixture_with_geometry_and_fields(
             StoredNode {
                 children: TableRange::new(2, 0),
                 parent: StoredNodeIndex(1),
-                transform: StoredTransform::from_authored(AuthoredTransform::identity_trs()),
+                transform: AuthoredTransform::identity_trs(),
                 name: None,
                 camera: None,
                 light: None,
             },
         ],
+        root_count: 1,
         children: vec![StoredNodeIndex(1), StoredNodeIndex(2)],
         names: Vec::new(),
     };
@@ -515,7 +507,7 @@ fn identity_and_source_order_permutations_keep_original_group_coordinates() {
 }
 
 #[test]
-fn skin_relations_check_actual_nonsynthetic_nodes_with_skin_local_coordinates() {
+fn skin_relations_check_actual_authored_nodes_with_skin_local_coordinates() {
     for bad in [0, 3, u32::MAX] {
         let mut fixture = fixture();
         fixture.storage.joints[1] = StoredNodeIndex(bad);
@@ -866,7 +858,12 @@ fn scratch_shortages_and_private_bad_ranges_are_distinct_from_source_errors() {
 fn empty_actual_domain_has_zero_sizing_initialization_relations_and_allocations() {
     let storage = empty_storage();
     let geometry = GeometryFixtures::new().finish(empty_geometry()).data;
-    let nodes = fixture().nodes;
+    let nodes = NodeStorage {
+        nodes: Vec::new(),
+        root_count: 0,
+        children: Vec::new(),
+        names: Vec::new(),
+    };
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
         let requirements = storage

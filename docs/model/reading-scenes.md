@@ -269,10 +269,10 @@ presence without inferring a format from IDs or paths.
 
 ## Hierarchy and spatial declarations
 
-`nodes()` and `node_count()` contain source nodes. `roots()` gives the ordered actual roots; it does
-not expose the implementation's synthetic root. Every node has independently iterable ordered
-`children()` and a source-preserving `authored_transform()`. Matrix and TRS forms remain distinct;
-`local_matrix()` derives a matrix when the application needs one.
+`nodes()` visits authored nodes in local order and `node_count()` gives their number. `roots()`
+visits the ordered authored roots. Every node has independently iterable ordered `children()`
+and a source-preserving `authored_transform()`. `local_matrix()` derives a matrix from the
+authored Matrix or TRS when the application needs one.
 TRS reads preserve raw quaternion components. Matrix derivation normalizes a temporary
 effective rotation in F64; nonzero quaternion amplitude does not become scale or shear.
 The same interpretation applies to base-pose world queries and detached animation evaluation.

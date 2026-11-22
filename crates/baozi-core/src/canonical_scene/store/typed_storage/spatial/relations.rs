@@ -17,13 +17,12 @@ pub(in crate::canonical_scene::store) fn validate_placement_relations<
     light_placements: &mut [u32],
     control: &mut C,
 ) -> Result<Result<bool, SpatialRelationError>, C::Error> {
-    if nodes.nodes.is_empty()
-        || camera_placements.len() != spatial.cameras.len()
+    if camera_placements.len() != spatial.cameras.len()
         || light_placements.len() != spatial.lights.len()
     {
         return Ok(Ok(false));
     }
-    for row in &nodes.nodes[1..] {
+    for row in &nodes.nodes {
         if control.run_unit(|| {
             for (attachment, counts) in [
                 (row.camera, &mut *camera_placements),

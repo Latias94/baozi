@@ -227,7 +227,7 @@ fn completed_node_semantic_error_precedes_unobserved_cancellation_but_not_a_due_
         cameras: Vec::new(),
         lights: Vec::new(),
     };
-    for count in [batch - 2, batch - 1] {
+    for count in [batch - 1, batch] {
         let nodes = vec![super::trs(Presence::Absent); count];
         let roots = [NodeLocalId::new(count as u32)];
         let signal = CancelAfterPoll::new();
@@ -237,7 +237,8 @@ fn completed_node_semantic_error_precedes_unobserved_cancellation_but_not_a_due_
         let mut consumed = 0;
         let rejection = operation
             .with_output_execution::<(), SceneConstructionRejection<Dimension>>(|execution| {
-                signal.arm_after_polls(3);
+                // Root presence and a full batch of descriptors add one measurement poll.
+                signal.arm_after_polls(3 + count / batch);
                 let result = execution.with_output_storage(|storage| {
                     retain_nodes(
                         storage,
@@ -252,7 +253,7 @@ fn completed_node_semantic_error_precedes_unobserved_cancellation_but_not_a_due_
             })
             .unwrap_err();
         assert!(signal.is_requested());
-        if count + 1 < batch {
+        if count < batch {
             assert!(matches!(
                 rejection.scene_validation_error(),
                 Some(SceneValidationError::RootOutOfRange { root_index: 0, root, node_count })

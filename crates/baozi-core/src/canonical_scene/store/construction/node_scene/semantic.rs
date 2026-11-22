@@ -116,11 +116,9 @@ impl SceneStorage {
         {
             return Err(invariant("injected authored-transform read failure"));
         }
-        let authored_transform = row
-            .transform
-            .authored()
-            .ok_or_else(|| invariant("validated authored transform is invalid"))?;
-        Ok(NodeSceneSemanticAuthoredTransform { authored_transform })
+        Ok(NodeSceneSemanticAuthoredTransform {
+            authored_transform: row.transform,
+        })
     }
 
     #[cfg(test)]
@@ -365,23 +363,16 @@ impl<'scene> NodeSceneSemanticCursor<'scene> {
         }
 
         let source_index = self.next_node_index;
-        let row = source_index
-            .checked_add(1)
-            .ok_or_else(|| invariant("canonical node row index overflows"))?;
         let node = self
             .nodes
             .nodes
-            .get(row)
+            .get(source_index)
             .ok_or_else(|| invariant("validated typed node row is unavailable"))?;
         #[cfg(test)]
         if matches!(self.read_fault, Some(NodeSceneSemanticReadFault::AuthoredTransformNode(index)) if index == source_index)
         {
             return Err(invariant("injected authored-transform read failure"));
         }
-        let authored_transform = node
-            .transform
-            .authored()
-            .ok_or_else(|| invariant("validated authored transform is unreadable"))?;
         let name = node
             .name
             .map(|range| {
@@ -407,7 +398,7 @@ impl<'scene> NodeSceneSemanticCursor<'scene> {
         Ok(Some(NodeSceneSemanticNode {
             source_index,
             name,
-            authored_transform,
+            authored_transform: node.transform,
             camera: node.camera.map(|index| index as usize),
             light: node.light.map(|index| index as usize),
             children,

@@ -197,7 +197,7 @@ pub(in crate::canonical_scene::store) fn measure_nodes<'input, C: CanonicalAutho
         context.add_descriptor(node.authored_transform().kind(), attachments)?;
     }
     context.add_relations(u64::from(source_root_count))?;
-    let storage = NodeStorageShape::for_shape(canonical_nodes, authored_nodes, name_bytes)
+    let storage = NodeStorageShape::for_shape(authored_nodes, name_bytes)
         .map_err(|_| overflow("typed node capacity shape"))?;
     context
         .control

@@ -99,7 +99,7 @@ fn multiple_node_placements_are_preserved_for_each_actual_spatial_object() {
         .0;
     assert_eq!(spatial.cameras, cameras);
     assert_eq!(spatial.lights, lights);
-    for row in &actual.nodes[1..] {
+    for row in &actual.nodes {
         assert_eq!(row.camera, Some(0));
         assert_eq!(row.light, Some(0));
     }
@@ -158,7 +158,7 @@ fn spatial_and_node_writers_admit_zero_temporary_bytes() {
         .build(&spatial, &mut control)
         .expect("the measured camera placement must build against actual definitions")
         .0;
-    assert_eq!(actual.nodes[1].camera, Some(0));
+    assert_eq!(actual.nodes[0].camera, Some(0));
 }
 
 #[test]

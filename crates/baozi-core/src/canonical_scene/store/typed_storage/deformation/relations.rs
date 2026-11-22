@@ -212,7 +212,7 @@ impl DeformationStorage {
         } else {
             self.logical_morphs.len()
         };
-        if nodes.nodes.is_empty() || scratch.palette_maxima.len() != palette_count {
+        if scratch.palette_maxima.len() != palette_count {
             return Ok(Err(DeformationRelationError::Invariant));
         }
         match self.validate_skin_relations(control, nodes)? {
@@ -237,11 +237,11 @@ impl DeformationStorage {
         control: &mut C,
         nodes: &NodeStorage,
     ) -> Result<Result<bool, DeformationRelationError>, C::Error> {
-        let node_count = nodes.nodes.len() - 1;
+        let node_count = nodes.authored_node_count();
         for (skin_index, skin) in self.skins.iter().enumerate() {
             let joints = relation_action!(control, || {
                 if let Some(root) = skin.skeleton_root
-                    && !valid_node(root, nodes)
+                    && !valid_node(root, node_count)
                 {
                     return Err(DeformationAuthoringSemanticError::SkeletonRootOutOfRange {
                         skin: skin_index,
@@ -254,7 +254,7 @@ impl DeformationStorage {
             });
             for (joint, &node) in joints.iter().enumerate() {
                 relation_action!(control, || {
-                    if !valid_node(node, nodes) {
+                    if !valid_node(node, node_count) {
                         return Err(DeformationAuthoringSemanticError::JointNodeOutOfRange {
                             skin: skin_index,
                             joint,
@@ -570,8 +570,11 @@ fn actual<T>(value: Option<T>) -> Result<T, DeformationRelationError> {
     value.ok_or(DeformationRelationError::Invariant)
 }
 
-fn valid_node(index: StoredNodeIndex, nodes: &NodeStorage) -> bool {
-    index.0 != 0 && (index.0 as usize) < nodes.nodes.len()
+fn valid_node(index: StoredNodeIndex, node_count: usize) -> bool {
+    index
+        .authored_index()
+        .and_then(|index| usize::try_from(index).ok())
+        .is_some_and(|index| index < node_count)
 }
 
 fn semantic_ordinal(semantic: MorphDeltaSemantic) -> usize {

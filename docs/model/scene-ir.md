@@ -97,9 +97,10 @@ preserving the exact encoded-image and text allocations.
 The local matrix exposed by a node view is derived from its preserved authored transform form. TRS
 animation overlays only TRS-authored base-pose components; it does not implicitly decompose a
 matrix-authored node. Source documents with scene declarations follow
-[ADR 0039](../adr/0039-source-document-scene-selection-and-import-closure.md): every selected
-projection receives one identity-TRS synthetic root with generated provenance, and its selected
-source roots become ordered children.
+[ADR 0039](../adr/0039-source-document-scene-selection-and-import-closure.md). A projection
+stores its authored nodes in local order. The ordered source roots occupy a prefix of the
+child-reference table. The projection-level synthetic root remains a provenance and metadata
+owner. The diagnostic snapshot records the ordered roots and their associated profile facts.
 
 ## Identity and Handles
 

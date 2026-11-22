@@ -2,6 +2,7 @@ use std::sync::OnceLock;
 
 use thiserror::Error;
 
+use crate::canonical_scene::store::typed_storage::StoredNodeIndex;
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
 use crate::canonical_scene::store::typed_storage::node::build::{
     NodeConstruction, NodeStorageBuildError, measure_nodes,
@@ -237,16 +238,10 @@ fn single_trs_builds_its_final_rows() {
     let (actual, _) = shape
         .build(&spatial, &mut control)
         .expect("the actual node writer must accept the measured forest");
-    assert_eq!(control.work - before_write, 4);
+    assert_eq!(control.work - before_write, 3);
     assert_eq!(actual.authored_node_count(), 1);
-    assert_eq!(
-        actual.nodes[0].children.get(&actual.children).unwrap()[0].0,
-        1
-    );
-    assert_eq!(
-        actual.nodes[1].transform.authored(),
-        Some(nodes[0].authored_transform())
-    );
+    assert_eq!(actual.roots().unwrap()[0].0, 1);
+    assert_eq!(actual.nodes[0].transform, nodes[0].authored_transform());
 }
 
 #[test]
@@ -292,15 +287,10 @@ fn valid_forest_keeps_local_node_order_and_declared_root_order() {
                 .collect()
         })
         .collect();
-    assert_eq!(
-        children,
-        [vec![3, 1], vec![2], vec![5], vec![4], vec![], vec![]]
-    );
+    assert_eq!(actual.roots().unwrap(), [3, 1].map(StoredNodeIndex));
+    assert_eq!(children, [vec![2], vec![5], vec![4], vec![], vec![]]);
     for (local, source) in nodes.iter().enumerate() {
-        assert_eq!(
-            actual.nodes[local + 1].transform.authored(),
-            Some(source.authored_transform())
-        );
+        assert_eq!(actual.nodes[local].transform, source.authored_transform());
     }
 }
 
@@ -323,7 +313,7 @@ fn child_ordinals_preserve_sibling_order_independently_of_local_ids() {
         .build(&spatial, &mut control)
         .expect("sibling ordinals must determine the final child range");
     assert_eq!(
-        actual.nodes[1]
+        actual.nodes[0]
             .children
             .get(&actual.children)
             .unwrap()
@@ -338,7 +328,7 @@ fn child_ordinals_preserve_sibling_order_independently_of_local_ids() {
 fn local_node_array_reordering_changes_rows_and_preserves_source_associations() {
     use crate::canonical_scene::store::typed_storage::NodeStorage;
 
-    fn canonical_shape(storage: &NodeStorage) -> Vec<(Vec<u32>, Option<AuthoredTransformKind>)> {
+    fn canonical_shape(storage: &NodeStorage) -> Vec<(Vec<u32>, AuthoredTransformKind)> {
         storage
             .nodes
             .iter()
@@ -350,8 +340,7 @@ fn local_node_array_reordering_changes_rows_and_preserves_source_associations() 
                     .iter()
                     .map(|child| child.0)
                     .collect();
-                let kind = node.transform.authored().map(|transform| transform.kind());
-                (children, kind)
+                (children, node.transform.kind())
             })
             .collect()
     }
@@ -395,22 +384,22 @@ fn local_node_array_reordering_changes_rows_and_preserves_source_associations() 
         .expect("reordered canonical tree must build")
         .0;
 
+    assert_eq!(actual_a.roots().unwrap(), [StoredNodeIndex(1)]);
+    assert_eq!(actual_b.roots().unwrap(), [StoredNodeIndex(3)]);
     assert_eq!(
         canonical_shape(&actual_a),
         [
-            (vec![1], None),
-            (vec![3, 2], Some(AuthoredTransformKind::Trs)),
-            (vec![], Some(AuthoredTransformKind::Matrix)),
-            (vec![], Some(AuthoredTransformKind::Trs)),
+            (vec![3, 2], AuthoredTransformKind::Trs),
+            (vec![], AuthoredTransformKind::Matrix),
+            (vec![], AuthoredTransformKind::Trs),
         ]
     );
     assert_eq!(
         canonical_shape(&actual_b),
         [
-            (vec![3], None),
-            (vec![], Some(AuthoredTransformKind::Matrix)),
-            (vec![], Some(AuthoredTransformKind::Trs)),
-            (vec![2, 1], Some(AuthoredTransformKind::Trs)),
+            (vec![], AuthoredTransformKind::Matrix),
+            (vec![], AuthoredTransformKind::Trs),
+            (vec![2, 1], AuthoredTransformKind::Trs),
         ]
     );
 }

@@ -178,21 +178,22 @@ fn final_local_rows_keep_declared_root_and_child_order_without_graph_scratch() {
     let (actual, bytes) = built.unwrap();
     assert_eq!(allocations.count_total, 2);
     assert_eq!(allocations.count_current, 2);
+    assert_eq!(actual.nodes.len(), nodes.len());
     assert_eq!(
         actual.roots().unwrap(),
         [StoredNodeIndex(3), StoredNodeIndex(2)]
     );
     assert_eq!(actual.children, [3, 2, 4, 6, 1, 5].map(StoredNodeIndex));
     assert_eq!(
-        actual.nodes[1].children.get(&actual.children).unwrap(),
+        actual.nodes[0].children.get(&actual.children).unwrap(),
         [StoredNodeIndex(4)]
     );
     assert_eq!(
-        actual.nodes[2].children.get(&actual.children).unwrap(),
+        actual.nodes[1].children.get(&actual.children).unwrap(),
         [StoredNodeIndex(6)]
     );
     assert_eq!(
-        actual.nodes[3].children.get(&actual.children).unwrap(),
+        actual.nodes[2].children.get(&actual.children).unwrap(),
         [StoredNodeIndex(1), StoredNodeIndex(5)]
     );
     assert_eq!(
@@ -207,14 +208,11 @@ fn final_local_rows_keep_declared_root_and_child_order_without_graph_scratch() {
 
     for (local, node) in nodes.iter().enumerate() {
         assert!(
-            actual.nodes[local + 1]
+            actual.nodes[local]
                 .transform
-                .authored()
-                .unwrap()
                 .has_same_authored_bits(node.authored_transform())
         );
     }
-    assert_eq!(actual.nodes.len(), 7);
 }
 
 #[test]
@@ -251,8 +249,8 @@ fn descriptor_cells_keep_scalar_and_attachment_limits_without_scalar_work() {
     assert_eq!(shape.semantic_cell_count(), 10 + 2 + 2);
     assert_eq!(shape.edge_count(), 1 + 2);
     let (actual, _) = shape.build(&spatial(), &mut Control::default()).unwrap();
-    assert_eq!(actual.nodes[1].camera, Some(0));
-    assert_eq!(actual.nodes[1].light, Some(0));
+    assert_eq!(actual.nodes[0].camera, Some(0));
+    assert_eq!(actual.nodes[0].light, Some(0));
     let exact = SceneValidationLimits::default()
         .with_max_nodes(2)
         .with_max_edges(3)
@@ -367,15 +365,15 @@ fn writer_preserves_closed_matrix_trs_and_utf8_name_bits() {
     let mut control = Control::default();
     let (actual, _) = shape.build(&spatial(), &mut control).unwrap();
     assert_eq!(actual.names, name.as_bytes());
-    assert_eq!(actual.nodes[2].name.unwrap().get(&actual.names), Some(""));
-    assert_eq!(actual.nodes[1].name.unwrap().get(&actual.names), Some(name));
+    assert_eq!(actual.nodes[1].name.unwrap().get(&actual.names), Some(""));
+    assert_eq!(actual.nodes[0].name.unwrap().get(&actual.names), Some(name));
     assert_eq!(control.strings, name.len() as u64);
-    let stored_matrix = actual.nodes[2].transform.authored().unwrap();
+    let stored_matrix = actual.nodes[1].transform;
     assert!(stored_matrix.has_same_authored_bits(nodes[1].authored_transform()));
     assert!(stored_matrix.authored_trs().is_none());
     let matrix = stored_matrix.authored_matrix().unwrap();
     assert_eq!(matrix.cols[3][0].to_bits(), (-0.0_f32).to_bits());
-    let stored_trs = actual.nodes[1].transform.authored().unwrap();
+    let stored_trs = actual.nodes[0].transform;
     assert!(stored_trs.has_same_authored_bits(authored));
     assert!(stored_trs.authored_matrix().is_none());
     let trs = stored_trs.authored_trs().unwrap();
@@ -409,10 +407,12 @@ fn explicit_empty_roots_and_synthetic_depth_are_preserved() {
     .unwrap();
     assert_eq!(shape.canonical_node_count(), 1);
     assert_eq!(shape.source_root_count(), 0);
-    let (actual, _) = shape
+    let (actual, bytes) = shape
         .build(&source_spatial, &mut Control::default())
         .unwrap();
     assert_eq!(actual.roots().unwrap(), []);
+    assert!(actual.nodes.is_empty());
+    assert_eq!(bytes, 0);
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent), trs(parent(0, 0))];
     measure(
@@ -563,10 +563,7 @@ fn final_rows_reject_invalid_roots_and_disconnected_cycles_before_other_payloads
                 "{expected}: {error:?}"
             );
         });
-        assert_eq!(
-            allocations.count_total,
-            1 + usize::from(!nodes.is_empty()) as u64
-        );
+        assert_eq!(allocations.count_total, 2 * u64::from(!nodes.is_empty()));
         assert_eq!(allocations.count_current, 0);
         assert_eq!(allocations.bytes_current, 0);
     }
@@ -641,7 +638,7 @@ fn final_owner_and_storage_shape_outlive_the_original_batch() {
         (actual, construction.storage_shape())
     };
     assert_eq!(
-        actual.nodes[1].name.unwrap().get(&actual.names),
+        actual.nodes[0].name.unwrap().get(&actual.names),
         Some("owned 子🙂")
     );
     assert_eq!(actual.roots().unwrap(), [StoredNodeIndex(1)]);
@@ -750,9 +747,9 @@ fn parent_chains_stars_and_all_root_forests_have_bounded_linear_work() {
             // A root is written when its declaration is checked. A hierarchy also needs
             // parent closure, child slots and ordinal writes.
             let expected = if non_roots == 0 {
-                1 + 3 * count
+                3 * count
             } else {
-                1 + 6 * count + 2 * non_roots
+                6 * count + 2 * non_roots
             };
             assert_eq!(writer.work, expected as u64);
             let expected_roots: Vec<_> = roots
@@ -761,18 +758,15 @@ fn parent_chains_stars_and_all_root_forests_have_bounded_linear_work() {
                 .collect();
             assert_eq!(actual.roots().unwrap(), expected_roots);
             if mode == 2 {
-                assert!(actual.nodes[1..].iter().all(|row| row.children.is_empty()));
+                assert!(actual.nodes.iter().all(|row| row.children.is_empty()));
             } else if mode == 1 {
-                assert_eq!(actual.nodes[count].children.len(), count - 1);
+                assert_eq!(actual.nodes[count - 1].children.len(), count - 1);
                 assert_eq!(actual.children[1], StoredNodeIndex((count - 1) as u32));
                 assert_eq!(actual.children[count - 1], StoredNodeIndex(1));
             } else {
                 for local in 1..count {
                     assert_eq!(
-                        actual.nodes[local + 1]
-                            .children
-                            .get(&actual.children)
-                            .unwrap(),
+                        actual.nodes[local].children.get(&actual.children).unwrap(),
                         [StoredNodeIndex(local as u32)]
                     );
                 }

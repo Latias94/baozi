@@ -120,8 +120,7 @@ impl<'scene> NodeSceneAnimationClip<'scene> {
     }
 }
 
-/// Node variants retain canonical rows (row zero is synthetic); instances are zero-based.
-/// These are the existing snapshot target semantics, independent of the storage representation.
+/// Snapshot targets encode one-based authored node ordinals or zero-based instance ordinals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) enum NodeSceneAnimationTarget {
     NodeTranslation(usize),

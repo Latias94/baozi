@@ -52,11 +52,11 @@ the only declared scene, but two or more declared scenes require an explicit ind
 zero declared scenes uses all validated parentless nodes as its projection roots and does not invent
 a source scene identity. There is no silent first-scene fallback.
 
-Every resolved projection receives one synthetic canonical root with identity TRS. Its ordered
-children are the selected source roots in source order, including an empty list for an empty scene.
-The synthetic root has `Generated` operation provenance that names the selected projection and does
-not invent a source node identity or source scene membership. Applying one rule to zero, one, or many
-source roots keeps canonical node ownership, dense IDs, and scene-level provenance deterministic.
+Every resolved projection owns its selected source roots in source order, including an empty list
+for an empty scene. The synthetic root is a projection-level provenance and metadata owner.
+Node storage contains the authored rows and keeps their root references as an ordered prefix of
+the child-reference table. The diagnostic snapshot records the ordered roots and their associated
+profile facts. This rule covers zero, one, and many roots.
 
 ```mermaid
 flowchart LR
@@ -194,8 +194,8 @@ excluded or lossy semantic observable. Chosen.
 - A single declared scene and a declared default select deterministically without first-scene fallback.
 - A document with no declared scenes can produce a validated projection only from validated
   parentless nodes and records `ParentlessNodeProjection` rather than inventing a scene identity.
-- Every projection receives one deterministic identity-TRS synthetic root with generated scene-level
-  provenance, including empty and single-root source scenes.
+- Every projection retains deterministic generated root provenance and ordered authored roots,
+  including empty and single-root source scenes.
 - Whole-document structural validation rejects malformed unselected indices/graphs without
   materializing unselected resource payloads.
 - Any lifecycle consumer retains exactly the recorded source-scope evidence on both success and later

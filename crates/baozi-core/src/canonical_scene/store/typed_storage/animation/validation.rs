@@ -10,7 +10,7 @@ use crate::canonical_scene::store::production::input::animation::{
 };
 use crate::canonical_scene::store::typed_storage::deformation::DeformationStorage;
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
-use crate::canonical_scene::store::typed_storage::{GeometryStorage, NodeStorage, StoredTransform};
+use crate::canonical_scene::store::typed_storage::{GeometryStorage, NodeStorage};
 
 use super::*;
 
@@ -23,17 +23,16 @@ pub(in crate::canonical_scene::store) struct AnimationValidationScratchRequireme
 }
 
 impl AnimationValidationScratchRequirements {
-    /// The synthetic root has no target slot. Channel-free storage needs no marks.
+    /// Each authored node has three target slots. Channel-free storage needs no marks.
     pub(in crate::canonical_scene::store) fn try_new(
         channel_count: usize,
-        canonical_nodes: usize,
+        authored_node_count: usize,
         mesh_instances: usize,
     ) -> Option<Self> {
         let target_marks = if channel_count == 0 {
             0
         } else {
-            canonical_nodes
-                .checked_sub(1)?
+            authored_node_count
                 .checked_mul(3)?
                 .checked_add(mesh_instances)?
         };
@@ -101,8 +100,8 @@ impl AnimationRelationError {
         Self::new(clip, channel, AnimationRelationErrorKind::Invariant)
     }
 
-    /// Recover producer identities only on a failed construction. Stored node rows include
-    /// the synthetic offset; diagnostics retain the original authored target and channel.
+    /// Recover producer identities only on a failed construction. Stored node references are
+    /// one-based; diagnostics retain the original authored target and channel.
     /// Broken private rows or a missing authoring coordinate remain invariants.
     pub(in crate::canonical_scene::store) fn into_authoring(
         self,
@@ -339,18 +338,15 @@ fn target_shape(
         StoredAnimationTarget::MeshInstanceMorphWeights(_) => None,
     };
     if let Some((node, semantic, width)) = node {
-        let index = usize::try_from(node.0).map_err(|_| Kind::Invariant)?;
-        let authored = index.checked_sub(1).ok_or(Kind::Invariant)?;
+        let index = node.authored_index().ok_or(Kind::Invariant)?;
+        let index = usize::try_from(index).map_err(|_| Kind::Invariant)?;
         let row = nodes.nodes.get(index).ok_or(Kind::NodeTargetOutOfRange {
-            node_count: nodes.nodes.len().checked_sub(1).ok_or(Kind::Invariant)?,
+            node_count: nodes.authored_node_count(),
         })?;
-        let StoredTransform::Authored(transform) = row.transform else {
-            return Err(Kind::Invariant);
-        };
-        if transform.authored_trs().is_none() {
+        if row.transform.authored_trs().is_none() {
             return Err(Kind::MatrixAuthoredNodeTarget);
         }
-        let mark = authored
+        let mark = index
             .checked_mul(3)
             .and_then(|start| start.checked_add(semantic))
             .ok_or(Kind::Invariant)?;
@@ -391,10 +387,8 @@ fn target_shape(
     }
     u32::try_from(width).map_err(|_| Kind::Invariant)?;
     let mark = nodes
-        .nodes
-        .len()
-        .checked_sub(1)
-        .and_then(|count| count.checked_mul(3))
+        .authored_node_count()
+        .checked_mul(3)
         .and_then(|start| start.checked_add(index))
         .ok_or(Kind::Invariant)?;
     Ok((width, mark))

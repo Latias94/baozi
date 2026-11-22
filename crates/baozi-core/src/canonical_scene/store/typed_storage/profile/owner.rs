@@ -52,7 +52,7 @@ pub(in crate::canonical_scene::store) struct ProfileOwnerCounts {
     pub(in crate::canonical_scene::store) animation_channels: usize,
 }
 
-/// Actual destination owners and their node domain, with row zero reserved for the synthetic root.
+/// The actual destination owner bounds, including the authored node domain.
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct ProfileOwnerCatalog<'nodes> {
     geometry: &'nodes GeometryStorage,

@@ -25,8 +25,8 @@ pub(super) fn tables(scene: &ValidatedScene) -> NodeSceneProfileTables<'_> {
 
 /// A canonical entity owner qualified by one immutable Scene generation.
 ///
-/// Its descriptor uses canonical coordinates, including the hidden synthetic-root offset for
-/// nodes. Compare tokens obtained from entity views rather than constructing numeric indices.
+/// Its descriptor uses canonical coordinates. Node owner references use one-based authored order.
+/// Entity views supply tokens for comparing owners.
 /// This token also selects its optional direct declaration via [`ValidatedScene::source_origin`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntityMetadataOwner {

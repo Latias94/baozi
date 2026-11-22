@@ -166,9 +166,9 @@ pub enum SceneLightEmissionRule {
     Unrepresentable,
 }
 
-/// A profile owner in the validated canonical domain, not a physical storage key.
-/// Stored node indices include the synthetic-root offset without reordering; rejected authored owners
-/// instead retain their original indices in `SceneAuthoredProfileOwner`.
+/// A profile owner in the validated canonical domain.
+/// Node owner references use one-based authored order. Rejected authored owners retain their
+/// original indices in `SceneAuthoredProfileOwner`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SceneProfileOwner {

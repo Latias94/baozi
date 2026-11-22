@@ -400,8 +400,8 @@ impl ValidatedScene {
     /// Derives all authored base-pose world matrices in O(node count) time and space.
     ///
     /// Traverses the retained forest, composing `parent_world * local`, with no dependence on
-    /// source node order. The internal synthetic root contributes identity. The query preserves
-    /// the Scene and its generation. Cancellation is checked before allocation, once per work
+    /// source node order. Each root starts at its authored transform. The query preserves the
+    /// Scene and its generation. Cancellation is checked before allocation, once per work
     /// unit, when dequeuing each parent, and before returning. Both query buffers are discarded
     /// on any failure.
     ///
