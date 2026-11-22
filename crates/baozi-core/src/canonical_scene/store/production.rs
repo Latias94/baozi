@@ -30,8 +30,7 @@ pub(super) use super::typed_storage::profile::error::{
     ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,
 };
 pub(super) use super::typed_storage::profile::owner::{
-    CanonicalMetadataOwner, CanonicalProfileOwner, ProfileOwnerCatalog, ProfileOwnerCatalogError,
-    ProfileOwnerCounts,
+    CanonicalMetadataOwner, CanonicalProfileOwner, ProfileOwnerCatalog, ProfileOwnerCounts,
 };
 pub(super) use super::typed_storage::spatial::construction::SpatialConstruction;
 pub(super) use super::typed_storage::spatial::{

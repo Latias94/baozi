@@ -114,7 +114,7 @@ fn operation(
 
 fn counts(nodes: usize) -> ProfileOwnerCounts {
     ProfileOwnerCounts {
-        nodes: u32::try_from(nodes).unwrap(),
+        nodes,
         cameras: 0,
         lights: 0,
         images: 0,

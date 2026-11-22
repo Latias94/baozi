@@ -1,5 +1,4 @@
 use super::ProfileAuthoringSemanticError;
-pub(in crate::canonical_scene::store) use super::error::ProfileOwnerCatalogError;
 use crate::canonical_scene::store::production::{MetadataAuthoringOwner, ProfileOwner};
 use crate::canonical_scene::store::typed_storage::{GeometryStorage, authoring_node_index};
 
@@ -35,53 +34,22 @@ pub(in crate::canonical_scene::store) enum CanonicalMetadataOwner {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) struct ProfileOwnerCounts {
-    pub(in crate::canonical_scene::store) nodes: u32,
-    pub(in crate::canonical_scene::store) cameras: u32,
-    pub(in crate::canonical_scene::store) lights: u32,
-    pub(in crate::canonical_scene::store) images: u32,
-    pub(in crate::canonical_scene::store) samplers: u32,
-    pub(in crate::canonical_scene::store) textures: u32,
-    pub(in crate::canonical_scene::store) texture_bindings: u32,
-    pub(in crate::canonical_scene::store) materials: u32,
-    pub(in crate::canonical_scene::store) logical_meshes: u32,
-    pub(in crate::canonical_scene::store) primitives: u32,
-    pub(in crate::canonical_scene::store) mesh_instances: u32,
-    pub(in crate::canonical_scene::store) skins: u32,
-    pub(in crate::canonical_scene::store) morph_definitions: u32,
-    pub(in crate::canonical_scene::store) morph_deltas: u32,
-    pub(in crate::canonical_scene::store) animation_clips: u32,
-    pub(in crate::canonical_scene::store) animation_channels: u32,
-}
-
-impl ProfileOwnerCounts {
-    pub(in crate::canonical_scene::store) fn contains(
-        self,
-        owner: CanonicalProfileOwner,
-        contains_attribute: impl FnOnce(u32, u32) -> bool,
-    ) -> bool {
-        match owner {
-            CanonicalProfileOwner::Scene | CanonicalProfileOwner::SyntheticRoot => true,
-            CanonicalProfileOwner::Node(index) => index != 0 && index <= self.nodes,
-            CanonicalProfileOwner::Camera(index) => index < self.cameras,
-            CanonicalProfileOwner::Light(index) => index < self.lights,
-            CanonicalProfileOwner::Image(index) => index < self.images,
-            CanonicalProfileOwner::Sampler(index) => index < self.samplers,
-            CanonicalProfileOwner::Texture(index) => index < self.textures,
-            CanonicalProfileOwner::TextureBinding(index) => index < self.texture_bindings,
-            CanonicalProfileOwner::Material(index) => index < self.materials,
-            CanonicalProfileOwner::LogicalMesh(index) => index < self.logical_meshes,
-            CanonicalProfileOwner::Primitive(index) => index < self.primitives,
-            CanonicalProfileOwner::Attribute { primitive, local } => {
-                primitive < self.primitives && contains_attribute(primitive, local)
-            }
-            CanonicalProfileOwner::MeshInstance(index) => index < self.mesh_instances,
-            CanonicalProfileOwner::Skin(index) => index < self.skins,
-            CanonicalProfileOwner::MorphDefinition(index) => index < self.morph_definitions,
-            CanonicalProfileOwner::MorphDelta(index) => index < self.morph_deltas,
-            CanonicalProfileOwner::AnimationClip(index) => index < self.animation_clips,
-            CanonicalProfileOwner::AnimationChannel(index) => index < self.animation_channels,
-        }
-    }
+    pub(in crate::canonical_scene::store) nodes: usize,
+    pub(in crate::canonical_scene::store) cameras: usize,
+    pub(in crate::canonical_scene::store) lights: usize,
+    pub(in crate::canonical_scene::store) images: usize,
+    pub(in crate::canonical_scene::store) samplers: usize,
+    pub(in crate::canonical_scene::store) textures: usize,
+    pub(in crate::canonical_scene::store) texture_bindings: usize,
+    pub(in crate::canonical_scene::store) materials: usize,
+    pub(in crate::canonical_scene::store) logical_meshes: usize,
+    pub(in crate::canonical_scene::store) primitives: usize,
+    pub(in crate::canonical_scene::store) mesh_instances: usize,
+    pub(in crate::canonical_scene::store) skins: usize,
+    pub(in crate::canonical_scene::store) morph_definitions: usize,
+    pub(in crate::canonical_scene::store) morph_deltas: usize,
+    pub(in crate::canonical_scene::store) animation_clips: usize,
+    pub(in crate::canonical_scene::store) animation_channels: usize,
 }
 
 /// Actual destination owners and their node domain, with row zero reserved for the synthetic root.
@@ -109,47 +77,83 @@ impl<'nodes> ProfileOwnerCatalog<'nodes> {
     }
 
     pub(in crate::canonical_scene::store) fn normalize(
-        self,
+        &self,
         owner: ProfileOwner,
     ) -> Result<CanonicalProfileOwner, ProfileAuthoringSemanticError> {
-        let canonical = match owner {
+        Ok(match owner {
             ProfileOwner::Scene => CanonicalProfileOwner::Scene,
             ProfileOwner::SyntheticRoot => CanonicalProfileOwner::SyntheticRoot,
             ProfileOwner::Node(local) => CanonicalProfileOwner::Node(
-                authoring_node_index(local.index(), self.counts.nodes as usize)
+                authoring_node_index(local.index(), self.counts.nodes)
                     .ok_or(ProfileAuthoringSemanticError::OwnerOutOfRange { owner })?,
             ),
-            ProfileOwner::Camera(index) => CanonicalProfileOwner::Camera(index),
-            ProfileOwner::Light(index) => CanonicalProfileOwner::Light(index),
-            ProfileOwner::Image(index) => CanonicalProfileOwner::Image(index),
-            ProfileOwner::Sampler(index) => CanonicalProfileOwner::Sampler(index),
-            ProfileOwner::Texture(index) => CanonicalProfileOwner::Texture(index),
-            ProfileOwner::TextureBinding(index) => CanonicalProfileOwner::TextureBinding(index),
-            ProfileOwner::Material(index) => CanonicalProfileOwner::Material(index),
-            ProfileOwner::LogicalMesh(index) => CanonicalProfileOwner::LogicalMesh(index),
-            ProfileOwner::Primitive(index) => CanonicalProfileOwner::Primitive(index),
-            ProfileOwner::Attribute { primitive, local } => {
+            ProfileOwner::Camera(index) if (index as usize) < self.counts.cameras => {
+                CanonicalProfileOwner::Camera(index)
+            }
+            ProfileOwner::Light(index) if (index as usize) < self.counts.lights => {
+                CanonicalProfileOwner::Light(index)
+            }
+            ProfileOwner::Image(index) if (index as usize) < self.counts.images => {
+                CanonicalProfileOwner::Image(index)
+            }
+            ProfileOwner::Sampler(index) if (index as usize) < self.counts.samplers => {
+                CanonicalProfileOwner::Sampler(index)
+            }
+            ProfileOwner::Texture(index) if (index as usize) < self.counts.textures => {
+                CanonicalProfileOwner::Texture(index)
+            }
+            ProfileOwner::TextureBinding(index)
+                if (index as usize) < self.counts.texture_bindings =>
+            {
+                CanonicalProfileOwner::TextureBinding(index)
+            }
+            ProfileOwner::Material(index) if (index as usize) < self.counts.materials => {
+                CanonicalProfileOwner::Material(index)
+            }
+            ProfileOwner::LogicalMesh(index) if (index as usize) < self.counts.logical_meshes => {
+                CanonicalProfileOwner::LogicalMesh(index)
+            }
+            ProfileOwner::Primitive(index) if (index as usize) < self.counts.primitives => {
+                CanonicalProfileOwner::Primitive(index)
+            }
+            ProfileOwner::MeshInstance(index) if (index as usize) < self.counts.mesh_instances => {
+                CanonicalProfileOwner::MeshInstance(index)
+            }
+            ProfileOwner::Skin(index) if (index as usize) < self.counts.skins => {
+                CanonicalProfileOwner::Skin(index)
+            }
+            ProfileOwner::MorphDefinition(index)
+                if (index as usize) < self.counts.morph_definitions =>
+            {
+                CanonicalProfileOwner::MorphDefinition(index)
+            }
+            ProfileOwner::MorphDelta(index) if (index as usize) < self.counts.morph_deltas => {
+                CanonicalProfileOwner::MorphDelta(index)
+            }
+            ProfileOwner::AnimationClip(index)
+                if (index as usize) < self.counts.animation_clips =>
+            {
+                CanonicalProfileOwner::AnimationClip(index)
+            }
+            ProfileOwner::AnimationChannel(index)
+                if (index as usize) < self.counts.animation_channels =>
+            {
+                CanonicalProfileOwner::AnimationChannel(index)
+            }
+            ProfileOwner::Attribute { primitive, local }
+                if self
+                    .geometry
+                    .primitive_attributes(primitive as usize)
+                    .is_some_and(|attributes| (local as usize) < attributes.len()) =>
+            {
                 CanonicalProfileOwner::Attribute { primitive, local }
             }
-            ProfileOwner::MeshInstance(index) => CanonicalProfileOwner::MeshInstance(index),
-            ProfileOwner::Skin(index) => CanonicalProfileOwner::Skin(index),
-            ProfileOwner::MorphDefinition(index) => CanonicalProfileOwner::MorphDefinition(index),
-            ProfileOwner::MorphDelta(index) => CanonicalProfileOwner::MorphDelta(index),
-            ProfileOwner::AnimationClip(index) => CanonicalProfileOwner::AnimationClip(index),
-            ProfileOwner::AnimationChannel(index) => CanonicalProfileOwner::AnimationChannel(index),
-        };
-        if !self.counts.contains(canonical, |primitive, local| {
-            self.geometry
-                .primitive_attributes(primitive as usize)
-                .is_some_and(|attributes| (local as usize) < attributes.len())
-        }) {
-            return Err(ProfileAuthoringSemanticError::OwnerOutOfRange { owner });
-        }
-        Ok(canonical)
+            _ => return Err(ProfileAuthoringSemanticError::OwnerOutOfRange { owner }),
+        })
     }
 
     pub(in crate::canonical_scene::store) fn normalize_metadata(
-        self,
+        &self,
         owner: MetadataAuthoringOwner,
         source_count: u32,
         entry: usize,

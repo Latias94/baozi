@@ -1,7 +1,7 @@
 use super::super::production::{
     AnimationAuthoringFailure, AppearanceAuthoringFailure, DeformationAuthoringFailure,
     GeometryAuthoringFailure, NodeAuthoringFailure, ProfileAuthoringFailure,
-    ProfileOwnerCatalogError, SceneAuthoringAggregateError, SpatialAuthoringFailure,
+    SceneAuthoringAggregateError, SpatialAuthoringFailure,
 };
 use super::super::typed_storage::SceneTables;
 use crate::identity::SceneGenerationId;
@@ -43,7 +43,6 @@ const NODE_SCENE_ANIMATION_AUTHORING_REJECTION_CODE: u32 = 0x5343_1105;
 const NODE_SCENE_AGGREGATE_AUTHORING_REJECTION_CODE: u32 = 0x5343_1106;
 const NODE_SCENE_SPATIAL_AUTHORING_REJECTION_CODE: u32 = 0x5343_1107;
 const NODE_SCENE_PROFILE_AUTHORING_REJECTION_CODE: u32 = 0x5343_1108;
-const NODE_SCENE_PROFILE_OWNER_CATALOG_REJECTION_CODE: u32 = 0x5343_1109;
 
 #[cfg(test)]
 #[derive(Clone, Copy)]
@@ -82,8 +81,6 @@ where
     DeformationAuthoring(#[source] DeformationAuthoringFailure<E>),
     #[error("animation-domain authoring validation rejected the Scene batch")]
     AnimationAuthoring(#[source] AnimationAuthoringFailure<E>),
-    #[error("profile owner catalog construction rejected the Scene batch")]
-    ProfileOwnerCatalog(#[source] ProfileOwnerCatalogError),
     #[error("profile authoring validation rejected the Scene batch")]
     ProfileAuthoring(#[source] ProfileAuthoringFailure<E>),
     #[error("aggregate authoring validation rejected the Scene batch")]
@@ -122,7 +119,6 @@ where
             Self::AnimationAuthoring(_) | Self::AnimationRelations(_) => {
                 NODE_SCENE_ANIMATION_AUTHORING_REJECTION_CODE
             }
-            Self::ProfileOwnerCatalog(_) => NODE_SCENE_PROFILE_OWNER_CATALOG_REJECTION_CODE,
             Self::ProfileAuthoring(_) => NODE_SCENE_PROFILE_AUTHORING_REJECTION_CODE,
             Self::Aggregate(_) | Self::SceneRelations(_) => {
                 NODE_SCENE_AGGREGATE_AUTHORING_REJECTION_CODE

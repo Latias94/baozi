@@ -16,12 +16,6 @@ pub(in crate::canonical_scene::store) enum ProfileAuthoringLimit {
     MetadataStringBytes,
 }
 
-#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
-pub(in crate::canonical_scene::store) enum ProfileOwnerCatalogError {
-    #[error("profile owner catalog accounting overflowed")]
-    AccountingOverflow,
-}
-
 #[derive(Debug, Error, Clone, Copy)]
 pub(in crate::canonical_scene::store) enum ProfileAuthoringSemanticError {
     #[error("profile authoring count for {collection} exceeds the u32 canonical domain")]

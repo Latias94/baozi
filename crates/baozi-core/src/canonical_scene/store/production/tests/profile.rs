@@ -403,7 +403,7 @@ fn metadata_limits_are_inclusive_and_reject_the_original_descriptor() {
 #[test]
 fn sparse_profile_does_not_allocate_for_unannotated_owner_domains() {
     let counts = ProfileOwnerCounts {
-        nodes: u32::MAX,
+        nodes: u32::MAX as usize,
         ..COUNTS
     };
     let geometry =

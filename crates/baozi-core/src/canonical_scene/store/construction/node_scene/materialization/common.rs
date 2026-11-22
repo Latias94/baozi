@@ -279,31 +279,24 @@ where
         (Some(animation), remaining)
     };
     let animation_read = animation.as_ref().map(AsRef::as_ref);
-    let count = |value: usize| {
-        u32::try_from(value).map_err(|_| {
-            NodeSceneConstructionRejection::ProfileOwnerCatalog(
-                crate::canonical_scene::store::production::ProfileOwnerCatalogError::AccountingOverflow,
-            )
-        })
-    };
     let owners = ProfileOwnerCounts {
-        nodes: count(nodes.authored_node_count())?,
-        cameras: count(spatial.cameras.len())?,
-        lights: count(spatial.lights.len())?,
-        images: count(appearance.rows.images.len())?,
-        samplers: count(appearance.rows.samplers.len())?,
-        textures: count(appearance.rows.textures.len())?,
-        texture_bindings: count(appearance.rows.bindings.len())?,
-        materials: count(appearance.rows.materials.len())?,
-        logical_meshes: count(geometry.logical_meshes().len())?,
-        primitives: count(geometry.primitives().len())?,
+        nodes: nodes.authored_node_count(),
+        cameras: spatial.cameras.len(),
+        lights: spatial.lights.len(),
+        images: appearance.rows.images.len(),
+        samplers: appearance.rows.samplers.len(),
+        textures: appearance.rows.textures.len(),
+        texture_bindings: appearance.rows.bindings.len(),
+        materials: appearance.rows.materials.len(),
+        logical_meshes: geometry.logical_meshes().len(),
+        primitives: geometry.primitives().len(),
 
-        mesh_instances: count(geometry.mesh_instances().len())?,
-        skins: count(deformation_read.skins.len())?,
-        morph_definitions: count(deformation_read.morph_definitions.len())?,
-        morph_deltas: count(deformation_read.morph_deltas.len())?,
-        animation_clips: count(animation_read.map_or(0, |storage| storage.clips.len()))?,
-        animation_channels: count(animation_read.map_or(0, |storage| storage.channels.len()))?,
+        mesh_instances: geometry.mesh_instances().len(),
+        skins: deformation_read.skins.len(),
+        morph_definitions: deformation_read.morph_definitions.len(),
+        morph_deltas: deformation_read.morph_deltas.len(),
+        animation_clips: animation_read.map_or(0, |storage| storage.clips.len()),
+        animation_channels: animation_read.map_or(0, |storage| storage.channels.len()),
     };
     let profile = ProfileConstruction::measure(
         input.profile,

@@ -472,23 +472,23 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let animation_batch = AnimationConstruction::measure(animation_input, defaults, &mut control)
         .expect("animation construction metrics are representable");
     let profile_counts = ProfileOwnerCounts {
-        nodes: u32::try_from(node_batch.authored_node_count()).unwrap(),
-        cameras: spatial_batch.camera_count(),
-        lights: spatial_batch.light_count(),
-        images: appearance_input.images().len() as u32,
-        samplers: appearance_input.samplers().len() as u32,
-        textures: appearance_input.textures().len() as u32,
-        texture_bindings: appearance_input.bindings().len() as u32,
-        materials: appearance_input.materials().len() as u32,
-        logical_meshes: u32::try_from(geometry.logical_meshes().len()).unwrap(),
-        primitives: u32::try_from(geometry.primitives().len()).unwrap(),
+        nodes: node_batch.authored_node_count(),
+        cameras: spatial_batch.camera_count() as usize,
+        lights: spatial_batch.light_count() as usize,
+        images: appearance_input.images().len(),
+        samplers: appearance_input.samplers().len(),
+        textures: appearance_input.textures().len(),
+        texture_bindings: appearance_input.bindings().len(),
+        materials: appearance_input.materials().len(),
+        logical_meshes: geometry.logical_meshes().len(),
+        primitives: geometry.primitives().len(),
 
-        mesh_instances: u32::try_from(geometry.mesh_instances().len()).unwrap(),
-        skins: u32::try_from(deformation.skins.len()).unwrap(),
-        morph_definitions: u32::try_from(deformation.morph_definitions.len()).unwrap(),
-        morph_deltas: u32::try_from(deformation.morph_deltas.len()).unwrap(),
-        animation_clips: animation_batch.row_counts()[0] as u32,
-        animation_channels: animation_batch.row_counts()[1] as u32,
+        mesh_instances: geometry.mesh_instances().len(),
+        skins: deformation.skins.len(),
+        morph_definitions: deformation.morph_definitions.len(),
+        morph_deltas: deformation.morph_deltas.len(),
+        animation_clips: animation_batch.row_counts()[0] as usize,
+        animation_channels: animation_batch.row_counts()[1] as usize,
     };
     let profile_owners = ProfileOwnerCatalog::new(geometry, profile_counts);
     let metrics = [
