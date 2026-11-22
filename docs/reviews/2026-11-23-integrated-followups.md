@@ -195,6 +195,23 @@ beyond both IQRs. The candidate is retired. This experiment establishes the
 limited value of that glTF-specific preflight duplication on the held-out
 geometry corpus. The sparse morph change removes a real data-size cost.
 
+An isolated Operation trial settles retained fields only when their actual
+capacity is below the admitted envelope. It also skips zero-byte admission.
+The output callback exclusively borrows the operation, and existing checks
+cover callback failure, unfinished work and backing above the envelope.
+All 242 Operation tests pass, along with the model and precision checks for
+36 paths in each reversed round. OBJ1 memory Prepare goes from 25.7920 /
+25.6460 to 27.7710 / 25.9165 µs. No path improves or regresses beyond both
+IQRs and its timing floor in both rounds. The candidate is retired.
+
+Two independent source reads follow the first-use traces. Discovery owns
+work and unordered selection storage before edit startup. Initializing the
+current heap-backed ledger early would affect zero-budget unchanged requests
+and diagnostics that retain the completed discovery prefix. The small STL
+and PLY comparison workers each produce detached corner positions and
+placements from their existing topology. The source read finds no duplicate
+output pass at the current endpoint.
+
 Earlier native STL Import work locates first-use mappings in shared Scene
 materialization and source/field retention. The small STL and PLY Extract
 paths allocate no HashMap or world table. They retain
@@ -248,5 +265,5 @@ U9/R10 remains open.
 Machine-local receipts under `target/review/format-depth-execution` use
 `final-current-0ed-20261123`, `review-followups-20261123`,
 `single-normal-writer-20261123`, `gltf-repeated-primitive-contract-20261123`,
-and `mask-conflict-runs-20261123`. They retain the source digests, complete
+`exact-output-settlement-20261123` and `mask-conflict-runs-20261123`. They retain the source digests, complete
 checks, exact archives, model hashes, pixels, samples and affected trials.
