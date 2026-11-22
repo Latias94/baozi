@@ -22,6 +22,16 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 22 November
 
+`24557777` removes the separate static builder and complete-batch submission
+entry. The four built-ins and independent format submit one composable batch.
+The focused 60 Import tests and eight independent-format tests pass. Both
+14-case, 110-path rounds pass the original model and precision checks. The
+two rounds each reach 1.2× on 80 paths, and 3× on 107 and 104 paths. Five
+whole-process RSS medians pass with ratios from 0.464× to 1.587×. OBJ1 Prepare
+in both modes and STL1 memory Extract exceed 3× in both rounds. U9 remains
+open on per-path timing and final-source qualification.
+[Absolute timing and memory](../reviews/2026-11-22-one-scene-authoring-submission.md)
+
 On `3fb433ad`, shared Scene authoring admits domain counts in one pass
 and returns the original typed validation cause. The paired Grid128 Import
 comparison records a repeated improvement in file and memory mode. Both
