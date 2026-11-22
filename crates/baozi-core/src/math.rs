@@ -197,6 +197,15 @@ impl Mat4 {
         let [tx, ty, tz] = translation;
         let [x, y, z, w] = rotation;
         let [sx, sy, sz] = scale;
+        if (x.to_bits() | y.to_bits() | z.to_bits()) == 0 && w.abs() == 1.0 {
+            // Both literal identity rotations have positive zero off the diagonal before scaling.
+            return [
+                [sx, 0.0 * sx, 0.0 * sx, 0.0],
+                [0.0 * sy, sy, 0.0 * sy, 0.0],
+                [0.0 * sz, 0.0 * sz, sz, 0.0],
+                [tx, ty, tz, 1.0],
+            ];
+        }
         let [xx, yy, zz, ww] = [x * x, y * y, z * z, w * w];
         let [xy, xz, yz, wx, wy, wz] = [x * y, x * z, y * z, w * x, w * y, w * z];
         let norm_squared = xx + yy + zz + ww;
@@ -478,6 +487,25 @@ mod tests {
                 let endpoint = cols[axis][axis] * magnification - expected * magnification;
                 assert_eq!(endpoint, 0.0, "axis={axis}, {rotation:?}");
             }
+        }
+    }
+
+    #[test]
+    fn identity_rotation_keeps_zero_signs_and_exact_translation_scale() {
+        let translation = [-0.0, 2.0 + f64::EPSILON * 2.0, 0.0];
+        let scale = [-0.0, -2.0, f64::from_bits(1)];
+        let expected = [
+            [-0.0, -0.0, -0.0, 0.0],
+            [-0.0, -2.0, -0.0, 0.0],
+            [0.0, 0.0, scale[2], 0.0],
+            [translation[0], translation[1], translation[2], 1.0],
+        ];
+        for w in [1.0, -1.0] {
+            let actual = Mat4::trs_columns_f64(translation, [0.0, 0.0, 0.0, w], scale);
+            assert_eq!(
+                actual.map(|column| column.map(f64::to_bits)),
+                expected.map(|column| column.map(f64::to_bits)),
+            );
         }
     }
 
