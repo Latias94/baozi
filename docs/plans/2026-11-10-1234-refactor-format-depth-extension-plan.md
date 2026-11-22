@@ -22,6 +22,20 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 23 November
 
+`8daa562d` qualifies the direct resource-label runtime `75201171` with the
+original two rounds of 110 paths and five same-method RSS comparisons.
+All model and precision checks pass. The two rounds reach 1.2× on 81 and
+79 paths, and 3× on 103 paths each. OBJ1 file and memory Prepare, STL1
+memory Extract, and PLY1 file and memory Extract exceed 3× twice. The
+five RSS medians range from 0.465× to 1.598×. Rust 1.95 nextest passes
+3,128 workspace cases with six skips. Doctests, strict checks, consumers,
+fuzz targets and ten exact archives pass. U1–U8 and the public behavior,
+extension and archive parts of U9 are verified. The per-path timing gate
+remains open.
+[Exact results, medians and source identities](../reviews/2026-11-23-direct-resource-labels-final.md)
+
+### Integrated storage and evaluation checkpoint
+
 `0ed9366b` completes the selected placement, sparse glTF decoding and
 MASK follow-ups. Sparse GLB import takes 399.646 / 344.333 µs in the targeted
 comparison, down from 2,392.063 / 2,372.042 µs. The near-cutoff white texture,
