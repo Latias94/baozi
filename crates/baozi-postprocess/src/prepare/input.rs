@@ -144,6 +144,14 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                     };
                     let (topology, faces) =
                         run_unit(operation, || (primitive.topology(), primitive.face_count()))?;
+                    if !selection.prepares(topology, options.lowering)?
+                        || faces == 0
+                        || topology == TopologyKind::TriangleList
+                            && options.normals.is_none()
+                            && options.tangents == TangentPolicy::Preserve
+                    {
+                        continue;
+                    }
                     BoundPrimitive {
                         primitive,
                         topology,
@@ -152,14 +160,6 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                     }
                 }
             };
-            if !selection.prepares(topology, options.lowering)?
-                || faces == 0
-                || topology == TopologyKind::TriangleList
-                    && options.normals.is_none()
-                    && options.tangents == TangentPolicy::Preserve
-            {
-                continue;
-            }
             let spatial = match spatial {
                 Some(spatial) => spatial,
                 None => {
@@ -169,13 +169,13 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                     for attribute in primitive.spatial_attributes() {
                         run_unit(operation, || spatial.bind(attribute, options))?;
                     }
+                    if topology == TopologyKind::TriangleList && !spatial.changes(options) {
+                        continue;
+                    }
                     spatial
                 }
             };
             // Only actual replacements require Position and dependency qualification.
-            if topology == TopologyKind::TriangleList && !spatial.changes(options) {
-                continue;
-            }
             let target = run_unit(operation, || primitive.id())?;
             let SpatialBindings {
                 positions,
