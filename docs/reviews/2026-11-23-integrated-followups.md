@@ -229,15 +229,20 @@ exercise different parts of these interfaces.
 U1–U8 and R1–R9/R11 retain their public acceptance cases. The built-ins and
 the independent format use the same parse and authoring entry. The original
 source precision, selection, ownership, cancellation and typed failures
-remain observed in the public suites. The integrated source through
-`310131a9` passes 3,127 workspace tests with six skips. The subsequent
-discovery reuse and node accessor changes pass 382 Postprocess and 793
-Core tests, with two and four existing skips respectively. The `0ed9366b`
-source contributes ten actual archives, 616 byte-identical Rust members
-and ten READMEs. Twelve
-offline feature configurations build and run. The independent format
-and glTF conformance suites each pass eight from these archives, with one
-export-only skip in the latter. The timing portion of U9/R10 remains open.
+remain observed in the public suites. The exact `0ed9366b` source passes
+3,127 workspace tests with six skips in run `c8277801-1572-4ef0-8f2f-4611590dd571`.
+Assets passes 182 tests with one skip and the four-format Scene consumer
+passes ten. Renderer passes 53 with 32 named-adapter skips. The glTF
+conformance suite passes eight with one export-only skip. The fuzz library
+passes 16 and its executable targets compile. The 31 doctests and strict
+Workspace, Assets and Renderer checks belong to the integrated `310131a9`
+checkpoint. The repeated runs were deferred to the next retained source
+after finishing the exact-source workspace, consumer and fuzz checks.
+Ten actual archives contain 616 byte-identical Rust members and ten
+READMEs. Twelve offline feature configurations build and run. The
+independent format and glTF conformance suites each pass eight from these
+archives, with one export-only skip in the latter. The timing portion of
+U9/R10 remains open.
 [Public acceptance mapping](2026-11-21-format-depth-acceptance.md#plan-and-acceptance-examples)
 
 Machine-local receipts under `target/review/format-depth-execution` use
