@@ -9,9 +9,10 @@ use baozi_import::{
 use baozi_operation::{CancellationOrigin, ControlCause};
 use base64::Engine as _;
 use common::{
-    TestResult, controlled_import, expected_error, import_assets, import_assets_result,
-    import_assets_result_with_control, sidecar_options, source_coordinates, structural_locator,
-    triangle_bin, triangle_gltf, triangle_png,
+    GltfTestOptions, TestResult, append_glb_chunk, controlled_import, expected_error,
+    glb_with_json, import_assets, import_assets_result, import_assets_result_with_control,
+    sidecar_options, source_coordinates, structural_locator, triangle_bin, triangle_gltf,
+    triangle_png,
 };
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
@@ -52,11 +53,10 @@ fn data_uri_image_fixture() -> Vec<u8> {
         .into_bytes()
 }
 
-fn buffer_view_image_fixture() -> (Vec<u8>, Vec<u8>) {
+fn buffer_view_image_fixture(image: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut buffer = triangle_bin();
-    let image = triangle_png();
     let image_offset = buffer.len();
-    buffer.extend_from_slice(&image);
+    buffer.extend_from_slice(image);
     let source = String::from_utf8(triangle_gltf())
         .expect("fixture is valid utf-8")
         .replace(
@@ -645,7 +645,8 @@ fn selected_data_uri_image_is_materialized_without_dependency_io() -> TestResult
 
 #[test]
 fn selected_buffer_view_image_is_materialized_from_selected_buffer() -> TestResult<()> {
-    let (document, buffer) = buffer_view_image_fixture();
+    let image = triangle_png();
+    let (document, buffer) = buffer_view_image_fixture(&image);
     let (report, diagnostics) = import_assets(
         "models/scene.gltf",
         [
@@ -663,7 +664,11 @@ fn selected_buffer_view_image_is_materialized_from_selected_buffer() -> TestResu
     assert_eq!(snapshot.sampler_count(), 1);
     assert_eq!(snapshot.texture_count(), 1);
     assert_eq!(snapshot.material_binding_count(), 1);
-    assert_eq!(snapshot.image_payload_bytes(), triangle_png().len() as u64);
+    assert_eq!(snapshot.image_payload_bytes(), image.len() as u64);
+    assert_eq!(
+        report.scene().images().next().unwrap().encoded_bytes(),
+        image
+    );
     assert_eq!(snapshot.profile_resource_count(), 2);
     let record = report
         .source_scope_record()
@@ -709,5 +714,41 @@ fn selected_buffer_view_image_is_materialized_from_selected_buffer() -> TestResu
         .next()
         .expect("buffer-view image must retain its external buffer relation");
     assert_eq!(relation.role().as_str(), "external-buffer");
+    Ok(())
+}
+
+#[test]
+fn buffer_view_image_fits_with_source_and_final_payload_live() -> TestResult<()> {
+    let mut image = triangle_png();
+    // Insert a PNG tEXt chunk before IEND. Its CRC covers the type, keyword and payload below.
+    let end = image.split_off(image.len() - 12);
+    image.extend_from_slice(&(128_u32 * 1024 + 8).to_be_bytes());
+    image.extend_from_slice(b"tEXtComment\0");
+    image.resize(image.len() + 128 * 1024, b'x');
+    image.extend_from_slice(&0x4330_acd5_u32.to_be_bytes());
+    image.extend_from_slice(&end);
+    let (document, buffer) = buffer_view_image_fixture(&image);
+    let mut document: Value = serde_json::from_slice(&document)?;
+    document["buffers"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("uri");
+    let glb = append_glb_chunk(
+        glb_with_json(&serde_json::to_vec(&document)?),
+        b"BIN\0",
+        &buffer,
+    );
+
+    let mut options = GltfTestOptions::memory();
+    // Fits the source, the final image and the small scene's other storage.
+    options.limits.max_live_bytes = 320 * 1024;
+    let (report, diagnostics) = import_assets("scene.glb", [("scene.glb", glb)], options)?;
+    assert!(diagnostics.is_empty());
+    assert_eq!(report.resources().acquired().len(), 1);
+    assert!(report.resource_usage().peak_live_bytes() <= 320 * 1024);
+    let (scene, _) = report.into_parts();
+    let stored = scene.images().next().unwrap();
+    assert_eq!(stored.media_type(), Some("image/png"));
+    assert_eq!(stored.encoded_bytes(), image);
     Ok(())
 }

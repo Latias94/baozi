@@ -428,7 +428,7 @@ fn require_texture_transform_declaration(
 
 pub(super) fn add_authoring<'scope, 'document>(
     ctx: &mut ParseContext<'scope, '_>,
-    storage: &mut AppearanceStorage<'scope>,
+    storage: &mut AppearanceStorage<'scope, '_>,
     material: crate::document::Material<'document>,
     contracts: &MaterialContracts<'_>,
 ) -> Result<()> {
@@ -464,7 +464,7 @@ pub(super) fn add_authoring<'scope, 'document>(
 
 pub(super) fn add_default_authoring<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
-    storage: &mut AppearanceStorage<'scope>,
+    storage: &mut AppearanceStorage<'scope, '_>,
 ) -> Result<()> {
     let count = {
         ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
@@ -498,7 +498,7 @@ pub(super) fn add_default_authoring<'scope>(
 
 fn add_texture_binding<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
-    storage: &mut AppearanceStorage<'scope>,
+    storage: &mut AppearanceStorage<'scope, '_>,
     contract: &BindingContract,
 ) -> Result<()> {
     let source_key = TextureSourceKey::try_new(contract.source_key);

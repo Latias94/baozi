@@ -36,7 +36,7 @@ impl BufferData<'_> {
 
 pub(super) struct NormalizedGltf<'scope, 'bytes> {
     pub(super) sources: source_profile::SelectedSourceProfile<'scope>,
-    pub(super) appearance: AppearanceStorage<'scope>,
+    pub(super) appearance: AppearanceStorage<'scope, 'bytes>,
     pub(super) geometry: GeometryStorage<'scope, 'bytes>,
     pub(super) cameras: CameraStorage<'scope>,
     pub(super) lights: lights::LightStorage<'scope>,
@@ -104,13 +104,14 @@ impl ExternalImageResources<'_> {
     }
 }
 
-pub(super) enum ImagePayloadStorage {
-    Encoded(usize),
+pub(super) enum ImagePayloadStorage<'bytes> {
+    BufferView(&'bytes [u8]),
+    DataUri(usize),
     SessionResource(ResourceIdentityLocalId),
 }
 
-pub(super) struct ImageStorage {
-    pub(super) payload: ImagePayloadStorage,
+pub(super) struct ImageStorage<'bytes> {
+    pub(super) payload: ImagePayloadStorage<'bytes>,
     pub(super) media_type: Option<ExtensionMediaType>,
 }
 
@@ -135,10 +136,10 @@ pub(super) struct MaterialStorage<'scope> {
     pub(super) factors: MaterialFactors,
 }
 
-pub(super) struct AppearanceStorage<'scope> {
-    pub(super) images: MeteredVec<'scope, ImageStorage>,
+pub(super) struct AppearanceStorage<'scope, 'bytes> {
+    pub(super) images: MeteredVec<'scope, ImageStorage<'bytes>>,
     pub(super) image_names: MeteredVec<'scope, Option<MeteredString<'scope>>>,
-    pub(super) encoded_image_payloads: MeteredVec<'scope, MeteredVec<'scope, u8>>,
+    pub(super) decoded_image_bytes: MeteredVec<'scope, MeteredVec<'scope, u8>>,
     pub(super) samplers: MeteredVec<'scope, SamplerAuthoring>,
     pub(super) sampler_names: MeteredVec<'scope, Option<MeteredString<'scope>>>,
     pub(super) textures: MeteredVec<'scope, TextureAuthoring>,

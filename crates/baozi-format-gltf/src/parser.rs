@@ -776,26 +776,6 @@ fn load_external_buffer<'scope>(
     })
 }
 
-fn copy_buffer_bytes<'scope>(
-    ctx: &mut ParseContext<'scope, '_>,
-    source: &[u8],
-    allocation: &'static str,
-) -> Result<MeteredVec<'scope, u8>> {
-    let copied = {
-        let mut copied = ctx.vec(allocation);
-        ctx.reserve(&mut copied, source.len())?;
-        for chunk in source.chunks(BYTE_POLL_INTERVAL) {
-            ctx.poll()?;
-            {
-                ctx.charge_batch([(ImportWorkClass::WorkUnits, to_u64(chunk.len()))])?;
-                copied.try_extend_from_slice_reserved(chunk)
-            }?;
-        }
-        copied
-    };
-    Ok(copied)
-}
-
 fn gltf_parse_error(message: impl fmt::Display) -> ContentError {
     GltfFailure::invalid_document(message).into()
 }
@@ -929,20 +909,20 @@ fn load_external_image_resources<'scope>(
     Ok(ExternalImageResources { values })
 }
 
-fn build_appearance_storage<'scope>(
+fn build_appearance_storage<'scope, 'bytes>(
     ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
-    buffers: &[Option<BufferData<'_>>],
+    buffers: &'bytes [Option<BufferData<'_>>],
     external_images: &ExternalImageResources<'scope>,
     prepared: &PreparedDocument<'_, '_>,
-) -> Result<AppearanceStorage<'scope>> {
+) -> Result<AppearanceStorage<'scope, 'bytes>> {
     let material_contracts = &prepared.material_contracts;
     let closure = &prepared.resource_closure;
     let material_count = { gltf.materials().count() };
     let mut storage = AppearanceStorage {
         images: ctx.vec("gltf-authoring-images"),
         image_names: ctx.vec("gltf-normalized-image-names"),
-        encoded_image_payloads: ctx.vec("gltf-authoring-encoded-image-payloads"),
+        decoded_image_bytes: ctx.vec("gltf-decoded-image-bytes"),
         samplers: ctx.vec("gltf-authoring-samplers"),
         sampler_names: ctx.vec("gltf-normalized-sampler-names"),
         textures: ctx.vec("gltf-authoring-textures"),
@@ -993,18 +973,17 @@ fn build_appearance_storage<'scope>(
     Ok(storage)
 }
 
-fn build_shared_appearance_resources<'scope>(
+fn build_shared_appearance_resources<'scope, 'bytes>(
     ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
-    buffers: &[Option<BufferData<'_>>],
+    buffers: &'bytes [Option<BufferData<'_>>],
     external_images: &ExternalImageResources<'scope>,
     closure: &ResourceClosure<'_>,
-    storage: &mut AppearanceStorage<'scope>,
+    storage: &mut AppearanceStorage<'scope, 'bytes>,
 ) -> Result<()> {
     let selected_image_count = selected_count(ctx, closure.images.as_slice())?;
     ctx.reserve(&mut storage.images, selected_image_count)?;
     ctx.reserve(&mut storage.image_names, selected_image_count)?;
-    ctx.reserve(&mut storage.encoded_image_payloads, selected_image_count)?;
     for (image_index, image) in gltf.images().enumerate() {
         poll_parser_loop(ctx, image_index)?;
         if !closure
@@ -1026,12 +1005,10 @@ fn build_shared_appearance_resources<'scope>(
                     "gltf-data-uri-image",
                     None,
                 )?;
-                let media_type =
-                    image_media_type(ctx, image_index, mime_type.or(decoded.media_type))?;
-                (
-                    store_encoded_image_payload(storage, decoded.bytes)?,
-                    media_type,
-                )
+                let media_type = image_media_type(image_index, mime_type.or(decoded.media_type))?;
+                let slot = storage.decoded_image_bytes.len();
+                ctx.push(&mut storage.decoded_image_bytes, decoded.bytes)?;
+                (ImagePayloadStorage::DataUri(slot), media_type)
             }
             ImageSource::Uri { mime_type, .. } => {
                 let resource = external_images.get(ctx, image_index)?.ok_or_else(|| {
@@ -1039,22 +1016,14 @@ fn build_shared_appearance_resources<'scope>(
                         "glTF texture resource is missing image {image_index}"
                     ))
                 })?;
-                let media_type =
-                    mime_type
-                        .map(ExtensionMediaType::new)
-                        .transpose()
-                        .map_err(|_| {
-                            gltf_parse_error(format_args!(
-                                "glTF image {image_index} has an invalid media type"
-                            ))
-                        })?;
+                let media_type = image_media_type(image_index, mime_type)?;
                 (ImagePayloadStorage::SessionResource(resource), media_type)
             }
             ImageSource::View { view, mime_type } => {
-                let bytes = copy_buffer_view_image(ctx, buffers, view, image_index)?;
+                let bytes = buffer_view_image_bytes(ctx, buffers, view, image_index)?;
                 (
-                    store_encoded_image_payload(storage, bytes)?,
-                    image_media_type(ctx, image_index, Some(mime_type))?,
+                    ImagePayloadStorage::BufferView(bytes),
+                    image_media_type(image_index, Some(mime_type))?,
                 )
             }
         };
@@ -1195,17 +1164,7 @@ fn build_shared_appearance_resources<'scope>(
     Ok(())
 }
 
-fn store_encoded_image_payload<'scope>(
-    storage: &mut AppearanceStorage<'scope>,
-    bytes: MeteredVec<'scope, u8>,
-) -> Result<ImagePayloadStorage> {
-    let index = storage.encoded_image_payloads.len();
-    storage.encoded_image_payloads.try_push_reserved(bytes)?;
-    Ok(ImagePayloadStorage::Encoded(index))
-}
-
 fn image_media_type(
-    _ctx: &mut ParseContext<'_, '_>,
     image_index: usize,
     media_type: Option<&str>,
 ) -> Result<Option<ExtensionMediaType>> {
@@ -1219,12 +1178,12 @@ fn image_media_type(
         })
 }
 
-fn copy_buffer_view_image<'scope>(
-    ctx: &mut ParseContext<'scope, '_>,
-    buffers: &[Option<BufferData<'_>>],
+fn buffer_view_image_bytes<'bytes>(
+    ctx: &ParseContext<'_, '_>,
+    buffers: &'bytes [Option<BufferData<'_>>],
     view: crate::document::View<'_>,
     image_index: usize,
-) -> Result<MeteredVec<'scope, u8>> {
+) -> Result<&'bytes [u8]> {
     let buffer_index = view.buffer().index();
     let buffer = buffers
         .get(buffer_index)
@@ -1238,13 +1197,12 @@ fn copy_buffer_view_image<'scope>(
         .offset()
         .checked_add(view.length())
         .ok_or_else(|| ctx.allocation_failure("gltf-image-buffer-view-range"))?;
-    let bytes = buffer.as_slice().get(view.offset()..end).ok_or_else(|| {
+    buffer.as_slice().get(view.offset()..end).ok_or_else(|| {
         gltf_parse_error(format_args!(
             "glTF image {image_index} bufferView {} exceeds buffer {buffer_index}",
             view.index()
         ))
-    })?;
-    copy_buffer_bytes(ctx, bytes, "gltf-buffer-view-image")
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1712,7 +1670,7 @@ fn build_geometry_storage<'scope, 'bytes>(
     buffers: &'bytes [Option<BufferData<'_>>],
     active: &'bytes RefCell<accessor::ActiveRead<'bytes>>,
     contracts: &GeometryContracts<'_>,
-    appearance: &AppearanceStorage<'_>,
+    appearance: &AppearanceStorage<'_, '_>,
 ) -> Result<GeometryStorage<'scope, 'bytes>> {
     let mesh_count = { gltf.meshes().count() };
     if contracts.meshes.len() != mesh_count {
@@ -1800,7 +1758,7 @@ fn build_primitive_authoring<'scope, 'bytes>(
     buffers: &'bytes [Option<BufferData<'_>>],
     primitive: crate::document::Primitive<'_>,
     contract: PrimitiveContract,
-    appearance: &AppearanceStorage<'_>,
+    appearance: &AppearanceStorage<'_, '_>,
     bindings: &mut accessor::BindingBuilder<'scope, 'bytes>,
     attributes: &mut MeteredVec<'scope, AttributeStorage>,
 ) -> Result<PrimitiveStorage<'scope>> {

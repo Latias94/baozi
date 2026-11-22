@@ -274,7 +274,7 @@ fn build_fixture<'scope, 'bytes>(
     let appearance = AppearanceStorage {
         images: scope.vec("fixture-images"),
         image_names: scope.vec("fixture-image-names"),
-        encoded_image_payloads: scope.vec("fixture-images"),
+        decoded_image_bytes: scope.vec("fixture-images"),
         samplers: scope.vec("fixture-samplers"),
         sampler_names: scope.vec("fixture-sampler-names"),
         textures: scope.vec("fixture-textures"),

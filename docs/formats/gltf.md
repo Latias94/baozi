@@ -657,9 +657,10 @@ and import-contract tests.
 
 ## Explicit Restrictions
 
-- Embedded image buffer views and image data URIs are materialized as encoded image payloads without
-  pixel decoding. Only extension payloads at the owner/sites listed in Supported Profile above
-  are admitted; other typed extension payloads are rejected explicitly.
+- Embedded image buffer views borrow their selected buffer bytes until the Scene writes the final
+  encoded payload. Data URIs decode into import-owned storage for that same writer. The Scene
+  stores encoded images. Admission for typed extension payloads follows the owner and sites in
+  Supported Profile above.
 - Unsupported selected extension payloads are explicitly rejected with original raw byte
   ranges. A supported extension at an unsupported owner/site is rejected as well. Unselected entity
   payloads remain scope omissions. Declaring an unsupported optional extension without a selected

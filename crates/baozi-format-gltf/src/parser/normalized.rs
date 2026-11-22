@@ -61,13 +61,16 @@ pub(super) fn submit<'session>(
                     .as_ref()
                     .map_or(Presence::Absent, Presence::Present);
                 let authored = match &image.payload {
-                    ImagePayloadStorage::Encoded(index) => {
+                    ImagePayloadStorage::BufferView(bytes) => {
+                        ImageAuthoring::encoded(bytes, media_type)
+                    }
+                    ImagePayloadStorage::DataUri(index) => {
                         let bytes = appearance_storage
-                            .encoded_image_payloads
+                            .decoded_image_bytes
                             .as_slice()
                             .get(*index)
                             .ok_or_else(|| {
-                                gltf_parse_error("glTF encoded image payload map is incomplete")
+                                gltf_parse_error("glTF decoded image payload map is incomplete")
                             })?;
                         ImageAuthoring::encoded(bytes.as_slice(), media_type)
                     }
