@@ -25,7 +25,6 @@ use crate::canonical_scene::store::typed_storage::spatial::{
 };
 
 use super::NodeSceneConstructionRejection;
-use super::geometry::map_build;
 
 /// Only producer semantic detail crosses this adapter; runtime failures retain their cause.
 #[derive(Debug, thiserror::Error, Clone, Copy)]
@@ -55,7 +54,7 @@ where
                     StoreOutputStorageBuildError::Rejected(error)
                 }
                 SpatialStorageBuildError::Storage(error) => {
-                    StoreOutputStorageBuildError::Runtime(map_build(error))
+                    StoreOutputStorageBuildError::from(error)
                 }
             })
     })
@@ -103,7 +102,7 @@ where
                             )
                         }
                         NodeStorageBuildError::Storage(error) => {
-                            StoreOutputStorageBuildError::Runtime(map_build(error))
+                            StoreOutputStorageBuildError::from(error)
                         }
                     })
             },

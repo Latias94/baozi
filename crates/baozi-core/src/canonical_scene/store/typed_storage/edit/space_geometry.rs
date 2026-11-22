@@ -170,15 +170,15 @@ impl<'a> GeometrySpacePlan<'a> {
                 [capacity],
                 0,
                 |storage| {
-                    let mut fields = allocate(capacity).map_err(map_build)?;
+                    let mut fields = allocate(capacity).map_err(StoreRuntimeError::from)?;
                     for (row, primitive) in source.iter().enumerate() {
                         let changed = self
                             .retain_if_changed(row, primitive, storage)?
                             .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
                         push(&mut fields, capacity, changed, storage.execution())
-                            .map_err(map_build)?;
+                            .map_err(StoreRuntimeError::from)?;
                     }
-                    let bytes = finish(&fields, capacity).map_err(map_build)?;
+                    let bytes = finish(&fields, capacity).map_err(StoreRuntimeError::from)?;
                     Ok((fields, bytes))
                 },
             )?;
@@ -188,7 +188,7 @@ impl<'a> GeometrySpacePlan<'a> {
                 [capacity],
                 0,
                 |storage| {
-                    let mut rows = allocate(capacity).map_err(map_build)?;
+                    let mut rows = allocate(capacity).map_err(StoreRuntimeError::from)?;
                     for (row, primitive) in source.iter().enumerate() {
                         if let Some(fields) = self.retain_if_changed(row, primitive, storage)? {
                             push(
@@ -197,10 +197,10 @@ impl<'a> GeometrySpacePlan<'a> {
                                 PrimitiveRowChange { row, fields },
                                 storage.execution(),
                             )
-                            .map_err(map_build)?;
+                            .map_err(StoreRuntimeError::from)?;
                         }
                     }
-                    let bytes = finish(&rows, capacity).map_err(map_build)?;
+                    let bytes = finish(&rows, capacity).map_err(StoreRuntimeError::from)?;
                     Ok((rows, bytes))
                 },
             )?;
@@ -225,7 +225,7 @@ impl<'a> GeometrySpacePlan<'a> {
         })?;
         let position = if let Some(position) = primitive.position() {
             self.values_changed(position, storage.execution())
-                .map_err(map_build)?
+                .map_err(StoreRuntimeError::from)?
                 .then_some(position)
         } else {
             None
@@ -236,7 +236,7 @@ impl<'a> GeometrySpacePlan<'a> {
             for (local, attribute) in primary.attributes().iter().enumerate() {
                 if self
                     .values_changed(attribute, storage.execution())
-                    .map_err(map_build)?
+                    .map_err(StoreRuntimeError::from)?
                 {
                     first_changed = Some(local);
                     break;
@@ -297,7 +297,7 @@ impl<'a> GeometrySpacePlan<'a> {
         U: ProgressUnit,
         D: Copy + Debug + Send + Sync + 'static,
     {
-        let mut attributes = allocate(capacity).map_err(map_build)?;
+        let mut attributes = allocate(capacity).map_err(StoreRuntimeError::from)?;
         for (local, attribute) in source.attributes().iter().enumerate() {
             let known_change = match first_changed {
                 Some(first) if local <= first => Some(local == first),
@@ -318,9 +318,9 @@ impl<'a> GeometrySpacePlan<'a> {
                 },
                 storage.execution(),
             )
-            .map_err(map_build)?;
+            .map_err(StoreRuntimeError::from)?;
         }
-        let bytes = finish(&attributes, capacity).map_err(map_build)?;
+        let bytes = finish(&attributes, capacity).map_err(StoreRuntimeError::from)?;
         Ok((attributes, bytes))
     }
 
@@ -403,7 +403,7 @@ impl<'a> GeometrySpacePlan<'a> {
             Some(changed) => changed,
             None => self
                 .values_changed(attribute, storage.execution())
-                .map_err(map_build)?,
+                .map_err(StoreRuntimeError::from)?,
         };
         if !changed && !remap {
             return Ok(attribute.payload.share());
@@ -414,7 +414,7 @@ impl<'a> GeometrySpacePlan<'a> {
         storage
             .build_shared::<_, Infallible, 3>(capacities, 0, |storage| {
                 self.copy_payload(attribute, remap, spatial, capacities, storage.execution())
-                    .map_err(|error| StoreOutputStorageBuildError::Runtime(map_build(error)))
+                    .map_err(StoreOutputStorageBuildError::from)
             })
             .map_err(StoreOutputStorageBuildError::into_runtime)
     }
@@ -607,7 +607,8 @@ impl<'a> GeometrySpacePlan<'a> {
         let capacity = capacity::<u32>(count).map_err(StoreRuntimeError::Plan)?;
         storage.build_unique::<_, GeometryIndexOutOfRange, 1>([capacity], 0, |storage| {
             let control = storage.execution();
-            let mut values = GeometryU32Pool::allocate(capacity).map_err(map_build)?;
+            let mut values =
+                GeometryU32Pool::allocate(capacity).map_err(StoreRuntimeError::from)?;
             let indices = values
                 .append_indices(
                     capacity,
@@ -631,13 +632,13 @@ impl<'a> GeometrySpacePlan<'a> {
                 )
                 .map_err(|error| match error {
                     GeometryIndexWriteError::Storage(error) => {
-                        StoreOutputStorageBuildError::Runtime(map_build(error))
+                        StoreOutputStorageBuildError::from(error)
                     }
                     GeometryIndexWriteError::OutOfRange(error) => {
                         control.reject_construction(error)
                     }
                 })?;
-            let bytes = finish(&values, capacity).map_err(map_build)?;
+            let bytes = finish(&values, capacity).map_err(StoreRuntimeError::from)?;
             Ok((
                 StoredTopologyPayload {
                     values,
@@ -916,15 +917,6 @@ fn converted_values_changed<C: TypedStorageBuildControl>(
         _ => return Err(GeometrySpacePlanError::Invariant),
     }
     Ok(changed)
-}
-
-fn map_build<D>(error: TypedStorageBuildError<StoreRuntimeError<D>>) -> StoreRuntimeError<D> {
-    match error {
-        TypedStorageBuildError::AllocationFailed => StoreRuntimeError::BatchAllocationFailed,
-        TypedStorageBuildError::Capacity(error) => StoreRuntimeError::Plan(error.into()),
-        TypedStorageBuildError::Invariant => StoreRuntimeError::ConstructionInvariantUnverified,
-        TypedStorageBuildError::Control(error) => error,
-    }
 }
 
 fn capacity<T>(count: usize) -> Result<CapacityPlan, StorePlanError> {

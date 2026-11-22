@@ -22,7 +22,6 @@ use std::fmt::Debug;
 use super::SceneEditCompileError;
 use super::plan::BoundSelectedGeometryEdit;
 use crate::canonical_scene::store::api::scene::ValidatedScene;
-use crate::canonical_scene::store::construction::node_scene::geometry::map_build;
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
 use crate::canonical_scene::store::typed_storage::edit::GeometryEditBuildError;
 #[cfg(test)]

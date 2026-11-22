@@ -1,6 +1,7 @@
 //! Capacity-qualified builders called only inside central retained admission.
 
-use baozi_operation::{CapacityPlan, CapacityPlanError, StorePlanError};
+use baozi_operation::__retained_store_integration::authority::StoreOutputStorageBuildError;
+use baozi_operation::{CapacityPlan, CapacityPlanError, StorePlanError, StoreRuntimeError};
 
 use crate::canonical_scene::store::production::Presence;
 
@@ -16,6 +17,26 @@ pub(in crate::canonical_scene::store) enum TypedStorageBuildError<E> {
     Invariant,
     #[error("typed Scene storage construction was interrupted")]
     Control(#[source] E),
+}
+
+impl<D> From<TypedStorageBuildError<StoreRuntimeError<D>>> for StoreRuntimeError<D> {
+    #[cold]
+    fn from(error: TypedStorageBuildError<StoreRuntimeError<D>>) -> Self {
+        match error {
+            TypedStorageBuildError::AllocationFailed => Self::BatchAllocationFailed,
+            TypedStorageBuildError::Capacity(cause) => Self::Plan(cause.into()),
+            TypedStorageBuildError::Invariant => Self::ConstructionInvariantUnverified,
+            TypedStorageBuildError::Control(cause) => cause,
+        }
+    }
+}
+
+impl<R: Copy, D> From<TypedStorageBuildError<StoreRuntimeError<D>>>
+    for StoreOutputStorageBuildError<R, D>
+{
+    fn from(error: TypedStorageBuildError<StoreRuntimeError<D>>) -> Self {
+        Self::Runtime(error.into())
+    }
 }
 
 pub(in crate::canonical_scene::store) type BuildResult<T, E> = Result<T, TypedStorageBuildError<E>>;

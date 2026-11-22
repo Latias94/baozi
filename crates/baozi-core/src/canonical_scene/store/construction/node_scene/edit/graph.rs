@@ -5,7 +5,6 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
-use super::super::geometry::map_storage_build;
 use super::plan::BoundSelectedGeometryEdit;
 use super::profile::ProfileMetadataRewrite;
 use super::transaction::SceneEditRejection;
@@ -52,7 +51,7 @@ where
                 .build_inline(nodes.capacities(), nodes.name_bytes() as u64, |storage| {
                     nodes
                         .materialize(storage.execution())
-                        .map_err(map_storage_build)
+                        .map_err(StoreOutputStorageBuildError::from)
                 })
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
         );
@@ -72,7 +71,7 @@ where
                 .build_inline(spatial.capacities(), 0, |storage| {
                     spatial
                         .materialize(storage.execution())
-                        .map_err(map_storage_build)
+                        .map_err(StoreOutputStorageBuildError::from)
                 })
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
         );
@@ -87,7 +86,7 @@ where
                     |storage| {
                         appearance
                             .materialize(storage.execution())
-                            .map_err(map_storage_build)
+                            .map_err(StoreOutputStorageBuildError::from)
                     },
                 )
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
@@ -102,7 +101,7 @@ where
                     |storage| {
                         deformation
                             .materialize(storage.execution())
-                            .map_err(map_storage_build)
+                            .map_err(StoreOutputStorageBuildError::from)
                     },
                 )
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
@@ -117,7 +116,7 @@ where
                     |storage| {
                         animation
                             .materialize(storage.execution())
-                            .map_err(map_storage_build)
+                            .map_err(StoreOutputStorageBuildError::from)
                     },
                 )
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,

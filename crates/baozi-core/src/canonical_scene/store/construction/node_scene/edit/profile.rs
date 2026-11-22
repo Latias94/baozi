@@ -7,7 +7,6 @@ mod normals_tests;
 #[path = "tangents_tests.rs"]
 mod tangents_tests;
 
-use super::super::geometry::map_storage_build;
 use super::SceneEditCompileError;
 use super::transaction::SceneEditRejection;
 use crate::canonical_scene::store::production::{CanonicalMetadataOwner, CanonicalProfileOwner};
@@ -175,7 +174,7 @@ impl<'view, 'scene> ProfileMetadataRewrite<'view, 'scene> {
                         |storage| {
                             self.metadata
                                 .build_payloads(source, storage.execution())
-                                .map_err(map_storage_build)
+                                .map_err(StoreOutputStorageBuildError::from)
                         },
                     )
                     .map_err(StoreOutputStorageBuildError::into_runtime)?,
@@ -186,7 +185,7 @@ impl<'view, 'scene> ProfileMetadataRewrite<'view, 'scene> {
         let metadata_entries = storage
             .build_inline([self.entries], 0, |storage| {
                 self.build_entries(&source.state.metadata_entries, storage.execution())
-                    .map_err(map_storage_build)
+                    .map_err(StoreOutputStorageBuildError::from)
             })
             .map_err(StoreOutputStorageBuildError::into_runtime)?;
         Ok(ProfileChanges {

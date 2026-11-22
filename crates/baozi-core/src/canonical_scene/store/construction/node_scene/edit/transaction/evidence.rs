@@ -14,7 +14,6 @@ use crate::space_conversion::TargetSpace;
 
 use super::selected::GeometryFieldEffects;
 use crate::canonical_scene::store::construction::node_scene::SceneStorage;
-use crate::canonical_scene::store::construction::node_scene::geometry::map_storage_build;
 use crate::canonical_scene::store::typed_storage::SelectedSceneChanges;
 use crate::canonical_scene::store::typed_storage::build::{allocate, finish, push};
 use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan;
@@ -104,7 +103,7 @@ where
         .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
     storage
         .build_inline([capacity], 0, |storage| {
-            let mut rows = allocate(capacity).map_err(map_storage_build)?;
+            let mut rows = allocate(capacity).map_err(StoreOutputStorageBuildError::from)?;
             let primitives = plan.source_geometry().primitives();
             for index in 0..plan.len() {
                 let mapping = plan.mapping(index);
@@ -158,14 +157,15 @@ where
                     triangles,
                     face_offsets,
                 };
-                push(&mut rows, capacity, row, storage.execution()).map_err(map_storage_build)?;
+                push(&mut rows, capacity, row, storage.execution())
+                    .map_err(StoreOutputStorageBuildError::from)?;
             }
             storage
                 .execution()
                 .checkpoint()
                 .map_err(StoreRuntimeError::from)?;
             // The transferred backing is already charged to this root.
-            let bytes = finish(&rows, capacity).map_err(map_storage_build)?;
+            let bytes = finish(&rows, capacity).map_err(StoreOutputStorageBuildError::from)?;
             Ok((rows, bytes))
         })
         .map_err(StoreOutputStorageBuildError::into_runtime)

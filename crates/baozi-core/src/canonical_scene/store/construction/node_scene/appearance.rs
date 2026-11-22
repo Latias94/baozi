@@ -13,7 +13,6 @@ use crate::canonical_scene::store::typed_storage::appearance::{
     AppearanceAuthoringFailure, AppearanceAuthoringSemanticError, AppearanceStorage,
 };
 
-use super::geometry::map_build;
 use super::{NodeSceneConstructionRejection, SceneConstructionRejection};
 
 pub(in crate::canonical_scene::store) fn retain_appearance<O, PP, U, D>(
@@ -44,9 +43,7 @@ fn map_appearance_build<D>(
     error: AppearanceStorageBuildError<StoreRuntimeError<D>>,
 ) -> StoreOutputStorageBuildError<AppearanceAuthoringSemanticError, D> {
     match error {
-        AppearanceStorageBuildError::Storage(error) => {
-            StoreOutputStorageBuildError::Runtime(map_build(error))
-        }
+        AppearanceStorageBuildError::Storage(error) => StoreOutputStorageBuildError::from(error),
         AppearanceStorageBuildError::Semantic(error) => {
             StoreOutputStorageBuildError::Rejected(error)
         }

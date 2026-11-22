@@ -258,9 +258,7 @@ where
                         )
                         .map_err(|cause| match cause {
                             AnimationStorageBuildError::Storage(cause) => {
-                                StoreOutputStorageBuildError::Runtime(
-                                    super::super::geometry::map_build(cause),
-                                )
+                                StoreOutputStorageBuildError::from(cause)
                             }
                             AnimationStorageBuildError::Semantic(cause) => {
                                 StoreOutputStorageBuildError::Rejected(cause)

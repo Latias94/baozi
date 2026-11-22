@@ -34,7 +34,7 @@ where
     } else {
         let capacity =
             capacity::<StoredAttribute, StoreRuntimeError<D>>(mapping.primary_output_count)
-                .map_err(map_build)?;
+                .map_err(StoreRuntimeError::from)?;
         // Only authored Tangent conventions use primary text. A replacement or removal
         // drops all of it. Every surviving name keeps its original block and offsets.
         let names = ((edit.remove_tangents || mapping.generated_tangent)
@@ -43,7 +43,8 @@ where
         Some(
             storage
                 .build_inline::<_, std::convert::Infallible, 1>([capacity], 0, |storage| {
-                    let mut attributes = super::super::allocate(capacity).map_err(map_build)?;
+                    let mut attributes =
+                        super::super::allocate(capacity).map_err(StoreRuntimeError::from)?;
                     let mut writer = Writer {
                         attributes: &mut attributes,
                         capacity,
@@ -52,7 +53,7 @@ where
                     if mapping.generated_normal {
                         writer
                             .attribute(AttributeOutput::Normal(edit.normal_domain), edit)
-                            .map_err(map_build)?;
+                            .map_err(StoreRuntimeError::from)?;
                     }
                     let replaced = mapping.replaced_slots(edit.remove_tangents);
                     let first = usize::from(source.position().is_some());
@@ -60,15 +61,15 @@ where
                         if !replaced.contains(&Some(slot as u32)) {
                             writer
                                 .attribute(AttributeOutput::Source(attribute), edit)
-                                .map_err(map_build)?;
+                                .map_err(StoreRuntimeError::from)?;
                         }
                     }
                     if mapping.generated_tangent {
                         writer
                             .attribute(AttributeOutput::Tangent, edit)
-                            .map_err(map_build)?;
+                            .map_err(StoreRuntimeError::from)?;
                     }
-                    let bytes = finish(&attributes, capacity).map_err(map_build)?;
+                    let bytes = finish(&attributes, capacity).map_err(StoreRuntimeError::from)?;
                     Ok((AttributeBlockChanges { attributes, names }, bytes))
                 })
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
@@ -85,12 +86,12 @@ where
             .triangles
             .len()
             .checked_mul(3)
-            .ok_or_else(|| map_build(overflow()))?;
+            .ok_or_else(|| StoreRuntimeError::from(overflow()))?;
         Some(PrimitiveTopologyChange::Shape {
             kind: TopologyKind::TriangleList,
-            corner_count: u32::try_from(count).map_err(|_| map_build(overflow()))?,
+            corner_count: u32::try_from(count).map_err(|_| StoreRuntimeError::from(overflow()))?,
             face_count: u32::try_from(origins.triangles.len())
-                .map_err(|_| map_build(overflow()))?,
+                .map_err(|_| StoreRuntimeError::from(overflow()))?,
             payload: Some(retain_topology(mapping.row, source, origins, storage)?),
         })
     } else {
@@ -213,10 +214,10 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let plan = capacity::<StoredAttribute, StoreRuntimeError<D>>(source.attributes().len())
-        .map_err(map_build)?;
+        .map_err(StoreRuntimeError::from)?;
     storage
         .build_inline::<_, std::convert::Infallible, 1>([plan], 0, |storage| {
-            let mut attributes = super::super::allocate(plan).map_err(map_build)?;
+            let mut attributes = super::super::allocate(plan).map_err(StoreRuntimeError::from)?;
             let mut writer = Writer {
                 attributes: &mut attributes,
                 capacity: plan,
@@ -225,9 +226,9 @@ where
             for attribute in source.attributes() {
                 writer
                     .attribute(AttributeOutput::Source(attribute), edit)
-                    .map_err(map_build)?;
+                    .map_err(StoreRuntimeError::from)?;
             }
-            let bytes = finish(&attributes, plan).map_err(map_build)?;
+            let bytes = finish(&attributes, plan).map_err(StoreRuntimeError::from)?;
             Ok((attributes, bytes))
         })
         .map_err(StoreOutputStorageBuildError::into_runtime)
@@ -250,10 +251,10 @@ where
         .len()
         .checked_mul(3)
         .ok_or(StoreRuntimeError::AccountingOverflow)?;
-    let plan = capacity::<u32, StoreRuntimeError<D>>(count).map_err(map_build)?;
+    let plan = capacity::<u32, StoreRuntimeError<D>>(count).map_err(StoreRuntimeError::from)?;
     storage.build_unique::<_, GeometryIndexOutOfRange, 1>([plan], 0, |storage| {
         let control = storage.execution();
-        let mut values = GeometryU32Pool::allocate(plan).map_err(map_build)?;
+        let mut values = GeometryU32Pool::allocate(plan).map_err(StoreRuntimeError::from)?;
         let indices = values
             .append_indices(
                 plan,
@@ -274,11 +275,11 @@ where
             )
             .map_err(|error| match error {
                 GeometryIndexWriteError::Storage(error) => {
-                    StoreOutputStorageBuildError::Runtime(map_build(error))
+                    StoreOutputStorageBuildError::from(error)
                 }
                 GeometryIndexWriteError::OutOfRange(error) => control.reject_construction(error),
             })?;
-        let bytes = finish(&values, plan).map_err(map_build)?;
+        let bytes = finish(&values, plan).map_err(StoreRuntimeError::from)?;
         Ok((
             StoredTopologyPayload {
                 values,
@@ -387,7 +388,7 @@ impl<'a> PayloadProjection<'a> {
         storage
             .build_shared::<_, std::convert::Infallible, 3>(self.capacities, 0, |storage| {
                 self.build(storage.execution())
-                    .map_err(|cause| StoreOutputStorageBuildError::Runtime(map_build(cause)))
+                    .map_err(StoreOutputStorageBuildError::from)
             })
             .map_err(StoreOutputStorageBuildError::into_runtime)
     }

@@ -526,13 +526,13 @@ impl<'a> GeometrySelectionPlan<'a> {
                 [capacity],
                 0,
                 |storage| {
-                    let mut fields = allocate(capacity).map_err(map_build)?;
+                    let mut fields = allocate(capacity).map_err(StoreRuntimeError::from)?;
                     for index in 0..self.len() {
                         let changed = retain_fields(self, index, storage)?;
                         push(&mut fields, capacity, changed, storage.execution())
-                            .map_err(map_build)?;
+                            .map_err(StoreRuntimeError::from)?;
                     }
-                    let bytes = finish(&fields, capacity).map_err(map_build)?;
+                    let bytes = finish(&fields, capacity).map_err(StoreRuntimeError::from)?;
                     Ok((fields, bytes))
                 },
             )?;
@@ -543,7 +543,7 @@ impl<'a> GeometrySelectionPlan<'a> {
         }
         let rows =
             storage.build_inline::<_, GeometryIndexOutOfRange, 1>([capacity], 0, |storage| {
-                let mut rows = allocate(capacity).map_err(map_build)?;
+                let mut rows = allocate(capacity).map_err(StoreRuntimeError::from)?;
                 for index in 0..self.rows.len() {
                     let selection = &self.rows[index];
                     let changed = storage.execution().run_unit(|| {
@@ -560,9 +560,9 @@ impl<'a> GeometrySelectionPlan<'a> {
                         PrimitiveRowChange { row, fields },
                         storage.execution(),
                     )
-                    .map_err(map_build)?;
+                    .map_err(StoreRuntimeError::from)?;
                 }
-                let bytes = finish(&rows, capacity).map_err(map_build)?;
+                let bytes = finish(&rows, capacity).map_err(StoreRuntimeError::from)?;
                 Ok((rows, bytes))
             })?;
         Ok(GeometryChanges::Batch {
@@ -895,15 +895,6 @@ fn projection_origins<'a>(
             AttributeDomain::Corner | AttributeDomain::Face
         )
     })
-}
-
-fn map_build<D>(error: TypedStorageBuildError<StoreRuntimeError<D>>) -> StoreRuntimeError<D> {
-    match error {
-        TypedStorageBuildError::AllocationFailed => StoreRuntimeError::BatchAllocationFailed,
-        TypedStorageBuildError::Capacity(cause) => StoreRuntimeError::Plan(cause.into()),
-        TypedStorageBuildError::Invariant => StoreRuntimeError::ConstructionInvariantUnverified,
-        TypedStorageBuildError::Control(cause) => cause,
-    }
 }
 
 impl std::fmt::Debug for GeometrySelectionPlan<'_> {

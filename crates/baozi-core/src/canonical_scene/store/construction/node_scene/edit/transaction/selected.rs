@@ -34,7 +34,7 @@ where
         execution,
     )
     .map_err(|error| match error {
-        GeometrySelectionPlanError::Build(error) => SceneEditRejection::Runtime(map_build(error)),
+        GeometrySelectionPlanError::Build(error) => SceneEditRejection::Runtime(error.into()),
         GeometrySelectionPlanError::InvalidTarget => SceneEditCompileError::InvalidTarget.into(),
         GeometrySelectionPlanError::InvalidSource => SceneEditCompileError::InvalidSource.into(),
         GeometrySelectionPlanError::TangentDependency => SceneEditRejection::TangentDependency,

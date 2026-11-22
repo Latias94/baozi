@@ -12,7 +12,6 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
-use super::geometry::map_build;
 use super::{NodeSceneConstructionRejection, SceneConstructionRejection};
 
 pub(in crate::canonical_scene::store) fn retain_profile<O, PP, U, D>(
@@ -68,9 +67,7 @@ fn map_profile_build<D>(
     error: ProfileStorageBuildError<StoreRuntimeError<D>>,
 ) -> StoreOutputStorageBuildError<ProfileAuthoringSemanticError, D> {
     match error {
-        ProfileStorageBuildError::Storage(error) => {
-            StoreOutputStorageBuildError::Runtime(map_build(error))
-        }
+        ProfileStorageBuildError::Storage(error) => StoreOutputStorageBuildError::from(error),
         ProfileStorageBuildError::Semantic(error) => StoreOutputStorageBuildError::Rejected(error),
     }
 }

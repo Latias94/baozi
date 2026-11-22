@@ -13,7 +13,6 @@ use crate::canonical_scene::store::typed_storage::deformation::error::{
     DeformationAuthoringFailure, DeformationAuthoringSemanticError, DeformationStorageBuildError,
 };
 
-use super::geometry::map_build;
 use super::{NodeSceneConstructionRejection, SceneConstructionRejection};
 
 pub(in crate::canonical_scene::store) fn retain_deformation<O, PP, U, D>(
@@ -43,9 +42,7 @@ fn map_deformation_build<D>(
     error: DeformationStorageBuildError<StoreRuntimeError<D>>,
 ) -> StoreOutputStorageBuildError<DeformationAuthoringSemanticError, D> {
     match error {
-        DeformationStorageBuildError::Storage(error) => {
-            StoreOutputStorageBuildError::Runtime(map_build(error))
-        }
+        DeformationStorageBuildError::Storage(error) => StoreOutputStorageBuildError::from(error),
         DeformationStorageBuildError::Semantic(error) => {
             StoreOutputStorageBuildError::Rejected(error)
         }

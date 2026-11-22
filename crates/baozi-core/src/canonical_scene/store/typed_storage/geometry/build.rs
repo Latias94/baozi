@@ -1517,21 +1517,12 @@ fn ensure_room<T, E>(values: &Vec<T>, plan: CapacityPlan) -> BuildResult<(), E> 
     }
 }
 
-fn map_build<D>(error: TypedStorageBuildError<StoreRuntimeError<D>>) -> StoreRuntimeError<D> {
-    match error {
-        TypedStorageBuildError::AllocationFailed => StoreRuntimeError::BatchAllocationFailed,
-        TypedStorageBuildError::Capacity(cause) => StoreRuntimeError::Plan(cause.into()),
-        TypedStorageBuildError::Invariant => StoreRuntimeError::ConstructionInvariantUnverified,
-        TypedStorageBuildError::Control(cause) => cause,
-    }
-}
-
 fn map_geometry_build<D, E: Copy>(
     error: GeometryConstructionError<StoreRuntimeError<D>, E>,
 ) -> StoreOutputStorageBuildError<GeometryConstructionRejection<E>, D> {
     match error {
         GeometryConstructionError::Write(GeometryStorageBuildError::Storage(cause)) => {
-            StoreOutputStorageBuildError::Runtime(map_build(cause))
+            StoreOutputStorageBuildError::from(cause)
         }
         GeometryConstructionError::Write(GeometryStorageBuildError::Semantic(cause)) => {
             StoreOutputStorageBuildError::Rejected(GeometryConstructionRejection::Semantic(cause))

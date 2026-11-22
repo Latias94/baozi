@@ -10,7 +10,6 @@ use thiserror::Error;
 pub(in crate::canonical_scene::store) mod appearance;
 pub(in crate::canonical_scene::store) mod deformation;
 pub(crate) mod edit;
-mod geometry;
 mod materialization;
 pub(in crate::canonical_scene::store) mod node_spatial;
 pub use materialization::{
