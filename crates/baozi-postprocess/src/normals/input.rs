@@ -231,7 +231,6 @@ pub(crate) fn generate(
         NormalMode::Smooth => kernel::Mode::Smooth,
     };
     let direct_candidate = direct::candidate(input, mode);
-    let mut replay_normals = None;
     if direct_candidate
         && direct::eligible(input, &mut |event| observe(operation, event))
             .map_err(InputError::Kernel)?
@@ -247,32 +246,44 @@ pub(crate) fn generate(
             })?;
         }
         let mut normals = NormalValues::new(operation, vertices, source.wide_output)?;
-        let domain = direct::generate_into(input, states.values_mut(), normals.output(), |event| {
+        let mut output = normals.output();
+        let finish = direct::generate_into(input, states.values_mut(), &mut output, |event| {
             observe(operation, event)
         })
         .map_err(InputError::Kernel)?;
+        let domain = match finish {
+            direct::Finish::Complete(domain) => domain,
+            direct::Finish::Replay(pending) => {
+                let corners = corners as usize;
+                let order_count = corner_order_count(corners, vertices)?;
+                let mut order = ScratchVec::new(operation, order_count)?;
+                initialize_corner_order(&mut order, order_count, operation)?;
+                let (corner_order, vertex_ends) = order.values_mut().split_at_mut(corners);
+                direct::replay_into(
+                    input,
+                    states.values_mut(),
+                    &mut output,
+                    pending,
+                    corner_order,
+                    vertex_ends,
+                    |event| observe(operation, event),
+                )
+                .map_err(InputError::Kernel)?
+            }
+        };
         drop(states);
-        if let Some(domain) = domain {
-            return GeneratedNormals::from_vertex_rows(normals, domain, &source, operation);
-        }
-        replay_normals = Some(normals);
+        return GeneratedNormals::from_vertex_rows(normals, domain, &source, operation);
     }
     let grouping = input.needs_grouping(mode);
-    let vertex_output = replay_normals.is_some();
     let output_rows = if grouping { corners } else { faces };
-    let mut normals = match replay_normals {
-        Some(normals) => normals,
-        None => NormalValues::new(operation, output_rows as usize, source.wide_output)?,
-    };
-    let cursor_count = if direct_candidate && !vertex_output {
+    let mut normals = NormalValues::new(operation, output_rows as usize, source.wide_output)?;
+    let cursor_count = if direct_candidate {
         0
     } else {
         input.vertex_cursor_count(mode)
     };
     let order_count = if grouping {
-        (corners as usize)
-            .checked_add(cursor_count)
-            .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?
+        corner_order_count(corners as usize, cursor_count)?
     } else {
         0
     };
@@ -287,14 +298,7 @@ pub(crate) fn generate(
         None
     };
     if let Some(order) = &mut order {
-        for start in (0..order_count).step_by(32) {
-            let count = (order_count - start).min(32);
-            run_copy_action(operation, kernel::Action::ScratchChunk, || {
-                for _ in 0..count {
-                    order.values_mut().push(0_usize);
-                }
-            })?;
-        }
+        initialize_corner_order(order, order_count, operation)?;
     }
     if let Some(crosses) = &mut crosses {
         for start in (0..faces).step_by(32) {
@@ -332,7 +336,7 @@ pub(crate) fn generate(
     let output = normals.output();
     let observer = |event| observe(operation, event);
     let domain = match rows {
-        Some(positions) => kernel::generate_with_output_map(
+        Some(positions) => kernel::generate_into(
             kernel::Input {
                 positions,
                 vertex_ids: input.vertex_ids,
@@ -341,26 +345,34 @@ pub(crate) fn generate(
             mode,
             output,
             workspace,
-            false,
             observer,
         ),
-        None => kernel::generate_with_output_map(
-            input,
-            mode,
-            output,
-            workspace,
-            vertex_output,
-            observer,
-        ),
+        None => kernel::generate_into(input, mode, output, workspace, observer),
     }
     .map_err(InputError::Kernel)?;
     drop(crosses);
     drop(order);
-    if vertex_output {
-        GeneratedNormals::from_vertex_rows(normals, domain, &source, operation)
-    } else {
-        Ok(GeneratedNormals { normals, domain })
+    Ok(GeneratedNormals { normals, domain })
+}
+
+fn corner_order_count(corners: usize, vertices: usize) -> Result<usize, InputError> {
+    corners
+        .checked_add(vertices)
+        .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow).into())
+}
+
+fn initialize_corner_order(
+    order: &mut ScratchVec<usize>,
+    count: usize,
+    operation: &mut ActiveRuntime<'_>,
+) -> Result<(), InputError> {
+    for start in (0..count).step_by(32) {
+        let end = start + (count - start).min(32);
+        run_copy_action(operation, kernel::Action::ScratchChunk, || {
+            order.values_mut().resize(end, 0);
+        })?;
     }
+    Ok(())
 }
 
 impl<'a> NormalInput<'a> {

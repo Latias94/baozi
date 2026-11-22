@@ -54,24 +54,41 @@ fn indexed<'a>(positions: &'a [[f32; 3]], ids: &'a [u32], groups: Option<&'a [u3
     }
 }
 
+fn run_direct<E>(
+    input: Input<'_, impl PositionSource>,
+    mut output: super::Output<'_>,
+    mut control: impl FnMut(WorkEvent) -> Result<(), E>,
+) -> Result<baozi_core::AttributeDomain, Error<E>> {
+    use super::direct::{self, Finish, VertexSum};
+
+    let mut states = vec![VertexSum::default(); input.positions.len()];
+    match direct::generate_into(input, &mut states, &mut output, &mut control)? {
+        Finish::Complete(domain) => Ok(domain),
+        Finish::Replay(pending) => {
+            let mut order = vec![usize::MAX; input.corner_count()];
+            let mut ends = vec![usize::MAX; states.len()];
+            direct::replay_into(
+                input,
+                &mut states,
+                &mut output,
+                pending,
+                &mut order,
+                &mut ends,
+                &mut control,
+            )
+        }
+    }
+}
+
 fn run(input: Input<'_>, mode: Mode) -> Result<Vec<[f32; 3]>, Error<Infallible>> {
     let corners = input.corner_count();
     let direct_candidate = super::direct::candidate(input, mode);
     if direct_candidate && super::direct::eligible(input, &mut |_| Ok::<_, Infallible>(()))? {
-        let mut states = vec![super::direct::VertexSum::default(); input.positions.len()];
         let mut output = vec![[f32::NAN; 3]; input.positions.len()];
-        if super::direct::generate_into(
-            input,
-            &mut states,
-            super::Output::F32(&mut output),
-            |_| Ok::<_, Infallible>(()),
-        )?
-        .is_some()
-        {
-            return Ok((0..corners)
-                .map(|corner| output[input.vertex(corner)])
-                .collect());
-        }
+        run_direct(input, super::Output::F32(&mut output), |_| Ok(()))?;
+        return Ok((0..corners)
+            .map(|corner| output[input.vertex(corner)])
+            .collect());
     }
     let grouping = input.needs_grouping(mode);
     let mut output = vec![[f32::NAN; 3]; if grouping { corners } else { corners / 3 }];
@@ -1210,11 +1227,8 @@ fn run_f64(
     if super::direct::candidate(input, mode)
         && super::direct::eligible(input, &mut |_| Ok::<_, Infallible>(()))?
     {
-        let mut states = vec![super::direct::VertexSum::default(); positions.len()];
         let mut output = vec![[73.0; 3]; positions.len()];
-        super::direct::generate_into(input, &mut states, super::Output::F64(&mut output), |_| {
-            Ok::<_, Infallible>(())
-        })?;
+        run_direct(input, super::Output::F64(&mut output), |_| Ok(()))?;
         return Ok(ids.iter().map(|&vertex| output[vertex as usize]).collect());
     }
     let grouping = input.needs_grouping(mode);
@@ -1279,14 +1293,7 @@ fn f64_area_weights_remain_analytic_and_stop_at_every_callback() {
                 if calls == fail_at { Err(calls) } else { Ok(()) }
             };
             let result = if mode == Mode::Smooth {
-                let mut states = [super::direct::VertexSum::default(); 5];
-                super::direct::generate_into(
-                    input,
-                    &mut states,
-                    super::Output::F64(&mut output[..5]),
-                    &mut control,
-                )
-                .map(|_| ())
+                run_direct(input, super::Output::F64(&mut output[..5]), &mut control)
             } else {
                 super::generate_into(
                     input,
@@ -1837,7 +1844,7 @@ fn direct_faces_stop_before_denied_reads_and_never_retry() {
                 smoothing_groups: None,
             },
             &mut states,
-            super::Output::F32(&mut output),
+            &mut super::Output::F32(&mut output),
             |event| {
                 match event {
                     WorkEvent::Begin(kind) => {
@@ -1889,7 +1896,7 @@ fn direct_first_face_denial_and_unwind_have_no_completion() {
                     smoothing_groups: None,
                 },
                 &mut states,
-                super::Output::F32(&mut output),
+                &mut super::Output::F32(&mut output),
                 |event| {
                     record_event(&mut events, event);
                     if matches!(event, WorkEvent::Begin(_)) && panic_at.is_none() {
@@ -1958,7 +1965,7 @@ fn direct_face_errors_precede_cancellation_and_complete_control_keeps_priority()
                             smoothing_groups: groups.map(|groups| &groups[..ids.len() / 3]),
                         },
                         &mut states,
-                        super::Output::F64(&mut output),
+                        &mut super::Output::F64(&mut output),
                         |event| {
                             record_event(&mut events, event);
                             if let WorkEvent::Begin(kind) = event {
@@ -2029,6 +2036,67 @@ fn direct_face_errors_precede_cancellation_and_complete_control_keeps_priority()
 }
 
 #[test]
+fn direct_exact_cancellation_precedes_a_later_zero_sum() {
+    let positions = [
+        POSITIONS[0],
+        POSITIONS[1],
+        POSITIONS[2],
+        [f32::from_bits(1), 0.0, 0.0],
+        POSITIONS[1],
+        POSITIONS[2],
+        POSITIONS[0],
+        POSITIONS[1],
+        POSITIONS[2],
+    ];
+    // Vertices 6–8 have exactly zero estimated sums. The two opposing faces of
+    // vertices 3–5 round individually, so their zero sums require exact replay.
+    let ids = [6, 7, 8, 6, 8, 7, 0, 1, 2, 4, 5, 3, 3, 5, 4];
+    let input = indexed(&positions, &ids, Some(&[7; 5]));
+    let replay_events = [
+        WorkEvent::Begin(Action::ExactSmoothRead),
+        WorkEvent::Complete,
+        WorkEvent::Begin(Action::ExactSmoothFace),
+        WorkEvent::Complete,
+        WorkEvent::Begin(Action::ExactSmoothRead),
+        WorkEvent::Complete,
+        WorkEvent::Begin(Action::ExactSmoothFace),
+        WorkEvent::Complete,
+        WorkEvent::Begin(Action::ExactSmoothFinish),
+        WorkEvent::Complete,
+    ];
+    for reject_completion in [false, true] {
+        let mut events = Vec::new();
+        let mut output = [[73.0; 3]; 9];
+        let result = run_direct(input, super::Output::F64(&mut output), |event| {
+            record_event(&mut events, event);
+            if reject_completion
+                && events.ends_with(&[
+                    WorkEvent::Begin(Action::ExactSmoothFinish),
+                    WorkEvent::Complete,
+                ])
+            {
+                Err("exact finish rejected")
+            } else {
+                Ok(())
+            }
+        });
+        let expected = if reject_completion {
+            Error::Control("exact finish rejected")
+        } else {
+            Error::InvalidSmoothSum {
+                vertex: 3,
+                group: Some(7),
+                corner: 11,
+            }
+        };
+        assert_eq!(result, Err(expected));
+        assert!(events.ends_with(&replay_events));
+        assert_eq!(output[..3], [Z.map(f64::from); 3]);
+        assert_eq!(output[3..], [[73.0; 3]; 6]);
+    }
+}
+
+#[test]
 fn direct_finish_admission_completion_and_final_control_keep_literal_rows() {
     for (stop, written) in [(6, 0), (7, 3), (8, 3)] {
         let mut states = [super::direct::VertexSum::default(); 3];
@@ -2037,7 +2105,7 @@ fn direct_finish_admission_completion_and_final_control_keep_literal_rows() {
         let result = super::direct::generate_into(
             indexed(&POSITIONS[..3], &[2, 0, 1, 1, 2, 0], None),
             &mut states,
-            super::Output::F32(&mut output),
+            &mut super::Output::F32(&mut output),
             |event| {
                 record_event(&mut events, event);
                 if events.len() == stop {

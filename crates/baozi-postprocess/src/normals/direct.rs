@@ -2,8 +2,8 @@ use baozi_core::AttributeDomain;
 
 use super::{
     Action, Buffer, Error, Input, Mode, Output, PositionSource, WorkEvent, check_input,
-    check_length, finish_area, finish_face, primitive_scale, read_face_cross, run_action,
-    uniform_smoothing_groups,
+    check_length, finish_area, finish_face, primitive_scale, read_face_cross, read_unscaled_face,
+    replay_smooth_normal, run_action, stable_vertex_order, uniform_smoothing_groups,
 };
 use crate::precision::{self, AreaAccumulator3};
 
@@ -11,6 +11,7 @@ use crate::precision::{self, AreaAccumulator3};
 pub(crate) struct VertexSum {
     area: AreaAccumulator3,
     first_corner: u32,
+    needs_replay: bool,
 }
 
 impl Default for VertexSum {
@@ -18,8 +19,21 @@ impl Default for VertexSum {
         Self {
             area: AreaAccumulator3::default(),
             first_corner: u32::MAX,
+            needs_replay: false,
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Finish {
+    Complete(AttributeDomain),
+    Replay(VertexFinish),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct VertexFinish {
+    next_vertex: usize,
+    domain: AttributeDomain,
 }
 
 pub(crate) fn candidate(input: Input<'_, impl PositionSource>, mode: Mode) -> bool {
@@ -40,9 +54,9 @@ pub(crate) fn eligible<E>(
 pub(crate) fn generate_into<E>(
     input: Input<'_, impl PositionSource>,
     states: &mut [VertexSum],
-    mut output: Output<'_>,
+    output: &mut Output<'_>,
     mut control: impl FnMut(WorkEvent) -> Result<(), E>,
-) -> Result<Option<AttributeDomain>, Error<E>> {
+) -> Result<Finish, Error<E>> {
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
     let faces = check_input(input)?;
     let vertices = input.positions.len();
@@ -86,35 +100,114 @@ pub(crate) fn generate_into<E>(
         })?;
     }
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
-    let mut all_referenced = true;
-    let finish_action = Action::DirectVertexFinish;
-    for start in (0..vertices).step_by(finish_action.chunk_len()) {
-        let end = start + (vertices - start).min(finish_action.chunk_len());
-        let finished = run_action(&mut control, finish_action, || {
-            for (vertex, state) in (start..end).zip(&states[start..end]) {
+    finish_vertices(
+        input,
+        states,
+        output,
+        VertexFinish {
+            next_vertex: 0,
+            domain: AttributeDomain::Vertex,
+        },
+        None,
+        &mut control,
+    )
+}
+
+/// Resumes the same validated input, accumulators and output with caller-owned corner scratch.
+pub(crate) fn replay_into<E>(
+    input: Input<'_, impl PositionSource>,
+    states: &mut [VertexSum],
+    output: &mut Output<'_>,
+    pending: VertexFinish,
+    corner_order: &mut [usize],
+    vertex_ends: &mut [usize],
+    mut control: impl FnMut(WorkEvent) -> Result<(), E>,
+) -> Result<AttributeDomain, Error<E>> {
+    control(WorkEvent::Checkpoint).map_err(Error::Control)?;
+    check_length(
+        Buffer::CornerOrder,
+        input.corner_count(),
+        corner_order.len(),
+    )?;
+    check_length(Buffer::VertexCursors, states.len(), vertex_ends.len())?;
+    stable_vertex_order(input, corner_order, vertex_ends, &mut control)?;
+    control(WorkEvent::Checkpoint).map_err(Error::Control)?;
+    let Finish::Complete(domain) = finish_vertices(
+        input,
+        states,
+        output,
+        pending,
+        Some((corner_order, vertex_ends)),
+        &mut control,
+    )?
+    else {
+        unreachable!("the corner order is available for every pending vertex");
+    };
+    Ok(domain)
+}
+
+fn finish_vertices<E>(
+    input: Input<'_, impl PositionSource>,
+    states: &mut [VertexSum],
+    output: &mut Output<'_>,
+    mut finish: VertexFinish,
+    ordered: Option<(&[usize], &[usize])>,
+    control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
+) -> Result<Finish, Error<E>> {
+    let wide = input.positions.is_f64();
+    let action = Action::DirectVertexFinish;
+    while finish.next_vertex < states.len() {
+        let start = finish.next_vertex;
+        if states[start].needs_replay {
+            let Some((order, ends)) = ordered else {
+                return Ok(Finish::Replay(finish));
+            };
+            debug_assert!(!wide, "exact replay requires narrow source positions");
+            let first = if start == 0 { 0 } else { ends[start - 1] };
+            let corner = states[start].first_corner as usize;
+            let group = input.smoothing_groups.map(|groups| groups[corner / 3]);
+            let normal = replay_smooth_normal(
+                &order[first..ends[start]],
+                start,
+                group,
+                corner,
+                |corner| {
+                    read_unscaled_face(input.positions, input.face_vertices(corner / 3)).map(Some)
+                },
+                control,
+            )?;
+            run_action(control, Action::OutputElement, || {
+                output.write_rows(&[start], normal);
+                states[start].needs_replay = false;
+                Ok(())
+            })?;
+            finish.next_vertex += 1;
+            continue;
+        }
+
+        let end = start + (states.len() - start).min(action.chunk_len());
+        run_action(control, action, || {
+            for state in &mut states[start..end] {
+                let vertex = finish.next_vertex;
                 let first = state.first_corner;
                 if first == u32::MAX {
-                    all_referenced = false;
-                    continue;
+                    finish.domain = AttributeDomain::Corner;
+                } else {
+                    let corner = first as usize;
+                    let group = input.smoothing_groups.map(|groups| groups[corner / 3]);
+                    let Some(normal) = finish_area(&state.area, wide, vertex, group, corner)?
+                    else {
+                        // Resolve this vertex before a later finish can report an error.
+                        state.needs_replay = true;
+                        break;
+                    };
+                    output.write_rows(&[vertex], normal);
                 }
-                let corner = first as usize;
-                let group = input.smoothing_groups.map(|groups| groups[corner / 3]);
-                let Some(normal) = finish_area(&state.area, wide, vertex, group, corner)? else {
-                    return Ok(false);
-                };
-                output.write_rows(&[vertex], normal);
+                finish.next_vertex += 1;
             }
-            Ok(true)
+            Ok(())
         })?;
-        if !finished {
-            // The caller reuses the output in the ordered bucket pass.
-            return Ok(None);
-        }
     }
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
-    Ok(Some(if all_referenced {
-        AttributeDomain::Vertex
-    } else {
-        AttributeDomain::Corner
-    }))
+    Ok(Finish::Complete(finish.domain))
 }

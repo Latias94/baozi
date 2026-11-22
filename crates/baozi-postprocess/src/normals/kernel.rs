@@ -592,45 +592,24 @@ pub(crate) fn generate<E>(
     workspace: Workspace<'_>,
     control: impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<(), Error<E>> {
-    generate_into(input, mode, Output::F32(output), workspace, control)
-}
-
-#[cfg(test)]
-pub(crate) fn generate_into<E, P: PositionSource>(
-    input: Input<'_, P>,
-    mode: Mode,
-    output: Output<'_>,
-    workspace: Workspace<'_>,
-    control: impl FnMut(WorkEvent) -> Result<(), E>,
-) -> Result<(), Error<E>> {
-    generate_with_output_map(input, mode, output, workspace, false, control).map(|_| ())
+    generate_into(input, mode, Output::F32(output), workspace, control).map(|_| ())
 }
 
 /// Generates from qualified logical positions; source width chooses determinant arithmetic.
-/// Vertex output is used by direct replay, with known uniform groups and a full cursor tail.
-/// With unused vertices, the caller expands the Vertex rows into the returned Corner domain.
-pub(crate) fn generate_with_output_map<E, P: PositionSource>(
+pub(crate) fn generate_into<E, P: PositionSource>(
     input: Input<'_, P>,
     mode: Mode,
     mut output: Output<'_>,
     mut workspace: Workspace<'_>,
-    vertex_output: bool,
     mut control: impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<AttributeDomain, Error<E>> {
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
     let faces = check_input(input)?;
     let corners = input.corner_count();
     let grouping = input.needs_grouping(mode);
-    debug_assert!(!vertex_output || (grouping && workspace.vertex_cursors.is_some()));
     check_length(
         Buffer::Output,
-        if vertex_output {
-            input.positions.len()
-        } else if grouping {
-            corners
-        } else {
-            faces
-        },
+        if grouping { corners } else { faces },
         output.len(),
     )?;
     check_length(
@@ -681,12 +660,11 @@ pub(crate) fn generate_with_output_map<E, P: PositionSource>(
         })?;
     }
 
-    let mut written_vertices = 0;
     if grouping {
         control(WorkEvent::Checkpoint).map_err(Error::Control)?;
         if let Some(cursors) = workspace.vertex_cursors.as_deref_mut()
             && !cursors.is_empty()
-            && (vertex_output || uniform_smoothing_groups(input.smoothing_groups, &mut control)?)
+            && uniform_smoothing_groups(input.smoothing_groups, &mut control)?
         {
             stable_vertex_order(input, workspace.corner_order, cursors, &mut control)?;
         } else {
@@ -712,11 +690,7 @@ pub(crate) fn generate_with_output_map<E, P: PositionSource>(
             workspace.corner_order,
             &mut output,
             |_| wide,
-            if vertex_output {
-                BucketOutput::Vertex
-            } else {
-                BucketOutput::Corner
-            },
+            BucketOutput::Corner,
             |corner| smoothing_key(input, corner),
             |corner| {
                 Some((
@@ -729,32 +703,22 @@ pub(crate) fn generate_with_output_map<E, P: PositionSource>(
             |_, corner| {
                 read_unscaled_face(input.positions, input.face_vertices(corner / 3)).map(Some)
             },
-            |output, rows, normal| {
-                if vertex_output {
-                    output.write_rows(&[input.vertex(rows[0])], normal);
-                    written_vertices += 1;
-                } else {
-                    output.write_rows(rows, normal);
-                }
-            },
+            |output, rows, normal| output.write_rows(rows, normal),
             |_, cause| Err(cause),
             &mut control,
         )?;
     }
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
-    Ok(if !grouping {
-        AttributeDomain::Face
-    } else if vertex_output && written_vertices == input.positions.len() {
-        AttributeDomain::Vertex
-    } else {
+    Ok(if grouping {
         AttributeDomain::Corner
+    } else {
+        AttributeDomain::Face
     })
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum BucketOutput {
     Corner,
-    Vertex,
     Shared,
 }
 
@@ -843,39 +807,22 @@ pub(super) fn finish_smooth_buckets<E, K: Eq, T: ?Sized>(
         }
         if active && let Some((vertex, group, corner)) = location {
             let result = (|| {
-                let invalid_sum = || Error::InvalidSmoothSum {
-                    vertex,
-                    group,
-                    corner,
-                };
                 let normal = run_action(control, Action::BucketFinish, || {
                     finish_area(&area, wide, vertex, group, corner)
                 })?;
                 let normal = if let Some(normal) = normal {
                     normal
                 } else {
-                    let mut exact = ExactF32Area::default();
-                    for &corner in &order[start..end] {
-                        let positions = run_action(control, Action::ExactSmoothRead, || {
-                            replay_at(context, corner)
-                        })?;
-                        if let Some(positions) = positions {
-                            run_action(control, Action::ExactSmoothFace, || {
-                                exact.add_face(positions);
-                                Ok(())
-                            })?;
-                        }
-                    }
-                    run_action(control, Action::ExactSmoothFinish, || {
-                        unit_exact_source(exact.finish()).ok_or_else(invalid_sum)
-                    })?
+                    replay_smooth_normal(
+                        &order[start..end],
+                        vertex,
+                        group,
+                        corner,
+                        |corner| replay_at(context, corner),
+                        control,
+                    )?
                 };
-                let output_end = if matches!(output, BucketOutput::Vertex) {
-                    start + 1
-                } else {
-                    end
-                };
-                for chunk in order[start..output_end].chunks(output_action.chunk_len()) {
+                for chunk in order[start..end].chunks(output_action.chunk_len()) {
                     run_action(control, output_action, || {
                         write(context, chunk, normal);
                         Ok(())
@@ -892,6 +839,33 @@ pub(super) fn finish_smooth_buckets<E, K: Eq, T: ?Sized>(
         start = end;
     }
     Ok(())
+}
+
+fn replay_smooth_normal<E>(
+    corners: &[usize],
+    vertex: usize,
+    group: Option<u32>,
+    first_corner: usize,
+    read_face: impl Fn(usize) -> Result<Option<[[f64; 3]; 3]>, Error<E>>,
+    control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
+) -> Result<[f64; 3], Error<E>> {
+    let mut exact = ExactF32Area::default();
+    for &corner in corners {
+        let positions = run_action(control, Action::ExactSmoothRead, || read_face(corner))?;
+        if let Some(positions) = positions {
+            run_action(control, Action::ExactSmoothFace, || {
+                exact.add_face(positions);
+                Ok(())
+            })?;
+        }
+    }
+    run_action(control, Action::ExactSmoothFinish, || {
+        unit_exact_source(exact.finish()).ok_or(Error::InvalidSmoothSum {
+            vertex,
+            group,
+            corner: first_corner,
+        })
+    })
 }
 
 pub(super) fn check_input<E>(input: Input<'_, impl PositionSource>) -> Result<usize, Error<E>> {
@@ -1220,6 +1194,7 @@ fn uniform_smoothing_groups<E>(
     Ok(true)
 }
 
+/// Groups corners in vertex order. Each cursor ends at its bucket's exclusive upper bound.
 fn stable_vertex_order<E>(
     input: Input<'_, impl PositionSource>,
     order: &mut [usize],
