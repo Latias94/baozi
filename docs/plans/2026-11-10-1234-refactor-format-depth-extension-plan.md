@@ -20,7 +20,29 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** Finish U1–U9, verify R1–R11, and remove abandoned and superseded implementations. Both original 110-path rounds and all five selected whole-process RSS comparisons must meet the 3× ceiling against Assimp 6.0.6.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-## Current acceptance on 22 November
+## Current acceptance on 23 November
+
+`4ee40df8` retains sparse glTF morph data in the Scene and detached Assets.
+The 32-target GLB reduces peak live import bytes from 13,323,481 to 221,625.
+Exact normal replay revisits the faces of uncertain vertices and reduces
+Prepare on the one-ULP terrain from 257.3330 / 251.4170 µs to
+129.4790 / 125.8955 µs with matching normal output.
+
+Both complete rounds pass the original model and precision checks. The
+rounds reach 1.2× on 70 and 69 paths, and 3× on 105 and 108 paths. Single
+triangle OBJ Prepare in file and memory mode exceeds 3× in both rounds.
+All five process RSS cases pass at 0.466–1.573×. The current OBJ1 trace
+observes 17,717 instructions and 18 first-mapped code pages, with 3,279
+instructions in normal generation. The fixed Assimp capture observes 7,794
+instructions and two code pages, with 4,343 instructions in normal
+generation. U9 remains open on timing.
+
+The same source passes 3,119 workspace tests with six existing skips. Ten
+archives match 616 Rust members and run twelve offline consumer
+configurations, including independent-format and glTF conformance checks.
+[Absolute values, source identity and verification](../reviews/2026-11-23-storage-and-evaluation.md)
+
+## Acceptance on 22 November
 
 `f8d46ad8` writes metadata descriptors with their retained Profile values and
 shares callback-independent output work admission. Both original 110-path
