@@ -22,6 +22,17 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 22 November
 
+`038f1079` incorporates the authored node forest, lexical output work loans,
+and dependency seeds created on first use. Both original 110-path rounds pass
+all model and precision checks. Each reaches 1.2× on 80 paths. The 3× limit
+passes on 105 and 103 paths, with five repeated breaches. All five whole-process
+peak RSS cases pass at 0.467–1.625×. Ten actual archives match 616 Rust members
+and execute twelve offline consumer configurations. The same source passes
+3,114 workspace tests, 31 doctests, strict Clippy, formatting and the public
+consumer suites. U9 remains open on timing.
+[Current medians and package evidence](../reviews/2026-11-22-output-actions-and-dependency-seed.md)
+· [Authored forest comparison](../reviews/2026-11-22-authored-node-forest.md)
+
 `4d3a58e4` passes all original geometry and precision checks in two 14-case,
 110-path rounds. The rounds reach 1.2× on 78 and 77 paths and 3× on 106 paths
 each. The same four paths exceed 3×. All five whole-process peak RSS medians
