@@ -363,6 +363,11 @@ impl ValidatedScene {
         EntityMetadataOwner::new(self, CanonicalProfileOwner::Scene)
     }
 
+    /// The logical root's token in this Scene generation, including for an empty forest.
+    pub fn synthetic_root_metadata_owner(&self) -> EntityMetadataOwner {
+        EntityMetadataOwner::new(self, CanonicalProfileOwner::SyntheticRoot)
+    }
+
     pub fn source_identity_count(&self) -> usize {
         self.as_node_scene().read_profile().sources.sources.len()
     }

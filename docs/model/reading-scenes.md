@@ -483,7 +483,8 @@ source JSON, including its resource and versioned locator.
 
 ## Direct source origins
 
-Obtain `metadata_owner()` from the current Scene or an entity view. The
+Obtain `metadata_owner()` from the current Scene or an entity view. Use
+`scene.synthetic_root_metadata_owner()` for the logical root, including an empty forest. The
 `EntityMetadataOwner` token qualifies descriptive metadata and an optional
 actual declaration origin, even when there are no metadata entries.
 `scene.source_origin(owner)` returns

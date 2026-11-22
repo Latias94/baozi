@@ -1058,6 +1058,56 @@ fn missing_origins_are_valid_and_local_nodes_keep_their_actual_direct_sources() 
 }
 
 #[test]
+fn synthetic_root_origin_is_readable_without_metadata() {
+    with_source_inventory(|input| {
+        let roots = [NodeLocalId::new(1), NodeLocalId::new(0)];
+        let nodes = [SINGLE_TRS_NODES[0]; 2];
+        let publish = |roots, nodes, source| {
+            let origins = [SourceOriginAuthoring::new(
+                ProfileOwner::SyntheticRoot,
+                SourceIdentityLocalId::new(source),
+            )];
+            let batch = SceneAuthoringBatch::from_nodes(Presence::Present(roots), nodes)
+                .with_profile(input.with_source_origins(&origins));
+            let parts = successful_parts(
+                NodeSceneTestTransaction::try_new(
+                    test_limits(),
+                    batch,
+                    SceneValidationLimits::default(),
+                )
+                .unwrap()
+                .finish_draft()
+                .unwrap()
+                .complete_for_test()
+                .unwrap(),
+            );
+            crate::ValidatedScene::from_node_scene(parts.scene)
+        };
+        let empty = publish(&[][..], &[][..], 1);
+        let forest = publish(&roots, &nodes, 2);
+        for (scene, source) in [(&empty, 1), (&forest, 2)] {
+            assert_eq!(scene.metadata_count(), 0);
+            let owner = scene.synthetic_root_metadata_owner();
+            assert_eq!(owner.generation(), scene.generation());
+            assert_eq!(
+                scene.source_origin(owner).unwrap(),
+                scene.source_identities().nth(source)
+            );
+            assert_eq!(scene.source_origin(scene.metadata_owner()).unwrap(), None);
+        }
+        assert_eq!(empty.node_count(), 0);
+        assert_eq!(forest.root_count(), 2);
+        assert_eq!(
+            forest.source_origin(empty.synthetic_root_metadata_owner()),
+            Err(crate::SourceOriginLookupError::GenerationMismatch {
+                expected: forest.generation(),
+                actual: empty.generation(),
+            }),
+        );
+    });
+}
+
+#[test]
 fn canonical_origin_order_avoids_reordering_work() {
     with_source_inventory(|input| {
         const COUNT: u32 = 256;
