@@ -200,7 +200,7 @@ fn selected_preparation_publishes_both_meshes_once() {
     assert!(run.triangulation.is_none());
     assert!(run.normals.is_none());
     let effects = geometry(report);
-    assert_eq!(effects.geometry_reconstruction_count(), 1);
+    assert_eq!(effects.reconstructed_primitive_count(), 2);
     assert_eq!(effects.selected_target_count(), 2);
     assert_eq!(
         effects.field_effects(),
