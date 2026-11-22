@@ -1,8 +1,6 @@
 //! Native, named-adapter headless upload and finite-deadline readback.
 
-use crate::device::{
-    DevicePlan, IndexWidth, MASK_ALPHA_OFFSET, ScalarError, ScalarLocation, VERTEX_STRIDE,
-};
+use crate::device::{DevicePlan, IndexWidth, ScalarError, ScalarLocation, VERTEX_STRIDE};
 use crate::images::{ImageLimits, PreparedImages, sampler_descriptor};
 use crate::material::{MATERIAL_BYTES, SLOT_COUNT, linear_to_srgb, sheen_albedo, uniform_scalar};
 use crate::spatial::{self, CameraInput, LightFrame};
@@ -168,7 +166,7 @@ impl Renderer {
             max_samplers_per_shader_stage: 11,
             max_uniform_buffer_binding_size: 560,
             max_vertex_buffers: 1,
-            max_vertex_attributes: 4,
+            max_vertex_attributes: 3,
             max_vertex_buffer_array_stride: VERTEX_STRIDE as u32,
             max_color_attachments: 2,
             max_color_attachment_bytes_per_sample: 12,
@@ -730,7 +728,7 @@ impl Renderer {
         self.check_errors()?;
         control.check()?;
         let report = serde_json::json!({ "adapter":adapter_report(&self.info),"requested_features":"empty","requested_limits":format!("{:?}",self.device.limits()),
-            "inter_stage":"five user locations (world, normal, color, two full-F32 UV pairs); FrontFacing uses one additional variable budget slot",
+            "inter_stage":"six user locations (world, normal, color, two full-F32 UV pairs and flat mask alpha bounds); FrontFacing uses one additional variable budget slot",
             "viewport":[settings.width,settings.height],"camera":format!("{camera_input:?}"),"lights":format!("{lights:?}"),
             "index_width":format!("{:?}",plan.limits().index_width),"primitive_restart":false,"base_vertex":0,"skinning":"CPU full rows, evaluator world XYZ",
             "chunks":plan.chunks().len(),"plan_bytes":plan.plan_bytes(),"geometry_gpu_bytes":plan.gpu_bytes(),"gpu_logical_bytes":gpu_bytes,
@@ -1136,24 +1134,19 @@ fn pipeline(
 ) -> wgpu::RenderPipeline {
     let attributes = [
         wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x3,
+            format: wgpu::VertexFormat::Float32x4,
             offset: 0,
             shader_location: 0,
         },
         wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x3,
+            format: wgpu::VertexFormat::Float32x4,
             offset: 16,
             shader_location: 1,
         },
         wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Uint32,
-            offset: MASK_ALPHA_OFFSET as u64,
-            shader_location: 2,
-        },
-        wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Float32x4,
             offset: 48,
-            shader_location: 3,
+            shader_location: 2,
         },
     ];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

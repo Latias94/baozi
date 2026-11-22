@@ -453,7 +453,7 @@ fn large_palette_rejects_at_growth_after_material_and_chunk_headers_are_admitted
     let resident = std::mem::size_of_val(&material)
         + material.active_uv_sets.capacity() * 4
         + std::mem::size_of::<Chunk>()
-        + 3 * std::mem::size_of::<[u32; 2]>();
+        + 3 * std::mem::size_of::<u32>();
     let expected_request = (resident + (1024 + 2048) * 4) as u64;
     let limits = DeviceLimits {
         max_plan_bytes: expected_request - 1,
@@ -511,7 +511,7 @@ fn plan_capacity_counts_headers_material_uv_storage_and_live_draw_scratch() {
     // The final resident plan alone cannot admit the simultaneously live 1000-entry lookup.
     let lookup_request = (std::mem::size_of_val(material)
         + material.active_uv_sets.capacity() * 4
-        + asset.draws()[0].vertices.len() * std::mem::size_of::<usize>())
+        + asset.draws()[0].vertices.len() * std::mem::size_of::<u32>())
         as u64;
     assert!(
         matches!(DevicePlan::prepare(&asset,&evaluated,&[],DeviceLimits { max_plan_bytes:plan.plan_bytes(),..Default::default() },Control::default()),

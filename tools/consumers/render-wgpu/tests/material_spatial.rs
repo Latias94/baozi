@@ -72,17 +72,129 @@ fn gltf_mask_cutoff_reaches_device_plan_after_detachment() {
         let cutoff_bits = u32::from_le_bytes(compiled.bytes[44..48].try_into().unwrap());
         assert_eq!(cutoff_bits, expected.to_bits());
         let chunk = &plan.chunks()[0];
-        assert_eq!(mask_alpha_bits(chunk, chunk.indices[0]), 1.0_f32.to_bits());
+        assert_eq!(mask_alpha_range(chunk, chunk.indices[0]), [1.0; 2]);
     }
 }
 
-fn mask_alpha_bits(chunk: &Chunk, local: u32) -> u32 {
-    let offset = local as usize * VERTEX_STRIDE as usize + 12;
-    u32::from_le_bytes(chunk.vertices[offset..offset + 4].try_into().unwrap())
+fn mask_alpha_range(chunk: &Chunk, local: u32) -> [f32; 2] {
+    let start = local as usize * VERTEX_STRIDE as usize;
+    [12, 28].map(|lane| {
+        let offset = start + lane;
+        f32::from_le_bytes(chunk.vertices[offset..offset + 4].try_into().unwrap())
+    })
 }
 
 #[test]
-fn mixed_mask_triangles_pack_alpha_at_the_first_corner() {
+fn textured_mask_reuses_distinct_intervals_at_a_shared_first_corner() {
+    let mut asset = common::asset(7);
+    asset.materials[0].alpha_mode = AlphaMode::mask(0.75).unwrap();
+    let texture = common::image(&mut asset, &[255; 4], 1, 1);
+    asset.materials[0].bindings.push(common::binding(
+        TextureRole::BaseColor,
+        texture,
+        0,
+        TextureChannelSwizzle::RGBA,
+        ColorInterpretation::LinearColor,
+    ));
+    let mut draws = asset.take_draws();
+    let draw = &mut draws[0];
+    draw.indices = [0, 1, 2, 0, 3, 4, 0, 5, 6].repeat(32);
+    draw.uv_streams.push(UvStream {
+        set: 0,
+        domain: AttributeDomain::Vertex,
+        values: vec![[0.25, 0.25]; 7],
+    });
+    let high = 0.75_f32.next_up();
+    for (vertex, alpha) in draw
+        .vertices
+        .iter_mut()
+        .zip([0.75, high, 0.75, 0.25, 0.5, 1.0, 0.5])
+    {
+        vertex.color = Some([1.0, 1.0, 1.0, f64::from(alpha)]);
+    }
+    asset.replace_draws(draws).unwrap();
+    let evaluation = common::evaluated(&asset);
+    let plan = DevicePlan::prepare(
+        &asset,
+        &evaluation,
+        &[],
+        DeviceLimits {
+            max_output_vertices: 9,
+            ..Default::default()
+        },
+        Control::default(),
+    )
+    .unwrap();
+    let chunk = &plan.chunks()[0];
+    assert_eq!(chunk.vertex_sources, [0, 1, 2, 0, 3, 4, 0, 5, 6]);
+    for (triangle, expected) in chunk
+        .indices
+        .chunks_exact(3)
+        .zip([[0.75, high], [0.25, 0.75], [0.5, 1.0]].into_iter().cycle())
+    {
+        assert_eq!(mask_alpha_range(chunk, triangle[0]), expected);
+    }
+}
+
+#[test]
+fn mask_reuses_coverage_equivalent_first_corners() {
+    for (channels, alphas, bounds) in [
+        (
+            TextureChannelSwizzle::RGB,
+            [0.75, 0.875, 0.8125, 1.0],
+            [0.75; 2],
+        ),
+        (
+            TextureChannelSwizzle::RGBA,
+            [0.75, 0.0, 0.5, -0.0],
+            [0.0, 0.75],
+        ),
+    ] {
+        let mut asset = common::asset(4);
+        asset.materials[0].alpha_mode = AlphaMode::mask(0.5).unwrap();
+        let texture = common::image(&mut asset, &[255, 255, 255, 0], 1, 1);
+        asset.materials[0].bindings.push(common::binding(
+            TextureRole::BaseColor,
+            texture,
+            0,
+            channels,
+            ColorInterpretation::LinearColor,
+        ));
+        let mut draws = asset.take_draws();
+        draws[0].indices = vec![0, 1, 2, 0, 2, 3];
+        draws[0].uv_streams.push(UvStream {
+            set: 0,
+            domain: AttributeDomain::Vertex,
+            values: vec![[0.25, 0.25]; 4],
+        });
+        for (vertex, alpha) in draws[0].vertices.iter_mut().zip(alphas) {
+            vertex.color = Some([1.0, 1.0, 1.0, alpha]);
+        }
+        asset.replace_draws(draws).unwrap();
+        let evaluation = common::evaluated(&asset);
+        let plan = DevicePlan::prepare(
+            &asset,
+            &evaluation,
+            &[],
+            DeviceLimits {
+                max_output_vertices: 4,
+                ..Default::default()
+            },
+            Control::default(),
+        )
+        .unwrap();
+        let chunk = &plan.chunks()[0];
+        assert_eq!(chunk.indices, [0, 1, 2, 0, 2, 3]);
+        assert_eq!(mask_alpha_range(chunk, 0), bounds);
+        assert_eq!(
+            &chunk.vertices[3 * 64 + 60..4 * 64],
+            &(alphas[3] as f32).to_le_bytes()
+        );
+    }
+}
+
+#[test]
+fn mixed_mask_triangles_pack_alpha_ranges_at_the_first_corner() {
     let mut asset = common::asset(6);
     asset.materials[0].alpha_mode = AlphaMode::mask(0.51225).unwrap();
     let mut draws = asset.take_draws();
@@ -112,12 +224,12 @@ fn mixed_mask_triangles_pack_alpha_at_the_first_corner() {
     });
     asset.replace_draws(draws).unwrap();
     let evaluation = common::evaluated(&asset);
-    let tags = [
-        0.75_f32.to_bits(),
-        0.25_f32.to_bits(),
-        u32::MAX,
-        u32::MAX,
-        0.75_f32.next_up().to_bits(),
+    let ranges = [
+        [0.75; 2],
+        [0.25; 2],
+        [0.0, 1.0],
+        [0.0, 1.0],
+        [0.75_f32.next_up(); 2],
     ];
     for index_width in [IndexWidth::U16, IndexWidth::U32] {
         let limits = DeviceLimits {
@@ -134,7 +246,8 @@ fn mixed_mask_triangles_pack_alpha_at_the_first_corner() {
         let stride = VERTEX_STRIDE as usize;
         let duplicate = &chunk.vertices[6 * stride..7 * stride];
         assert_eq!(&chunk.vertices[..12], &duplicate[..12]);
-        assert_eq!(&chunk.vertices[16..stride], &duplicate[16..]);
+        assert_eq!(&chunk.vertices[16..28], &duplicate[16..28]);
+        assert_eq!(&chunk.vertices[32..stride], &duplicate[32..]);
         assert_eq!(&chunk.uv_bytes[..8], &chunk.uv_bytes[48..56]);
         let rows = chunk.influences.as_ref().unwrap();
         assert_eq!(rows.offsets, [0, 1, 2, 3, 4, 5, 6, 7]);
@@ -159,12 +272,14 @@ fn mixed_mask_triangles_pack_alpha_at_the_first_corner() {
 
         let split = prepare(DeviceLimits {
             max_vertices_per_chunk: 6,
+            max_output_vertices: 11,
             ..limits
         })
         .unwrap();
         assert_eq!(split.chunks().len(), 2);
         assert_eq!(split.chunks()[0].elements, 0..2);
         assert_eq!(split.chunks()[1].elements, 2..5);
+        assert_eq!(split.chunks()[1].vertex_sources, [0, 4, 5, 1, 2]);
         for plan in [&joined, &split] {
             for chunk in plan.chunks() {
                 assert_eq!(
@@ -179,13 +294,34 @@ fn mixed_mask_triangles_pack_alpha_at_the_first_corner() {
                     chunk
                         .indices
                         .chunks_exact(3)
-                        .map(|triangle| mask_alpha_bits(chunk, triangle[0]))
+                        .map(|triangle| mask_alpha_range(chunk, triangle[0]))
                         .collect::<Vec<_>>(),
-                    tags[chunk.elements.clone()]
+                    ranges[chunk.elements.clone()]
                 );
             }
         }
     }
+
+    let mut draws = asset.take_draws();
+    draws[0].indices = vec![0, 1, 2, 0, 1, 2, 3, 4, 0, 0, 4, 5];
+    asset.replace_draws(draws).unwrap();
+    let evaluation = common::evaluated(&asset);
+    let plan = DevicePlan::prepare(
+        &asset,
+        &evaluation,
+        &[],
+        DeviceLimits {
+            max_indices_per_chunk: 6,
+            max_output_vertices: 7,
+            ..Default::default()
+        },
+        Control::default(),
+    )
+    .unwrap();
+    let second = &plan.chunks()[1];
+    assert_eq!(second.vertex_sources, [3, 4, 0, 5]);
+    assert_eq!(second.indices, [0, 1, 2, 2, 1, 3]);
+    assert_eq!(mask_alpha_range(second, 2), [0.0, 1.0]);
 }
 
 #[test]

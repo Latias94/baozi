@@ -41,17 +41,17 @@ struct VertexOutput {
     // Each UV pair retains full F32 precision and the same perspective interpolation.
     @location(3) uv01: vec4<f32>,
     @location(4) uv23: vec4<f32>,
-    @location(5) @interpolate(flat, first) mask_vertex_alpha: u32,
+    @location(5) @interpolate(flat, first) mask_alpha_range: vec2<f32>,
 }
 fn vertex_uv(vertex: u32,ordinal: u32) -> vec2<f32> {
     if ordinal==0xffffffffu { return vec2(0.0); }
     return uv_values[vertex*chunk.counts.y+ordinal];
 }
-@vertex fn vs_main(@builtin(vertex_index) vertex: u32,@location(0) position: vec3<f32>,@location(1) normal: vec3<f32>,@location(2) mask_vertex_alpha: u32,@location(3) color: vec4<f32>) -> VertexOutput {
+@vertex fn vs_main(@builtin(vertex_index) vertex: u32,@location(0) position: vec4<f32>,@location(1) normal: vec4<f32>,@location(2) color: vec4<f32>) -> VertexOutput {
     var out: VertexOutput;
-    out.clip=frame.view_projection*vec4(position,1.0);
-    out.world=position;out.normal=normal;out.color=color;
-    out.mask_vertex_alpha=mask_vertex_alpha;
+    out.clip=frame.view_projection*vec4(position.xyz,1.0);
+    out.world=position.xyz;out.normal=normal.xyz;out.color=color;
+    out.mask_alpha_range=vec2(position.w,normal.w);
     out.uv01=vec4(vertex_uv(vertex,chunk.uv_ordinals.x),vertex_uv(vertex,chunk.uv_ordinals.y));
     out.uv23=vec4(vertex_uv(vertex,chunk.uv_ordinals.z),vertex_uv(vertex,chunk.uv_ordinals.w));
     return out;
@@ -176,21 +176,24 @@ fn finish(color: vec4<f32>,failure: u32) -> FragmentOutput {
     let ux=dpdx(uv2);let uy=dpdy(uv2);let cx=dpdx(uv7);let cy=dpdy(uv7);
     var result: FragmentOutput;result.failure=0u;
     let base_covered=covered(material.slots[0],uv0);
+    let texture_alpha=select(1.0,s0.a,base_covered);
     if material.flags.y==1u {
-        var vertex_alpha=v.color.a;
-        if v.mask_vertex_alpha!=0xffffffffu {
-            vertex_alpha=bitcast<f32>(v.mask_vertex_alpha);
-        }
-        let coverage_alpha=vertex_alpha*select(1.0,s0.a,base_covered);
+        // Perspective interpolation can overshoot either vertex bound by rounding.
+        let vertex_alpha=clamp(v.color.a,v.mask_alpha_range.x,v.mask_alpha_range.y);
+        let coverage_alpha=vertex_alpha*texture_alpha;
         // Nonnegative F32 bits sort by value, so the packed cutoff can be subnormal.
         let bits=bitcast<u32>(coverage_alpha);
         let unit_bits=select(min(bits,bitcast<u32>(1.0f)),0u,(bits&0x80000000u)!=0u);
         if unit_bits<material.mask_cutoff_bits { discard; }
     }
-    var base=material.base*v.color;
-    if base_covered { base=vec4(base.rgb*s0.rgb*material.slots[0].row0_strength.w,base.a*s0.a); }
+    var opacity=1.0;
+    if material.flags.y==2u {
+        opacity=material.base.a*clamp(v.color.a,0.0,1.0)*texture_alpha;
+    }
+    var base=material.base.rgb*v.color.rgb;
+    if base_covered { base=base*s0.rgb*material.slots[0].row0_strength.w; }
     if material.flags.x==1u {
-        return finish(vec4(base.rgb,select(1.0,base.a,material.flags.y==2u)),0u);
+        return finish(vec4(base,opacity),0u);
     }
     if dot(v.normal,v.normal)<1e-20 || !finite3(v.normal) { return finish(vec4(0.0),5u); }
     let mesh_normal=normalize(v.normal);
@@ -212,7 +215,7 @@ fn finish(color: vec4<f32>,failure: u32) -> FragmentOutput {
     var sheen=material.sheen.rgb;var sheen_roughness=material.sheen.w;
     if covered(material.slots[8],uv8) { sheen*=s8.rgb*material.slots[8].row0_strength.w; }
     if covered(material.slots[9],uv9) { sheen_roughness*=s9.x; }
-    if any(sheen>vec3(1.0)) || base.a<0.0 || base.a>1.0 { result.failure|=8u; }
+    if any(sheen>vec3(1.0)) { result.failure|=8u; }
     // AO is retained and sampled. This profile's indirect-light term is exactly zero.
     let ao=1.0+material.slots[3].row0_strength.w*(s3.x-1.0);
     var camera_delta=frame.camera.xyz;
@@ -279,7 +282,7 @@ fn finish(color: vec4<f32>,failure: u32) -> FragmentOutput {
         let h=normalize(half_raw);
         var substrate=vec3(0.0);
         if nl>0.0 {
-            substrate=mr(base.rgb,metallic,roughness,nv,nl,max(dot(n,h),0.0),max(dot(view,h),0.0));
+            substrate=mr(base,metallic,roughness,nv,nl,max(dot(n,h),0.0),max(dot(view,h),0.0));
             let maximum=max(sheen.r,max(sheen.g,sheen.b));
             if maximum>0.0 {
                 let ev=albedo(nv,sheen_roughness);let el=albedo(nl,sheen_roughness);
@@ -294,5 +297,5 @@ fn finish(color: vec4<f32>,failure: u32) -> FragmentOutput {
         color+=((1.0-wc)*substrate*nl+vec3(wc*coat_lobe*ncl))*incident;
     }
     if !finite3(color) { result.failure|=32u; }
-    return finish(vec4(color,select(1.0,base.a,material.flags.y==2u)),result.failure);
+    return finish(vec4(color,opacity),result.failure);
 }

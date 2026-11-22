@@ -54,8 +54,11 @@ pub struct CompiledMaterial {
 }
 
 impl CompiledMaterial {
-    pub(crate) fn untextured_mask_cutoff(&self) -> Option<f32> {
-        if self.slots[BASE].is_some() || self.alpha_mode.mask_cutoff().is_none() {
+    pub(crate) fn unit_texture_mask_cutoff(&self) -> Option<f32> {
+        if self.alpha_mode.mask_cutoff().is_none()
+            || self.slots[BASE]
+                .is_some_and(|slot| slot.channels[3] != channel_code(TextureChannel::One))
+        {
             return None;
         }
         Some(f32::from_le_bytes(

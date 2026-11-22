@@ -232,9 +232,97 @@ fn gltf_mask_preserves_constant_vertex_alpha_on_perspective_triangles() {
         };
         assert!(covered(&opaque) > 0);
         assert!(covered(&gradient) > 0 && covered(&gradient) < covered(&opaque));
-        for frame in [uniform, opaque, gradient] {
+        for frame in [&uniform, &opaque, &gradient] {
             assert!(frame.diagnostics.iter().all(|&code| code == 0));
         }
+
+        let mut draws = asset.take_draws();
+        draws[0].uv_streams.push(baozi_asset_consumer::UvStream {
+            set: 0,
+            domain: AttributeDomain::Vertex,
+            values: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        });
+        asset.replace_draws(draws).unwrap();
+        for (rgba, width) in [
+            (&[255; 4][..], 1),
+            (&[255, 255, 255, 255, 255, 255, 255, 0][..], 2),
+        ] {
+            let texture = common::image(&mut asset, rgba, width, 1);
+            asset.materials[0].bindings = vec![common::binding(
+                TextureRole::BaseColor,
+                texture,
+                0,
+                TextureChannelSwizzle::RGBA,
+                ColorInterpretation::LinearColor,
+            )];
+            let mut draws = asset.take_draws();
+            for vertex in &mut draws[0].vertices {
+                vertex.color.as_mut().unwrap()[3] = 0.75;
+            }
+            asset.replace_draws(draws).unwrap();
+            let textured_control = render(&asset);
+            let mut draws = asset.take_draws();
+            draws[0].vertices[1].color.as_mut().unwrap()[3] = f64::from(threshold.next_up());
+            asset.replace_draws(draws).unwrap();
+            let textured = render(&asset);
+            assert_eq!(textured.linear_rgba, textured_control.linear_rgba);
+            assert!(textured.diagnostics.iter().all(|&code| code == 0));
+            let pixels = covered(&textured);
+            if width == 1 {
+                assert_eq!(pixels, covered(&opaque));
+            } else {
+                assert!(pixels > 0 && pixels < covered(&opaque));
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires explicit named adapter; run the documented qualification command"]
+fn lit_opaque_and_mask_do_not_diagnose_interpolated_opacity() {
+    use baozi_render_wgpu::spatial::{CameraInput, IDENTITY};
+
+    let renderer = renderer();
+    let camera = CameraInput::Explicit {
+        projection: CameraProjection::perspective(
+            LocalAxes::STANDARD,
+            std::f64::consts::FRAC_PI_2,
+            Some(1.0),
+            0.1,
+            Some(10.0),
+        )
+        .unwrap(),
+        world: IDENTITY,
+    };
+    let mut asset = common::asset(3);
+    let material = &mut asset.materials[0];
+    material.shading_model = ShadingModel::PbrMetallicRoughness;
+    material.factors = material
+        .factors
+        .with_emission(EmissionFactors::try_new(Vec3::new(0.25, 0.5, 0.75), None).unwrap());
+    let mut draws = asset.take_draws();
+    for (vertex, ([x, y], depth)) in draws[0].vertices.iter_mut().zip([
+        ([-0.75, -0.75], 1.1),
+        ([0.75, -0.75], 2.7),
+        ([-0.75, 0.75], 6.3),
+    ]) {
+        vertex.position = [x * depth, y * depth, -depth];
+        vertex.color = Some([1.0; 4]);
+    }
+    asset.replace_draws(draws).unwrap();
+    let render = |asset: &ApplicationAsset| {
+        render_with_camera(&renderer, asset, DeviceLimits::default(), &[], camera)
+    };
+    let control = render(&asset);
+    assert!(control.linear_rgba.iter().any(|pixel| pixel[0] > 0.0));
+    let mut draws = asset.take_draws();
+    draws[0].vertices[1].color.as_mut().unwrap()[3] = 0.5;
+    asset.replace_draws(draws).unwrap();
+    for mode in [AlphaMode::Opaque, AlphaMode::mask(0.5).unwrap()] {
+        asset.materials[0].alpha_mode = mode;
+        let frame = render(&asset);
+        assert_eq!(frame.linear_rgba, control.linear_rgba);
+        assert!(frame.diagnostics.iter().all(|&code| code == 0));
     }
 }
 

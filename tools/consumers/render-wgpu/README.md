@@ -80,9 +80,10 @@ rows is the default; bounded palette planning can fail or explicitly use
 `source_draw`, `source_morph` and `source_influence_row` expose the original
 complete rows/streams; unused source vertices remain in the borrowed authority.
 Morph correspondence is a source map, not a second packed morph authority.
-A masked draw can use two local vertices for the same source ordinal when it
-provides both a flat alpha and an interpolated alpha for different triangles.
-Both local vertices retain the same source mapping and count toward geometry limits.
+A masked draw can emit several local vertices for the same source ordinal when
+it starts triangles with different alpha intervals. Every local vertex retains
+the source mapping and counts toward geometry limits. Triangles with the same
+first vertex and interval reuse that local vertex within a chunk.
 
 ## Shading and frame contract
 
@@ -92,7 +93,7 @@ Active bindings independently retain public swizzles, color interpretation,
 UV set, `offset + rotation*(scale*uv)`, strength and sampler. Up to four distinct
 active sets interpolate; all retained sets upload. UV1-only needs no UV0.
 The stage interface uses six user locations for world position, normal, color,
-two full-F32 UV pairs and the flat mask alpha word. The interface fits the
+two full-F32 UV pairs and the flat mask alpha interval. The interface fits the
 requested eight inter-stage variables, including the `FrontFacing` budget slot.
 The packed vertex stream retains tangent provenance. Packing preserves all four
 active UV sets and their interpolation.
@@ -108,8 +109,10 @@ active closure, even if the binding strength is nonzero. Source presence and
 explicit-zero factors remain distinct and unchanged.
 
 Base RGB multiplies typed factor, sampled linear RGB, binding strength and linear
-vertex RGB. Blend alpha multiplies the base factor, vertex alpha and mapped texture
-alpha. Missing vertex color and inactive or RGB-only texture bindings supply alpha one.
+vertex RGB. Blend alpha multiplies the base factor, interpolated vertex alpha
+bounded to the unit interval, and mapped texture alpha. Opaque and surviving
+Mask fragments output alpha one. Missing vertex color and inactive or RGB-only
+texture bindings supply alpha one.
 MR samples use the public metallic/roughness swizzle; emission effective material
 strength and binding strength apply exactly once. The lit model is Lambert plus
 single-scatter GGX, Schlick Fresnel and height-correlated Smith visibility, with
@@ -175,13 +178,14 @@ not clamp output RGB to one.
 Opaque/Mask precede Blend. The mask compiler uses the retained F64 base alpha and
 cutoff to find the least F32 vertex and texture alpha product that covers the cutoff.
 Cutoff zero covers all fragments, and cutoffs above the base factor cover none.
-For MASK draws, byte offset 12 in the 64-byte vertex stores raw F32 alpha bits
-for a triangle's first corner when its vertex alpha is constant, or when an untextured
-triangle's entire vertex-alpha interval lies on the same side of the cutoff.
-`0xffffffff` selects perspective-interpolated vertex alpha. The shader multiplies
-the selected alpha by the sampled base texture
-alpha when present and compares packed bits, which distinguish a positive subnormal
-cutoff from zero. Blend uses straight RGB SrcAlpha/OneMinusSrcAlpha and alpha
+For MASK draws, byte offsets 12 and 28 in the 64-byte vertex carry the triangle's
+F32 alpha bounds at its first corner. The shader bounds perspective interpolation
+before multiplying by sampled base-texture alpha. Where texture alpha is implicitly
+one, an interval wholly on one side of the cutoff uses the first alpha for both
+bounds. A gradient crossing the cutoff uses the unit interval and keeps its
+interpolated coverage.
+Packed comparisons distinguish a positive subnormal cutoff from zero.
+Blend uses straight RGB SrcAlpha/OneMinusSrcAlpha and alpha
 One/OneMinusSrcAlpha, depth test on,
 depth writes off, stable application triangle order. This is submission-order
 transparency, not an intersecting-surface sorting solution. Raster front faces

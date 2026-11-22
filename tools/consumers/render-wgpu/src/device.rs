@@ -8,7 +8,8 @@ use baozi_asset_consumer::{ApplicationAsset, DrawBuffer, EvaluatedAsset, MorphSt
 use std::{mem::size_of, ops::Range};
 
 pub const VERTEX_STRIDE: u64 = 64;
-pub(crate) const MASK_ALPHA_OFFSET: usize = 12;
+const ALPHA_MIN_OFFSET: usize = 12;
+const ALPHA_MAX_OFFSET: usize = 28;
 pub const SOURCE_NORMAL: u32 = 1;
 pub const SOURCE_TANGENT: u32 = 2;
 pub const SOURCE_COLOR: u32 = 4;
@@ -226,51 +227,145 @@ impl Chunk {
     }
 }
 
-// A source vertex can be the first corner of a gradient and a flat-alpha triangle.
-// Equal entries share an unclaimed local vertex. A chunk has at most u32::MAX
-// indices, leaving u32::MAX free to mark a missing local vertex.
-#[derive(Clone, Copy)]
-struct LocalVertices {
-    interpolated: u32,
-    flat: u32,
+const UNIT_ALPHA_BITS: [u32; 2] = [0.0_f32.to_bits(), 1.0_f32.to_bits()];
+
+struct MaskVertex {
+    source: u32,
+    alpha: [u32; 2],
 }
 
-impl LocalVertices {
-    const UNMAPPED: Self = Self::shared(u32::MAX);
+struct MaskCorner {
+    triangle: usize,
+    vertex: u32,
+    alpha: [u32; 2],
+}
 
-    const fn shared(local: u32) -> Self {
-        Self {
-            interpolated: local,
-            flat: local,
+// Other corners can use any slot for the source. Its first use may leave the
+// interval unclaimed, so a later provoking corner can reuse the same local vertex.
+#[derive(Clone, Copy)]
+struct SharedCorner {
+    slot: u32,
+    has_interval: bool,
+}
+
+impl SharedCorner {
+    const EMPTY: Self = Self {
+        slot: u32::MAX,
+        has_interval: false,
+    };
+}
+
+#[derive(Default)]
+struct MaskVertices {
+    vertices: Vec<MaskVertex>,
+    overrides: Vec<MaskCorner>,
+}
+
+impl MaskVertices {
+    fn new(
+        source: &DrawBuffer,
+        material: &CompiledMaterial,
+        planning: &mut Planning<'_>,
+    ) -> Result<Self> {
+        let mut layout = Self::default();
+        if material.alpha_mode.mask_cutoff().is_none()
+            || source.vertices.first().is_none_or(|v| v.color.is_none())
+        {
+            return Ok(layout);
         }
+        planning.reserve(&mut layout.vertices, source.vertices.len())?;
+        for index in 0..source.vertices.len() {
+            planning.charge(1)?;
+            layout.vertices.push(MaskVertex {
+                source: u32::try_from(index).map_err(|_| Error::InvalidLimit("source vertices"))?,
+                alpha: [u32::MAX; 2],
+            });
+        }
+        let cutoff = material.unit_texture_mask_cutoff();
+        let max_corners = (source.indices.len() / 3) as u64;
+        for (triangle, corners) in source.indices.chunks_exact(3).enumerate() {
+            planning.charge(3)?;
+            let alpha = |index: u32| {
+                let alpha = source.vertices[index as usize].color.unwrap()[3] as f32;
+                if alpha == 0.0 { 0.0 } else { alpha }
+            };
+            let [a, b, c] = [corners[0], corners[1], corners[2]].map(alpha);
+            let min = a.min(b).min(c);
+            let max = a.max(b).max(c);
+            let bounds = match cutoff {
+                // Any vertex alpha gives the same untextured coverage on this triangle.
+                Some(cutoff) if min >= cutoff || max < cutoff => [a.to_bits(); 2],
+                Some(_) => UNIT_ALPHA_BITS,
+                None => [min.to_bits(), max.to_bits()],
+            };
+            let vertex = corners[0];
+            let entry = &mut layout.vertices[vertex as usize];
+            if entry.alpha == [u32::MAX; 2] {
+                entry.alpha = bounds;
+            } else if entry.alpha != bounds {
+                let count = layout.overrides.len() + 1;
+                planning.grow(&mut layout.overrides, count, max_corners)?;
+                layout.overrides.push(MaskCorner {
+                    triangle,
+                    vertex,
+                    alpha: bounds,
+                });
+            }
+        }
+        if layout.overrides.is_empty() {
+            return Ok(layout);
+        }
+
+        // Only provoking corners with conflicting intervals need another vertex slot.
+        // Sort those uses once by identity and restore encounter order for chunking.
+        let count = layout.overrides.len() as u64;
+        let sort_work = mul(count, u64::from(count.ilog2()) + 1)?;
+        planning.charge(sort_work)?;
+        layout
+            .overrides
+            .sort_unstable_by_key(|corner| (corner.vertex, corner.alpha));
+        let maximum = add(layout.vertices.len() as u64, count)?;
+        let mut previous = None;
+        let mut slot = 0;
+        for corner in &mut layout.overrides {
+            planning.charge(1)?;
+            let key = (corner.vertex, corner.alpha);
+            if previous != Some(key) {
+                slot = u32::try_from(layout.vertices.len())
+                    .map_err(|_| Error::InvalidLimit("mask vertex variants"))?;
+                planning.grow(&mut layout.vertices, slot as usize + 1, maximum)?;
+                layout.vertices.push(MaskVertex {
+                    source: corner.vertex,
+                    alpha: corner.alpha,
+                });
+                previous = Some(key);
+            }
+            corner.vertex = slot;
+        }
+        planning.charge(sort_work)?;
+        layout
+            .overrides
+            .sort_unstable_by_key(|corner| corner.triangle);
+        planning.charge(0)?;
+        Ok(layout)
     }
 
-    fn any_corner(self) -> u32 {
-        self.interpolated.min(self.flat)
+    fn source(&self, slot: u32) -> u32 {
+        self.vertices
+            .get(slot as usize)
+            .map_or(slot, |entry| entry.source)
     }
 
-    fn first_corner(self, flat_alpha: bool) -> u32 {
-        if flat_alpha {
-            self.flat
-        } else {
-            self.interpolated
-        }
-    }
-
-    fn set_first_corner(&mut self, flat_alpha: bool, local: u32) {
-        if self.interpolated == self.flat {
-            *self = Self::UNMAPPED;
-        }
-        if flat_alpha {
-            self.flat = local;
-        } else {
-            self.interpolated = local;
-        }
-    }
-
-    fn has_later(self, local: u32) -> bool {
-        (self.interpolated != u32::MAX && self.interpolated > local)
-            || (self.flat != u32::MAX && self.flat > local)
+    fn alpha(&self, slot: u32) -> [u32; 2] {
+        self.vertices
+            .get(slot as usize)
+            .map_or([1.0_f32.to_bits(); 2], |entry| {
+                if entry.alpha == [u32::MAX; 2] {
+                    UNIT_ALPHA_BITS
+                } else {
+                    entry.alpha
+                }
+            })
     }
 }
 
@@ -682,30 +777,40 @@ impl<'a> DevicePlan<'a> {
                         0
                     };
                 let masked = material.alpha_mode.mask_cutoff().is_some();
-                let mask_with_colors = masked && flags & SOURCE_COLOR != 0;
-                let untextured_cutoff = material.untextured_mask_cutoff();
+                let mask_vertices = MaskVertices::new(source, material, &mut planning)?;
+                let mut first_corners = mask_vertices.overrides.iter().peekable();
+                let vertex_slots = source.vertices.len().max(mask_vertices.vertices.len());
+                let mut shared_corners = Vec::<SharedCorner>::new();
+                if !mask_vertices.overrides.is_empty() {
+                    planning.reserve(&mut shared_corners, source.vertices.len())?;
+                    while shared_corners.len() < source.vertices.len() {
+                        let count = 256.min(source.vertices.len() - shared_corners.len());
+                        planning.charge(count as u64)?;
+                        shared_corners.resize(shared_corners.len() + count, SharedCorner::EMPTY);
+                    }
+                }
                 // One dense lookup per draw has an exact, observable Vec capacity. Only the
                 // chunk's used entries are reset; forced splits never clear the whole table.
-                let mut lookup = Vec::<LocalVertices>::new();
-                planning.reserve(&mut lookup, source.vertices.len())?;
-                while lookup.len() < source.vertices.len() {
-                    let next = lookup.len() + 256.min(source.vertices.len() - lookup.len());
+                let mut lookup = Vec::<u32>::new();
+                planning.reserve(&mut lookup, vertex_slots)?;
+                while lookup.len() < vertex_slots {
+                    let next = lookup.len() + 256.min(vertex_slots - lookup.len());
                     planning.charge((next - lookup.len()) as u64)?;
-                    lookup.resize(next, LocalVertices::UNMAPPED);
+                    lookup.resize(next, u32::MAX);
                 }
                 for indices in source.indices.chunks(256) {
                     planning.charge(indices.len() as u64)?;
                     for &v in indices {
-                        if lookup[v as usize].any_corner() == u32::MAX {
+                        if lookup[v as usize] == u32::MAX {
                             source_vertices = add(source_vertices, 1)?;
-                            lookup[v as usize] = LocalVertices::shared(0);
+                            lookup[v as usize] = 0;
                         }
                     }
                 }
                 for indices in source.indices.chunks(256) {
                     planning.charge(indices.len() as u64)?;
                     for &v in indices {
-                        lookup[v as usize] = LocalVertices::UNMAPPED;
+                        lookup[v as usize] = u32::MAX;
                     }
                 }
                 let mut cursor = 0usize;
@@ -738,13 +843,10 @@ impl<'a> DevicePlan<'a> {
                     };
                     let remaining = source.indices.len() - cursor * 3;
                     let max_indices = remaining.min(limits.max_indices_per_chunk as usize) as u64;
-                    let max_vertices = mul(
-                        source.vertices.len() as u64,
-                        1 + u64::from(mask_with_colors),
-                    )?
-                    .min(max_indices)
-                    .min(limits.max_vertices_per_chunk)
-                    .min(limits.index_width.vertices());
+                    let max_vertices = (vertex_slots as u64)
+                        .min(max_indices)
+                        .min(limits.max_vertices_per_chunk)
+                        .min(limits.index_width.vertices());
                     let mut row_count = 0u64;
                     while cursor < source.indices.len() / 3 {
                         planning.charge(32)?;
@@ -763,28 +865,34 @@ impl<'a> DevicePlan<'a> {
                         if chunk.orientation != 0 && chunk.orientation != parity {
                             break;
                         }
-                        let flat_alpha = if mask_with_colors {
-                            planning.charge(3)?;
-                            // Classify at the precision used by vertex packing. Perspective
-                            // interpolation stays inside the vertex alpha interval in real arithmetic.
-                            let packed_alpha =
-                                |v: u32| source.vertices[v as usize].color.unwrap()[3] as f32;
-                            let [a, b, c] = [element[0], element[1], element[2]].map(packed_alpha);
-                            a == b && a == c
-                                || untextured_cutoff.is_some_and(|cutoff| {
-                                    let covers = |alpha: f32| alpha.clamp(0.0, 1.0) >= cutoff;
-                                    let first_covers = covers(a);
-                                    first_covers == covers(b) && first_covers == covers(c)
-                                })
-                        } else {
-                            masked
+                        let alternative = first_corners
+                            .peek()
+                            .filter(|corner| corner.triangle == cursor);
+                        let first = alternative.map_or(element[0], |corner| corner.vertex);
+                        let first_source = element[0] as usize;
+                        let first_missing = lookup[first as usize] == u32::MAX;
+                        let unbound = shared_corners
+                            .get(first_source)
+                            .filter(|entry| {
+                                first_missing && entry.slot != u32::MAX && !entry.has_interval
+                            })
+                            .map(|entry| entry.slot);
+                        let other_slot = |vertex| {
+                            if vertex == element[0] {
+                                first
+                            } else {
+                                shared_corners
+                                    .get(vertex as usize)
+                                    .filter(|entry| entry.slot != u32::MAX)
+                                    .map_or(vertex, |entry| entry.slot)
+                            }
                         };
-                        let first = element[0] as usize;
-                        let first_local = lookup[first].first_corner(flat_alpha);
-                        let mut new = [element[0], 0, 0];
-                        let mut new_count = usize::from(first_local == u32::MAX);
-                        for &v in &element[1..] {
-                            if lookup[v as usize].any_corner() == u32::MAX
+                        let slots = [first, other_slot(element[1]), other_slot(element[2])];
+                        let mut new = [first, 0, 0];
+                        let mut new_count = usize::from(first_missing && unbound.is_none());
+                        for &v in &slots[1..] {
+                            if v != first
+                                && lookup[v as usize] == u32::MAX
                                 && !new[..new_count].contains(&v)
                             {
                                 new[new_count] = v;
@@ -838,10 +946,13 @@ impl<'a> DevicePlan<'a> {
                         let mut palette_exceeded = false;
                         if let Some(rows) = &source.influences {
                             'rows: for &v in &new[..new_count] {
-                                let range = rows.offsets[v as usize]..rows.offsets[v as usize + 1];
+                                let vertex = mask_vertices.source(v) as usize;
+                                let range = rows.offsets[vertex]..rows.offsets[vertex + 1];
                                 added_rows = add(added_rows, range.len() as u64)?;
-                                // A second local copy reuses this source vertex's palette slots.
-                                if lookup[v as usize].any_corner() != u32::MAX {
+                                if shared_corners
+                                    .get(vertex)
+                                    .is_some_and(|entry| entry.slot != u32::MAX)
+                                {
                                     continue;
                                 }
                                 for &joint in &rows.joints[range] {
@@ -900,22 +1011,30 @@ impl<'a> DevicePlan<'a> {
                             max_vertices,
                         )?;
                         planning.grow(&mut chunk.indices, indices as usize, max_indices)?;
-                        let first_local = if first_local == u32::MAX {
-                            chunk.vertex_sources.len() as u32
-                        } else {
-                            first_local
-                        };
-                        lookup[first].set_first_corner(flat_alpha, first_local);
-                        for &v in &new[..new_count] {
-                            if v as usize != first {
-                                lookup[v as usize] =
-                                    LocalVertices::shared(chunk.vertex_sources.len() as u32);
-                            }
-                            chunk.vertex_sources.push(v);
+                        if let Some(previous) = unbound {
+                            let local = std::mem::replace(&mut lookup[previous as usize], u32::MAX);
+                            lookup[first as usize] = local;
+                            chunk.vertex_sources[local as usize] = first;
+                            shared_corners[first_source].slot = first;
                         }
-                        chunk.indices.push(first_local);
-                        for &v in &element[1..] {
-                            chunk.indices.push(lookup[v as usize].any_corner());
+                        for &v in &new[..new_count] {
+                            lookup[v as usize] = chunk.vertex_sources.len() as u32;
+                            chunk.vertex_sources.push(v);
+                            if let Some(entry) =
+                                shared_corners.get_mut(mask_vertices.source(v) as usize)
+                                && entry.slot == u32::MAX
+                            {
+                                entry.slot = v;
+                            }
+                        }
+                        if let Some(entry) = shared_corners.get_mut(first_source)
+                            && entry.slot == first
+                        {
+                            entry.has_interval = true;
+                        }
+                        chunk.indices.extend(slots.map(|v| lookup[v as usize]));
+                        if alternative.is_some() {
+                            first_corners.next();
                         }
                         chunk.orientation = parity;
                         row_count = add(row_count, added_rows)?;
@@ -963,9 +1082,15 @@ impl<'a> DevicePlan<'a> {
                         chunk.influences = Some(rows);
                     }
                     let stride = VERTEX_STRIDE as usize;
-                    for (local, &v) in chunk.vertex_sources.iter().enumerate() {
-                        planning.charge(16 + u64::from(masked))?;
-                        let vertex = v as usize;
+                    for (local, slot) in chunk.vertex_sources.iter_mut().enumerate() {
+                        planning.charge(16 + 2 * u64::from(masked))?;
+                        lookup[*slot as usize] = u32::MAX;
+                        let alpha = masked.then(|| mask_vertices.alpha(*slot));
+                        *slot = mask_vertices.source(*slot);
+                        let vertex = *slot as usize;
+                        if let Some(entry) = shared_corners.get_mut(vertex) {
+                            *entry = SharedCorner::EMPTY;
+                        }
                         let packed = &mut chunk.vertices[local * stride..(local + 1) * stride];
                         let location = |stream, lane| ScalarLocation {
                             instance,
@@ -1019,13 +1144,9 @@ impl<'a> DevicePlan<'a> {
                                 f32_at(packed, offset + lane * 4, value);
                             }
                         }
-                        let locals = lookup[vertex];
-                        if masked {
-                            if locals.flat == local as u32 && locals.interpolated != locals.flat {
-                                packed.copy_within(60..64, MASK_ALPHA_OFFSET);
-                            } else {
-                                u32_at(packed, MASK_ALPHA_OFFSET, u32::MAX);
-                            }
+                        if let Some([min, max]) = alpha {
+                            u32_at(packed, ALPHA_MIN_OFFSET, min);
+                            u32_at(packed, ALPHA_MAX_OFFSET, max);
                         }
                         for (set, stream) in source.uv_streams.iter().enumerate() {
                             planning.charge(2)?;
@@ -1052,9 +1173,6 @@ impl<'a> DevicePlan<'a> {
                                 &mut planning,
                             )?;
                         }
-                        if !locals.has_later(local as u32) {
-                            lookup[vertex] = LocalVertices::UNMAPPED;
-                        }
                     }
                     for (slot, &set) in material.active_uv_sets.iter().enumerate() {
                         chunk.active_uv_ordinals[slot] =
@@ -1069,11 +1187,20 @@ impl<'a> DevicePlan<'a> {
                     check_normal_map_triangles(source, &chunk, material, &mut planning)?;
                     out.chunks.push(chunk);
                 }
+                planning.release(mul(lookup.capacity() as u64, size_of::<u32>() as u64)?);
                 planning.release(mul(
-                    lookup.capacity() as u64,
-                    size_of::<LocalVertices>() as u64,
+                    shared_corners.capacity() as u64,
+                    size_of::<SharedCorner>() as u64,
                 )?);
-                drop(lookup);
+                planning.release(mul(
+                    mask_vertices.vertices.capacity() as u64,
+                    size_of::<MaskVertex>() as u64,
+                )?);
+                planning.release(mul(
+                    mask_vertices.overrides.capacity() as u64,
+                    size_of::<MaskCorner>() as u64,
+                )?);
+                drop((lookup, shared_corners, mask_vertices));
             }
         }
         if expected != evaluation.draws.len() {
@@ -1139,12 +1266,6 @@ fn validate_draw(source: &DrawBuffer, draw: usize, planning: &mut Planning<'_>) 
             return Err(Error::InvalidAsset("UV stream correspondence"));
         }
         previous = Some(stream.set);
-    }
-    for morph in &source.morphs {
-        planning.charge(1)?;
-        if morph.values.len() != source.vertices.len() {
-            return Err(Error::InvalidAsset("morph stream correspondence"));
-        }
     }
     if let Some(rows) = &source.influences {
         if rows.offsets.len().checked_sub(1) != Some(source.vertices.len())
