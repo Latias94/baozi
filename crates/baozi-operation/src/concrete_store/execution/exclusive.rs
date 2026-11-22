@@ -190,8 +190,10 @@ impl<
 
     /// Real cancellation/deadline checkpoint; resets only this invocation's qualified debt.
     pub fn checkpoint(&mut self) -> Result<(), StoreInvocationError<D>> {
-        self.running()?;
-        self.prescribed_exit_checkpoint()
+        self.parts
+            .ordinary
+            .checkpoint()
+            .map_err(map_execution_error)
     }
 
     /// Reports through the invocation's real progress owner after its ordinary checkpoint.
@@ -221,16 +223,6 @@ impl<
                 );
                 StoreRuntimeError::Control(cause)
             })
-    }
-
-    /// Trusted host-only exit poll. It never reopens body execution or clears a cause.
-    pub fn prescribed_exit_checkpoint(&mut self) -> Result<(), StoreInvocationError<D>> {
-        crate::retained::poll_execution(
-            self.parts.ordinary.poll,
-            self.parts.ordinary.failure,
-            self.parts.ordinary.debt,
-        )
-        .map_err(map_execution_error)
     }
 
     /// Borrows ordinary storage, poll fields, and the work-row identities used for reservation.

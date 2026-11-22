@@ -40,16 +40,6 @@ fn preserve_ledger<T, D>(
     })
 }
 
-fn ensure_running<D>(
-    failure: &Cell<Option<PreparationFailureCode>>,
-) -> Result<(), ExecutionError<D>> {
-    if failure.get().is_some() {
-        Err(ExecutionError::Stopped)
-    } else {
-        Ok(())
-    }
-}
-
 pub(crate) fn check_execution_state<D>(
     failure: &Cell<Option<PreparationFailureCode>>,
     state: &Cell<StoreExecutionState>,
@@ -84,27 +74,6 @@ pub(crate) fn check_failure_storage_state<D>(
     {
         return Err(recorded().map_or(ExecutionError::Stopped, ExecutionError::Control));
     }
-    Ok(())
-}
-
-pub(crate) fn poll_execution<D>(
-    poll: &mut OperationPollControl,
-    failure: &Cell<Option<PreparationFailureCode>>,
-    debt: &Cell<u16>,
-) -> Result<(), ExecutionError<D>> {
-    if failure.get().is_some() {
-        return Err(poll
-            .recorded_control_cause()
-            .map_or(ExecutionError::Stopped, ExecutionError::Control));
-    }
-    poll.poll().map_err(|cause| {
-        record_terminal_cause_with_precedence(
-            failure,
-            PreparationFailureCode::from_control(&cause),
-        );
-        ExecutionError::Control(cause)
-    })?;
-    debt.set(0);
     Ok(())
 }
 
@@ -155,7 +124,15 @@ impl ExecutionActionControl<'_> {
         check_execution_state(self.failure, self.execution_state, || {
             self.poll.recorded_control_cause()
         })?;
-        poll_execution(self.poll, self.failure, self.debt)
+        self.poll.poll().map_err(|cause| {
+            record_terminal_cause_with_precedence(
+                self.failure,
+                PreparationFailureCode::from_control(&cause),
+            );
+            ExecutionError::Control(cause)
+        })?;
+        self.debt.set(0);
+        Ok(())
     }
 
     pub(crate) fn before_action<D>(&mut self, max_cost: u16) -> Result<(), ExecutionError<D>> {
@@ -165,7 +142,6 @@ impl ExecutionActionControl<'_> {
                 .recorded_control_cause()
                 .map_or(ExecutionError::Stopped, ExecutionError::Control));
         }
-        ensure_running(self.failure)?;
         match checked_action_debt(self.debt.get(), max_cost) {
             Err(()) => return self.reject_action_cost(),
             Ok(None) => self.checkpoint()?,

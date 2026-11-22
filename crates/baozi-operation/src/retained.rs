@@ -8,8 +8,7 @@ pub(crate) use evidence::{PreparationFailureClass, PreparationFailureCode};
 pub(crate) use operation::{
     ExclusiveOperationParts, ExecutionError, ExecutionOrdinaryStorage, InvocationLifecycle,
     OperationInvocationView, StoreExecutionState, UNFINISHED_ACTION_CODE, check_execution_state,
-    check_failure_storage_state, check_service_state, poll_execution,
-    record_terminal_cause_with_precedence,
+    check_failure_storage_state, check_service_state, record_terminal_cause_with_precedence,
 };
 pub use storage::RetainedStorage;
 

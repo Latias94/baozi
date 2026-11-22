@@ -10,7 +10,7 @@ use std::fmt;
 mod execution;
 pub(crate) use execution::{
     ExecutionError, ExecutionOrdinaryStorage, check_execution_state, check_failure_storage_state,
-    check_service_state, poll_execution,
+    check_service_state,
 };
 mod invocation;
 pub(crate) use invocation::{InvocationLifecycle, OperationInvocationView};
