@@ -22,6 +22,26 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 23 November
 
+`0ed9366b` completes the selected placement, sparse glTF decoding and
+MASK follow-ups. Sparse GLB import takes 399.646 / 344.333 µs in the targeted
+comparison, down from 2,392.063 / 2,372.042 µs. The near-cutoff white texture,
+reordered fan and inactive-morph controls retain their expected output.
+
+The original fourteen cases and 110 paths pass the output checks in both
+rounds. Eighty-one paths per round are within 1.2×. The 3× ceiling passes
+on 104 and 103 paths, with six repeated breaches. All five process RSS cases
+pass at 0.463–1.562×. The Grid128 memory Pipeline takes 10.162 / 10.113 ms
+versus 8.641 / 8.609 ms. OBJ1 memory Prepare takes 25.583 / 25.000 µs versus
+5.001 / 4.959 µs. U9 remains open on the original per-path timing criterion.
+
+Ten actual archives match 616 Rust members and run twelve offline
+configurations, including eight independent-format and eight glTF
+conformance cases. The current report maps U1–U9 and R1–R11 to their public
+checks and remaining timing requirement.
+[Current source and absolute measurements](../reviews/2026-11-23-integrated-followups.md)
+
+### Earlier sparse-storage and normal-replay checkpoint
+
 `4ee40df8` retains sparse glTF morph data in the Scene and detached Assets.
 The 32-target GLB reduces peak live import bytes from 13,323,481 to 221,625.
 Exact normal replay revisits the faces of uncertain vertices and reduces
