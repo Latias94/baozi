@@ -92,9 +92,10 @@ Clearcoat, ClearcoatRoughness, ClearcoatNormal, SheenColor and SheenRoughness.
 Active bindings independently retain public swizzles, color interpretation,
 UV set, `offset + rotation*(scale*uv)`, strength and sampler. Up to four distinct
 active sets interpolate; all retained sets upload. UV1-only needs no UV0.
-The stage interface uses six user locations for world position, normal, color,
-two full-F32 UV pairs and the flat mask alpha interval. The interface fits the
-requested eight inter-stage variables, including the `FrontFacing` budget slot.
+The stage interface uses seven user locations for world position, normal, full
+vertex color, two full-F32 UV pairs, the flat mask alpha interval and the
+perspective `alpha_delta` at location 6. `FrontFacing` uses the eighth
+requested inter-stage variable.
 The packed vertex stream retains tangent provenance. Packing preserves all four
 active UV sets and their interpolation.
 Lower-left origin conversion follows the binding transform. Unknown sampled UV
@@ -179,13 +180,22 @@ Opaque/Mask precede Blend. The mask compiler uses the retained F64 base alpha an
 cutoff to find the least F32 vertex and texture alpha product that covers the cutoff.
 Cutoff zero covers all fragments, and cutoffs above the base factor cover none.
 Device planning keeps the original vertex sharing for both constant-coverage cases.
-For other MASK draws, byte offsets 12 and 28 in the 64-byte vertex carry the triangle's
-F32 alpha bounds at its first corner. The shader bounds perspective interpolation
-before multiplying by sampled base-texture alpha. Where texture alpha is implicitly
+For other MASK draws, byte offsets 12 and 28 in the 64-byte vertex carry the
+triangle's F32 alpha bounds at its first corner. Where texture alpha is implicitly
 one, an interval wholly on one side of the cutoff uses the first alpha for both
-bounds. A gradient crossing the cutoff uses the unit interval and keeps its
-interpolated coverage.
-Packed comparisons distinguish a positive subnormal cutoff from zero.
+bounds. A gradient crossing the cutoff uses the unit interval.
+
+When sampling, swizzle and decal coverage resolve texture alpha to exactly one
+and the compiled cutoff is in `[2^-102, 1]`, the vertex shader emits
+`color.a - cutoff` as the F32 `alpha_delta`. The fragment shader
+subtracts the cutoff from both flat bounds, clamps the interpolated delta to
+that interval and keeps fragments with a delta greater than or equal to zero.
+The lower cutoff bound keeps differences to adjacent F32 values normal at the
+vertices. For other texture alpha values or cutoffs, the shader clamps the
+original interpolated alpha, multiplies it by texture alpha in F32 and compares
+the product bits with the packed cutoff. Packed comparisons distinguish a
+positive subnormal cutoff from zero.
+
 Blend uses straight RGB SrcAlpha/OneMinusSrcAlpha and alpha
 One/OneMinusSrcAlpha, depth test on,
 depth writes off, stable application triangle order. This is submission-order

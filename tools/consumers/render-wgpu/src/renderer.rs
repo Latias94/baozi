@@ -262,7 +262,7 @@ impl Renderer {
         let mut entries = vec_with_capacity(21)?;
         entries.push(buffer_layout(
             0,
-            wgpu::ShaderStages::FRAGMENT,
+            wgpu::ShaderStages::VERTEX_FRAGMENT,
             false,
             MATERIAL_BYTES as u64,
         ));
@@ -728,7 +728,7 @@ impl Renderer {
         self.check_errors()?;
         control.check()?;
         let report = serde_json::json!({ "adapter":adapter_report(&self.info),"requested_features":"empty","requested_limits":format!("{:?}",self.device.limits()),
-            "inter_stage":"six user locations (world, normal, color, two full-F32 UV pairs and flat mask alpha bounds); FrontFacing uses one additional variable budget slot",
+            "inter_stage":"seven user locations (world, normal, color, two full-F32 UV pairs, flat mask alpha bounds and perspective alpha delta). FrontFacing uses the eighth inter-stage variable.",
             "viewport":[settings.width,settings.height],"camera":format!("{camera_input:?}"),"lights":format!("{lights:?}"),
             "index_width":format!("{:?}",plan.limits().index_width),"primitive_restart":false,"base_vertex":0,"skinning":"CPU full rows, evaluator world XYZ",
             "chunks":plan.chunks().len(),"plan_bytes":plan.plan_bytes(),"geometry_gpu_bytes":plan.gpu_bytes(),"gpu_logical_bytes":gpu_bytes,

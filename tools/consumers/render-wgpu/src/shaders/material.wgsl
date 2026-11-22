@@ -37,11 +37,15 @@ struct VertexOutput {
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
-    // Six user locations leave room for FrontFacing within the requested eight.
     // Each UV pair retains full F32 precision and the same perspective interpolation.
     @location(3) uv01: vec4<f32>,
     @location(4) uv23: vec4<f32>,
     @location(5) @interpolate(flat, first) mask_alpha_range: vec2<f32>,
+    @location(6) @interpolate(perspective) alpha_delta: f32,
+}
+fn can_rebase_mask_alpha(cutoff: f32) -> bool {
+    // At 2^-102 the gap to the previous F32 is 2^-126, the smallest normal F32.
+    return cutoff>=0x1p-102f && cutoff<=1.0;
 }
 fn vertex_uv(vertex: u32,ordinal: u32) -> vec2<f32> {
     if ordinal==0xffffffffu { return vec2(0.0); }
@@ -54,6 +58,11 @@ fn vertex_uv(vertex: u32,ordinal: u32) -> vec2<f32> {
     out.mask_alpha_range=vec2(position.w,normal.w);
     out.uv01=vec4(vertex_uv(vertex,chunk.uv_ordinals.x),vertex_uv(vertex,chunk.uv_ordinals.y));
     out.uv23=vec4(vertex_uv(vertex,chunk.uv_ordinals.z),vertex_uv(vertex,chunk.uv_ordinals.w));
+    out.alpha_delta=0.0;
+    let cutoff=bitcast<f32>(material.mask_cutoff_bits);
+    if material.flags.y==1u && can_rebase_mask_alpha(cutoff) {
+        out.alpha_delta=color.a-cutoff;
+    }
     return out;
 }
 fn select_uv(v: VertexOutput,slot: u32) -> vec2<f32> {
@@ -179,12 +188,19 @@ fn finish(color: vec4<f32>,failure: u32) -> FragmentOutput {
     let texture_alpha=select(1.0,s0.a,base_covered);
     if material.flags.y==1u {
         // Perspective interpolation can overshoot either vertex bound by rounding.
-        let vertex_alpha=clamp(v.color.a,v.mask_alpha_range.x,v.mask_alpha_range.y);
-        let coverage_alpha=vertex_alpha*texture_alpha;
-        // Nonnegative F32 bits sort by value, so the packed cutoff can be subnormal.
-        let bits=bitcast<u32>(coverage_alpha);
-        let unit_bits=select(min(bits,bitcast<u32>(1.0f)),0u,(bits&0x80000000u)!=0u);
-        if unit_bits<material.mask_cutoff_bits { discard; }
+        let cutoff=bitcast<f32>(material.mask_cutoff_bits);
+        if texture_alpha==1.0 && can_rebase_mask_alpha(cutoff) {
+            let delta_range=v.mask_alpha_range-vec2(cutoff);
+            let alpha_delta=clamp(v.alpha_delta,delta_range.x,delta_range.y);
+            if alpha_delta<0.0 { discard; }
+        } else {
+            let vertex_alpha=clamp(v.color.a,v.mask_alpha_range.x,v.mask_alpha_range.y);
+            let coverage_alpha=vertex_alpha*texture_alpha;
+            // Nonnegative F32 bits sort by value, so the packed cutoff can be subnormal.
+            let bits=bitcast<u32>(coverage_alpha);
+            let unit_bits=select(min(bits,bitcast<u32>(1.0f)),0u,(bits&0x80000000u)!=0u);
+            if unit_bits<material.mask_cutoff_bits { discard; }
+        }
     }
     var opacity=1.0;
     if material.flags.y==2u {

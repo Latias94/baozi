@@ -279,6 +279,72 @@ fn gltf_mask_preserves_constant_vertex_alpha_on_perspective_triangles() {
 
 #[test]
 #[ignore = "requires explicit named adapter; run the documented qualification command"]
+fn gltf_mask_preserves_one_ulp_perspective_alpha_gradients() {
+    use baozi_render_wgpu::spatial::{CameraInput, IDENTITY};
+
+    let renderer = renderer();
+    let camera = CameraInput::Explicit {
+        projection: CameraProjection::perspective(
+            LocalAxes::STANDARD,
+            std::f64::consts::FRAC_PI_2,
+            Some(1.0),
+            0.5,
+            Some(10.0),
+        )
+        .unwrap(),
+        world: IDENTITY,
+    };
+    let threshold = 0.75_f32;
+    let d = f64::from(threshold.next_up() - threshold);
+    let cutoff = f64::from(threshold);
+    let mut asset = common::gltf_unlit_asset(1.0, Some(cutoff));
+    let texture = common::image(&mut asset, &[255; 4], 1, 1);
+    asset.materials[0].bindings.push(common::binding(
+        TextureRole::BaseColor,
+        texture,
+        0,
+        TextureChannelSwizzle::RGBA,
+        ColorInterpretation::LinearColor,
+    ));
+    let mut draws = asset.take_draws();
+    let draw = &mut draws[0];
+    // These depths give clip W of 1, 2 and 4 at the three corners.
+    for (vertex, position) in
+        draw.vertices
+            .iter_mut()
+            .zip([[-0.75, -0.75, -1.0], [1.5, -1.5, -2.0], [-3.0, 3.0, -4.0]])
+    {
+        vertex.position = position;
+    }
+    draw.uv_streams.push(baozi_asset_consumer::UvStream {
+        set: 0,
+        domain: AttributeDomain::Vertex,
+        values: vec![[0.5; 2]; 3],
+    });
+    asset.replace_draws(draws).unwrap();
+
+    let mut render = |alphas: [f64; 3]| {
+        let mut draws = asset.take_draws();
+        for (vertex, alpha) in draws[0].vertices.iter_mut().zip(alphas) {
+            vertex.color = Some([1.0, 1.0, 1.0, alpha]);
+        }
+        asset.replace_draws(draws).unwrap();
+        let frame = render_with_camera(&renderer, &asset, DeviceLimits::default(), &[], camera);
+        assert!(frame.diagnostics.iter().all(|&code| code == 0));
+        frame
+    };
+
+    let clear = [0.0, 0.0, 0.0, 1.0];
+    let below = render([cutoff, cutoff - d, cutoff - d]);
+    assert!(below.linear_rgba.iter().all(|&pixel| pixel == clear));
+    let narrow = render([cutoff, cutoff + d, cutoff - d]);
+    let wide = render([cutoff, cutoff + 0.125, cutoff - 0.125]);
+    assert!(wide.linear_rgba.iter().any(|&pixel| pixel != clear));
+    assert_eq!(narrow.linear_rgba, wide.linear_rgba);
+}
+
+#[test]
+#[ignore = "requires explicit named adapter; run the documented qualification command"]
 fn lit_opaque_and_mask_do_not_diagnose_interpolated_opacity() {
     use baozi_render_wgpu::spatial::{CameraInput, IDENTITY};
 
