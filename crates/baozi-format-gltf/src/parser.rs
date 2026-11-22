@@ -13,9 +13,8 @@ use baozi_import::authoring::{
     CameraProjectionError, ExtensionMediaType, GeometryMeshInstanceAuthoring,
     GeometryTopologyAuthoring, ImageLocalId, InfluenceAuthoring, LocalAxes, LogicalMeshLocalId,
     Mat4, MaterialAssignment, MaterialLocalId, MipmapFilter, NodeAuthoringNode, NodeLocalId,
-    NodeParent, Presence, Quat, ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId,
-    SamplerState, SkinLocalId, TexelFilter, TextureAddressMode, TextureAuthoring, TextureLocalId,
-    Vec3,
+    NodeParent, Presence, Quat, SamplerAuthoring, SamplerLocalId, SamplerState, SkinLocalId,
+    SourceObjectKind, TexelFilter, TextureAddressMode, TextureAuthoring, TextureLocalId, Vec3,
 };
 use baozi_import::{
     DiagnosticCode, DiagnosticSeverity, ImportWorkClass, MeteredString, MeteredVec, ParseContext,
@@ -233,7 +232,8 @@ fn read_and_submit_gltf<'scope>(
     accessor::validate_sparse_indices(ctx, &gltf, buffers.as_slice(), &prepared.resource_closure)?;
     // The active read and immutable bindings borrow the same stable outer buffer owners.
     let active = RefCell::new(accessor::ActiveRead::Empty);
-    let normalized = normalize_document(ctx, &gltf, &buffers, &active, &prepared, lights)?;
+    let normalized =
+        normalize_document(ctx, &gltf, buffers.as_slice(), &active, &prepared, lights)?;
     drop(prepared);
     drop(gltf);
     normalized::submit(ctx, &normalized)
@@ -537,7 +537,7 @@ fn load_buffers<'scope>(
     gltf: &crate::document::Document<'_>,
     glb_bin_bytes: Option<&'scope [u8]>,
     closure: &ResourceClosure<'_>,
-) -> Result<BufferSet<'scope>> {
+) -> Result<MeteredVec<'scope, Option<BufferData<'scope>>>> {
     let buffer_count = { gltf.buffers().count() };
     let mut buffers = ctx.vec("gltf-buffer-list");
     ctx.reserve(&mut buffers, buffer_count)?;
@@ -587,7 +587,7 @@ fn load_buffers<'scope>(
 
         buffers.try_push_reserved(Some(loaded))?;
     }
-    Ok(BufferSet { values: buffers })
+    Ok(buffers)
 }
 
 fn load_data_uri_buffer<'scope>(
@@ -810,9 +810,7 @@ fn load_external_buffer<'scope>(
             ),
         ));
     }
-    let identity = uri::profile_identity(ctx, snapshot.identity().path().as_str())?;
     Ok(BufferData::External {
-        identity,
         snapshot,
         declared_length,
     })
@@ -845,30 +843,29 @@ fn gltf_parse_error(message: impl fmt::Display) -> ContentError {
 fn normalize_document<'scope, 'bytes>(
     ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'scope>,
-    buffers: &'bytes BufferSet<'scope>,
+    buffers: &'bytes [Option<BufferData<'scope>>],
     active: &'bytes RefCell<accessor::ActiveRead<'bytes>>,
     prepared: &PreparedDocument<'_, '_>,
     lights: lights::LightStorage<'scope>,
 ) -> Result<NormalizedGltf<'scope, 'bytes>> {
-    let external_image_resource_offset = {
-        let argument_0 = buffers
-            .external_resource_count()
-            .checked_add(1)
-            .ok_or_else(|| ctx.allocation_failure("gltf-external-image-resource-offset"))?;
-        authoring_u32(ctx, argument_0, "gltf-external-image-resource-offset")
-    }?;
-    let external_images = load_external_image_resources(
-        ctx,
-        gltf,
-        &prepared.resource_closure,
-        external_image_resource_offset,
-    )?;
+    let mut external_buffers = ctx.vec("gltf-external-buffer-sources");
+    for (source_index, buffer) in buffers.iter().enumerate() {
+        ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+        if let Some(BufferData::External { snapshot, .. }) = buffer {
+            let resource = ctx.resource(snapshot)?;
+            ctx.push(
+                &mut external_buffers,
+                ExternalResourceSource::indexed(resource, SourceObjectKind::Buffer, source_index),
+            )?;
+        }
+    }
+    let external_images = load_external_image_resources(ctx, gltf, &prepared.resource_closure)?;
     let appearance_storage =
-        build_appearance_storage(ctx, gltf, buffers.as_slice(), &external_images, prepared)?;
+        build_appearance_storage(ctx, gltf, buffers, &external_images, prepared)?;
     let geometry_storage = build_geometry_storage(
         ctx,
         gltf,
-        buffers.as_slice(),
+        buffers,
         active,
         &prepared.geometry_contracts,
         &appearance_storage,
@@ -876,7 +873,7 @@ fn normalize_document<'scope, 'bytes>(
     let morph_storage = morph::build_storage(
         ctx,
         gltf,
-        buffers.as_slice(),
+        buffers,
         &prepared.geometry_contracts,
         &prepared.morph_contracts,
     )?;
@@ -891,7 +888,7 @@ fn normalize_document<'scope, 'bytes>(
     )?;
     let animation_storage = animation::build_storage(
         ctx,
-        buffers.as_slice(),
+        buffers,
         node_storage.node_ids.as_slice(),
         node_storage.mesh_instances.as_slice(),
         &prepared.animation_contracts,
@@ -899,7 +896,7 @@ fn normalize_document<'scope, 'bytes>(
     let skin_storage = build_skins(
         ctx,
         gltf,
-        buffers.as_slice(),
+        buffers,
         node_storage.node_ids.as_slice(),
         &prepared.resource_closure,
     )?;
@@ -909,17 +906,6 @@ fn normalize_document<'scope, 'bytes>(
         node_storage.mesh_instances.as_slice(),
         skin_storage.skin_ids.as_slice(),
     )?;
-    let mut resources = ctx.vec("gltf-normalized-buffer-resources");
-    ctx.reserve(&mut resources, buffers.external_resource_count())?;
-    for (source_index, buffer) in buffers.as_slice().iter().enumerate().rev() {
-        ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-        if let Some(identity) = buffer.as_ref().and_then(BufferData::external_identity) {
-            resources.try_push_reserved(BufferResource {
-                source_index,
-                identity,
-            })?;
-        }
-    }
     let sources = source_profile::SelectedSourceProfile::from_document(ctx, gltf, |id| {
         source::selected(
             id,
@@ -938,7 +924,7 @@ fn normalize_document<'scope, 'bytes>(
         nodes: node_storage,
         skins: skin_storage,
         instance_deformations: mesh_instance_deformations,
-        buffers: BufferResources { values: resources },
+        external_buffers,
         external_images,
         animations: animation_storage,
         morphs: morph_storage,
@@ -951,9 +937,8 @@ fn load_external_image_resources<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     closure: &ResourceClosure<'_>,
-    resource_offset: u32,
 ) -> Result<ExternalImageResources<'scope>> {
-    let mut values = ctx.vec("gltf-external-image-resources");
+    let mut values = ctx.vec("gltf-external-image-sources");
     for (ordinal, image) in gltf.images().enumerate() {
         poll_parser_loop(ctx, ordinal)?;
         if !closure
@@ -975,20 +960,13 @@ fn load_external_image_resources<'scope>(
         let origin = ctx.root_origin();
         let outcome = ctx.dependency(&origin, &external_image_role(), reference.as_str())?;
         let snapshot = ctx.into_available_dependency(outcome)?;
-        let identity = uri::profile_identity(ctx, snapshot.identity().path().as_str())?;
+        let resource = ctx.resource(&snapshot)?;
         ctx.push(
             &mut values,
-            ExternalImageResource {
-                image_index: image.index(),
-                identity,
-                snapshot,
-            },
+            ExternalResourceSource::indexed(resource, SourceObjectKind::Image, image.index()),
         )?;
     }
-    Ok(ExternalImageResources {
-        values,
-        resource_offset,
-    })
+    Ok(ExternalImageResources { values })
 }
 
 fn build_appearance_storage<'scope>(
@@ -1096,12 +1074,11 @@ fn build_shared_appearance_resources<'scope>(
                 )
             }
             ImageSource::Uri { mime_type, .. } => {
-                let (resource_index, _) =
-                    external_images.get(ctx, image_index)?.ok_or_else(|| {
-                        gltf_parse_error(format_args!(
-                            "glTF texture resource is missing image {image_index}"
-                        ))
-                    })?;
+                let resource = external_images.get(ctx, image_index)?.ok_or_else(|| {
+                    gltf_parse_error(format_args!(
+                        "glTF texture resource is missing image {image_index}"
+                    ))
+                })?;
                 let media_type =
                     mime_type
                         .map(ExtensionMediaType::new)
@@ -1111,10 +1088,7 @@ fn build_shared_appearance_resources<'scope>(
                                 "glTF image {image_index} has an invalid media type"
                             ))
                         })?;
-                let payload = ImagePayloadStorage::SessionResource(ResourceIdentityLocalId::new(
-                    resource_index,
-                ));
-                (payload, media_type)
+                (ImagePayloadStorage::SessionResource(resource), media_type)
             }
             ImageSource::View { view, mime_type } => {
                 let bytes = copy_buffer_view_image(ctx, buffers, view, image_index)?;
@@ -3818,24 +3792,22 @@ mod resource_work_tests {
         for index in 0..count {
             let outcome = scope.dependency(&origin, &external_image_role(), "image.png")?;
             let snapshot = scope.into_available_dependency(outcome)?;
-            let identity = uri::profile_identity(scope, snapshot.identity().path().as_str())?;
-            values.try_push_reserved(ExternalImageResource {
-                image_index: 2 * index + 1,
-                identity,
-                snapshot,
-            })?;
+            let resource = scope.resource(&snapshot)?;
+            values.try_push_reserved(ExternalResourceSource::indexed(
+                resource,
+                SourceObjectKind::Image,
+                2 * index + 1,
+            ))?;
         }
-        let images = ExternalImageResources {
-            values,
-            resource_offset: 17,
-        };
+        let images = ExternalImageResources { values };
         if exercise {
+            let expected = images
+                .values
+                .as_slice()
+                .first()
+                .map(|source| source.resource);
             for index in 0..count {
-                let (resource, snapshot) = images
-                    .get(scope, 2 * index + 1)?
-                    .expect("selected source ordinal must resolve");
-                assert_eq!(resource, 17 + u32::try_from(index).unwrap());
-                assert_eq!(snapshot.bytes(), &[1, 2, 3]);
+                assert_eq!(images.get(scope, 2 * index + 1)?, expected);
             }
             for missing in [0, 2, 2 * count + 1] {
                 assert!(images.get(scope, missing)?.is_none());

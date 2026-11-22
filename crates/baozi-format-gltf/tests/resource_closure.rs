@@ -2,8 +2,9 @@ mod common;
 
 use baozi_import::{
     ImportCause, ImportDiagnostic, ImportDimension, ImportReport, ImportResult, LedgerCause,
-    ResourceIdentityStability, ResourceRequestOutcome, SceneSnapshotLimits, ScopeAbortCause,
-    SourceObjectKind, SourceObjectLocatorRef, SourceScopeEntityKind,
+    ProfileResourceStabilityRef, ProfileSessionOpaqueReason, ResourceIdentityStability,
+    ResourceRequestOutcome, SceneSnapshotLimits, ScopeAbortCause, SourceObjectKind,
+    SourceObjectLocatorRef, SourceScopeEntityKind,
 };
 use baozi_operation::{CancellationOrigin, ControlCause};
 use base64::Engine as _;
@@ -12,6 +13,7 @@ use common::{
     import_assets_result_with_control, sidecar_options, source_coordinates, structural_locator,
     triangle_bin, triangle_gltf, triangle_png,
 };
+use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 
 fn controlled_resource_closure_result(
@@ -381,6 +383,138 @@ fn multiple_buffers_keep_distinct_acquired_resource_identities() -> TestResult<(
         .scene()
         .capture_snapshot(SceneSnapshotLimits::try_new(32 * 1024, 256, 1_000_000)?)?;
     assert_eq!(snapshot.profile_resource_count(), 4);
+    Ok(())
+}
+
+#[test]
+fn long_logical_paths_preserve_selected_resource_declarations() -> TestResult<()> {
+    let mut document: Value = serde_json::from_slice(&triangle_gltf())?;
+    document["buffers"] = json!([
+        {"uri": "mesh0.bin", "byteLength": 96},
+        {"uri": "omitted.bin", "byteLength": 4},
+        {"uri": "./mesh0.bin", "byteLength": 104},
+    ]);
+    document["bufferViews"][3]["buffer"] = json!(2);
+    document["images"] = json!([
+        {"uri": "image.png", "mimeType": "image/png"},
+        {"uri": "omitted.png"},
+        {"uri": "./image.png"},
+    ]);
+    document["textures"] = json!([{"source": 0, "sampler": 0}, {"source": 2, "sampler": 0}]);
+    document["materials"][0]["emissiveTexture"] = json!({"index": 1});
+    let document = serde_json::to_vec(&document)?;
+    let buffer = triangle_bin();
+    let png = triangle_png();
+
+    let directory_at_limit = format!(
+        "{}/{}/{}",
+        "a".repeat(200),
+        "b".repeat(200),
+        "c".repeat(100)
+    );
+    for (directory, path_bytes) in [
+        ("models".to_owned(), "models/mesh.gltf".len()),
+        (directory_at_limit.clone(), 512),
+        (format!("{directory_at_limit}c"), 513),
+    ] {
+        let primary = format!("{directory}/mesh.gltf");
+        let sidecar = format!("{directory}/mesh0.bin");
+        let image = format!("{directory}/image.png");
+        let assets = [
+            (primary.as_str(), document.as_slice()),
+            (sidecar.as_str(), buffer.as_slice()),
+            (image.as_str(), png.as_slice()),
+        ];
+        let mut options = sidecar_options();
+        options.limits.max_string_bytes = 1_024;
+        let (report, diagnostics) = import_assets(
+            &primary,
+            assets.map(|(path, bytes)| (path, bytes.to_vec())),
+            options,
+        )?;
+        assert!(diagnostics.is_empty());
+        let acquired = report.resources().acquired();
+        assert_eq!(acquired.len(), assets.len());
+        for (path, bytes) in assets {
+            assert_eq!(path.len(), path_bytes);
+            let resource = acquired
+                .clone()
+                .find(|row| row.identity().value().as_str() == path)
+                .expect("selected input path must be acquired");
+            assert_eq!(resource.byte_length(), bytes.len() as u64);
+        }
+
+        let scene = report.scene();
+        assert_eq!(scene.profile_resource_count(), 3);
+        let mut sources = scene.source_identities();
+        let [
+            document_source,
+            buffer_source,
+            repeated_buffer,
+            image_source,
+            repeated_image,
+        ] = std::array::from_fn(|_| sources.next().unwrap());
+        let primary_resource = document_source.resource();
+        assert_eq!(
+            structural_locator(document_source.locator()).map(source_coordinates),
+            Some((SourceObjectKind::Document, None, 0))
+        );
+        for (kind, first, repeated) in [
+            (SourceObjectKind::Buffer, buffer_source, repeated_buffer),
+            (SourceObjectKind::Image, image_source, repeated_image),
+        ] {
+            assert_eq!(
+                first.locator(),
+                SourceObjectLocatorRef::Indexed { kind, index: 0 }
+            );
+            assert_eq!(
+                repeated.locator(),
+                SourceObjectLocatorRef::Indexed { kind, index: 2 }
+            );
+            assert_eq!(first.resource().index(), repeated.resource().index());
+            assert_ne!(first.resource().index(), primary_resource.index());
+            for index in [0, 2] {
+                assert!(sources.clone().any(|source| {
+                    source.resource().index() == primary_resource.index()
+                        && structural_locator(source.locator()).map(source_coordinates)
+                            == Some((kind, None, index))
+                }));
+            }
+        }
+        assert_ne!(
+            buffer_source.resource().index(),
+            image_source.resource().index()
+        );
+        for (resource, path) in [
+            (primary_resource, primary.as_str()),
+            (buffer_source.resource(), sidecar.as_str()),
+            (image_source.resource(), image.as_str()),
+        ] {
+            if path_bytes == 513 {
+                assert!(resource.identity().starts_with("session/resource/"));
+                assert_eq!(
+                    resource.stability(),
+                    ProfileResourceStabilityRef::SessionOpaque(
+                        ProfileSessionOpaqueReason::Generated
+                    )
+                );
+            } else {
+                assert_eq!(resource.identity(), path);
+            }
+        }
+        assert_eq!(scene.images().len(), 2);
+        for (image, (source_index, media_type)) in
+            scene.images().zip([(0, Some("image/png")), (2, None)])
+        {
+            assert_eq!(image.encoded_bytes(), png.as_slice());
+            assert_eq!(image.media_type(), media_type);
+            let source = scene.source_origin(image.metadata_owner())?.unwrap();
+            assert_eq!(
+                structural_locator(source.locator()).map(source_coordinates),
+                Some((SourceObjectKind::Image, None, source_index))
+            );
+        }
+    }
     Ok(())
 }
 

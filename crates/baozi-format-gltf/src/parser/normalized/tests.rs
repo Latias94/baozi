@@ -405,12 +405,9 @@ fn build_fixture<'scope, 'bytes>(
             };
             one(scope, argument_0)
         }?,
-        buffers: BufferResources {
-            values: scope.vec("fixture-buffers"),
-        },
+        external_buffers: scope.vec("fixture-buffers"),
         external_images: ExternalImageResources {
             values: scope.vec("fixture-images"),
-            resource_offset: 1,
         },
         animations: animation::AnimationStorage::empty(scope),
         morphs,

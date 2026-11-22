@@ -2,8 +2,9 @@ mod common;
 
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    FormatFailureDetailValue, FormatFailureEnvelope, ImportCause, SceneSnapshotLimits,
-    ScopeAbortCause, SourceScopeEntityKind,
+    FormatFailureDetailValue, FormatFailureEnvelope, ImportCause, ProfileResourceStabilityRef,
+    ProfileSessionOpaqueReason, SceneSnapshotLimits, ScopeAbortCause, SourceObjectKind,
+    SourceObjectLocatorRef, SourceScopeEntityKind,
 };
 use base64::Engine as _;
 use common::{
@@ -305,7 +306,7 @@ fn utf8_paths_and_percent_encoded_paths_have_identical_canonical_resources() -> 
 }
 
 #[test]
-fn uri_decoding_is_single_pass_and_preserves_literal_plus_and_escaped_fragment_characters()
+fn uri_decoding_is_single_pass_and_preserves_literal_plus_percent_and_escaped_fragment()
 -> TestResult<()> {
     let mut document: Value = serde_json::from_slice(&triangle_gltf())?;
     document["buffers"][0]["uri"] = json!("tri+%252F.bin");
@@ -327,9 +328,28 @@ fn uri_decoding_is_single_pass_and_preserves_literal_plus_and_escaped_fragment_c
         .collect::<Vec<_>>();
     assert!(identities.contains(&"models/tri+%2F.bin"));
     assert!(identities.contains(&"models/textures/base#.png"));
-    let snapshot = report
-        .scene()
-        .capture_snapshot(SceneSnapshotLimits::try_new(32 * 1024, 256, 1_000_000)?)?;
+    let scene = report.scene();
+    for (kind, expected_label) in [
+        (SourceObjectKind::Buffer, Some("models/tri+%2F.bin")),
+        (SourceObjectKind::Image, None),
+    ] {
+        let source = scene
+            .source_identities()
+            .find(|source| source.locator() == SourceObjectLocatorRef::Indexed { kind, index: 0 })
+            .unwrap();
+        let resource = source.resource();
+        if let Some(label) = expected_label {
+            assert_eq!(resource.identity(), label);
+        } else {
+            assert!(resource.identity().starts_with("session/resource/"));
+            assert_eq!(
+                resource.stability(),
+                ProfileResourceStabilityRef::SessionOpaque(ProfileSessionOpaqueReason::Generated)
+            );
+        }
+    }
+    let snapshot =
+        scene.capture_snapshot(SceneSnapshotLimits::try_new(32 * 1024, 256, 1_000_000)?)?;
     assert_eq!(snapshot.profile_resource_count(), 3);
     let record = report
         .source_scope_record()
@@ -363,7 +383,7 @@ fn uri_decoding_is_single_pass_and_preserves_literal_plus_and_escaped_fragment_c
             "selected inventory changed for {kind:?}",
         );
     }
-    // URI escaping preserves the three resource leaves and the full selected declaration set.
+    // Resource labels preserve the three resource leaves and the full selected declaration set.
     let expected_source_count = snapshot.profile_resource_count() + selected_source_count;
     assert_eq!(snapshot.profile_source_count(), expected_source_count);
     Ok(())

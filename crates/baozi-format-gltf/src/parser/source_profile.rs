@@ -135,18 +135,18 @@ impl<'scope> SelectedSourceProfile<'scope> {
         Ok(&self.entries.as_slice()[self.ordinal(ctx, id)?])
     }
 
-    /// Resource identities keep their existing prefix. The document reuses source zero.
+    /// The document reuses source zero. Later declarations follow the external source rows.
     pub(super) fn source_index(
         &self,
         ctx: &mut ParseContext<'_, '_>,
-        resource_count: usize,
+        resource_source_count: usize,
         id: SourceEntityId,
     ) -> Result<u32> {
         let ordinal = self.ordinal(ctx, id)?;
         if ordinal == 0 {
             return Ok(0);
         }
-        resource_count
+        resource_source_count
             .checked_add(ordinal)
             .and_then(|index| index.checked_sub(1))
             .and_then(|index| u32::try_from(index).ok())
@@ -156,11 +156,12 @@ impl<'scope> SelectedSourceProfile<'scope> {
     pub(super) fn declare_origin(
         &mut self,
         ctx: &mut ParseContext<'scope, '_>,
-        resource_count: usize,
+        resource_source_count: usize,
         owner: ProfileOwner,
         source: SourceEntityId,
     ) -> Result<()> {
-        let source = SourceIdentityLocalId::new(self.source_index(ctx, resource_count, source)?);
+        let source =
+            SourceIdentityLocalId::new(self.source_index(ctx, resource_source_count, source)?);
         ctx.push(&mut self.origins, SourceOriginAuthoring::new(owner, source))?;
         Ok(())
     }
@@ -225,18 +226,13 @@ pub(super) fn associate<'session>(
     prepared: &PreparedDocument<'_, '_>,
     model: &mut NormalizedGltf<'session, '_>,
 ) -> Result<()> {
-    let resource_count = model
-        .buffers
-        .external_resource_count()
-        .checked_add(model.external_images.values.len())
-        .and_then(|count| count.checked_add(1))
-        .ok_or_else(|| ctx.allocation_failure("gltf-profile-resource-count"))?;
+    let resource_source_count = model.resource_source_count(ctx)?;
     let profile = &mut model.sources;
     let root = document.tables();
     if let Some(index) = prepared.node_graph.selection_outcome.selected_scene_index() {
         profile.declare_origin(
             ctx,
-            resource_count,
+            resource_source_count,
             ProfileOwner::Scene,
             entity(SourceEntityKind::Scene, None, index),
         )?;
@@ -247,7 +243,7 @@ pub(super) fn associate<'session>(
         if let Some(id) = id {
             profile.declare_origin(
                 ctx,
-                resource_count,
+                resource_source_count,
                 ProfileOwner::Node(*id),
                 entity(SourceEntityKind::Node, None, index),
             )?;
@@ -259,7 +255,7 @@ pub(super) fn associate<'session>(
         if let Some(id) = id {
             profile.declare_origin(
                 ctx,
-                resource_count,
+                resource_source_count,
                 ProfileOwner::Camera(id.index()),
                 entity(SourceEntityKind::Camera, None, index),
             )?;
@@ -271,7 +267,7 @@ pub(super) fn associate<'session>(
         if let Some(id) = id {
             profile.declare_origin(
                 ctx,
-                resource_count,
+                resource_source_count,
                 ProfileOwner::Light(id.index()),
                 entity(SourceEntityKind::Light, None, index),
             )?;
@@ -282,7 +278,7 @@ pub(super) fn associate<'session>(
         let owner = ProfileOwner::MeshInstance(authoring_u32(ctx, index, "gltf-source-instance")?);
         profile.declare_origin(
             ctx,
-            resource_count,
+            resource_source_count,
             owner,
             entity(SourceEntityKind::Node, None, instance.source_node_index),
         )?;
@@ -293,7 +289,7 @@ pub(super) fn associate<'session>(
         if let Some(id) = id {
             profile.declare_origin(
                 ctx,
-                resource_count,
+                resource_source_count,
                 ProfileOwner::Image(id.index()),
                 entity(SourceEntityKind::Image, None, index),
             )?;
@@ -305,7 +301,7 @@ pub(super) fn associate<'session>(
         if let Some(id) = id {
             profile.declare_origin(
                 ctx,
-                resource_count,
+                resource_source_count,
                 ProfileOwner::Sampler(id.index()),
                 entity(SourceEntityKind::Sampler, None, index),
             )?;
@@ -317,7 +313,7 @@ pub(super) fn associate<'session>(
         if let Some(id) = id {
             profile.declare_origin(
                 ctx,
-                resource_count,
+                resource_source_count,
                 ProfileOwner::Texture(id.index()),
                 entity(SourceEntityKind::Texture, None, index),
             )?;
@@ -331,7 +327,7 @@ pub(super) fn associate<'session>(
         let source = entity(SourceEntityKind::Material, None, index);
         profile.declare_origin(
             ctx,
-            resource_count,
+            resource_source_count,
             ProfileOwner::Material(id.index()),
             source,
         )?;
@@ -347,7 +343,7 @@ pub(super) fn associate<'session>(
                 binding_index,
                 "gltf-source-binding",
             )?);
-            profile.declare_origin(ctx, resource_count, owner, source)?;
+            profile.declare_origin(ctx, resource_source_count, owner, source)?;
             binding_index += 1;
         }
     }
@@ -382,7 +378,7 @@ pub(super) fn associate<'session>(
             .ok_or_else(|| gltf_parse_error("glTF normalized mesh is missing"))?;
         let source = entity(SourceEntityKind::Mesh, None, source_index);
         let owner = ProfileOwner::LogicalMesh(authoring_u32(ctx, mesh_index, "gltf-source-mesh")?);
-        profile.declare_origin(ctx, resource_count, owner, source)?;
+        profile.declare_origin(ctx, resource_source_count, owner, source)?;
         mesh_index += 1;
         let width = {
             ctx.charge(ImportWorkClass::WorkUnits, 1)?;
@@ -398,7 +394,7 @@ pub(super) fn associate<'session>(
                 definition_index,
                 "gltf-source-morph-definition",
             )?);
-            profile.declare_origin(ctx, resource_count, owner, source)?;
+            profile.declare_origin(ctx, resource_source_count, owner, source)?;
             definition_index += 1;
         }
         if mesh.primitives.len() != normalized.primitives.len() {
@@ -412,7 +408,7 @@ pub(super) fn associate<'session>(
                 primitive_index,
                 "gltf-source-primitive",
             )?);
-            profile.declare_origin(ctx, resource_count, owner, source)?;
+            profile.declare_origin(ctx, resource_source_count, owner, source)?;
             primitive_index += 1;
             for (index, target) in primitive.targets.iter().flatten().enumerate() {
                 poll_parser_loop(ctx, index)?;
@@ -427,7 +423,7 @@ pub(super) fn associate<'session>(
                     )?);
                     profile.declare_origin(
                         ctx,
-                        resource_count,
+                        resource_source_count,
                         owner,
                         entity(SourceEntityKind::Accessor, None, accessor.value()),
                     )?;
@@ -444,7 +440,7 @@ pub(super) fn associate<'session>(
             let owner = ProfileOwner::Skin(authoring_u32(ctx, skin_index, "gltf-source-skin")?);
             profile.declare_origin(
                 ctx,
-                resource_count,
+                resource_source_count,
                 owner,
                 entity(SourceEntityKind::Skin, None, index),
             )?;
@@ -471,7 +467,7 @@ pub(super) fn associate<'session>(
             )?);
             profile.declare_origin(
                 ctx,
-                resource_count,
+                resource_source_count,
                 owner,
                 entity(SourceEntityKind::Animation, None, index),
             )?;
@@ -495,7 +491,7 @@ pub(super) fn associate<'session>(
                 )?);
                 profile.declare_origin(
                     ctx,
-                    resource_count,
+                    resource_source_count,
                     owner,
                     entity(
                         SourceEntityKind::AnimationChannel,

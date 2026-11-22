@@ -226,12 +226,13 @@ extension or forced selection, according to the common selection policy.
 - Typed source-scope selection evidence retains the requested mode and actual source scene or
   parentless projection, plus exact selected/omitted counts. Synthetic roots do not
   manufacture a declaration origin or an operation digest.
-- Selected external buffers and images are recorded in the canonical source profile after the
-  primary document, with formal Buffer/Image locators. Actual geometry, attributes,
-  skins and animation owners retain direct declaration origins. External buffer snapshots
-  are borrowed at their declared prefix instead of copied. The Scene digest therefore reflects
-  only consumed canonical meaning, while the resource observation report still hashes and measures
-  the complete acquired dependency, including any unconsumed tail bytes.
+- The canonical source profile starts with the document, followed by indexed Buffer and Image
+  locators in declaration order within each kind. Each selected external declaration keeps its
+  own indexed locator and its structural row in the document. Declarations backed by the same
+  acquired snapshot share a resource identity. Geometry, attributes, skins and animation owners
+  retain direct declaration origins. Accessor reads borrow the declared prefix of external buffer
+  snapshots. The resource observation report hashes and measures the complete acquired dependency,
+  including any unconsumed tail bytes.
 - The canonical profile conservatively classifies these dependency identities as session-opaque.
   Registered resolver stability remains authoritative in the resource observation report until the
   import/core boundary provides a sealed stable-evidence bridge; format code must not forge that
@@ -759,10 +760,11 @@ with the explicit restrictions listed below.
   and retain the source buffer/image index. Data URL grammar is defined by
   [RFC 2397](https://www.rfc-editor.org/rfc/rfc2397#section-3).
 
-The narrow regression cases are in `crates/baozi-format-gltf/tests/version_uri.rs`. Existing animation
-and source-profile semantics are outside this bounded version/URI change.
+Import supplies the primary resource and registers selected external buffers and images from their
+acquired snapshots. Suitable logical paths are kept verbatim as session-opaque labels. Import
+generates a session-local label for paths that cannot serve as labels, including paths over 512
+bytes and decoded filenames containing `#`. Literal `%` is kept when the path is admissible as a
+label. The resolver and resource observation report use the actual logical path.
 
-Canonical source resource labels reversibly escape literal `%`, `#`, and `?` in normalized
-filenames. This label is distinct from the dependency path and acquired-resource identity: a file named
-`base#.png` is opened under that exact filename, while its canonical logical label contains
-`base%23.png`. Label allocation remains admitted for the lifetime of its authoring owner.
+The URI and resource registration regressions are in `crates/baozi-format-gltf/tests/version_uri.rs`
+and `crates/baozi-format-gltf/tests/resource_closure.rs`.

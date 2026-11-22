@@ -96,9 +96,9 @@ impl GltfTestOptions {
     }
 }
 
-pub fn import_assets(
+pub fn import_assets<'a>(
     source: &str,
-    assets: impl IntoIterator<Item = (&'static str, Vec<u8>)>,
+    assets: impl IntoIterator<Item = (&'a str, Vec<u8>)>,
     options: GltfTestOptions,
 ) -> TestResult<(ImportReport, Vec<ImportDiagnostic>)> {
     let (result, diagnostics) = import_assets_result(source, assets, options)?;
@@ -106,17 +106,17 @@ pub fn import_assets(
     Ok((report, diagnostics))
 }
 
-pub fn import_assets_result(
+pub fn import_assets_result<'a>(
     source: &str,
-    assets: impl IntoIterator<Item = (&'static str, Vec<u8>)>,
+    assets: impl IntoIterator<Item = (&'a str, Vec<u8>)>,
     options: GltfTestOptions,
 ) -> TestResult<(ImportResult<ImportReport>, Vec<ImportDiagnostic>)> {
     import_assets_result_with_control(source, assets, options, ImportOperationControl::default())
 }
 
-pub fn import_assets_result_with_control(
+pub fn import_assets_result_with_control<'a>(
     source: &str,
-    assets: impl IntoIterator<Item = (&'static str, Vec<u8>)>,
+    assets: impl IntoIterator<Item = (&'a str, Vec<u8>)>,
     options: GltfTestOptions,
     control: ImportOperationControl,
 ) -> TestResult<(ImportResult<ImportReport>, Vec<ImportDiagnostic>)> {

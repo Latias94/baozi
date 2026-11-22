@@ -2,7 +2,7 @@
 
 use super::{
     Result, accessor::AttributeSource, authoring_u32, gltf_parse_error, model::*, morph,
-    poll_parser_loop, source_profile, to_u64, uri,
+    poll_parser_loop, source_profile, to_u64,
 };
 use crate::{FORMAT_ID, GltfFailure};
 use baozi_import::ImportWorkClass;
@@ -16,6 +16,7 @@ pub(super) fn submit<'session>(
     context: &mut ParseContext<'session, '_>,
     model: &NormalizedGltf<'session, '_>,
 ) -> Result<()> {
+    let resource_source_count = model.resource_source_count(context)?;
     let NormalizedGltf {
         sources: selected_sources,
         appearance: appearance_storage,
@@ -25,16 +26,11 @@ pub(super) fn submit<'session>(
         nodes,
         skins,
         instance_deformations,
-        buffers,
+        external_buffers,
         external_images,
         animations: animation_storage,
         morphs: morph_storage,
     } = model;
-    let origin_resource_count = buffers
-        .external_resource_count()
-        .checked_add(external_images.values.len())
-        .and_then(|count| count.checked_add(1))
-        .ok_or_else(|| context.allocation_failure("gltf-profile-resource-count"))?;
     // Each descriptor layer borrows stable outer storage from the preceding layer.
     // Submission borrows the complete descriptor layers for one synchronous call.
     let (
@@ -199,7 +195,7 @@ pub(super) fn submit<'session>(
                     authored = authored.with_source_origin(SourceIdentityLocalId::new(
                         selected_sources.source_index(
                             ctx,
-                            origin_resource_count,
+                            resource_source_count,
                             source_profile::entity(
                                 crate::source_map::SourceEntityKind::Accessor,
                                 None,
@@ -522,86 +518,31 @@ pub(super) fn submit<'session>(
         Presence::Present(nodes.roots.as_slice()),
         authored_nodes.as_slice(),
     );
-    let primary_identity = {
-        let ctx = &mut *context;
-        let argument_0 = ctx.source().as_str();
-        uri::profile_identity(ctx, argument_0)
-    }?;
-    let (resource_count, resources, locators) = {
-        let ctx = &mut *context;
-        let resource_count = buffers
-            .external_resource_count()
-            .checked_add(external_images.values.len())
-            .and_then(|count| count.checked_add(1))
-            .ok_or_else(|| ctx.allocation_failure("gltf-profile-resource-count"))?;
-        let mut resources = ctx.vec("gltf-complete-batch-resources");
-        let mut locators = ctx.vec("gltf-complete-batch-source-locators");
-        ctx.reserve(&mut resources, resource_count)?;
-        ctx.reserve(&mut locators, resource_count - 1)?;
-        resources.try_push_reserved(ObservedResourceAuthoring::session_opaque(
-            primary_identity.value(),
-            SessionOpaqueReason::CallerLabel,
-        ))?;
-        for (buffer_index, identity) in buffers.external_resources() {
-            resources.try_push_reserved(ObservedResourceAuthoring::session_opaque(
-                identity,
-                SessionOpaqueReason::UnregisteredResolver,
-            ))?;
-            locators.try_push_reserved(SourceObjectLocator::indexed(
-                SourceObjectKind::Buffer,
-                u64::try_from(buffer_index)
-                    .map_err(|_| ctx.allocation_failure("gltf-profile-buffer-locator"))?,
-            ))?;
-        }
-        for resource in external_images.values.as_slice() {
-            resources.try_push_reserved(
-                ObservedResourceAuthoring::session_opaque(
-                    resource.identity.value(),
-                    SessionOpaqueReason::UnregisteredResolver,
-                )
-                .with_snapshot_bytes(resource.snapshot.bytes()),
-            )?;
-            locators.try_push_reserved(SourceObjectLocator::indexed(
-                SourceObjectKind::Image,
-                u64::try_from(resource.image_index)
-                    .map_err(|_| ctx.allocation_failure("gltf-profile-image-locator"))?,
-            ))?;
-        }
-
-        (resource_count, resources, locators)
-    };
-
-    let format = {
-        let _ctx = &mut *context;
-        FormatId::new(FORMAT_ID)
-            .map_err(|_| gltf_parse_error("static glTF format identity is invalid"))
-    }?;
+    let format = FormatId::new(FORMAT_ID)
+        .map_err(|_| gltf_parse_error("static glTF format identity is invalid"))?;
+    let primary_resource = ResourceIdentityLocalId::new(0);
     let source_identities = {
         let ctx = &mut *context;
         let mut source_identities = ctx.vec("gltf-complete-batch-source-identities");
-        let source_count = resource_count
+        let source_count = resource_source_count
             .checked_add(selected_sources.entries().len() - 1)
             .ok_or_else(|| ctx.allocation_failure("gltf-profile-source-count"))?;
         ctx.reserve(&mut source_identities, source_count)?;
         let document_locator = &selected_sources
             .required(ctx, source_profile::DOCUMENT)?
             .locator;
-        for index in 0..resource_count {
+        let external_sources = external_buffers
+            .as_slice()
+            .iter()
+            .chain(external_images.values.as_slice())
+            .map(|source| (source.resource, &source.locator));
+        let resource_sources =
+            std::iter::once((primary_resource, document_locator)).chain(external_sources);
+        for (index, (resource, locator)) in resource_sources.enumerate() {
             poll_parser_loop(ctx, index)?;
             ctx.charge(ImportWorkClass::WorkUnits, 1)?;
-            let local = authoring_u32(ctx, index, "gltf-profile-source-identity")?;
-            let locator = if index == 0 {
-                document_locator
-            } else {
-                locators.as_slice().get(index - 1).ok_or_else(|| {
-                    gltf_parse_error("glTF profile source locator table is incomplete")
-                })?
-            };
-            source_identities.try_push_reserved(SourceIdentityAuthoring::new(
-                ResourceIdentityLocalId::new(local),
-                &format,
-                locator,
-            ))?;
+            source_identities
+                .try_push_reserved(SourceIdentityAuthoring::new(resource, &format, locator))?;
             #[cfg(test)]
             crate::control_tests::resource_source_completed(index + 1);
         }
@@ -609,7 +550,7 @@ pub(super) fn submit<'session>(
             poll_parser_loop(ctx, index)?;
             ctx.charge(ImportWorkClass::WorkUnits, 1)?;
             source_identities.try_push_reserved(SourceIdentityAuthoring::new(
-                ResourceIdentityLocalId::new(0),
+                primary_resource,
                 &format,
                 &source.locator,
             ))?;
@@ -635,7 +576,7 @@ pub(super) fn submit<'session>(
                 extras.source
             };
             // Exact payload bytes belong to their original source declaration.
-            let source = selected_sources.source_index(ctx, resource_count, source_id)?;
+            let source = selected_sources.source_index(ctx, resource_source_count, source_id)?;
             {
                 let value = MetadataAuthoringEntry::for_source(
                     SourceIdentityLocalId::new(source),
@@ -700,7 +641,7 @@ pub(super) fn submit<'session>(
     };
 
     let profile = ProfileAuthoringBatch::new(
-        resources.as_slice(),
+        &[],
         source_identities.as_slice(),
         MetadataAuthoringBatch::new(metadata.as_slice()),
     )

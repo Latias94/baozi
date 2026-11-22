@@ -4,9 +4,9 @@
 //! Every collection uses the import session's admitted storage. Numerical cursors retain
 //! immutable byte views and copied interpretation, with no borrow of the typed document.
 
-use super::{accessor, animation, lights, morph, source_profile, uri};
+use super::{Result, accessor, animation, lights, morph, source_profile, to_u64};
 use baozi_import::authoring::*;
-use baozi_import::{DependencySnapshot, MeteredString, MeteredVec};
+use baozi_import::{DependencySnapshot, ImportWorkClass, MeteredString, MeteredVec, ParseContext};
 
 #[allow(
     clippy::large_enum_variant,
@@ -16,7 +16,6 @@ pub(super) enum BufferData<'scope> {
     Primary(&'scope [u8]),
     Decoded(MeteredVec<'scope, u8>),
     External {
-        identity: uri::ProfileIdentity<'scope>,
         snapshot: DependencySnapshot<'scope>,
         declared_length: usize,
     },
@@ -30,35 +29,8 @@ impl BufferData<'_> {
             Self::External {
                 snapshot,
                 declared_length,
-                ..
             } => &snapshot.bytes()[..*declared_length],
         }
-    }
-
-    pub(super) fn external_identity(&self) -> Option<&ResourceIdentity> {
-        match self {
-            Self::Primary(_) | Self::Decoded(_) => None,
-            Self::External { identity, .. } => Some(identity.value()),
-        }
-    }
-}
-
-pub(super) struct BufferSet<'scope> {
-    pub(super) values: MeteredVec<'scope, Option<BufferData<'scope>>>,
-}
-
-impl BufferSet<'_> {
-    pub(super) fn as_slice(&self) -> &[Option<BufferData<'_>>] {
-        self.values.as_slice()
-    }
-
-    pub(super) fn external_resource_count(&self) -> usize {
-        self.values
-            .as_slice()
-            .iter()
-            .filter_map(Option::as_ref)
-            .filter(|buffer| buffer.external_identity().is_some())
-            .count()
     }
 }
 
@@ -71,69 +43,64 @@ pub(super) struct NormalizedGltf<'scope, 'bytes> {
     pub(super) nodes: NodeStorage<'scope>,
     pub(super) skins: SkinStorage<'scope>,
     pub(super) instance_deformations: MeteredVec<'scope, InstanceDeformationStorage<'scope>>,
-    pub(super) buffers: BufferResources<'scope, 'bytes>,
+    pub(super) external_buffers: MeteredVec<'scope, ExternalResourceSource>,
     pub(super) external_images: ExternalImageResources<'scope>,
     pub(super) animations: animation::AnimationStorage<'scope>,
     pub(super) morphs: morph::MorphStorage<'scope>,
 }
 
-pub(super) struct BufferResource<'bytes> {
-    pub(super) source_index: usize,
-    pub(super) identity: &'bytes ResourceIdentity,
-}
-
-pub(super) struct BufferResources<'scope, 'bytes> {
-    pub(super) values: MeteredVec<'scope, BufferResource<'bytes>>,
-}
-
-impl BufferResources<'_, '_> {
-    pub(super) fn external_resource_count(&self) -> usize {
-        self.values.len()
-    }
-
-    pub(super) fn external_resources(&self) -> impl Iterator<Item = (usize, &ResourceIdentity)> {
-        self.values
-            .as_slice()
-            .iter()
-            .rev()
-            .map(|resource| (resource.source_index, resource.identity))
+impl NormalizedGltf<'_, '_> {
+    /// The document and each indexed external declaration precede the remaining structural rows.
+    pub(super) fn resource_source_count(&self, ctx: &ParseContext<'_, '_>) -> Result<usize> {
+        self.external_buffers
+            .len()
+            .checked_add(self.external_images.values.len())
+            .and_then(|count| count.checked_add(1))
+            .ok_or_else(|| ctx.allocation_failure("gltf-profile-source-count").into())
     }
 }
 
-pub(super) struct ExternalImageResource<'scope> {
-    pub(super) image_index: usize,
-    pub(super) identity: uri::ProfileIdentity<'scope>,
-    pub(super) snapshot: DependencySnapshot<'scope>,
+pub(super) struct ExternalResourceSource {
+    pub(super) resource: ResourceIdentityLocalId,
+    pub(super) locator: SourceObjectLocator,
+}
+
+impl ExternalResourceSource {
+    pub(super) fn indexed(
+        resource: ResourceIdentityLocalId,
+        kind: SourceObjectKind,
+        source_index: usize,
+    ) -> Self {
+        Self {
+            resource,
+            locator: SourceObjectLocator::indexed(kind, to_u64(source_index)),
+        }
+    }
 }
 
 pub(super) struct ExternalImageResources<'scope> {
-    pub(super) values: MeteredVec<'scope, ExternalImageResource<'scope>>,
-    pub(super) resource_offset: u32,
+    pub(super) values: MeteredVec<'scope, ExternalResourceSource>,
 }
 
 impl ExternalImageResources<'_> {
     pub(super) fn get(
         &self,
-        ctx: &mut baozi_import::ParseContext<'_, '_>,
+        ctx: &mut ParseContext<'_, '_>,
         image_index: usize,
-    ) -> super::Result<Option<(u32, &DependencySnapshot<'_>)>> {
+    ) -> Result<Option<ResourceIdentityLocalId>> {
         let values = self.values.as_slice();
         // Collection follows source image order, including gaps for unselected/embedded images.
         // Prepay the binary-search comparison bound; one search takes at most usize::BITS + 1.
         let comparisons = u64::from(usize::BITS - values.len().leading_zeros()) + 1;
 
-        let found = {
-            ctx.charge_batch([(baozi_import::ImportWorkClass::WorkUnits, comparisons)])?;
-            values.binary_search_by_key(&image_index, |resource| resource.image_index)
-        };
-        let Ok(index) = found else {
-            return Ok(None);
-        };
-        let resource = &values[index];
-        Ok(u32::try_from(index)
-            .ok()
-            .and_then(|index| index.checked_add(self.resource_offset))
-            .map(|index| (index, &resource.snapshot)))
+        ctx.charge_batch([(ImportWorkClass::WorkUnits, comparisons)])?;
+        let found = values.binary_search_by_key(&to_u64(image_index), |source| {
+            let SourceObjectLocator::Indexed { index, .. } = &source.locator else {
+                unreachable!("external resource source locators are indexed");
+            };
+            *index
+        });
+        Ok(found.ok().map(|index| values[index].resource))
     }
 }
 
