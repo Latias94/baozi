@@ -25,6 +25,8 @@ Points and line modes remain available to the application extractor.
   choose Preserve or an explicit edit for that task. Empty surfaces need no missing-field rule.
 - `Preserve` retains source shading fields and absence, without generating normals. It remains
   suitable for an unlit-only or position-only task; lowering and conversion still run.
+- `Render` completes missing glTF normals only on lit surfaces, including the implicit default
+  material. It uses the same `AssetIo`, import work limit and postprocess budgets as the other intents.
 - `GeometryEdit { normals, tangents }` explicitly selects the existing Flat or area-weighted
   Smooth algorithm, Preserve/Replace treatment of authored normals and the existing tangent
   policy. Smooth is a geometry-processing choice, not glTF's implicit-normal rule.
@@ -39,10 +41,9 @@ Generated normals use `NormalOrientation::SceneFrontFace`, with `Options::source
 when needed. The default full-field completion may also generate Flat fields for static Unlit
 triangles; Unlit material behavior and all retained lighting fallback resources remain unchanged.
 
-`process_file_for_render` uses `TargetSpace::STANDARD`. For glTF and GLB it requests Flat
-completion only for lit surfaces that lack normals, including surfaces with an implicit default
-material. Unlit surfaces retain their authored field presence. The same application extractor
-reads triangle strips and fans that need no geometry edit in this target space.
+`process_file_for_render` selects `Render` and `TargetSpace::STANDARD`. For other sources or
+limits, set `Options::normal_intent` to `Render` and call `process` or `process_file`. The extractor
+reads any triangle strips and fans that need no geometry edit.
 
 SourceFormat rejects implicit Flat completion when the primitive has authored tangents,
 declared morph targets (even at zero weights), or a mesh used by a bound-skin instance.

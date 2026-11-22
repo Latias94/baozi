@@ -20,6 +20,9 @@ pub enum NormalIntent {
     /// Other formats need an explicit edit when a nonempty surface has no normal field.
     #[default]
     SourceFormat,
+    /// Complete missing glTF normals on lit surfaces, including the default material.
+    /// Unlit glTF surfaces keep their authored fields and absence.
+    Render,
     /// Explicit geometry editing, using the existing algorithm and dependency contracts.
     GeometryEdit {
         normals: NormalOptions,
@@ -119,11 +122,6 @@ impl Error for NormalPolicyFailure {
     }
 }
 
-pub(super) enum PreparationIntent {
-    WholeScene(NormalIntent),
-    Render,
-}
-
 pub(super) struct PreparationPlan {
     pub normals: Option<NormalOptions>,
     pub tangents: TangentPolicy,
@@ -133,19 +131,16 @@ pub(super) struct PreparationPlan {
 
 pub(super) fn plan(
     report: &ImportReport,
-    intent: PreparationIntent,
+    intent: NormalIntent,
 ) -> Result<PreparationPlan, NormalPolicyCause> {
     // FormatId is a bounded inline value; this compares the selected registered identity,
     // not a source path, filename extension, display name or attribute-presence heuristic.
     let gltf = report.format().id()
         == &FormatId::new("org.baozi.gltf").expect("registered glTF identifier is valid");
-    let (intent, targets) = match intent {
-        PreparationIntent::WholeScene(intent) => (intent, None),
-        PreparationIntent::Render => (NormalIntent::SourceFormat, gltf.then(Vec::new)),
-    };
+    let targets = (intent == NormalIntent::Render && gltf).then(Vec::new);
     let (normals, tangents) = match intent {
         NormalIntent::Preserve => (None, TangentPolicy::Preserve),
-        NormalIntent::SourceFormat => (
+        NormalIntent::SourceFormat | NormalIntent::Render => (
             gltf.then_some(NormalOptions {
                 mode: NormalMode::Flat,
                 existing: ExistingNormals::Preserve,
@@ -159,7 +154,7 @@ pub(super) fn plan(
         tangents,
         targets,
     };
-    if intent != NormalIntent::SourceFormat {
+    if !matches!(intent, NormalIntent::SourceFormat | NormalIntent::Render) {
         return Ok(preparation);
     }
     let scene = report.scene();
@@ -296,10 +291,7 @@ mod tests {
             "empty.payload",
             br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{}]}"#,
         )?;
-        let plan = plan(
-            &report,
-            PreparationIntent::WholeScene(NormalIntent::SourceFormat),
-        )?;
+        let plan = plan(&report, NormalIntent::SourceFormat)?;
         assert_eq!(
             plan.normals,
             Some(NormalOptions {

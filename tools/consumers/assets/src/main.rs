@@ -67,7 +67,7 @@ fn run() -> Result<()> {
         return compare(&args);
     }
     let mut args = std::env::args_os().skip(1);
-    let root = args.next().map(PathBuf::from).ok_or("usage: baozi-asset-consumer ROOT RELATIVE_ASSET [--normal-intent preserve|source-format|flat|smooth] [--assume-standard-space] [--max-work-units N] [--postprocess-actions N] [--postprocess-bytes N]")?;
+    let root = args.next().map(PathBuf::from).ok_or("usage: baozi-asset-consumer ROOT RELATIVE_ASSET [--normal-intent preserve|source-format|render|flat|smooth] [--assume-standard-space] [--max-work-units N] [--postprocess-actions N] [--postprocess-bytes N]")?;
     let source = args
         .next()
         .ok_or("missing relative asset path")?
@@ -82,6 +82,7 @@ fn run() -> Result<()> {
                 options.normal_intent = match value.to_str() {
                     Some("preserve") => NormalIntent::Preserve,
                     Some("source-format") => NormalIntent::SourceFormat,
+                    Some("render") => NormalIntent::Render,
                     Some("flat") | Some("smooth") => NormalIntent::GeometryEdit {
                         normals: NormalOptions {
                             mode: if value == "flat" {

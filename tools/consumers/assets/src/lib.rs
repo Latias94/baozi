@@ -26,7 +26,7 @@ use baozi::{
     },
 };
 use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
-use normal_policy::{PreparationIntent, PreparationPlan};
+use normal_policy::PreparationPlan;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -89,33 +89,19 @@ pub fn process_file(root: &Path, relative: &str, options: Options) -> Result<Out
 
 /// Load a file in [`TargetSpace::STANDARD`], completing missing glTF normals on lit surfaces.
 pub fn process_file_for_render(root: &Path, relative: &str) -> Result<Output> {
-    let io = FileSystemAssetIo::from_capability(NativeDirectoryCapability::open_ambient(root)?);
-    process_with_intent(
-        &io,
-        AssetPath::new(relative)?,
+    process_file(
+        root,
+        relative,
         Options {
             target: TargetSpace::STANDARD,
+            normal_intent: NormalIntent::Render,
             ..Options::default()
         },
-        PreparationIntent::Render,
     )
 }
 
+/// Load from the caller's source and apply its requested preparation and space policy.
 pub fn process(io: &dyn AssetIo, source: AssetPath, options: Options) -> Result<Output> {
-    process_with_intent(
-        io,
-        source,
-        options,
-        PreparationIntent::WholeScene(options.normal_intent),
-    )
-}
-
-fn process_with_intent(
-    io: &dyn AssetIo,
-    source: AssetPath,
-    options: Options,
-    intent: PreparationIntent,
-) -> Result<Output> {
     let importer = Importer::new()?;
     let mut limits = ResourceLimitsOverlay::default();
     limits.max_work_units = Some(options.max_work_units);
@@ -140,7 +126,7 @@ fn process_with_intent(
         normals,
         tangents,
         targets,
-    } = match normal_policy::plan(&report, intent) {
+    } = match normal_policy::plan(&report, options.normal_intent) {
         Ok(plan) => plan,
         Err(cause) => return Err(Box::new(NormalPolicyFailure::new(report, cause))),
     };
@@ -157,8 +143,7 @@ fn process_with_intent(
         ..TrianglePreparationOptions::default()
     };
     let control = PostProcessControl::default();
-    // Conversion from glTF to STANDARD keeps winding. ApplicationAsset expands the remaining
-    // triangle strips and fans during extraction.
+    // ApplicationAsset expands any strips and fans that need no normal edit.
     let preparation_report = match targets {
         Some(targets) if targets.is_empty() => None,
         Some(targets) => Some(prepare_triangles(

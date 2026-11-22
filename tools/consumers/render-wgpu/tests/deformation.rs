@@ -12,9 +12,9 @@ use baozi::{
 };
 use baozi_asset_consumer::{
     ApplicationAsset, EvaluationError, EvaluationLimits, EvaluationRequest, FrameFailure,
-    FramePolicy, Influences, Instance, Node, NormalPolicyCause, NormalPolicyFailure, Options,
-    Output, Result, SampleTime, Skin, TangentBasis, TangentConventions, TangentEncoding, evaluate,
-    process, process_file, process_file_for_render,
+    FramePolicy, Influences, Instance, Node, NormalIntent, NormalPolicyCause, NormalPolicyFailure,
+    Options, Output, Result, SampleTime, Skin, TangentBasis, TangentConventions, TangentEncoding,
+    evaluate, process, process_file, process_file_for_render,
 };
 use baozi_render_wgpu::{
     Control, Error,
@@ -423,9 +423,40 @@ fn load_missing_normal_morph_fixture(unlit: bool) -> Result<Output> {
     let root = std::env::temp_dir().join(format!("baozi-render-morph-{pid}-{nonce}-{unlit}"));
     fs::create_dir(&root)?;
     let fixture = MorphFixtureDirectory(root);
-    fs::write(fixture.0.join("scene.gltf"), serde_json::to_vec(&document)?)?;
-    fs::write(fixture.0.join("mesh.bin"), bytes)?;
-    process_file_for_render(&fixture.0, "scene.gltf")
+    let json = serde_json::to_vec(&document)?;
+    fs::write(fixture.0.join("scene.gltf"), &json)?;
+    fs::write(fixture.0.join("mesh.bin"), &bytes)?;
+    let file = process_file_for_render(&fixture.0, "scene.gltf")?;
+
+    let io = MemoryAssetIo::new();
+    let path = AssetPath::new("virtual/scene.gltf")?;
+    io.try_insert(path.clone(), Arc::from(json))?;
+    io.try_insert(AssetPath::new("virtual/mesh.bin")?, Arc::from(bytes))?;
+    let options = Options {
+        target: TargetSpace::STANDARD,
+        normal_intent: NormalIntent::Render,
+        ..Options::default()
+    };
+    let loaded = process(&io, path.clone(), options)?;
+    assert_eq!(
+        loaded.metrics.selected_geometry_reconstructions,
+        file.metrics.selected_geometry_reconstructions
+    );
+    assert_eq!(loaded.asset.draws().len(), file.asset.draws().len());
+    for (memory, file) in loaded.asset.draws().iter().zip(file.asset.draws()) {
+        assert_eq!(memory.indices, file.indices);
+        assert_eq!(memory.vertices.len(), file.vertices.len());
+        for (memory, file) in memory.vertices.iter().zip(&file.vertices) {
+            assert_eq!(memory.position, file.position);
+            assert_eq!(memory.normal, file.normal);
+        }
+    }
+    let resources = loaded.import_evidence.resources();
+    assert_eq!(resources.primary().identity().value(), &path);
+    assert_eq!(resources.acquired().len(), 2);
+    let sidecar = resources.acquired().next_back().unwrap();
+    assert_eq!(sidecar.identity().value().as_str(), "virtual/mesh.bin");
+    Ok(loaded)
 }
 
 #[test]
