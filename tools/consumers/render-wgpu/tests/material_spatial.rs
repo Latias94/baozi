@@ -138,20 +138,34 @@ fn textured_mask_reuses_distinct_intervals_at_a_shared_first_corner() {
 
 #[test]
 fn mask_reuses_coverage_equivalent_first_corners() {
-    for (channels, alphas, bounds) in [
+    for (cutoff, channels, alphas, bounds) in [
         (
+            0.5,
             TextureChannelSwizzle::RGB,
             [0.75, 0.875, 0.8125, 1.0],
             [0.75; 2],
         ),
         (
+            0.5,
             TextureChannelSwizzle::RGBA,
             [0.75, 0.0, 0.5, -0.0],
             [0.0, 0.75],
         ),
+        (
+            0.0,
+            TextureChannelSwizzle::RGBA,
+            [0.5, 1.0, 0.75, 0.0],
+            [1.0; 2],
+        ),
+        (
+            1.0_f64.next_up(),
+            TextureChannelSwizzle::RGBA,
+            [0.5, 1.0, 0.75, 0.0],
+            [1.0; 2],
+        ),
     ] {
         let mut asset = common::asset(4);
-        asset.materials[0].alpha_mode = AlphaMode::mask(0.5).unwrap();
+        asset.materials[0].alpha_mode = AlphaMode::mask(cutoff).unwrap();
         let texture = common::image(&mut asset, &[255, 255, 255, 0], 1, 1);
         asset.materials[0].bindings.push(common::binding(
             TextureRole::BaseColor,
@@ -178,6 +192,7 @@ fn mask_reuses_coverage_equivalent_first_corners() {
             &[],
             DeviceLimits {
                 max_output_vertices: 4,
+                max_chunks: 1,
                 ..Default::default()
             },
             Control::default(),

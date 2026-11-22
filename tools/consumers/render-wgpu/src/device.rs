@@ -268,9 +268,10 @@ impl MaskVertices {
         planning: &mut Planning<'_>,
     ) -> Result<Self> {
         let mut layout = Self::default();
-        if material.alpha_mode.mask_cutoff().is_none()
-            || source.vertices.first().is_none_or(|v| v.color.is_none())
-        {
+        let Some(cutoff) = material.variable_mask_cutoff() else {
+            return Ok(layout);
+        };
+        if source.vertices.first().is_none_or(|v| v.color.is_none()) {
             return Ok(layout);
         }
         planning.reserve(&mut layout.vertices, source.vertices.len())?;
@@ -281,7 +282,7 @@ impl MaskVertices {
                 alpha: [u32::MAX; 2],
             });
         }
-        let cutoff = material.unit_texture_mask_cutoff();
+        let cutoff = material.has_unit_texture_alpha().then_some(cutoff);
         let max_corners = (source.indices.len() / 3) as u64;
         for (triangle, corners) in source.indices.chunks_exact(3).enumerate() {
             planning.charge(3)?;

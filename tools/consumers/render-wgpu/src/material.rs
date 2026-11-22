@@ -54,18 +54,19 @@ pub struct CompiledMaterial {
 }
 
 impl CompiledMaterial {
-    pub(crate) fn unit_texture_mask_cutoff(&self) -> Option<f32> {
-        if self.alpha_mode.mask_cutoff().is_none()
-            || self.slots[BASE]
-                .is_some_and(|slot| slot.channels[3] != channel_code(TextureChannel::One))
-        {
-            return None;
-        }
-        Some(f32::from_le_bytes(
+    pub(crate) fn variable_mask_cutoff(&self) -> Option<f32> {
+        self.alpha_mode.mask_cutoff()?;
+        let cutoff = f32::from_le_bytes(
             self.bytes[MASK_CUTOFF_OFFSET..MASK_CUTOFF_OFFSET + 4]
                 .try_into()
                 .expect("fixed mask cutoff field"),
-        ))
+        );
+        // Fragment coverage is compared in the unit interval. Both extremes are constant.
+        (cutoff > 0.0 && cutoff <= 1.0).then_some(cutoff)
+    }
+
+    pub(crate) fn has_unit_texture_alpha(&self) -> bool {
+        self.slots[BASE].is_none_or(|slot| slot.channels[3] == channel_code(TextureChannel::One))
     }
 
     pub fn compile(asset: &ApplicationAsset, source: Option<usize>) -> Result<Self> {

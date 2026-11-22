@@ -178,7 +178,8 @@ not clamp output RGB to one.
 Opaque/Mask precede Blend. The mask compiler uses the retained F64 base alpha and
 cutoff to find the least F32 vertex and texture alpha product that covers the cutoff.
 Cutoff zero covers all fragments, and cutoffs above the base factor cover none.
-For MASK draws, byte offsets 12 and 28 in the 64-byte vertex carry the triangle's
+Device planning keeps the original vertex sharing for both constant-coverage cases.
+For other MASK draws, byte offsets 12 and 28 in the 64-byte vertex carry the triangle's
 F32 alpha bounds at its first corner. The shader bounds perspective interpolation
 before multiplying by sampled base-texture alpha. Where texture alpha is implicitly
 one, an interval wholly on one side of the cutoff uses the first alpha for both
