@@ -637,7 +637,6 @@ impl ApplicationAsset {
         let nodes = dense_indices(scene.nodes().map(|n| n.id()))?;
         let camera_indices = dense_indices(scene.cameras().map(|c| c.id()))?;
         let light_indices = dense_indices(scene.lights().map(|l| l.id()))?;
-        let meshes = dense_indices(scene.meshes().map(|m| m.id()))?;
         let skins = dense_indices(scene.skins().map(|s| s.id()))?;
         let instances = dense_indices(scene.mesh_instances().map(|i| i.id()))?;
         let material_indices = dense_indices(scene.materials().map(|m| m.id()))?;
@@ -720,8 +719,8 @@ impl ApplicationAsset {
         mesh_draw_ranges.try_reserve_exact(scene.mesh_count())?;
         let mut mesh_morph_weights = Vec::new();
         mesh_morph_weights.try_reserve_exact(scene.mesh_count())?;
-        for (mesh_index, mesh) in scene.meshes().enumerate() {
-            let first_draw = draws.len();
+        for mesh in scene.meshes() {
+            let mesh_index = mesh.index_in_scene();
             for (primitive_index, primitive) in mesh.primitives().enumerate() {
                 let tuples = list_vertices(primitive)?;
                 let material = primitive
@@ -878,7 +877,7 @@ impl ApplicationAsset {
                     morphs,
                 });
             }
-            mesh_draw_ranges.push(first_draw..draws.len());
+            mesh_draw_ranges.push(mesh.primitive_range_in_scene());
             mesh_morph_weights.push(copy_slice(mesh.default_morph_weights())?);
         }
         let mut copied_nodes = Vec::new();
@@ -909,7 +908,7 @@ impl ApplicationAsset {
         for instance in scene.mesh_instances() {
             copied_instances.push(Instance {
                 node: nodes[&instance.node().id()],
-                mesh: meshes[&instance.mesh().id()],
+                mesh: instance.mesh().index_in_scene(),
                 skin: instance.skin().map(|skin| skins[&skin.id()]),
                 morph_weights: instance.morph_weights().map(copy_slice).transpose()?,
             });

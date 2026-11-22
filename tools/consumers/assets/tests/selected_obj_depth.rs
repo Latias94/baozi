@@ -187,6 +187,10 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
         assert_eq!(source.mesh_instance_count(), 2);
         assert_eq!(source.primitive_count(), 4);
         let meshes = source.meshes().collect::<Vec<_>>();
+        assert_eq!(meshes[0].index_in_scene(), 0);
+        assert_eq!(meshes[1].index_in_scene(), 1);
+        assert_eq!(meshes[0].primitive_range_in_scene(), 0..3);
+        assert_eq!(meshes[1].primitive_range_in_scene(), 3..4);
         assert_eq!(
             meshes.iter().map(|mesh| mesh.name()).collect::<Vec<_>>(),
             [Some("selected"), Some("sibling")]
@@ -353,6 +357,8 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
             TRIANGLE_UVS.map(|row| row.map(f32::to_bits))
         );
         let final_meshes = scene.meshes().collect::<Vec<_>>();
+        assert_eq!(final_meshes[0].primitive_range_in_scene(), 0..3);
+        assert_eq!(final_meshes[1].primitive_range_in_scene(), 3..4);
         let final_selected = final_meshes[0].primitives().collect::<Vec<_>>();
         assert_eq!(final_selected.len(), 3);
         assert_eq!(
@@ -426,6 +432,8 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
     assert_eq!(asset.mesh_count(), 2);
     assert_eq!(asset.draws().len(), 4);
     assert_eq!(asset.instances.len(), 2);
+    assert_eq!(asset.instances[0].mesh, 0);
+    assert_eq!(asset.instances[1].mesh, 1);
     assert_eq!(
         asset
             .draws()

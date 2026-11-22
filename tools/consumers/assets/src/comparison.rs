@@ -1,6 +1,6 @@
 //! Fixed geometry-only comparison endpoints; the full asset workflow is independent.
 
-use std::{collections::HashMap, fmt, path::Path, time::Instant};
+use std::{fmt, path::Path, time::Instant};
 
 use baozi::{
     AssetPath, AttributeData, AttributeDomain, AttributeElement, AttributeRef,
@@ -564,15 +564,7 @@ fn copy_dense_stream<T: Copy, const N: usize>(
 fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
     let mut draws = Vec::new();
     draws.try_reserve_exact(scene.primitive_count())?;
-    // A single mesh needs no identity lookup; multiple meshes retain their opaque public IDs.
-    let mut first_draw = (scene.mesh_count() > 1).then(HashMap::new);
-    if let Some(first_draw) = &mut first_draw {
-        first_draw.try_reserve(scene.mesh_count())?;
-    }
     for mesh in scene.meshes() {
-        if let Some(first_draw) = &mut first_draw {
-            first_draw.insert(mesh.id(), draws.len()..draws.len() + mesh.primitive_count());
-        }
         for primitive in mesh.primitives() {
             let reader = DrawReader::new(primitive, fields)?;
             let count = reader.count;
@@ -618,21 +610,16 @@ fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
         }
     }
     let mut placements = Vec::new();
-    let placement_count = if let Some(first_draw) = &first_draw {
-        scene
-            .mesh_instances()
-            .map(|instance| first_draw[&instance.mesh().id()].len())
-            .sum()
-    } else {
-        draws.len() * scene.mesh_instance_count()
-    };
+    let placement_count = scene
+        .mesh_instances()
+        .try_fold(0_usize, |count, instance| {
+            count
+                .checked_add(instance.mesh().primitive_count())
+                .ok_or("too many detached placements")
+        })?;
     placements.try_reserve_exact(placement_count)?;
     scene.visit_base_pose_placements(PLACEMENT_LIMITS, None, |instance, world| {
-        let range = first_draw.as_ref().map_or_else(
-            || 0..draws.len(),
-            |first_draw| first_draw[&instance.mesh().id()].clone(),
-        );
-        for draw in range {
+        for draw in instance.mesh().primitive_range_in_scene() {
             placements.push(Placement { draw, world });
         }
     })?;

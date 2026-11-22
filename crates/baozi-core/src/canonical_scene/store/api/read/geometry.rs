@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::num::NonZeroU32;
+use std::ops::Range;
 
 use super::super::super::typed_storage::{
     GeometryStorage, StoredAttribute, StoredAttributePayload, StoredAttributeSemantic,
@@ -394,6 +395,10 @@ impl<'s> LogicalMeshRef<'s> {
     pub fn id(self) -> LogicalMeshId {
         LogicalMeshId::new(self.scene.generation(), self.index as u32)
     }
+    /// Zero-based index in this scene's mesh order.
+    pub const fn index_in_scene(self) -> usize {
+        self.index
+    }
     pub fn name(self) -> Option<&'s str> {
         self.read().name.map(|name| {
             name.get(tables(self.scene).names())
@@ -403,16 +408,22 @@ impl<'s> LogicalMeshRef<'s> {
     pub fn primitive_count(self) -> usize {
         self.read().primitives.len()
     }
+    /// Range in the order obtained by visiting this scene's meshes and their primitives.
+    pub fn primitive_range_in_scene(self) -> Range<usize> {
+        let range = self.read().primitives;
+        range.start()..range.start() + range.len()
+    }
     pub fn primitives(
         self,
     ) -> impl ExactSizeIterator<Item = PrimitiveRef<'s>> + DoubleEndedIterator + Clone + 's {
-        let mesh = self.read();
-        (0..mesh.primitives.len()).map(move |local| PrimitiveRef {
-            scene: self.scene,
-            mesh: self.index,
-            row: mesh.primitives.start() + local,
-            local,
-        })
+        self.primitive_range_in_scene()
+            .enumerate()
+            .map(move |(local, row)| PrimitiveRef {
+                scene: self.scene,
+                mesh: self.index,
+                row,
+                local,
+            })
     }
     pub fn primitive(self, id: PrimitiveId) -> Result<PrimitiveRef<'s>, SceneLookupError> {
         let mesh = self.read();
