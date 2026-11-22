@@ -256,3 +256,52 @@ fn binary_facet_budget_is_exact_and_denies_the_batch_before_growth() {
         })))
     );
 }
+
+#[test]
+fn binary_columns_fit_their_fixed_output_capacity() {
+    const FACETS: usize = 4_097;
+    const SOURCE: &str = "fixed-columns.stl";
+    let mut facets = vec![BinaryFacet::unit_triangle(); FACETS];
+    facets[FACETS - 1].vertices[0][0] = -0.0;
+    let bytes = binary_stl(b"binary", &facets);
+    let mut limits = ResourceLimits::default();
+    limits.max_canonical_payload_bytes = 200 * 1024;
+    let report = import_bytes_with_limits(SOURCE, &bytes, limits.clone())
+        .expect("the owned columns and their small Scene tables fit within 200 KiB");
+    let primitive = report
+        .scene()
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap();
+    let AttributeData::DenseF32 { lanes: 3, values } = primitive.positions().unwrap().data() else {
+        panic!("expected F32 positions");
+    };
+    assert_eq!(values.len(), FACETS * 9);
+    assert_eq!(values[(FACETS - 1) * 9].to_bits(), (-0.0_f32).to_bits());
+    assert_eq!(
+        primitive.normals(AttributeDomain::Face).unwrap().len(),
+        FACETS
+    );
+    assert!(primitive.indices().is_none());
+
+    let limit = (FACETS * 9 * size_of::<f32>()) as u64 - 1;
+    limits.max_canonical_payload_bytes = limit;
+    let failure = import_bytes_with_limits(SOURCE, &bytes, limits)
+        .expect_err("a limit below the position column size must still reject");
+    assert!(
+        matches!(
+            failure.cause(),
+            ImportCause::Scope(abort) if matches!(abort.cause(),
+                baozi_import::ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
+                    class: baozi_operation::CounterClass::Live,
+                    dimension: ImportDimension::CanonicalOutputBytes,
+                    value,
+                    limit: applied_limit,
+                }) if *value > limit && *applied_limit == limit)
+        ),
+        "{failure:?}"
+    );
+}

@@ -68,12 +68,8 @@ impl<C: TypedStorageBuildControl + ?Sized> TypedStorageBuildControl for &mut C {
 pub(in crate::canonical_scene::store) fn capacity<T>(
     count: u64,
 ) -> Result<CapacityPlan, StorePlanError> {
-    CapacityPlan::for_type::<T>(
-        0,
-        0,
-        usize::try_from(count).map_err(|_| StorePlanError::SizeOverflow)?,
-    )
-    .map_err(StorePlanError::Capacity)
+    let count = usize::try_from(count).map_err(|_| StorePlanError::SizeOverflow)?;
+    CapacityPlan::for_exact_type::<T>(count).map_err(StorePlanError::Capacity)
 }
 
 pub(in crate::canonical_scene::store) fn allocate<T, E>(
