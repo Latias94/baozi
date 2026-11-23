@@ -58,6 +58,48 @@ fn assert_material_opacity(report: &ImportReport, opacity: f32, alpha_mode: Alph
 }
 
 #[test]
+fn mtl_rgb_shorthand_matches_explicit_factors() -> TestResult<()> {
+    let shorthand = import_opacity_material("Kd 0.25\nKa 0.125 0.5\nKs 0.75")?;
+    let explicit =
+        import_opacity_material("Kd 0.25 0.25 0.25\nKa 0.125 0.5 0.125\nKs 0.75 0.75 0.75")?;
+    for report in [&shorthand, &explicit] {
+        assert!(report.diagnostics().is_empty());
+        let material = report.scene().materials().next().unwrap();
+        let legacy = material.factors().legacy().unwrap();
+        assert_eq!(legacy.diffuse(), baozi_core::Vec3::new(0.25, 0.25, 0.25));
+        assert_eq!(legacy.ambient(), baozi_core::Vec3::new(0.125, 0.5, 0.125));
+        assert_eq!(legacy.specular(), baozi_core::Vec3::new(0.75, 0.75, 0.75));
+    }
+
+    let report = import_opacity_material("Kd 0.25 0.5")?;
+    let material = report.scene().materials().next().unwrap();
+    assert_eq!(
+        material.factors().legacy().unwrap().diffuse(),
+        baozi_core::Vec3::new(0.25, 0.5, 0.25)
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_mtl_diffuse_keeps_the_preceding_value() -> TestResult<()> {
+    for (statement, code) in [
+        ("Kd", "obj.mtl_bad_color"),
+        ("Kd 0.5 NaN", "obj.mtl_bad_float"),
+        ("Kd 0.5 0.5 bogus", "obj.mtl_bad_float"),
+    ] {
+        let report = import_opacity_material(&format!("Kd 0.125 0.25 0.375\n{statement}"))?;
+        let material = report.scene().materials().next().unwrap();
+        assert_eq!(
+            material.factors().legacy().unwrap().diffuse(),
+            baozi_core::Vec3::new(0.125, 0.25, 0.375)
+        );
+        assert_eq!(report.diagnostics().len(), 1, "{statement}");
+        assert_eq!(report.diagnostics()[0].code().as_str(), code);
+    }
+    Ok(())
+}
+
+#[test]
 fn mtl_opacity_repeated_statements_ending_at_one_are_opaque() -> TestResult<()> {
     for statements in ["d 0.25\nd 1", "Tr 0.75\nTr 0"] {
         let report = import_opacity_material(statements)?;

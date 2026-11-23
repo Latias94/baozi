@@ -759,29 +759,28 @@ fn parse_color(
     line_number: u32,
     keyword: &str,
 ) -> ParseResult<Option<Color>> {
-    if tokens.len() < 4 {
+    let (minimum, required) = if keyword == "Kd" {
+        (2, "one")
+    } else {
+        (4, "three")
+    };
+    if tokens.len() < minimum {
         push_dependency_warning(
             context,
             snapshot,
             Some((line_number, 1)),
             "obj.mtl_bad_color",
-            format_args!("MTL {keyword} requires three components"),
+            format_args!("MTL {keyword} requires at least {required} color component(s)"),
         )?;
         return Ok(None);
     }
-    let Some(red) = parse_f32_warning(context, snapshot, tokens[1].text, line_number, keyword)?
-    else {
-        return Ok(None);
-    };
-    let Some(green) = parse_f32_warning(context, snapshot, tokens[2].text, line_number, keyword)?
-    else {
-        return Ok(None);
-    };
-    let Some(blue) = parse_f32_warning(context, snapshot, tokens[3].text, line_number, keyword)?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(Color::linear_rgba(red, green, blue, 1.0)))
+    match decode_rgb(tokens[1], &tokens[2..], |token| parse_mtl_float(token.text)) {
+        Ok(color) => Ok(Some(color)),
+        Err(error) => {
+            warn_mtl_float(context, snapshot, line_number, keyword, error)?;
+            Ok(None)
+        }
+    }
 }
 
 fn parse_scalar(
@@ -859,16 +858,47 @@ fn parse_legacy_color(
             "legacy-color-component-count",
         ));
     }
-    let red = parse_required_map_number(context, tokens[1], line_number)?;
-    let green = match tokens.get(2) {
-        Some(token) => parse_required_map_number(context, *token, line_number)?,
-        None => red,
-    };
-    let blue = match tokens.get(3) {
-        Some(token) => parse_required_map_number(context, *token, line_number)?,
-        None => red,
-    };
+    decode_rgb(tokens[1], &tokens[2..], |token| {
+        parse_required_map_number(context, token, line_number)
+    })
+}
+
+fn decode_rgb<'input, Error>(
+    first: MtlToken<'input>,
+    remaining: &[MtlToken<'input>],
+    mut parse: impl FnMut(MtlToken<'input>) -> Result<f32, Error>,
+) -> Result<Color, Error> {
+    let red = parse(first)?;
+    let green = remaining
+        .first()
+        .copied()
+        .map(&mut parse)
+        .transpose()?
+        .unwrap_or(red);
+    let blue = remaining
+        .get(1)
+        .copied()
+        .map(parse)
+        .transpose()?
+        .unwrap_or(red);
     Ok(Color::linear_rgba(red, green, blue, 1.0))
+}
+
+enum MtlFloatError {
+    TooLong,
+    Invalid,
+    NonFinite,
+}
+
+fn parse_mtl_float(text: &str) -> Result<f32, MtlFloatError> {
+    if text.len() > MAX_NUMERIC_LITERAL_BYTES {
+        return Err(MtlFloatError::TooLong);
+    }
+    let value = text.parse::<f32>().map_err(|_| MtlFloatError::Invalid)?;
+    if !value.is_finite() {
+        return Err(MtlFloatError::NonFinite);
+    }
+    Ok(value)
 }
 
 fn parse_f32_warning(
@@ -878,37 +908,34 @@ fn parse_f32_warning(
     line_number: u32,
     keyword: &str,
 ) -> ParseResult<Option<f32>> {
-    if text.len() > MAX_NUMERIC_LITERAL_BYTES {
-        push_dependency_warning(
-            context,
-            snapshot,
-            Some((line_number, 1)),
-            "obj.mtl_bad_float",
-            format_args!("MTL {keyword} float is too long"),
-        )?;
-        return Ok(None);
+    match parse_mtl_float(text) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => {
+            warn_mtl_float(context, snapshot, line_number, keyword, error)?;
+            Ok(None)
+        }
     }
-    let Ok(value) = text.parse::<f32>() else {
-        push_dependency_warning(
-            context,
-            snapshot,
-            Some((line_number, 1)),
-            "obj.mtl_bad_float",
-            format_args!("invalid MTL {keyword} float"),
-        )?;
-        return Ok(None);
+}
+
+fn warn_mtl_float(
+    context: &mut ParseContext<'_, '_>,
+    snapshot: &DependencySnapshot<'_>,
+    line_number: u32,
+    keyword: &str,
+    error: MtlFloatError,
+) -> ParseResult<()> {
+    let reason = match error {
+        MtlFloatError::TooLong => "too long",
+        MtlFloatError::Invalid => "invalid",
+        MtlFloatError::NonFinite => "non-finite",
     };
-    if !value.is_finite() {
-        push_dependency_warning(
-            context,
-            snapshot,
-            Some((line_number, 1)),
-            "obj.mtl_bad_float",
-            format_args!("MTL {keyword} float is non-finite"),
-        )?;
-        return Ok(None);
-    }
-    Ok(Some(value))
+    push_dependency_warning(
+        context,
+        snapshot,
+        Some((line_number, 1)),
+        "obj.mtl_bad_float",
+        format_args!("MTL {keyword} float is {reason}"),
+    )
 }
 
 struct MapArguments {
