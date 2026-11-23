@@ -106,3 +106,34 @@ Both this trial and the inline detector trial revisit the mechanisms in the
 [22 November investigation](2026-11-22-display-and-placements-qualification.md#three-isolated-source-trials)
 on the newer measured source. The Face worktree is retired after exact
 patch verification. Its receipts use `face-normal-append-20261123`.
+
+## Fixed-length output rows
+
+The selected edit supplies one owned attribute descriptor at a time. Operation
+allocates the exact descriptor count, checks the real capacity and fills the
+vector under the existing work budget. This removes the selected writer's
+per-push capacity checks and the separate backing-byte settlement for this
+vector. Retained field qualification and sharing still use the same writers.
+The first build exposed four integer projection calls to the old push helper.
+Those calls keep their helper. The final revision passes 1,418 affected tests
+with six skips, strict Clippy and formatting.
+
+Two reversed 48-path comparisons show zero repeated gains and regressions
+beyond both Baozi IQRs and the stage floor. All geometry and precision checks
+pass. In microseconds, both Prepare lanes remain above the acceptance ceiling.
+
+| Original path | Reference Baozi, µs | Trial Baozi, µs | Assimp in the trial rounds, µs |
+| --- | ---: | ---: | ---: |
+| OBJ1 file Prepare | 26.1660 / 27.2920 | 27.0205 / 25.3750 | 5.3960 / 4.8960 |
+| OBJ1 memory Prepare | 25.4790 / 27.4375 | 25.3535 / 23.9170 | 5.1460 / 4.8330 |
+
+The two successful memory Prepare traces verify the model, image UUID and
+zero gaps in the measured intervals. The field retention subtree falls
+from 2,768 to 2,560 instructions. The endpoint falls from 17,422 to 17,214.
+Both map eighteen main code pages for the first time. This isolates a
+small instruction saving inside field installation while leaving the
+first-use page count and ordinary timing gap in place.
+
+The isolated patch is retired. Exact patch, test, timing and trace receipts
+use `exact-output-rows-20261123`. The public interfaces and latest complete
+acceptance still refer to `5fd5a062`.
