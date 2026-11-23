@@ -1,8 +1,12 @@
 //! Tangent edits preserve actual owner remapping and shared source payloads.
 
+use std::cell::Cell;
+
 use crate::ValidatedScene;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
-use crate::canonical_scene::store::construction::node_scene::edit::tests::publish_selected_edit;
+use crate::canonical_scene::store::construction::node_scene::edit::tests::{
+    direct_scene_edit_operation, publish_selected_edit,
+};
 use crate::canonical_scene::store::construction::node_scene::tests::{
     single_trs_batch, successful_parts, test_limits,
 };
@@ -11,7 +15,9 @@ use crate::canonical_scene::store::construction::node_scene::{
 };
 use crate::canonical_scene::store::production::*;
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
-use crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryReplacementFixture as SceneGeometryReplacement;
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+    GeometryReplacementFixture as SceneGeometryReplacement, capture_geometry_fixtures,
+};
 use crate::extension::ExtensionValueRef;
 use crate::identity::SceneGenerationId;
 use crate::namespaced::NamespacedName;
@@ -20,6 +26,11 @@ use crate::scene_space::SceneSpace;
 use crate::{FormatId, MetadataOwnerRef, MetadataValueRef, SceneValidationLimits};
 
 const TANGENTS: [[f32; 4]; 6] = [[1.0, 0.0, 0.0, 1.0]; 6];
+
+std::thread_local! {
+    pub(super) static METADATA_REMOVAL_ROWS: Cell<usize> = const { Cell::new(0) };
+}
+
 fn source_scene(had_tangent: bool) -> NodeSceneSuccessParts {
     let positions = [0.0; 12];
     let second_positions = [0.0; 9];
@@ -251,5 +262,154 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
         drop(input);
         assert_eq!(output.evidence.output_generation(), generation);
         drop(output);
+    }
+}
+
+#[test]
+fn mixed_selected_edit_bounds_cancellation_during_metadata_removal_scan() {
+    use baozi_operation::{
+        CancellationOrigin, CancellationSignal, ControlCause, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS,
+        OperationControl,
+    };
+
+    use crate::SceneSnapshotLimits;
+    use crate::canonical_scene::store::construction::final_progress;
+
+    struct CancelOnRow(usize);
+    impl CancellationSignal for CancelOnRow {
+        fn is_cancelled(&self) -> bool {
+            METADATA_REMOVAL_ROWS.get() >= self.0
+        }
+    }
+
+    const PRIMITIVE_COUNT: usize = 4_096;
+    const REMOVE_FLAG_START: usize = 1_024;
+    const TANGENT_REPLACEMENT_START: usize = 2_048;
+    const REMOVAL_ROW: usize = PRIMITIVE_COUNT - 1;
+    let positions = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let texcoords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    let tangents = &TANGENTS[..3];
+    let fields = [
+        (AttributeSemantic::Position, 3, positions.as_slice()),
+        (AttributeSemantic::Tangent, 4, tangents.as_flattened()),
+        (AttributeSemantic::Texcoord(0), 2, texcoords.as_slice()),
+    ];
+    let mut attributes = Vec::new();
+    let primitives: Vec<_> = (0..PRIMITIVE_COUNT)
+        .map(|row| {
+            let start = attributes.len() as u32;
+            let fields = if row < TANGENT_REPLACEMENT_START {
+                &fields[..1]
+            } else {
+                &fields[..]
+            };
+            attributes.extend(fields.iter().map(|(semantic, lanes, values)| {
+                GeometryAttributeAuthoring::f32(
+                    semantic.clone(),
+                    AttributeDomain::Vertex,
+                    *lanes,
+                    values,
+                    Presence::Absent,
+                )
+            }));
+            GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::TriangleList,
+                Presence::Absent,
+                crate::MaterialAssignment::Unspecified,
+                AuthoringRange::new(start, fields.len() as u32),
+            )
+        })
+        .collect();
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(
+        0,
+        PRIMITIVE_COUNT as u32,
+    ))];
+    let key = NamespacedName::new("test:retained").unwrap();
+    let entries = [MetadataAuthoringEntry::new(
+        ProfileOwner::Attribute {
+            primitive: REMOVAL_ROW as u32,
+            local: 1,
+        },
+        &key,
+        ExtensionValueRef::String("authored tangent"),
+    )];
+    let authoring = SceneAuthoringBatch::new(
+        SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+        single_trs_batch(),
+        AppearanceAuthoringBatch::empty(),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
+        DeformationAuthoringBatch::empty(),
+        AnimationAuthoringBatch::empty(),
+        ProfileAuthoringBatch::new(&[], &[], MetadataAuthoringBatch::new(&entries)),
+    );
+    let source = successful_parts(
+        NodeSceneTestTransaction::try_new(
+            test_limits(),
+            authoring,
+            SceneValidationLimits::default(),
+        )
+        .unwrap()
+        .finish_draft()
+        .unwrap()
+        .complete_for_test()
+        .unwrap(),
+    );
+    let mut input = ValidatedScene::from_node_scene(source.scene);
+    let generation = input.generation();
+    let limits = SceneSnapshotLimits::try_new(16_384, 8, 8_000_000).unwrap();
+    let digest = input.capture_snapshot(limits).unwrap().digest();
+    let profile = &input.as_node_scene().tables.profile;
+    let original_entries = profile.state.metadata_entries.as_ptr();
+    let original_text = profile.metadata.text.as_ptr();
+    let normals = [[0.0, 0.0, 1.0]; 3];
+    let edits: Vec<_> = input
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .enumerate()
+        .map(|(row, primitive)| SceneGeometryReplacement {
+            normals: Some(VectorValues::F32(&normals)),
+            tangents: (TANGENT_REPLACEMENT_START..REMOVAL_ROW)
+                .contains(&row)
+                .then_some(VectorValues::F32(tangents)),
+            remove_tangents: row >= REMOVE_FLAG_START,
+            ..SceneGeometryReplacement::new(primitive.id())
+        })
+        .collect();
+
+    // Request cancellation during normal-only edits, removals of absent tangents, and
+    // tangent replacements. Only the last row removes an authored tangent.
+    for cancel_at in [1, REMOVE_FLAG_START + 1, TANGENT_REPLACEMENT_START + 1] {
+        METADATA_REMOVAL_ROWS.set(0);
+        let control = OperationControl::default().with_cancellation(CancelOnRow(cancel_at));
+        let (mut operation, policy) = direct_scene_edit_operation(&mut input, control);
+        let mappings = operation
+            .with_action_execution(|_, execution| {
+                capture_geometry_fixtures(
+                    execution,
+                    policy.scratch_dimension,
+                    edits.iter().copied(),
+                )
+            })
+            .unwrap();
+        let completed = operation.edit_geometry(mappings, final_progress()).unwrap();
+        let rows = METADATA_REMOVAL_ROWS.replace(0);
+        assert!(matches!(
+            completed.control_cause,
+            Some(ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal
+            })
+        ));
+        assert!(completed.evidence.is_none());
+        assert_eq!(input.generation(), generation);
+        assert_eq!(input.capture_snapshot(limits).unwrap().digest(), digest);
+        let profile = &input.as_node_scene().tables.profile;
+        assert_eq!(profile.state.metadata_entries.as_ptr(), original_entries);
+        assert_eq!(profile.metadata.text.as_ptr(), original_text);
+        assert!(
+            (cancel_at..cancel_at + MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS).contains(&rows),
+            "cancellation requested at row {cancel_at}, but the scan examined {rows} rows"
+        );
     }
 }

@@ -25,7 +25,8 @@ use baozi_operation::__retained_store_integration::authority::{
     StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{
-    CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
+    CapacityPlan, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, OperationOwner, ProgressPhase, ProgressUnit,
+    StoreRuntimeError,
 };
 use std::{cmp::Ordering, fmt::Debug};
 
@@ -37,8 +38,20 @@ fn removes_attribute_metadata<C: TypedStorageBuildControl>(
     if geometry.field_effects().tangent_removals == 0 || entries.is_empty() {
         return Ok(false);
     }
-    for index in 0..geometry.len() {
-        let Some(primitive) = geometry.removed_tangent_primitive(index) else {
+    let mut rows = 0..geometry.len();
+    while !rows.is_empty() {
+        // A batch still needs control admission when it finds no removal.
+        let batch_len = rows.len().min(MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS);
+        let primitive = control
+            .run_bounded_unit(batch_len as u16, || {
+                rows.by_ref().take(batch_len).find_map(|index| {
+                    #[cfg(test)]
+                    tangents_tests::METADATA_REMOVAL_ROWS.with(|rows| rows.set(rows.get() + 1));
+                    geometry.removed_tangent_primitive(index)
+                })
+            })
+            .map_err(TypedStorageBuildError::Control)?;
+        let Some(primitive) = primitive else {
             continue;
         };
         let primitive = u32::try_from(primitive).map_err(|_| TypedStorageBuildError::Invariant)?;
