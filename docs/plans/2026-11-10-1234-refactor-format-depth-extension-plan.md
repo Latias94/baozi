@@ -22,6 +22,20 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 23 November
 
+`937dd46a` qualifies external glTF paths before dependency acquisition, shares
+encoded storage across image declarations of one resource, and limits exact
+normal replay and smoothing-group sorting to the vertices that need them.
+Both original 110-path rounds pass the output checks. They reach 1.2× on
+81 and 80 paths and 3× on 104 and 105 paths. The file and memory OBJ1
+Prepare paths, STL1 memory Extract and PLY1 file Extract breach 3× twice.
+Five RSS medians pass at 0.463–1.562×. Rust 1.95 passes 3,139 workspace
+tests with six skips, 31 doctests, strict checks and independent consumers.
+Ten local archives match 616 Rust members and run twelve offline
+configurations. U9 remains open on timing.
+[Absolute medians, native attribution and verification](../reviews/2026-11-23-selected-resources-and-normals.md)
+
+### Earlier placement and import repairs
+
 `ad92b436` indexes custom resolver labels, retains relation allocation
 failures through final cancellation, bounds edit metadata scanning, and
 skips redundant sort work for ordered metadata and disjoint OBJ selections.
