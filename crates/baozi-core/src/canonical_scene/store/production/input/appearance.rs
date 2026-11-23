@@ -61,7 +61,9 @@ impl<'a> ImageAuthoring<'a> {
 
     /// References the snapshot bytes of the indexed resource in the same `ProfileAuthoringBatch`.
     ///
-    /// The owning import session can supply the resource row and its bytes.
+    /// The owning import session can supply the resource row and its bytes. Images that use the
+    /// same resource share one encoded byte range in the resulting Scene, with separate image
+    /// identities and media types.
     pub const fn session_resource(
         resource: ResourceIdentityLocalId,
         media_type: Presence<&'a ExtensionMediaType>,

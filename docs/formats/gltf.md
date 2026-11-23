@@ -658,9 +658,10 @@ and import-contract tests.
 ## Explicit Restrictions
 
 - Embedded image buffer views borrow their selected buffer bytes until the Scene writes the final
-  encoded payload. Data URIs decode into import-owned storage for that same writer. The Scene
-  stores encoded images. Admission for typed extension payloads follows the owner and sites in
-  Supported Profile above.
+  encoded payload. Data URIs decode into import-owned storage for that same writer. External image
+  declarations for the same acquired snapshot share one encoded byte range in the Scene. Each
+  declaration retains its Image ID, media type, source origin and texture bindings. Admission for
+  typed extension payloads follows the owner and sites in Supported Profile above.
 - Unsupported selected extension payloads are explicitly rejected with original raw byte
   ranges. A supported extension at an unsupported owner/site is rejected as well. Unselected entity
   payloads remain scope omissions. Declaring an unsupported optional extension without a selected
@@ -747,6 +748,9 @@ with the explicit restrictions listed below.
   `max_string_bytes` bounds the authored URI, and `max_path_length` bounds the decoded reference.
   An escaped `#` is filename text rather than a fragment. Malformed escapes, invalid decoded UTF-8,
   control characters, and unescaped ASCII whitespace are `gltf.invalid_reference` failures.
+  Selected external paths pass these checks before any dependency is acquired. A path-limit
+  failure in a later selected buffer therefore precedes acquisition and dependency-count admission
+  for the earlier buffers. Successful dependency requests retain source order.
 - URI schemes other than the supported embedded `data:` profile, authorities, absolute paths,
   query/fragment parameters, and backslashes are unsupported. Percent-encoded separators, colons,
   and complete `.` or `..` path segments are also explicitly unsupported; decoding cannot silently
