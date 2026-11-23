@@ -413,6 +413,52 @@ fn linear_rotation_preserves_the_residual_near_the_last_key() -> Result<()> {
 }
 
 #[test]
+fn stationary_rotation_segments_preserve_the_authored_pose() -> Result<()> {
+    let mut asset = asset();
+    let rotation = [0.0, 0.0, 0.6, 0.8];
+    let transform = |z| {
+        AuthoredTransform::try_trs(
+            Vec3::ZERO,
+            Quat::from_xyzw(0.0, 0.0, z, rotation[3]),
+            Vec3::new(1.0, 1.0, 1.0),
+        )
+    };
+    asset.nodes[0].transform = transform(-rotation[2])?;
+    asset.nodes[0].children.push(1);
+    asset.nodes.push(node(0.0));
+    asset.nodes[1].transform = transform(rotation[2])?;
+    asset.instances[0].node = 1;
+    let position = [2.0_f64.powi(53), 0.0, 0.0];
+    edit_draw(&mut asset, |draw| draw.vertices[0].position = position);
+    let base = evaluate(&asset, None, SampleTime::Declared(0.0), position_request())?.draws[0]
+        .world_positions[0];
+    assert_eq!(base[1], 0.0);
+    let target = ChannelTarget::Rotation(1);
+    let equal = [rotation, rotation].concat();
+    let opposite = [rotation, rotation.map(|value| -value)].concat();
+    for binding in [
+        channel(target, Interpolation::Linear, &equal),
+        channel(target, Interpolation::Linear, &opposite),
+        cubic_channel(target, &equal, [vec![0.0; 8], vec![0.0; 8]]),
+    ] {
+        set_channels(&mut asset, vec![0.0, 1.0], [binding])?;
+        for time in [0.0, 0.2, 0.3, 0.5, 0.75, 1.0] {
+            assert_eq!(
+                at(&asset, time)?.draws[0].world_positions[0],
+                base,
+                "time {time}"
+            );
+        }
+    }
+    let mut outgoing = vec![0.0; 8];
+    outgoing[2] = 0.2;
+    let changing = cubic_channel(target, &equal, [vec![0.0; 8], outgoing]);
+    set_channels(&mut asset, vec![0.0, 1.0], [changing])?;
+    assert!(at(&asset, 0.5)?.draws[0].world_positions[0][1] > 0.0);
+    Ok(())
+}
+
+#[test]
 fn constant_translation_components_keep_world_positions_stationary() -> Result<()> {
     let triangle = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let mut asset = asset();

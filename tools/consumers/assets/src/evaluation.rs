@@ -863,17 +863,17 @@ fn sample_curve(
         first - 1
     };
     let interpolation = curve.interpolation();
-    let exact_key = if endpoint.is_some() || interpolation == AnimationInterpolation::Step {
-        true
-    } else {
-        budget.work(1)?;
-        times[lower] == time
-    };
     let width = curve.width();
     let values = curve.values();
     let rotation = curve.kind() == AnimationCurveKind::Rotation;
     let a = lower * width;
-    if exact_key {
+    let copy_key = if endpoint.is_some() || interpolation == AnimationInterpolation::Step {
+        true
+    } else {
+        budget.work(1)?;
+        times[lower] == time || rotation && stationary_rotation_segment(curve, a)
+    };
+    if copy_key {
         for (out, value) in output.iter_mut().zip(&values[a..a + width]) {
             budget.work(1)?;
             *out = f64::from(*value);
@@ -950,9 +950,9 @@ fn sample_curve(
     }
     if rotation {
         budget.work(1)?;
-        // Interpolants can span the F64 range. Exact keys keep their widened
-        // F32 components so matrix products can cancel before normalization.
-        if !exact_key {
+        // Exact keys and stationary segments keep their widened F32 components
+        // so matrix products can cancel before normalization.
+        if !copy_key {
             let normalized =
                 baozi::normalize_rotation_f64(std::array::from_fn(|lane| output[lane]))
                     .ok_or(EvaluationError::ZeroLengthQuaternion { channel: index })?;
@@ -962,6 +962,30 @@ fn sample_curve(
         }
     }
     Ok(())
+}
+
+fn stationary_rotation_segment(curve: &AnimationCurve, a: usize) -> bool {
+    let b = a + curve.width();
+    let end = b + curve.width();
+    let first = &curve.values()[a..b];
+    let second = &curve.values()[b..end];
+    match curve.interpolation() {
+        AnimationInterpolation::Linear => {
+            first == second
+                || first
+                    .iter()
+                    .zip(second)
+                    .all(|(&left, &right)| left == -right)
+        }
+        AnimationInterpolation::CubicSpline => {
+            first == second
+                && curve.out_tangents().expect("validated cubic derivatives")[a..b]
+                    .iter()
+                    .chain(&curve.in_tangents().expect("validated cubic derivatives")[b..end])
+                    .all(|&derivative| derivative == 0.0)
+        }
+        AnimationInterpolation::Step => true,
+    }
 }
 
 fn compensated_sum(terms: [f64; 4]) -> f64 {
