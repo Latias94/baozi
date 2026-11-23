@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Canonical Baozi scene, math, diagnostic, and domain types.
+//! Canonical Baozi scene, math, and domain types.
 
 mod animation;
 mod appearance;
@@ -8,7 +8,6 @@ mod attribute;
 mod base_pose;
 mod canonical_scene;
 mod deform;
-pub mod diagnostic;
 mod entity;
 mod extension;
 mod format_id;
@@ -151,7 +150,6 @@ pub use deform::{
     MorphDeltaSemantic, SkinMatrixCorrection, SkinMatrixCorrectionError, SkinMatrixSpace,
     SkinMatrixSpaces,
 };
-pub use diagnostic::{Diagnostic, DiagnosticCode, DiagnosticSeverity, SourceLocation};
 pub use entity::{
     AuthoredTransform, AuthoredTransformError, AuthoredTransformKind, CameraProjection,
     CameraProjectionError, LightDefinition, LightEmissionError, LightError, LightKind,

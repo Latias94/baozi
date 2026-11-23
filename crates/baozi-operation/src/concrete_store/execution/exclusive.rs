@@ -45,12 +45,6 @@ impl StoreImporterBoundary {
     }
 }
 
-/// A physical extension call returned, or unwound while the host still owned its admission.
-pub enum StoreExtensionResult<T> {
-    Returned(T),
-    Panicked,
-}
-
 fn mark_unwind(
     state: &Cell<StoreExecutionState>,
     failure: &Cell<Option<PreparationFailureCode>>,

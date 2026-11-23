@@ -2,6 +2,7 @@
 
 use super::super::*;
 use crate::canonical_scene::store::typed_storage::{GeometryChanges, SceneTables};
+use crate::identity::SceneGenerationId;
 
 #[cfg(test)]
 mod tests;

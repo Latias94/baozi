@@ -6,8 +6,7 @@ use std::marker::PhantomData;
 use crate::capacity::CapacityPlanError;
 use crate::control::{ControlCause, OperationControl, ProgressPhase, ProgressUnit};
 use crate::coordinator::FinalProgress;
-pub use crate::ledger::StoreResourceUsage;
-use crate::ledger::{DimensionPolicy, LedgerCause, LiveReservation};
+use crate::ledger::{DimensionPolicy, LedgerCause, LiveReservation, StoreResourceUsage};
 use crate::owner::OperationOwner;
 
 mod direct;
@@ -18,10 +17,9 @@ mod validation;
 
 pub use direct::{DirectStoreFinished, DirectStoreOperation};
 pub use execution::{
-    SharedOutputStorage, StoreActionExecution, StoreBuiltOutput, StoreExtensionResult,
-    StoreFailureStorage, StoreImporterBoundary, StoreInvocation, StoreInvocationError,
-    StoreInvocationServices, StoreOrdinaryStorage, StoreOutputExecution, StoreOutputStorage,
-    UniqueOutputStorage,
+    SharedOutputStorage, StoreActionExecution, StoreBuiltOutput, StoreFailureStorage,
+    StoreImporterBoundary, StoreInvocation, StoreInvocationError, StoreInvocationServices,
+    StoreOrdinaryStorage, StoreOutputExecution, StoreOutputStorage, UniqueOutputStorage,
 };
 pub use output::{StoreExecutionPolicy, StoreOutputOrigin, StoreOutputStorageBuildError};
 pub use terminal::{StorePreparationFailure, StorePreparationFailureClass, StoreTerminalCause};

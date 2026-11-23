@@ -32,19 +32,19 @@ pub mod __retained_store_integration {
         pub use crate::concrete_store::{
             DirectStoreFinished, DirectStoreOperation, RetainedStoreDimensionState,
             RetainedStoreReservation, SharedOutputStorage, StoreActionExecution, StoreBuiltOutput,
-            StoreExecutionPolicy, StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary,
-            StoreInvocation, StoreInvocationError, StoreInvocationServices, StoreOrdinaryStorage,
+            StoreExecutionPolicy, StoreFailureStorage, StoreImporterBoundary, StoreInvocation,
+            StoreInvocationError, StoreInvocationServices, StoreOrdinaryStorage,
             StoreOutputExecution, StoreOutputOrigin, StoreOutputStorage,
-            StoreOutputStorageBuildError, StoreResourceUsage, UniqueOutputStorage,
+            StoreOutputStorageBuildError, UniqueOutputStorage,
         };
         pub use crate::retained::RetainedStorage;
     }
 }
 pub use control::{
     CancellationOrigin, CancellationSignal, CancellationToken, ControlCause,
-    MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, OperationControl, OperationPoll, ProgressDecision,
-    ProgressDeliveryLimits, ProgressEvent, ProgressObserver, ProgressPhase, ProgressStorageError,
-    ProgressUnit, ProgressViolation,
+    MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, OperationControl, ProgressDecision, ProgressDeliveryLimits,
+    ProgressEvent, ProgressObserver, ProgressPhase, ProgressStorageError, ProgressUnit,
+    ProgressViolation,
 };
 pub use coordinator::FinalProgress;
 pub use ledger::{

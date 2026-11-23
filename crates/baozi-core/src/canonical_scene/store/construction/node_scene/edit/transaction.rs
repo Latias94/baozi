@@ -38,7 +38,8 @@ use crate::canonical_scene::store::typed_storage::edit::space_geometry::Geometry
 use crate::canonical_scene::store::typed_storage::edit::space_nodes::NodeSpacePlanError;
 use crate::canonical_scene::store::typed_storage::edit::space_spatial::SpatialSpacePlanError;
 use crate::canonical_scene::store::typed_storage::{SceneTableChanges, SelectedSceneChanges};
-use crate::identity::{PrimitiveId, SceneGenerationId};
+#[cfg(test)]
+use crate::identity::SceneGenerationId;
 use crate::space_conversion::{LengthRounding, SourceSpaceError, TargetSpace};
 use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, StoreActionExecution, StoreBuiltOutput, StoreOutputExecution,
@@ -48,13 +49,6 @@ use baozi_operation::{
     OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError, StoreWorkError,
 };
 use thiserror::Error;
-
-/// The real source domain addressed by a Scene edit; whole-scene edits have no primitive ID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SceneEditTarget {
-    Primitive(PrimitiveId),
-    WholeScene(SceneGenerationId),
-}
 
 fn map_space<D>(error: SceneSpacePlanError<StoreRuntimeError<D>>) -> SceneEditRejection<D> {
     match error {

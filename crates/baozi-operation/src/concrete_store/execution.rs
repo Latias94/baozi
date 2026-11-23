@@ -6,9 +6,9 @@ use crate::ledger::WorkEntry;
 use crate::retained::{ExecutionError, ExecutionOrdinaryStorage};
 pub(super) use exclusive::execute_store_output_parts;
 pub use exclusive::{
-    SharedOutputStorage, StoreActionExecution, StoreBuiltOutput, StoreExtensionResult,
-    StoreFailureStorage, StoreImporterBoundary, StoreInvocation, StoreInvocationServices,
-    StoreOutputExecution, StoreOutputStorage, UniqueOutputStorage,
+    SharedOutputStorage, StoreActionExecution, StoreBuiltOutput, StoreFailureStorage,
+    StoreImporterBoundary, StoreInvocation, StoreInvocationServices, StoreOutputExecution,
+    StoreOutputStorage, UniqueOutputStorage,
 };
 
 /// Ordinary storage and real poll authority with read-only access to work-row identities.

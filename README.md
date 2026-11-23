@@ -27,7 +27,7 @@ Bounded snapshots are available separately for test and debug evidence.
 | Crate | Purpose |
 | --- | --- |
 | `baozi` | Public facade and feature-gated format registration |
-| `baozi-core` | Scene IR, IDs, diagnostics, errors, math, materials |
+| `baozi-core` | Scene IR, IDs, errors, math, materials |
 | `baozi-io` | Asset IO, URI/path policy, resource limits |
 | `baozi-import` | Format importer traits, registry, capability metadata |
 | `baozi-postprocess` | Controlled Scene operations, transactional edits, and retained operation evidence |
@@ -90,9 +90,8 @@ link policy; the importer receives immutable memory assets.
 
 When assembling a large asset bundle, collect `(AssetPath, Arc<[u8]>)` entries and pass them to
 `ImmutableMemoryAssetIo::try_from_entries`. It sorts the directory once, rejects duplicate paths
-and shares the original byte owners. `MemoryAssetIo::try_insert` supports live namespace updates;
-inserting a new path can move later directory entries, so repeated insertion is a poor fit for a
-large bundle assembled before its first read.
+and shares the original byte owners. For live namespace updates, `MemoryAssetIo::try_insert`
+indexes paths in a shared hash map and can replace individual payloads.
 
 The [controlled import example](crates/baozi/examples/import_control.rs) combines a host-owned
 `CancellationToken`, a deadline and a progress observer on an immutable import plan. Polling is

@@ -147,15 +147,6 @@ impl std::error::Error for ControlCause {
     }
 }
 
-/// A minimal object-safe cooperative polling capability.
-///
-/// Core builders and validators can accept this interface without depending on an operation's
-/// ledger dimensions, accounting phases, or progress vocabulary.
-pub trait OperationPoll {
-    /// Polls cancellation and deadline state.
-    fn poll(&mut self) -> Result<(), ControlCause>;
-}
-
 /// Supplies stable owner-defined progress phase vocabulary.
 pub trait ProgressPhase: Copy + Eq + Ord + fmt::Debug + Send + Sync + UnwindSafe + 'static {
     /// Returns the phase's order within its owning operation.
