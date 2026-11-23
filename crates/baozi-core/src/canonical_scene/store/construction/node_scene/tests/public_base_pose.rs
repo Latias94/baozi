@@ -216,12 +216,13 @@ fn base_pose_placements_share_ancestor_work_capacity_and_matrix_bits() {
     let bytes = ancestors * PLACEMENT_WORLD_ROW_BYTES;
     let cases = [
         (&[1, 0][..], 2, 0),
-        (&[11, 1, 0, 1][..], 3, 1),
+        (&[11, 1, 0, 1][..], 2, 1),
+        (&[1, 0, 1, 0, 1, 0][..], 2, 0),
         (&[2, 1, 0, 2][..], 2, 0),
     ];
-    for (owners, leaf_runs, bytes_prefix) in cases {
+    for (owners, leaf_evaluations, bytes_prefix) in cases {
         let scene = placement_scene(owners);
-        let work = owners.len() as u64 + ancestors + leaf_runs;
+        let work = owners.len() as u64 + ancestors + leaf_evaluations;
         let mut expected = scene.mesh_instances().zip(owners);
         scene
             .visit_base_pose_placements(

@@ -489,9 +489,9 @@ impl ValidatedScene {
     /// composition and numeric checks as [`Self::base_pose_world_transforms`]. All placements
     /// share one work and scratch budget. A single placement uses the work and path storage of
     /// [`NodeRef::base_pose_world_transform`]. Otherwise, the query charges one unit per
-    /// placement, one per distinct node cached while resolving nonroot paths, and one per run of
-    /// consecutive placements on the same nonroot leaf. The arena retains matrices for nodes
-    /// with children. A leaf's matrix is held inline for its current run. Root placements use
+    /// placement, one per distinct node cached while resolving nonroot paths, and one per
+    /// nonroot leaf evaluation. The two most recent placement matrices are held inline. The
+    /// arena retains matrices for nodes with children. Root placements use
     /// their authored transform directly. The query checks the arena's requested and actual
     /// capacities. Empty and all-root visits require no heap storage.
     ///
@@ -514,17 +514,25 @@ impl ValidatedScene {
         }
 
         let mut worlds = PlacementWorlds(Vec::new());
-        let mut last_placement = None;
+        let mut placements = [None; 2];
+        let mut recent = 0;
         for instance in instances {
             query.step()?;
             let node = instance.node();
             let node_id = node.id();
-            let world = match &last_placement {
-                Some((last_node, world)) if *last_node == node_id => *world,
-                _ => {
-                    let world = worlds.resolve_placement(self, node, &mut query)?;
-                    last_placement = Some((node_id, world));
-                    world
+            let world = if let Some((cached, world)) = &placements[recent]
+                && *cached == node_id
+            {
+                *world
+            } else {
+                recent ^= 1;
+                match &placements[recent] {
+                    Some((cached, world)) if *cached == node_id => *world,
+                    _ => {
+                        let world = worlds.resolve_placement(self, node, &mut query)?;
+                        placements[recent] = Some((node_id, world));
+                        world
+                    }
                 }
             };
             query.poll()?;
@@ -549,12 +557,26 @@ impl NodeRef<'_> {
         self.base_pose_world_transform_in(&mut query)
     }
 
+    #[inline]
     fn base_pose_world_transform_in(
         self,
         query: &mut Query<'_>,
     ) -> Result<[[f64; 4]; 4], SpatialQueryError> {
-        let mut root = self;
-        let mut child_count = 0;
+        query.step()?;
+        let world = match self.parent() {
+            Some(parent) => self.compose_ancestor_path(parent, query)?,
+            None => self.authored_transform().local_columns_f64(),
+        };
+        query.poll()?;
+        Ok(world)
+    }
+
+    fn compose_ancestor_path(
+        self,
+        mut root: Self,
+        query: &mut Query<'_>,
+    ) -> Result<[[f64; 4]; 4], SpatialQueryError> {
+        let mut child_count = 1;
         loop {
             query.step()?;
             let Some(parent) = root.parent() else {
@@ -565,35 +587,32 @@ impl NodeRef<'_> {
         }
 
         let mut world = root.authored_transform().local_columns_f64();
-        if child_count != 0 {
-            let path_bytes = |capacity: usize| {
-                capacity
-                    .checked_mul(size_of::<Self>())
-                    .and_then(|bytes| u64::try_from(bytes).ok())
-                    .ok_or(SpatialQueryError::SizeOverflow)
-            };
-            query.bytes(path_bytes(child_count)?)?;
-            let mut path = Vec::new();
-            path.try_reserve_exact(child_count)
-                .map_err(|_| SpatialQueryError::AllocationFailed)?;
-            query.bytes(path_bytes(path.capacity())?)?;
-            let mut node = self;
-            for _ in 0..child_count {
-                query.poll()?;
-                path.push(node);
-                node = node.parent().expect("measured ancestor path");
-            }
-            for node in path.into_iter().rev() {
-                query.poll()?;
-                world = compose(world, node.authored_transform().local_columns_f64()).map_err(
-                    |source| SpatialQueryError::TransformNumeric {
-                        node: node.id(),
-                        source,
-                    },
-                )?;
-            }
+        let path_bytes = |capacity: usize| {
+            capacity
+                .checked_mul(size_of::<Self>())
+                .and_then(|bytes| u64::try_from(bytes).ok())
+                .ok_or(SpatialQueryError::SizeOverflow)
+        };
+        query.bytes(path_bytes(child_count)?)?;
+        let mut path = Vec::new();
+        path.try_reserve_exact(child_count)
+            .map_err(|_| SpatialQueryError::AllocationFailed)?;
+        query.bytes(path_bytes(path.capacity())?)?;
+        let mut node = self;
+        for _ in 0..child_count {
+            query.poll()?;
+            path.push(node);
+            node = node.parent().expect("measured ancestor path");
         }
-        query.poll()?;
+        for node in path.into_iter().rev() {
+            query.poll()?;
+            world = compose(world, node.authored_transform().local_columns_f64()).map_err(
+                |source| SpatialQueryError::TransformNumeric {
+                    node: node.id(),
+                    source,
+                },
+            )?;
+        }
         Ok(world)
     }
 }
