@@ -30,6 +30,7 @@ use crate::{
 };
 
 const UNLIMITED: SpatialQueryLimits = SpatialQueryLimits::new(u64::MAX, u64::MAX);
+const PLACEMENT_WORLD_ROW_BYTES: u64 = size_of::<([[f64; 4]; 4], [u32; 3])>() as u64;
 
 fn publish_scene(
     nodes: NodeAuthoringBatch<'_>,
@@ -176,6 +177,13 @@ fn placement_scene(owners: &[u32]) -> ValidatedScene {
             Presence::Absent,
         )
     });
+    publish_point_placements(
+        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+        owners,
+    )
+}
+
+fn publish_point_placements(nodes: NodeAuthoringBatch<'_>, owners: &[u32]) -> ValidatedScene {
     let mut attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
         AttributeDomain::Vertex,
@@ -197,19 +205,23 @@ fn placement_scene(owners: &[u32]) -> ValidatedScene {
         })
         .collect();
     publish_static_scene(
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+        nodes,
         GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances),
     )
 }
 
 #[test]
 fn base_pose_placements_share_ancestor_work_capacity_and_matrix_bits() {
-    let row_bytes = size_of::<([[f64; 4]; 4], [u32; 3])>() as u64;
-    let bytes = 11 * row_bytes;
-    let cases = [(&[1, 0][..], 1, 1), (&[1, 11, 0, 1][..], 3, 2)];
-    for (owners, work_prefix, bytes_prefix) in cases {
+    let ancestors = 9;
+    let bytes = ancestors * PLACEMENT_WORLD_ROW_BYTES;
+    let cases = [
+        (&[1, 0][..], 2, 0),
+        (&[11, 1, 0, 1][..], 3, 1),
+        (&[2, 1, 0, 2][..], 2, 0),
+    ];
+    for (owners, leaf_runs, bytes_prefix) in cases {
         let scene = placement_scene(owners);
-        let work = owners.len() as u64 + 11;
+        let work = owners.len() as u64 + ancestors + leaf_runs;
         let mut expected = scene.mesh_instances().zip(owners);
         scene
             .visit_base_pose_placements(
@@ -238,7 +250,7 @@ fn base_pose_placements_share_ancestor_work_capacity_and_matrix_bits() {
                 SpatialQueryLimit::Work,
                 work,
                 work - 1,
-                work_prefix,
+                owners.len() - 1,
             ),
             (
                 SpatialQueryLimits::new(work, bytes - 1),
@@ -263,6 +275,56 @@ fn base_pose_placements_share_ancestor_work_capacity_and_matrix_bits() {
             assert_eq!(seen, prefix_len);
         }
     }
+}
+
+#[test]
+fn base_pose_placements_keep_one_parent_row_for_wide_and_repeated_leaves() {
+    const LEAF_COUNT: u32 = 4096;
+    let roots = [NodeLocalId::new(LEAF_COUNT)];
+    let nodes: Vec<_> = (0..=LEAF_COUNT)
+        .map(|index| {
+            let mut matrix = Mat4::IDENTITY;
+            let parent = if index == LEAF_COUNT {
+                matrix.cols[3][0] = 1.0;
+                Presence::Absent
+            } else {
+                matrix.cols[3][0] = 2.0_f32.powi(-30);
+                matrix.cols[3][1] = index as f32;
+                parent(LEAF_COUNT, index)
+            };
+            NodeAuthoringNode::new(
+                parent,
+                AuthoredTransform::try_matrix(matrix).unwrap(),
+                Presence::Absent,
+                Presence::Absent,
+            )
+        })
+        .collect();
+    let owners: Vec<_> = (0..LEAF_COUNT).rev().chain([0, 0]).collect();
+    let scene = publish_point_placements(
+        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+        &owners,
+    );
+    let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
+    let work = owners.len() as u64 + u64::from(LEAF_COUNT) + 1;
+    let mut expected = scene.mesh_instances().zip(owners);
+    scene
+        .visit_base_pose_placements(
+            SpatialQueryLimits::new(work, PLACEMENT_WORLD_ROW_BYTES),
+            None,
+            |instance, world| {
+                let (published, owner) = expected.next().unwrap();
+                assert_eq!(instance.id(), published.id());
+                assert_eq!(instance.node().id().index(), owner);
+                let reference = table.node_transform(published.node().id()).unwrap();
+                assert_eq!(
+                    world.map(|column| column.map(f64::to_bits)),
+                    reference.map(|column| column.map(f64::to_bits)),
+                );
+            },
+        )
+        .unwrap();
+    assert!(expected.next().is_none());
 }
 
 #[test]
@@ -340,8 +402,9 @@ fn base_pose_placements_with_only_roots_or_no_instances_use_no_heap() {
 
 #[test]
 fn base_pose_placements_check_cancellation_at_entry_between_visits_and_on_return() {
-    let scene = placement_scene(&[1, 0]);
-    for cancel_after in 0..=2 {
+    let owners = [1, 1, 0];
+    let scene = placement_scene(&owners);
+    for cancel_after in 0..=owners.len() {
         let cancellation = CancellationToken::new();
         if cancel_after == 0 {
             cancellation.cancel();
@@ -349,12 +412,13 @@ fn base_pose_placements_check_cancellation_at_entry_between_visits_and_on_return
         let limits = if cancel_after == 0 {
             SpatialQueryLimits::new(0, 0)
         } else {
-            SpatialQueryLimits::new(13, 1600)
+            SpatialQueryLimits::new(14, 9 * PLACEMENT_WORLD_ROW_BYTES)
         };
         let mut seen = 0;
         let allocations = allocation_counter::measure(|| {
             assert_eq!(
-                scene.visit_base_pose_placements(limits, Some(&cancellation), |_, _| {
+                scene.visit_base_pose_placements(limits, Some(&cancellation), |instance, _| {
+                    assert_eq!(instance.node().id().index(), owners[seen]);
                     seen += 1;
                     if seen == cancel_after {
                         cancellation.cancel();

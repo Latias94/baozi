@@ -489,10 +489,11 @@ impl ValidatedScene {
     /// composition and numeric checks as [`Self::base_pose_world_transforms`]. All placements
     /// share one work and scratch budget. A single placement uses the work and path storage of
     /// [`NodeRef::base_pose_world_transform`]. Otherwise, the query charges one unit per
-    /// placement, plus one unit per distinct node entered in the temporary arena while resolving
-    /// nonroot paths. It checks the arena's requested and actual capacities. Root placements
-    /// evaluate their authored transform directly without using the arena. Empty and all-root
-    /// visits require no heap storage.
+    /// placement, one per distinct node cached while resolving nonroot paths, and one per run of
+    /// consecutive placements on the same nonroot leaf. The arena retains matrices for nodes
+    /// with children. A leaf's matrix is held inline for its current run. Root placements use
+    /// their authored transform directly. The query checks the arena's requested and actual
+    /// capacities. Empty and all-root visits require no heap storage.
     ///
     /// Cancellation is polled at entry, during evaluation, before each callback and before
     /// returning. A failure can leave the callback with a prefix of the results. Scratch limits
@@ -513,13 +514,18 @@ impl ValidatedScene {
         }
 
         let mut worlds = PlacementWorlds(Vec::new());
+        let mut last_placement = None;
         for instance in instances {
             query.step()?;
             let node = instance.node();
-            let world = if node.parent().is_none() {
-                node.authored_transform().local_columns_f64()
-            } else {
-                worlds.resolve(self, node, &mut query)?
+            let node_id = node.id();
+            let world = match &last_placement {
+                Some((last_node, world)) if *last_node == node_id => *world,
+                _ => {
+                    let world = worlds.resolve_placement(self, node, &mut query)?;
+                    last_placement = Some((node_id, world));
+                    world
+                }
             };
             query.poll()?;
             visit(instance, world);
@@ -604,7 +610,32 @@ struct PlacementWorld {
 struct PlacementWorlds(Vec<PlacementWorld>);
 
 impl PlacementWorlds {
-    fn resolve(
+    fn resolve_placement(
+        &mut self,
+        scene: &ValidatedScene,
+        node: NodeRef<'_>,
+        query: &mut Query<'_>,
+    ) -> Result<[[f64; 4]; 4], SpatialQueryError> {
+        let Some(parent) = node.parent() else {
+            return Ok(node.authored_transform().local_columns_f64());
+        };
+        if node.children().len() != 0 {
+            // A placed node with children may also be needed as an ancestor.
+            return self.resolve_path(scene, node, query);
+        }
+
+        // Charge the leaf before its ancestors, then compose it without an arena entry.
+        query.step()?;
+        let parent_world = self.resolve_path(scene, parent, query)?;
+        query.poll()?;
+        let local = node.authored_transform().local_columns_f64();
+        compose(parent_world, local).map_err(|source| SpatialQueryError::TransformNumeric {
+            node: node.id(),
+            source,
+        })
+    }
+
+    fn resolve_path(
         &mut self,
         scene: &ValidatedScene,
         mut node: NodeRef<'_>,
