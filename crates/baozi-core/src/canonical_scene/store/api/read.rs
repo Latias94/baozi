@@ -27,8 +27,7 @@ pub use geometry::{
 };
 pub use metadata::{
     EntityMetadataOwner, MetadataArrayRef, MetadataEntryRef, MetadataOwnerRef, MetadataValueRef,
-    ProfileResourceRef, ProfileResourceStabilityRef, ProfileSessionOpaqueReason, SourceIdentityRef,
-    SourceObjectLocatorRef,
+    ProfileResourceRef, ProfileSessionOpaqueReason, SourceIdentityRef, SourceObjectLocatorRef,
 };
 pub use node::{NodeChildren, NodeRef};
 pub use source::SourceOriginLookupError;

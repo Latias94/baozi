@@ -57,6 +57,11 @@ complete source SHA digests remain real facts. Acquisition authorization,
 origin-relative dependency outcomes and immutable snapshots remain with the
 existing session/report mechanism.
 
+The import report retains resolver-issued stability evidence. The canonical Scene receives the
+already-authorized label and stores only its session-opaque reason, because Core has no resolver
+authority or identity-schema issuer. This keeps the Scene source fact honest without carrying an
+unconstructible stable-identity branch through every profile table, snapshot, and reader.
+
 `ProfileAuthoringBatch` directly borrows resources, source identities, metadata
 and optional non-Attribute `SourceOriginAuthoring` rows. An observed resource
 can borrow its snapshot bytes for image authoring during construction.

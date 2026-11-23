@@ -5,9 +5,7 @@ use crate::canonical_scene::store::construction::{
 };
 use crate::canonical_scene::store::production::*;
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
-use crate::canonical_scene::store::typed_storage::profile::{
-    ProfileStorage, StoredMetadataValue, StoredResourceStability,
-};
+use crate::canonical_scene::store::typed_storage::profile::{ProfileStorage, StoredMetadataValue};
 use crate::extension::{ExtensionArrayRef, ExtensionMediaType, ExtensionValueRef};
 use crate::math::{Color, Mat4, Vec2, Vec3, Vec4};
 use crate::provenance::{ContentDigest, ResourceIdentity, SourceDisplayName, SourceObjectLocator};
@@ -234,48 +232,6 @@ fn rejection(
     drop(operation);
 
     error
-}
-
-#[test]
-fn stable_resource_authority_survives_the_actual_writer() {
-    with_input(|input| {
-        let resources = [ObservedResourceAuthoring::stable(
-            classify_stable_resource_identity_fixture(
-                StableResourceIdentityFixture::ProfileModelV1,
-            ),
-        )];
-        assert!(matches!(
-            resources[0].stability(),
-            ResourceIdentityStability::Stable { .. }
-        ));
-        let lineage = input;
-        let input =
-            ProfileAuthoringBatch::new(&resources, lineage.source_identities(), input.metadata());
-        with_retained(input, 1, |profile| {
-            let lineage = &profile.sources;
-            assert_eq!(
-                lineage.resources[0].identity.get_str(&lineage.text),
-                Some("fixtures/profile/stable-model.glb")
-            );
-            let StoredResourceStability::Stable {
-                owner,
-                schema,
-                version,
-            } = lineage.resources[0].stability
-            else {
-                panic!("lost stable authority")
-            };
-            assert_eq!(
-                owner.get_str(&lineage.text).unwrap(),
-                "baozi-tests:profile-authority"
-            );
-            assert_eq!(
-                schema.get_str(&lineage.text).unwrap(),
-                "baozi-tests:profile-resource"
-            );
-            assert_eq!(version.get(), 1);
-        });
-    });
 }
 
 #[test]

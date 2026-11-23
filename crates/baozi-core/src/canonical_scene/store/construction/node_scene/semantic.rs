@@ -26,8 +26,8 @@ pub(in crate::canonical_scene::store) use geometry::{
 pub(in crate::canonical_scene::store) use profile::{
     NodeSceneProfileCursor, NodeSceneProfileDigest, NodeSceneProfileMetadataArray,
     NodeSceneProfileMetadataArrayKind, NodeSceneProfileMetadataEntry,
-    NodeSceneProfileMetadataValue, NodeSceneProfileResource, NodeSceneProfileResourceStability,
-    NodeSceneProfileSource, NodeSceneProfileStep,
+    NodeSceneProfileMetadataValue, NodeSceneProfileResource, NodeSceneProfileSource,
+    NodeSceneProfileStep,
 };
 pub(in crate::canonical_scene::store) use spatial::{
     NodeSceneSpatialCamera, NodeSceneSpatialLight, NodeSceneSpatialSceneSpace,

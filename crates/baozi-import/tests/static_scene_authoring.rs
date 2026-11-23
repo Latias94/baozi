@@ -537,8 +537,8 @@ fn direct_primitive_source_does_not_create_a_document_origin() {
     assert_eq!(source.resource().index(), 0);
     assert_eq!(source.format(), FORMAT);
     assert_eq!(
-        source.resource().stability(),
-        baozi_core::ProfileResourceStabilityRef::SessionOpaque(SessionOpaqueReason::CallerLabel)
+        source.resource().session_opaque_reason(),
+        SessionOpaqueReason::CallerLabel
     );
     assert!(
         scene
@@ -779,10 +779,7 @@ fn source_only_profiles_use_primary_completion_without_invented_origins() {
         assert_eq!(source.index(), 0);
         assert_eq!(source.resource().index(), 0);
         assert_eq!(source.resource().identity(), identity);
-        assert_eq!(
-            source.resource().stability(),
-            baozi_core::ProfileResourceStabilityRef::SessionOpaque(reason)
-        );
+        assert_eq!(source.resource().session_opaque_reason(), reason);
         assert_eq!(source.format(), FORMAT);
         assert_eq!(
             source.locator(),
@@ -888,8 +885,8 @@ fn unsuitable_resource_labels_use_generated_ordinals_without_fingerprints() {
         assert_eq!(automatic.scene().source_identity_count(), 0);
         assert_eq!(resource.identity(), expected_identity);
         assert_eq!(
-            resource.stability(),
-            baozi_core::ProfileResourceStabilityRef::SessionOpaque(SessionOpaqueReason::Generated)
+            resource.session_opaque_reason(),
+            SessionOpaqueReason::Generated
         );
         assert_eq!(
             automatic.scene().images().next().unwrap().encoded_bytes(),
@@ -923,10 +920,8 @@ fn unsuitable_resource_labels_use_generated_ordinals_without_fingerprints() {
         );
         for source in sources {
             assert_eq!(
-                source.resource().stability(),
-                baozi_core::ProfileResourceStabilityRef::SessionOpaque(
-                    SessionOpaqueReason::SessionFallback
-                )
+                source.resource().session_opaque_reason(),
+                SessionOpaqueReason::SessionFallback
             );
         }
     }

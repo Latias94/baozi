@@ -2,9 +2,9 @@ mod common;
 
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    FormatFailureDetailValue, FormatFailureEnvelope, ImportCause, ProfileResourceStabilityRef,
-    ProfileSessionOpaqueReason, SceneSnapshotLimits, ScopeAbortCause, SourceObjectKind,
-    SourceObjectLocatorRef, SourceScopeEntityKind,
+    FormatFailureDetailValue, FormatFailureEnvelope, ImportCause, ProfileSessionOpaqueReason,
+    SceneSnapshotLimits, ScopeAbortCause, SourceObjectKind, SourceObjectLocatorRef,
+    SourceScopeEntityKind,
 };
 use base64::Engine as _;
 use common::{
@@ -356,8 +356,8 @@ fn uri_decoding_is_single_pass_and_preserves_literal_plus_percent_and_escaped_fr
         } else {
             assert!(resource.identity().starts_with("session/resource/"));
             assert_eq!(
-                resource.stability(),
-                ProfileResourceStabilityRef::SessionOpaque(ProfileSessionOpaqueReason::Generated)
+                resource.session_opaque_reason(),
+                ProfileSessionOpaqueReason::Generated
             );
         }
     }

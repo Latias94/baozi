@@ -502,7 +502,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     // The final domain supplies one resource, one source and one direct origin.
     let profile_entities = 2;
     let profile_relations = 2;
-    let profile_cells = 57;
+    let profile_cells = 56;
 
     let entities = checked_total([
         spatial_batch.entity_count(),

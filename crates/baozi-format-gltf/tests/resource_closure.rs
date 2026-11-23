@@ -3,10 +3,9 @@ mod common;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
     ImportCause, ImportDiagnostic, ImportDimension, ImportOperationControl, ImportProgressPhase,
-    ImportProgressUnit, ImportReport, ImportResult, LedgerCause, ProfileResourceStabilityRef,
-    ProfileSessionOpaqueReason, ResourceIdentityStability, ResourceRequestOutcome,
-    SceneSnapshotLimits, ScopeAbortCause, SourceObjectKind, SourceObjectLocatorRef,
-    SourceScopeEntityKind,
+    ImportProgressUnit, ImportReport, ImportResult, LedgerCause, ProfileSessionOpaqueReason,
+    ResourceIdentityStability, ResourceRequestOutcome, SceneSnapshotLimits, ScopeAbortCause,
+    SourceObjectKind, SourceObjectLocatorRef, SourceScopeEntityKind,
 };
 use baozi_operation::{CancellationOrigin, ControlCause, ProgressDecision, ProgressEvent};
 use base64::Engine as _;
@@ -571,10 +570,8 @@ fn long_logical_paths_preserve_selected_resource_declarations() -> TestResult<()
             if path_bytes == 513 {
                 assert!(resource.identity().starts_with("session/resource/"));
                 assert_eq!(
-                    resource.stability(),
-                    ProfileResourceStabilityRef::SessionOpaque(
-                        ProfileSessionOpaqueReason::Generated
-                    )
+                    resource.session_opaque_reason(),
+                    ProfileSessionOpaqueReason::Generated
                 );
             } else {
                 assert_eq!(resource.identity(), path);

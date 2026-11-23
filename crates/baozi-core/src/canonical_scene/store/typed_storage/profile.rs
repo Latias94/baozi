@@ -49,19 +49,9 @@ pub(in crate::canonical_scene::store) struct StoredSourceOrigin {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(in crate::canonical_scene::store) enum StoredResourceStability {
-    Stable {
-        owner: TextRange,
-        schema: TextRange,
-        version: NonZeroU32,
-    },
-    SessionOpaque(SessionOpaqueReason),
-}
-
-#[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct StoredResource {
     pub(in crate::canonical_scene::store) identity: TextRange,
-    pub(in crate::canonical_scene::store) stability: StoredResourceStability,
+    pub(in crate::canonical_scene::store) opaque_reason: SessionOpaqueReason,
 }
 
 #[derive(Debug, Clone, Copy)]

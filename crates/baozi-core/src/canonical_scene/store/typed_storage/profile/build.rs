@@ -2,7 +2,7 @@
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
-use crate::canonical_scene::store::production::{ProfileOwner, ResourceIdentityStability};
+use crate::canonical_scene::store::production::ProfileOwner;
 use crate::canonical_scene::store::typed_storage::build::{
     BYTE_COPY_CHUNK_BYTES, BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate,
     backing_bytes, capacity, finish, push, sort_rows,
@@ -76,26 +76,12 @@ impl ProfileConstruction<'_, '_> {
         };
         for resource in batch.resources().iter().copied() {
             let identity = text(&mut storage.text, p[2], resource.identity(), control)?;
-            let stability = match resource.stability() {
-                ResourceIdentityStability::Stable {
-                    owner,
-                    schema,
-                    version,
-                } => StoredResourceStability::Stable {
-                    owner: text(&mut storage.text, p[2], owner.as_str(), control)?,
-                    schema: text(&mut storage.text, p[2], schema.as_str(), control)?,
-                    version: *version,
-                },
-                ResourceIdentityStability::SessionOpaque(reason) => {
-                    StoredResourceStability::SessionOpaque(*reason)
-                }
-            };
             push(
                 &mut storage.resources,
                 p[0],
                 StoredResource {
                     identity,
-                    stability,
+                    opaque_reason: resource.opaque_reason(),
                 },
                 control,
             )?;

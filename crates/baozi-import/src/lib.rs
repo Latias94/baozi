@@ -54,9 +54,8 @@ pub use baozi_core::{
 };
 pub use baozi_core::{
     DigestAlgorithm, EntityMetadataOwner, MetadataArrayRef, MetadataEntryRef, MetadataOwnerRef,
-    MetadataValueRef, ProfileResourceRef, ProfileResourceStabilityRef, ProfileSessionOpaqueReason,
-    SceneMetadataOwner, SourceIdentityRef, SourceObjectKind, SourceObjectLocatorRef,
-    StructuralSourceObjectLocator,
+    MetadataValueRef, ProfileResourceRef, ProfileSessionOpaqueReason, SceneMetadataOwner,
+    SourceIdentityRef, SourceObjectKind, SourceObjectLocatorRef, StructuralSourceObjectLocator,
 };
 
 pub use config::{

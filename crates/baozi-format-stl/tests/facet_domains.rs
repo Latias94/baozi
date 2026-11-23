@@ -2,8 +2,8 @@ mod common;
 
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef, MaterialAssignment,
-    PrimitiveRef, ProfileResourceStabilityRef, ProfileSessionOpaqueReason, SceneProfileOwner,
-    SourceObjectKind, SourceObjectLocatorRef,
+    PrimitiveRef, ProfileSessionOpaqueReason, SceneProfileOwner, SourceObjectKind,
+    SourceObjectLocatorRef,
 };
 use baozi_import::{DiagnosticSeverity, ResourceKind};
 use baozi_postprocess::{
@@ -117,10 +117,7 @@ fn coincident_ascii_and_binary_facets_retain_source_domains_and_exact_scalar_bit
             let resource = scene.profile_resources().next().unwrap();
             assert_eq!(resource.index(), 0);
             assert_eq!(resource.identity(), expected_identity);
-            assert_eq!(
-                resource.stability(),
-                ProfileResourceStabilityRef::SessionOpaque(expected_reason)
-            );
+            assert_eq!(resource.session_opaque_reason(), expected_reason);
             for ((source_index, mesh), ordinal) in scene
                 .meshes()
                 .enumerate()

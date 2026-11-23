@@ -9,8 +9,8 @@ use std::sync::{
 };
 
 use baozi_core::{
-    DigestAlgorithm, NamespacedName, ProfileResourceStabilityRef, ProfileSessionOpaqueReason,
-    SceneSnapshotLimits, SceneValidationError, SourceObjectLocatorRef,
+    DigestAlgorithm, NamespacedName, ProfileSessionOpaqueReason, SceneSnapshotLimits,
+    SceneValidationError, SourceObjectLocatorRef,
 };
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, ContentDigest, DeformationAuthoringBatch,
@@ -922,8 +922,8 @@ fn automatic_resource_labels_are_generated_dense_ordinals() {
     for (index, resource) in report.scene().profile_resources().enumerate().skip(2) {
         assert_eq!(resource.identity(), format!("session/resource/{index}"));
         assert_eq!(
-            resource.stability(),
-            ProfileResourceStabilityRef::SessionOpaque(ProfileSessionOpaqueReason::Generated)
+            resource.session_opaque_reason(),
+            ProfileSessionOpaqueReason::Generated
         );
     }
     assert_ne!(

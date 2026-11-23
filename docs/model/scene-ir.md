@@ -376,6 +376,10 @@ format ID and original format-owned locator, with an optional display name and c
 Public identities describe the source. IO authority comes from the caller's asset provider and
 resolver.
 
+The Scene keeps the resource's session-local label and its opaque-label reason. Resolver stability
+evidence belongs to the import resource report, where resolver authority and the identity schema
+are available. A Scene resource label does not claim replay stability or grant resource access.
+
 `scene.source_origin(owner)` checks the owner token's generation and returns at most one authored
 declaration. Core checks Attribute origins against the source inventory at the descriptor writer.
 Other supplied origins live in sparse rows with valid owner and source references and one row per

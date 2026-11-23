@@ -6,8 +6,8 @@ use crate::provenance::{DigestAlgorithm, SourceObjectKind, SourceObjectLocatorRe
 use super::super::semantic::{
     NodeSceneProfileCursor, NodeSceneProfileDigest, NodeSceneProfileMetadataArray,
     NodeSceneProfileMetadataArrayKind, NodeSceneProfileMetadataEntry,
-    NodeSceneProfileMetadataValue, NodeSceneProfileResource, NodeSceneProfileResourceStability,
-    NodeSceneProfileSource, NodeSceneProfileStep, NodeSceneSemanticResult,
+    NodeSceneProfileMetadataValue, NodeSceneProfileResource, NodeSceneProfileSource,
+    NodeSceneProfileStep, NodeSceneSemanticResult,
 };
 use super::{
     CanonicalDigestEncoder, NodeSceneSnapshotError, PRESENCE_ABSENT, PRESENCE_PRESENT, PreviewSink,
@@ -45,9 +45,6 @@ const ORIGIN_SOURCE: u8 = 2;
 
 const RESOURCE_IDENTITY: u8 = 0;
 const RESOURCE_STABILITY_KIND: u8 = 1;
-const RESOURCE_STABILITY_OWNER: u8 = 2;
-const RESOURCE_STABILITY_SCHEMA: u8 = 3;
-const RESOURCE_STABILITY_VERSION: u8 = 4;
 const RESOURCE_OPAQUE_REASON: u8 = 5;
 
 const SOURCE_RESOURCE: u8 = 0;
@@ -273,32 +270,13 @@ fn write_resource(
         RESOURCE_IDENTITY,
         resource.identity().as_bytes(),
     )?;
-    match resource.stability() {
-        NodeSceneProfileResourceStability::Stable {
-            owner,
-            schema,
-            schema_version,
-        } => {
-            write_u8_field(transcript, work, RESOURCE_STABILITY_KIND, 0)?;
-            write_bytes_field(transcript, work, RESOURCE_STABILITY_OWNER, owner.as_bytes())?;
-            write_bytes_field(
-                transcript,
-                work,
-                RESOURCE_STABILITY_SCHEMA,
-                schema.as_bytes(),
-            )?;
-            write_u32_field(transcript, work, RESOURCE_STABILITY_VERSION, schema_version)?;
-        }
-        NodeSceneProfileResourceStability::SessionOpaque(reason) => {
-            write_u8_field(transcript, work, RESOURCE_STABILITY_KIND, 1)?;
-            write_u8_field(
-                transcript,
-                work,
-                RESOURCE_OPAQUE_REASON,
-                encode_opaque_reason(reason),
-            )?;
-        }
-    }
+    write_u8_field(transcript, work, RESOURCE_STABILITY_KIND, 1)?;
+    write_u8_field(
+        transcript,
+        work,
+        RESOURCE_OPAQUE_REASON,
+        encode_opaque_reason(resource.opaque_reason()),
+    )?;
     let render = preview.begin_geometry_item("profile_resource", resource.index())?;
     preview.geometry_field_usize(render, "identity_bytes", resource.identity().len());
     preview.end_geometry_item(render);

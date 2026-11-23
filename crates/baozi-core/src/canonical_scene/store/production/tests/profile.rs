@@ -4,9 +4,7 @@ use crate::canonical_scene::store::production::{
     CanonicalAuthoringControl, MetadataAuthoringBatch, MetadataAuthoringEntry,
     ObservedResourceAuthoring, ProfileAuthoringBatch, ProfileAuthoringFailure,
     ProfileAuthoringLimit, ProfileAuthoringSemanticError, ProfileOwner, ProfileOwnerCatalog,
-    ProfileOwnerCounts, ResourceIdentityLocalId, ResourceIdentityStability, SessionOpaqueReason,
-    SourceIdentityAuthoring, StableResourceIdentityFixture,
-    classify_stable_resource_identity_fixture,
+    ProfileOwnerCounts, ResourceIdentityLocalId, SessionOpaqueReason, SourceIdentityAuthoring,
 };
 
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
@@ -191,34 +189,12 @@ fn with_input<R>(body: impl FnOnce(ProfileAuthoringBatch<'_>, ProfileOwnerCatalo
 }
 
 #[test]
-fn stable_resource_identity_requires_fixture_authority_and_binds_exact_identity() {
-    let evidence =
-        classify_stable_resource_identity_fixture(StableResourceIdentityFixture::ProfileModelV1);
-    let observed = ObservedResourceAuthoring::stable(evidence);
-    assert_eq!(observed.identity(), "fixtures/profile/stable-model.glb");
-    match observed.stability() {
-        ResourceIdentityStability::Stable {
-            owner,
-            schema,
-            version,
-        } => {
-            assert_eq!(owner.as_str(), "baozi-tests:profile-authority");
-            assert_eq!(schema.as_str(), "baozi-tests:profile-resource");
-            assert_eq!(version.get(), 1);
-        }
-        ResourceIdentityStability::SessionOpaque(reason) => {
-            panic!("lost stable authority: {reason:?}")
-        }
-    }
-}
-
-#[test]
 fn profile_measurement_accepts_exact_limits_and_rejects_each_one_short_without_retention() {
     with_input(|input, owners| {
         // One resource, one source, and one string metadata entry.
         let entities = 2;
         let relations = 2;
-        let cells = 79;
+        let cells = 78;
         let exact = SceneValidationLimits::default()
             .with_max_entities(entities)
             .with_max_edges(relations)

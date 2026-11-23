@@ -3,9 +3,7 @@
 use baozi_operation::StorePlanError;
 
 use crate::SceneValidationLimits;
-use crate::canonical_scene::store::production::{
-    CanonicalAuthoringControl, ProfileAuthoringBatch, ResourceIdentityStability,
-};
+use crate::canonical_scene::store::production::{CanonicalAuthoringControl, ProfileAuthoringBatch};
 use crate::extension::{ExtensionArrayRef, ExtensionValueRef};
 use crate::provenance::SourceObjectLocator;
 
@@ -41,27 +39,12 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
         let origins = domain(input.source_origins().len(), "source origins")?;
         let mut cells = 0;
         for resource in input.resources() {
-            let (text, logical) = control
-                .run_copy_unit(|| {
-                    let identity = length(resource.identity().len())?;
-                    match resource.stability() {
-                        ResourceIdentityStability::Stable { owner, schema, .. } => {
-                            let text = sum([
-                                identity,
-                                length(owner.as_str().len())?,
-                                length(schema.as_str().len())?,
-                            ])?;
-                            Ok((text, add(text, 4)?))
-                        }
-                        ResourceIdentityStability::SessionOpaque(_) => {
-                            Ok((identity, add(identity, 2)?))
-                        }
-                    }
-                })
+            let text = control
+                .run_copy_unit(|| length(resource.identity().len()))
                 .map_err(ProfileAuthoringFailure::Control)?
                 .map_err(ProfileAuthoringFailure::Semantic)?;
             rows[2] = add(rows[2], text)?;
-            cells = add(cells, logical)?;
+            cells = add(cells, add(text, 1)?)?;
         }
         for source in input.source_identities() {
             let (text, logical) = control

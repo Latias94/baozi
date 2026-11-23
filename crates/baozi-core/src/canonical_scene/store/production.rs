@@ -83,10 +83,9 @@ pub(super) use input::metadata::{MetadataAuthoringBatch, MetadataAuthoringEntry}
 #[cfg(test)]
 pub(super) use input::source::{
     ObservedResourceAuthoring, ResourceIdentityLocalId, SourceIdentityAuthoring,
-    SourceIdentityLocalId, SourceOriginAuthoring, StableResourceIdentityFixture,
-    classify_stable_resource_identity_fixture,
+    SourceIdentityLocalId, SourceOriginAuthoring,
 };
-pub(super) use input::source::{ProfileOwner, ResourceIdentityStability, SessionOpaqueReason};
+pub(super) use input::source::{ProfileOwner, SessionOpaqueReason};
 #[cfg(test)]
 pub(super) use input::spatial::{CameraLocalId, LightLocalId, SpatialAuthoringBatch};
 #[cfg(test)]

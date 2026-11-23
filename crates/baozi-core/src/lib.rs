@@ -130,8 +130,7 @@ pub use canonical_scene::store::api::read::{
 };
 pub use canonical_scene::store::api::read::{
     EntityMetadataOwner, MetadataArrayRef, MetadataEntryRef, MetadataOwnerRef, MetadataValueRef,
-    ProfileResourceRef, ProfileResourceStabilityRef, ProfileSessionOpaqueReason, SourceIdentityRef,
-    SourceObjectLocatorRef,
+    ProfileResourceRef, ProfileSessionOpaqueReason, SourceIdentityRef, SourceObjectLocatorRef,
 };
 pub use canonical_scene::store::api::read::{
     InfluenceRef, InfluenceRowRef, InfluenceRows, MorphDeltaData, MorphDeltaRef,

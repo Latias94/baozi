@@ -9,8 +9,8 @@ use crate::provenance::{
 };
 use crate::{
     AuthoredTransform, Color, DigestAlgorithm, FormatId, Mat4, MetadataArrayRef, MetadataOwnerRef,
-    MetadataValueRef, NamespacedName, ProfileResourceStabilityRef, ProfileSessionOpaqueReason,
-    SceneProfileOwner, SceneSnapshotLimits, SceneSpace, SceneValidationLimits, SourceObjectKind,
+    MetadataValueRef, NamespacedName, ProfileSessionOpaqueReason, SceneProfileOwner,
+    SceneSnapshotLimits, SceneSpace, SceneValidationLimits, SourceObjectKind,
     SourceObjectLocatorRef, ValidatedScene, Vec2, Vec3, Vec4,
 };
 
@@ -269,8 +269,8 @@ fn metadata_readers_borrow_all_value_variants_and_source_fields_without_allocati
             assert_eq!(resource.index(), index);
             assert_eq!(resource.generation(), scene.generation());
             assert_eq!(
-                resource.stability(),
-                ProfileResourceStabilityRef::SessionOpaque(ProfileSessionOpaqueReason::CallerLabel)
+                resource.session_opaque_reason(),
+                ProfileSessionOpaqueReason::CallerLabel
             );
             if index == 0 {
                 assert_eq!(

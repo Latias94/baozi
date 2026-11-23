@@ -1,8 +1,8 @@
 use super::{NodeSceneSemanticResult, invariant};
 use crate::canonical_scene::store::production::{CanonicalProfileOwner, SessionOpaqueReason};
 use crate::canonical_scene::store::typed_storage::profile::{
-    MetadataPayloads, ProfileState, ProfileStorage, SourcePayloads, StoredResource,
-    StoredResourceStability, StoredSource, StoredSourceLocator,
+    MetadataPayloads, ProfileState, ProfileStorage, SourcePayloads, StoredResource, StoredSource,
+    StoredSourceLocator,
 };
 use crate::canonical_scene::store::typed_storage::{GeometryStorage, TextRange};
 use crate::provenance::{DigestAlgorithm, SourceObjectLocatorRef};
@@ -310,20 +310,10 @@ pub(in crate::canonical_scene::store) struct NodeSceneProfileOrigin {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::canonical_scene::store) enum NodeSceneProfileResourceStability<'scene> {
-    Stable {
-        owner: &'scene str,
-        schema: &'scene str,
-        schema_version: u32,
-    },
-    SessionOpaque(SessionOpaqueReason),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) struct NodeSceneProfileResource<'scene> {
     index: usize,
     identity: &'scene str,
-    stability: NodeSceneProfileResourceStability<'scene>,
+    opaque_reason: SessionOpaqueReason,
 }
 
 impl<'scene> NodeSceneProfileResource<'scene> {
@@ -335,10 +325,8 @@ impl<'scene> NodeSceneProfileResource<'scene> {
         self.identity
     }
 
-    pub(in crate::canonical_scene::store) const fn stability(
-        self,
-    ) -> NodeSceneProfileResourceStability<'scene> {
-        self.stability
+    pub(in crate::canonical_scene::store) const fn opaque_reason(self) -> SessionOpaqueReason {
+        self.opaque_reason
     }
 }
 
@@ -402,24 +390,10 @@ fn read_resource<'scene>(
     resource: &'scene StoredResource,
 ) -> NodeSceneSemanticResult<NodeSceneProfileResource<'scene>> {
     let text = payloads.text.as_str();
-    let stability = match resource.stability {
-        StoredResourceStability::Stable {
-            owner,
-            schema,
-            version,
-        } => NodeSceneProfileResourceStability::Stable {
-            owner: read_text(text, owner)?,
-            schema: read_text(text, schema)?,
-            schema_version: version.get(),
-        },
-        StoredResourceStability::SessionOpaque(reason) => {
-            NodeSceneProfileResourceStability::SessionOpaque(reason)
-        }
-    };
     Ok(NodeSceneProfileResource {
         index: row,
         identity: read_text(text, resource.identity)?,
-        stability,
+        opaque_reason: resource.opaque_reason,
     })
 }
 

@@ -68,9 +68,9 @@ pub use baozi_core::{
 };
 pub use baozi_core::{
     DigestAlgorithm, EntityMetadataOwner, MetadataArrayRef, MetadataEntryRef, MetadataOwnerRef,
-    MetadataValueRef, ProfileResourceRef, ProfileResourceStabilityRef, ProfileSessionOpaqueReason,
-    SceneMetadataOwner, SourceIdentityRef, SourceObjectKind, SourceObjectLocatorRef,
-    SourceOriginLookupError, StructuralSourceObjectLocator,
+    MetadataValueRef, ProfileResourceRef, ProfileSessionOpaqueReason, SceneMetadataOwner,
+    SourceIdentityRef, SourceObjectKind, SourceObjectLocatorRef, SourceOriginLookupError,
+    StructuralSourceObjectLocator,
 };
 pub use baozi_core::{
     InfluenceRef, InfluenceRowRef, InfluenceRows, MorphDeltaData, MorphDeltaRef,

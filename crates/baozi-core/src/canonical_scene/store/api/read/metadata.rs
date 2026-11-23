@@ -3,8 +3,7 @@
 use super::{ValidatedScene, expect_validated};
 use crate::canonical_scene::store::api::validation::SceneProfileOwner;
 use crate::canonical_scene::store::construction::node_scene::semantic::profile::{
-    NodeSceneProfileResource, NodeSceneProfileResourceStability, NodeSceneProfileSource,
-    NodeSceneProfileTables,
+    NodeSceneProfileResource, NodeSceneProfileSource, NodeSceneProfileTables,
 };
 pub use crate::canonical_scene::store::production::input::source::SessionOpaqueReason as ProfileSessionOpaqueReason;
 use crate::canonical_scene::store::production::{
@@ -69,17 +68,6 @@ pub enum MetadataOwnerRef<'s> {
     SourceObject(SourceIdentityRef<'s>),
 }
 
-/// The replay-stability evidence belonging to a retained public resource identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProfileResourceStabilityRef<'s> {
-    Stable {
-        owner: &'s str,
-        schema: &'s str,
-        schema_version: u32,
-    },
-    SessionOpaque(ProfileSessionOpaqueReason),
-}
-
 /// An observed, sanitized resource identity. This grants no resource access authority.
 #[derive(Debug, Clone, Copy)]
 pub struct ProfileResourceRef<'s> {
@@ -97,21 +85,9 @@ impl<'s> ProfileResourceRef<'s> {
     pub const fn identity(self) -> &'s str {
         self.resource.identity()
     }
-    pub fn stability(self) -> ProfileResourceStabilityRef<'s> {
-        match self.resource.stability() {
-            NodeSceneProfileResourceStability::Stable {
-                owner,
-                schema,
-                schema_version,
-            } => ProfileResourceStabilityRef::Stable {
-                owner,
-                schema,
-                schema_version,
-            },
-            NodeSceneProfileResourceStability::SessionOpaque(reason) => {
-                ProfileResourceStabilityRef::SessionOpaque(reason)
-            }
-        }
+    /// Returns why this label is local to the current import session.
+    pub const fn session_opaque_reason(self) -> ProfileSessionOpaqueReason {
+        self.resource.opaque_reason()
     }
 }
 
