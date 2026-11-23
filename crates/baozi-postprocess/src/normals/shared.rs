@@ -1,7 +1,7 @@
 //! Budgeted normal contributions across selected primitives in a logical mesh.
 
 use std::cell::Cell;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use baozi_operation::{StorePlanError, StoreRuntimeError};
 
@@ -414,14 +414,17 @@ fn may_share_source_vertices<'a>(
                     maximum = maximum.max(vertex);
                 }
             })?;
-            if earlier.is_some_and(|(low, high)| minimum <= high && low <= maximum) {
-                return Ok(true);
+            if let Some((low, high, first)) = earlier
+                && minimum <= high
+                && low <= maximum
+            {
+                return may_share_compact_source_vertices(first, rows, low..=high, operation);
             }
         }
         if let Some(ranges) = &mut ranges {
             run_unit(operation, || ranges.values_mut().push((minimum, maximum)))?;
         } else {
-            earlier = Some((minimum, maximum));
+            earlier = Some((minimum, maximum, rows));
         }
     }
     if let Some(mut ranges) = ranges {
@@ -437,6 +440,55 @@ fn may_share_source_vertices<'a>(
             if run_unit(operation, || pair[1].0 <= pair[0].1)? {
                 return Ok(true);
             }
+        }
+    }
+    Ok(false)
+}
+
+fn may_share_compact_source_vertices(
+    first: &[[u32; 2]],
+    second: &[[u32; 2]],
+    bounds: RangeInclusive<u64>,
+    operation: &mut ActiveRuntime<'_>,
+) -> Result<bool, InputError> {
+    let minimum = *bounds.start();
+    let byte_count = (*bounds.end() - minimum) / 8 + 1;
+    // Limit the bitset to one scratch byte per first-member row.
+    if byte_count > first.len() as u64 {
+        return Ok(true);
+    }
+    let byte_count = byte_count as usize;
+    let mut membership = ScratchVec::new(operation, byte_count)?;
+    let bits = membership.values_mut();
+    for start in (0..byte_count).step_by(32) {
+        let end = start + (byte_count - start).min(32);
+        run_copy_action(operation, Action::ScratchChunk, || bits.resize(end, 0_u8))?;
+    }
+    let bit_address = |vertex: u64| {
+        let offset = vertex - minimum;
+        ((offset / 8) as usize, 1_u8 << (offset % 8))
+    };
+    let action = Action::SharedVertexMembership;
+    for chunk in first.chunks(action.chunk_len()) {
+        run_copy_action(operation, action, || {
+            for &row in chunk {
+                let (byte, mask) = bit_address(source_vertex(row));
+                bits[byte] |= mask;
+            }
+        })?;
+    }
+    for chunk in second.chunks(action.chunk_len()) {
+        if run_copy_action(operation, action, || {
+            chunk.iter().copied().any(|row| {
+                let vertex = source_vertex(row);
+                if !bounds.contains(&vertex) {
+                    return false;
+                }
+                let (byte, mask) = bit_address(vertex);
+                bits[byte] & mask != 0
+            })
+        })? {
+            return Ok(true);
         }
     }
     Ok(false)

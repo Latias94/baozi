@@ -274,19 +274,40 @@ fn obj_disjoint_smoothing_groups_keep_face_normals_for_explicit_tangents() {
 
 #[test]
 fn selected_obj_partitions_with_disjoint_source_vertices_fit_the_local_normal_budget() {
-    const SIDE: usize = 32;
+    assert_disjoint_obj_strips_fit_the_local_normal_budget(32, false);
+}
+
+#[test]
+fn selected_obj_partitions_with_overlapping_source_ranges_fit_the_local_normal_budget() {
+    assert_disjoint_obj_strips_fit_the_local_normal_budget(16, true);
+}
+
+fn assert_disjoint_obj_strips_fit_the_local_normal_budget(side: usize, interleaved: bool) {
+    let width = 3 * side + 1;
+    let height = side + 1;
     let mut source = String::new();
-    for x in 0..=3 * SIDE {
-        for y in 0..=SIDE {
-            writeln!(source, "v {x} {y} 0").unwrap();
-        }
+    // Row-major declarations interleave the source ordinals of the outer strips.
+    for index in 0..width * height {
+        let (x, y) = if interleaved {
+            (index % width, index / width)
+        } else {
+            (index / height, index % height)
+        };
+        writeln!(source, "v {x} {y} 0").unwrap();
     }
     source.push_str("vt 0 0\nvt 0 0 0\ns 1\n");
-    let vertex = |x, y| 1 + x * (SIDE + 1) + y;
+    let vertex = |x, y| {
+        if interleaved {
+            1 + y * width + x
+        } else {
+            1 + x * height + y
+        }
+    };
+    // The middle strip shares an edge with each outer strip, retaining their source IDs.
     for part in 0..3 {
         let uv = if part == 1 { 2 } else { 1 };
-        for x in part * SIDE..(part + 1) * SIDE {
-            for y in 0..SIDE {
+        for x in part * side..(part + 1) * side {
+            for y in 0..side {
                 let [a, b, c, d] = [
                     vertex(x, y),
                     vertex(x + 1, y),
@@ -341,7 +362,7 @@ fn selected_obj_partitions_with_disjoint_source_vertices_fit_the_local_normal_bu
             let AttributeData::DenseF32 { lanes: 3, values } = normals.unwrap().data() else {
                 panic!("local vertex normals");
             };
-            assert_eq!(values.len(), 3 * (SIDE + 1).pow(2));
+            assert_eq!(values.len(), 3 * height.pow(2));
             assert!(values.chunks_exact(3).all(|n| n == [0.0, 0.0, 1.0]));
         }
     }

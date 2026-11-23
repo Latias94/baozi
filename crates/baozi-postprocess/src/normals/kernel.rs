@@ -40,6 +40,7 @@ pub(crate) enum Action {
         wide: bool,
     },
     SharedVertexBounds,
+    SharedVertexMembership,
     SharedFaceKey,
     SharedCornerScan,
     SharedComponentScan {
@@ -91,6 +92,7 @@ impl Action {
             | Self::DirectFaceAccumulate { .. }
             | Self::SharedFaceEvaluate { .. }
             | Self::SharedVertexBounds
+            | Self::SharedVertexMembership
             | Self::SharedFaceKey
             | Self::SharedCornerScan
             | Self::SharedComponentScan { .. }
@@ -140,6 +142,8 @@ impl Action {
                     + 16
             }
             Self::SharedVertexBounds => 4,
+            // Source ID, range checks, bit address, and one byte update or test.
+            Self::SharedVertexMembership => 10,
             Self::SharedFaceKey | Self::SharedCornerScan => 12,
             Self::SharedComponentScan { root_steps } => {
                 Self::SharedCornerScan.element_cost() + 2 * root_steps as u16 + 12
