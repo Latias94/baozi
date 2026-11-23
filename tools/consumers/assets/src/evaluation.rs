@@ -1390,9 +1390,9 @@ fn select_morph_streams<'a>(
         let capacity = if affordable { preferred } else { count };
         *active = budget.reserved(capacity, Storage::Scratch)?;
     }
-    // The total stored rows bound the number of vertices that need the full
-    // stream loop. Route dense and heavily populated sparse streams straight to it.
-    let mut remaining_sparse_rows = draw.vertices.len() / 4;
+    // Streams can share the same affected vertices. Use each stream's density
+    // to qualify the gap loop, which skips only intervals clear of every stream.
+    let sparse_row_limit = draw.vertices.len() / 4;
     let mut gaps = Some(SparseMorphGaps {
         next_vertex: usize::MAX,
         positive_weights: [false; 3],
@@ -1409,10 +1409,7 @@ fn select_morph_streams<'a>(
             };
             if let Some(sparse) = &mut gaps {
                 match &stream.payload {
-                    MorphPayload::Sparse { indices, .. }
-                        if indices.len() <= remaining_sparse_rows =>
-                    {
-                        remaining_sparse_rows -= indices.len();
+                    MorphPayload::Sparse { indices, .. } if indices.len() <= sparse_row_limit => {
                         sparse.observe(&selected);
                     }
                     _ => gaps = None,

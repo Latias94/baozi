@@ -1086,6 +1086,69 @@ fn sparse_morph_gaps_fit_the_work_budget_and_keep_dense_frame_bits() -> Result<(
 }
 
 #[test]
+fn overlapping_sparse_morph_rows_keep_gap_scheduling() -> Result<()> {
+    const VERTICES: usize = 12_288;
+    const TARGETS: usize = 32;
+    const SHARED_ROWS: u32 = 96;
+    const EXTRA_VERTEX: usize = SHARED_ROWS as usize * 3;
+
+    let mut asset = asset();
+    asset.mesh_morph_weights[0] = vec![1.0; TARGETS];
+    edit_draw(&mut asset, |draw| {
+        draw.vertices.resize(VERTICES, draw.vertices[0].clone());
+        for target in 0..TARGETS {
+            draw.morphs.push(MorphStream {
+                target,
+                semantic: MorphDeltaSemantic::Position,
+                payload: MorphPayload::Sparse {
+                    logical_count: VERTICES,
+                    indices: (0..SHARED_ROWS).map(|index| 3 * index).collect(),
+                    values: vec![[0.0, 0.0, 1.0]; SHARED_ROWS as usize],
+                },
+            });
+        }
+    });
+    let evaluate_frame = |asset: &ApplicationAsset| {
+        let mut request = request(FramePolicy::PositionOnly);
+        request.limits.max_work_units = 20_000;
+        evaluate(asset, None, SampleTime::Declared(0.0), request)
+    };
+    let original = evaluate_frame(&asset)?;
+    for delta in [0.0, 1.0] {
+        edit_draw(&mut asset, |draw| {
+            let MorphPayload::Sparse {
+                indices, values, ..
+            } = &mut draw.morphs[TARGETS - 1].payload
+            else {
+                unreachable!();
+            };
+            indices.truncate(SHARED_ROWS as usize);
+            values.truncate(SHARED_ROWS as usize);
+            indices.push(EXTRA_VERTEX as u32);
+            values.push([0.0, 0.0, delta]);
+        });
+        let changed = evaluate_frame(&asset)?;
+        for (before, after) in [
+            (&original.draws[0].positions, &changed.draws[0].positions),
+            (
+                &original.draws[0].world_positions,
+                &changed.draws[0].world_positions,
+            ),
+        ] {
+            assert_eq!(after.len(), VERTICES);
+            for (i, (&before, &after)) in before.iter().zip(after).enumerate() {
+                let mut expected = before;
+                if i == EXTRA_VERTEX {
+                    expected[2] += f64::from(delta);
+                }
+                assert_eq!(after.map(f64::to_bits), expected.map(f64::to_bits));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn active_morph_capacity_fits_the_budget_in_both_instance_orders() -> Result<()> {
     const TARGETS: usize = 32;
     let mut asset = asset();
