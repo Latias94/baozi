@@ -39,7 +39,7 @@
 - Resource-limit checks for primary and decoded UTF-8 bytes, header line/token/string sizes, numeric
   literals, vertex count, attribute stream/cell counts, face count, list lengths, mesh count,
   diagnostics, loss evidence, and cooperative cancellation checkpoints. The historically named
-  `max_vertex_attribute_streams_per_mesh` and `max_total_vertex_attribute_cells` also cover retained
+  `max_attribute_streams_per_primitive` and `max_total_vertex_attribute_cells` also cover retained
   Face and Corner attributes.
 
 Vertex Texcoord set 0 uses the first complete pair in the order `s/t`, `u/v`,

@@ -96,6 +96,11 @@ impl LossPolicy {
     const FORMAT_RECOVERY: u8 = 1 << 1;
     const SOURCE_SEMANTIC_LOSS: u8 = 1 << 2;
 
+    /// Rejects all loss classified by the format's import profile.
+    ///
+    /// Check the report's diagnostics and the format's support profile for unsupported or
+    /// unrecognized source statements. An import can report such statements as warnings
+    /// independently of its classified loss evidence.
     pub const fn preserve_or_fail() -> Self {
         Self { allowed: 0 }
     }

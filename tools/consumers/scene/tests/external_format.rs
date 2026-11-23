@@ -1,11 +1,12 @@
 use baozi::{
     AssetIo, AssetOpenError, AssetOpenErrorKind, AssetPath, AttributeData, AttributeDomain,
-    AuthorityDomain, CancellationToken, DetectionFailure, Error, FormatFailureDetailValue,
-    ImportCause, ImportConfigOverlay, ImportFailure, ImportLossKind, ImportOperationControl,
-    ImportPhase, ImportPlan, ImportProgressPhase, ImportProgressUnit, ImportReport, ImportRequest,
-    ImportRequestLayer, Importer, LossPolicy, MemoryAssetIo, OpenedAsset, OptionCompileLimits,
-    ProgressDecision, ProgressEvent, RequestError, SceneValidationError, ScopeAbortCause,
-    TextureRole,
+    AuthorityDomain, CancellationToken, DetectionFailure, DiagnosticDetailValue,
+    DiagnosticSeverity, Error, FormatFailureDetailValue, ImportCause, ImportConfigOverlay,
+    ImportFailure, ImportLossKind, ImportOperationControl, ImportPhase, ImportPlan,
+    ImportProgressPhase, ImportProgressUnit, ImportReport, ImportRequest, ImportRequestLayer,
+    Importer, LossPolicy, MemoryAssetIo, OpenedAsset, OptionCompileLimits, PrimitiveRef,
+    ProgressDecision, ProgressEvent, RequestError, SceneLookupError, SceneValidationError,
+    ScopeAbortCause, TextureRole,
 };
 use baozi_external_format_fixture::{
     ExternalFormat, FORMAT_ID, format_id, option_schema, vertex_cap,
@@ -133,15 +134,7 @@ fn assert_bits(values: &[f64], expected: &[f64]) {
 
 // Explicit application indexing uses the exact Position+CornerUV tuple, preserving seams.
 // The small fixture needs no postprocess crate or format-private sampler.
-fn copy_indexed(report: &ImportReport) -> (Vec<[f64; 5]>, Vec<u32>, Vec<u8>) {
-    let primitive = report
-        .scene()
-        .meshes()
-        .next()
-        .unwrap()
-        .primitives()
-        .next()
-        .unwrap();
+fn copy_indexed(primitive: PrimitiveRef<'_>) -> (Vec<[f64; 5]>, Vec<u32>) {
     let AttributeData::DenseF64 {
         lanes: 3,
         values: positions,
@@ -176,22 +169,12 @@ fn copy_indexed(report: &ImportReport) -> (Vec<[f64; 5]>, Vec<u32>, Vec<u8>) {
         };
         indices.push(index as u32);
     }
-    (
-        tuples,
-        indices,
-        report
-            .scene()
-            .images()
-            .next()
-            .unwrap()
-            .encoded_bytes()
-            .to_vec(),
-    )
+    (tuples, indices)
 }
 
 #[test]
 fn nested_dependencies_share_one_image_and_copied_indexed_buffers_outlive_every_owner() {
-    let copied = {
+    let (vertices, indices, encoded_image) = {
         let importer = importer();
         let plan = plan(&importer, &ImportRequest::new());
         let io = CountingIo::new(MODEL, MATERIAL, true);
@@ -253,20 +236,63 @@ fn nested_dependencies_share_one_image_and_copied_indexed_buffers_outlive_every_
         let sampler = bindings[0].texture().sampler();
         assert_eq!(sampler.state(), baozi::SamplerState::CANONICAL_DEFAULT);
         assert!(sampler.is_implicit_default());
-        copy_indexed(&report)
+        let (vertices, indices) = copy_indexed(primitive);
+        let reimport = read(&plan, &io);
+        assert!(matches!(
+            reimport.scene().primitive(primitive.id()),
+            Err(SceneLookupError::GenerationMismatch { .. })
+        ));
+        (vertices, indices, image.encoded_bytes().to_vec())
     };
     // IO, importer, plan, report and Scene have all been dropped before these observations.
-    assert_eq!(copied.1, [0, 1, 2, 3, 2, 4]);
-    assert_eq!(copied.0.len(), 5);
-    for (corner, &index) in copied.1.iter().enumerate() {
+    assert_eq!(indices, [0, 1, 2, 3, 2, 4]);
+    assert_eq!(vertices.len(), 5);
+    for (corner, &index) in indices.iter().enumerate() {
         let position = POSITIONS[INDICES[corner] as usize];
         let uv = UVS[corner];
         assert_bits(
-            &copied.0[index as usize],
+            &vertices[index as usize],
             &[position[0], position[1], position[2], uv[0], uv[1]],
         );
     }
-    assert_eq!(copied.2, IMAGE);
+    assert_eq!(encoded_image, IMAGE);
+}
+
+#[test]
+fn sidecar_text_warning_retains_its_source_span_and_fields() {
+    const NOTE_PATH: &str = "models/advisory.txt";
+    let importer = importer();
+    let plan = plan(&importer, &ImportRequest::new());
+    let mut model = MODEL.to_vec();
+    model[5] = 4;
+    let io = CountingIo::new(&model, MATERIAL, true);
+    io.memory
+        .try_insert(
+            AssetPath::new(NOTE_PATH).unwrap(),
+            Arc::from(b"\xef\xbb\xbfBXNT\r\nnote legacy\r\n".as_slice()),
+        )
+        .unwrap();
+    let report = read(&plan, &io);
+    assert_eq!(io.opened(), [SOURCE, MATERIAL_PATH, IMAGE_PATH, NOTE_PATH]);
+    assert_eq!(report.scene().primitive_count(), 1);
+    assert!(report.loss_evidence().is_empty());
+    let [diagnostic] = report.diagnostics() else {
+        panic!("one advisory diagnostic expected");
+    };
+    assert_eq!(diagnostic.severity(), DiagnosticSeverity::Warning);
+    assert_eq!(diagnostic.code().as_str(), "external.advisory_note");
+    assert_eq!(diagnostic.phase(), ImportProgressPhase::Decode);
+    assert_eq!(diagnostic.source().as_str(), NOTE_PATH);
+    let range = diagnostic.byte_range().unwrap();
+    assert_eq!((range.start(), range.end()), (14, 20));
+    let location = diagnostic.line_column().unwrap();
+    assert_eq!((location.line(), location.column()), (2, 6));
+    assert_eq!(diagnostic.object_path(), Some("/note"));
+    let [detail] = diagnostic.details() else {
+        panic!("one advisory detail expected");
+    };
+    assert_eq!(detail.key(), "advisory");
+    assert_eq!(detail.value(), &DiagnosticDetailValue::Boolean(true));
 }
 
 fn position_offset() -> usize {

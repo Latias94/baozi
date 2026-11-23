@@ -18,7 +18,7 @@ Bounded snapshots are available separately for test and debug evidence.
 
 - Load many 3D asset formats through one Rust-native facade.
 - Keep parser crates replaceable behind stable importer contracts.
-- Preserve source data by default, then normalize through explicit post-process steps.
+- Preserve supported source data by default, then normalize through explicit postprocess steps.
 - Support common engine and tooling workflows without exposing C/C++ ABI assumptions.
 - Keep the public license friendly for downstream MIT or Apache-2.0 projects.
 
@@ -47,7 +47,10 @@ promotion evidence.
 
 ## Quick Start
 
-Import bytes from memory:
+### Self-Contained Bytes
+
+Use `Importer::read_bytes` for an asset whose required data is in the byte slice. The import
+report lends its `ValidatedScene`, and the byte entry point denies external references.
 
 ```rust
 use baozi::{AttributeData, Importer, Result};
@@ -72,49 +75,90 @@ fn main() -> Result<()> {
 }
 ```
 
-Run the facade examples:
+The byte example also shows how to set request limits. The diagnostics example reads the code,
+severity, logical source, raw byte span, and one-based line and column when available.
+[Byte example](crates/baozi/examples/import_bytes.rs) · [Diagnostics example](crates/baozi/examples/diagnostics.rs)
 
 ```powershell
 cargo run --locked -p baozi --example import_bytes
-cargo run --locked -p baozi --example import_memory_sidecars
-cargo run --locked -p baozi --example import_control
 cargo run --locked -p baozi --example diagnostics
-cargo run --locked -p baozi --example wasm_memory
 ```
 
-For host files and relative sidecars, the [host bundle example](crates/baozi/examples/import_host_bundle.rs)
-snapshots an explicit approved OBJ/MTL/image list into `MemoryAssetIo`, with per-file and aggregate
-limits. Run `cargo run --locked -p baozi --example import_host_bundle -- <bundle-directory>` with
-the three relative paths listed in the example. The application chooses filesystem authority and
-link policy; the importer receives immutable memory assets.
+### Asset Bundles With Sidecars
+
+Insert the primary asset and the sidecars you authorize into `MemoryAssetIo`, then call
+`Importer::read_asset`. The default resolver resolves each relative reference from the document
+that declares it, including textures referenced from MTL. A custom provider and resolver can
+define a different authority via `ImportPlan::read_asset_with_resolver`.
+[Asset IO and dependency authority](docs/adr/0010-asset-io-virtual-filesystem-uri-archive-and-path-security.md#dependency-policy)
+
+```powershell
+cargo run --locked -p baozi --example import_memory_sidecars
+```
+
+For host files, the application chooses filesystem authority and link policy. The host bundle
+example snapshots its approved OBJ, MTL, and image paths under per-file and aggregate limits.
+Run `cargo run --locked -p baozi --example import_host_bundle -- <bundle-directory>` with the
+three relative paths listed in the example.
+[Memory bundle example](crates/baozi/examples/import_memory_sidecars.rs) · [Host bundle example](crates/baozi/examples/import_host_bundle.rs)
+
+The default `LossPolicy::preserve_or_fail()` rejects explicitly classified loss. An importer can
+still issue warnings about unsupported statements, so check the profile and the import
+diagnostics as well as the loss evidence.
+[Format profiles](docs/formats/support-matrix.md) · [Loss policy](crates/baozi-import/src/config.rs)
 
 When assembling a large asset bundle, collect `(AssetPath, Arc<[u8]>)` entries and pass them to
 `ImmutableMemoryAssetIo::try_from_entries`. It sorts the directory once, rejects duplicate paths
 and shares the original byte owners. For live namespace updates, `MemoryAssetIo::try_insert`
 indexes paths in a shared hash map and can replace individual payloads.
 
-The [controlled import example](crates/baozi/examples/import_control.rs) combines a host-owned
-`CancellationToken`, a deadline and a progress observer on an immutable import plan. Polling is
-cooperative and occurs independently of progress delivery. Current import progress covers input
-acquisition, detection, validation and final publication; fine-grained parser events are not
-uniformly emitted. Unknown totals remain `None`. Returning `ProgressDecision::Cancel` or raising
-the token prevents successful publication when observed, including at the mandatory final gate.
-An opaque backend call must return before its surrounding checks can observe cancellation.
+### Owned Mesh Buffers
 
-Baozi requires the Rust standard library; `default-features = false` selects no built-in formats.
-The curated `default-formats` set contains STL and OBJ/MTL, while `all-formats` also enables PLY and glTF/GLB.
-Individual `format-stl`, `format-obj`, `format-ply`, and `format-gltf` features enable one parser each. Optional
-`postprocess` exposes geometry operations as `baozi::postprocess`; `tracing` adds import and enabled
-postprocess spans, and `mint` adds the current `Vec3` conversions. The examples and
-benchmarks require `format-obj`.
+If your application requires triangles, lower polygons explicitly and read the primitive from
+the output generation. The independent consumer uses `triangle_vertices` to copy Position, Normal,
+and Corner UV fields into its own buffers. Its external-format test shows exact F64 packing and
+keeps distinct UV tuples at a shared Vertex. Choose any conversion to F32 when you pack the
+application layout.
+[Independent Scene consumer and format authoring](tools/consumers/scene/README.md) · [Application list buffers](docs/model/reading-scenes.md#application-list-buffers)
+
+```powershell
+cargo run --locked --manifest-path tools/consumers/scene/Cargo.toml --target-dir target --no-default-features --features format-obj,postprocess -- obj
+```
+
+## Features and Import Control
+
+Baozi requires the Rust standard library. With `default-features = false`, select individual
+`format-stl`, `format-obj`, `format-ply`, or `format-gltf` features as needed. `default-formats`
+enables STL and OBJ/MTL. `all-formats` adds PLY and glTF/GLB. Optional `postprocess`, `tracing`,
+and `mint` enable geometry operations, spans, and `Vec3` conversions, respectively. Parser-free
+builds, independent parsers, `format-obj,postprocess`, and the all-feature union have dedicated
+consumer checks. The facade examples and benchmarks require `format-obj`.
+[Feature policy](docs/adr/0007-workspace-crate-graph-feature-flags-msrv-and-ci-gates.md) · [Consumer feature matrix](scripts/check_features.py)
 
 `Importer::new()` registers every enabled built-in format. Use
 `Importer::builder_with_builtin_formats()` or `ImporterBuilder::with_builtin_formats()` to extend
-that registry before freezing it; `Importer::builder()` starts an empty registry. Format authoring
-remains in the `baozi_import` extension API.
+that registry before freezing it. `Importer::builder()` starts an empty registry. Format authoring
+uses `baozi_import`.
+[Format authoring checklist](docs/contributing/format-onboarding.md)
 
-With `format-obj` and `postprocess` enabled, lower a polygon and generate smooth normals in one
-transaction:
+The controlled import example combines a host-owned `CancellationToken`, a deadline, and a
+progress observer on an immutable import plan. Polling is cooperative and independent of progress
+delivery. Current import progress covers input acquisition, detection, validation, and final
+publication. Fine-grained parser events vary by format, and unknown totals remain `None`.
+Returning `ProgressDecision::Cancel` or raising the token prevents publication when observed,
+including at the mandatory final gate. Cancellation checks around an opaque backend call can
+observe it once the call returns.
+[Controlled import example](crates/baozi/examples/import_control.rs)
+
+```powershell
+cargo run --locked -p baozi --example import_control
+cargo run --locked -p baozi --example wasm_memory
+```
+
+## Geometry Preparation
+
+With `format-obj` and `postprocess` enabled, you can lower a polygon and generate smooth normals in
+one transaction.
 
 ```rust
 use baozi::{AttributeDomain, Importer};
@@ -188,9 +232,17 @@ the widest dependency or replaced field. The Triangle UV Derivative
 v1 algorithm preserves mirrored seams, uses `SignInW`, and performs no cross-face welding or
 averaging. It does not claim MikkTSpace compatibility. Existing Tangents are preserved by default;
 `ExistingTangents::Replace` replaces a single authored stream. Each Tangent owns its construction
-and encoding declarations. Degenerate frames and authored morph deltas on the target reject
-without replacing the Scene. Position, Normal, Tangent and Texcoord attributes retain their
+and encoding declarations. Degenerate frames reject the edit. Position, Normal, Tangent and
+Texcoord attributes retain their
 declared F32/F64 precision; application packing is an explicit conversion.
+
+| Tangent request | Result with morph data |
+| --- | --- |
+| Generate with Position-only deltas | Generate from base geometry and preserve the Position deltas. |
+| Regenerate with Normal or Tangent deltas | Reject with the dependent morph semantic and preserve the input Scene. |
+| Preserve an existing Tangent | Keep the authored Tangent and its morph data. |
+
+[Tangent and morph regressions](crates/baozi-postprocess/tests/tangents.rs#L1311)
 
 `convert_scene_space(&mut scene, options, control)` converts an entire Scene to a validated
 `TargetSpace`. The target contains handedness, signed up/front axes, meters per unit, and front-face
@@ -215,7 +267,7 @@ application tuple per draw Corner of a `TriangleList`. Vertex, Corner, and Face 
 semantic/domain keys and scalar types; influence rows and requested morph deltas follow the same
 source Vertex. Equal tuples may repeat. Applications choose their concrete buffers and packing,
 and may collect the implicit `0..corner_count` output index stream. See
-[application triangle buffers](docs/model/reading-scenes.md#application-triangle-buffers) for the
+[application list buffers](docs/model/reading-scenes.md#application-list-buffers) for the
 borrowed lifetimes and extraction contract.
 
 Run the import benchmark harness without collecting measurements:

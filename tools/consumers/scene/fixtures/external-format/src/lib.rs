@@ -10,8 +10,9 @@
 //! document's host-issued origin; image bytes remain encoded and uninterpreted.
 //!
 //! Exit 0 succeeds, 1 errors after submission, 2 panics after submission, and 3 deliberately
-//! catches a required dependency failure. These source instructions exercise host containment;
-//! they are only part of this test format. The sole typed option is a nonzero U32 vertex cap.
+//! catches a required dependency failure. Exit 4 reads `advisory.txt` relative to the primary
+//! asset and emits a warning for its first `note ` record. The sole typed option is a nonzero
+//! U32 vertex cap.
 
 use baozi_core::{FormatId, MaterialAssignment};
 use baozi_import::authoring::{
@@ -20,17 +21,20 @@ use baozi_import::authoring::{
     GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
     ImageAuthoring, ImageLocalId, LogicalMeshLocalId, MaterialAuthoring, MaterialBindingAuthoring,
     MaterialFactors, MaterialLocalId, NodeAuthoringNode, NodeLocalId, Presence,
-    ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId, ShadingModel, SceneAuthoringBatch,
+    ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId, SceneAuthoringBatch, ShadingModel,
     TextureAuthoring, TextureBlendOperation, TextureChannelSwizzle, TextureLocalId, TextureRole,
     TextureStrength, TextureTransform,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DependencyRequirement, DependencyRoleId, DetectionOutcome,
-    DetectionResult, DetectionScope, Format, FormatCapability, FormatDescriptor, FormatEncoding,
-    FormatFailureDetailSink, FormatFailureEvidenceProducer, FormatOptionEnvelope,
-    FormatOptionEnvelopeError, FormatOptionLayers, FormatOptionSchema, FormatOptionSchemaId,
-    FormatOptionSchemaKey, ImportWorkClass, MeteredVec, OptionCompileError, OptionCompileScope,
-    ParseContext, ParseResult, Probe, ReadConfidence, ReadHint, RegistryBuildScope,
+    DetectionResult, DetectionScope, DiagnosticByteRange, DiagnosticCode, DiagnosticSeverity,
+    Format, FormatCapability, FormatDescriptor, FormatEncoding, FormatFailureDetailSink,
+    FormatFailureEvidenceProducer, FormatOptionEnvelope, FormatOptionEnvelopeError,
+    FormatOptionLayers, FormatOptionSchema, FormatOptionSchemaId, FormatOptionSchemaKey,
+    ImportProgressPhase, ImportWorkClass, MeteredVec, OptionCompileError, OptionCompileScope,
+    ParseContext, ParseResult, Probe, ReadConfidence, ReadHint, RegistryBuildScope, TextBomPolicy,
+    TextControlPolicy, TextDecodingMode, TextHardCaps, TextInputOptions, TextLexicalMode,
+    TextNewline, TextProfile, TextSourceEncoding,
 };
 use std::convert::Infallible;
 use std::num::NonZeroU32;
@@ -72,9 +76,19 @@ impl Format for ExternalFormat {
         FormatDescriptor::builder(format_id(), "Independent binary fixture")
             .extensions(["bxscene"])
             .encoding(FormatEncoding::Binary)
+            .text_profile(TextProfile::from_static(
+                TextHardCaps::new(u64::MAX, u64::MAX, u64::MAX, u64::MAX).expect("positive caps"),
+                &[TextSourceEncoding::Utf8],
+                TextBomPolicy::Accepted,
+                &[TextNewline::Lf, TextNewline::CrLf],
+                TextLexicalMode::Utf8Document,
+                &[TextDecodingMode::RejectInvalid],
+                TextControlPolicy::RejectAll,
+            ))
             .capabilities([(FormatCapability::Geometry, CapabilityStatus::Supported)])
             .dependency_roles([
                 (role("material.library"), DependencyRequirement::Required),
+                (role("model.note"), DependencyRequirement::Required),
                 (role("texture.required"), DependencyRequirement::Required),
                 (role("texture.optional"), DependencyRequirement::Optional),
             ])
@@ -299,6 +313,51 @@ fn role(name: &str) -> DependencyRoleId {
     DependencyRoleId::new(name).expect("static dependency role")
 }
 
+fn read_note(context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
+    let origin = context.root_origin();
+    let outcome = context.dependency(&origin, &role("model.note"), "advisory.txt")?;
+    let note = context.into_available_dependency(outcome)?;
+    let options = TextInputOptions::new(TextDecodingMode::RejectInvalid, "external-note")
+        .with_raw_limit("external-note", context.limits().max_dependency_asset_bytes);
+    let location = context
+        .with_conformed_text_input(note.diagnostic_source(), options, |context, input, _| {
+            let mut lines = input.lines();
+            while let Some(line) = lines.next(context)? {
+                let prefix = "note ";
+                if line.text().starts_with(prefix) {
+                    let content = line.raw_content_range();
+                    let span = DiagnosticByteRange::new(
+                        content.start() + prefix.len() as u64,
+                        content.end(),
+                    )
+                    .expect("note prefix fits in its source line");
+                    return Ok(line.diagnostic_location(span));
+                }
+            }
+            Ok(None)
+        })?
+        .map_err(|violation| {
+            context.format_failure(Failure {
+                code: "external.invalid_note",
+                offset: violation
+                    .raw_range()
+                    .map_or(0, |range| range.start() as usize),
+            })
+        })?;
+    if let Some(location) = location {
+        context.emit_text_diagnostic_with(
+            DiagnosticSeverity::Warning,
+            DiagnosticCode::new("external.advisory_note").expect("static diagnostic code"),
+            ImportProgressPhase::Decode,
+            location,
+            Some("/note"),
+            |details| details.boolean("advisory", true),
+            format_args!("advisory record in the model's note sidecar"),
+        )?;
+    }
+    Ok(())
+}
+
 struct Appearance<'session> {
     images: MeteredVec<'session, ImageAuthoring<'static>>,
     textures: MeteredVec<'session, TextureAuthoring>,
@@ -396,7 +455,7 @@ fn parse(context: &mut ParseContext<'_, '_>, options: &ExternalOptions) -> Parse
     let mut cursor = Cursor::new(context.primary_bytes());
     cursor.header(context, MAGIC)?;
     let exit = cursor.u8(context)?;
-    if exit > 3 {
+    if exit > 4 {
         return Err(context.format_failure(Failure {
             code: "external.invalid_exit",
             offset: 5,
@@ -442,6 +501,9 @@ fn parse(context: &mut ParseContext<'_, '_>, options: &ExternalOptions) -> Parse
         // Deliberately hide the dependency error: terminal host state must still reject success.
         return Ok(());
     };
+    if exit == 4 {
+        read_note(context)?;
+    }
     let roots = [NodeLocalId::new(0)];
     let nodes = [NodeAuthoringNode::new(
         Presence::Absent,

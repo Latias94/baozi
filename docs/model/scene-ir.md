@@ -1,9 +1,9 @@
 # Baozi Canonical Scene IR
 
-Baozi has one Rust-native, source-preserving scene intermediate representation shared by importers,
-postprocess operations, and read-only consumers. Backend-native models stay private to their format
-crates. The canonical scene is not a C ABI mirror, a renderer vertex layout, or a format-specific
-object model.
+Baozi shares one Rust-native scene intermediate representation across importers, postprocess
+operations, and read-only consumers. It retains supported source values in typed canonical
+domains. Format crates keep backend-native models private, and applications choose their own
+renderer layouts.
 
 This document is the explanatory entry point. Accepted ADRs remain the normative authority if this
 summary and a decision ever disagree:
@@ -17,7 +17,7 @@ summary and a decision ever disagree:
 - [ADR 0030: Logical Mesh, Primitive, and Attribute Domain Contract](../adr/0030-logical-mesh-primitive-and-attribute-domain.md)
 - [ADR 0031: Animation, Skin, Morph, and Deformer Contract](../adr/0031-animation-skin-morph-and-deformer-contract.md)
 - [ADR 0032: Postprocess Remap, Edit Transaction, and Derived Data Contract](../adr/0032-postprocess-remap-and-derived-data-contract.md)
-- [ADR 0036: Source Identity, Provenance, and Metadata Contract](../adr/0036-source-identity-provenance-and-metadata.md)
+- [ADR 0048: Direct Source Facts Without Derivation Graphs](../adr/0048-direct-source-facts-without-derivation-graphs.md)
 
 ## State Model
 
@@ -27,10 +27,10 @@ Construction, publication, and mutation use different capabilities:
 stateDiagram-v2
     [*] --> SceneConstruction: import session or trusted producer creates
     SceneConstruction --> PendingCandidate: outer context submits bounded authoring
-    PendingCandidate --> ValidatedSceneG: successful parse, validation and finalization
+    PendingCandidate --> ValidatedSceneG: successful parse and finalization
     PendingCandidate --> [*]: parse, validation or control fails
     ValidatedSceneG --> SceneEditTransaction: borrow input and declared replacements
-    SceneEditTransaction --> SceneEditCandidate: build actual tables and centrally validate
+    SceneEditTransaction --> SceneEditCandidate: check changed owners and relationships
     SceneEditCandidate --> ValidatedSceneNext: final control, generation and commit
     SceneEditTransaction --> ValidatedSceneG: cancel or fail; input unchanged
     SceneEditCandidate --> ValidatedSceneG: cancel or fail; input unchanged
@@ -41,21 +41,20 @@ stateDiagram-v2
   owner and lends a selected parser one `ParseContext`. Short execution regions borrow its work,
   storage and control without retaining the context in containers or authoring values.
 - A format stages authoring values, submits them through the outer context and returns
-  `ParseResult<()>`. Submission builds and centrally validates the actual typed table owners. The
-  pending candidate retains those owners and the exact originating operation identity. An error,
-  panic or cancellation after submission prevents publication. Validation interruption preserves
-  the completed draft boundary without issuing a proof or committing an output.
-- Only `baozi-core` can establish the central validation proof. Publication also requires acceptance
-  by the originating operation, final control and destination eligibility before a fresh generation
-  is committed as one `ValidatedScene`.
+  `ParseResult<()>`. Submission builds checked typed table owners and validates deferred
+  relationships. The pending candidate retains those owners and the exact originating operation
+  identity. An error, panic or cancellation after submission prevents publication. Validation
+  interruption preserves the completed draft boundary without committing an output.
+- Core alone constructs publishable Scene candidates. A new `ValidatedScene` generation requires
+  acceptance by the originating operation, final control, and destination eligibility.
 - `ValidatedScene` exposes read-only views and typed iterators. Its collections are not publicly
   mutable.
 - `SceneEditTransaction` borrows its input and prepared replacements until construction completes.
-  Its `SceneEditCandidate` then owns the actual validated tables and separate edit evidence. A
+  Its `SceneEditCandidate` then owns the staged replacements and separate edit evidence. A
   successful commit publishes a fresh generation; failure and cancellation leave the input intact.
 
-The common import-and-inspect workflow therefore uses `ImportReport::scene()` without exposing proof
-internals. Mutation is an explicit opt-in operation rather than a property of ordinary scene access.
+Use `ImportReport::scene()` to borrow the published Scene for inspection. Mutations run through
+explicit edit operations.
 
 ## Aggregate Ownership
 
@@ -64,20 +63,18 @@ edge:
 
 | Owner | Canonical contents | References or local ownership |
 | --- | --- | --- |
-| Scene | scene space, nodes, mesh instances, logical meshes, materials, images, samplers, textures, skins, animation clips, cameras, lights, metadata, provenance arena | generation-qualified scene IDs |
+| Scene | scene space, nodes, mesh instances, logical meshes, materials, images, samplers, textures, skins, animation clips, cameras, lights, source identities, optional direct origins, metadata | generation-qualified scene IDs |
 | Node | authored matrix-or-TRS base transform, ordered child IDs, optional camera/light attachments | node, camera, and light IDs |
 | Logical mesh | one or more primitives, morph target definitions, default morph weights | owner-qualified primitive and morph-target IDs |
-| Primitive | topology, optional index stream, vertex/corner/face attributes, optional material, morph deltas, influence rows | primitive-local domains and material ID |
+| Primitive | topology, optional index stream, vertex/corner/face attributes, material assignment, morph deltas, influence rows | primitive-local domains and material ID |
 | Mesh instance | one owner node, one logical mesh, optional skin, optional morph overrides | node, logical-mesh, and skin IDs |
 | Material | typed factors, texture bindings, bounded namespaced extensions | texture IDs |
 
 Reciprocal storage is not canonical. Derived indexes may accelerate reverse queries, but validation
 can rebuild them from the owner edge and they do not become a second source of truth.
 
-World transforms and static world bounds are explicit
-[base-pose queries](reading-scenes.md#base-pose-world-transforms-and-static-bounds), rather than
-retained canonical fields. Their derived results preserve exact Scene generation identity and
-leave Scene ownership, stored geometry, provenance and snapshots unchanged.
+Explicit queries compute world transforms and static world bounds for the exact Scene generation.
+[Base-pose queries](reading-scenes.md#base-pose-world-transforms-and-static-bounds)
 
 All semantic domains use private typed tables in one `SceneStorage` root. Node transforms are
 explicit Matrix/TRS values, children are ordered logical indices, and optional names preserve absent
@@ -88,9 +85,9 @@ publication's dynamic slot numbers.
 
 Construction derives each Vec capacity before entering operation's retained admission. The same
 central mechanism binds physical charges to the actual table owner and releases storage before its
-lease. Central validation reads those actual tables, without allocating complete immutable row
-projections. A node-transform edit shares the unchanged geometry table owner and all its scalar
-pools, together with the other unchanged domain owners. Appearance has an inline root with
+lease. The checked writers and deferred relationship checks operate on the actual typed owners.
+A node-transform edit shares the unchanged geometry table owner and its scalar pools, together
+with the other unchanged domain owners. Appearance has an inline root with
 independent shared row and payload owners, so a material length conversion can replace rows while
 preserving the exact encoded-image and text allocations.
 
@@ -99,8 +96,8 @@ animation overlays only TRS-authored base-pose components; it does not implicitl
 matrix-authored node. Source documents with scene declarations follow
 [ADR 0039](../adr/0039-source-document-scene-selection-and-import-closure.md). A projection
 stores its authored nodes in local order. The ordered source roots occupy a prefix of the
-child-reference table. The projection-level synthetic root remains a provenance and metadata
-owner. The diagnostic snapshot records the ordered roots and their associated profile facts.
+child-reference table. The synthetic root can own metadata and can have an absent direct origin.
+The diagnostic snapshot records the ordered roots and their associated profile facts.
 
 ## Identity and Handles
 
@@ -125,8 +122,8 @@ when applicable, and range before returning a view. A numerically equal index fr
 or logical mesh is a stale or foreign handle, never an implicit match. Private storage may keep local
 typed index components, but no unqualified number crosses the public read, edit, or remap boundary.
 
-Dense IDs are runtime addresses, not persistence keys. `SourceIdentity` and provenance provide source
-continuity; generation-qualified remaps provide continuity across edits.
+Dense IDs address one generation. Use the retained resource identity, format, and original locator
+to correlate source objects, and generation-qualified remaps to follow identities across edits.
 
 ## Hierarchy and Instances
 
@@ -155,9 +152,9 @@ stream. Topology and the index/vertex counts determine vertex, corner, and face 
 consulting attribute payloads.
 
 Canonical storage does not silently triangulate polygons, expand independent corner indices, weld
-vertices, or force an interleaved renderer layout. Canonical edits are explicit operations with
-applicable loss evidence and remaps. Read-only application views instead expose the current source
-relation without changing or republishing the Scene.
+vertices, or force an interleaved renderer layout. Explicit edits report their actual field effects
+and remaps where applicable. Read-only application views expose relations in the current
+generation without republishing the Scene.
 
 `postprocess::list_vertices(PrimitiveRef)` is a zero-heap-allocation view over the seven canonical
 point/line/triangle assembly modes. It exposes an explicit output list topology and one application
@@ -175,8 +172,8 @@ for the complete API, lifetimes, and capability boundary.
 
 ## Attribute Domains
 
-Each primitive-owned attribute declares a semantic, domain, closed logical format, dense or sparse
-payload, and provenance. The domain determines its exact cardinality:
+Each primitive-owned attribute declares a semantic, domain, closed logical format, and dense or
+sparse payload. It can carry a direct origin. The domain determines its exact cardinality.
 
 | Domain | Cardinality owner | Typical data |
 | --- | --- | --- |
@@ -187,6 +184,7 @@ payload, and provenance. The domain determines its exact cardinality:
 Within one owner, normalized `(semantic, domain)` keys are unique. Dense payload length must equal its
 domain count. Sparse indices are sorted, unique, in range, and paired with an explicit logical count
 and same-format default. All count, cell, and byte products are checked before allocation.
+`ResourceLimits::max_attribute_streams_per_primitive` caps the streams on each primitive separately.
 
 `POSITION` is vertex-domain geometry. Normals may be Vertex, Corner or Face; tangents remain
 Vertex or Corner. RGB/RGBA colors retain F32 or F64 width in Vertex, Corner and Face domains.
@@ -207,9 +205,9 @@ Resource identity, sampling, and material usage are separate:
 
 Each primitive's `MaterialAssignment` distinguishes `Unspecified`, `Authored(material)` and
 `ImplicitDefault(material)`. Authored and effective readers derive from this one retained value.
-Normative generated defaults have ordinary material owners and generated provenance; source
-absence does not require applications to guess from a format ID. Authored source counts remain
-separate from canonical inventory, which may also contain generated materials.
+Generated defaults have ordinary material owners and an explicit `ImplicitDefault` assignment.
+Authored source counts remain separate from canonical inventory, which may also contain generated
+materials.
 
 - `Image` owns one immutable bounded encoded payload and media/encoding evidence.
 - `Sampler` owns filter and address behavior; an explicit default exists when the source omits one.
@@ -307,39 +305,43 @@ system, or renderer palette implementation.
 
 ## Derived Data
 
-Published optional derived values have exactly two states:
-
-```text
-Derived<T> =
-    Absent { reason }
-  | Valid { value, generation, input_stamp, producer }
-```
-
-`Absent` contains no stale value. `Valid` is tied to the owning scene generation, a deterministic
-digest of declared inputs, and a producer identity. Dirty or invalidated values may exist only inside
-an edit; commit must remove them or replace them with a valid value.
-
-Primitive-local bounds, logical-mesh-local bounds, and scene-space bounds have different owners and
-cannot substitute for one another. Normals and tangents are canonical attributes rather than hidden
-caches: a write to their dependencies must prove preservation, remap or recompute them, or remove them
-with structured invalidation/loss evidence before publication.
+Explicit queries compute base-pose transforms and static bounds from a borrowed Scene generation.
+Primitive-local bounds, logical-mesh-local bounds, and scene-space bounds have distinct domains.
+Generated normals and tangents are canonical attributes. Geometry edits apply the requested field
+policies and report actual writes, replacements, and removals before the caller consumes the
+published generation. See [base-pose queries](reading-scenes.md#base-pose-world-transforms-and-static-bounds).
 
 ## Central Validation
 
-Central validation covers the complete candidate, including:
+### Source profile
 
-- collection ownership, typed references, generation/owner qualification, and ranges;
-- rooted-tree reachability and unique hierarchy ownership;
-- mesh-instance, material, texture, skin, morph, animation, camera, and light references;
-- topology-derived domain cardinality and every dense/sparse payload shape;
-- finite numeric and declared coordinate/unit policies;
-- derived-data generation and input-stamp validity;
-- bounded extension schemas, metadata, strings, and payloads; and
-- provenance-arena ordering, references, ownership, and acyclicity.
+Each importer checks source syntax and semantics according to its documented profile. The profile
+defines what the importer reads, what it projects into the Scene, and which conditions it rejects
+or reports. For example, the glTF importer decodes the payloads needed by its selected scene.
+A successful import covers the source checks for that profile and selection.
+[Format support matrix](../formats/support-matrix.md)
 
-Validation is a full linear pass over total graph edges, entities, references, and payload cells. A
-boolean check, public constructor, parser claim, or previously validated ancestor cannot mint proof
-for a changed candidate.
+`LossPolicy::preserve_or_fail()` denies losses the importer explicitly classifies under
+`ImportLossKind`. Allowing one kind only grants that specific permission. Interpret report
+diagnostics and loss evidence against the format profile, which defines coverage independently
+of the loss policy. See [recognized OBJ/MTL omissions](../formats/obj.md#recognized-semantic-omissions).
+
+### Scene validation
+
+Core checks the canonical data it receives. Typed writers check local invariants such as node
+ownership, topology and Vertex/Corner/Face cardinalities, index ranges, dense and sparse payload
+shapes, finite values where required, and source and metadata owner references. Core then checks
+deferred relationships against the destination tables, including skin, animation, and camera and
+light placement constraints. Edit transactions check the owners and relationships they change
+before publication. See the [relation validator](../../crates/baozi-core/src/canonical_scene/store/validation.rs)
+and the [typed source writer](../../crates/baozi-core/src/canonical_scene/store/typed_storage/profile/build.rs).
+
+### Consumer fit
+
+A validated Scene can still contain polygons, separate Corner attributes, F64 values, or unknown
+coordinate facts. Check the fields and topology your application requires, request supported
+postprocess operations explicitly, and choose how to pack the current generation into your own
+buffers. Use the [application list-buffer guide](reading-scenes.md#application-list-buffers).
 
 ## Edits and Remaps
 
@@ -367,36 +369,43 @@ supported affected-domain attribute or reject unsupported present data. Current 
 do not expose per-step generations or general multi-step remap composition. See
 [ADR 0032](../adr/0032-postprocess-remap-and-derived-data-contract.md#remap-contract).
 
-## Source Identity, Provenance, and Metadata
+## Source Identity, Direct Origins, and Metadata
 
-Baozi keeps four concepts separate:
+The Scene retains sanitized resource identities and source objects. A source identity includes the
+format ID and original format-owned locator, with an optional display name and content digest.
+Public identities describe the source. IO authority comes from the caller's asset provider and
+resolver.
 
-- dense handles address entities in one generation;
-- `SourceIdentity` combines a sanitized resource identity with a typed format object locator;
-- provenance records bounded source and operation lineage; and
-- metadata stores bounded descriptive, non-behavioral values.
+`scene.source_origin(owner)` checks the owner token's generation and returns at most one authored
+declaration. Core checks Attribute origins against the source inventory at the descriptor writer.
+Other supplied origins live in sparse rows with valid owner and source references and one row per
+owner. Each retained source refers to a resource. A missing origin is valid, including for
+generated normals and tangents.
+See [direct source origins](reading-scenes.md#direct-source-origins) and the
+[public lookup](../../crates/baozi-core/src/canonical_scene/store/api/read/source.rs).
 
-Each scene owns an immutable provenance DAG in deterministic topological order. Imported data points
-to source declarations with shared Source dependencies; generated, repaired, split, and merged data
-points to operation nodes and their parent
-lineage. Provenance follows per-step and composed remaps. Host paths, credentials, backend handles,
-and numeric dense IDs encoded as strings are not valid public identity or metadata.
+Metadata holds bounded descriptive values on a canonical owner or a source object. Entity
+metadata follows actual edit correspondence, while source identities and source-owned metadata
+remain available independently of direct origins. Import reports own acquisition and classified
+loss evidence. Edit reports own actual generation correspondence and remaps.
+See [ADR 0048](../adr/0048-direct-source-facts-without-derivation-graphs.md).
 
 ## Public Workflow and Cutover Rules
 
 The intended public workflow is progressive:
 
-1. submit an import request;
-2. inspect the validated scene through report read views;
-3. iterate logical meshes, primitives, instances, and typed attributes;
-4. optionally invoke explicit postprocess operations; and
-5. consume the current validated generation together with its report's actual outcome and remaps.
+1. Import self-contained bytes or supply an asset provider for sidecars.
+2. Inspect diagnostics, classified losses, and the validated Scene through the import report.
+3. Iterate logical meshes, primitives, instances, and typed attributes.
+4. Apply any required postprocess operations and reacquire affected handles in the output generation.
+5. Borrow typed fields for immediate use or copy the fields your application needs into owned buffers.
 
-Callers do not manipulate proof constructors, ledgers, backend models, or raw collection indices for
-that workflow. The pre-release breaking cutover keeps one canonical v1 vocabulary. Obsolete prototype
-types and mutation paths are removed rather than retained as `V2` names, aliases, adapters, or
-compatibility shims.
+Run the facade samples or the independent Scene consumer to see these steps through public APIs.
+See the [Quick Start](../../README.md#quick-start).
+
+The public workflow uses typed handles and borrowed fields. The pre-release cutover uses one
+canonical v1 vocabulary.
 
 Any future canonical field must land with all of its obligations in the same change: one owner,
 identity and remap behavior where applicable, authoring/edit construction, central validation, budget
-accounting, provenance, snapshots, and read-only public access.
+accounting, applicable source facts, snapshots, and read-only public access.

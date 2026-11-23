@@ -17,29 +17,55 @@ the final generation, including unchanged results; `PostProcessRunError` returns
 rejection while the input Scene and generation remain available to the caller.
 `verify` takes the expected format set from its caller; it never infers expectations from registration.
 
-The custom fixture implements `Format` with `Options = NoFormatOptions` and compiles its defaults
-through `NoFormatOptions::compile_defaults`. Its `parse` method receives the typed options and a
-`ParseContext`, then submits the original hierarchy, geometry, appearance, camera and light rows
-through `ParseContext::submit` with `SceneAuthoringBatch`.
+The OBJ branch also checks both loss dispositions for a partial UV channel.
+[Loss policy example](src/loss_reports.rs)
 
-The separate [external format crate](fixtures/external-format/src/lib.rs) reads a small binary
-dialect with dynamic F64 positions, U32 topology and F64 Corner UVs. It adds a typed vertex-cap
-option and resolves a material sidecar's texture references from that sidecar's origin. The
-[external-format tests](tests/external_format.rs) check exact values, shared image acquisition,
-copied-buffer lifetime and actionable failures, including cancellation and rejection after
-submission. The package rehearsal runs this same source against extracted archives. This is an
-extension-interface fixture, not another supported production format.
+## Own Mesh Buffers
 
-Run from the repository root, reusing its target directory:
+The external-format test copies F64 positions and Corner UVs into application vertices and
+builds its own U32 index buffer. Two Corners at the same source Vertex get distinct output
+indices when their UVs differ. It checks exact F64 bits including signed zero and `16_777_217`,
+and reads the buffers after dropping the import and Scene. A fresh import rejects the old
+primitive ID. After an edit, resolve surviving IDs from the edit report or reacquire views from
+the current Scene. The postprocess consumer uses that generation to pack its F32 triangle buffers.
+[F64 indexed mesh fixture](tests/external_format.rs#L136) · [Postprocess consumer](src/postprocess.rs)
+
+## Author a Format
+
+The triangle example registers one `Format` with `Importer::builder()`, detects a four-byte tag,
+and submits one geometry primitive through `ParseContext::submit`. It also checks rejection of a
+truncated asset. Run it with an empty built-in registry.
+[Minimal format](examples/minimal_format.rs)
+
+```text
+cargo run --locked --manifest-path tools/consumers/scene/Cargo.toml --target-dir target --no-default-features --example minimal_format
+```
+
+The external fixture then adds a typed vertex cap and declares dependency roles in its descriptor.
+`ParseContext::dependency` resolves each reference from the asset that declares it.
+[Typed options and sidecars](fixtures/external-format/src/lib.rs) · [Format authoring checklist](../../../docs/contributing/format-onboarding.md)
+
+The sidecar diagnostic test opens `advisory.txt` through the same asset provider. The parser
+conforms the acquired source as text and returns a line location from the conformance callback.
+The location borrows the sidecar while the parser calls `emit_text_diagnostic_with`. The report
+retains the logical path, raw byte span, one-based line and column, code, severity, object path,
+and structured detail. The package rehearsal runs the test against extracted archives.
+[Sidecar parser](fixtures/external-format/src/lib.rs#L316) · [Diagnostic assertions](tests/external_format.rs#L261)
+
+## Run the Consumer
+
+Run from the repository root with its shared target directory.
 
 ```text
 cargo run --locked --manifest-path tools/consumers/scene/Cargo.toml --target-dir target -- obj,stl
 cargo run --locked --manifest-path tools/consumers/scene/Cargo.toml --target-dir target --no-default-features --features format-ply -- ply
 cargo run --locked --manifest-path tools/consumers/scene/Cargo.toml --target-dir target --no-default-features --features format-gltf -- gltf
 cargo run --locked --manifest-path tools/consumers/scene/Cargo.toml --target-dir target --no-default-features --features format-obj,postprocess -- obj
+cargo test --locked --manifest-path tools/consumers/scene/Cargo.toml --target-dir target --no-default-features --test external_format
 ```
 
 For tests, set `BAOZI_EXPECT_FORMATS` to the comma-separated expected set (an empty value means
-no built-in formats). The default expectation is `obj,stl`. Feature matrix and packaged-artifact
-checks reuse this source. A native run is runtime evidence for its host; a target check is only
-compile evidence.
+no built-in formats). The default expectation is `obj,stl`. The external-format tests build their
+own registry regardless of that setting. The feature matrix and packaged-artifact checks reuse
+this source. A native run verifies runtime behavior for its host. A target check verifies compilation.
+[Feature matrix](../../../scripts/check_features.py) · [Package rehearsal](../../../docs/contributing/ci.md)

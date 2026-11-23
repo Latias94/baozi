@@ -192,6 +192,10 @@ extension or forced selection, according to the common selection policy.
   canonical storage. Whole clips outside the selected scene are scope omissions; mixed-target clips
   require explicit `SourceSemanticLoss` authority before outside channels may be filtered.
   Each selected clip name must fit `max_string_bytes` in UTF-8 before its buffers are opened.
+  Timestamp accessors read for a retained clip, including those used only to compute its duration,
+  must declare scalar `min` and `max` bounds. Baozi checks the declarations before opening
+  buffers. For data-backed accessors it compares the F32 bounds to the first and last decoded
+  timestamps after sparse substitution.
   Channel source indices are local to each source clip, retain gaps after filtering and may
   repeat across clips. Canonical channel rows and metadata owners remain globally distinct.
   Channels with the same input and output accessors, interpolation, target kind, and value
@@ -524,7 +528,7 @@ The importer walks the sorted descriptors that actually exist. It does not alloc
 vector indexed by the largest supplied suffix, and it has no special boundary at set eight.
 Contiguous TEXCOORD_0 through TEXCOORD_8 and COLOR_0 through COLOR_8 are admitted within resource
 limits. An isolated set numbered 4294967295 fails continuity without a huge allocation. The
-limits `max_vertex_attribute_streams_per_mesh`, `max_total_vertex_attribute_streams` and
+limits `max_attribute_streams_per_primitive`, `max_total_vertex_attribute_streams` and
 `max_total_vertex_attribute_cells` count actual streams and logical vertex cells before selected
 dependency IO; work, live storage and canonical payload limits remain authoritative throughout
 materialization. Canonical material bindings retain their separate UV-set representation bounds.
@@ -612,7 +616,7 @@ without a global structural index or an extra GLB BIN copy.
   parser body; they do not claim that an unobserved body physically completed. Attempted caps
   still apply to every dimension. Actual host IO, canonical publication and retained work keep
   their own consumed evidence, while cancellation stops at the next bounded checkpoint.
-- Geometry preflight checks `max_vertices`, `max_vertex_attribute_streams_per_mesh` (per primitive),
+- Geometry preflight checks `max_vertices`, `max_attribute_streams_per_primitive`,
   `max_total_vertex_attribute_streams`, `max_total_vertex_attribute_cells`, and
   `max_total_topology_cells` with checked arithmetic before buffer dependency IO and full numeric
   storage allocation. glTF does not also emit `Vertices`, `AttributeStreams`, `AttributeCells`, or

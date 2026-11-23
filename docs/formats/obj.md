@@ -136,9 +136,9 @@ OBJ/MTL keywords, numeric fields, smoothing values, point/line/face references, 
 | `map_d` | `TextureRole::Opacity` scalar data binding; a retained binding sets blend mode even when the final dissolve is 1; exact option/path text in `obj:map_d` metadata |
 | `bump`, `map_bump` | One `TextureRole::Height` scalar data slot, with finite signed `-bm` strength; exact option/path text in `obj:bump` or `obj:map_bump` metadata |
 
-`Ka` and `Ks` accept one to three finite RGB components. Omitted green/blue components use red,
-as specified by the original manual's scalar RGB shorthand. Nonnegative values above one remain
-unchanged: legacy factors are not unit-clamped. Negative source components are syntactically valid
+`Kd`, `Ka`, and `Ks` accept one to three finite RGB components. Omitted green or blue
+components use red, as specified by the original manual's scalar RGB shorthand. For `Ka` and
+`Ks`, nonnegative values above one remain unchanged. Negative source components are syntactically valid
 but cannot be represented by Baozi's nonnegative legacy factors; omitting that whole factor requires
 explicit `SourceSemanticLoss` permission. Authorized omission retains the source metadata and uses
 zero for the omitted ambient/specular factor. Nonnumeric, nonfinite, missing or extra RGB operands

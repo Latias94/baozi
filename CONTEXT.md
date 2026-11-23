@@ -6,8 +6,8 @@ validated, and deliberately transformed without inheriting a source format's obj
 ## Scene Structure
 
 **Scene**:
-The complete imported asset aggregate, including hierarchy, geometry, appearance, deformation,
-animation, spatial conventions, and provenance.
+The published aggregate of retained hierarchy, geometry, appearance, deformation, animation,
+spatial conventions, and source facts.
 
 **Logical Mesh**:
 A named or source-identifiable geometry object that groups one or more primitives and their shared
@@ -31,8 +31,8 @@ _Avoid_: Attribute rate, channel kind
 ## Appearance
 
 **Image**:
-An owned immutable encoded-image payload, independent of how it is sampled or used. A sanitized
-reload hint may accompany it as provenance, but scene usability never depends on a live resolver.
+An owned immutable encoded-image payload, independent of how it is sampled or used. Its bytes
+remain available after the resolver is dropped.
 _Avoid_: Texture
 
 **Sampler**:
@@ -71,15 +71,19 @@ An opaque, collision-free token for one immutable scene state. Only a validated 
 token publicly; concurrent or branched edits always receive different tokens even when equal.
 
 **Source Identity**:
-A stable, sanitized locator for a source resource or source object across scene generations.
+A sanitized resource identity, format ID, and format-owned original object locator. A resource
+identity can be stable or session-opaque.
 _Avoid_: Dense ID, host path
 
-**Provenance**:
-The bounded acyclic lineage of source objects and transformations from which an entity was derived.
-_Avoid_: Metadata
+**Direct Source Origin**:
+An optional link from a Scene owner to one original source declaration.
+_Avoid_: Contributor graph, edit history
+
+**Metadata**:
+Bounded descriptive values attached to a canonical owner or a source object.
 
 **Validated Scene**:
-A scene generation accompanied by an unforgeable proof that all canonical invariants hold.
+A published Scene generation whose typed owners and required relationships passed Core validation.
 
 **Scene Edit**:
 An isolated change transaction that either yields a new validated scene generation or publishes
@@ -90,6 +94,6 @@ The explicit relation between identities or attribute-domain elements before and
 transformation.
 
 **Derived Data**:
-Optional data such as bounds, normals, or tangents whose validity is proven against one scene
-generation and declared input set. Invalidated values are removed or recomputed before publication.
+Values computed from canonical data, such as base-pose world transforms and static bounds.
+An operation that generates normals or tangents writes canonical attributes.
 _Avoid_: Source data

@@ -17,11 +17,18 @@ f 1 2 3
     let report = importer.read_bytes("warned.obj", bytes)?;
     for diagnostic in report.diagnostics() {
         println!(
-            "{:?} {} {}",
+            "{} {:?} {} {}",
+            diagnostic.source().as_str(),
             diagnostic.severity(),
             diagnostic.code().as_str(),
             diagnostic.message()
         );
+        if let Some(span) = diagnostic.byte_range() {
+            println!("  bytes {}..{}", span.start(), span.end());
+        }
+        if let Some(location) = diagnostic.line_column() {
+            println!("  line {}, column {}", location.line(), location.column());
+        }
     }
 
     let malformed = b"v 0 0 0
