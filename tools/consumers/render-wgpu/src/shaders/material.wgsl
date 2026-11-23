@@ -43,18 +43,12 @@ struct VertexOutput {
     @location(5) @interpolate(flat, first) mask_alpha_range: vec2<f32>,
     @location(6) @interpolate(perspective) alpha_delta: f32,
 }
-fn can_rebase_mask_alpha(cutoff: f32) -> bool {
-    // At 2^-102 the gap to the previous F32 is 2^-126, the smallest normal F32.
-    return cutoff>=0x1p-102f && cutoff<=1.0;
-}
-const SMALL_MASK_CUTOFF: f32=0x1p-64f;
-const MASK_DELTA_SCALE: f32=0x1p64f;
-fn mask_alpha_reference(alpha: f32) -> f32 {
-    // Shift groups of 16 consecutive F32 values so a coarse alpha and its
-    // neighbors share the same lower reference. Clearing the sign handles -0.
-    let bits=bitcast<u32>(alpha)&0x7fffffffu;
-    let midpoint=(bits+8u)&0xfffffff0u;
-    return bitcast<f32>(max(midpoint,8u)-8u);
+const SMALL_MASK_CUTOFF: u32=bitcast<u32>(0x1p-64f);
+const MASK_SCALE_LIMIT: u32=bitcast<u32>(0x1p-32f);
+fn scaled_mask_alpha(bits: u32) -> f32 {
+    // Decode subnormals directly in the scaled range on hardware that flushes them.
+    if bits<0x00800000u { return f32(bits)*0x1p-117f; }
+    return bitcast<f32>(bits+(32u<<23u));
 }
 fn vertex_uv(vertex: u32,ordinal: u32) -> vec2<f32> {
     if ordinal==0xffffffffu { return vec2(0.0); }
@@ -68,14 +62,14 @@ fn vertex_uv(vertex: u32,ordinal: u32) -> vec2<f32> {
     out.uv01=vec4(vertex_uv(vertex,chunk.uv_ordinals.x),vertex_uv(vertex,chunk.uv_ordinals.y));
     out.uv23=vec4(vertex_uv(vertex,chunk.uv_ordinals.z),vertex_uv(vertex,chunk.uv_ordinals.w));
     out.alpha_delta=0.0;
-    let cutoff=bitcast<f32>(material.mask_cutoff_bits);
-    if material.flags.y==1u && can_rebase_mask_alpha(cutoff) {
-        out.alpha_delta=color.a-cutoff;
-        if cutoff<=SMALL_MASK_CUTOFF {
-            // Keep the scaled varying in [-1, 1] even on wide intervals.
-            out.color.a=clamp(out.alpha_delta,-cutoff,cutoff)*MASK_DELTA_SCALE;
-        } else {
-            out.color.a=color.a-mask_alpha_reference(color.a);
+    if material.flags.y==1u {
+        let origin=chunk.counts.w;
+        out.alpha_delta=color.a-bitcast<f32>(origin);
+        if material.mask_cutoff_bits<=SMALL_MASK_CUTOFF {
+            // Keep the scaled varying bounded even when other triangles have large alphas.
+            let alpha=bitcast<u32>(color.a)&0x7fffffffu;
+            out.color.a=scaled_mask_alpha(min(alpha,MASK_SCALE_LIMIT))-
+                scaled_mask_alpha(min(origin,MASK_SCALE_LIMIT));
         }
     }
     return out;
@@ -179,54 +173,31 @@ fn finish(color: vec4<f32>,failure: u32) -> FragmentOutput {
     if result.failure!=0u { atomicOr(&fragment_failure,result.failure); }
     return result;
 }
-fn scale_mask_alpha(bits: u32) -> f32 {
-    if bits<0x00800000u { return f32(bits)*0x1p-85f; }
-    return bitcast<f32>(bits+(64u<<23u));
-}
 fn below_mask_cutoff(v: VertexOutput,sampled_alpha: f32) -> bool {
     let cutoff_bits=material.mask_cutoff_bits;
-    let cutoff=bitcast<f32>(cutoff_bits);
+    if cutoff_bits==0u { return false; }
+    if cutoff_bits>bitcast<u32>(1.0f) { return true; }
     let texture_alpha=clamp(sampled_alpha,0.0,1.0);
-    let bounds=v.mask_alpha_range;
-    if !can_rebase_mask_alpha(cutoff) || bounds.x==bounds.y {
-        let vertex_alpha=clamp(v.color.a,bounds.x,bounds.y);
-        if cutoff_bits<0x00800000u {
-            // Raise the exponent before multiplication to keep small products
-            // normal on hardware that flushes subnormal arithmetic.
-            let scaled_alpha=scale_mask_alpha(bitcast<u32>(vertex_alpha)&0x7fffffffu);
-            return scaled_alpha*texture_alpha<scale_mask_alpha(cutoff_bits);
-        }
-        // Nonnegative F32 bits sort by value.
-        let bits=bitcast<u32>(vertex_alpha*texture_alpha);
-        let unit_bits=select(min(bits,bitcast<u32>(1.0f)),0u,(bits&0x80000000u)!=0u);
-        return unit_bits<cutoff_bits;
-    }
-
-    // Perspective interpolation can round outside the authored interval.
-    var delta_range=bounds-vec2(cutoff);
+    let origin_bits=chunk.counts.w;
+    var cutoff=bitcast<f32>(cutoff_bits);
+    var origin=bitcast<f32>(origin_bits);
+    var bounds=v.mask_alpha_range;
     var delta=v.alpha_delta;
-    var reference=cutoff;
-    if cutoff<=SMALL_MASK_CUTOFF {
-        if bounds.y<=2.0*cutoff {
-            // All three corners used the linear part of the scaled residual.
-            delta_range*=MASK_DELTA_SCALE;
+    if cutoff_bits<=SMALL_MASK_CUTOFF {
+        let bits=bitcast<vec2<u32>>(bounds);
+        cutoff=scaled_mask_alpha(cutoff_bits);
+        origin=scaled_mask_alpha(origin_bits);
+        bounds=vec2(scaled_mask_alpha(bits.x),scaled_mask_alpha(bits.y));
+        if max(bits.y,origin_bits)<=MASK_SCALE_LIMIT {
             delta=v.color.a;
-            reference*=MASK_DELTA_SCALE;
-        }
-    } else {
-        let lower_reference=mask_alpha_reference(bounds.x);
-        if lower_reference>cutoff && lower_reference==mask_alpha_reference(bounds.y) {
-            // All corners share this reference, so their residuals interpolate
-            // in the same domain. The residual is nonnegative after clamping.
-            let range=bounds-vec2(lower_reference);
-            let residual=clamp(v.color.a,range.x,range.y);
-            return residual*texture_alpha<fma(-lower_reference,texture_alpha,cutoff);
+        } else {
+            delta*=0x1p32f;
         }
     }
-    delta=clamp(delta,delta_range.x,delta_range.y);
-    // Delta*T grows and reference*(1-T) shrinks as the sample grows. Form
-    // 1-T directly to keep the difference at texture alphas adjacent to one.
-    return delta<0.0 || delta*texture_alpha<reference*(1.0-texture_alpha);
+    let residual=clamp(delta,bounds.x-origin,bounds.y-origin);
+    // Compare (origin + residual) * texture_alpha against the cutoff without
+    // rounding the sum back to an absolute alpha first.
+    return residual*texture_alpha<fma(-origin,texture_alpha,cutoff);
 }
 @fragment fn fs_main(v: VertexOutput,@builtin(front_facing) front: bool) -> FragmentOutput {
     let uv0=coordinate(v,material.slots[0]);let uv1=coordinate(v,material.slots[1]);

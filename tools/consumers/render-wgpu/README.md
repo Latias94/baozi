@@ -177,24 +177,22 @@ is a diagnostic frame failure. The policy preserves finite HDR radiance; it does
 not clamp output RGB to one.
 
 Opaque/Mask precede Blend. The mask compiler uses the retained F64 base alpha and
-cutoff to find the least F32 vertex and texture alpha product that covers the cutoff.
+cutoff to find the least F32 threshold for the vertex and texture alpha product.
 Cutoff zero covers all fragments, and cutoffs above the base factor cover none.
 Device planning keeps the original vertex sharing for both constant-coverage cases.
 For other MASK draws, byte offsets 12 and 28 in the 64-byte vertex carry the
 triangle's F32 alpha bounds at its first corner. Where texture alpha is implicitly
 one, an interval wholly on one side of the cutoff uses the first alpha for both
-bounds. A gradient crossing the cutoff uses the unit interval. For textured
-triangles wholly below the cutoff, zero bounds preserve discard and let
-triangles reuse the same vertex variant.
+bounds. Textured triangles wholly below the cutoff use zero bounds and can
+share the same vertex variant.
 
-For cutoffs in `[2^-102, 1]`, the vertex shader emits `color.a - cutoff`.
-The fragment shader clamps the interpolated residual to the triangle's bounds
-and compares it in the same reference frame for every texture sample. Small
-cutoffs can scale the residual by a power of two before interpolation. Nearby
-vertex alphas can share a finer reference when both triangle bounds establish
-that all corners used it. With constant bounds or a cutoff outside this range,
-the shader uses the clamped alpha directly. For subnormal cutoffs it raises the
-exponent before multiplication so a covered product can survive on hardware
+All chunks of a draw interpolate alpha relative to the same origin, the larger
+of the cutoff and the lowest indexed vertex alpha. The fragment shader clamps
+the residual to the triangle's range and compares `residual * texture_alpha`
+against `fma(-origin, texture_alpha, cutoff)`. Constant and varying alpha use
+the same comparison. For small cutoffs the shader raises the exponent by 32
+before the comparison, and before interpolation when all three alphas fit
+in the scaled varying's range. This preserves small differences on hardware
 that flushes subnormal arithmetic.
 
 Blend uses straight RGB SrcAlpha/OneMinusSrcAlpha and alpha

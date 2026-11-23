@@ -248,8 +248,8 @@ fn mixed_mask_triangles_pack_alpha_ranges_at_the_first_corner() {
     let ranges = [
         [0.75; 2],
         [0.25; 2],
-        [0.0, 1.0],
-        [0.0, 1.0],
+        [0.25_f32.next_down(), 0.75],
+        [0.25_f32.next_down(), 0.75],
         [0.75_f32.next_up(); 2],
     ];
     for index_width in [IndexWidth::U16, IndexWidth::U32] {
@@ -303,6 +303,9 @@ fn mixed_mask_triangles_pack_alpha_ranges_at_the_first_corner() {
         assert_eq!(split.chunks()[1].vertex_sources, [0, 4, 5, 1, 2]);
         for plan in [&joined, &split] {
             for chunk in plan.chunks() {
+                let origin = &chunk.uniform_bytes()[12..16];
+                let cutoff = &plan.materials()[chunk.compiled_material].bytes[44..48];
+                assert_eq!(origin, cutoff);
                 assert_eq!(
                     chunk
                         .indices
@@ -342,7 +345,7 @@ fn mixed_mask_triangles_pack_alpha_ranges_at_the_first_corner() {
     let second = &plan.chunks()[1];
     assert_eq!(second.vertex_sources, [3, 4, 0, 5]);
     assert_eq!(second.indices, [0, 1, 2, 2, 1, 3]);
-    assert_eq!(mask_alpha_range(second, 2), [0.0, 1.0]);
+    assert_eq!(mask_alpha_range(second, 2), [0.25_f32.next_down(), 0.75]);
 }
 
 #[test]

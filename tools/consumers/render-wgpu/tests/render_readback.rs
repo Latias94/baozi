@@ -402,15 +402,31 @@ fn gltf_mask_preserves_one_ulp_perspective_alpha_gradients() {
         assert_eq!(filtered.linear_rgba, factor.linear_rgba);
     }
 
-    let small_alpha = 2.0_f64.powi(-119);
-    asset.materials[0].alpha_mode = AlphaMode::mask(2.0_f64.powi(-128)).unwrap();
-    asset.images[image].encoded_bytes = common::png(1, 1, &[255, 255, 255, 1]);
     let base = |alpha| {
         MaterialFactors::default().with_pbr_metallic_roughness(Some(
             PbrMetallicRoughnessFactors::try_new([0.25, 0.5, 0.75], alpha, 0.0, 1.0).unwrap(),
         ))
     };
     asset.materials[0].factors = base(1.0);
+    // The cutoff is just above the exact product of 0.75 and the sampled alpha.
+    // Raising one corner must not remove any covered fragment.
+    asset.materials[0].alpha_mode =
+        AlphaMode::mask(f64::from(f32::from_bits(0x3ec0_c0c2))).unwrap();
+    asset.images[image].encoded_bytes = common::png(1, 1, &[255, 255, 255, 128]);
+    let uniform = render(&mut asset, [cutoff; 3]);
+    let brighter = render(&mut asset, [cutoff, cutoff + d, cutoff]);
+    assert!(brighter.linear_rgba.iter().any(|pixel| *pixel != clear));
+    assert!(
+        uniform
+            .linear_rgba
+            .iter()
+            .zip(&brighter.linear_rgba)
+            .all(|(before, after)| *before == clear || *after != clear)
+    );
+
+    let small_alpha = 2.0_f64.powi(-119);
+    asset.materials[0].alpha_mode = AlphaMode::mask(2.0_f64.powi(-128)).unwrap();
+    asset.images[image].encoded_bytes = common::png(1, 1, &[255, 255, 255, 1]);
     let vertices = render(&mut asset, [small_alpha; 3]);
     asset.materials[0].factors = base(small_alpha);
     let factor = render(&mut asset, [1.0; 3]);

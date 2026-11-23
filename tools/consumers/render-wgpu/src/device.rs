@@ -185,6 +185,7 @@ pub struct Chunk {
     /// tangent is evaluated world data. A normals-only frame packs the source tangent.
     /// Orientation-only draws leave both shading attributes zeroed.
     pub field_flags: u32,
+    mask_alpha_origin: f32,
     pub orientation: i8,
     pub palette_policy: PalettePolicy,
     pub palette_source_joints: Vec<u32>,
@@ -198,7 +199,7 @@ impl Chunk {
             self.vertex_sources.len() as u32,
             self.uv_sets.len() as u32,
             self.field_flags,
-            0,
+            self.mask_alpha_origin.to_bits(),
         ]
         .into_iter()
         .chain(self.active_uv_ordinals)
@@ -270,6 +271,7 @@ impl SharedCorner {
 struct MaskVertices {
     vertices: Vec<MaskVertex>,
     overrides: Vec<MaskOverrideRun>,
+    alpha_origin: f32,
 }
 
 impl MaskVertices {
@@ -295,6 +297,7 @@ impl MaskVertices {
         }
         let unit_texture_alpha = material.has_unit_texture_alpha();
         let max_runs = (source.indices.len() / 3) as u64;
+        let mut lowest_alpha = 1.0_f32;
         for (triangle, corners) in source.indices.chunks_exact(3).enumerate() {
             planning.charge(3)?;
             let alpha = |index: u32| {
@@ -304,13 +307,10 @@ impl MaskVertices {
             let [a, b, c] = [corners[0], corners[1], corners[2]].map(alpha);
             let min = a.min(b).min(c);
             let max = a.max(b).max(c);
-            let bounds = if unit_texture_alpha {
-                // Any vertex alpha gives the same untextured coverage on this triangle.
-                if min >= cutoff || max < cutoff {
-                    [a.to_bits(); 2]
-                } else {
-                    UNIT_ALPHA_BITS
-                }
+            lowest_alpha = lowest_alpha.min(min);
+            let bounds = if unit_texture_alpha && (min >= cutoff || max < cutoff) {
+                // Coverage is constant across this triangle.
+                [a.to_bits(); 2]
             } else if max < cutoff {
                 // The clamped alpha stays below the positive cutoff even with a white texel.
                 [0.0_f32.to_bits(); 2]
@@ -341,6 +341,9 @@ impl MaskVertices {
                 });
             }
         }
+        // Center the interpolation near the cutoff or the start of the authored range.
+        // Every chunk of this draw must use the same origin.
+        layout.alpha_origin = cutoff.max(lowest_alpha);
         if layout.overrides.is_empty() {
             return Ok(layout);
         }
@@ -862,6 +865,7 @@ impl<'a> DevicePlan<'a> {
                         uv_sets: Vec::new(),
                         active_uv_ordinals: [u32::MAX; 4],
                         field_flags: flags,
+                        mask_alpha_origin: mask_vertices.alpha_origin,
                         orientation: 0,
                         palette_policy: limits.palette,
                         palette_source_joints: Vec::new(),
