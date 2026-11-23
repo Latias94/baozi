@@ -69,3 +69,40 @@ changes beyond both Baozi IQRs and the stage floor in the same direction
 twice. The candidate adds an inline variant to the larger owned import
 result. The isolated worktree is retired with its exact patch and data under
 the `inline-detector-20261123` prefix.
+
+## Append-only Face normals
+
+This implementation reserves the existing exact normal capacity and appends
+one final tuple per independent face in source order. Grouped smoothing,
+rounding, retained-field qualification and transactional publication stay in
+place. Both precisions use the same face loop. Three focused tests initially
+expected the deleted initialization actions. Their updated assertions check
+the actual attempt and completion prefixes, cancellation frontiers, field
+values and unchanged input generation. All 382 Postprocess cases then pass
+with two existing skips, along with strict Clippy and formatting.
+
+Two reversed 48-path rounds on the original Prepare, Extract and Pipeline
+endpoints pass their model and precision checks. No path moves beyond both
+Baozi IQRs and the stage floor in the same direction twice.
+
+| Original path | Reference Baozi, µs | Trial Baozi, µs | Assimp in the trial rounds, µs |
+| --- | ---: | ---: | ---: |
+| OBJ1 file Prepare | 24.7295 / 24.2080 | 21.0620 / 23.1040 | 4.4165 / 4.7710 |
+| OBJ1 memory Prepare | 23.0835 / 23.4375 | 22.2920 / 24.3130 | 4.4370 / 4.9795 |
+
+The public Flat workflows provide two larger controls, each with 16,384
+faces. The Assets clock includes normal preparation and space conversion.
+Two reversed rounds use 20 fresh children per variant and case after three
+warmups. Model observations agree. Each workflow records 512 fewer work
+actions, and each peak remains the same. Neither workflow improves in both
+rounds.
+
+| Flat input | Reference medians, µs | Trial medians, µs | Work actions, before / trial | Peak live bytes |
+| --- | ---: | ---: | ---: | ---: |
+| F32 OBJ | 2,132.0 / 2,135.5 | 2,174.5 / 2,198.0 | 117,951 / 117,439 | 393,752 |
+| F64 PLY | 5,081.0 / 5,070.0 | 5,103.5 / 5,145.5 | 118,553 / 118,041 | 590,391 |
+
+Both this trial and the inline detector trial revisit the mechanisms in the
+[22 November investigation](2026-11-22-display-and-placements-qualification.md#three-isolated-source-trials)
+on the newer measured source. The Face worktree is retired after exact
+patch verification. Its receipts use `face-normal-append-20261123`.

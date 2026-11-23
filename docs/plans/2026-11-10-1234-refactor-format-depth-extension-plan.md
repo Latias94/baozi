@@ -31,6 +31,14 @@ pass at 0.466–1.568×. Rust 1.95 passes 3,130 workspace tests with six skips,
 U9 remains open on timing.
 [Complete path results and verification](../reviews/2026-11-23-scene-ordered-output.md)
 
+Positioned numeric ledger rows, inline detector evidence and sequential
+Face normal writes were tested in isolation from this runtime. Neither of
+the two most expensive small Prepare and Import endpoints improved beyond
+both paired distributions. The three trials are retired. The same-binary
+trace still locates the small Prepare cost around first access to edit setup,
+field installation and completion, across eighteen main code pages.
+[Trial medians, storage observations and trace](../reviews/2026-11-23-positioned-ledger-trial.md)
+
 ### Earlier field-local metadata checkpoint
 
 `fe251c7b` retains attribute metadata through Normal insertion and Tangent
