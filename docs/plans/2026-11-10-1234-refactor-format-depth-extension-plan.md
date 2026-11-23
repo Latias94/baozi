@@ -22,6 +22,17 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 23 November
 
+`5fd5a062` uses the canonical mesh ranges in detached output and composes
+literal identity rotations directly. Both original 110-path rounds pass the
+output checks. Each reaches 1.2× on 80 paths and 3× on 104. Five breaches
+repeat, led by OBJ1 Prepare in file and memory mode. All five RSS medians
+pass at 0.466–1.568×. Rust 1.95 passes 3,130 workspace tests with six skips,
+31 doctests, strict checks, public consumers and ten exact archives.
+U9 remains open on timing.
+[Complete path results and verification](../reviews/2026-11-23-scene-ordered-output.md)
+
+### Earlier field-local metadata checkpoint
+
 `fe251c7b` retains attribute metadata through Normal insertion and Tangent
 replacement. The edit reconstructs metadata only for an actual removed
 owner. Editing the triangle with 4,096 UV entries added drops from 12,314
