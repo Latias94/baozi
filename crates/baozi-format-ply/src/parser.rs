@@ -308,7 +308,7 @@ struct ElementPropertyProfile {
     stream_count: usize,
 }
 
-fn parse_header<'session, 'source>(
+fn parse_header<'session, 'source: 'session>(
     ctx: &mut ParseContext<'session, '_>,
     bytes: &[u8],
     text: &mut TextInputRecordCursor<'session, 'source>,
@@ -2273,16 +2273,16 @@ fn validate_attribute_budget(
         .ok_or_else(|| {
             resource_limit_failure(
                 ctx,
-                "max_vertex_attribute_streams_per_mesh",
-                limits.max_vertex_attribute_streams_per_mesh,
+                "max_attribute_streams_per_primitive",
+                limits.max_attribute_streams_per_primitive,
             )
         })?;
     ctx.enforce_resource_limit(
-        "max_vertex_attribute_streams_per_mesh",
+        "max_attribute_streams_per_primitive",
         usize_amount(ctx, stream_count, "ply-attribute-stream-count")?,
         usize_amount(
             ctx,
-            limits.max_vertex_attribute_streams_per_mesh,
+            limits.max_attribute_streams_per_primitive,
             "ply-attribute-stream-limit",
         )?,
     )?;
@@ -2604,7 +2604,7 @@ fn with_next_ascii_record<'session, 'inv: 'session, 'source, T>(
         &mut ParseContext<'session, 'inv>,
         &'line str,
         usize,
-        TextDiagnosticLocation<'session>,
+        TextDiagnosticLocation<'source>,
     ) -> ParseResult<T>,
 ) -> ParseResult<Option<T>> {
     match text.with_next_record(ctx, |ctx, input, _recoveries| {

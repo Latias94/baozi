@@ -669,10 +669,11 @@ impl<'scope> DependencySnapshot<'scope> {
     }
 
     pub fn diagnostic_source(&self) -> DiagnosticSource<'_> {
-        DiagnosticSource::from_asset(
-            self.identity.exact.authority().clone(),
+        DiagnosticSource::new(
+            self.issuer,
             self.identity.exact.path(),
             self.bytes(),
+            Some(self.origin_node),
         )
     }
 }

@@ -142,7 +142,7 @@ fn competing_color_aliases_keep_long_rgba_and_exact_custom_fields() -> TestResul
                     rows.map(|row| order.map(|index| row[index])),
                 );
                 let mut limits = ResourceLimits::default();
-                limits.max_vertex_attribute_streams_per_mesh = 6;
+                limits.max_attribute_streams_per_primitive = 6;
                 limits.max_total_vertex_attribute_cells = 18;
                 let report = expected_report(import_bytes_result(
                     "competing-colors.ply",
@@ -202,11 +202,11 @@ fn competing_color_aliases_keep_long_rgba_and_exact_custom_fields() -> TestResul
                 }
 
                 for (stream_limit, cell_limit, resource) in [
-                    (5, 18, "max_vertex_attribute_streams_per_mesh"),
+                    (5, 18, "max_attribute_streams_per_primitive"),
                     (6, 17, "max_total_vertex_attribute_cells"),
                 ] {
                     let mut limits = limits.clone();
-                    limits.max_vertex_attribute_streams_per_mesh = stream_limit;
+                    limits.max_attribute_streams_per_primitive = stream_limit;
                     limits.max_total_vertex_attribute_cells = cell_limit;
                     let failure = expected_error(import_bytes_result(
                         "competing-colors.ply",

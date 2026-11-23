@@ -133,14 +133,13 @@ impl ConformedTextStorage<'_, '_> {
 
 /// Qualified source text. Only actual UTF-8 replacement acquires decoded storage.
 pub struct ConformedTextInput<'scope, 'source> {
+    source: DiagnosticSource<'source>,
     text: ConformedTextStorage<'scope, 'source>,
     bom: Option<TextInputBom>,
     raw_start: u64,
     raw_end: u64,
     line_number_base: u64,
-    primary_source: bool,
     replacements: MeteredVec<'scope, TextInputReplacement>,
-    issuer: &'scope DependencyOriginIssuer,
 }
 
 impl fmt::Debug for ConformedTextInput<'_, '_> {
@@ -152,31 +151,29 @@ impl fmt::Debug for ConformedTextInput<'_, '_> {
             .field("raw_start", &self.raw_start)
             .field("raw_end", &self.raw_end)
             .field("line_number_base", &self.line_number_base)
-            .field("primary_source", &self.primary_source)
             .field("replacements", &self.replacements.as_slice())
             .finish()
     }
 }
 
-impl<'scope> ConformedTextInput<'scope, '_> {
+impl<'source> ConformedTextInput<'_, 'source> {
     pub const fn bom(&self) -> Option<&TextInputBom> {
         self.bom.as_ref()
     }
 
-    pub fn lines(&self) -> TextInputLines<'_, 'scope> {
+    pub fn lines(&self) -> TextInputLines<'_, 'source> {
         TextInputLines {
+            source: &self.source,
             text: self.text.bytes(),
             raw_end: self.raw_end,
             raw_offset: self.raw_start,
             line_number: self.line_number_base,
-            primary_source: self.primary_source,
             replacements: self.replacements.as_slice(),
             decoded_offset: 0,
             replacement_index: 0,
             admitted_end: 0,
             utf8_start: 0,
             utf8_text: self.text.decoded_text().unwrap_or(""),
-            issuer: self.issuer,
         }
     }
 }
@@ -405,7 +402,9 @@ impl<'session, 'source> TextInputRecordCursor<'session, 'source> {
     }
 }
 
-pub struct TextInputLine<'input, 'scope> {
+/// A decoded line whose diagnostic locations borrow the original source.
+pub struct TextInputLine<'input, 'source> {
+    source: &'input DiagnosticSource<'source>,
     number: u64,
     text: &'input str,
     raw_content_range: DiagnosticByteRange,
@@ -414,8 +413,6 @@ pub struct TextInputLine<'input, 'scope> {
     decoded_record_range: Range<usize>,
     newline: Option<TextNewline>,
     replacements: &'input [TextInputReplacement],
-    primary_source: bool,
-    issuer: &'scope DependencyOriginIssuer,
 }
 
 impl fmt::Debug for TextInputLine<'_, '_> {
@@ -430,12 +427,11 @@ impl fmt::Debug for TextInputLine<'_, '_> {
             .field("decoded_record_range", &self.decoded_record_range)
             .field("newline", &self.newline)
             .field("replacements", &self.replacements)
-            .field("primary_source", &self.primary_source)
             .finish()
     }
 }
 
-impl<'input, 'scope> TextInputLine<'input, 'scope> {
+impl<'input, 'source> TextInputLine<'input, 'source> {
     pub const fn number(&self) -> u64 {
         self.number
     }
@@ -472,19 +468,20 @@ impl<'input, 'scope> TextInputLine<'input, 'scope> {
         self.replacements
     }
 
-    pub fn start_diagnostic_location(&self) -> TextDiagnosticLocation<'scope> {
+    pub fn start_diagnostic_location(&self) -> TextDiagnosticLocation<'source> {
         let start = self.raw_content_range.start();
         let byte_range = DiagnosticByteRange::new(start, start)
             .expect("conformed line start must form a valid diagnostic range");
         let line_column = DiagnosticLineColumn::new(self.number, 1)
             .expect("conformed line number must form a valid diagnostic location");
-        TextDiagnosticLocation::new(byte_range, line_column, self.primary_source, self.issuer)
+        TextDiagnosticLocation::new(byte_range, line_column, self.source)
     }
 
+    /// Locates a half-open range in the original asset bytes within this line's content.
     pub fn diagnostic_location(
         &self,
         byte_range: DiagnosticByteRange,
-    ) -> Option<TextDiagnosticLocation<'scope>> {
+    ) -> Option<TextDiagnosticLocation<'source>> {
         if byte_range.start() < self.raw_content_range.start()
             || byte_range.end() > self.raw_content_range.end()
         {
@@ -498,8 +495,7 @@ impl<'input, 'scope> TextInputLine<'input, 'scope> {
         Some(TextDiagnosticLocation::new(
             byte_range,
             line_column,
-            self.primary_source,
-            self.issuer,
+            self.source,
         ))
     }
 }
@@ -508,27 +504,26 @@ impl<'input, 'scope> TextInputLine<'input, 'scope> {
 ///
 /// Short records borrow a previously checked window. A record crossing a window uses one safe
 /// conversion bounded by the configured maximum line length, with checkpoints around conversion.
-pub struct TextInputLines<'input, 'scope> {
+pub struct TextInputLines<'input, 'source> {
+    source: &'input DiagnosticSource<'source>,
     text: &'input [u8],
     raw_end: u64,
     raw_offset: u64,
     line_number: u64,
-    primary_source: bool,
     replacements: &'input [TextInputReplacement],
     decoded_offset: usize,
     replacement_index: usize,
     admitted_end: usize,
     utf8_start: usize,
     utf8_text: &'input str,
-    issuer: &'scope DependencyOriginIssuer,
 }
 
-impl<'input, 'scope> TextInputLines<'input, 'scope> {
+impl<'input, 'source> TextInputLines<'input, 'source> {
     pub fn next(
         &mut self,
-        context: &mut ParseContext<'scope, '_>,
-    ) -> ParseResult<Option<TextInputLine<'input, 'scope>>> {
-        context.check_session(self.issuer)?;
+        context: &mut ParseContext<'_, '_>,
+    ) -> ParseResult<Option<TextInputLine<'input, 'source>>> {
+        context.check_session(self.source.session_issuer())?;
         let start = self.decoded_offset;
         if start == self.text.len() {
             return Ok(None);
@@ -589,6 +584,7 @@ impl<'input, 'scope> TextInputLines<'input, 'scope> {
         }
         let raw_content_end = raw_record_end - newline_len as u64;
         let line = TextInputLine {
+            source: self.source,
             number: self.line_number,
             text,
             raw_content_range: DiagnosticByteRange::new(self.raw_offset, raw_content_end).map_err(
@@ -601,8 +597,6 @@ impl<'input, 'scope> TextInputLines<'input, 'scope> {
             decoded_record_range: start..record_end,
             newline,
             replacements,
-            primary_source: self.primary_source,
-            issuer: self.issuer,
         };
         if record_end < self.text.len() {
             self.line_number = self.line_number.checked_add(1).ok_or_else(|| {
@@ -615,11 +609,7 @@ impl<'input, 'scope> TextInputLines<'input, 'scope> {
         Ok(Some(line))
     }
 
-    fn admit_through(
-        &mut self,
-        context: &mut ParseContext<'scope, '_>,
-        end: usize,
-    ) -> ParseResult<()> {
+    fn admit_through(&mut self, context: &mut ParseContext<'_, '_>, end: usize) -> ParseResult<()> {
         if end > self.admitted_end {
             // Validation and boundary discovery each visit this window. Together their byte
             // work stays within the existing checkpoint bound.
@@ -745,7 +735,7 @@ impl<'session> TextInputRecoveryTracker<'_, 'session> {
             DiagnosticSeverity::Warning,
             code,
             ImportProgressPhase::Decode,
-            self.bound_source(),
+            self.source.reborrow(),
             Some(bom.raw_range()),
             Some(line_column),
             None,
@@ -802,7 +792,7 @@ impl<'session> TextInputRecoveryTracker<'_, 'session> {
         let line_column = replacement.line_column;
         context.record_format_recovery_with_location(
             code,
-            self.bound_source(),
+            self.source.reborrow(),
             replacement.raw_range(),
             Some(line_column),
             message,
@@ -844,10 +834,6 @@ impl<'session> TextInputRecoveryTracker<'_, 'session> {
             return Ok(());
         }
         Err(context.descriptor_contract_failure("text-input-bom-diagnostic-unclassified"))
-    }
-
-    fn bound_source(&self) -> DiagnosticSource<'_> {
-        self.source.reborrow()
     }
 
     fn finish(self, context: &mut ParseContext<'session, '_>) -> ParseResult<()> {
@@ -915,6 +901,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         ) -> ParseResult<T>,
     ) -> ParseResult<TextConformanceResult<T>> {
         self.poll()?;
+        self.check_session(source.session_issuer())?;
         let _ = text_input_range(self, &source, options)?;
         let facts = match text_profile_facts(self.text_profile(), options.decoding_mode) {
             Ok(facts) => facts,
@@ -930,6 +917,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         options: TextInputOptions,
     ) -> ParseResult<TextConformanceResult<TextInputRecordCursor<'session, 'source>>> {
         self.poll()?;
+        self.check_session(source.session_issuer())?;
         let _ = text_input_range(self, &source, options)?;
         let facts = match text_profile_facts(self.text_profile(), options.decoding_mode) {
             Ok(facts) => facts,
@@ -950,15 +938,13 @@ fn with_conformed_text_facts<'session, 'inv: 'session, 'source, T>(
         &mut TextInputRecoveryTracker<'input, 'session>,
     ) -> ParseResult<T>,
 ) -> ParseResult<TextConformanceResult<T>> {
-    let bytes = text_input_bytes(context, &source, options)?;
-    let primary_source = context.diagnostic_source_is_primary(&source);
-    let input = match conform_text_input(context, &facts, bytes, options, primary_source)? {
+    let input = match conform_text_input(context, &facts, source, options)? {
         Ok(input) => input,
         Err(violation) => return Ok(Err(violation)),
     };
     let mut recoveries = TextInputRecoveryTracker {
         issuer: context.session_issuer(),
-        source: source.reborrow(),
+        source: input.source.reborrow(),
         line_number_base: input.line_number_base,
         pending_bom_diagnostic: input.bom().filter(|bom| bom.requires_diagnostic()),
         replacements: input.replacements.as_slice(),
@@ -1003,10 +989,10 @@ fn text_input_range(
 fn conform_text_input<'session, 'source>(
     context: &mut ParseContext<'session, '_>,
     facts: &TextProfileFacts,
-    bytes: &'source [u8],
+    source: DiagnosticSource<'source>,
     options: TextInputOptions,
-    primary_source: bool,
 ) -> ParseResult<TextConformanceResult<ConformedTextInput<'session, 'source>>> {
+    let bytes = text_input_bytes(context, &source, options)?;
     let raw_len = usize_to_u64(context, bytes.len(), options.resource)?;
     let raw_limit = options.raw_limit.unwrap_or(TextRawLimit {
         resource: options.resource,
@@ -1019,7 +1005,7 @@ fn conform_text_input<'session, 'source>(
         Err(TextInputScanError::Scope(failure)) => return Err(failure),
         Err(TextInputScanError::Violation(violation)) => return Ok(Err(violation)),
     };
-    build_text_input(context, bytes, options, qualified, primary_source).map(Ok)
+    build_text_input(context, bytes, options, qualified, source).map(Ok)
 }
 
 pub(crate) fn check_text_input_conformance(
@@ -1338,7 +1324,7 @@ fn build_text_input<'session, 'source>(
     bytes: &'source [u8],
     options: TextInputOptions,
     qualified: TextInputQualification<'session>,
-    primary_source: bool,
+    source: DiagnosticSource<'source>,
 ) -> ParseResult<ConformedTextInput<'session, 'source>> {
     let raw_start = raw_offset(context, options, qualified.input_start)?;
     let raw_end = raw_offset(context, options, bytes.len())?;
@@ -1363,14 +1349,13 @@ fn build_text_input<'session, 'source>(
         ConformedTextStorage::Acquired(context.finish_decoded(text)?)
     };
     Ok(ConformedTextInput {
+        source,
         text,
         bom: qualified.bom,
         raw_start,
         raw_end,
         line_number_base: options.line_number_base,
-        primary_source,
         replacements: qualified.replacements,
-        issuer: context.session_issuer(),
     })
 }
 
@@ -2307,10 +2292,10 @@ mod tests {
         assert_eq!(work[0], work[1]);
     }
 
-    fn collect_lines<'input, 'session>(
+    fn collect_lines<'input, 'session, 'source>(
         context: &mut ParseContext<'session, '_>,
-        input: &'input ConformedTextInput<'session, '_>,
-    ) -> ParseResult<Vec<TextInputLine<'input, 'session>>> {
+        input: &'input ConformedTextInput<'session, 'source>,
+    ) -> ParseResult<Vec<TextInputLine<'input, 'source>>> {
         let mut cursor = input.lines();
         let mut lines = Vec::new();
         while let Some(line) = cursor.next(context)? {

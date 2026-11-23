@@ -294,15 +294,17 @@ impl<'session, 'input> ObjParser<'session, 'input> {
                 Ok(())
             }
             "mtllib" => self.parse_material_library_references(context, &token_values[1..]),
-            keyword if is_unsupported_statement(keyword) => mtl::push_warning(
+            keyword if is_unsupported_statement(keyword) => parser::warn_at_token(
                 context,
-                Some((line_number, first.column)),
+                decoded_line,
+                first.start()..first.end(),
                 "obj.unsupported_statement",
                 format_args!("OBJ statement '{keyword}' is not supported yet"),
             ),
-            keyword => mtl::push_warning(
+            keyword => parser::warn_at_token(
                 context,
-                Some((line_number, first.column)),
+                decoded_line,
+                first.start()..first.end(),
                 "obj.unknown_statement",
                 format_args!("OBJ statement '{keyword}' is not recognized"),
             ),

@@ -6,9 +6,9 @@ use baozi_import::authoring::{
     Vec3,
 };
 use baozi_import::{
-    ConformedTextInput, DependencyOrigin, DependencySnapshot, DiagnosticCode, DiagnosticSeverity,
-    ImportProgressPhase, ImportWorkClass, MeteredOrderedMap, MeteredString, MeteredVec,
-    ParseContext, ParseFailure, ParseResult, SourceScopeEntityKind, TextInputLine,
+    ConformedTextInput, DependencyOrigin, DependencySnapshot, DiagnosticCode, ImportWorkClass,
+    MeteredOrderedMap, MeteredString, MeteredVec, ParseContext, ParseFailure, ParseResult,
+    SourceScopeEntityKind, TextInputLine,
 };
 use std::cmp::Ordering;
 use std::fmt;
@@ -332,9 +332,8 @@ pub(crate) fn load_libraries<'session>(
                 )?;
                 drop(snapshot);
             }
-            Err(evidence) => push_warning(
+            Err(evidence) => parser::warn(
                 context,
-                None,
                 "obj.mtl_unavailable",
                 format_args!(
                     "optional material library '{}' is unavailable; owner={:?}, cache={:?}",
@@ -406,27 +405,28 @@ fn parse_mtl<'session>(
             allowed_value,
             tokens.comment_start,
         )?;
-        let Some(keyword) = keyword else {
+        let Some(statement) = tokens.first() else {
             continue;
         };
+        let keyword = statement.text;
 
         match keyword {
             "newmtl" => {
                 flush_material(context, library, current.take())?;
                 let name = trailing_text_after_keyword(raw_line, &tokens).unwrap_or_default();
                 if name.is_empty() {
-                    push_dependency_warning(
+                    parser::warn_at_token(
                         context,
-                        snapshot,
-                        Some((line_number, 1)),
+                        &decoded_line,
+                        statement.start..statement.end,
                         "obj.mtl_empty_name",
                         format_args!("MTL newmtl has no material name"),
                     )?;
                 } else if name.len() > parser::max_text_value_bytes(context) {
-                    push_dependency_warning(
+                    parser::warn_at_token(
                         context,
-                        snapshot,
-                        Some((line_number, 1)),
+                        &decoded_line,
+                        statement.start..statement.end,
                         "obj.mtl_name_limit",
                         format_args!("MTL material name exceeded max_string_bytes"),
                     )?;
@@ -445,7 +445,7 @@ fn parse_mtl<'session>(
             }
             "Kd" => {
                 if let Some(material) = current.as_mut()
-                    && let Some(color) = parse_color(context, snapshot, &tokens, line_number, "Kd")?
+                    && let Some(color) = parse_color(context, &decoded_line, &tokens)?
                 {
                     material.base_color.r = color.r;
                     material.base_color.g = color.g;
@@ -454,30 +454,28 @@ fn parse_mtl<'session>(
             }
             "d" => {
                 if let Some(material) = current.as_mut()
-                    && let Some(alpha) = parse_scalar(context, snapshot, &tokens, line_number, "d")?
+                    && let Some(alpha) = parse_scalar(context, &decoded_line, &tokens)?
                 {
                     material.base_color.a = alpha;
                 }
             }
             "Tr" => {
                 if let Some(material) = current.as_mut()
-                    && let Some(transparency) =
-                        parse_scalar(context, snapshot, &tokens, line_number, "Tr")?
+                    && let Some(transparency) = parse_scalar(context, &decoded_line, &tokens)?
                 {
                     material.base_color.a = 1.0 - transparency;
                 }
             }
             "Ke" => {
                 if let Some(material) = current.as_mut()
-                    && let Some(color) = parse_color(context, snapshot, &tokens, line_number, "Ke")?
+                    && let Some(color) = parse_color(context, &decoded_line, &tokens)?
                 {
                     material.emissive = color;
                 }
             }
             "Ns" | "Ni" => {
                 if let Some(material) = current.as_mut()
-                    && let Some(value) =
-                        parse_scalar(context, snapshot, &tokens, line_number, keyword)?
+                    && let Some(value) = parse_scalar(context, &decoded_line, &tokens)?
                 {
                     let metadata_key = if keyword == "Ns" { "obj:ns" } else { "obj:ni" };
                     insert_metadata(
@@ -490,8 +488,7 @@ fn parse_mtl<'session>(
             }
             "illum" => {
                 if let Some(material) = current.as_mut()
-                    && let Some(value) =
-                        parse_i64(context, snapshot, &tokens, line_number, "illum")?
+                    && let Some(value) = parse_i64(context, &decoded_line, &tokens)?
                 {
                     insert_metadata(
                         context,
@@ -547,6 +544,7 @@ fn parse_mtl<'session>(
                     let (transform, sampler) = map_texture_options(
                         context,
                         snapshot,
+                        &decoded_line,
                         &tokens[1..],
                         &arguments,
                         line_number,
@@ -596,20 +594,20 @@ fn parse_mtl<'session>(
                                 },
                             )?;
                         }
-                        TexturePathOutcome::TooLong => push_dependency_warning(
+                        TexturePathOutcome::TooLong => parser::warn_at_token(
                             context,
-                            snapshot,
-                            Some((line_number, 1)),
+                            &decoded_line,
+                            statement.start..statement.end,
                             "obj.mtl_texture_path_limit",
                             format_args!("MTL {keyword} texture path exceeded max_string_bytes"),
                         )?,
                     }
                 }
             }
-            keyword => push_dependency_warning(
+            keyword => parser::warn_at_token(
                 context,
-                snapshot,
-                Some((line_number, 1)),
+                &decoded_line,
+                statement.start..statement.end,
                 "obj.mtl_unknown_statement",
                 format_args!("MTL statement '{keyword}' is not recognized"),
             )?,
@@ -659,9 +657,8 @@ fn finalize_materials(
                 && compare_str(work, previous.name.as_str(), current.name.as_str())?
                     == Ordering::Equal;
             if duplicate {
-                push_warning(
+                parser::warn(
                     work,
-                    None,
                     "obj.mtl_duplicate_material",
                     format_args!(
                         "MTL material '{}' was redefined within one library; using the last definition",
@@ -754,30 +751,32 @@ fn tokenize_mtl<'session, 'input>(
 
 fn parse_color(
     context: &mut ParseContext<'_, '_>,
-    snapshot: &DependencySnapshot<'_>,
+    line: &TextInputLine<'_, '_>,
     tokens: &[MtlToken<'_>],
-    line_number: u32,
-    keyword: &str,
 ) -> ParseResult<Option<Color>> {
+    let statement = tokens[0];
+    let keyword = statement.text;
     let (minimum, required) = if keyword == "Kd" {
         (2, "one")
     } else {
         (4, "three")
     };
     if tokens.len() < minimum {
-        push_dependency_warning(
+        parser::warn_at_token(
             context,
-            snapshot,
-            Some((line_number, 1)),
+            line,
+            statement.start..statement.end,
             "obj.mtl_bad_color",
             format_args!("MTL {keyword} requires at least {required} color component(s)"),
         )?;
         return Ok(None);
     }
-    match decode_rgb(tokens[1], &tokens[2..], |token| parse_mtl_float(token.text)) {
+    match decode_rgb(tokens[1], &tokens[2..], |token| {
+        parse_mtl_float(token.text).map_err(|error| (token, error))
+    }) {
         Ok(color) => Ok(Some(color)),
-        Err(error) => {
-            warn_mtl_float(context, snapshot, line_number, keyword, error)?;
+        Err((token, error)) => {
+            warn_mtl_float(context, line, token, keyword, error)?;
             Ok(None)
         }
     }
@@ -785,58 +784,64 @@ fn parse_color(
 
 fn parse_scalar(
     context: &mut ParseContext<'_, '_>,
-    snapshot: &DependencySnapshot<'_>,
+    line: &TextInputLine<'_, '_>,
     tokens: &[MtlToken<'_>],
-    line_number: u32,
-    keyword: &str,
 ) -> ParseResult<Option<f32>> {
-    if tokens.len() < 2 {
-        push_dependency_warning(
+    let statement = tokens[0];
+    let keyword = statement.text;
+    let Some(&operand) = tokens.get(1) else {
+        parser::warn_at_token(
             context,
-            snapshot,
-            Some((line_number, 1)),
+            line,
+            statement.start..statement.end,
             "obj.mtl_bad_scalar",
             format_args!("MTL {keyword} requires one value"),
         )?;
         return Ok(None);
+    };
+    match parse_mtl_float(operand.text) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => {
+            warn_mtl_float(context, line, operand, keyword, error)?;
+            Ok(None)
+        }
     }
-    parse_f32_warning(context, snapshot, tokens[1].text, line_number, keyword)
 }
 
 fn parse_i64(
     context: &mut ParseContext<'_, '_>,
-    snapshot: &DependencySnapshot<'_>,
+    line: &TextInputLine<'_, '_>,
     tokens: &[MtlToken<'_>],
-    line_number: u32,
-    keyword: &str,
 ) -> ParseResult<Option<i64>> {
-    if tokens.len() < 2 {
-        push_dependency_warning(
+    let statement = tokens[0];
+    let keyword = statement.text;
+    let Some(&operand) = tokens.get(1) else {
+        parser::warn_at_token(
             context,
-            snapshot,
-            Some((line_number, 1)),
+            line,
+            statement.start..statement.end,
             "obj.mtl_bad_integer",
             format_args!("MTL {keyword} requires one integer"),
         )?;
         return Ok(None);
-    }
-    if tokens[1].text.len() > MAX_NUMERIC_LITERAL_BYTES {
-        push_dependency_warning(
+    };
+    if operand.text.len() > MAX_NUMERIC_LITERAL_BYTES {
+        parser::warn_at_token(
             context,
-            snapshot,
-            Some((line_number, 1)),
+            line,
+            operand.start..operand.end,
             "obj.mtl_bad_integer",
             format_args!("MTL {keyword} integer is too long"),
         )?;
         return Ok(None);
     }
-    match tokens[1].text.parse::<i64>() {
+    match operand.text.parse::<i64>() {
         Ok(value) => Ok(Some(value)),
         Err(_) => {
-            push_dependency_warning(
+            parser::warn_at_token(
                 context,
-                snapshot,
-                Some((line_number, 1)),
+                line,
+                operand.start..operand.end,
                 "obj.mtl_bad_integer",
                 format_args!("invalid MTL {keyword} integer"),
             )?;
@@ -901,26 +906,10 @@ fn parse_mtl_float(text: &str) -> Result<f32, MtlFloatError> {
     Ok(value)
 }
 
-fn parse_f32_warning(
-    context: &mut ParseContext<'_, '_>,
-    snapshot: &DependencySnapshot<'_>,
-    text: &str,
-    line_number: u32,
-    keyword: &str,
-) -> ParseResult<Option<f32>> {
-    match parse_mtl_float(text) {
-        Ok(value) => Ok(Some(value)),
-        Err(error) => {
-            warn_mtl_float(context, snapshot, line_number, keyword, error)?;
-            Ok(None)
-        }
-    }
-}
-
 fn warn_mtl_float(
     context: &mut ParseContext<'_, '_>,
-    snapshot: &DependencySnapshot<'_>,
-    line_number: u32,
+    line: &TextInputLine<'_, '_>,
+    token: MtlToken<'_>,
     keyword: &str,
     error: MtlFloatError,
 ) -> ParseResult<()> {
@@ -929,10 +918,10 @@ fn warn_mtl_float(
         MtlFloatError::Invalid => "invalid",
         MtlFloatError::NonFinite => "non-finite",
     };
-    push_dependency_warning(
+    parser::warn_at_token(
         context,
-        snapshot,
-        Some((line_number, 1)),
+        line,
+        token.start..token.end,
         "obj.mtl_bad_float",
         format_args!("MTL {keyword} float is {reason}"),
     )
@@ -1134,6 +1123,7 @@ fn map_syntax_failure(
 fn map_texture_options(
     context: &mut ParseContext<'_, '_>,
     snapshot: &DependencySnapshot<'_>,
+    line: &TextInputLine<'_, '_>,
     tokens: &[MtlToken<'_>],
     arguments: &MapArguments,
     line_number: u32,
@@ -1162,10 +1152,10 @@ fn map_texture_options(
                 "unsupported-option",
             )?;
         } else if !is_known_map_option(option.text) {
-            push_dependency_warning(
+            parser::warn_at_token(
                 context,
-                snapshot,
-                Some((line_number, option.column)),
+                line,
+                option.start..option.end,
                 "obj.mtl_unsupported_texture_option",
                 format_args!("MTL texture option '{}' is not supported", option.text),
             )?;
@@ -1419,55 +1409,6 @@ fn map_option_recovery_arity(option: &str) -> MapOptionRecoveryArity {
             maximum: 1,
         },
         _ => MapOptionRecoveryArity::Opaque(1),
-    }
-}
-
-pub(crate) fn push_warning(
-    context: &mut ParseContext<'_, '_>,
-    location: Option<(u32, u32)>,
-    code: &'static str,
-    message: fmt::Arguments<'_>,
-) -> ParseResult<()> {
-    let code = DiagnosticCode::new(code).expect("static OBJ diagnostic code must be valid");
-    match location {
-        Some((line, column)) => context.emit_diagnostic(
-            DiagnosticSeverity::Warning,
-            code,
-            format_args!("line {line}, column {column}: {message}"),
-        ),
-        None => context.emit_diagnostic(DiagnosticSeverity::Warning, code, message),
-    }
-}
-
-fn push_dependency_warning(
-    context: &mut ParseContext<'_, '_>,
-    snapshot: &DependencySnapshot<'_>,
-    location: Option<(u32, u32)>,
-    code: &'static str,
-    message: fmt::Arguments<'_>,
-) -> ParseResult<()> {
-    let code = DiagnosticCode::new(code).expect("static OBJ diagnostic code must be valid");
-    match location {
-        Some((line, column)) => context.emit_diagnostic_with(
-            DiagnosticSeverity::Warning,
-            code,
-            ImportProgressPhase::Decode,
-            snapshot.diagnostic_source(),
-            None,
-            None,
-            |_| {},
-            format_args!("line {line}, column {column}: {message}"),
-        ),
-        None => context.emit_diagnostic_with(
-            DiagnosticSeverity::Warning,
-            code,
-            ImportProgressPhase::Decode,
-            snapshot.diagnostic_source(),
-            None,
-            None,
-            |_| {},
-            message,
-        ),
     }
 }
 

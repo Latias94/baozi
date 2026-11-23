@@ -320,24 +320,24 @@ fn assert_attribute_stream_boundaries(
         .expect("test attribute stream limit must fit the ledger amount type");
 
     let mut exact = ResourceLimits::default();
-    exact.max_vertex_attribute_streams_per_mesh = expected_streams;
+    exact.max_attribute_streams_per_primitive = expected_streams;
     exact.max_total_vertex_attribute_streams = expected_streams;
     let report = expected_success(import_bytes_result(source, bytes, exact)?);
     assert!(report.diagnostics().is_empty());
     assert_eq!(scene_snapshot(&report)?.attribute_count(), expected_streams);
 
     let mut per_mesh_excess = ResourceLimits::default();
-    per_mesh_excess.max_vertex_attribute_streams_per_mesh = one_short;
+    per_mesh_excess.max_attribute_streams_per_primitive = one_short;
     per_mesh_excess.max_total_vertex_attribute_streams = expected_streams;
     let failure = expected_failure(import_bytes_result(source, bytes, per_mesh_excess)?);
     assert_scope_limit(
         &failure,
-        "max_vertex_attribute_streams_per_mesh",
+        "max_attribute_streams_per_primitive",
         one_short_work,
     );
 
     let mut total_excess = ResourceLimits::default();
-    total_excess.max_vertex_attribute_streams_per_mesh = expected_streams;
+    total_excess.max_attribute_streams_per_primitive = expected_streams;
     total_excess.max_total_vertex_attribute_streams = one_short;
     let failure = expected_failure(import_bytes_result(source, bytes, total_excess)?);
     assert_ledger_limit_values(
@@ -1798,7 +1798,7 @@ fn smoothing_budgets_are_aggregate_across_segments() -> TestResult<()> {
 
     let mut exact = ResourceLimits::default();
     exact.max_total_vertex_attribute_cells = 2;
-    exact.max_vertex_attribute_streams_per_mesh = 2;
+    exact.max_attribute_streams_per_primitive = 2;
     exact.max_total_vertex_attribute_streams = 4;
     let report = expected_success(import_bytes_result(
         "smoothing-segments-exact.obj",
@@ -1830,7 +1830,7 @@ fn smoothing_budgets_are_aggregate_across_segments() -> TestResult<()> {
     assert_ledger_limit_values(&failure, ImportDimension::AttributeCells, 2, 1);
 
     let mut stream_excess = ResourceLimits::default();
-    stream_excess.max_vertex_attribute_streams_per_mesh = 2;
+    stream_excess.max_attribute_streams_per_primitive = 2;
     stream_excess.max_total_vertex_attribute_streams = 3;
     let failure = expected_failure(import_bytes_result(
         "smoothing-segments-stream-excess.obj",

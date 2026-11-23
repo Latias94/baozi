@@ -1,14 +1,49 @@
 use crate::options::{ObjImportOptions, ObjTextDecodingMode};
 use crate::{ObjFailure, mesh_builder, mtl, obj};
 use baozi_import::{
-    ConformedTextInput, DiagnosticCode, DiagnosticSource, ImportWorkClass, MeteredString,
-    ParseContext, ParseFailure, ParseResult, TextConformanceViolation,
-    TextConformanceViolationKind, TextDecodingMode, TextInputLine, TextInputOptions,
-    TextInputRecoveryTracker,
+    ConformedTextInput, DiagnosticByteRange, DiagnosticCode, DiagnosticSeverity, DiagnosticSource,
+    ImportProgressPhase, ImportWorkClass, MeteredString, ParseContext, ParseFailure, ParseResult,
+    TextConformanceViolation, TextConformanceViolationKind, TextDecodingMode, TextInputLine,
+    TextInputOptions, TextInputRecoveryTracker,
 };
+use std::fmt;
 use std::ops::Range;
 
 pub(crate) const SCAN_CHUNK_BYTES: usize = 4 * 1024;
+
+pub(crate) fn warn(
+    context: &mut ParseContext<'_, '_>,
+    code: &'static str,
+    message: fmt::Arguments<'_>,
+) -> ParseResult<()> {
+    let code = DiagnosticCode::new(code).expect("static OBJ diagnostic code must be valid");
+    context.emit_diagnostic(DiagnosticSeverity::Warning, code, message)
+}
+
+pub(crate) fn warn_at_token(
+    context: &mut ParseContext<'_, '_>,
+    line: &TextInputLine<'_, '_>,
+    token: Range<usize>,
+    code: &'static str,
+    message: fmt::Arguments<'_>,
+) -> ParseResult<()> {
+    // The parser only allows text replacement in statement values after these tokens.
+    let raw = line.raw_content_range().start();
+    let location = DiagnosticByteRange::new(raw + token.start as u64, raw + token.end as u64)
+        .ok()
+        .and_then(|range| line.diagnostic_location(range))
+        .ok_or_else(|| context.format_failure(ObjFailure::internal("diagnostic-token-range")))?;
+    let code = DiagnosticCode::new(code).expect("static OBJ diagnostic code must be valid");
+    context.emit_text_diagnostic_with(
+        DiagnosticSeverity::Warning,
+        code,
+        ImportProgressPhase::Decode,
+        location,
+        None,
+        |_| {},
+        message,
+    )
+}
 
 pub(crate) fn usize_amount(
     context: &ParseContext<'_, '_>,

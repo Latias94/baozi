@@ -494,7 +494,7 @@ fn import_limits() -> ResourceLimits {
     limits.max_meshes = 4;
     limits.max_primitives = 8;
     limits.max_vertices = 128;
-    limits.max_vertex_attribute_streams_per_mesh = 16;
+    limits.max_attribute_streams_per_primitive = 16;
     limits.max_total_vertex_attribute_streams = 64;
     limits.max_total_vertex_attribute_cells = 8_192;
     limits.max_total_topology_cells = MAX_TOPOLOGY_CELLS;

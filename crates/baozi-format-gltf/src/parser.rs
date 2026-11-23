@@ -1455,15 +1455,12 @@ fn validate_primitive_contract(
     let primitive = json_primitive(ctx, gltf, mesh_index, primitive_index)?;
     let attributes = gltf.tables().attributes(&primitive.attributes);
     let attribute_stream_count = attributes.len();
-    {
-        let argument_0 = ctx.limits().max_vertex_attribute_streams_per_mesh;
-        enforce_usize_limit(
-            ctx,
-            "max_vertex_attribute_streams_per_mesh",
-            attribute_stream_count,
-            argument_0,
-        )
-    }?;
+    enforce_usize_limit(
+        ctx,
+        "max_attribute_streams_per_primitive",
+        attribute_stream_count,
+        ctx.limits().max_attribute_streams_per_primitive,
+    )?;
     let owner = AccessorOwner::Primitive {
         mesh_index,
         primitive_index,

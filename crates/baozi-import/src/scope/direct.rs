@@ -67,10 +67,6 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         self.descriptor.text_profile()
     }
 
-    pub(crate) fn diagnostic_source_is_primary(&self, source: &DiagnosticSource<'_>) -> bool {
-        source.is_primary(self.primary, self.dependency_origin_issuer)
-    }
-
     pub(crate) fn check_session(&self, issuer: &DependencyOriginIssuer) -> ParseResult<()> {
         preflight_terminal(self.terminal)?;
         if std::ptr::eq(issuer, self.dependency_origin_issuer) {
@@ -444,6 +440,10 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         })
     }
 
+    /// Emits a diagnostic for a conformed line from the primary asset or an acquired sidecar.
+    ///
+    /// The location supplies its source, raw byte range, and one-based byte column. A location
+    /// issued by a different import fails before diagnostic formatting.
     #[allow(clippy::too_many_arguments)]
     pub fn emit_text_diagnostic_with(
         &mut self,
@@ -717,65 +717,167 @@ mod tests {
     }
 
     #[test]
-    fn borrowed_text_source_retains_its_session_across_conformance_and_record_reborrows() {
-        let mut first_owner = text_test_owner();
-        let mut second_owner = text_test_owner();
-        crate::scope::testing::with_context_pair(
-            &mut first_owner,
-            &mut second_owner,
-            |first, second| {
-                let primary = PrimarySource::borrowed(first.source(), first.primary_bytes());
-                first.primary = primary;
-                second.primary = primary;
-                let source = first.diagnostic_source();
-                assert!(first.diagnostic_source_is_primary(&source));
-                assert!(!second.diagnostic_source_is_primary(&source));
-                let options = TextInputOptions::new(TextDecodingMode::RejectInvalid, "test-text");
-                first
-                    .with_conformed_text_input(source.reborrow(), options, |context, input, _| {
+    fn dependency_text_location_survives_its_record_and_distinguishes_equal_offsets() {
+        crate::scope::testing::with_context(&mut text_test_owner(), |context| {
+            let snapshot = text_test_snapshot(context);
+            let options = TextInputOptions::new(TextDecodingMode::RejectInvalid, "test-text");
+            let primary = context
+                .with_conformed_text_input(
+                    context.diagnostic_source(),
+                    options,
+                    |context, input, _| {
                         let line = input.lines().next(context)?.unwrap();
-                        assert!(line.start_diagnostic_location().is_primary_source());
-                        Ok(())
-                    })
+                        Ok(line.start_diagnostic_location())
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            let sidecar = {
+                let mut cursor = context
+                    .text_input_record_cursor(snapshot.diagnostic_source(), options)
                     .unwrap()
                     .unwrap();
-                let mut cursor = second
-                    .text_input_record_cursor(source, options)
-                    .unwrap()
-                    .unwrap();
-                let location = cursor
-                    .with_next_record(second, |context, input, _| {
+                cursor
+                    .with_next_record(context, |context, input, _| {
                         let line = input.lines().next(context)?.unwrap();
-                        assert!(!line.start_diagnostic_location().is_primary_source());
+                        assert_eq!(line.text(), "sidecar");
                         Ok(line.start_diagnostic_location())
                     })
                     .unwrap()
                     .unwrap()
+                    .unwrap()
+            };
+            assert_eq!(primary.byte_range(), sidecar.byte_range());
+            assert_eq!(primary.line_column(), sidecar.line_column());
+            assert_eq!(HashSet::from([primary, sidecar]).len(), 2);
+            let code = DiagnosticCode::new("test.text_location_source").unwrap();
+            for location in [primary, sidecar] {
+                context
+                    .emit_text_diagnostic_with(
+                        DiagnosticSeverity::Warning,
+                        code,
+                        ImportProgressPhase::Decode,
+                        location,
+                        None,
+                        |_| {},
+                        format_args!("local text location"),
+                    )
                     .unwrap();
-                let summary = second.diagnostics.borrow().summary();
-                assert!(
-                    second
-                        .emit_text_diagnostic_with(
-                            DiagnosticSeverity::Warning,
-                            DiagnosticCode::new("test.secondary_text_location").unwrap(),
-                            ImportProgressPhase::Decode,
-                            location,
-                            None,
-                            |_| panic!("secondary locations must not run diagnostic details"),
-                            format_args!("secondary text location"),
-                        )
-                        .is_err()
-                );
-                assert!(matches!(
-                    second.terminal.borrow().as_ref(),
-                    Some(ScopeAbortCause::DescriptorContract {
-                        code: "text-diagnostic-location-not-primary"
-                    })
-                ));
-                assert_eq!(second.diagnostics.borrow().summary(), summary);
-                assert!(second.diagnostics.borrow().diagnostics().is_empty());
-                first.poll().unwrap();
-            },
+            }
+            let diagnostics = context.diagnostics.borrow();
+            assert_eq!(diagnostics.diagnostics()[0].source(), context.source());
+            let diagnostic = &diagnostics.diagnostics()[1];
+            assert_eq!(diagnostic.source(), snapshot.identity().path());
+            assert_eq!(diagnostic.byte_range(), Some(sidecar.byte_range()));
+            assert_eq!(diagnostic.line_column(), Some(sidecar.line_column()));
+        });
+    }
+
+    #[test]
+    fn foreign_diagnostic_source_is_rejected_at_each_public_entry() {
+        enum Entry {
+            Conformance,
+            RecordCursor,
+            Diagnostic,
+            Recovery,
+        }
+
+        for entry in [
+            Entry::Conformance,
+            Entry::RecordCursor,
+            Entry::Diagnostic,
+            Entry::Recovery,
+        ] {
+            crate::scope::testing::with_context_pair(
+                &mut text_test_owner(),
+                &mut text_test_owner(),
+                |first, second| {
+                    second.primary = first.primary;
+                    let snapshot = text_test_snapshot(first);
+                    let source = match entry {
+                        Entry::Conformance => first.diagnostic_source(),
+                        _ => snapshot.diagnostic_source(),
+                    };
+                    let options =
+                        TextInputOptions::new(TextDecodingMode::RejectInvalid, "test-text");
+                    let code = DiagnosticCode::new("test.foreign_source").unwrap();
+                    let summary = second.diagnostics.borrow().summary();
+                    let rejected = match entry {
+                        Entry::Conformance => second
+                            .with_conformed_text_input(
+                                source,
+                                options,
+                                |_, _, _| -> ParseResult<()> {
+                                    panic!("foreign sources must not run conformance callbacks")
+                                },
+                            )
+                            .is_err(),
+                        Entry::RecordCursor => {
+                            second.text_input_record_cursor(source, options).is_err()
+                        }
+                        Entry::Diagnostic => second
+                            .emit_diagnostic_with(
+                                DiagnosticSeverity::Warning,
+                                code,
+                                ImportProgressPhase::Decode,
+                                source,
+                                None,
+                                None,
+                                |_| panic!("foreign sources must not run diagnostic details"),
+                                format_args!("foreign source"),
+                            )
+                            .is_err(),
+                        Entry::Recovery => second
+                            .record_format_recovery(
+                                code,
+                                source,
+                                DiagnosticByteRange::new(0, 1).unwrap(),
+                                format_args!("foreign recovery"),
+                            )
+                            .is_err(),
+                    };
+                    assert!(rejected);
+                    assert!(matches!(
+                        second.terminal.borrow().as_ref(),
+                        Some(ScopeAbortCause::DescriptorContract {
+                            code: "parse-storage-foreign-session"
+                        })
+                    ));
+                    assert_eq!(second.diagnostics.borrow().summary(), summary);
+                    assert!(second.diagnostics.borrow().diagnostics().is_empty());
+                    assert!(second.loss_evidence.borrow().is_empty());
+                    first.poll().unwrap();
+                },
+            );
+        }
+    }
+
+    fn text_test_snapshot<'session>(
+        context: &mut ParseContext<'session, '_>,
+    ) -> DependencySnapshot<'session> {
+        let primary = context.primary.asset_backing().unwrap();
+        let issuer = context.session_issuer();
+        let identity = DependencyIdentity::new(
+            primary.authority.clone(),
+            AssetPath::new("sidecar.txt").unwrap(),
         );
+        context
+            .with_operation(|operation| -> ParseResult<_> {
+                let identity = operation
+                    .clone_dependency_snapshot_identity(&identity, None)
+                    .map_err(|cause| operation.abort(cause))?;
+                let bytes = operation
+                    .share_dependency_snapshot(AssetSnapshot::Shared(Arc::from(&b"sidecar\n"[..])))
+                    .map_err(|cause| operation.abort(cause))?;
+                Ok(DependencySnapshot::new(
+                    issuer,
+                    primary.io,
+                    0,
+                    identity,
+                    bytes,
+                    DependencyCacheDisposition::Fresh,
+                ))
+            })
+            .unwrap()
     }
 }

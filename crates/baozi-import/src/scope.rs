@@ -768,7 +768,7 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         line_column: Option<DiagnosticLineColumn>,
         message: fmt::Arguments<'_>,
     ) -> ParseResult<()> {
-        self.preflight_active()?;
+        self.check_session(source.session_issuer())?;
         let source_len = u64::try_from(source.bytes().len())
             .map_err(|_| self.resource_limit_exceeded("format-recovery-source", u64::MAX))?;
         if raw_range.end() > source_len {
@@ -1108,19 +1108,16 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         message: fmt::Arguments<'_>,
     ) -> ParseResult<()> {
         self.check_session(location.session_issuer())?;
-        if !location.is_primary_source() {
-            return Err(self.abort(ScopeAbortCause::DescriptorContract {
-                code: "text-diagnostic-location-not-primary",
-            }));
-        }
-        self.emit_diagnostic_with_location(
-            severity,
-            code,
-            phase,
-            self.diagnostic_source(),
-            Some(location.byte_range()),
-            Some(location.line_column()),
-            object_path,
+        self.emit_diagnostic_event(
+            DiagnosticEventMetadata {
+                severity,
+                code,
+                phase,
+                source: location.path(),
+                byte_range: Some(location.byte_range()),
+                line_column: Some(location.line_column()),
+                object_path,
+            },
             details,
             message,
         )
@@ -1139,7 +1136,7 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         details: impl FnOnce(&mut dyn DiagnosticDetailSink),
         message: fmt::Arguments<'_>,
     ) -> ParseResult<()> {
-        self.preflight_active()?;
+        self.check_session(source.session_issuer())?;
         self.validate_diagnostic_location(&source, byte_range, line_column)?;
         self.emit_diagnostic_event(
             DiagnosticEventMetadata {

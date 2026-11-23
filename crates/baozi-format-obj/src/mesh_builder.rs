@@ -5,7 +5,7 @@ use crate::mtl::{
 use crate::obj::{
     ParsedObj, ParsedTexcoord, PrimitiveKind, PrimitiveRecord, StateNameId, VertexReference,
 };
-use crate::parser::usize_amount;
+use crate::parser::{self, usize_amount};
 use crate::{FORMAT_ID, ObjFailure, material_texture_role};
 use baozi_import::authoring::{
     AlphaMode, AttributeDomain, AttributeSemantic, AuthoredTransform, AuthoringRange, Color,
@@ -376,11 +376,11 @@ fn checked_attribute_stream_count(
         .checked_add(additional)
         .ok_or_else(|| context.allocation_failure("obj-attribute-stream-count"))?;
     context.enforce_resource_limit(
-        "max_vertex_attribute_streams_per_mesh",
+        "max_attribute_streams_per_primitive",
         usize_amount(context, count, "obj-attribute-stream-count")?,
         usize_amount(
             context,
-            context.limits().max_vertex_attribute_streams_per_mesh,
+            context.limits().max_attribute_streams_per_primitive,
             "obj-attribute-stream-limit",
         )?,
     )?;
@@ -1026,9 +1026,8 @@ fn build_material<'input, 'session>(
     if let Some(parsed) = library.find(context, name)? {
         material_from_parsed(context, library, parsed)
     } else {
-        mtl::push_warning(
+        parser::warn(
             context,
-            None,
             "obj.material_missing",
             format_args!("OBJ material '{name}' was referenced but not defined"),
         )?;
@@ -1081,9 +1080,8 @@ fn load_material_texture<'input, 'session>(
     let snapshot = match outcome.into_result() {
         Ok(snapshot) => snapshot,
         Err(evidence) => {
-            mtl::push_warning(
+            parser::warn(
                 context,
-                None,
                 "obj.mtl_texture_unavailable",
                 format_args!(
                     "optional material texture '{}' is unavailable; owner={:?}, cache={:?}",

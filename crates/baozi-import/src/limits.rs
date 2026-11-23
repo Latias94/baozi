@@ -37,7 +37,9 @@ pub struct ResourceLimits {
     pub max_meshes: usize,
     pub max_primitives: usize,
     pub max_vertices: usize,
-    pub max_vertex_attribute_streams_per_mesh: usize,
+    /// Maximum base attribute streams in one primitive as checked by the built-in format readers.
+    /// This includes corner and face streams for formats that retain them.
+    pub max_attribute_streams_per_primitive: usize,
     pub max_total_vertex_attribute_streams: usize,
     pub max_total_vertex_attribute_cells: usize,
     pub max_total_topology_cells: usize,
@@ -90,7 +92,7 @@ impl Default for ResourceLimits {
             max_meshes: 1_000_000,
             max_primitives: 16_000_000,
             max_vertices: 50_000_000,
-            max_vertex_attribute_streams_per_mesh: 256,
+            max_attribute_streams_per_primitive: 256,
             max_total_vertex_attribute_streams: 1_000_000,
             max_total_vertex_attribute_cells: 50_000_000,
             max_total_topology_cells: 50_000_000,
@@ -177,7 +179,7 @@ define_resource_limits_overlay! {
     max_meshes: usize,
     max_primitives: usize,
     max_vertices: usize,
-    max_vertex_attribute_streams_per_mesh: usize,
+    max_attribute_streams_per_primitive: usize,
     max_total_vertex_attribute_streams: usize,
     max_total_vertex_attribute_cells: usize,
     max_total_topology_cells: usize,

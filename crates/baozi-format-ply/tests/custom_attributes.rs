@@ -64,7 +64,7 @@ fn binary_custom_scalars(little_endian: bool, values: &[f64; 3]) -> Vec<u8> {
 
 fn assert_custom_scalars_preserved(source: &str, bytes: &[u8]) -> TestResult<()> {
     let mut limits = ResourceLimits::default();
-    limits.max_vertex_attribute_streams_per_mesh = 6;
+    limits.max_attribute_streams_per_primitive = 6;
     limits.max_total_vertex_attribute_cells = 18;
     let report = expected_report(import_bytes_result(source, bytes, limits)?)?;
     let snapshot = scene_snapshot(&report)?;
@@ -137,7 +137,7 @@ fn preserves_binary_big_endian_custom_f64_scalars() -> TestResult<()> {
 #[test]
 fn custom_f64_attribute_budgets_are_checked_before_payload_reads() -> TestResult<()> {
     let mut stream_limits = ResourceLimits::default();
-    stream_limits.max_vertex_attribute_streams_per_mesh = 5;
+    stream_limits.max_attribute_streams_per_primitive = 5;
     let mut cell_limits = ResourceLimits::default();
     cell_limits.max_total_vertex_attribute_cells = 17;
     let invalid_values = [f64::NAN, F64_VALUES[1], F64_VALUES[2]];
@@ -147,10 +147,7 @@ fn custom_f64_attribute_budgets_are_checked_before_payload_reads() -> TestResult
         binary_custom_scalars(false, &invalid_values),
     ] {
         for (limits, resource) in [
-            (
-                stream_limits.clone(),
-                "max_vertex_attribute_streams_per_mesh",
-            ),
+            (stream_limits.clone(), "max_attribute_streams_per_primitive"),
             (cell_limits.clone(), "max_total_vertex_attribute_cells"),
         ] {
             // The complete binary extent is valid, but decoding the custom scalar would fail.

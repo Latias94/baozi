@@ -4,7 +4,7 @@ use crate::format::discard_untrusted_panic_payload;
 use crate::ledger::ImportProgressPhase;
 use crate::metered_storage::{AccountedReservationVec, AccountedVec};
 use crate::store::ImportStoreReservation;
-use baozi_io::{AssetPath, AuthorityDomain};
+use baozi_io::AssetPath;
 use baozi_operation::{CapacityPlan, CapacityPlanError};
 use std::error::Error;
 use std::fmt::{self, Write as _};
@@ -19,38 +19,24 @@ pub(crate) const MAX_DIAGNOSTIC_CODE_BYTES: usize = 96;
 
 /// A session-bound source capability used for authoritative byte locations.
 pub struct DiagnosticSource<'source> {
-    identity: DiagnosticSourceIdentity<'source>,
+    issuer: &'source DependencyOriginIssuer,
     path: &'source AssetPath,
     bytes: &'source [u8],
-}
-
-enum DiagnosticSourceIdentity<'source> {
-    Asset(AuthorityDomain),
-    Borrowed(&'source DependencyOriginIssuer),
+    dependency_index: Option<usize>,
 }
 
 impl<'source> DiagnosticSource<'source> {
-    pub(crate) fn from_asset(
-        authority: AuthorityDomain,
-        path: &'source AssetPath,
-        bytes: &'source [u8],
-    ) -> Self {
-        Self {
-            identity: DiagnosticSourceIdentity::Asset(authority),
-            path,
-            bytes,
-        }
-    }
-
-    pub(crate) fn from_borrowed(
+    pub(crate) const fn new(
         issuer: &'source DependencyOriginIssuer,
         path: &'source AssetPath,
         bytes: &'source [u8],
+        dependency_index: Option<usize>,
     ) -> Self {
         Self {
-            identity: DiagnosticSourceIdentity::Borrowed(issuer),
+            issuer,
             path,
             bytes,
+            dependency_index,
         }
     }
 
@@ -62,34 +48,12 @@ impl<'source> DiagnosticSource<'source> {
         self.bytes
     }
 
-    pub(crate) fn reborrow(&self) -> DiagnosticSource<'source> {
-        match &self.identity {
-            DiagnosticSourceIdentity::Asset(authority) => {
-                Self::from_asset(authority.clone(), self.path, self.bytes)
-            }
-            DiagnosticSourceIdentity::Borrowed(issuer) => {
-                Self::from_borrowed(issuer, self.path, self.bytes)
-            }
-        }
+    pub(crate) const fn reborrow(&self) -> Self {
+        Self::new(self.issuer, self.path, self.bytes, self.dependency_index)
     }
 
-    pub(crate) fn is_primary(
-        &self,
-        primary: crate::primary::PrimarySource<'_>,
-        issuer: &DependencyOriginIssuer,
-    ) -> bool {
-        let identity_matches = match (&self.identity, primary.asset_identity()) {
-            (DiagnosticSourceIdentity::Asset(authority), Some((primary_authority, _))) => {
-                authority == primary_authority
-            }
-            (DiagnosticSourceIdentity::Borrowed(source_issuer), None) => {
-                std::ptr::eq(*source_issuer, issuer)
-            }
-            _ => false,
-        };
-        identity_matches
-            && self.path == primary.source()
-            && std::ptr::eq(self.bytes, primary.bytes())
+    pub(crate) const fn session_issuer(&self) -> &'source DependencyOriginIssuer {
+        self.issuer
     }
 }
 
@@ -176,14 +140,15 @@ impl DiagnosticLineColumn {
 /// A source location derived from one conformed text-input line.
 ///
 /// The constructor is private so callers cannot pair an arbitrary byte range with an unrelated
-/// line and column. The location borrows its issuing parse session's existing identity and can
-/// only be consumed by that session. Equality and hashing include the issuing session.
+/// line and column. The location borrows the source and can only be consumed by the issuing
+/// parse session. Equality and hashing include the source and session.
 #[derive(Clone, Copy)]
-pub struct TextDiagnosticLocation<'scope> {
+pub struct TextDiagnosticLocation<'source> {
     byte_range: DiagnosticByteRange,
     line_column: DiagnosticLineColumn,
-    primary_source: bool,
-    issuer: &'scope DependencyOriginIssuer,
+    path: &'source AssetPath,
+    issuer: &'source DependencyOriginIssuer,
+    dependency_index: Option<usize>,
 }
 
 impl fmt::Debug for TextDiagnosticLocation<'_> {
@@ -192,7 +157,7 @@ impl fmt::Debug for TextDiagnosticLocation<'_> {
             .debug_struct("TextDiagnosticLocation")
             .field("byte_range", &self.byte_range)
             .field("line_column", &self.line_column)
-            .field("primary_source", &self.primary_source)
+            .field("path", &self.path)
             .finish()
     }
 }
@@ -202,7 +167,8 @@ impl PartialEq for TextDiagnosticLocation<'_> {
         std::ptr::eq(self.issuer, other.issuer)
             && self.byte_range == other.byte_range
             && self.line_column == other.line_column
-            && self.primary_source == other.primary_source
+            && self.dependency_index == other.dependency_index
+            && self.path == other.path
     }
 }
 
@@ -213,22 +179,23 @@ impl Hash for TextDiagnosticLocation<'_> {
         std::ptr::hash(self.issuer, state);
         self.byte_range.hash(state);
         self.line_column.hash(state);
-        self.primary_source.hash(state);
+        self.dependency_index.hash(state);
+        self.path.hash(state);
     }
 }
 
-impl<'scope> TextDiagnosticLocation<'scope> {
+impl<'source> TextDiagnosticLocation<'source> {
     pub(crate) const fn new(
         byte_range: DiagnosticByteRange,
         line_column: DiagnosticLineColumn,
-        primary_source: bool,
-        issuer: &'scope DependencyOriginIssuer,
+        source: &DiagnosticSource<'source>,
     ) -> Self {
         Self {
             byte_range,
             line_column,
-            primary_source,
-            issuer,
+            path: source.path,
+            issuer: source.issuer,
+            dependency_index: source.dependency_index,
         }
     }
 
@@ -240,11 +207,11 @@ impl<'scope> TextDiagnosticLocation<'scope> {
         self.line_column
     }
 
-    pub(crate) const fn is_primary_source(self) -> bool {
-        self.primary_source
+    pub(crate) const fn path(self) -> &'source AssetPath {
+        self.path
     }
 
-    pub(crate) const fn session_issuer(self) -> &'scope DependencyOriginIssuer {
+    pub(crate) const fn session_issuer(self) -> &'source DependencyOriginIssuer {
         self.issuer
     }
 }

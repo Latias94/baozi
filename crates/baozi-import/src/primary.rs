@@ -100,15 +100,10 @@ impl<'source> PrimarySource<'source> {
         self.asset.map(|asset| (asset.authority, self.source))
     }
 
-    pub(crate) fn diagnostic_source(
+    pub(crate) const fn diagnostic_source(
         self,
         issuer: &'source DependencyOriginIssuer,
     ) -> DiagnosticSource<'source> {
-        match self.asset {
-            Some(asset) => {
-                DiagnosticSource::from_asset(asset.authority.clone(), self.source, self.bytes)
-            }
-            None => DiagnosticSource::from_borrowed(issuer, self.source, self.bytes),
-        }
+        DiagnosticSource::new(issuer, self.source, self.bytes, None)
     }
 }

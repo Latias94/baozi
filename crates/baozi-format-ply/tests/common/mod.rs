@@ -329,7 +329,7 @@ pub fn assert_resource_limit(failure: &ImportFailure, expected_resource: &'stati
         "max_vertices" => ImportDimension::Vertices,
         "max_primitives" => ImportDimension::Primitives,
         "max_total_topology_cells" => ImportDimension::TopologyCells,
-        "max_vertex_attribute_streams_per_mesh" => ImportDimension::AttributeStreams,
+        "max_attribute_streams_per_primitive" => ImportDimension::AttributeStreams,
         "max_total_vertex_attribute_cells" => ImportDimension::AttributeCells,
         other => panic!("test helper has no dimension mapping for {other}"),
     };

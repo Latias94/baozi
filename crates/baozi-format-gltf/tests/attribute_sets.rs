@@ -244,7 +244,7 @@ fn gaps_invalid_spelling_and_huge_sparse_indices_fail_before_dependency_io() -> 
 fn actual_attribute_stream_and_cell_limits_are_checked_before_dependency_io() -> TestResult<()> {
     let (document, binary) = fixture(nine_sets());
     let mut exact = sidecar_options();
-    exact.limits.max_vertex_attribute_streams_per_mesh = 19;
+    exact.limits.max_attribute_streams_per_primitive = 19;
     exact.limits.max_total_vertex_attribute_streams = 19;
     exact.limits.max_total_vertex_attribute_cells = 57;
     let (report, diagnostics) = import_assets(
@@ -265,15 +265,15 @@ fn actual_attribute_stream_and_cell_limits_are_checked_before_dependency_io() ->
     assert_eq!(primitive.attributes().len(), 19);
 
     for (resource, limit) in [
-        ("max_vertex_attribute_streams_per_mesh", 18),
+        ("max_attribute_streams_per_primitive", 18),
         ("max_total_vertex_attribute_streams", 18),
         ("max_total_vertex_attribute_cells", 56),
     ] {
         let mut options = exact.clone();
         options.limits.max_dependency_references = 0;
         match resource {
-            "max_vertex_attribute_streams_per_mesh" => {
-                options.limits.max_vertex_attribute_streams_per_mesh = 18
+            "max_attribute_streams_per_primitive" => {
+                options.limits.max_attribute_streams_per_primitive = 18
             }
             "max_total_vertex_attribute_streams" => {
                 options.limits.max_total_vertex_attribute_streams = 18
@@ -295,5 +295,39 @@ fn actual_attribute_stream_and_cell_limits_are_checked_before_dependency_io() ->
         );
         assert!(failure.source_scope_record().is_none());
     }
+    Ok(())
+}
+
+#[test]
+fn primitive_stream_limit_applies_separately_within_a_logical_mesh() -> TestResult<()> {
+    let (mut document, binary) = fixture(["TEXCOORD_0".to_owned()]);
+    let primitives = document["meshes"][0]["primitives"].as_array_mut().unwrap();
+    primitives.push(primitives[0].clone());
+
+    let mut options = sidecar_options();
+    options.limits.max_attribute_streams_per_primitive = 2;
+    options.limits.max_total_vertex_attribute_streams = 4;
+    let (report, _) = import_assets(
+        SOURCE,
+        [(SOURCE, serde_json::to_vec(&document)?), (BUFFER, binary)],
+        options.clone(),
+    )?;
+    assert_eq!(report.scene().meshes().len(), 1);
+    let mesh = report.scene().meshes().next().unwrap();
+    assert_eq!(mesh.primitives().len(), 2);
+    assert!(
+        mesh.primitives()
+            .all(|primitive| primitive.attributes().len() == 2)
+    );
+
+    document["meshes"][0]["primitives"][1]["attributes"]["COLOR_0"] = json!(2);
+    options.limits.max_total_vertex_attribute_streams = 5;
+    options.limits.max_dependency_references = 0;
+    let (result, _) =
+        import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
+    assert_resource_limit(
+        &expected_error(result)?,
+        "max_attribute_streams_per_primitive",
+    );
     Ok(())
 }

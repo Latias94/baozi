@@ -640,7 +640,7 @@ fn disjoint_positive_grids_fit_independent_attribute_and_preparation_budgets() {
             }
         }
         let mut limits = ResourceLimits::default();
-        limits.max_vertex_attribute_streams_per_mesh = 3;
+        limits.max_attribute_streams_per_primitive = 3;
         let report = read_with_limits(document.as_bytes(), limits, CancellationToken::new())
             .unwrap_or_else(|error| panic!("grid import with interleaved={interleaved}: {error:?}"));
         assert_eq!(report.scene().attribute_count(), 5);

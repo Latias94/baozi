@@ -317,12 +317,12 @@ fn unrepresented_face_lists_require_source_semantic_loss_once_per_schema() -> Te
 fn face_stream_and_cell_limits_cover_all_domains_before_body_reads() -> TestResult<()> {
     let bytes = face_fields("ascii", true);
     for (limit, resource) in [
-        (true, "max_vertex_attribute_streams_per_mesh"),
+        (true, "max_attribute_streams_per_primitive"),
         (false, "max_total_vertex_attribute_cells"),
     ] {
         let mut limits = ResourceLimits::default();
         if limit {
-            limits.max_vertex_attribute_streams_per_mesh = 8;
+            limits.max_attribute_streams_per_primitive = 8;
         } else {
             limits.max_total_vertex_attribute_cells = 21;
         }

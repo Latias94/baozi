@@ -123,7 +123,7 @@ impl<'session> AsciiParser<'session> {
     fn parse(
         mut self,
         context: &mut ParseContext<'session, '_>,
-        input: &ConformedTextInput<'session, '_>,
+        input: &ConformedTextInput<'session, 'session>,
     ) -> ParseResult<MeteredVec<'session, ParsedMesh<'session>>> {
         let mut token_buffer = TokenBuffer::new(context);
         let mut lines = input.lines();

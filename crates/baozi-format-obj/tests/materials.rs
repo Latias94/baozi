@@ -82,10 +82,10 @@ fn mtl_rgb_shorthand_matches_explicit_factors() -> TestResult<()> {
 
 #[test]
 fn invalid_mtl_diffuse_keeps_the_preceding_value() -> TestResult<()> {
-    for (statement, code) in [
-        ("Kd", "obj.mtl_bad_color"),
-        ("Kd 0.5 NaN", "obj.mtl_bad_float"),
-        ("Kd 0.5 0.5 bogus", "obj.mtl_bad_float"),
+    for (statement, code, token, column) in [
+        ("Kd", "obj.mtl_bad_color", "Kd", 1),
+        ("Kd 0.5 NaN", "obj.mtl_bad_float", "NaN", 8),
+        ("Kd 0.5 0.5 bogus", "obj.mtl_bad_float", "bogus", 12),
     ] {
         let report = import_opacity_material(&format!("Kd 0.125 0.25 0.375\n{statement}"))?;
         let material = report.scene().materials().next().unwrap();
@@ -94,7 +94,17 @@ fn invalid_mtl_diffuse_keeps_the_preceding_value() -> TestResult<()> {
             baozi_core::Vec3::new(0.125, 0.25, 0.375)
         );
         assert_eq!(report.diagnostics().len(), 1, "{statement}");
-        assert_eq!(report.diagnostics()[0].code().as_str(), code);
+        let diagnostic = &report.diagnostics()[0];
+        assert_eq!(diagnostic.code().as_str(), code);
+        assert_eq!(diagnostic.source().as_str(), "material.mtl");
+        let location = diagnostic.line_column().unwrap();
+        assert_eq!((location.line(), location.column()), (3, column));
+        let range = diagnostic.byte_range().unwrap();
+        let start = "newmtl paint\nKd 0.125 0.25 0.375\n".len() as u64 + column - 1;
+        assert_eq!(
+            (range.start(), range.end()),
+            (start, start + token.len() as u64)
+        );
     }
     Ok(())
 }
@@ -368,9 +378,9 @@ fn mtl_utf8_bom_is_accepted() -> TestResult<()> {
 }
 
 #[test]
-fn unknown_mtl_statement_warns_and_keeps_geometry() -> TestResult<()> {
-    let obj = b"mtllib material.mtl\nusemtl red\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
-    let material = b"newmtl red\nfoo bar\nKd 1 0 0\n";
+fn obj_and_mtl_warnings_distinguish_sources_at_the_same_text_position() -> TestResult<()> {
+    let obj = b"mtllib material.mtl\r\n  curv 0 1 1 2\r\nusemtl red\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    let material = b"\xEF\xBB\xBFnewmtl red\r\n  foo bar\nKd 1 0 0\n";
 
     let report = import_assets(
         "model.obj",
@@ -384,9 +394,35 @@ fn unknown_mtl_statement_warns_and_keeps_geometry() -> TestResult<()> {
     let diagnostics = report.diagnostics();
 
     assert_eq!(snapshot.logical_mesh_count(), 1);
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].code().as_str(), "obj.mtl_unknown_statement");
-    assert_eq!(diagnostics[0].source().as_str(), "material.mtl");
+    assert_eq!(diagnostics.len(), 2);
+    for (code, path, prefix, token) in [
+        (
+            "obj.unsupported_statement",
+            "model.obj",
+            b"mtllib material.mtl\r\n  ".as_slice(),
+            "curv",
+        ),
+        (
+            "obj.mtl_unknown_statement",
+            "material.mtl",
+            b"\xEF\xBB\xBFnewmtl red\r\n  ".as_slice(),
+            "foo",
+        ),
+    ] {
+        let diagnostic = diagnostics
+            .iter()
+            .find(|item| item.code().as_str() == code)
+            .unwrap();
+        assert_eq!(diagnostic.source().as_str(), path);
+        let location = diagnostic.line_column().unwrap();
+        assert_eq!((location.line(), location.column()), (2, 3));
+        let range = diagnostic.byte_range().unwrap();
+        let start = prefix.len() as u64;
+        assert_eq!(
+            (range.start(), range.end()),
+            (start, start + token.len() as u64)
+        );
+    }
     Ok(())
 }
 

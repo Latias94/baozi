@@ -279,13 +279,13 @@ end_header
 0 0 0 1 2
 ";
     let mut limits = memory_limits();
-    limits.max_vertex_attribute_streams_per_mesh = 2;
+    limits.max_attribute_streams_per_primitive = 2;
     let result = import_bytes_result("custom-stream-limit.ply", bytes, limits)?;
     let error = expected_error(result)?;
     let diagnostics = error.diagnostics();
 
     assert!(diagnostics.is_empty());
-    assert_resource_limit(&error, "max_vertex_attribute_streams_per_mesh");
+    assert_resource_limit(&error, "max_attribute_streams_per_primitive");
     Ok(())
 }
 
