@@ -413,28 +413,28 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                         let position = first.filter(|attribute| {
                             matches!(attribute.semantic(), AttributeSemantic::Position)
                         });
-                        let vertex_count = match position {
+                        let position_shape = match position {
                             Some(attribute) => {
-                                resolved_attribute_shape(
+                                let payload = attribute.payload();
+                                let recipe = resolve_attribute_payload(
                                     range.start,
-                                    attribute.payload(),
+                                    payload,
                                     self.input.attributes(),
+                                )?;
+                                Some(resolved_attribute_shape(
+                                    range.start,
+                                    payload,
+                                    recipe,
                                     completed_payloads
                                         .as_ref()
                                         .map(|completed| completed.payloads.as_slice()),
-                                )?
-                                .element_count
+                                )?)
                             }
-                            None => 0,
+                            None => None,
                         };
                         Ok((
                             range,
-                            primitive_shape(
-                                primitive_index,
-                                primitive,
-                                vertex_count,
-                                position.is_some(),
-                            )?,
+                            primitive_shape(primitive_index, primitive, position_shape)?,
                         ))
                     })
                     .map_err(StoreRuntimeError::from)
@@ -459,7 +459,8 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                 let block = usize::from(attribute_index >= secondary_start);
                 name_bytes[block] = checked_add(name_bytes[block], bytes, "primitive name bytes")?;
             }
-            let primary_count = secondary_start - range.start - usize::from(shape.has_position);
+            let primary_count =
+                secondary_start - range.start - usize::from(shape.position.is_some());
             let field_plans = (|| {
                 Ok::<_, StorePlanError>([
                     [
@@ -669,7 +670,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                     .map_err(retained_build_error)?,
             )
         };
-        if !shape.has_position {
+        if shape.position.is_none() {
             let vertex_count = if matches!(primitive.indices(), Presence::Present(GeometryIndicesAuthoring::Slice(indices)) if !indices.is_empty())
             {
                 infer_missing_position(primitive, state.inferred_vertices, storage.execution())?
@@ -720,7 +721,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                     Ok(StoredPrimitive::new(
                         StoredPrimitiveView {
                             topology: shape.topology,
-                            vertex_count: shape.vertex_count,
+                            vertex_count: shape.vertex_count(),
                             corner_count: shape.corner_count,
                             face_count: shape.face_count,
                             material,
@@ -789,24 +790,32 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                                 std::cmp::Ordering::Less => {}
                             }
                         }
+                        let payload = attribute.payload();
                         let recipe = resolve_attribute_payload(
                             attribute_index,
-                            attribute.payload(),
+                            payload,
                             self.input.attributes(),
                         )?;
-                        let measured = resolved_attribute_shape(
-                            attribute_index,
-                            attribute.payload(),
-                            self.input.attributes(),
-                            completed_payloads.as_deref().map(Vec::as_slice),
-                        )?;
+                        let measured = match shape
+                            .position
+                            .filter(|_| state.previous_attribute.is_none())
+                        {
+                            Some(position) => position,
+                            None => resolved_attribute_shape(
+                                attribute_index,
+                                payload,
+                                recipe,
+                                completed_payloads.as_deref().map(Vec::as_slice),
+                            )?,
+                        };
                         validate_attribute_declaration(
                             attribute_index,
                             attribute,
                             recipe,
                             measured,
                         )?;
-                        if shape.has_position || attribute.domain() != AttributeDomain::Vertex {
+                        if shape.position.is_some() || attribute.domain() != AttributeDomain::Vertex
+                        {
                             validate_cardinality(
                                 attribute_index,
                                 attribute,
@@ -837,7 +846,7 @@ impl<'rows, 'input, E: Copy> GeometryConstruction<'rows, 'input, E> {
                     .map_err(StoreRuntimeError::from)
                     .map_err(TypedStorageBuildError::Control)??;
                 state.previous_attribute = Some(attribute_index);
-                if !shape.has_position && attribute.domain() == AttributeDomain::Vertex {
+                if shape.position.is_none() && attribute.domain() == AttributeDomain::Vertex {
                     state.inferred_vertices =
                         state.inferred_vertices.max(attribute_shape.element_count);
                 }
@@ -985,10 +994,9 @@ fn resolve_attribute_payload<'row, 'input, E>(
 fn resolved_attribute_shape<E>(
     index: usize,
     payload: &GeometryAttributePayloadAuthoring<'_, E>,
-    attributes: &[GeometryAttributeAuthoring<'_, E>],
+    recipe: &GeometryAttributePayloadAuthoring<'_, E>,
     completed: Option<&[SharedOutputStorage<StoredAttributePayload>]>,
 ) -> Result<AttributeShape, GeometryAuthoringSemanticError> {
-    let recipe = resolve_attribute_payload(index, payload, attributes)?;
     let lanes = match recipe {
         GeometryAttributePayloadAuthoring::OwnedF32 {
             lanes,
@@ -1269,21 +1277,25 @@ fn attribute_name_bytes<E>(
 
 #[derive(Clone, Copy)]
 struct PrimitiveShape {
-    has_position: bool,
-    vertex_count: u32,
+    position: Option<AttributeShape>,
     corner_count: u32,
     face_count: u32,
     topology: TopologyKind,
 }
 
+impl PrimitiveShape {
+    fn vertex_count(self) -> u32 {
+        self.position.map_or(0, |position| position.element_count)
+    }
+}
+
 fn primitive_shape<E>(
     primitive: usize,
     input: GeometryPrimitiveAuthoring<'_, E>,
-    vertex_count: u32,
-    has_position: bool,
+    position: Option<AttributeShape>,
 ) -> Result<PrimitiveShape, GeometryAuthoringSemanticError> {
     let corner_count = match input.indices() {
-        Presence::Absent => vertex_count,
+        Presence::Absent => position.map_or(0, |position| position.element_count),
         Presence::Present(indices) => collection_count(indices.len(), "primitive indices")?,
     };
     let (topology, face_count) = match input.topology() {
@@ -1315,8 +1327,7 @@ fn primitive_shape<E>(
         ),
     };
     Ok(PrimitiveShape {
-        has_position,
-        vertex_count,
+        position,
         corner_count,
         face_count,
         topology,
@@ -1382,7 +1393,7 @@ fn validate_cardinality<E>(
     shape: PrimitiveShape,
 ) -> Result<(), GeometryAuthoringSemanticError> {
     let expected = match input.domain() {
-        AttributeDomain::Vertex => shape.vertex_count,
+        AttributeDomain::Vertex => shape.vertex_count(),
         AttributeDomain::Corner => shape.corner_count,
         AttributeDomain::Face => shape.face_count,
     };
@@ -2054,12 +2065,12 @@ where
                     Presence::Absent => None,
                     Presence::Present(GeometryIndicesAuthoring::Slice(indices)) => {
                         values.append_authored_indices(
-                            plan, primitive_index, shape.vertex_count,
+                            plan, primitive_index, shape.vertex_count(),
                             Presence::Present(indices), control,
                         )?
                     }
                     Presence::Present(GeometryIndicesAuthoring::Source { count, source }) => {
-                        if !shape.has_position && count != 0 {
+                        if shape.position.is_none() && count != 0 {
                             let mut inferred = 0_u32;
                             append_source_chunks(
                                 source.reader, count as usize,
@@ -2085,7 +2096,7 @@ where
                             }.into());
                         }
                         Some(values.append_authored_indices_source(
-                            plan, primitive_index, shape.vertex_count,
+                            plan, primitive_index, shape.vertex_count(),
                             count, source.reader, control,
                         )?)
                     }
