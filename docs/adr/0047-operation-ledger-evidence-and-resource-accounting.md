@@ -522,8 +522,10 @@ Import and Postprocess supply their own closed dimension rows to the same numeri
 `with_evidence_byte_limit(live_limit, evidence_limit, rows)` take a borrowed slice of
 `(D, DimensionPolicy)` pairs in the owner's ordinal order. Startup allocates the two final backings
 at their required lengths under the evidence capacity envelope. Each work row owns its diagnostic
-label and any compact byte slot. Import uses `ImportDimension`. Edits use `PostProcessDimension`
-with four work rows and three byte rows. Decoded text and line indexes keep their own Import budgets.
+label and any compact byte slot. Import uses `ImportDimension`. Edits use the `Work`,
+`ScratchBytes`, and `SceneOutput` rows of `PostProcessDimension`. The last two admit live storage.
+`SceneOutput` covers retained edit backing and topology evidence. Decoded text and line indexes
+keep their own Import budgets.
 
 Import and Postprocess install the actual total work ceilings at operation startup. Geometry
 preparation deducts its attempted discovery work before starting the operation. Fresh Scene
@@ -673,8 +675,8 @@ the C-row Normal staging, F-row face cache and C+V order storage. Its fused face
 three accumulations and provenance accesses. Actual vertex-finalization and necessary Corner
 expansion have their own bounded actions. State drops before expansion; failed work or storage
 admission preserves its first cause without trying another workspace.
-Nonindexed and single-face Smooth inputs instead use the existing bounded face-emission
-action and retain C Corner output. No ordering/cross workspace or candidate work is
+Nonindexed and single-face Smooth inputs instead use the bounded face-emission
+action and retain one Normal row per face. No ordering/cross workspace or candidate work is
 admitted for nonexistent multi-contribution buckets. Remaining output initialization,
 the full-domain F64 magnitude/scale query, face arithmetic, emission and orientation keep
 their actual work and capacity charges; no duplicate validation pass replaces grouping.

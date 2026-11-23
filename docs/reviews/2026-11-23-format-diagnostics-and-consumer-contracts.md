@@ -126,6 +126,31 @@ processes per engine and case.
 | PLY F64 neighbors | 3,768,320 | 4,489,216 | 0.839 |
 | STL 1,024 repeated facets | 3,817,472 | 2,834,432 | 1.347 |
 
+## Import policy row trial
+
+The trial emits the 37 initial Import policies directly into the final
+ledger rows. It removes the intermediate array and its traversal while
+keeping the same numeric roles, live budgets, error labels, and allocation
+ownership. All 753 affected Operation and Import tests and strict Clippy
+pass. Two rounds cover 48 original paths each and reverse the order of the
+two Baozi variants. All original model and precision checks pass.
+
+| Single-facet STL memory Import | Round 1 median / IQR, µs | Round 2 median / IQR, µs |
+| --- | ---: | ---: |
+| Accepted Baozi | 46.271 / 16.125 | 50.834 / 17.146 |
+| Trial Baozi | 45.750 / 17.187 | 46.167 / 8.323 |
+| Assimp in the trial rounds | 14.042 / 3.166 | 14.084 / 4.396 |
+
+No path moves past both Baozi IQRs and its timing floor in the same direction
+in both rounds. Processor Trace observes 3,188 versus 2,475 instructions in
+the policy startup subtree and one first-mapped constant page in both builds.
+The subsequent session observes 48,535 versus 48,571 instructions and 37
+versus 36 first-mapped main-image code pages. The two captured workers pass
+their output checks, match their loaded image UUIDs, and contain zero gaps
+in the counted ranges. The patch is retired and all 601 release inputs match
+the accepted source again. Raw receipts use the `direct-policy-rows-20261123`
+prefix under `target/review/format-depth-execution`.
+
 ## Verification
 
 The workspace all-feature suite passed 3,158 tests with six skipped and
