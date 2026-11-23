@@ -8,8 +8,8 @@ use crate::document::{
     KHR_MATERIALS_SHEEN, KHR_MATERIALS_UNLIT, KHR_TEXTURE_TRANSFORM,
 };
 use crate::source_map::{
-    SourceEntityId, SourceEntityKind, SourceExtensionKind, SourcePayload, SourcePayloadKind,
-    SourcePayloadSite,
+    KHR_TEXTURE_BASISU, SourceEntityId, SourceEntityKind, SourceExtensionKind, SourcePayload,
+    SourcePayloadKind, SourcePayloadSite,
 };
 use baozi_import::ImportWorkClass;
 
@@ -20,7 +20,8 @@ pub(super) fn preflight<'scope>(
     closure: &ResourceClosure<'_>,
     animations: &animation::AnimationContracts<'_, '_>,
 ) -> Result<()> {
-    for (index, image) in document.tables().images.iter().enumerate() {
+    let tables = document.tables();
+    for (index, image) in tables.images.iter().enumerate() {
         let image_selected = {
             ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
             closure.images.as_slice()[index]
@@ -52,8 +53,9 @@ pub(super) fn preflight<'scope>(
     let mut clearcoat_declared = false;
     let mut sheen_declared = false;
     let mut transform_declared = false;
+    let mut basisu_declared = false;
     let mut lights_declared = false;
-    for name in &document.tables().extensions_used {
+    for name in &tables.extensions_used {
         let name = {
             ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
             name.as_str()
@@ -64,6 +66,7 @@ pub(super) fn preflight<'scope>(
             KHR_MATERIALS_CLEARCOAT => clearcoat_declared = true,
             KHR_MATERIALS_SHEEN => sheen_declared = true,
             KHR_TEXTURE_TRANSFORM => transform_declared = true,
+            KHR_TEXTURE_BASISU => basisu_declared = true,
             KHR_LIGHTS_PUNCTUAL => lights_declared = true,
             _ => {}
         }
@@ -143,6 +146,13 @@ pub(super) fn preflight<'scope>(
                         KHR_TEXTURE_TRANSFORM,
                         transform_declared,
                     )?;
+                }
+                SourcePayloadKind::Extension(SourceExtensionKind::KhrTextureBasisu)
+                    if entity.kind == SourceEntityKind::Texture
+                        && payload.site == SourcePayloadSite::Entity =>
+                {
+                    // Resource closure already qualified this texture's core image source.
+                    validate_extension_payload(ctx, payload, KHR_TEXTURE_BASISU, basisu_declared)?;
                 }
                 SourcePayloadKind::Extension(SourceExtensionKind::KhrLightsPunctual)
                     if matches!(

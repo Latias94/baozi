@@ -116,9 +116,12 @@ pub(crate) enum SourcePayloadSite {
     LightSpot,
 }
 
+pub(crate) const KHR_TEXTURE_BASISU: &str = "KHR_texture_basisu";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SourceExtensionKind {
     KhrTextureTransform,
+    KhrTextureBasisu,
     KhrMaterialsUnlit,
     KhrMaterialsEmissiveStrength,
     KhrMaterialsClearcoat,

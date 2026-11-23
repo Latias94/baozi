@@ -298,8 +298,9 @@ fails with `gltf.invalid_reference`, subject `scene-selection` and the requested
 dependency IO or source-scope publication. An ambiguous default fails with
 `gltf.scene_selection_required` and the same subject.
 
-All scene roots, source indices and node-graph safety are still structurally validated before
-selection. The chosen roots and descendants determine the resource closure; an omitted resource
+The graph preflight checks all declared roots and edges directly on the typed document.
+It rejects cycles and multiple parents before selection and enforces the depth limit on the
+chosen projection. The chosen roots and descendants determine the resource closure. An omitted resource
 cannot pull otherwise unselected nodes into the Scene. A selected skin's joints and skeleton
 must already belong to the structural closure. Mixed-target animation retains the existing
 `SourceSemanticLoss` requirement. Each projection gets one identity-TRS synthetic root with
@@ -664,14 +665,17 @@ and import-contract tests.
   typed extension payloads follows the owner and sites in Supported Profile above.
 - Unsupported selected extension payloads are explicitly rejected with original raw byte
   ranges. A supported extension at an unsupported owner/site is rejected as well. Unselected entity
-  payloads remain scope omissions. Declaring an unsupported optional extension without a selected
-  payload emits `gltf.extension_uninterpreted_declaration` without claiming a retained-payload loss
-  or an arbitrary safe fallback.
+  payloads remain scope omissions. A selected texture with optional `KHR_texture_basisu` uses
+  its core `texture.source` fallback. Its alternate KTX2 image stays outside the dependency
+  closure. This case and optional declarations without selected payloads emit
+  `gltf.extension_uninterpreted_declaration`. A required BasisU extension or a selected texture
+  without a core image source still returns a capability error.
+  [Khronos BasisU fallback](https://github.com/KhronosGroup/glTF/blob/8e798b02d254cea97659a333cfcb20875b62bdd4/extensions/2.0/Khronos/KHR_texture_basisu/README.md#usage)
 - The current `SourceScopeRecord` includes ADR 0039's typed selection outcome, camera rows, and
   animation-sampler rows. Entity-level extension rows, typed extension-reference closure for
   reference-bearing schemas, and a sealed bridge for stable canonical dependency evidence remain
-  outside this profile. Unsupported selected payloads are rejected. Selected source identities and the complete resource
-  observation report are compiled and tested, global extension declarations are gated, and GLB BIN
+  outside this profile. Selected source identities and the complete resource observation report
+  are compiled and tested, global extension declarations are gated, and GLB BIN
   data stays borrowed until selected buffer materialization. Canonical dependency identities remain
   session-opaque; the resource observation report retains resolver stability evidence.
 - The selected-profile document remains private. Canonical authoring reads the bounded normalized

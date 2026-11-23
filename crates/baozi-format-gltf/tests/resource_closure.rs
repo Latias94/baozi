@@ -1,5 +1,6 @@
 mod common;
 
+use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
     ImportCause, ImportDiagnostic, ImportDimension, ImportOperationControl, ImportProgressPhase,
     ImportProgressUnit, ImportReport, ImportResult, LedgerCause, ProfileResourceStabilityRef,
@@ -10,8 +11,8 @@ use baozi_import::{
 use baozi_operation::{CancellationOrigin, ControlCause, ProgressDecision, ProgressEvent};
 use base64::Engine as _;
 use common::{
-    GltfTestOptions, TestResult, append_glb_chunk, assert_resource_limit, controlled_import,
-    expected_error, glb_with_json, import_assets, import_assets_result,
+    GltfTestOptions, TestResult, append_glb_chunk, assert_gltf_failure, assert_resource_limit,
+    controlled_import, expected_error, glb_with_json, import_assets, import_assets_result,
     import_assets_result_with_control, sidecar_options, source_coordinates, structural_locator,
     triangle_bin, triangle_gltf, triangle_png,
 };
@@ -693,6 +694,86 @@ fn resource_closure_cancellation_precedes_scope_publication_and_dependency_io() 
     let failure = cancelled_before_scope
         .expect("a calibrated cancellation must stop after closure work but before scope");
     assert!(failure.source_scope_record().is_none());
+    Ok(())
+}
+
+#[test]
+fn selected_optional_basisu_texture_fetches_only_the_core_image() -> TestResult<()> {
+    const SOURCE: &str = "models/basisu.gltf";
+    let mut document: Value = serde_json::from_slice(&triangle_gltf())?;
+    document["extensionsUsed"] = json!(["KHR_texture_basisu"]);
+    document["textures"][0]["extensions"] = json!({"KHR_texture_basisu": {"source": 1}});
+    document["images"].as_array_mut().unwrap().push(json!({
+        "uri": "textures/base.ktx2",
+        "mimeType": "image/ktx2",
+    }));
+    let png = triangle_png();
+    let execute = |document: &Value, options| {
+        import_assets_result(
+            SOURCE,
+            [
+                (SOURCE, serde_json::to_vec(document)?),
+                ("models/triangle.bin", triangle_bin()),
+                ("models/textures/base.png", png.clone()),
+                ("models/textures/base.ktx2", b"unused KTX2 payload".to_vec()),
+            ],
+            options,
+        )
+    };
+
+    let (result, diagnostics) = execute(&document, sidecar_options())?;
+    let report = result?;
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(
+        diagnostics[0].code().as_str(),
+        "gltf.extension_uninterpreted_declaration"
+    );
+    assert!(diagnostics[0].message().contains("KHR_texture_basisu"));
+    let images = report
+        .source_scope_record()
+        .expect("fallback must publish source scope evidence")
+        .counts(SourceScopeEntityKind::Image);
+    assert_eq!((images.selected(), images.omitted()), (1, 1));
+    let scene = report.scene();
+    assert_eq!(scene.image_count(), 1);
+    assert_eq!(
+        scene.images().next().unwrap().encoded_bytes(),
+        png.as_slice()
+    );
+
+    let observations = report.resources();
+    let mut requested = observations
+        .requests()
+        .map(|request| match request.outcome() {
+            ResourceRequestOutcome::Available { target } => target.identity().value().as_str(),
+            outcome => panic!("expected available dependency, got {outcome:?}"),
+        })
+        .collect::<Vec<_>>();
+    requested.sort_unstable();
+    assert_eq!(
+        requested,
+        ["models/textures/base.png", "models/triangle.bin"]
+    );
+
+    let mut required = document.clone();
+    required["extensionsRequired"] = json!(["KHR_texture_basisu"]);
+    document["textures"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("source");
+    for (control, reason) in [
+        (
+            required,
+            r#"required extension "KHR_texture_basisu" is not supported"#,
+        ),
+        (document, "texture 0 has no supported image source"),
+    ] {
+        let (result, diagnostics) = execute(&control, GltfTestOptions::memory())?;
+        assert!(diagnostics.is_empty());
+        let failure = expected_error(result)?;
+        assert_gltf_failure(&failure, GltfFailureCode::UnsupportedFeature, Some(reason))?;
+        assert!(failure.source_scope_record().is_none());
+    }
     Ok(())
 }
 

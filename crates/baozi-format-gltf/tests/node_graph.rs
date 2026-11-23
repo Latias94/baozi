@@ -223,18 +223,31 @@ fn allows_the_same_root_in_multiple_scenes() -> TestResult<()> {
 #[test]
 fn preserves_selected_scene_root_and_child_order() -> TestResult<()> {
     let document = graph_document(
-        r#""scene": 0, "scenes": [{ "nodes": [2, 0] }],"#,
-        r#"{ "name": "RootA", "children": [1] },
+        r#""scene": 0, "scenes": [{ "nodes": [3, 0] }],"#,
+        r#"{ "name": "RootA", "children": [2, 1] },
            { "name": "ChildA" },
+           { "name": "ChildB" },
            { "name": "RootB" }"#,
     );
-    let (_report, diagnostics) = import_assets(
+    let (report, diagnostics) = import_assets(
         "graph.gltf",
         [("graph.gltf", document)],
         GltfTestOptions::memory(),
     )?;
 
     assert!(diagnostics.is_empty());
+    let mut roots = report.scene().roots();
+    assert_eq!(roots.next().unwrap().name(), Some("RootB"));
+    let root_a = roots.next().unwrap();
+    assert_eq!(root_a.name(), Some("RootA"));
+    assert_eq!(
+        root_a
+            .children()
+            .map(|node| node.name())
+            .collect::<Vec<_>>(),
+        [Some("ChildB"), Some("ChildA")],
+    );
+    assert!(roots.next().is_none());
     Ok(())
 }
 

@@ -1637,31 +1637,6 @@ fn collect_exact<'scope, T>(
     Ok(collected)
 }
 
-fn collect_scene_roots<'session>(
-    ctx: &mut ParseContext<'session, '_>,
-    expected: usize,
-    mut values: impl Iterator<Item = usize>,
-) -> Result<MeteredVec<'session, usize>> {
-    let mut roots = ctx.vec("gltf-scene-roots");
-    ctx.reserve(&mut roots, expected)?;
-    for start in (0..expected).step_by(GEOMETRY_POLL_INTERVAL) {
-        let count = (expected - start).min(GEOMETRY_POLL_INTERVAL);
-        ctx.charge(ImportWorkClass::WorkUnits, to_u64(count))?;
-        for _ in 0..count {
-            let value = values
-                .next()
-                .ok_or_else(|| gltf_parse_error("glTF scene roots ended early"))?;
-            roots.try_push_reserved(value)?;
-        }
-    }
-    if values.next().is_some() {
-        return Err(gltf_parse_error(
-            "glTF scene roots exceed their admitted count",
-        ));
-    }
-    Ok(roots)
-}
-
 fn try_vec_capacity<'scope, T>(
     ctx: &mut ParseContext<'scope, '_>,
 
@@ -2114,8 +2089,8 @@ fn build_scene_nodes<'scope, 'document>(
                 })?;
         }
 
-        for (completed, (child_ordinal, child_index)) in graph.children.as_slice()[node_index]
-            .as_slice()
+        for (completed, (child_ordinal, child)) in graph.document.tables().nodes[node_index]
+            .children
             .iter()
             .copied()
             .enumerate()
@@ -2124,7 +2099,7 @@ fn build_scene_nodes<'scope, 'document>(
         {
             poll_parser_loop(ctx, completed)?;
             pending.try_push_reserved((
-                child_index,
+                child.value(),
                 Presence::Present(NodeParent::new(
                     node_id,
                     authoring_u32(ctx, child_ordinal, "gltf-authoring-child-ordinal")?,
@@ -2137,7 +2112,6 @@ fn build_scene_nodes<'scope, 'document>(
 
 struct NodeGraph<'document, 'scope> {
     document: &'document crate::document::Document<'document>,
-    children: MeteredVec<'scope, MeteredVec<'scope, usize>>,
     roots: MeteredVec<'scope, usize>,
     selected: MeteredVec<'scope, bool>,
     selection_request: SourceScopeSelectionRequest,
@@ -2837,90 +2811,44 @@ fn preflight_node_graph<'document, 'scope>(
             scene_index: u64::from(scene_index),
         },
     };
-    let node_count = { gltf.nodes().len() };
-    {
-        // Borrowing rows removes the handle table, not the observable visit prefixes.
-        ctx.poll()?;
-        let mut nodes = gltf.nodes();
-        for ordinal in 0..node_count {
-            if ordinal.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-                ctx.poll()?;
-            }
-            {
-                ctx.charge_batch([
-                    (ImportWorkClass::GraphNodes, 1),
-                    (ImportWorkClass::WorkUnits, 1),
-                ])?;
-                nodes.next()
-            };
-        }
-        if node_count.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-            ctx.poll()?;
-        }
-    };
-    let mut children = try_vec_capacity(ctx, node_count, "gltf-node-children")?;
+    let nodes = &gltf.tables().nodes;
+    let node_count = nodes.len();
+    // Admit every declared node before allocating the temporary parent table.
+    ctx.poll()?;
+    for ordinal in 0..node_count {
+        poll_parser_loop(ctx, ordinal)?;
+        ctx.charge_batch([
+            (ImportWorkClass::GraphNodes, 1),
+            (ImportWorkClass::WorkUnits, 1),
+        ])?;
+    }
     let mut parents = try_vec_filled(ctx, node_count, None, "gltf-node-parents")?;
-
-    for (parent_index, node) in gltf.nodes().enumerate() {
+    for (parent_index, node) in nodes.iter().enumerate() {
         poll_parser_loop(ctx, parent_index)?;
-        let child_count = { node.children().len() };
-        let child_indices = {
-            let mut child_indices = ctx.vec("gltf-node-ctx-list");
-            ctx.reserve(&mut child_indices, child_count)?;
-            ctx.poll()?;
-            let mut node_children = node.children();
-            loop {
-                if child_indices.len().is_multiple_of(GEOMETRY_POLL_INTERVAL) {
-                    ctx.poll()?;
-                }
-                let next = node_children.next();
-                let Some(node_child) = next else {
-                    break;
-                };
-                {
-                    ctx.charge_batch([
-                        (ImportWorkClass::GraphEdges, 1),
-                        (ImportWorkClass::WorkUnits, 1),
-                    ])?;
-                    {
-                        if child_indices.len() == child_count {
-                            return Err(gltf_parse_error(format_args!(
-                                "gltf-node-ctx-list produced more than {child_count} values"
-                            )));
-                        }
-                        let child_index = node_child.index();
-                        if child_index >= node_count {
-                            return Err(gltf_parse_error(format_args!(
-                                "glTF node {parent_index} references missing ctx {child_index}"
-                            )));
-                        }
-                        if child_index == parent_index {
-                            return Err(gltf_parse_error(format_args!(
-                                "glTF node graph contains a cycle at node {parent_index}"
-                            )));
-                        }
-                        if let Some(existing_parent) = parents.as_slice()[child_index] {
-                            return Err(gltf_parse_error(format_args!(
-                                "glTF node {child_index} has multiple parents ({existing_parent} and {parent_index})"
-                            )));
-                        }
-                        child_indices.try_push_reserved(child_index)?;
-                        parents.as_mut_slice()[child_index] = Some(parent_index);
-                    }
-                };
-            }
-            if child_indices.len() != child_count {
+        for (child_ordinal, &child) in node.children.iter().enumerate() {
+            poll_parser_loop(ctx, child_ordinal)?;
+            ctx.charge_batch([
+                (ImportWorkClass::GraphEdges, 1),
+                (ImportWorkClass::WorkUnits, 1),
+            ])?;
+            let child_index = child.value();
+            if child_index == parent_index {
                 return Err(gltf_parse_error(format_args!(
-                    "gltf-node-ctx-list produced {} values, expected {child_count}",
-                    child_indices.len()
+                    "glTF node graph contains a cycle at node {parent_index}"
                 )));
             }
-            child_indices
-        };
-        children.try_push_reserved(child_indices)?;
+            // Document validation already checked the declared child index range.
+            let parent = &mut parents.as_mut_slice()[child_index];
+            if let Some(existing_parent) = *parent {
+                return Err(gltf_parse_error(format_args!(
+                    "glTF node {child_index} has multiple parents ({existing_parent} and {parent_index})"
+                )));
+            }
+            *parent = Some(parent_index);
+        }
     }
 
-    validate_graph_depth_and_cycles(ctx, children.as_slice(), parents.as_slice())?;
+    validate_graph_cycles(ctx, nodes, parents.as_slice())?;
     let (roots, selection_outcome) =
         select_and_validate_scene_roots(ctx, gltf, parents.as_slice(), selection)?;
 
@@ -2931,11 +2859,10 @@ fn preflight_node_graph<'document, 'scope>(
         ])?;
         roots.as_slice()
     };
-    let selected = validate_canonical_graph_limits(ctx, children.as_slice(), selected_roots)?;
+    let selected = validate_canonical_graph_limits(ctx, nodes, selected_roots)?;
 
     Ok(NodeGraph {
         document: gltf,
-        children,
         roots,
         selected,
         selection_request,
@@ -2945,12 +2872,12 @@ fn preflight_node_graph<'document, 'scope>(
 
 fn validate_canonical_graph_limits<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
-    children: &[MeteredVec<'_, usize>],
+    nodes: &[json::Node<'_>],
     roots: &[usize],
 ) -> Result<MeteredVec<'scope, bool>> {
     let mut max_depth = 0usize;
     observe_graph_depth(ctx, &mut max_depth, 1)?;
-    let mut selected = try_vec_filled(ctx, children.len(), false, "gltf-selected-node-membership")?;
+    let mut selected = try_vec_filled(ctx, nodes.len(), false, "gltf-selected-node-membership")?;
 
     let mut pending = try_vec_capacity(ctx, roots.len(), "gltf-canonical-graph-stack")?;
     for (root_ordinal, root) in roots.iter().rev().copied().enumerate() {
@@ -2964,24 +2891,15 @@ fn validate_canonical_graph_limits<'scope>(
         visited = visited.saturating_add(1);
         observe_graph_depth(ctx, &mut max_depth, depth)?;
 
-        let node_children = children.get(node_index).ok_or_else(|| {
-            gltf_parse_error(format_args!(
-                "glTF node graph references missing node {node_index}"
-            ))
-        })?;
-        let selected_node = selected.as_mut_slice().get_mut(node_index).ok_or_else(|| {
-            gltf_parse_error(format_args!(
-                "glTF selected node {node_index} is out of range"
-            ))
-        })?;
-        *selected_node = true;
+        selected.as_mut_slice()[node_index] = true;
+        let children = &nodes[node_index].children;
         let child_depth = depth
             .checked_add(1)
             .ok_or_else(|| ctx.allocation_failure("gltf-graph-depth-counter"))?;
-        ctx.reserve(&mut pending, node_children.len())?;
-        for (child_ordinal, child) in node_children.as_slice().iter().rev().copied().enumerate() {
+        ctx.reserve(&mut pending, children.len())?;
+        for (child_ordinal, &child) in children.iter().rev().enumerate() {
             poll_parser_loop(ctx, child_ordinal)?;
-            pending.try_push_reserved((child, child_depth))?;
+            pending.try_push_reserved((child.value(), child_depth))?;
         }
     }
 
@@ -3006,17 +2924,16 @@ fn observe_graph_depth(
     Ok(())
 }
 
-fn validate_graph_depth_and_cycles(
+fn validate_graph_cycles(
     ctx: &mut ParseContext<'_, '_>,
-    children: &[MeteredVec<'_, usize>],
+    nodes: &[json::Node<'_>],
     parents: &[Option<usize>],
 ) -> Result<()> {
-    let mut depths = try_vec_filled(ctx, parents.len(), 0usize, "gltf-node-depths")?;
-    let mut queue = try_vec_capacity(ctx, parents.len(), "gltf-node-depth-queue")?;
+    // Unique parents make every acyclic component reachable from a parentless node.
+    let mut queue = try_vec_capacity(ctx, parents.len(), "gltf-node-cycle-queue")?;
     for (node_index, parent) in parents.iter().enumerate() {
         poll_parser_loop(ctx, node_index)?;
         if parent.is_none() {
-            depths.as_mut_slice()[node_index] = 1;
             queue.try_push_reserved(node_index)?;
         }
     }
@@ -3026,14 +2943,9 @@ fn validate_graph_depth_and_cycles(
         poll_parser_loop(ctx, cursor)?;
         let node_index = queue.as_slice()[cursor];
         cursor += 1;
-        let depth = depths.as_slice()[node_index];
-        for (child_ordinal, &child_index) in children[node_index].as_slice().iter().enumerate() {
+        for (child_ordinal, &child) in nodes[node_index].children.iter().enumerate() {
             poll_parser_loop(ctx, child_ordinal)?;
-            let child_depth = depth
-                .checked_add(1)
-                .ok_or_else(|| ctx.allocation_failure("gltf-graph-depth-counter"))?;
-            depths.as_mut_slice()[child_index] = child_depth;
-            queue.try_push_reserved(child_index)?;
+            queue.try_push_reserved(child.value())?;
         }
     }
 
@@ -3049,49 +2961,36 @@ fn select_and_validate_scene_roots<'scope>(
     parents: &[Option<usize>],
     selection: GltfSceneSelection,
 ) -> Result<(MeteredVec<'scope, usize>, NodeSelectionOutcome)> {
-    let scene_count = { gltf.scenes().len() };
-    let mut scene_roots = ctx.vec("gltf-scene-root-lists");
-
-    for (scene_index, scene) in gltf.scenes().enumerate() {
+    let tables = gltf.tables();
+    let scene_count = tables.scenes.len();
+    let mut seen_in_scene = ctx.vec("gltf-scene-root-membership");
+    for (scene_index, scene) in tables.scenes.iter().enumerate() {
         poll_parser_loop(ctx, scene_index)?;
-        let roots = {
-            ctx.reserve(&mut scene_roots, 1)?;
-            ctx.poll()?;
-            let root_count = {
-                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                scene.nodes().len()
-            };
-
-            ctx.poll()?;
-            let roots = scene.nodes();
-            collect_scene_roots(ctx, root_count, roots.map(|node| node.index()))
-        }?;
-        scene_roots.try_push_reserved(roots)?;
-    }
-
-    let mut seen_in_scene =
-        try_vec_filled(ctx, parents.len(), usize::MAX, "gltf-scene-root-membership")?;
-    for (scene_index, roots) in scene_roots.as_slice().iter().enumerate() {
-        for (root_ordinal, &root_index) in roots.as_slice().iter().enumerate() {
-            poll_parser_loop(ctx, root_ordinal)?;
-            let Some(parent) = parents.get(root_index) else {
-                return Err(gltf_parse_error(format_args!(
-                    "glTF scene {scene_index} references missing root node {root_index}"
-                )));
-            };
-            if seen_in_scene.as_slice()[root_index] == scene_index {
-                return Err(gltf_parse_error(format_args!(
-                    "glTF scene {scene_index} contains duplicate root node {root_index}"
-                )));
-            }
-            seen_in_scene.as_mut_slice()[root_index] = scene_index;
-            if parent.is_some() {
-                return Err(gltf_parse_error(format_args!(
-                    "glTF scene {scene_index} root node {root_index} has a parent"
-                )));
+        ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+        if !scene.nodes.is_empty() && seen_in_scene.is_empty() {
+            seen_in_scene =
+                try_vec_filled(ctx, parents.len(), usize::MAX, "gltf-scene-root-membership")?;
+        }
+        for roots in scene.nodes.chunks(GEOMETRY_POLL_INTERVAL) {
+            ctx.charge(ImportWorkClass::WorkUnits, to_u64(roots.len()))?;
+            for &root in roots {
+                let root_index = root.value();
+                let seen = &mut seen_in_scene.as_mut_slice()[root_index];
+                if *seen == scene_index {
+                    return Err(gltf_parse_error(format_args!(
+                        "glTF scene {scene_index} contains duplicate root node {root_index}"
+                    )));
+                }
+                *seen = scene_index;
+                if parents[root_index].is_some() {
+                    return Err(gltf_parse_error(format_args!(
+                        "glTF scene {scene_index} root node {root_index} has a parent"
+                    )));
+                }
             }
         }
     }
+    drop(seen_in_scene);
 
     let selection_outcome = match selection {
         GltfSceneSelection::SceneIndex(scene_index) => {
@@ -3113,7 +3012,7 @@ fn select_and_validate_scene_roots<'scope>(
             NodeSelectionOutcome::DeclaredScene(scene_index)
         }
         GltfSceneSelection::DocumentDefault => {
-            let default_scene_index = { gltf.default_scene().map(|scene| scene.index()) };
+            let default_scene_index = tables.scene.map(json::Index::value);
             match (default_scene_index, scene_count) {
                 (Some(scene_index), _) => NodeSelectionOutcome::DeclaredScene(scene_index),
                 (None, 0) => NodeSelectionOutcome::ParentlessNodeProjection,
@@ -3124,15 +3023,11 @@ fn select_and_validate_scene_roots<'scope>(
     };
     match selection_outcome {
         NodeSelectionOutcome::DeclaredScene(scene_index) => {
-            let selected = scene_roots.as_slice().get(scene_index).ok_or_else(|| {
-                gltf_parse_error(format_args!(
-                    "glTF selected scene index {scene_index} is out of range"
-                ))
-            })?;
+            let selected = &tables.scenes[scene_index].nodes;
             let mut roots = try_vec_capacity(ctx, selected.len(), "gltf-selected-scene-roots")?;
-            for (root_ordinal, root) in selected.as_slice().iter().copied().enumerate() {
+            for (root_ordinal, &root) in selected.iter().enumerate() {
                 poll_parser_loop(ctx, root_ordinal)?;
-                roots.try_push_reserved(root)?;
+                roots.try_push_reserved(root.value())?;
             }
             Ok((roots, NodeSelectionOutcome::DeclaredScene(scene_index)))
         }

@@ -1,4 +1,5 @@
 use crate::GltfFailure;
+use crate::source_map::KHR_TEXTURE_BASISU;
 use baozi_import::ParseContext;
 use baozi_import::{ImportWorkClass, MeteredVec, ParseFailure, ParseResult};
 use std::cmp::Ordering;
@@ -95,6 +96,7 @@ pub(crate) enum SourceMember {
     Orthographic,
     Perspective,
     KhrTextureTransform,
+    KhrTextureBasisu,
     KhrMaterialsUnlit,
     KhrMaterialsEmissiveStrength,
     EmissiveStrength,
@@ -221,6 +223,7 @@ impl SourceMember {
             Self::Orthographic => "orthographic",
             Self::Perspective => "perspective",
             Self::KhrTextureTransform => "KHR_texture_transform",
+            Self::KhrTextureBasisu => KHR_TEXTURE_BASISU,
             Self::KhrMaterialsUnlit => "KHR_materials_unlit",
             Self::KhrMaterialsEmissiveStrength => "KHR_materials_emissive_strength",
             Self::EmissiveStrength => "emissiveStrength",
@@ -1295,6 +1298,7 @@ fn source_member(bytes: &[u8], content_start: usize, content_end: usize) -> Opti
         b"orthographic" => SourceMember::Orthographic,
         b"perspective" => SourceMember::Perspective,
         b"KHR_texture_transform" => SourceMember::KhrTextureTransform,
+        b"KHR_texture_basisu" => SourceMember::KhrTextureBasisu,
         b"KHR_materials_unlit" => SourceMember::KhrMaterialsUnlit,
         b"KHR_materials_emissive_strength" => SourceMember::KhrMaterialsEmissiveStrength,
         b"emissiveStrength" => SourceMember::EmissiveStrength,

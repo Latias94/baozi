@@ -264,12 +264,6 @@ impl<'scope> Document<'scope> {
             spot: light.spot,
         })
     }
-    pub(crate) fn default_scene(&self) -> Option<Scene<'_>> {
-        self.tables.scene.map(|id| Scene {
-            doc: self,
-            index: id.value(),
-        })
-    }
 }
 
 macro_rules! table_views {
@@ -288,28 +282,34 @@ macro_rules! table_views {
     )*};
 }
 table_views! {
-    nodes: Node => nodes, scenes: Scene => scenes, meshes: Mesh => meshes,
+    meshes: Mesh => meshes,
     buffers: Buffer => buffers, accessors: Accessor => accessors, skins: Skin => skins,
     images: Image => images, textures: Texture => textures, cameras: Camera => cameras,
     animations: Animation => animations,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Node<'a> {
+    doc: &'a Document<'a>,
+    index: usize,
+}
+
+impl std::fmt::Debug for Node<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Node").field(&self.index).finish()
+    }
+}
+
 impl<'a> Node<'a> {
+    pub(crate) fn index(&self) -> usize {
+        self.index
+    }
+
     pub(crate) fn name(&self) -> Option<&'a str> {
         self.doc.tables.nodes[self.index]
             .name
             .as_ref()
             .map(Text::as_str)
-    }
-    pub(crate) fn children(&self) -> impl ExactSizeIterator<Item = Node<'a>> + 'a {
-        let doc = self.doc;
-        doc.tables.nodes[self.index]
-            .children
-            .iter()
-            .map(move |id| Node {
-                doc,
-                index: id.value(),
-            })
     }
     pub(crate) fn mesh(&self) -> Option<Mesh<'a>> {
         self.doc.tables.nodes[self.index].mesh.map(|id| Mesh {
@@ -354,18 +354,6 @@ pub(crate) enum NodeTransform {
         rotation: [f32; 4],
         scale: [f32; 3],
     },
-}
-impl<'a> Scene<'a> {
-    pub(crate) fn nodes(&self) -> impl ExactSizeIterator<Item = Node<'a>> + 'a {
-        let doc = self.doc;
-        doc.tables.scenes[self.index]
-            .nodes
-            .iter()
-            .map(move |id| Node {
-                doc,
-                index: id.value(),
-            })
-    }
 }
 impl<'a> Mesh<'a> {
     pub(crate) fn name(&self) -> Option<&'a str> {

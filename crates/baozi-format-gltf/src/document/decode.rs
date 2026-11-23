@@ -2509,6 +2509,7 @@ impl<'scope> Decoder<'scope> {
 fn extension_kind(member: Option<SourceMember>) -> SourceExtensionKind {
     match member {
         Some(SourceMember::KhrTextureTransform) => SourceExtensionKind::KhrTextureTransform,
+        Some(SourceMember::KhrTextureBasisu) => SourceExtensionKind::KhrTextureBasisu,
         Some(SourceMember::KhrMaterialsUnlit) => SourceExtensionKind::KhrMaterialsUnlit,
         Some(SourceMember::KhrMaterialsEmissiveStrength) => {
             SourceExtensionKind::KhrMaterialsEmissiveStrength
