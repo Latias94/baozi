@@ -7,6 +7,8 @@ use super::{
 };
 use crate::precision::{self, AreaAccumulator3};
 
+const LOCAL_REPLAY_CAPACITY: usize = 32;
+
 #[derive(Clone, Copy)]
 pub(crate) struct VertexSum {
     area: AreaAccumulator3,
@@ -146,6 +148,37 @@ pub(crate) fn replay_into<E>(
     Ok(domain)
 }
 
+fn collect_incident_corners<E>(
+    input: Input<'_, impl PositionSource>,
+    vertex: usize,
+    incident: &mut [usize; LOCAL_REPLAY_CAPACITY],
+    control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
+) -> Result<Option<usize>, Error<E>> {
+    control(WorkEvent::Checkpoint).map_err(Error::Control)?;
+    let corners = input.corner_count();
+    let mut count = 0;
+    for start in (0..corners).step_by(32) {
+        let end = start + (corners - start).min(32);
+        let overflowed = run_action(control, Action::HistogramChunk, || {
+            for corner in start..end {
+                if input.vertex(corner) != vertex {
+                    continue;
+                }
+                if count == incident.len() {
+                    return Ok(true);
+                }
+                incident[count] = corner;
+                count += 1;
+            }
+            Ok(false)
+        })?;
+        if overflowed {
+            return Ok(None);
+        }
+    }
+    Ok(Some(count))
+}
+
 fn finish_vertices<E>(
     input: Input<'_, impl PositionSource>,
     states: &mut [VertexSum],
@@ -156,18 +189,34 @@ fn finish_vertices<E>(
 ) -> Result<Finish, Error<E>> {
     let wide = input.positions.is_f64();
     let action = Action::DirectVertexFinish;
+    // Allow one source scan before requesting the stable corner order.
+    let mut scanned = false;
     while finish.next_vertex < states.len() {
         let start = finish.next_vertex;
         if states[start].needs_replay {
-            let Some((order, ends)) = ordered else {
-                return Ok(Finish::Replay(finish));
-            };
             debug_assert!(!wide, "exact replay requires narrow source positions");
-            let first = if start == 0 { 0 } else { ends[start - 1] };
+            let mut incident;
+            let corners = match ordered {
+                Some((order, ends)) => {
+                    let first = if start == 0 { 0 } else { ends[start - 1] };
+                    &order[first..ends[start]]
+                }
+                None if !scanned => {
+                    scanned = true;
+                    incident = [0; LOCAL_REPLAY_CAPACITY];
+                    let Some(count) =
+                        collect_incident_corners(input, start, &mut incident, control)?
+                    else {
+                        return Ok(Finish::Replay(finish));
+                    };
+                    &incident[..count]
+                }
+                None => return Ok(Finish::Replay(finish)),
+            };
             let corner = states[start].first_corner as usize;
             let group = input.smoothing_groups.map(|groups| groups[corner / 3]);
             let normal = replay_smooth_normal(
-                &order[first..ends[start]],
+                corners,
                 start,
                 group,
                 corner,
