@@ -22,6 +22,18 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 23 November
 
+`a4b501ff` applies the consumer contract review. OBJ keeps RGB shorthand and
+structured primary and sidecar locations. The glTF profile checks bounds for
+consumed animation time accessors. The Scene guide and independent examples
+reflect the current public contracts. Tuple reuse reduces the 32,768-key
+space conversion median from 20.3 ms to 15.3 ms in two rounds with identical
+output bits and work counts. The original 110 paths pass all output checks.
+The two rounds reach 1.2× on 68 and 69 paths and 3× on 107 each. Five RSS
+ratios range from 0.468 to 1.605. U9 remains open on OBJ1 file and memory
+Prepare and STL1 memory Import. [Review and measurements](../reviews/2026-11-23-format-diagnostics-and-consumer-contracts.md)
+
+### Earlier image-range and bounded-edit checkpoint
+
 `cd1ca2de` shares encoded image bytes by exact snapshot range and records
 scratch failures at their execution boundary. The paired geometry edit tests
 cover two uncertain replay vertices, one displaced smoothing corner and dense
