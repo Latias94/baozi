@@ -22,6 +22,18 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 23 November
 
+`cd1ca2de` shares encoded image bytes by exact snapshot range and records
+scratch failures at their execution boundary. The paired geometry edit tests
+cover two uncertain replay vertices, one displaced smoothing corner and dense
+Tangent removal with unrelated metadata. Both original rounds validate all 110
+outputs. They reach 1.2× on 68 and 67 paths and 3× on 105 and 107 paths.
+OBJ1 file and memory Prepare and STL1 memory Import exceed 3× twice. All five
+RSS results pass at 0.467–1.582×. The source passes 3,149 workspace tests, 31
+doctests, strict checks, public consumers and ten exact source archives.
+U9 remains open on timing. [Work, absolute medians and trace](../reviews/2026-11-23-image-ranges-and-bounded-edits.md)
+
+### Earlier resource-sharing and frame-evaluation checkpoint
+
 `787aa7ed` shares detached image bytes and prepared mip variants, indexes material image
 uses, keeps first allocation causes and drives sparse morph evaluation by actual gaps.
 Both original 110-path rounds pass the output checks. Each reaches 1.2× on 68 paths.
