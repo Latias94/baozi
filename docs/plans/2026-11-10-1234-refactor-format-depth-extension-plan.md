@@ -22,6 +22,19 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 23 November
 
+`ad92b436` indexes custom resolver labels, retains relation allocation
+failures through final cancellation, bounds edit metadata scanning, and
+skips redundant sort work for ordered metadata and disjoint OBJ selections.
+The placement, sparse evaluation and renderer controls also pass. Both
+110-path rounds reach 1.2× on 81 paths. The 3× ceiling passes on 106 and
+104 paths, with both OBJ1 Prepare and both STL1 Extract paths above it
+twice. All five RSS medians pass at 0.463–1.578×. The exact source passes
+3,136 workspace tests with six skips, 31 doctests, strict checks, public
+consumers and ten local archives. U9 remains open on timing.
+[Complete path results and targeted repairs](../reviews/2026-11-23-placement-and-import-repairs.md)
+
+### Earlier scene order and direct identity rotation
+
 `5fd5a062` uses the canonical mesh ranges in detached output and composes
 literal identity rotations directly. Both original 110-path rounds pass the
 output checks. Each reaches 1.2× on 80 paths and 3× on 104. Five breaches
