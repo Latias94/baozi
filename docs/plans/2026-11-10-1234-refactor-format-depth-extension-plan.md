@@ -22,6 +22,17 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 
 ## Current acceptance on 23 November
 
+`787aa7ed` shares detached image bytes and prepared mip variants, indexes material image
+uses, keeps first allocation causes and drives sparse morph evaluation by actual gaps.
+Both original 110-path rounds pass the output checks. Each reaches 1.2× on 68 paths.
+The 3× ceiling passes on 106 and 107 paths. OBJ1 file and memory Prepare and STL1
+memory Import exceed it twice. Five RSS medians pass at 0.466–1.603×. Rust 1.95
+passes 3,141 workspace tests with six skips, 31 doctests, strict checks and independent
+consumers. Ten archives match 616 Rust members and twelve offline configurations.
+U9 remains open on timing. [Absolute medians and verification](../reviews/2026-11-23-resource-ownership-and-frame-evaluation.md)
+
+### Earlier selected-resource and exact-normal checkpoint
+
 `937dd46a` qualifies external glTF paths before dependency acquisition, shares
 encoded storage across image declarations of one resource, and limits exact
 normal replay and smoothing-group sorting to the vertices that need them.
