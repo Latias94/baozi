@@ -549,43 +549,25 @@ pub fn evaluate(
                         tangent.as_mut().map(|value| &mut value[..3]),
                     ]);
                 } else if !active_morphs.is_empty() {
-                    let mut position_sum = (Some(&mut position[..]), [0.0; 3]);
-                    let mut normal_sum = (normal.as_mut().map(|v| &mut v[..]), [0.0; 3]);
-                    let mut tangent_sum = (tangent.as_mut().map(|v| &mut v[..3]), [0.0; 3]);
-                    let mut next_explicit = usize::MAX;
-                    for active in &mut active_morphs {
-                        budget.work(1)?;
-                        let delta = active.value_at_next_vertex(vertex_index);
-                        if sparse_gaps.is_some() {
-                            next_explicit = next_explicit.min(active.next_explicit_vertex());
-                        }
-                        let (output, residuals) = match active.stream.semantic {
-                            MorphDeltaSemantic::Position => &mut position_sum,
-                            MorphDeltaSemantic::Normal => &mut normal_sum,
-                            MorphDeltaSemantic::Tangent => &mut tangent_sum,
-                        };
-                        if let Some(output) = output {
-                            for ((value, residual), delta) in
-                                output.iter_mut().zip(residuals).zip(delta)
-                            {
-                                let (sum, low) = two_sum(*value, active.weight * f64::from(delta));
-                                *value = sum;
-                                *residual += low;
-                            }
-                        }
-                    }
-                    // Keep the addition residuals until large opposing deltas have cancelled.
-                    for (output, residuals) in [position_sum, normal_sum, tangent_sum] {
-                        if let Some(output) = output {
-                            for (value, residual) in output.iter_mut().zip(residuals) {
-                                if residual != 0.0 {
-                                    *value += residual;
-                                }
-                            }
-                        }
-                    }
+                    let fields = [
+                        Some(&mut position[..]),
+                        normal.as_mut().map(|value| &mut value[..]),
+                        tangent.as_mut().map(|value| &mut value[..3]),
+                    ];
                     if let Some(gaps) = &mut sparse_gaps {
-                        gaps.next_vertex = next_explicit;
+                        gaps.next_vertex = accumulate_morphs::<true>(
+                            &mut active_morphs,
+                            vertex_index,
+                            fields,
+                            &mut budget,
+                        )?;
+                    } else {
+                        accumulate_morphs::<false>(
+                            &mut active_morphs,
+                            vertex_index,
+                            fields,
+                            &mut budget,
+                        )?;
                     }
                 }
                 finite(position, "morph evaluation")?;
@@ -1277,6 +1259,48 @@ impl ActiveMorphStream<'_> {
             MorphPayload::Dense { .. } => usize::MAX,
         }
     }
+}
+
+fn accumulate_morphs<const TRACK_GAPS: bool>(
+    active_morphs: &mut [ActiveMorphStream<'_>],
+    vertex_index: usize,
+    [position, normal, tangent]: [Option<&mut [f64]>; 3],
+    budget: &mut Budget<'_>,
+) -> Result<usize> {
+    let mut position_sum = (position, [0.0; 3]);
+    let mut normal_sum = (normal, [0.0; 3]);
+    let mut tangent_sum = (tangent, [0.0; 3]);
+    let mut next_explicit = usize::MAX;
+    for active in active_morphs {
+        budget.work(1)?;
+        let delta = active.value_at_next_vertex(vertex_index);
+        if TRACK_GAPS {
+            next_explicit = next_explicit.min(active.next_explicit_vertex());
+        }
+        let (output, residuals) = match active.stream.semantic {
+            MorphDeltaSemantic::Position => &mut position_sum,
+            MorphDeltaSemantic::Normal => &mut normal_sum,
+            MorphDeltaSemantic::Tangent => &mut tangent_sum,
+        };
+        if let Some(output) = output {
+            for ((value, residual), delta) in output.iter_mut().zip(residuals).zip(delta) {
+                let (sum, low) = two_sum(*value, active.weight * f64::from(delta));
+                *value = sum;
+                *residual += low;
+            }
+        }
+    }
+    // Keep the addition residuals until large opposing deltas have cancelled.
+    for (output, residuals) in [position_sum, normal_sum, tangent_sum] {
+        if let Some(output) = output {
+            for (value, residual) in output.iter_mut().zip(residuals) {
+                if residual != 0.0 {
+                    *value += residual;
+                }
+            }
+        }
+    }
+    Ok(next_explicit)
 }
 
 struct SparseMorphGaps {
