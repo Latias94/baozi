@@ -1,21 +1,25 @@
 mod common;
 
 use baozi_import::{
-    ImportCause, ImportDiagnostic, ImportDimension, ImportReport, ImportResult, LedgerCause,
-    ProfileResourceStabilityRef, ProfileSessionOpaqueReason, ResourceIdentityStability,
-    ResourceRequestOutcome, SceneSnapshotLimits, ScopeAbortCause, SourceObjectKind,
-    SourceObjectLocatorRef, SourceScopeEntityKind,
+    ImportCause, ImportDiagnostic, ImportDimension, ImportOperationControl, ImportProgressPhase,
+    ImportProgressUnit, ImportReport, ImportResult, LedgerCause, ProfileResourceStabilityRef,
+    ProfileSessionOpaqueReason, ResourceIdentityStability, ResourceRequestOutcome,
+    SceneSnapshotLimits, ScopeAbortCause, SourceObjectKind, SourceObjectLocatorRef,
+    SourceScopeEntityKind,
 };
-use baozi_operation::{CancellationOrigin, ControlCause};
+use baozi_operation::{CancellationOrigin, ControlCause, ProgressDecision, ProgressEvent};
 use base64::Engine as _;
 use common::{
-    GltfTestOptions, TestResult, append_glb_chunk, controlled_import, expected_error,
-    glb_with_json, import_assets, import_assets_result, import_assets_result_with_control,
-    sidecar_options, source_coordinates, structural_locator, triangle_bin, triangle_gltf,
-    triangle_png,
+    GltfTestOptions, TestResult, append_glb_chunk, assert_resource_limit, controlled_import,
+    expected_error, glb_with_json, import_assets, import_assets_result,
+    import_assets_result_with_control, sidecar_options, source_coordinates, structural_locator,
+    triangle_bin, triangle_gltf, triangle_png,
 };
 use serde_json::{Value, json};
-use std::sync::atomic::Ordering;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 fn controlled_resource_closure_result(
     document: &[u8],
@@ -379,10 +383,61 @@ fn multiple_buffers_keep_distinct_acquired_resource_identities() -> TestResult<(
 
     assert!(diagnostics.is_empty());
     assert_eq!(report.resources().acquired().len(), 4);
+    assert_eq!(
+        report
+            .resources()
+            .requests()
+            .map(|request| request.target().unwrap().identity().value().as_str())
+            .collect::<Vec<_>>(),
+        [
+            "models/indices.bin",
+            "models/attributes.bin",
+            "models/textures/base.png",
+        ]
+    );
     let snapshot = report
         .scene()
         .capture_snapshot(SceneSnapshotLimits::try_new(32 * 1024, 256, 1_000_000)?)?;
     assert_eq!(snapshot.profile_resource_count(), 4);
+    Ok(())
+}
+
+#[test]
+fn selected_buffer_paths_are_checked_before_dependency_acquisition() -> TestResult<()> {
+    let (document, indices, attributes) = split_buffer_fixture();
+    let mut document: Value = serde_json::from_slice(&document)?;
+    document["images"][0]["uri"] = json!("base.png");
+    const LONG: &str = "mesh-attributes-too-long.bin";
+    document["buffers"][1]["uri"] = json!(LONG);
+    let bytes = serde_json::to_vec(&document)?;
+    for mut options in [sidecar_options(), GltfTestOptions::memory()] {
+        options.limits.max_path_length = 16;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&reads);
+        let control = ImportOperationControl::default().with_progress_observer(
+            move |event: ProgressEvent<ImportProgressPhase, ImportProgressUnit>| {
+                if event.phase() == ImportProgressPhase::AcquireDependency {
+                    count.fetch_add(1, Ordering::Relaxed);
+                }
+                ProgressDecision::Continue
+            },
+        );
+        let (result, diagnostics) = import_assets_result_with_control(
+            "scene.gltf",
+            [
+                ("scene.gltf", bytes.clone()),
+                ("indices.bin", indices.clone()),
+                (LONG, attributes.clone()),
+                ("base.png", triangle_png()),
+            ],
+            options,
+            control,
+        )?;
+        assert!(diagnostics.is_empty());
+        let failure = expected_error(result)?;
+        assert_resource_limit(&failure, "max_path_length");
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+    }
     Ok(())
 }
 

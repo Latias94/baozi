@@ -76,33 +76,45 @@ impl fmt::Display for Resource {
     }
 }
 
-#[allow(
-    clippy::large_enum_variant,
-    reason = "decoded paths retain their admitted buffer inline; literal paths need no allocation"
-)]
-pub(super) enum RelativePath<'scope, 'uri> {
-    Literal(&'uri str),
-    Decoded(MeteredVec<'scope, u8>),
+pub(super) type DecodedPaths<'scope> = MeteredVec<'scope, (usize, MeteredVec<'scope, u8>)>;
+
+pub(super) fn prepare_path<'scope>(
+    ctx: &mut ParseContext<'scope, '_>,
+    paths: &mut DecodedPaths<'scope>,
+    value: &str,
+    resource: Resource,
+) -> Result<()> {
+    if let Some(decoded) = decode_relative_path(ctx, value, resource)? {
+        ctx.push(paths, (resource.index(), decoded))?;
+    }
+    Ok(())
 }
 
-impl RelativePath<'_, '_> {
-    pub(super) fn as_str(&self) -> &str {
-        match self {
-            Self::Literal(value) => value,
-            Self::Decoded(value) => std::str::from_utf8(value.as_slice())
-                .expect("relative URI bytes were validated before storage"),
-        }
+/// Acquisition revisits selected declarations in source order. Literal paths remain in the
+/// document and only escaped paths occupy scratch space across the two passes.
+pub(super) fn prepared_path<'a>(
+    paths: &mut &'a [(usize, MeteredVec<'_, u8>)],
+    index: usize,
+    literal: &'a str,
+) -> &'a str {
+    if let Some(((ordinal, bytes), remaining)) = paths.split_first()
+        && *ordinal == index
+    {
+        *paths = remaining;
+        return std::str::from_utf8(bytes.as_slice())
+            .expect("decoded URI bytes were validated before storage");
     }
+    literal
 }
 
 /// Decodes an IRI path once, before the import scope normalizes and authorizes it.
 /// Encoded separators and encoded dot segments are outside this bounded profile;
 /// they must never acquire path structure as a side effect of decoding.
-pub(super) fn relative_path<'scope, 'uri>(
+fn decode_relative_path<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
-    value: &'uri str,
+    value: &str,
     resource: Resource,
-) -> Result<RelativePath<'scope, 'uri>> {
+) -> Result<Option<MeteredVec<'scope, u8>>> {
     let string_limit = ctx.limits().max_string_bytes;
     enforce_usize_limit(ctx, "max_string_bytes", value.len(), string_limit)?;
     let path_limit = ctx.limits().max_path_length;
@@ -201,11 +213,7 @@ pub(super) fn relative_path<'scope, 'uri>(
     };
     enforce_usize_limit(ctx, "max_path_length", path.len(), path_limit)?;
     reject_controls(ctx, path, resource)?;
-    if has_escape {
-        Ok(RelativePath::Decoded(decoded))
-    } else {
-        Ok(RelativePath::Literal(value))
-    }
+    Ok(has_escape.then_some(decoded))
 }
 
 fn reject_controls(ctx: &mut ParseContext<'_, '_>, value: &str, resource: Resource) -> Result<()> {

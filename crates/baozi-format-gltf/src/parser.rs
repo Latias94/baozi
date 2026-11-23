@@ -189,7 +189,7 @@ fn read_and_submit_gltf<'scope>(
     let lights = lights::prepare(ctx, &gltf, resource_closure.lights.as_slice())?;
     let base_string_bytes =
         preflight_canonical_base_strings(ctx, &gltf, &node_graph, &resource_closure, &lights)?;
-    preflight_appearance_strings(
+    let image_paths = preflight_appearance_strings(
         ctx,
         &gltf,
         base_string_bytes,
@@ -232,8 +232,15 @@ fn read_and_submit_gltf<'scope>(
     accessor::validate_sparse_indices(ctx, &gltf, buffers.as_slice(), &prepared.resource_closure)?;
     // The active read and immutable bindings borrow the same stable outer buffer owners.
     let active = RefCell::new(accessor::ActiveRead::Empty);
-    let normalized =
-        normalize_document(ctx, &gltf, buffers.as_slice(), &active, &prepared, lights)?;
+    let normalized = normalize_document(
+        ctx,
+        &gltf,
+        buffers.as_slice(),
+        &active,
+        &prepared,
+        lights,
+        image_paths,
+    )?;
     drop(prepared);
     drop(gltf);
     normalized::submit(ctx, &normalized)
@@ -391,16 +398,17 @@ fn preflight_canonical_base_strings(
     }
 }
 
-fn preflight_appearance_strings(
-    ctx: &mut ParseContext<'_, '_>,
+fn preflight_appearance_strings<'scope>(
+    ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     base_string_bytes: usize,
     closure: &ResourceClosure<'_>,
     materials: &MaterialContracts<'_>,
-) -> Result<()> {
+) -> Result<uri::DecodedPaths<'scope>> {
     ctx.poll()?;
     let value = {
         let mut bytes = base_string_bytes;
+        let mut paths = ctx.vec("gltf-decoded-image-paths");
         let limit = ctx.limits().max_canonical_string_bytes;
         let string_limit = ctx.limits().max_string_bytes;
 
@@ -425,9 +433,7 @@ fn preflight_appearance_strings(
             if is_data_uri(uri) {
                 enforce_usize_limit(ctx, "max_string_bytes", uri.len(), string_limit)?;
             } else {
-                // Qualify glTF URI syntax before dependency I/O. The import session resolves
-                // the logical path and Core admits the label actually retained in the Scene.
-                uri::relative_path(ctx, uri, uri::Resource::Image(index))?;
+                uri::prepare_path(ctx, &mut paths, uri, uri::Resource::Image(index))?;
             }
         }
         for (index, sampler) in gltf.samplers().enumerate() {
@@ -478,7 +484,7 @@ fn preflight_appearance_strings(
             }
         }
 
-        Ok(())
+        Ok(paths)
     };
     {
         ctx.poll()?;
@@ -502,6 +508,19 @@ fn load_buffers<'scope>(
     glb_bin_bytes: Option<&'scope [u8]>,
     closure: &ResourceClosure<'_>,
 ) -> Result<MeteredVec<'scope, Option<BufferData<'scope>>>> {
+    // Qualify all selected external references before acquiring a dependency. The import
+    // session still normalizes each logical path and checks authority at acquisition.
+    let mut paths = ctx.vec("gltf-decoded-buffer-paths");
+    for (ordinal, buffer) in gltf.buffers().enumerate() {
+        poll_parser_loop(ctx, ordinal)?;
+        if closure.buffers.as_slice()[ordinal]
+            && let BufferSource::Uri(uri) = buffer.source()
+            && !is_data_uri(uri)
+        {
+            uri::prepare_path(ctx, &mut paths, uri, uri::Resource::Buffer(ordinal))?;
+        }
+    }
+    let mut references = paths.as_slice();
     let buffer_count = { gltf.buffers().count() };
     let mut buffers = ctx.vec("gltf-buffer-list");
     ctx.reserve(&mut buffers, buffer_count)?;
@@ -545,7 +564,8 @@ fn load_buffers<'scope>(
                 load_data_uri_buffer(ctx, uri, buffer.index(), declared_length)?
             }
             BufferSource::Uri(uri) => {
-                load_external_buffer(ctx, uri, buffer.index(), declared_length)?
+                let reference = uri::prepared_path(&mut references, ordinal, uri);
+                load_external_buffer(ctx, reference, buffer.index(), declared_length)?
             }
         };
 
@@ -752,13 +772,12 @@ fn offset_base64_decode_error(error: DecodeError, chunk_start: usize) -> DecodeE
 
 fn load_external_buffer<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
-    uri: &str,
+    reference: &str,
     buffer_index: usize,
     declared_length: usize,
 ) -> Result<BufferData<'scope>> {
-    let reference = uri::relative_path(ctx, uri, uri::Resource::Buffer(buffer_index))?;
     let origin = ctx.root_origin();
-    let outcome = ctx.dependency(&origin, &external_buffer_role(), reference.as_str())?;
+    let outcome = ctx.dependency(&origin, &external_buffer_role(), reference)?;
     let snapshot = ctx.into_available_dependency(outcome)?;
     if snapshot.bytes().len() < declared_length {
         return Err(ContentError::parse(
@@ -787,6 +806,7 @@ fn normalize_document<'scope, 'bytes>(
     active: &'bytes RefCell<accessor::ActiveRead<'bytes>>,
     prepared: &PreparedDocument<'_, '_>,
     lights: lights::LightStorage<'scope>,
+    image_paths: uri::DecodedPaths<'scope>,
 ) -> Result<NormalizedGltf<'scope, 'bytes>> {
     let mut external_buffers = ctx.vec("gltf-external-buffer-sources");
     for (source_index, buffer) in buffers.iter().enumerate() {
@@ -799,7 +819,9 @@ fn normalize_document<'scope, 'bytes>(
             )?;
         }
     }
-    let external_images = load_external_image_resources(ctx, gltf, &prepared.resource_closure)?;
+    let external_images =
+        load_external_image_resources(ctx, gltf, &prepared.resource_closure, &image_paths)?;
+    drop(image_paths);
     let appearance_storage =
         build_appearance_storage(ctx, gltf, buffers, &external_images, prepared)?;
     let geometry_storage = build_geometry_storage(
@@ -877,8 +899,10 @@ fn load_external_image_resources<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     closure: &ResourceClosure<'_>,
+    paths: &uri::DecodedPaths<'_>,
 ) -> Result<ExternalImageResources<'scope>> {
     let mut values = ctx.vec("gltf-external-image-sources");
+    let mut references = paths.as_slice();
     for (ordinal, image) in gltf.images().enumerate() {
         poll_parser_loop(ctx, ordinal)?;
         if !closure
@@ -896,9 +920,9 @@ fn load_external_image_resources<'scope>(
         if is_data_uri(uri) {
             continue;
         }
-        let reference = uri::relative_path(ctx, uri, uri::Resource::Image(image.index()))?;
+        let reference = uri::prepared_path(&mut references, ordinal, uri);
         let origin = ctx.root_origin();
-        let outcome = ctx.dependency(&origin, &external_image_role(), reference.as_str())?;
+        let outcome = ctx.dependency(&origin, &external_image_role(), reference)?;
         let snapshot = ctx.into_available_dependency(outcome)?;
         let resource = ctx.resource(&snapshot)?;
         ctx.push(
