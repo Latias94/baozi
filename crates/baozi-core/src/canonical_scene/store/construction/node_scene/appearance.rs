@@ -57,7 +57,8 @@ where
             }
             let reservation = execution.reserve(actual).map_err(StoreRuntimeError::from)?;
             // The exact plan requires the observed capacity to match the reservation.
-            let mut rows = allocate(plan).map_err(StoreRuntimeError::<D>::from)?;
+            let mut rows = allocate(plan)
+                .map_err(|cause| StoreRuntimeError::<D>::from(execution.reject(cause.into())))?;
             for _ in 0..count {
                 execution
                     .run_unit(|| rows.push(Cell::new(UNSEEN_RESOURCE_IMAGE)))
