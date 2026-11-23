@@ -886,8 +886,15 @@ fn sample_curve(
                 let [lower_weight, upper_weight] = weights;
                 for (lane, out) in output.iter_mut().enumerate() {
                     budget.work(1)?;
-                    *out = lower_weight * f64::from(values[a + lane])
-                        + upper_weight * f64::from(values[b + lane]);
+                    let lower_value = values[a + lane];
+                    let upper_value = values[b + lane];
+                    // Equal stored components are stationary even when other axes move.
+                    *out = if lower_value.to_bits() == upper_value.to_bits() {
+                        f64::from(lower_value)
+                    } else {
+                        lower_weight * f64::from(lower_value)
+                            + upper_weight * f64::from(upper_value)
+                    };
                 }
             }
         } else {

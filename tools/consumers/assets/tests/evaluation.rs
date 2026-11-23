@@ -413,17 +413,16 @@ fn linear_rotation_preserves_the_residual_near_the_last_key() -> Result<()> {
 }
 
 #[test]
-fn constant_cubic_translation_keeps_world_positions_stationary() -> Result<()> {
+fn constant_translation_components_keep_world_positions_stationary() -> Result<()> {
+    let triangle = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let mut asset = asset();
-    let offset = 2.0_f32.powi(53);
-    asset.nodes[0].transform = translation(-offset);
     asset.nodes[0].children.push(1);
-    asset.nodes.push(node(offset));
+    asset.nodes.push(node(0.0));
     asset.instances[0].node = 1;
     edit_draw(&mut asset, |draw| {
         draw.topology = TopologyKind::TriangleList;
         draw.indices = vec![0, 1, 2];
-        draw.vertices = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        draw.vertices = triangle
             .into_iter()
             .map(|position| Vertex {
                 position,
@@ -433,22 +432,37 @@ fn constant_cubic_translation_keeps_world_positions_stationary() -> Result<()> {
             })
             .collect();
     });
-    set_channels(
-        &mut asset,
-        vec![0.0, 1.0],
-        [cubic_channel(
-            ChannelTarget::Translation(1),
-            &[offset, 0.0, 0.0, offset, 0.0, 0.0],
-            [vec![0.0; 6], vec![0.0; 6]],
-        )],
-    )?;
-
-    for time in [0.2, 0.3] {
-        assert_eq!(
-            at(&asset, time)?.draws[0].world_positions.as_slice(),
-            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            "sample at {time}",
-        );
+    let target = ChannelTarget::Translation(1);
+    for offset in [1.5, 1.5 * 2.0_f32.powi(53)] {
+        asset.nodes[0].transform = translation(-offset);
+        asset.nodes[1].transform = translation(offset);
+        let constant = [offset, 0.0, 0.0, offset, 0.0, 0.0];
+        for (binding, moves_y) in [
+            (channel(target, Interpolation::Linear, &constant), false),
+            (
+                cubic_channel(target, &constant, [vec![0.0; 6], vec![0.0; 6]]),
+                false,
+            ),
+            (
+                channel(
+                    target,
+                    Interpolation::Linear,
+                    &[offset, 0.0, 0.0, offset, 2.0, 0.0],
+                ),
+                true,
+            ),
+        ] {
+            set_channels(&mut asset, vec![0.0, 1.0], [binding])?;
+            for time in [0.0, 0.2, 0.3, 0.5, 0.75, 1.0] {
+                let displacement = if moves_y { 2.0 * time } else { 0.0 };
+                let expected = triangle.map(|[x, y, z]| [x, y + displacement, z]);
+                assert_eq!(
+                    at(&asset, time)?.draws[0].world_positions.as_slice(),
+                    expected.as_slice(),
+                    "offset {offset} at {time}, moving Y {moves_y}",
+                );
+            }
+        }
     }
     Ok(())
 }
