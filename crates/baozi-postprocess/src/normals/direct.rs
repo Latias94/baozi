@@ -8,6 +8,7 @@ use super::{
 use crate::precision::{self, AreaAccumulator3};
 
 const LOCAL_REPLAY_CAPACITY: usize = 32;
+const MAX_REPLAY_LOOKAHEAD_CHUNKS: usize = 16;
 
 #[derive(Clone, Copy)]
 pub(crate) struct VertexSum {
@@ -36,6 +37,7 @@ pub(crate) enum Finish {
 pub(crate) struct VertexFinish {
     next_vertex: usize,
     domain: AttributeDomain,
+    resume_after_replay: Option<usize>,
 }
 
 pub(crate) fn candidate(input: Input<'_, impl PositionSource>, mode: Mode) -> bool {
@@ -109,6 +111,7 @@ pub(crate) fn generate_into<E>(
         VertexFinish {
             next_vertex: 0,
             domain: AttributeDomain::Vertex,
+            resume_after_replay: None,
         },
         None,
         &mut control,
@@ -148,13 +151,78 @@ pub(crate) fn replay_into<E>(
     Ok(domain)
 }
 
+fn finish_replay_prefix<E>(
+    input: Input<'_, impl PositionSource>,
+    states: &mut [VertexSum],
+    output: &mut Output<'_>,
+    finish: &mut VertexFinish,
+    control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
+) -> Result<bool, Error<E>> {
+    let action = Action::DirectVertexFinish;
+    // Complete a bounded prefix in the unpublished output while the first replay is pending.
+    let max_chunks = (input.corner_count() / (4 * usize::from(action.control_cost())))
+        .min(MAX_REPLAY_LOOKAHEAD_CHUNKS);
+    let mut next = finish.next_vertex + 1;
+    let mut another_replay = false;
+    for _ in 0..max_chunks {
+        if next == states.len() {
+            break;
+        }
+        let semantic_error = run_action(control, action, || {
+            Ok(finish_vertex_chunk::<E>(
+                input,
+                states,
+                output,
+                &mut next,
+                &mut finish.domain,
+                false,
+            )
+            .is_err())
+        })?;
+        // A later semantic error stays at its original vertex until the pending replay resolves.
+        another_replay = states.get(next).is_some_and(|state| state.needs_replay);
+        if semantic_error || another_replay {
+            break;
+        }
+    }
+    finish.resume_after_replay = Some(next);
+    Ok(another_replay)
+}
+
+fn finish_vertex_chunk<E>(
+    input: Input<'_, impl PositionSource>,
+    states: &mut [VertexSum],
+    output: &mut Output<'_>,
+    next: &mut usize,
+    domain: &mut AttributeDomain,
+    wide: bool,
+) -> Result<(), Error<E>> {
+    let start = *next;
+    let end = start + (states.len() - start).min(Action::DirectVertexFinish.chunk_len());
+    for state in &mut states[start..end] {
+        let vertex = *next;
+        if state.first_corner == u32::MAX {
+            *domain = AttributeDomain::Corner;
+        } else {
+            let corner = state.first_corner as usize;
+            let group = input.smoothing_groups.map(|groups| groups[corner / 3]);
+            let Some(normal) = finish_area(&state.area, wide, vertex, group, corner)? else {
+                state.needs_replay = true;
+                break;
+            };
+            output.write_rows([vertex], normal);
+        }
+        *next += 1;
+    }
+    Ok(())
+}
+
 fn collect_incident_corners<E>(
     input: Input<'_, impl PositionSource>,
     vertex: usize,
     incident: &mut [u32; LOCAL_REPLAY_CAPACITY],
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<Option<usize>, Error<E>> {
-    control(WorkEvent::Checkpoint).map_err(Error::Control)?;
     let corners = input.corner_count();
     let mut count = 0;
     for start in (0..corners).step_by(32) {
@@ -189,7 +257,7 @@ fn finish_vertices<E>(
 ) -> Result<Finish, Error<E>> {
     let wide = input.positions.is_f64();
     let action = Action::DirectVertexFinish;
-    // Allow one source scan before requesting the stable corner order.
+    // Allow one source scan if only the pending vertex is known to need replay.
     let mut scanned = false;
     while finish.next_vertex < states.len() {
         let start = finish.next_vertex;
@@ -206,6 +274,10 @@ fn finish_vertices<E>(
                     &order[first..ends[start] as usize]
                 }
                 None if !scanned => {
+                    control(WorkEvent::Checkpoint).map_err(Error::Control)?;
+                    if finish_replay_prefix(input, states, output, &mut finish, control)? {
+                        return Ok(Finish::Replay(finish));
+                    }
                     scanned = true;
                     incident = [0; LOCAL_REPLAY_CAPACITY];
                     let Some(count) =
@@ -234,31 +306,19 @@ fn finish_vertices<E>(
                 states[start].needs_replay = false;
                 Ok(())
             })?;
-            finish.next_vertex += 1;
+            finish.next_vertex = finish.resume_after_replay.take().unwrap_or(start + 1);
             continue;
         }
 
-        let end = start + (states.len() - start).min(action.chunk_len());
         run_action(control, action, || {
-            for state in &mut states[start..end] {
-                let vertex = finish.next_vertex;
-                let first = state.first_corner;
-                if first == u32::MAX {
-                    finish.domain = AttributeDomain::Corner;
-                } else {
-                    let corner = first as usize;
-                    let group = input.smoothing_groups.map(|groups| groups[corner / 3]);
-                    let Some(normal) = finish_area(&state.area, wide, vertex, group, corner)?
-                    else {
-                        // Resolve this vertex before a later finish can report an error.
-                        state.needs_replay = true;
-                        break;
-                    };
-                    output.write_rows([vertex], normal);
-                }
-                finish.next_vertex += 1;
-            }
-            Ok(())
+            finish_vertex_chunk(
+                input,
+                states,
+                output,
+                &mut finish.next_vertex,
+                &mut finish.domain,
+                wide,
+            )
         })?;
     }
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;

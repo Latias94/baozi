@@ -246,7 +246,8 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                     operation,
                 )?;
                 let normals = if generate_normal {
-                    let groups = if smooth {
+                    let indices = projection.kernel_indices();
+                    let groups = if smooth && projection.corners > 3 && indices.is_some() {
                         run_unit(operation, || face_smoothing_groups(primitive))??
                             .map(|groups| projection.project_groups(groups, operation))
                             .transpose()?
@@ -255,7 +256,7 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>>>(
                     };
                     let source = NormalInput::projected(
                         positions,
-                        projection.kernel_indices(),
+                        indices,
                         groups.as_ref().map(ProjectedGroups::values),
                         projection.corners,
                         options.normals.expect("requested normals").mode,

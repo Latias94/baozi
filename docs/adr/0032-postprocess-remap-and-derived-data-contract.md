@@ -463,11 +463,13 @@ out-of-order buckets. When the workspace contains only corner ordinals, the kern
 whole list by those keys. Both routes share cross, accumulation, normalization and publication.
 An allocation, work or control rejection ends the edit.
 
-If direct Vertex accumulation finds an uncertain result, it scans the source corners once
-and tries to replay that vertex's incident faces from a 32-entry inline list. A second
-uncertain result or a larger neighborhood uses the stable corner order. Certified rows and
-accumulated values stay in place. Complete Vertex coverage retains that domain. Partial
-coverage expands the finished rows to Corner order.
+If direct Vertex accumulation finds an uncertain result, it finishes a bounded prefix of
+following vertices in the unpublished output. A second uncertain result within that prefix
+uses the stable corner order immediately. Otherwise a single source scan tries to collect the
+pending vertex's incident faces in a 32-entry inline list. Any later replay or a larger
+neighborhood uses the stable corner order. Certified rows stay in place, and semantic errors
+are reported in vertex order. Complete Vertex coverage retains that domain. Partial coverage
+expands the finished rows to Corner order.
 Cursor scratch changes actual work/peak evidence without changing the options or scene-value
 contract. Every bounded physical leaf retains immediate completion and the shared control bound.
 

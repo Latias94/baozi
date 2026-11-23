@@ -10,11 +10,15 @@ use baozi_postprocess::{
 
 const CARD_COUNT: usize = 252;
 
-fn terrain(side: usize, height: f32) -> String {
+fn terrain(side: usize, raised: &[(usize, usize)], height: f32) -> String {
     let mut source = String::from("s 1\n");
     for y in 0..=side {
         for x in 0..=side {
-            let z = if (x, y) == (1, 1) { height } else { 0.0 };
+            let z = if raised.contains(&(x, y)) {
+                height
+            } else {
+                0.0
+            };
             writeln!(source, "v {x}.01 {y}.01 {z}").unwrap();
         }
     }
@@ -31,7 +35,7 @@ fn terrain(side: usize, height: f32) -> String {
 }
 
 fn terrain_with_cards() -> String {
-    let mut source = terrain(3, 0.125_f32.next_up());
+    let mut source = terrain(3, &[(1, 1)], 0.125_f32.next_up());
     for card in 0..CARD_COUNT {
         let left = 8 + 2 * (card % 64);
         let right = left + 1;
@@ -82,75 +86,83 @@ fn exact_vertex_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]
         .collect()
 }
 
+fn prepare_terrain(
+    side: usize,
+    raised: &[(usize, usize)],
+    height: f32,
+    budgets: PostProcessBudgets,
+) -> u64 {
+    let source = terrain(side, raised, height);
+    let mut scene = common::import_obj(source.as_bytes()).into_parts().0;
+    let target = scene
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
+    let report = prepare_triangles(
+        &mut scene,
+        &[target],
+        TrianglePreparationOptions {
+            normals: Some(NormalOptions::default()),
+            budgets,
+            ..Default::default()
+        },
+        PostProcessControl::default(),
+    )
+    .unwrap_or_else(|error| panic!("terrain with raised vertices {raised:?}: {error:?}"));
+    let geometry = common::geometry(&report);
+    assert_eq!(geometry.field_effects().normal_writes, 1);
+    let primitive = geometry.resolve_primitive(&scene, target).unwrap();
+    let indices = primitive.indices().unwrap();
+    assert_eq!(indices.len(), 6 * side * side);
+    let AttributeData::DenseF32 { lanes: 3, values } = primitive.positions().unwrap().data() else {
+        panic!("expected F32 terrain coordinates");
+    };
+    let positions = values.as_chunks::<3>().0;
+    assert_eq!(positions.len(), (side + 1).pow(2));
+
+    let normals = primitive.normals(AttributeDomain::Vertex).unwrap();
+    let AttributeData::DenseF32 { lanes: 3, values } = normals.data() else {
+        panic!("expected F32 vertex normals");
+    };
+    let normals = values.as_chunks::<3>().0;
+    assert_eq!(normals.len(), positions.len());
+    let mut raised_count = 0;
+    for (vertex, position) in positions.iter().enumerate() {
+        if position[2] == height {
+            raised_count += 1;
+            assert_eq!(
+                indices.iter().filter(|&&id| id as usize == vertex).count(),
+                6
+            );
+            assert_eq!(normals[vertex].map(f32::to_bits), [0, 0, 1.0_f32.to_bits()]);
+        }
+    }
+    assert_eq!(raised_count, raised.len());
+    for (vertex, (actual, expected)) in normals
+        .iter()
+        .zip(exact_vertex_normals(positions, indices))
+        .enumerate()
+    {
+        assert_eq!(
+            actual.map(f32::to_bits),
+            expected.map(f32::to_bits),
+            "vertex {vertex}, height {height}"
+        );
+    }
+    report.resources().consumed_work_actions()
+}
+
 #[test]
 fn direct_smooth_grid_keeps_exact_normals_within_the_work_budget() {
-    let side = 32;
-    let prepare = |height| {
-        let source = terrain(side, height);
-        let mut scene = common::import_obj(source.as_bytes()).into_parts().0;
-        let target = scene
-            .meshes()
-            .next()
-            .unwrap()
-            .primitives()
-            .next()
-            .unwrap()
-            .id();
-        let report = prepare_triangles(
-            &mut scene,
-            &[target],
-            TrianglePreparationOptions {
-                normals: Some(NormalOptions::default()),
-                budgets: PostProcessBudgets {
-                    max_work_actions: 4_096,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            PostProcessControl::default(),
-        )
-        .unwrap();
-        let geometry = common::geometry(&report);
-        assert_eq!(geometry.field_effects().normal_writes, 1);
-        let primitive = geometry.resolve_primitive(&scene, target).unwrap();
-        let indices = primitive.indices().unwrap();
-        assert_eq!(indices.len(), 6 * side * side);
-        let AttributeData::DenseF32 { lanes: 3, values } = primitive.positions().unwrap().data()
-        else {
-            panic!("expected F32 terrain coordinates");
-        };
-        let positions = values.as_chunks::<3>().0;
-        assert_eq!(positions.len(), (side + 1).pow(2));
-        let raised = positions.iter().position(|row| row[2] == height).unwrap();
-        assert_eq!(
-            indices
-                .iter()
-                .filter(|&&vertex| vertex as usize == raised)
-                .count(),
-            6
-        );
-
-        let normals = primitive.normals(AttributeDomain::Vertex).unwrap();
-        let AttributeData::DenseF32 { lanes: 3, values } = normals.data() else {
-            panic!("expected F32 vertex normals");
-        };
-        let normals = values.as_chunks::<3>().0;
-        assert_eq!(normals[raised].map(f32::to_bits), [0, 0, 1.0_f32.to_bits()]);
-        assert_eq!(normals.len(), positions.len());
-        for (vertex, (actual, expected)) in normals
-            .iter()
-            .zip(exact_vertex_normals(positions, indices))
-            .enumerate()
-        {
-            assert_eq!(
-                actual.map(f32::to_bits),
-                expected.map(f32::to_bits),
-                "vertex {vertex}, height {height}"
-            );
-        }
-        report.resources().consumed_work_actions()
+    let budgets = PostProcessBudgets {
+        max_work_actions: 4_096,
+        ..Default::default()
     };
-
+    let prepare = |height| prepare_terrain(32, &[(1, 1)], height, budgets);
     let height = 0.125_f32;
     let certified = prepare(height);
     for height in [height.next_up(), 0.1] {
@@ -162,6 +174,29 @@ fn direct_smooth_grid_keeps_exact_normals_within_the_work_budget() {
             "work at height {height}: {replayed}"
         );
     }
+}
+
+#[test]
+fn direct_replay_fits_single_and_paired_grid_budgets() {
+    let height = 0.125_f32.next_up();
+    prepare_terrain(
+        57,
+        &[(1, 1)],
+        height,
+        PostProcessBudgets {
+            max_work_actions: 2_400,
+            storage_bytes: 320 * 1024,
+        },
+    );
+    prepare_terrain(
+        57,
+        &[(1, 1), (1, 14)],
+        height,
+        PostProcessBudgets {
+            max_work_actions: 4_096,
+            storage_bytes: 512 * 1024,
+        },
+    );
 }
 
 #[test]
