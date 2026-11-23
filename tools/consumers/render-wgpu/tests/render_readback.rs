@@ -323,24 +323,99 @@ fn gltf_mask_preserves_one_ulp_perspective_alpha_gradients() {
     });
     asset.replace_draws(draws).unwrap();
 
-    let mut render = |alphas: [f64; 3]| {
+    let render = |asset: &mut ApplicationAsset, alphas: [f64; 3]| {
         let mut draws = asset.take_draws();
         for (vertex, alpha) in draws[0].vertices.iter_mut().zip(alphas) {
             vertex.color = Some([1.0, 1.0, 1.0, alpha]);
         }
         asset.replace_draws(draws).unwrap();
-        let frame = render_with_camera(&renderer, &asset, DeviceLimits::default(), &[], camera);
+        let frame = render_with_camera(&renderer, asset, DeviceLimits::default(), &[], camera);
         assert!(frame.diagnostics.iter().all(|&code| code == 0));
         frame
     };
 
     let clear = [0.0, 0.0, 0.0, 1.0];
-    let below = render([cutoff, cutoff - d, cutoff - d]);
+    let edge = [cutoff, cutoff - d, cutoff - d];
+    let crossing = [cutoff, cutoff + d, cutoff - d];
+    let below = render(&mut asset, edge);
     assert!(below.linear_rgba.iter().all(|&pixel| pixel == clear));
-    let narrow = render([cutoff, cutoff + d, cutoff - d]);
-    let wide = render([cutoff, cutoff + 0.125, cutoff - 0.125]);
+    let narrow = render(&mut asset, crossing);
+    let wide = render(&mut asset, [cutoff, cutoff + 0.125, cutoff - 0.125]);
     assert!(wide.linear_rgba.iter().any(|&pixel| pixel != clear));
     assert_eq!(narrow.linear_rgba, wide.linear_rgba);
+
+    let sampler = asset.textures[texture].sampler;
+    let image = asset.textures[texture].image;
+    asset.samplers[sampler].state = SamplerState::new(
+        TexelFilter::Linear,
+        TexelFilter::Linear,
+        MipmapFilter::None,
+        TextureAddressMode::Repeat,
+        TextureAddressMode::Repeat,
+        TextureAddressMode::Repeat,
+    );
+    asset.materials[0].bindings[0].transform =
+        TextureTransform::try_new(Vec2::new(129.0 / 512.0, 65.0 / 256.0), 0.0, Vec2::ZERO).unwrap();
+    let mut texels = [255; 16];
+    texels[15] = 254;
+    asset.images[image].encoded_bytes = common::png(2, 2, &texels);
+    let dimmed = render(&mut asset, crossing);
+    asset.images[image].encoded_bytes = common::png(2, 2, &[255; 16]);
+    let brightened = render(&mut asset, crossing);
+    assert_eq!(brightened.linear_rgba, narrow.linear_rgba);
+    assert!(
+        dimmed
+            .linear_rgba
+            .iter()
+            .zip(&brightened.linear_rgba)
+            .all(|(before, after)| *before == clear || *after != clear)
+    );
+
+    // The zero-scale transform fixes the sampled value at the center of a texel pair.
+    asset.materials[0].bindings[0].transform =
+        TextureTransform::try_new(Vec2::new(0.5, 0.5), 0.0, Vec2::ZERO).unwrap();
+    asset.materials[0].alpha_mode = AlphaMode::mask(0.375).unwrap();
+    asset.images[image].encoded_bytes = common::png(2, 1, &[255, 255, 255, 0, 255, 255, 255, 255]);
+    let filtered_edge = render(&mut asset, edge);
+    let filtered_cross = render(&mut asset, crossing);
+    let filtered_equal = render(&mut asset, [cutoff; 3]);
+    assert_eq!(filtered_edge.linear_rgba, below.linear_rgba);
+    assert_eq!(filtered_cross.linear_rgba, narrow.linear_rgba);
+    assert!(
+        filtered_equal
+            .linear_rgba
+            .iter()
+            .any(|&pixel| pixel != clear)
+    );
+
+    let material = &mut asset.materials[0];
+    material.factors = material.factors.with_pbr_metallic_roughness(Some(
+        PbrMetallicRoughnessFactors::try_new([0.25, 0.5, 0.75], 0.5, 0.0, 1.0).unwrap(),
+    ));
+    asset.images[image].encoded_bytes = common::png(1, 1, &[255; 4]);
+    for (alphas, filtered) in [
+        (edge, filtered_edge),
+        (crossing, filtered_cross),
+        ([cutoff; 3], filtered_equal),
+    ] {
+        let factor = render(&mut asset, alphas);
+        assert_eq!(filtered.linear_rgba, factor.linear_rgba);
+    }
+
+    let small_alpha = 2.0_f64.powi(-119);
+    asset.materials[0].alpha_mode = AlphaMode::mask(2.0_f64.powi(-128)).unwrap();
+    asset.images[image].encoded_bytes = common::png(1, 1, &[255, 255, 255, 1]);
+    let base = |alpha| {
+        MaterialFactors::default().with_pbr_metallic_roughness(Some(
+            PbrMetallicRoughnessFactors::try_new([0.25, 0.5, 0.75], alpha, 0.0, 1.0).unwrap(),
+        ))
+    };
+    asset.materials[0].factors = base(1.0);
+    let vertices = render(&mut asset, [small_alpha; 3]);
+    asset.materials[0].factors = base(small_alpha);
+    let factor = render(&mut asset, [1.0; 3]);
+    assert_eq!(vertices.linear_rgba, factor.linear_rgba);
+    assert!(vertices.linear_rgba.iter().any(|&pixel| pixel != clear));
 }
 
 #[test]

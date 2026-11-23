@@ -47,6 +47,15 @@ fn can_rebase_mask_alpha(cutoff: f32) -> bool {
     // At 2^-102 the gap to the previous F32 is 2^-126, the smallest normal F32.
     return cutoff>=0x1p-102f && cutoff<=1.0;
 }
+const SMALL_MASK_CUTOFF: f32=0x1p-64f;
+const MASK_DELTA_SCALE: f32=0x1p64f;
+fn mask_alpha_reference(alpha: f32) -> f32 {
+    // Shift groups of 16 consecutive F32 values so a coarse alpha and its
+    // neighbors share the same lower reference. Clearing the sign handles -0.
+    let bits=bitcast<u32>(alpha)&0x7fffffffu;
+    let midpoint=(bits+8u)&0xfffffff0u;
+    return bitcast<f32>(max(midpoint,8u)-8u);
+}
 fn vertex_uv(vertex: u32,ordinal: u32) -> vec2<f32> {
     if ordinal==0xffffffffu { return vec2(0.0); }
     return uv_values[vertex*chunk.counts.y+ordinal];
@@ -62,6 +71,12 @@ fn vertex_uv(vertex: u32,ordinal: u32) -> vec2<f32> {
     let cutoff=bitcast<f32>(material.mask_cutoff_bits);
     if material.flags.y==1u && can_rebase_mask_alpha(cutoff) {
         out.alpha_delta=color.a-cutoff;
+        if cutoff<=SMALL_MASK_CUTOFF {
+            // Keep the scaled varying in [-1, 1] even on wide intervals.
+            out.color.a=clamp(out.alpha_delta,-cutoff,cutoff)*MASK_DELTA_SCALE;
+        } else {
+            out.color.a=color.a-mask_alpha_reference(color.a);
+        }
     }
     return out;
 }
@@ -164,6 +179,55 @@ fn finish(color: vec4<f32>,failure: u32) -> FragmentOutput {
     if result.failure!=0u { atomicOr(&fragment_failure,result.failure); }
     return result;
 }
+fn scale_mask_alpha(bits: u32) -> f32 {
+    if bits<0x00800000u { return f32(bits)*0x1p-85f; }
+    return bitcast<f32>(bits+(64u<<23u));
+}
+fn below_mask_cutoff(v: VertexOutput,sampled_alpha: f32) -> bool {
+    let cutoff_bits=material.mask_cutoff_bits;
+    let cutoff=bitcast<f32>(cutoff_bits);
+    let texture_alpha=clamp(sampled_alpha,0.0,1.0);
+    let bounds=v.mask_alpha_range;
+    if !can_rebase_mask_alpha(cutoff) || bounds.x==bounds.y {
+        let vertex_alpha=clamp(v.color.a,bounds.x,bounds.y);
+        if cutoff_bits<0x00800000u {
+            // Raise the exponent before multiplication to keep small products
+            // normal on hardware that flushes subnormal arithmetic.
+            let scaled_alpha=scale_mask_alpha(bitcast<u32>(vertex_alpha)&0x7fffffffu);
+            return scaled_alpha*texture_alpha<scale_mask_alpha(cutoff_bits);
+        }
+        // Nonnegative F32 bits sort by value.
+        let bits=bitcast<u32>(vertex_alpha*texture_alpha);
+        let unit_bits=select(min(bits,bitcast<u32>(1.0f)),0u,(bits&0x80000000u)!=0u);
+        return unit_bits<cutoff_bits;
+    }
+
+    // Perspective interpolation can round outside the authored interval.
+    var delta_range=bounds-vec2(cutoff);
+    var delta=v.alpha_delta;
+    var reference=cutoff;
+    if cutoff<=SMALL_MASK_CUTOFF {
+        if bounds.y<=2.0*cutoff {
+            // All three corners used the linear part of the scaled residual.
+            delta_range*=MASK_DELTA_SCALE;
+            delta=v.color.a;
+            reference*=MASK_DELTA_SCALE;
+        }
+    } else {
+        let lower_reference=mask_alpha_reference(bounds.x);
+        if lower_reference>cutoff && lower_reference==mask_alpha_reference(bounds.y) {
+            // All corners share this reference, so their residuals interpolate
+            // in the same domain. The residual is nonnegative after clamping.
+            let range=bounds-vec2(lower_reference);
+            let residual=clamp(v.color.a,range.x,range.y);
+            return residual*texture_alpha<fma(-lower_reference,texture_alpha,cutoff);
+        }
+    }
+    delta=clamp(delta,delta_range.x,delta_range.y);
+    // Delta*T grows and reference*(1-T) shrinks as the sample grows. Form
+    // 1-T directly to keep the difference at texture alphas adjacent to one.
+    return delta<0.0 || delta*texture_alpha<reference*(1.0-texture_alpha);
+}
 @fragment fn fs_main(v: VertexOutput,@builtin(front_facing) front: bool) -> FragmentOutput {
     let uv0=coordinate(v,material.slots[0]);let uv1=coordinate(v,material.slots[1]);
     let uv2=coordinate(v,material.slots[2]);let uv3=coordinate(v,material.slots[3]);
@@ -186,22 +250,7 @@ fn finish(color: vec4<f32>,failure: u32) -> FragmentOutput {
     var result: FragmentOutput;result.failure=0u;
     let base_covered=covered(material.slots[0],uv0);
     let texture_alpha=select(1.0,s0.a,base_covered);
-    if material.flags.y==1u {
-        // Perspective interpolation can overshoot either vertex bound by rounding.
-        let cutoff=bitcast<f32>(material.mask_cutoff_bits);
-        if texture_alpha==1.0 && can_rebase_mask_alpha(cutoff) {
-            let delta_range=v.mask_alpha_range-vec2(cutoff);
-            let alpha_delta=clamp(v.alpha_delta,delta_range.x,delta_range.y);
-            if alpha_delta<0.0 { discard; }
-        } else {
-            let vertex_alpha=clamp(v.color.a,v.mask_alpha_range.x,v.mask_alpha_range.y);
-            let coverage_alpha=vertex_alpha*texture_alpha;
-            // Nonnegative F32 bits sort by value, so the packed cutoff can be subnormal.
-            let bits=bitcast<u32>(coverage_alpha);
-            let unit_bits=select(min(bits,bitcast<u32>(1.0f)),0u,(bits&0x80000000u)!=0u);
-            if unit_bits<material.mask_cutoff_bits { discard; }
-        }
-    }
+    if material.flags.y==1u && below_mask_cutoff(v,texture_alpha) { discard; }
     var opacity=1.0;
     if material.flags.y==2u {
         opacity=material.base.a*clamp(v.color.a,0.0,1.0)*texture_alpha;

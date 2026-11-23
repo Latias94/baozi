@@ -183,18 +183,19 @@ Device planning keeps the original vertex sharing for both constant-coverage cas
 For other MASK draws, byte offsets 12 and 28 in the 64-byte vertex carry the
 triangle's F32 alpha bounds at its first corner. Where texture alpha is implicitly
 one, an interval wholly on one side of the cutoff uses the first alpha for both
-bounds. A gradient crossing the cutoff uses the unit interval.
+bounds. A gradient crossing the cutoff uses the unit interval. For textured
+triangles wholly below the cutoff, zero bounds preserve discard and let
+triangles reuse the same vertex variant.
 
-When sampling, swizzle and decal coverage resolve texture alpha to exactly one
-and the compiled cutoff is in `[2^-102, 1]`, the vertex shader emits
-`color.a - cutoff` as the F32 `alpha_delta`. The fragment shader
-subtracts the cutoff from both flat bounds, clamps the interpolated delta to
-that interval and keeps fragments with a delta greater than or equal to zero.
-The lower cutoff bound keeps differences to adjacent F32 values normal at the
-vertices. For other texture alpha values or cutoffs, the shader clamps the
-original interpolated alpha, multiplies it by texture alpha in F32 and compares
-the product bits with the packed cutoff. Packed comparisons distinguish a
-positive subnormal cutoff from zero.
+For cutoffs in `[2^-102, 1]`, the vertex shader emits `color.a - cutoff`.
+The fragment shader clamps the interpolated residual to the triangle's bounds
+and compares it in the same reference frame for every texture sample. Small
+cutoffs can scale the residual by a power of two before interpolation. Nearby
+vertex alphas can share a finer reference when both triangle bounds establish
+that all corners used it. With constant bounds or a cutoff outside this range,
+the shader uses the clamped alpha directly. For subnormal cutoffs it raises the
+exponent before multiplication so a covered product can survive on hardware
+that flushes subnormal arithmetic.
 
 Blend uses straight RGB SrcAlpha/OneMinusSrcAlpha and alpha
 One/OneMinusSrcAlpha, depth test on,
