@@ -138,7 +138,7 @@ fn uv1_transform_swizzle_strength_alpha_and_actual_jpeg_upload() {
     );
     // The blue result requires transformed UV1; UV0 is absent and the original UV hits red.
     asset.materials[0].bindings[0].transform = TextureTransform::IDENTITY;
-    asset.images[0].encoded_bytes = common::png(1, 1, &[51, 102, 204, 153]);
+    asset.images[0].encoded_bytes = common::png(1, 1, &[51, 102, 204, 153]).into();
     asset.materials[0].bindings[0].strength = TextureStrength::try_new(0.25).unwrap();
     asset.materials[0].factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
         PbrMetallicRoughnessFactors::try_new([0.5, 0.25, 0.125], 0.5, 0.0, 1.0).unwrap(),
@@ -181,7 +181,7 @@ fn uv1_transform_swizzle_strength_alpha_and_actual_jpeg_upload() {
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 100)
         .encode(&[128, 128, 128], 1, 1, image::ExtendedColorType::Rgb8)
         .unwrap();
-    asset.images[0].encoded_bytes = jpeg;
+    asset.images[0].encoded_bytes = jpeg.into();
     asset.images[0].media_type = Some("image/jpeg".into());
     asset.materials[0].alpha_mode = AlphaMode::Opaque;
     white(&mut asset);
@@ -254,7 +254,7 @@ fn shared_image_color_data_and_distinct_sampler_state_reach_gpu() {
         assert!((f64::from(*actual) - expected).abs() < 0.003 + expected.abs() * 0.02);
     }
     // Observable sampler difference on the same encoded image, preserving texture identity.
-    asset.images[0].encoded_bytes = common::png(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]);
+    asset.images[0].encoded_bytes = common::png(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]).into();
     asset.materials[0].shading_model = ShadingModel::Unlit;
     asset.materials[0].bindings.truncate(1);
     let mut draws = asset.take_draws();
@@ -663,7 +663,7 @@ fn zero_transmission_and_thickness_keep_retained_images_and_uvs_inactive_on_gpu(
         .with_transmission(Some(TransmissionFactors::try_new(0.0).unwrap()))
         .with_thickness(Some(ThicknessFactors::try_new(0.0).unwrap()));
     let texture = common::image(&mut asset, &[255, 255, 255, 255], 1, 1);
-    asset.images[0].encoded_bytes = b"inactive undecodable payload".to_vec();
+    asset.images[0].encoded_bytes = b"inactive undecodable payload".to_vec().into();
     asset.materials[0].bindings = [TextureRole::Transmission, TextureRole::Thickness]
         .into_iter()
         .map(|role| {

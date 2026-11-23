@@ -490,7 +490,7 @@ fn uv1_affine_after_origin_mapping_and_unlit_inactive_closure() {
     let mut asset = common::asset(3);
     asset.images.push(Image {
         name: None,
-        encoded_bytes: vec![],
+        encoded_bytes: vec![].into(),
         media_type: None,
     });
     asset.textures.push(Texture {
@@ -613,7 +613,7 @@ fn zero_transmission_and_thickness_do_not_activate_bindings_or_image_uv_closure(
         .with_thickness(Some(ThicknessFactors::try_new(0.0).unwrap()));
     asset.images.push(Image {
         name: None,
-        encoded_bytes: b"inactive undecodable payload".to_vec(),
+        encoded_bytes: b"inactive undecodable payload".to_vec().into(),
         media_type: Some("image/png".into()),
     });
     asset.samplers.push(Sampler {
@@ -650,7 +650,7 @@ fn zero_transmission_and_thickness_do_not_activate_bindings_or_image_uv_closure(
         Default::default(),
     )
     .unwrap();
-    assert!(images.variants.is_empty());
+    assert!(images.variants().is_empty());
     assert_eq!(asset.materials[0].factors, original);
     assert_eq!(original.transmission().unwrap().factor(), 0.0);
     assert_eq!(original.thickness().unwrap().thickness(), 0.0);

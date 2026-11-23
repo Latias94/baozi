@@ -303,7 +303,7 @@ fn optional_and_required_unlit_survive_conversion_and_source_owner_destruction()
                 assert_eq!((binding.role, binding.texture), (BINDINGS[image].0, image));
                 let texture = &asset.textures[binding.texture];
                 assert_eq!(texture.image, image);
-                assert_eq!(asset.images[texture.image].encoded_bytes, PNG);
+                assert_eq!(asset.images[texture.image].encoded_bytes.as_slice(), PNG);
                 assert!(texture.sampler < asset.samplers.len());
                 let transform = binding.transform;
                 if image == 0 {
@@ -397,7 +397,9 @@ fn unlit_base_factor_and_plain_texture_keep_default_material_state() -> Result<(
             );
             assert_eq!(binding.transform, TextureTransform::IDENTITY);
             assert_eq!(
-                asset.images[asset.textures[binding.texture].image].encoded_bytes,
+                asset.images[asset.textures[binding.texture].image]
+                    .encoded_bytes
+                    .as_slice(),
                 PNG
             );
         }

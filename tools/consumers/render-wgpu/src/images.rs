@@ -6,6 +6,7 @@ use baozi::{ColorInterpretation, MipmapFilter, SamplerState, TexelFilter, Textur
 use baozi_asset_consumer::ApplicationAsset;
 use image::{ColorType, ImageDecoder, ImageFormat, ImageReader};
 use std::io::Cursor;
+use std::sync::Arc;
 use turbojpeg::{Decompressor, Image, PixelFormat};
 
 #[derive(Debug, Clone, Copy)]
@@ -54,10 +55,26 @@ pub struct ImageVariant {
 }
 #[derive(Debug)]
 pub struct PreparedImages {
-    pub variants: Vec<ImageVariant>,
+    variants: Vec<ImageVariant>,
     pub encoded_bytes: u64,
     pub resident_bytes: u64,
     pub mip_work: u64,
+    pub(crate) texture_bytes: u64,
+    aliases: Vec<(usize, usize)>,
+}
+
+const TRANSFERS: [ColorInterpretation; 3] = [
+    ColorInterpretation::SrgbColor,
+    ColorInterpretation::LinearColor,
+    ColorInterpretation::Data,
+];
+
+fn transfer_index(transfer: ColorInterpretation) -> usize {
+    match transfer {
+        ColorInterpretation::SrgbColor => 0,
+        ColorInterpretation::LinearColor => 1,
+        ColorInterpretation::Data => 2,
+    }
 }
 
 fn image_error(image: usize, reason: impl Into<String>) -> Error {
@@ -452,6 +469,27 @@ pub fn mip_chain(
 }
 
 impl PreparedImages {
+    /// Returns the retained variants in source image and transfer order.
+    pub fn variants(&self) -> &Vec<ImageVariant> {
+        &self.variants
+    }
+
+    /// Resolves the variant for a declared image and its sampling interpretation.
+    pub fn variant_index(&self, image: usize, transfer: ColorInterpretation) -> Option<usize> {
+        let image = match self
+            .aliases
+            .binary_search_by_key(&image, |&(alias, _)| alias)
+        {
+            Ok(index) => self.aliases[index].1,
+            Err(_) => image,
+        };
+        self.variants
+            .binary_search_by_key(&(image, transfer_index(transfer)), |variant| {
+                (variant.image, transfer_index(variant.transfer))
+            })
+            .ok()
+    }
+
     pub fn prepare(
         asset: &ApplicationAsset,
         materials: &[CompiledMaterial],
@@ -459,13 +497,9 @@ impl PreparedImages {
         control: Control<'_>,
     ) -> Result<Self> {
         control.check()?;
-        let transfers = [
-            ColorInterpretation::SrgbColor,
-            ColorInterpretation::LinearColor,
-            ColorInterpretation::Data,
-        ];
         let image_count = asset.images.len();
         let mut transfer_uses = Vec::<u8>::new();
+        let mut active_count = 0;
         // Compiled materials own their slots; callers may have edited either
         // those slots or the asset tables since compilation.
         for material in materials {
@@ -481,10 +515,6 @@ impl PreparedImages {
                     .get(slot.sampler)
                     .ok_or(Error::InvalidAsset("sampler index"))?;
                 sampler_descriptor(sampler.state)?;
-                let transfer = transfers
-                    .iter()
-                    .position(|&transfer| transfer == slot.transfer)
-                    .ok_or(Error::InvalidAsset("image color interpretation"))?;
                 if transfer_uses.is_empty() {
                     cap(
                         "image transfer scratch bytes",
@@ -503,7 +533,9 @@ impl PreparedImages {
                         transfer_uses.resize(end, 0);
                     }
                 }
-                transfer_uses[slot.image] |= 1 << transfer;
+                let uses = &mut transfer_uses[slot.image];
+                active_count += usize::from(*uses == 0);
+                *uses |= 1 << transfer_index(slot.transfer);
             }
         }
         // The table stays live through decoding and mip generation. The result
@@ -512,11 +544,21 @@ impl PreparedImages {
             max_resident_bytes: limits.max_resident_bytes - transfer_uses.capacity() as u64,
             ..limits
         };
+        let aliases = if active_count > 1 {
+            share_image_uses(asset, &mut transfer_uses, active_count, limits, control)?
+        } else {
+            Vec::new()
+        };
         let mut out = Self {
             variants: Vec::new(),
             encoded_bytes: 0,
-            resident_bytes: 0,
+            resident_bytes: mul(
+                aliases.capacity() as u64,
+                size_of::<(usize, usize)>() as u64,
+            )?,
             mip_work: 0,
+            texture_bytes: 0,
+            aliases,
         };
         for (image, (source, uses)) in asset.images.iter().zip(transfer_uses).enumerate() {
             control.check()?;
@@ -582,7 +624,7 @@ impl PreparedImages {
                 local,
                 control,
             )?;
-            for (index, transfer) in transfers.into_iter().enumerate() {
+            for (index, transfer) in TRANSFERS.into_iter().enumerate() {
                 if uses & (1 << index) == 0 {
                     continue;
                 }
@@ -606,6 +648,7 @@ impl PreparedImages {
                 )?;
                 for level in &levels {
                     out.resident_bytes = add(out.resident_bytes, level.rgba.capacity() as u64)?;
+                    out.texture_bytes = add(out.texture_bytes, level.rgba.len() as u64)?;
                 }
                 cap(
                     "resident image variants",
@@ -622,6 +665,56 @@ impl PreparedImages {
         control.check()?;
         Ok(out)
     }
+}
+
+fn share_image_uses(
+    asset: &ApplicationAsset,
+    transfer_uses: &mut [u8],
+    active_count: usize,
+    limits: ImageLimits,
+    control: Control<'_>,
+) -> Result<Vec<(usize, usize)>> {
+    let cap_aliases = |count| {
+        cap(
+            "image alias index bytes",
+            mul(count as u64, size_of::<(usize, usize)>() as u64)?,
+            limits.max_resident_bytes,
+        )
+    };
+    cap_aliases(active_count)?;
+    let mut aliases = vec_with_capacity(active_count)?;
+    cap_aliases(aliases.capacity())?;
+    for (index, &uses) in transfer_uses.iter().enumerate() {
+        control.check()?;
+        if uses != 0 {
+            aliases.push((index, index));
+        }
+    }
+    let backing = |index: usize| {
+        let image = &asset.images[index];
+        (
+            Arc::as_ptr(&image.encoded_bytes),
+            image.media_type.as_deref(),
+        )
+    };
+    aliases.sort_unstable_by_key(|&(image, _)| (backing(image), image));
+    let mut representative = None;
+    for (image, target) in &mut aliases {
+        control.check()?;
+        if let Some(first) = representative.filter(|&first| backing(first) == backing(*image)) {
+            let uses = std::mem::take(&mut transfer_uses[*image]);
+            transfer_uses[first] |= uses;
+            *target = first;
+        } else {
+            representative = Some(*image);
+        }
+    }
+    aliases.retain(|&(image, target)| image != target);
+    if aliases.is_empty() {
+        return Ok(Vec::new());
+    }
+    aliases.sort_unstable_by_key(|&(image, _)| image);
+    Ok(aliases)
 }
 
 pub fn sampler_descriptor(state: SamplerState) -> Result<wgpu::SamplerDescriptor<'static>> {

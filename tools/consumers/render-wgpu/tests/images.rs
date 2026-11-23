@@ -329,7 +329,7 @@ fn owned_asset_table_edits_and_compiled_slot_edits_are_typed_errors() {
 fn all_slots_are_checked_before_any_image_is_decoded() {
     for invalid_sampler in [false, true] {
         let (mut asset, mut compiled) = textured_asset();
-        asset.images[0].encoded_bytes.clear();
+        asset.images[0].encoded_bytes = Vec::new().into();
         let mut later = compiled.slots[BASE].unwrap();
         if invalid_sampler {
             later.sampler = usize::MAX;
@@ -362,13 +362,13 @@ fn shared_image_variants_report_all_owned_live_capacities() {
         Control::default(),
     )
     .unwrap();
-    assert_eq!(prepared.variants.len(), 2);
+    assert_eq!(prepared.variants().len(), 2);
     assert_eq!(
         prepared.encoded_bytes,
         asset.images[0].encoded_bytes.len() as u64
     );
-    let mut resident = prepared.variants.capacity() * size_of::<ImageVariant>();
-    for variant in &prepared.variants {
+    let mut resident = prepared.variants().capacity() * size_of::<ImageVariant>();
+    for variant in prepared.variants() {
         resident += variant.levels.capacity() * size_of::<Mip>();
         for level in &variant.levels {
             resident += level.rgba.capacity();
@@ -377,6 +377,58 @@ fn shared_image_variants_report_all_owned_live_capacities() {
         assert_eq!(variant.levels[0].rgba, [64, 128, 192, 255]);
     }
     assert_eq!(prepared.resident_bytes, resident as u64);
+}
+
+#[test]
+fn image_aliases_share_mips_until_the_bytes_or_media_type_change() {
+    let (mut asset, mut compiled) = textured_asset();
+    let mut alias = compiled.slots[BASE].unwrap();
+    alias.image = 1;
+    asset.images.push(baozi_asset_consumer::Image {
+        name: Some("independent declaration".into()),
+        encoded_bytes: asset.images[0].encoded_bytes.clone(),
+        media_type: Some("image/png".into()),
+    });
+    compiled.slots[MR] = Some(alias);
+    let max_active_encoded = asset.images[0].encoded_bytes.len() as u64;
+    let limits = ImageLimits {
+        max_active_encoded,
+        ..Default::default()
+    };
+    let prepare = |asset: &_, compiled: &_, limits| {
+        PreparedImages::prepare(
+            asset,
+            std::slice::from_ref(compiled),
+            limits,
+            Control::default(),
+        )
+    };
+    let prepared = prepare(&asset, &compiled, limits).unwrap();
+    assert_eq!(prepared.encoded_bytes, max_active_encoded);
+    assert_eq!(prepared.variants().len(), 1);
+    assert_eq!(prepared.variant_index(0, alias.transfer), Some(0));
+    assert_eq!(prepared.variant_index(1, alias.transfer), Some(0));
+
+    compiled.slots[MR].as_mut().unwrap().transfer = ColorInterpretation::Data;
+    let prepared = prepare(&asset, &compiled, limits).unwrap();
+    assert_eq!(prepared.encoded_bytes, max_active_encoded);
+    assert_eq!(prepared.variants().len(), 2);
+    assert_eq!(
+        prepared.variant_index(1, ColorInterpretation::Data),
+        Some(1)
+    );
+
+    asset.images[1].media_type = Some("image/jpeg".into());
+    assert!(matches!(
+        prepare(&asset, &compiled, ImageLimits::default()),
+        Err(Error::Image { image: 1, .. })
+    ));
+
+    asset.images[1].media_type = Some("image/png".into());
+    asset.images[1].encoded_bytes = png(1, 1, &[255, 0, 0, 255]).into();
+    let separate = prepare(&asset, &compiled, ImageLimits::default()).unwrap();
+    assert_eq!(separate.variants()[0].levels[0].rgba, [64, 128, 192, 255]);
+    assert_eq!(separate.variants()[1].levels[0].rgba, [255, 0, 0, 255]);
 }
 
 #[test]

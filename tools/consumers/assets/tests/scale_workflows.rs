@@ -159,7 +159,7 @@ fn assert_shared_primitives(asset: &ApplicationAsset, primitives: usize, image: 
     assert_eq!(asset.draws().len(), primitives);
     assert_eq!(asset.vertex_count(), 4 * primitives);
     assert_eq!(asset.images.len(), 1);
-    assert_eq!(asset.images[0].encoded_bytes, image);
+    assert_eq!(asset.images[0].encoded_bytes.as_slice(), image);
     assert_eq!(asset.materials.len(), 2);
     for (material, name) in asset.materials.iter().zip(["white", "tinted"]) {
         assert_eq!(material.name.as_deref(), Some(name));
@@ -729,8 +729,8 @@ fn cesium_man_binds_keys_influences_and_image_survive_scene_drop() -> Result<()>
         count(&expected["animation"]["output_scalar_count"])
     );
     assert_eq!(
-        asset.images[0].encoded_bytes,
-        std::fs::read(directory.join("CesiumMan_img0.jpg"))?
+        asset.images[0].encoded_bytes.as_slice(),
+        std::fs::read(directory.join("CesiumMan_img0.jpg"))?.as_slice()
     );
     assert_eq!(asset.materials[0].bindings.len(), 1);
     let binding = &asset.materials[0].bindings[0];

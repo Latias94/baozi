@@ -506,7 +506,7 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
         assert_eq!(binding.role, TextureRole::Diffuse);
         let image = &asset.images[asset.textures[binding.texture].image];
         assert_eq!(
-            image.encoded_bytes,
+            image.encoded_bytes.as_slice(),
             if material.name.as_deref() == Some("paint") {
                 PAINT
             } else {

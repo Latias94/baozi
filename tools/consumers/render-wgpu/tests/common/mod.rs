@@ -185,7 +185,7 @@ pub fn image(asset: &mut ApplicationAsset, rgba: &[u8], width: u32, height: u32)
     let image = asset.images.len();
     asset.images.push(Image {
         name: None,
-        encoded_bytes: png(width, height, rgba),
+        encoded_bytes: png(width, height, rgba).into(),
         media_type: Some("image/png".into()),
     });
     let sampler = asset.samplers.len();

@@ -358,9 +358,9 @@ fn gltf_mask_preserves_one_ulp_perspective_alpha_gradients() {
         TextureTransform::try_new(Vec2::new(129.0 / 512.0, 65.0 / 256.0), 0.0, Vec2::ZERO).unwrap();
     let mut texels = [255; 16];
     texels[15] = 254;
-    asset.images[image].encoded_bytes = common::png(2, 2, &texels);
+    asset.images[image].encoded_bytes = common::png(2, 2, &texels).into();
     let dimmed = render(&mut asset, crossing);
-    asset.images[image].encoded_bytes = common::png(2, 2, &[255; 16]);
+    asset.images[image].encoded_bytes = common::png(2, 2, &[255; 16]).into();
     let brightened = render(&mut asset, crossing);
     assert_eq!(brightened.linear_rgba, narrow.linear_rgba);
     assert!(
@@ -375,7 +375,8 @@ fn gltf_mask_preserves_one_ulp_perspective_alpha_gradients() {
     asset.materials[0].bindings[0].transform =
         TextureTransform::try_new(Vec2::new(0.5, 0.5), 0.0, Vec2::ZERO).unwrap();
     asset.materials[0].alpha_mode = AlphaMode::mask(0.375).unwrap();
-    asset.images[image].encoded_bytes = common::png(2, 1, &[255, 255, 255, 0, 255, 255, 255, 255]);
+    asset.images[image].encoded_bytes =
+        common::png(2, 1, &[255, 255, 255, 0, 255, 255, 255, 255]).into();
     let filtered_edge = render(&mut asset, edge);
     let filtered_cross = render(&mut asset, crossing);
     let filtered_equal = render(&mut asset, [cutoff; 3]);
@@ -392,7 +393,7 @@ fn gltf_mask_preserves_one_ulp_perspective_alpha_gradients() {
     material.factors = material.factors.with_pbr_metallic_roughness(Some(
         PbrMetallicRoughnessFactors::try_new([0.25, 0.5, 0.75], 0.5, 0.0, 1.0).unwrap(),
     ));
-    asset.images[image].encoded_bytes = common::png(1, 1, &[255; 4]);
+    asset.images[image].encoded_bytes = common::png(1, 1, &[255; 4]).into();
     for (alphas, filtered) in [
         (edge, filtered_edge),
         (crossing, filtered_cross),
@@ -412,7 +413,7 @@ fn gltf_mask_preserves_one_ulp_perspective_alpha_gradients() {
     // Raising one corner must not remove any covered fragment.
     asset.materials[0].alpha_mode =
         AlphaMode::mask(f64::from(f32::from_bits(0x3ec0_c0c2))).unwrap();
-    asset.images[image].encoded_bytes = common::png(1, 1, &[255, 255, 255, 128]);
+    asset.images[image].encoded_bytes = common::png(1, 1, &[255, 255, 255, 128]).into();
     let uniform = render(&mut asset, [cutoff; 3]);
     let brighter = render(&mut asset, [cutoff, cutoff + d, cutoff]);
     assert!(brighter.linear_rgba.iter().any(|pixel| *pixel != clear));
@@ -426,7 +427,7 @@ fn gltf_mask_preserves_one_ulp_perspective_alpha_gradients() {
 
     let small_alpha = 2.0_f64.powi(-119);
     asset.materials[0].alpha_mode = AlphaMode::mask(2.0_f64.powi(-128)).unwrap();
-    asset.images[image].encoded_bytes = common::png(1, 1, &[255, 255, 255, 1]);
+    asset.images[image].encoded_bytes = common::png(1, 1, &[255, 255, 255, 1]).into();
     let vertices = render(&mut asset, [small_alpha; 3]);
     asset.materials[0].factors = base(small_alpha);
     let factor = render(&mut asset, [1.0; 3]);

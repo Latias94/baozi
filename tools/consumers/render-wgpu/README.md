@@ -261,8 +261,11 @@ Cancellation is checked around codec calls and within consumer-owned image/mip
 loops, never within a codec call. No worker/OS isolation or hard within-call
 deadline is claimed.
 
-Active images decode once. Color and data uses build distinct mip variants;
-samplers remain independent. Color mips average RGB in linear space and re-encode
+Active images with the same encoded backing and declared media type share one
+decode. Their uses share mip variants by transfer mode and keep their own image
+and sampler indices. Host admission counts the lookup and the unique mip
+allocations. GPU image bytes count the mip texels uploaded for each variant.
+Color mips average RGB in linear space and re-encode
 sRGB; alpha/data are averaged directly. Area-box footprints include odd edges.
 All mips are supplied explicitly; no driver mip generation or normal-map mip
 renormalization is implied. Min/mag/mip/address modes map independently.

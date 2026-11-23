@@ -133,6 +133,38 @@ fn copy_document(document: &Value, payload: &[u8]) -> Result<ApplicationAsset> {
 }
 
 #[test]
+fn detached_image_aliases_share_encoded_bytes_until_edited() -> Result<()> {
+    let mut asset = {
+        let (mut document, payload) = document();
+        document["images"].as_array_mut().unwrap().push(json!({
+            "name": "image-alias", "uri": "shared.png"
+        }));
+        document["textures"][2]["source"] = json!(2);
+        copy_document(&document, &payload)?
+    };
+    let [original, separate, alias] = asset.images.as_mut_slice() else {
+        panic!("expected three detached images");
+    };
+    assert_eq!(asset.textures[0].image, 0);
+    assert_eq!(asset.textures[2].image, 2);
+    assert_eq!(original.name.as_deref(), Some("image-owner"));
+    assert_eq!(original.media_type.as_deref(), Some("image/png"));
+    assert_eq!(alias.name.as_deref(), Some("image-alias"));
+    assert_eq!(alias.media_type, None);
+    assert!(Arc::ptr_eq(&original.encoded_bytes, &alias.encoded_bytes));
+    assert!(!Arc::ptr_eq(
+        &original.encoded_bytes,
+        &separate.encoded_bytes
+    ));
+    assert_eq!(separate.encoded_bytes.as_slice(), PNG);
+
+    Arc::make_mut(&mut original.encoded_bytes)[0] = 0;
+    assert_eq!(original.encoded_bytes[0], 0);
+    assert_eq!(alias.encoded_bytes.as_slice(), PNG);
+    Ok(())
+}
+
+#[test]
 fn detached_emission_keeps_authored_factor_when_strength_is_present() -> Result<()> {
     for strength in [0.0, 1.0, 4.0] {
         let (mut document, payload) = document();
@@ -152,7 +184,7 @@ fn detached_emission_keeps_authored_factor_when_strength_is_present() -> Result<
             [0.25 * strength, 0.5 * strength, 0.75 * strength]
         );
         assert!(asset.materials[1].factors.emission().strength().is_none());
-        assert_eq!(asset.images[0].encoded_bytes, PNG);
+        assert_eq!(asset.images[0].encoded_bytes.as_slice(), PNG);
         assert_eq!(asset.materials[0].bindings.len(), 5);
     }
     Ok(())
@@ -243,7 +275,7 @@ fn layered_materials_keep_all_bindings_and_authored_presence_after_conversion_an
                 ),
                 (2, 4, 2)
             );
-            assert_eq!(asset.images[0].encoded_bytes, PNG);
+            assert_eq!(asset.images[0].encoded_bytes.as_slice(), PNG);
             assert_eq!(asset.textures[0].image, asset.textures[1].image);
             assert_ne!(asset.textures[0].sampler, asset.textures[1].sampler);
             let slots = [
@@ -381,9 +413,9 @@ fn complete_material_uv_and_sampling_closure_survives_all_source_owners() -> Res
         ),
         (2, 2, 4, 2, 2)
     );
-    assert_eq!(asset.images[0].encoded_bytes, PNG);
+    assert_eq!(asset.images[0].encoded_bytes.as_slice(), PNG);
     assert_eq!(asset.images[0].media_type.as_deref(), Some("image/png"));
-    assert_eq!(asset.images[1].encoded_bytes, PNG);
+    assert_eq!(asset.images[1].encoded_bytes.as_slice(), PNG);
     assert_eq!(asset.images[1].media_type, None); // The .png path and bytes do not declare a media type.
     assert_eq!(asset.images[0].name.as_deref(), Some("image-owner"));
     assert_eq!(asset.images[1].name.as_deref(), Some(""));

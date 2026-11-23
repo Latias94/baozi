@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fmt, num::NonZeroU32, ops::Range};
+use std::{collections::HashMap, fmt, num::NonZeroU32, ops::Range, sync::Arc};
 
 use baozi::{
     Aabb, AttributeData, AttributeDomain, AttributeElement, AttributeRef, AttributeSemanticRef,
@@ -470,7 +470,9 @@ pub struct Sampler {
 #[derive(Debug)]
 pub struct Image {
     pub name: Option<String>,
-    pub encoded_bytes: Vec<u8>,
+    /// Detached bytes shared by images with the same Scene byte range.
+    /// Use [`Arc::make_mut`] for copy-on-write edits.
+    pub encoded_bytes: Arc<Vec<u8>>,
     pub media_type: Option<String>,
 }
 
@@ -704,14 +706,28 @@ impl ApplicationAsset {
                 is_implicit_default: sampler.is_implicit_default(),
             });
         }
-        let mut images = Vec::new();
+        let mut images = Vec::<Image>::new();
         images.try_reserve_exact(scene.image_count())?;
-        for image in scene.images() {
-            images.push(Image {
-                name: None,
-                encoded_bytes: copy_slice(image.encoded_bytes())?,
-                media_type: copy_name(image.media_type())?,
-            });
+        {
+            // Keep Scene range identities only while copying the image table.
+            let mut encoded_ranges = HashMap::<_, usize>::new();
+            for image in scene.images() {
+                let source = image.encoded_bytes();
+                let range = (source.as_ptr(), source.len());
+                let encoded_bytes = if let Some(&index) = encoded_ranges.get(&range) {
+                    Arc::clone(&images[index].encoded_bytes)
+                } else {
+                    encoded_ranges.try_reserve(1)?;
+                    let bytes = Arc::new(copy_slice(source)?);
+                    encoded_ranges.insert(range, images.len());
+                    bytes
+                };
+                images.push(Image {
+                    name: None,
+                    encoded_bytes,
+                    media_type: copy_name(image.media_type())?,
+                });
+            }
         }
         let mut draws = Vec::new();
         draws.try_reserve_exact(scene.primitive_count())?;

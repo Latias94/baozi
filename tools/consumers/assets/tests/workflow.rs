@@ -153,8 +153,9 @@ fn texture_bytes_material_binding_uvs_and_reflected_winding_survive_scene_drop()
     let output = process_file(&fixtures(), &model("BoxTextured"), Options::default())?;
     let asset = output.asset;
     assert_eq!(
-        asset.images[0].encoded_bytes,
+        asset.images[0].encoded_bytes.as_slice(),
         std::fs::read(fixtures().join("upstream/Models/BoxTextured/glTF/CesiumLogoFlat.png"))?
+            .as_slice()
     );
     let binding = &asset.materials[0].bindings[0];
     assert_eq!(asset.textures[binding.texture].image, 0);
@@ -459,10 +460,11 @@ fn unchanged_morph_primitives_keep_source_json_after_edits_and_scene_drop() -> R
             assert!((max_y - 20.0).abs() < 0.00001);
         }
         assert_eq!(
-            asset.images[0].encoded_bytes,
+            asset.images[0].encoded_bytes.as_slice(),
             std::fs::read(
                 fixtures().join("upstream/Models/MorphPrimitivesTest/glTF/uv_texture.jpg")
             )?
+            .as_slice()
         );
         assert!(output.import_evidence.loss_evidence().is_empty());
         assert_eq!(asset.source_json_metadata.len(), 1);

@@ -844,7 +844,7 @@ fn detached_uv_bindings_keep_the_combined_transform_and_override_without_baking_
             ),
             (2, 1, 1, 1)
         );
-        assert_eq!(asset.images[0].encoded_bytes, PNG);
+        assert_eq!(asset.images[0].encoded_bytes.as_slice(), PNG);
         let draw = &asset.draws()[0];
         assert_eq!(draw.uv_streams.len(), 2);
         assert_eq!(draw.uv_stream(0).unwrap().values, [[7.0, 11.0]; 3]);

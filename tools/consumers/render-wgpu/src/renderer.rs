@@ -448,7 +448,7 @@ impl Renderer {
         let material_bytes = mul(plan.materials().len() as u64, MATERIAL_BYTES as u64)?;
         let gpu_bytes = add(
             add(
-                add(plan.gpu_bytes(), images.resident_bytes)?,
+                add(plan.gpu_bytes(), images.texture_bytes)?,
                 add(target_bytes, readback)?,
             )?,
             add(
@@ -495,8 +495,8 @@ impl Renderer {
         }
         control.check()?;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let mut variants = vec_with_capacity(images.variants.len())?;
-        for variant in &images.variants {
+        let mut variants = vec_with_capacity(images.variants().len())?;
+        for variant in images.variants() {
             control.check()?;
             let base = &variant.levels[0];
             let format = if variant.transfer == ColorInterpretation::SrgbColor {
@@ -565,9 +565,7 @@ impl Renderer {
             for (slot, binding) in material.slots.iter().enumerate() {
                 let (view, sampler) = if let Some(b) = binding {
                     let variant = images
-                        .variants
-                        .iter()
-                        .position(|v| v.image == b.image && v.transfer == b.transfer)
+                        .variant_index(b.image, b.transfer)
                         .ok_or(Error::InvalidAsset("image variant"))?;
                     let sampler = samplers
                         .iter()

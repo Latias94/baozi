@@ -205,8 +205,12 @@ This is a concrete extraction example, not a new canonical representation or a g
 - Independent `textures`, `samplers` and `images` tables close every binding. A texture holds an
   image index and sampler index; equal links do not merge texture identities. A sampler retains
   the complete `SamplerState`, including independent minification/magnification, mipmap and U/V/W
-  addressing. An image owns `encoded_bytes` and an optional declared `media_type`; an unknown
-  media type stays unknown even when its filename or byte signature suggests a codec.
+  addressing. Each image retains `encoded_bytes: Arc<Vec<u8>>` and an optional declared
+  `media_type`. An unknown media type stays unknown even when its filename or byte signature
+  suggests a codec. During detachment, declarations with the same nonempty Scene byte range
+  (start address and length) share one copied payload and keep their own image indices. Read
+  with `encoded_bytes.as_slice()` and edit with `Arc::make_mut(&mut image.encoded_bytes)` for
+  copy-on-write behavior.
   Image, Texture and Sampler names come only from their respective owners' retained
   `org.baozi.gltf:source-name` metadata. Absent and explicitly empty names remain distinct;
   no image-name or path fallback is copied into another owner.
