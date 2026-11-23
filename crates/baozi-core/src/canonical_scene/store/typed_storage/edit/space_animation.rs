@@ -1,8 +1,8 @@
 //! Source-bound spatial conversion of retained animation curves.
 //!
 //! The accepted source supplies capacity and initialized byte counts. Numeric preflight
-//! visits each unique curve and each F32 scalar under control. A scalar action may
-//! recompute one bounded TRS tuple. The host admits all tables and pools before writing.
+//! visits each unique curve under control. One conversion per TRS tuple supplies
+//! the scalar actions in that tuple. The host admits all tables and pools before writing.
 //! The complete Scene plan keeps this source binding through checked materialization and
 //! publication. Unchanged scalar bits share the original owner.
 
@@ -59,11 +59,19 @@ impl<'a> AnimationSpacePlan<'a> {
                 .map_err(AnimationSpacePlanError::Control)?
                 .ok_or(AnimationSpacePlanError::Invariant)?;
             for (part, values) in streams.parts() {
+                let mut converted = [0.0; 4];
                 for scalar in 0..values.len() {
                     let changed = control
                         .run_unit(|| {
-                            convert_scalar(conversion, curve.kind, part, values, scalar)
-                                .map(|expected| expected.to_bits() != values[scalar].to_bits())
+                            convert_scalar(
+                                conversion,
+                                curve.kind,
+                                part,
+                                values,
+                                scalar,
+                                &mut converted,
+                            )
+                            .map(|value| value.to_bits() != values[scalar].to_bits())
                         })
                         .map_err(AnimationSpacePlanError::Control)?
                         .map_err(|source| AnimationSpacePlanError::Numeric {
@@ -141,15 +149,22 @@ impl<'a> AnimationSpacePlan<'a> {
                 (&mut actual.in_tangents, input),
                 (&mut actual.out_tangents, output),
             ]) {
+                let mut converted = [0.0; 4];
                 for scalar in 0..source.len() {
                     if target.len() >= capacity.desired_capacity() {
                         return Err(TypedStorageBuildError::Invariant);
                     }
                     control
                         .run_unit(|| -> BuildResult<(), C::Error> {
-                            let value =
-                                convert_scalar(self.conversion, curve.kind, part, source, scalar)
-                                    .map_err(|_| TypedStorageBuildError::Invariant)?;
+                            let value = convert_scalar(
+                                self.conversion,
+                                curve.kind,
+                                part,
+                                source,
+                                scalar,
+                                &mut converted,
+                            )
+                            .map_err(|_| TypedStorageBuildError::Invariant)?;
                             target.push(value);
                             Ok(())
                         })
@@ -207,46 +222,51 @@ fn curve_streams(
     })
 }
 
-/// Every caller supplies a shape-checked stream and an in-bounds scalar ordinal.
-/// Morph width may be arbitrary: only this scalar is read for a morph curve.
+/// Converts the next scalar of a shape-checked stream in order.
+/// The first scalar converts the tuple for subsequent actions.
 fn convert_scalar(
     conversion: SpaceConversion,
     kind: AnimationCurveKind,
     part: SceneAnimationSamplePart,
     values: &[f32],
     scalar: usize,
+    converted: &mut [f32; 4],
 ) -> Result<f32, NumericConversionError> {
     match kind {
         AnimationCurveKind::Translation | AnimationCurveKind::Scale => {
-            let start = scalar / 3 * 3;
-            let tuple = [values[start], values[start + 1], values[start + 2]];
-            let converted = if kind == AnimationCurveKind::Translation {
-                conversion.point(tuple)?
-            } else {
-                conversion.scale(tuple)?
-            };
-            Ok(converted[scalar % 3])
+            let lane = scalar % 3;
+            if lane == 0 {
+                let tuple = [values[scalar], values[scalar + 1], values[scalar + 2]];
+                let result = if kind == AnimationCurveKind::Translation {
+                    conversion.point(tuple)?
+                } else {
+                    conversion.scale(tuple)?
+                };
+                converted[..3].copy_from_slice(&result);
+            }
+            Ok(converted[lane])
         }
         AnimationCurveKind::Rotation => {
-            let start = scalar / 4 * 4;
-            // rotation() checks finiteness only and applies (det(Q)Q xyz, w).
-            // It is the same linear map for xyzw samples and arbitrary Vec4
-            // derivatives, including zero/nonunit derivatives and q/-q keys.
-            let converted = conversion.rotation(Quat::from_xyzw(
-                values[start],
-                values[start + 1],
-                values[start + 2],
-                values[start + 3],
-            ))?;
+            let lane = scalar % 4;
+            if lane == 0 {
+                let rotation = conversion.rotation(Quat::from_xyzw(
+                    values[scalar],
+                    values[scalar + 1],
+                    values[scalar + 2],
+                    values[scalar + 3],
+                ))?;
+                *converted = [rotation.x, rotation.y, rotation.z, rotation.w];
+            }
             if part == SceneAnimationSamplePart::Values
-                && scalar % 4 == 3
-                && !converted.is_admissible_rotation()
+                && lane == 3
+                && !Quat::from_xyzw(converted[0], converted[1], converted[2], converted[3])
+                    .is_admissible_rotation()
             {
                 return Err(NumericConversionError::InvalidAuthoredTransform {
                     source: crate::entity::AuthoredTransformError::ZeroLengthRotation,
                 });
             }
-            Ok([converted.x, converted.y, converted.z, converted.w][scalar % 4])
+            Ok(converted[lane])
         }
         AnimationCurveKind::MorphWeights => {
             let value = values[scalar];
