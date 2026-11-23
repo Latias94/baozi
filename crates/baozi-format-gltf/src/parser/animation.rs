@@ -1,3 +1,4 @@
+use super::accessor::{declared_component_bounds, has_backing_data};
 use super::{
     AccessorContract, AccessorOwner, BufferData, ContentError, GEOMETRY_POLL_INTERVAL,
     MeshInstanceStorage, Result, authoring_u32, enforce_usize_limit, gltf_parse_error, to_u64,
@@ -78,6 +79,30 @@ struct AnimationInputContract<'document> {
     animation_index: usize,
     channel_index: usize,
     key_count: usize,
+    bounds: Option<[f32; 2]>,
+}
+
+impl AnimationInputContract<'_> {
+    fn preflight_bounds(&mut self) -> Result<()> {
+        let row = self.accessor.row();
+        let bounds =
+            declared_component_bounds(row, 1, None).map_err(|reason| self.bounds_error(reason))?;
+        let (Some([minimum, ..]), Some([maximum, ..])) = (bounds.min, bounds.max) else {
+            return Err(self.bounds_error("requires min and max bounds").into());
+        };
+        self.bounds = has_backing_data(row).then_some([minimum, maximum]);
+        Ok(())
+    }
+
+    fn bounds_error(&self, reason: &'static str) -> super::GltfFailure {
+        super::GltfFailure::invalid_accessor(
+            Some(self.accessor.index()),
+            format_args!(
+                "input {reason} (animation {}, channel {})",
+                self.animation_index, self.channel_index
+            ),
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -213,7 +238,6 @@ fn preflight_inner<'scope, 'document>(
             ))
         })?;
         let materialization_offset = materialization_channels.len();
-        let source_channel_offset = source_channels.len();
         let mut runtime_channel_count = 0usize;
         let mut animation_selected = false;
         let mut animation_retained_channel_count = 0usize;
@@ -294,6 +318,7 @@ fn preflight_inner<'scope, 'document>(
                 animation_index,
                 channel_index,
                 key_count: input_info.count,
+                bounds: None,
             };
             if !selected {
                 source_channels.try_push_reserved(SourceChannelDisposition::ScopeOmitted)?;
@@ -473,25 +498,13 @@ fn preflight_inner<'scope, 'document>(
                 materialization_count,
                 retained_channel_count: animation_retained_channel_count,
             })?;
+            preflight_clip_inputs(
+                ctx,
+                &mut materialization_channels.as_mut_slice()[materialization_offset..],
+            )?;
         } else {
             materialization_channels.truncate(materialization_offset);
         }
-        let source_channel_end = source_channel_offset
-            .checked_add(runtime_channel_count)
-            .ok_or_else(|| ctx.allocation_failure("gltf-animation-channel-range"))?;
-        record_channel_losses(
-            ctx,
-            animation_index,
-            source_channels
-                .as_slice()
-                .get(source_channel_offset..source_channel_end)
-                .ok_or_else(|| {
-                    ContentError::from(super::GltfFailure::internal(
-                        "animation channel disposition range is invalid",
-                    ))
-                })?,
-            animation_selected,
-        )?;
         selected_animations.try_push_reserved(animation_selected)?;
     }
     if visited_channels != source_channel_count {
@@ -511,36 +524,42 @@ fn preflight_inner<'scope, 'document>(
     })
 }
 
-fn record_channel_losses(
+fn preflight_clip_inputs(
     ctx: &mut ParseContext<'_, '_>,
-    animation_index: usize,
-    dispositions: &[SourceChannelDisposition],
-    animation_selected: bool,
+    channels: &mut [AnimationMaterializationContract<'_>],
 ) -> Result<()> {
     let mut object_path = ctx.string("gltf-animation-loss-object-path");
     ctx.reserve_string(&mut object_path, 48)?;
-    for (channel_index, disposition) in dispositions.iter().copied().enumerate() {
-        if channel_index.is_multiple_of(super::GEOMETRY_POLL_INTERVAL) {
-            ctx.poll()?;
+    let channel_count = channels.len();
+    for (ordinal, channel) in channels.iter_mut().enumerate() {
+        if ordinal.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
+            let count = (channel_count - ordinal).min(GEOMETRY_POLL_INTERVAL);
+            ctx.charge(ImportWorkClass::WorkUnits, 3 * to_u64(count))?;
         }
-        let (code, reason) = match disposition {
-            SourceChannelDisposition::Retained | SourceChannelDisposition::CoreIgnored => continue,
-            SourceChannelDisposition::ScopeOmitted if !animation_selected => continue,
-            SourceChannelDisposition::ScopeOmitted => (
-                "gltf.animation_channel_outside_scene_omitted",
-                "targets a node outside the selected scene",
-            ),
+        let (input, duration_only) = match channel {
+            AnimationMaterializationContract::Retained(channel) => (&mut channel.input, false),
+            AnimationMaterializationContract::DurationOnly(input) => (input, true),
         };
+        input.preflight_bounds()?;
+        if !duration_only {
+            continue;
+        }
+        let AnimationInputContract {
+            animation_index,
+            channel_index,
+            ..
+        } = *input;
         object_path.truncate(0);
         ctx.write_fmt(
             &mut object_path,
             format_args!("/animations/{animation_index}/channels/{channel_index}"),
         )?;
-        let code = DiagnosticCode::new(code).map_err(|_| {
-            ContentError::from(super::GltfFailure::internal(
-                "static glTF animation-loss code is invalid",
-            ))
-        })?;
+        let code =
+            DiagnosticCode::new("gltf.animation_channel_outside_scene_omitted").map_err(|_| {
+                ContentError::from(super::GltfFailure::internal(
+                    "static glTF animation-loss code is invalid",
+                ))
+            })?;
         ctx.record_source_semantic_loss(
             code,
             SourceScopeEntityKind::AnimationChannel,
@@ -549,7 +568,9 @@ fn record_channel_losses(
                 details.unsigned("animation_index", to_u64(animation_index));
                 details.unsigned("channel_index", to_u64(channel_index));
             },
-            format_args!("glTF animation {animation_index} channel {channel_index} {reason}"),
+            format_args!(
+                "glTF animation {animation_index} channel {channel_index} targets a node outside the selected scene"
+            ),
         )?;
     }
     Ok(())
@@ -883,6 +904,7 @@ fn read_times<'scope>(
     if let Some(times) = times.as_deref_mut() {
         ctx.reserve(times, contract.key_count)?;
     }
+    let mut first = 0.0;
     let mut previous = None;
     for key in 0..contract.key_count {
         if key.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
@@ -896,22 +918,34 @@ fn read_times<'scope>(
         {
             let time = next_gltf_value("glTF animation input iteration", &mut input)?
                 .ok_or_else(|| error("input accessor ended early"))?;
-            let time = validate_animation_time(
+            validate_animation_time(
                 contract.animation_index,
                 contract.channel_index,
                 time,
                 previous,
             )?;
+            if key == 0 {
+                first = time;
+            }
             previous = Some(time);
             if let Some(times) = times.as_deref_mut() {
-                times.try_push_reserved(time)?;
+                times.try_push_reserved(f64::from(time))?;
             }
         };
     }
     if next_gltf_value("glTF animation input iteration", &mut input)?.is_some() {
         return Err(error("input accessor produced too many values"));
     }
-    Ok(previous.unwrap_or(0.0))
+    let last = previous.unwrap_or(0.0);
+    if contract
+        .bounds
+        .is_some_and(|bounds| bounds != [first, last])
+    {
+        return Err(contract
+            .bounds_error("bounds do not match timestamps")
+            .into());
+    }
+    Ok(f64::from(last))
 }
 
 fn channel_target(
@@ -1172,8 +1206,8 @@ fn validate_animation_time(
     animation_index: usize,
     channel_index: usize,
     time: f32,
-    previous: Option<f64>,
-) -> Result<f64> {
+    previous: Option<f32>,
+) -> Result<()> {
     if !time.is_finite() {
         return Err(channel_error_at(
             animation_index,
@@ -1181,7 +1215,6 @@ fn validate_animation_time(
             "contains a non-finite animation time",
         ));
     }
-    let time = f64::from(time);
     if time < 0.0 {
         return Err(channel_error_at(
             animation_index,
@@ -1196,7 +1229,7 @@ fn validate_animation_time(
             "animation times are not strictly increasing",
         ));
     }
-    Ok(time)
+    Ok(())
 }
 
 fn channel_error_at(

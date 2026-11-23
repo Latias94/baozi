@@ -14,6 +14,7 @@ use common::{
     controlled_import, expected_error, glb_with_json, import_assets, import_assets_result,
     import_assets_result_with_control, sidecar_options,
 };
+use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 
 const ANIMATION_CELLS: u64 = 38;
@@ -331,16 +332,127 @@ fn rotation_boundary_keys_are_preserved_or_rejected_by_the_canonical_policy() ->
 }
 
 #[test]
+fn fractional_input_bounds_round_to_the_stored_f32_endpoints() -> TestResult<()> {
+    let mut document: Value = serde_json::from_slice(shared_sampler_json())?;
+    document["accessors"][0]["min"] = json!([0.1]);
+    document["accessors"][0]["max"] = json!([0.3]);
+    let mut binary = shared_sampler_bin();
+    let endpoints = [0.1_f32, 0.3];
+    write_f32(&mut binary, 0, endpoints[0]);
+    write_f32(&mut binary, 4, endpoints[1]);
+    let bytes = animation_glb(&serde_json::to_vec(&document)?, &binary);
+    let (report, diagnostics) = import_assets(
+        "fractional.glb",
+        [("fractional.glb", bytes)],
+        GltfTestOptions::memory(),
+    )?;
+
+    assert!(diagnostics.is_empty());
+    let clip = report.scene().animation_clips().next().unwrap();
+    let endpoints = endpoints.map(f64::from);
+    assert_eq!(clip.duration(), endpoints[1]);
+    assert_eq!(clip.channel_count(), 2);
+    for channel in clip.channels() {
+        assert_eq!(channel.key_times(), &endpoints);
+        assert_eq!(channel.time_track_index(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_animation_input_bounds_fail_before_dependency_io() -> TestResult<()> {
+    for (implicit, bound, value, reason) in [
+        (false, "min", None, "requires min and max bounds"),
+        (false, "max", None, "requires min and max bounds"),
+        (true, "max", None, "requires min and max bounds"),
+        (
+            false,
+            "min",
+            Some(json!([0, 0])),
+            "bounds lane count differs",
+        ),
+        (
+            false,
+            "max",
+            Some(json!(["1"])),
+            "bounds lane count differs",
+        ),
+        (false, "min", Some(json!([2])), "bounds must be ordered"),
+        (
+            false,
+            "max",
+            Some(json!([1e39])),
+            "bounds exceed the F32 domain",
+        ),
+    ] {
+        let mut document: Value = serde_json::from_slice(shared_sampler_json())?;
+        document["buffers"][0]["uri"] = json!("unopened.bin");
+        let input = document["accessors"][0].as_object_mut().unwrap();
+        if implicit {
+            input.remove("bufferView");
+        }
+        if let Some(value) = value {
+            input.insert(bound.into(), value);
+        } else {
+            input.remove(bound);
+        }
+        let (result, diagnostics) = import_assets_result(
+            "invalid-bounds.gltf",
+            [("invalid-bounds.gltf", serde_json::to_vec(&document)?)],
+            GltfTestOptions::memory(),
+        )?;
+
+        assert!(diagnostics.is_empty());
+        assert_gltf_failure(
+            &expected_error(result)?,
+            GltfFailureCode::InvalidAccessor,
+            Some(reason),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn animation_input_bounds_must_match_both_decoded_endpoints() -> TestResult<()> {
+    for (bound, value) in [("min", 0.25), ("max", 1.25)] {
+        let mut document: Value = serde_json::from_slice(shared_sampler_json())?;
+        document["accessors"][0][bound] = json!([value]);
+        let bytes = animation_glb(&serde_json::to_vec(&document)?, &shared_sampler_bin());
+        let (result, diagnostics) = import_assets_result(
+            "mismatched-bounds.glb",
+            [("mismatched-bounds.glb", bytes)],
+            GltfTestOptions::memory(),
+        )?;
+
+        assert!(diagnostics.is_empty());
+        assert_gltf_failure(
+            &expected_error(result)?,
+            GltfFailureCode::InvalidAccessor,
+            Some("input bounds do not match timestamps"),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn invalid_animation_times_fail_during_bounded_materialization() -> TestResult<()> {
-    for (first, second, reason, _consumed) in [
-        (-1.0_f32, 1.0_f32, "negative animation time", 0_u64),
-        (f32::NAN, 1.0_f32, "non-finite animation time", 0_u64),
-        (0.0_f32, 0.0_f32, "strictly increasing", 1_u64),
+    for (first, second, reason, implicit) in [
+        (-1.0_f32, 1.0_f32, "negative animation time", false),
+        (f32::NAN, 1.0_f32, "non-finite animation time", false),
+        (0.0_f32, 0.0_f32, "strictly increasing", false),
+        (0.0_f32, 1.0_f32, "strictly increasing", true),
     ] {
         let mut bin = base_animation_bin();
         write_f32(&mut bin, 0, first);
         write_f32(&mut bin, 4, second);
-        let document = animation_glb(base_animation_json(), &bin);
+        let mut document: Value = serde_json::from_slice(base_animation_json())?;
+        if implicit {
+            document["accessors"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("bufferView");
+        }
+        let document = animation_glb(&serde_json::to_vec(&document)?, &bin);
         let (result, diagnostics) = import_assets_result(
             "invalid-animation-time.glb",
             [("invalid-animation-time.glb", document)],
@@ -1016,21 +1128,26 @@ fn shared_animation_input_keeps_first_duration_and_retained_diagnostics() -> Tes
     options.limits.max_animation_cells = 10;
     options.loss_policy = LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss);
 
-    for (bad_time, reason) in [
+    for (first_time, code, reason) in [
         (
-            true,
+            f32::NAN,
+            GltfFailureCode::InvalidDocument,
             "glTF animation 0 channel 0 contains a non-finite animation time",
         ),
         (
-            false,
+            0.25,
+            GltfFailureCode::InvalidAccessor,
+            "input bounds do not match timestamps (animation 0, channel 0)",
+        ),
+        (
+            0.0,
+            GltfFailureCode::InvalidDocument,
             "glTF animation 0 channel 1 contains a non-finite animation value",
         ),
     ] {
         let mut bin = shared_sampler_bin();
+        write_f32(&mut bin, 0, first_time);
         write_f32(&mut bin, 8, f32::NAN);
-        if bad_time {
-            write_f32(&mut bin, 0, f32::NAN);
-        }
         let (result, diagnostics) = import_assets_result(
             "shared-duration.glb",
             [("shared-duration.glb", animation_glb(&json, &bin))],
@@ -1041,12 +1158,33 @@ fn shared_animation_input_keeps_first_duration_and_retained_diagnostics() -> Tes
             diagnostics[0].object_path(),
             Some("/animations/0/channels/0")
         );
-        assert_gltf_failure(
-            &expected_error(result)?,
-            GltfFailureCode::InvalidDocument,
-            Some(reason),
-        )?;
+        assert_gltf_failure(&expected_error(result)?, code, Some(reason))?;
     }
+    Ok(())
+}
+
+#[test]
+fn duration_only_input_requires_bounds_before_dependency_io() -> TestResult<()> {
+    let mut document: Value = serde_json::from_slice(shared_sampler_json())?;
+    document["buffers"][0]["uri"] = json!("unopened.bin");
+    document["scenes"] = json!([{"nodes": [1]}, {"nodes": [0]}]);
+    document["accessors"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("max");
+    let mut options = GltfTestOptions::memory();
+    options.loss_policy = LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss);
+    let (result, _) = import_assets_result(
+        "duration-bounds.gltf",
+        [("duration-bounds.gltf", serde_json::to_vec(&document)?)],
+        options,
+    )?;
+
+    assert_gltf_failure(
+        &expected_error(result)?,
+        GltfFailureCode::InvalidAccessor,
+        Some("input requires min and max bounds (animation 0, channel 0)"),
+    )?;
     Ok(())
 }
 
@@ -1249,6 +1387,7 @@ fn outside_animation_glb(name_bytes: usize) -> Vec<u8> {
     let selected_target = "\"target\": { \"node\": 0";
     assert_eq!(json.matches(selected_target).count(), 3);
     let json = json.replace(selected_target, "\"target\": { \"node\": 1");
+    let json = replace_once(&json, r#", "min": [0], "max": [1]"#, "");
     let json = replace_once(
         json,
         r#""name": "TRS""#,

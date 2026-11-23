@@ -261,7 +261,12 @@ fn an_entirely_untargeted_clip_has_no_runtime_animation_or_resource_reads() -> T
 
 #[test]
 fn ignored_sidecars_are_not_opened_even_when_dependency_io_is_enabled() -> TestResult<()> {
-    for (source, bytes) in containers(&document(false))? {
+    let mut document = document(false);
+    document["accessors"][3]
+        .as_object_mut()
+        .unwrap()
+        .remove("min");
+    for (source, bytes) in containers(&document)? {
         let (report, diagnostics) = import_assets(
             source,
             [(source, bytes), ("ignored.bin", vec![0xff])],

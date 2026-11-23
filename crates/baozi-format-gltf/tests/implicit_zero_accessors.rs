@@ -516,7 +516,7 @@ fn implicit_animation_times_translations_and_normalized_signed_weights_keep_zero
         let mut document = points(1);
         document["meshes"][0]["primitives"][0]["targets"] = json!([{"POSITION": 0}]);
         document["accessors"].as_array_mut().unwrap().extend([
-            json!({"componentType": 5126, "count": 1, "type": "SCALAR", "min": [0], "max": [0]}),
+            json!({"componentType": 5126, "count": 1, "type": "SCALAR", "min": [2], "max": [3]}),
             json!({"componentType": component, "count": 1, "type": dimension, "normalized": component != 5126}),
         ]);
         document["animations"] = json!([{
@@ -527,14 +527,11 @@ fn implicit_animation_times_translations_and_normalized_signed_weights_keep_zero
             let (report, diagnostics) =
                 import_assets(source, [(source, bytes)], GltfTestOptions::memory())?;
             assert!(diagnostics.is_empty());
-            let channel = report
-                .scene()
-                .animation_clips()
-                .next()
-                .unwrap()
-                .channel(0)
-                .unwrap();
+            let clip = report.scene().animation_clips().next().unwrap();
+            assert_eq!(clip.duration().to_bits(), 0);
+            let channel = clip.channel(0).unwrap();
             assert_eq!(channel.key_times(), [0.0]);
+            assert_eq!(channel.key_times()[0].to_bits(), 0);
             assert_eq!(
                 channel
                     .values()

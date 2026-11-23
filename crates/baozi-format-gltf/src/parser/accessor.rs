@@ -161,6 +161,58 @@ pub(super) fn validate_mesh_attribute(
     Ok(AccessorInfo { count })
 }
 
+pub(super) struct DeclaredComponentBounds {
+    pub(super) min: Option<[f32; 4]>,
+    pub(super) max: Option<[f32; 4]>,
+}
+
+pub(super) fn declared_component_bounds(
+    accessor: &json::accessor::Accessor,
+    lanes: usize,
+    integer_range: Option<(f64, f64)>,
+) -> std::result::Result<DeclaredComponentBounds, &'static str> {
+    let convert = |bounds: Option<&json::accessor::Bounds>| -> std::result::Result<_, _> {
+        let Some(bounds) = bounds else {
+            return Ok(None);
+        };
+        if bounds.len != lanes {
+            return Err("bounds lane count differs from its shape");
+        }
+        let mut result = [0.0; 4];
+        for (output, &value) in result[..lanes].iter_mut().zip(&bounds.values) {
+            if !value.is_finite() {
+                return Err("bounds must be finite");
+            }
+            if let Some((minimum, maximum)) = integer_range
+                && (value.fract() != 0.0 || value < minimum || value > maximum)
+            {
+                return Err("bounds must be integral stored component values");
+            }
+            *output = value as f32;
+            if !output.is_finite() {
+                return Err("bounds exceed the F32 domain");
+            }
+        }
+        Ok(Some(result))
+    };
+    let declared_min = convert(accessor.min.as_ref())?;
+    let declared_max = convert(accessor.max.as_ref())?;
+    if let Some((minimum, maximum)) = declared_min.zip(declared_max)
+        && (0..lanes).any(|lane| minimum[lane] > maximum[lane])
+    {
+        return Err("bounds must be ordered min <= max");
+    }
+    Ok(DeclaredComponentBounds {
+        min: declared_min,
+        max: declared_max,
+    })
+}
+
+pub(super) fn has_backing_data(accessor: &json::accessor::Accessor) -> bool {
+    // Core permits unrelated descriptor bounds for a wholly implicit zero accessor.
+    accessor.buffer_view.is_some() || accessor.sparse.is_some()
+}
+
 /// Checked declarations retain only the stored component domain and data-check policy.
 #[derive(Clone, Copy)]
 struct MeshAccessorDeclaration {
@@ -189,47 +241,14 @@ impl MeshAccessorDeclaration {
             C::F32 => None,
             C::U32 => return Err(invalid("U32 is not a mesh attribute encoding")),
         };
-        let convert = |bounds: Option<json::accessor::Bounds>| -> SourceResult<Option<[f32; 4]>> {
-            let Some(bounds) = bounds else {
-                return Ok(None);
-            };
-            if bounds.len != lanes {
-                return Err(invalid(
-                    "mesh accessor bounds lane count differs from its shape",
-                ));
-            }
-            let mut result = [0.0; 4];
-            for (lane, output) in result.iter_mut().enumerate().take(lanes) {
-                let value = bounds.values[lane];
-                if !value.is_finite() {
-                    return Err(invalid("mesh accessor bounds must be finite"));
-                }
-                if let Some((minimum, maximum)) = integer_range
-                    && (value.fract() != 0.0 || value < minimum || value > maximum)
-                {
-                    return Err(invalid(
-                        "mesh accessor bounds must be integral stored component values",
-                    ));
-                }
-                *output = value as f32;
-                if !output.is_finite() {
-                    return Err(invalid("mesh accessor bounds exceed the F32 domain"));
-                }
-            }
-            Ok(Some(result))
-        };
-        let declared_min = convert(accessor.min)?;
-        let declared_max = convert(accessor.max)?;
-        if let Some((minimum, maximum)) = declared_min.zip(declared_max)
-            && (0..lanes).any(|lane| minimum[lane] > maximum[lane])
-        {
-            return Err(invalid("mesh accessor bounds must be ordered min <= max"));
-        }
+        let bounds =
+            declared_component_bounds(accessor, lanes, integer_range).map_err(|reason| {
+                GltfFailure::invalid_accessor(Some(index), format_args!("mesh accessor {reason}"))
+            })?;
         Ok(Self {
-            declared_min,
-            declared_max,
-            // Core permits unrelated descriptor bounds for a wholly implicit zero accessor.
-            check_data: accessor.buffer_view.is_some() || accessor.sparse.is_some(),
+            declared_min: bounds.min,
+            declared_max: bounds.max,
+            check_data: has_backing_data(accessor),
         })
     }
 

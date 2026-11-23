@@ -612,7 +612,8 @@ fn sparse_animation_inputs_and_outputs_match_dense_typed_keys() -> TestResult<()
                 "channels": [{"sampler": 0, "target": {"node": 1, "path": "translation"}}]
             }]);
         }
-        let actual = import_sparse(&sparse, [base, indices, values])?;
+        let buffers = [base, indices, values];
+        let actual = import_sparse(&sparse, buffers.clone())?;
         let expected = import_dense(&dense, binary)?;
         let actual_clip = actual.scene().animation_clips().next().unwrap();
         let expected_clip = expected.scene().animation_clips().next().unwrap();
@@ -640,6 +641,25 @@ fn sparse_animation_inputs_and_outputs_match_dense_typed_keys() -> TestResult<()
             actual_channel.target(),
             AnimationTarget::NodeTranslation(target.id())
         );
+
+        sparse["accessors"][4]["max"] = json!([0]);
+        let [base, indices, values] = buffers;
+        let (result, diagnostics) = import_assets_result(
+            SOURCE,
+            [
+                (SOURCE, serde_json::to_vec(&sparse)?),
+                (BASE, base),
+                (INDICES, indices),
+                (VALUES, values),
+            ],
+            sidecar_options(),
+        )?;
+        assert!(diagnostics.is_empty());
+        assert_gltf_failure(
+            &expected_error(result)?,
+            GltfFailureCode::InvalidAccessor,
+            Some("input bounds do not match timestamps"),
+        )?;
     }
     Ok(())
 }
