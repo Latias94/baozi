@@ -190,3 +190,53 @@ pub(in crate::canonical_scene::store) fn backing_bytes<E, const N: usize>(
             .ok_or(TypedStorageBuildError::Invariant)
     })
 }
+
+/// In-place heapsort keeps sparse normalization fallible, cancellable and allocation-free.
+/// Keys are fixed-size numeric values.
+/// Key extraction must take bounded work independent of payload size.
+pub(super) fn sort_rows<T, K: Ord, C: TypedStorageBuildControl>(
+    rows: &mut [T],
+    key: impl Fn(&T) -> K,
+    control: &mut C,
+) -> BuildResult<(), C::Error> {
+    fn repair_cost(end: usize) -> u16 {
+        // A nonempty usize-sized heap has at most 31/63 edges on 32/64-bit targets.
+        // Charge two numeric comparisons and one descriptor swap per level, plus the
+        // extraction swap: 3 * floor(log2(end)) + 1, at most 190 credits on 64-bit.
+        3 * (usize::BITS - end.leading_zeros() - 1) as u16 + 1
+    }
+
+    fn sift<T, K: Ord>(rows: &mut [T], mut root: usize, end: usize, key: &impl Fn(&T) -> K) {
+        while root < end / 2 {
+            let mut child = root * 2 + 1;
+            if child + 1 < end && key(&rows[child]) < key(&rows[child + 1]) {
+                child += 1;
+            }
+            if key(&rows[root]) >= key(&rows[child]) {
+                break;
+            }
+            rows.swap(root, child);
+            root = child;
+        }
+    }
+
+    let length = rows.len();
+    if length <= 1 {
+        return Ok(());
+    }
+    let max_cost = repair_cost(length);
+    for start in (0..length / 2).rev() {
+        control
+            .run_bounded_unit(max_cost, || sift(rows, start, length, &key))
+            .map_err(TypedStorageBuildError::Control)?;
+    }
+    for end in (1..length).rev() {
+        control
+            .run_bounded_unit(repair_cost(end), || {
+                rows.swap(0, end);
+                sift(rows, 0, end, &key);
+            })
+            .map_err(TypedStorageBuildError::Control)?;
+    }
+    Ok(())
+}

@@ -729,6 +729,33 @@ fn resource_row_bounds_and_absent_snapshots_keep_source_coordinates() {
         }
         assert_eq!(control.work, 2);
     }
+    for (start, end) in [(0, 2), (1, 0), (usize::MAX, usize::MAX)] {
+        let images = [
+            ImageAuthoring::encoded(&bytes, Presence::Absent),
+            ImageAuthoring::session_resource_range(
+                ResourceIdentityLocalId::new(0),
+                start..end,
+                Presence::Absent,
+            ),
+        ];
+        assert!(matches!(
+            AppearanceConstruction::measure(
+                AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]),
+                &resources,
+                SceneValidationLimits::default(),
+                &mut TestControl::default(),
+            ),
+            Err(AppearanceAuthoringFailure::Semantic(
+                AppearanceAuthoringSemanticError::ImageResourceRangeOutOfBounds {
+                    image: 1,
+                    resource: 0,
+                    start: rejected_start,
+                    end: rejected_end,
+                    snapshot_bytes: 1,
+                }
+            )) if (rejected_start, rejected_end) == (start, end)
+        ));
+    }
     let images = [ImageAuthoring::encoded(&bytes, Presence::Absent)];
     let (rows, payloads) = write(
         AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]),
@@ -827,26 +854,32 @@ fn last_original_resource_and_reused_snapshot_keep_each_image_media_and_row() {
 }
 
 #[test]
-fn dense_resource_image_index_uses_scoped_scratch_with_typed_admission() {
+fn sorted_image_range_index_uses_scoped_scratch_with_typed_admission() {
     use std::mem::size_of;
 
-    let identity = ResourceIdentity::new("fixtures/dense-index.png").unwrap();
-    let snapshots = [[0_u8], [1], [2], [3], [4], [5]];
-    let resources = snapshots.each_ref().map(|bytes| {
-        ObservedResourceAuthoring::session_opaque(&identity, SessionOpaqueReason::CallerLabel)
-            .with_snapshot_bytes(bytes)
-    });
-    let images = [4, 0, 4, 2, 1, 3, 0, 3, 5, 2, 5].map(|resource| {
-        ImageAuthoring::session_resource(ResourceIdentityLocalId::new(resource), Presence::Absent)
+    let identity = ResourceIdentity::new("fixtures/image-ranges.bin").unwrap();
+    let snapshot = [0_u8, 1, 2, 3, 4, 5];
+    let resources =
+        [
+            ObservedResourceAuthoring::session_opaque(&identity, SessionOpaqueReason::CallerLabel)
+                .with_snapshot_bytes(&snapshot),
+        ];
+    let images = [4, 0, 4, 2, 1, 3, 0, 3, 5, 2, 5].map(|start| {
+        ImageAuthoring::session_resource_range(
+            ResourceIdentityLocalId::new(0),
+            start..start + 1,
+            Presence::Absent,
+        )
     });
     let input = AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]);
-    let scratch_bytes = (resources.len() * size_of::<u32>()) as u64;
+    let scratch_bytes = (images.len() * size_of::<u32>()) as u64;
     let retained_bytes = (images.len() * size_of::<StoredImage>() + 6) as u64;
+    let work_through_two_index_rows = images.len() as u64 + 2;
     for (work, scratch, scene_scratch) in [
         (u64::MAX, scratch_bytes, scratch_bytes),
         (u64::MAX, scratch_bytes - 1, scratch_bytes),
         (u64::MAX, scratch_bytes, scratch_bytes - 1),
-        (7, scratch_bytes, scratch_bytes),
+        (work_through_two_index_rows, scratch_bytes, scratch_bytes),
     ] {
         let mut operation = retained_operation(
             OperationControl::default(),
@@ -911,8 +944,13 @@ fn dense_resource_image_index_uses_scoped_scratch_with_typed_admission() {
                             scratch,
                         )
                     } else {
-                        assert_eq!(work, 7);
-                        (RetainedDimension::Work, CounterClass::Attempted, 8, work)
+                        assert_eq!(work, work_through_two_index_rows);
+                        (
+                            RetainedDimension::Work,
+                            CounterClass::Attempted,
+                            work + 1,
+                            work,
+                        )
                     };
                     assert_eq!(
                         error.runtime_error(),
@@ -937,8 +975,8 @@ fn dense_resource_image_index_uses_scoped_scratch_with_typed_admission() {
                 ),
             )
             .expect("the temporary index and pending appearance must release all backing");
-        if work == 7 {
-            assert_eq!(finished.resources.consumed_work(), 7);
+        if work == work_through_two_index_rows {
+            assert_eq!(finished.resources.consumed_work(), work);
         }
     }
 }

@@ -8,27 +8,31 @@ use super::{Result, accessor, animation, lights, morph, source_profile, to_u64};
 use baozi_import::authoring::*;
 use baozi_import::{DependencySnapshot, ImportWorkClass, MeteredString, MeteredVec, ParseContext};
 
+use crate::admission::BinChunk;
+
 #[allow(
     clippy::large_enum_variant,
     reason = "each buffer owns its admitted session storage directly, without another allocation per buffer"
 )]
 pub(super) enum BufferData<'scope> {
-    Primary(&'scope [u8]),
+    Primary(BinChunk<'scope>),
     Decoded(MeteredVec<'scope, u8>),
     External {
         snapshot: DependencySnapshot<'scope>,
         declared_length: usize,
+        resource: ResourceIdentityLocalId,
     },
 }
 
 impl BufferData<'_> {
     pub(super) fn as_slice(&self) -> &[u8] {
         match self {
-            Self::Primary(bytes) => bytes,
+            Self::Primary(chunk) => chunk.bytes,
             Self::Decoded(bytes) => bytes.as_slice(),
             Self::External {
                 snapshot,
                 declared_length,
+                ..
             } => &snapshot.bytes()[..*declared_length],
         }
     }
@@ -105,9 +109,10 @@ impl ExternalImageResources<'_> {
 }
 
 pub(super) enum ImagePayloadStorage<'bytes> {
-    BufferView(&'bytes [u8]),
+    DecodedBufferView(&'bytes [u8]),
     DataUri(usize),
     SessionResource(ResourceIdentityLocalId),
+    SessionResourceRange(ResourceIdentityLocalId, std::ops::Range<usize>),
 }
 
 pub(super) struct ImageStorage<'bytes> {

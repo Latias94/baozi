@@ -658,11 +658,11 @@ and import-contract tests.
 
 ## Explicit Restrictions
 
-- Embedded image buffer views borrow their selected buffer bytes until the Scene writes the final
-  encoded payload. Data URIs decode into import-owned storage for that same writer. External image
-  declarations for the same acquired snapshot share one encoded byte range in the Scene. Each
-  declaration retains its Image ID, media type, source origin and texture bindings. Admission for
-  typed extension payloads follows the owner and sites in Supported Profile above.
+- Images whose bytes come from the same range of a GLB or external snapshot share one encoded
+  payload in the Scene. An external image URI can also share with a view spanning that snapshot.
+  Each declaration retains its Image ID, name, media type, source origin and texture bindings.
+  Data URIs decode into import-owned storage for the same writer. Admission for typed extension
+  payloads follows the owner and sites in Supported Profile above.
 - Unsupported selected extension payloads are explicitly rejected with original raw byte
   ranges. A supported extension at an unsupported owner/site is rejected as well. Unselected entity
   payloads remain scope omissions. A selected texture with optional `KHR_texture_basisu` uses

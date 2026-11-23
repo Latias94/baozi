@@ -48,7 +48,7 @@ pub(crate) struct Document<'scope> {
     has_mesh_quantization: bool,
     source_payloads: SourcePayloads<'scope>,
     source_range: SourceRange,
-    bin: Option<&'scope [u8]>,
+    bin: Option<crate::admission::BinChunk<'scope>>,
 }
 
 impl<'scope> Document<'scope> {
@@ -237,7 +237,7 @@ impl<'scope> Document<'scope> {
         }
         Ok(())
     }
-    pub(crate) fn bin_bytes(&self) -> Option<&'scope [u8]> {
+    pub(crate) fn bin(&self) -> Option<crate::admission::BinChunk<'scope>> {
         self.bin
     }
     pub(crate) fn node(&self, index: usize) -> Option<Node<'_>> {

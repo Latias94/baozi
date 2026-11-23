@@ -228,6 +228,21 @@ impl<
         self.preserve(result)
     }
 
+    /// Admits scratch backing and records the first runtime failure returned by its builder.
+    pub fn build_scratch<T>(
+        &mut self,
+        bytes: u64,
+        build: impl FnOnce(
+            &mut Self,
+            &mut RetainedStoreReservation<O, D>,
+        ) -> Result<T, StoreRuntimeError<D>>,
+    ) -> Result<(T, RetainedStoreReservation<O, D>), StoreWorkError<D>> {
+        let mut reservation = self.reserve(bytes)?;
+        let result = build(self, &mut reservation);
+        let value = self.preserve(result)?;
+        Ok((value, reservation))
+    }
+
     pub fn validate_live_owner(
         &mut self,
         reservation: &RetainedStoreReservation<O, D>,

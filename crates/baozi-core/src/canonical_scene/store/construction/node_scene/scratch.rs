@@ -83,23 +83,40 @@ where
         PP: ProgressPhase,
         U: ProgressUnit,
     {
-        let mut reservation = execution.reserve(envelope_bytes)?;
-        let camera_placements = allocate(capacities[0])?;
-        let light_placements = allocate(capacities[1])?;
-        let deformation_palette_maxima = allocate(capacities[2])?;
-        let deformation_uniqueness_marks = allocate(capacities[3])?;
-        let animation_target_marks = allocate(capacities[4])?;
-        let bytes = [
-            qualified_bytes(capacities[0], &camera_placements)?,
-            qualified_bytes(capacities[1], &light_placements)?,
-            qualified_bytes(capacities[2], &deformation_palette_maxima)?,
-            qualified_bytes(capacities[3], &deformation_uniqueness_marks)?,
-            qualified_bytes(capacities[4], &animation_target_marks)?,
-        ]
-        .into_iter()
-        .try_fold(0_u64, |sum, bytes| sum.checked_add(bytes))
-        .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
-        execution.resize(&mut reservation, bytes)?;
+        let (
+            (
+                camera_placements,
+                light_placements,
+                deformation_palette_maxima,
+                deformation_uniqueness_marks,
+                animation_target_marks,
+            ),
+            reservation,
+        ) = execution.build_scratch(envelope_bytes, |execution, reservation| {
+            let camera_placements = allocate(capacities[0])?;
+            let light_placements = allocate(capacities[1])?;
+            let deformation_palette_maxima = allocate(capacities[2])?;
+            let deformation_uniqueness_marks = allocate(capacities[3])?;
+            let animation_target_marks = allocate(capacities[4])?;
+            let bytes = [
+                qualified_bytes(capacities[0], &camera_placements)?,
+                qualified_bytes(capacities[1], &light_placements)?,
+                qualified_bytes(capacities[2], &deformation_palette_maxima)?,
+                qualified_bytes(capacities[3], &deformation_uniqueness_marks)?,
+                qualified_bytes(capacities[4], &animation_target_marks)?,
+            ]
+            .into_iter()
+            .try_fold(0_u64, |sum, bytes| sum.checked_add(bytes))
+            .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
+            execution.resize(reservation, bytes)?;
+            Ok((
+                camera_placements,
+                light_placements,
+                deformation_palette_maxima,
+                deformation_uniqueness_marks,
+                animation_target_marks,
+            ))
+        })?;
         Ok(Self {
             camera_placements,
             light_placements,

@@ -46,6 +46,16 @@ pub(in crate::canonical_scene::store) enum AppearanceAuthoringSemanticError {
     #[error("image {image} session resource {resource} has no snapshotted bytes")]
     ImageResourceSnapshotAbsent { image: usize, resource: u32 },
     #[error(
+        "image {image} byte range {start}..{end} is outside session resource {resource} ({snapshot_bytes} bytes)"
+    )]
+    ImageResourceRangeOutOfBounds {
+        image: usize,
+        resource: u32,
+        start: usize,
+        end: usize,
+        snapshot_bytes: usize,
+    },
+    #[error(
         "material {material} binding range starts at {actual}; canonical owner coverage expected {expected}"
     )]
     MaterialBindingRangeOrder {

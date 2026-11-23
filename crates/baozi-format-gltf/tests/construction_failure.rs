@@ -107,8 +107,7 @@ fn image_index_allocation_failure_precedes_finalize_cancellation() -> TestResult
                 if event.phase() == ImportProgressPhase::AcquireDependency {
                     dependencies += 1;
                     if dependencies == 6 {
-                        // Primary, geometry buffer and five images occupy seven resource rows.
-                        REFUSE_SCRATCH_BYTES.set(7 * size_of::<u32>());
+                        REFUSE_SCRATCH_BYTES.set(image_names.len() * size_of::<u32>());
                     }
                 }
                 if event.phase() == ImportProgressPhase::Finalize {

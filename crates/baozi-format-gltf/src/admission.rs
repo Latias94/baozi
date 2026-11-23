@@ -11,13 +11,19 @@ const GLB_JSON_CHUNK: &[u8; 4] = b"JSON";
 const GLB_BIN_CHUNK: &[u8; 4] = b"BIN\0";
 
 pub(crate) struct AdmittedSurfaces<'scope> {
-    bin_bytes: Option<&'scope [u8]>,
+    bin: Option<BinChunk<'scope>>,
     declarations: Declarations<'scope>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct BinChunk<'scope> {
+    pub(crate) offset: usize,
+    pub(crate) bytes: &'scope [u8],
+}
+
 impl<'scope> AdmittedSurfaces<'scope> {
-    pub(crate) fn into_parts(self) -> (Option<&'scope [u8]>, Declarations<'scope>) {
-        (self.bin_bytes, self.declarations)
+    pub(crate) fn into_parts(self) -> (Option<BinChunk<'scope>>, Declarations<'scope>) {
+        (self.bin, self.declarations)
     }
 }
 
@@ -32,14 +38,14 @@ pub(crate) fn admit<'scope>(
             LocatedSurfaces {
                 json_bytes: document_bytes,
                 json_raw_base: 0,
-                bin_bytes: None,
+                bin: None,
             },
             false,
         )
     };
     let declarations = decode::read(ctx, surface.json_bytes, surface.json_raw_base, is_glb)?;
     Ok(AdmittedSurfaces {
-        bin_bytes: surface.bin_bytes,
+        bin: surface.bin,
         declarations,
     })
 }
@@ -47,7 +53,7 @@ pub(crate) fn admit<'scope>(
 struct LocatedSurfaces<'bytes> {
     json_bytes: &'bytes [u8],
     json_raw_base: u64,
-    bin_bytes: Option<&'bytes [u8]>,
+    bin: Option<BinChunk<'bytes>>,
 }
 
 fn locate_glb_surfaces<'bytes>(
@@ -115,17 +121,21 @@ fn locate_glb_surfaces<'bytes>(
         .ok_or_else(|| invalid_glb(ctx, "GLB JSON range is outside the input"))?;
     let json_raw_base =
         u64::try_from(json_start).map_err(|_| ctx.allocation_failure("gltf-json-byte-offset"))?;
-    let bin_bytes = bin_range
+    let bin = bin_range
         .map(|(bin_start, bin_end)| {
             document_bytes
                 .get(bin_start..bin_end)
+                .map(|bytes| BinChunk {
+                    offset: bin_start,
+                    bytes,
+                })
                 .ok_or_else(|| invalid_glb(ctx, "GLB BIN range is outside the input"))
         })
         .transpose()?;
     Ok(LocatedSurfaces {
         json_bytes,
         json_raw_base,
-        bin_bytes,
+        bin,
     })
 }
 

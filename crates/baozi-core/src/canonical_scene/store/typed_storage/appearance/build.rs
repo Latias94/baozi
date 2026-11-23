@@ -10,7 +10,7 @@ use crate::canonical_scene::store::typed_storage::build::{
 };
 use crate::image::MAX_ENCODED_IMAGE_BYTES;
 
-use super::construction::AppearanceConstruction;
+use super::construction::{AppearanceConstruction, ResolvedImage};
 use super::*;
 
 #[cfg(test)]
@@ -165,9 +165,11 @@ impl AppearanceConstruction<'_> {
             let (bytes, media) = write_row(
                 &mut rows.images,
                 capacities[IMAGES],
+                self.image_write_cost(authored),
                 &mut control,
                 |written| {
-                    let (bytes, media) = self.resolve_image(image, authored)?;
+                    let ResolvedImage { bytes, media, key } =
+                        self.resolve_image(image, authored)?;
                     if bytes.is_empty() {
                         return Err(AppearanceAuthoringSemanticError::EmptyEncodedPayload {
                             image,
@@ -175,9 +177,9 @@ impl AppearanceConstruction<'_> {
                         .into());
                     }
                     validate_encoded_payload_limit(image, bytes.len())?;
-                    let first = match authored.resource() {
-                        Some(resource) => self
-                            .first_resource_image(resource)
+                    let first = match key {
+                        Some(key) => self
+                            .first_resource_image(key)
                             .ok_or(TypedStorageBuildError::Invariant)?,
                         None => image,
                     };
@@ -235,6 +237,7 @@ impl AppearanceConstruction<'_> {
             write_row(
                 &mut rows.textures,
                 capacities[TEXTURES],
+                1,
                 &mut control,
                 |_| {
                     let image = authored.image().index();
@@ -273,6 +276,7 @@ impl AppearanceConstruction<'_> {
             let (name, bindings) = write_row(
                 &mut rows.materials,
                 capacities[MATERIALS],
+                1,
                 &mut control,
                 |_| {
                     let name = authored.name();
@@ -319,6 +323,7 @@ impl AppearanceConstruction<'_> {
                 let key = write_row(
                     &mut rows.bindings,
                     capacities[BINDINGS],
+                    1,
                     &mut control,
                     |_| {
                         let texture = authored.texture().index();
@@ -398,6 +403,7 @@ pub(in crate::canonical_scene::store) fn validate_encoded_payload_limit(
 fn write_row<T, R, C: TypedStorageBuildControl>(
     rows: &mut Vec<T>,
     capacity: CapacityPlan,
+    cost: u16,
     control: &mut C,
     row: impl FnOnce(&[T]) -> AppearanceBuildResult<(T, R), C::Error>,
 ) -> AppearanceBuildResult<R, C::Error> {
@@ -405,7 +411,7 @@ fn write_row<T, R, C: TypedStorageBuildControl>(
         return Err(TypedStorageBuildError::Invariant.into());
     }
     control
-        .run_unit(|| {
+        .run_bounded_unit(cost, || {
             let (row, source) = row(rows)?;
             rows.push(row);
             Ok(source)

@@ -1,6 +1,5 @@
 //! Builds both appearance fields inside one source-bound pending output.
 
-use std::cell::Cell;
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
@@ -16,7 +15,6 @@ use crate::canonical_scene::store::production::{
     AppearanceConstruction, SceneAuthoringAggregateError, SceneAuthoringAggregateLimit,
 };
 use crate::canonical_scene::store::typed_storage::appearance::build::AppearanceStorageBuildError;
-use crate::canonical_scene::store::typed_storage::appearance::construction::UNSEEN_RESOURCE_IMAGE;
 use crate::canonical_scene::store::typed_storage::appearance::{
     AppearanceAuthoringFailure, AppearanceAuthoringSemanticError, AppearanceStorage,
 };
@@ -41,8 +39,8 @@ where
         resources,
         limits,
         execution,
-        |execution, count| {
-            let plan = capacity::<Cell<u32>>(count as u64).map_err(StoreRuntimeError::Plan)?;
+        |execution, sources, count| {
+            let plan = capacity::<u32>(count as u64).map_err(StoreRuntimeError::Plan)?;
             let actual = plan.envelope_delta_bytes();
             let maximum = limits.max_scratch_bytes();
             if actual > maximum {
@@ -55,15 +53,13 @@ where
                 )
                 .into());
             }
-            let reservation = execution.reserve(actual).map_err(StoreRuntimeError::from)?;
-            // The exact plan requires the observed capacity to match the reservation.
-            let mut rows = allocate(plan)
-                .map_err(|cause| StoreRuntimeError::<D>::from(execution.reject(cause.into())))?;
-            for _ in 0..count {
-                execution
-                    .run_unit(|| rows.push(Cell::new(UNSEEN_RESOURCE_IMAGE)))
-                    .map_err(StoreRuntimeError::from)?;
-            }
+            let (rows, reservation) = execution
+                .build_scratch(actual, |execution, _| {
+                    let mut rows = allocate(plan)?;
+                    sources.sort_indices(&mut rows, execution)?;
+                    Ok(rows)
+                })
+                .map_err(StoreRuntimeError::from)?;
             Ok(reservation.bind_storage(rows))
         },
     )

@@ -533,6 +533,16 @@ pub enum SceneValidationError {
     #[error("image {image} session resource {resource} has no snapshotted bytes")]
     ImageResourceSnapshotAbsent { image: usize, resource: u32 },
     #[error(
+        "image {image} byte range {start}..{end} is outside session resource {resource} ({snapshot_bytes} bytes)"
+    )]
+    ImageResourceRangeOutOfBounds {
+        image: usize,
+        resource: u32,
+        start: usize,
+        end: usize,
+        snapshot_bytes: usize,
+    },
+    #[error(
         "material {material} binding range starts at {actual}; canonical owner coverage expected {expected}"
     )]
     MaterialBindingRangeOrder {
@@ -1115,6 +1125,7 @@ impl SceneValidationError {
             | Self::EncodedPayloadTooLarge { .. }
             | Self::ImageResourceOutOfRange { .. }
             | Self::ImageResourceSnapshotAbsent { .. }
+            | Self::ImageResourceRangeOutOfBounds { .. }
             | Self::MaterialBindingRangeOrder { .. }
             | Self::MaterialBindingRangeOutOfBounds { .. }
             | Self::UnownedBindings { .. }
@@ -1264,6 +1275,9 @@ impl SceneValidationError {
             Self::EncodedPayloadTooLarge { .. } => "appearance.encoded-payload-too-large",
             Self::ImageResourceOutOfRange { .. } => "appearance.image-resource-out-of-range",
             Self::ImageResourceSnapshotAbsent { .. } => "appearance.image-resource-snapshot-absent",
+            Self::ImageResourceRangeOutOfBounds { .. } => {
+                "appearance.image-resource-range-out-of-bounds"
+            }
             Self::MaterialBindingRangeOrder { .. } => "appearance.material-binding-range-order",
             Self::MaterialBindingRangeOutOfBounds { .. } => {
                 "appearance.material-binding-range-out-of-bounds"

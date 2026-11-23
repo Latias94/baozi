@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use crate::appearance::{
     AlphaMode, AppearanceBuildError, ColorInterpretation, MaterialFactors, MaterialSemantics,
     ShadingModel, TextureBindingSemantics, TextureBlendOperation, TextureChannelSwizzle,
@@ -42,6 +44,7 @@ pub(in crate::canonical_scene::store) enum ImagePayloadAuthoring<'a> {
     },
     SessionResource {
         resource: ResourceIdentityLocalId,
+        range: Option<(usize, usize)>,
         media_type: Presence<&'a ExtensionMediaType>,
     },
 }
@@ -62,8 +65,8 @@ impl<'a> ImageAuthoring<'a> {
     /// References the snapshot bytes of the indexed resource in the same `ProfileAuthoringBatch`.
     ///
     /// The owning import session can supply the resource row and its bytes. Images that use the
-    /// same resource share one encoded byte range in the resulting Scene, with separate image
-    /// identities and media types.
+    /// same resource and byte range share their encoded bytes, with separate image identities
+    /// and media types.
     pub const fn session_resource(
         resource: ResourceIdentityLocalId,
         media_type: Presence<&'a ExtensionMediaType>,
@@ -71,6 +74,25 @@ impl<'a> ImageAuthoring<'a> {
         Self {
             payload: ImagePayloadAuthoring::SessionResource {
                 resource,
+                range: None,
+                media_type,
+            },
+        }
+    }
+
+    /// References the given half-open byte range in the indexed resource snapshot.
+    ///
+    /// The range is relative to the entire snapshot. Scene construction checks its bounds and
+    /// shares equal ranges of the same resource, including a range spanning the whole snapshot.
+    pub const fn session_resource_range(
+        resource: ResourceIdentityLocalId,
+        range: Range<usize>,
+        media_type: Presence<&'a ExtensionMediaType>,
+    ) -> Self {
+        Self {
+            payload: ImagePayloadAuthoring::SessionResource {
+                resource,
+                range: Some((range.start, range.end)),
                 media_type,
             },
         }

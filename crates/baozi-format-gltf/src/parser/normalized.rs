@@ -61,7 +61,7 @@ pub(super) fn submit<'session>(
                     .as_ref()
                     .map_or(Presence::Absent, Presence::Present);
                 let authored = match &image.payload {
-                    ImagePayloadStorage::BufferView(bytes) => {
+                    ImagePayloadStorage::DecodedBufferView(bytes) => {
                         ImageAuthoring::encoded(bytes, media_type)
                     }
                     ImagePayloadStorage::DataUri(index) => {
@@ -76,6 +76,9 @@ pub(super) fn submit<'session>(
                     }
                     ImagePayloadStorage::SessionResource(resource) => {
                         ImageAuthoring::session_resource(*resource, media_type)
+                    }
+                    ImagePayloadStorage::SessionResourceRange(resource, range) => {
+                        ImageAuthoring::session_resource_range(*resource, range.clone(), media_type)
                     }
                 };
                 images.try_push_reserved(authored)?;

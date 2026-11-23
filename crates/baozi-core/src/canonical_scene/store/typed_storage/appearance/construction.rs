@@ -1,6 +1,5 @@
 //! Appearance measurement bound to the original input and resource rows.
 
-use std::cell::Cell;
 use std::fmt;
 
 use baozi_operation::__retained_store_integration::authority::RetainedStorage;
@@ -14,6 +13,9 @@ use crate::canonical_scene::store::production::input::source::{
     ObservedResourceAuthoring, ResourceIdentityLocalId,
 };
 use crate::canonical_scene::store::production::{CanonicalAuthoringControl, Presence};
+use crate::canonical_scene::store::typed_storage::build::{
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, sort_rows,
+};
 use crate::extension::ExtensionMediaType;
 
 use super::build::AppearanceStoragePlan;
@@ -22,27 +24,77 @@ use super::{
 };
 
 /// Borrows the measured input through the checked row and payload writes.
-/// The first image row per resource is construction scratch.
 #[derive(Debug)]
 pub(in crate::canonical_scene::store) struct AppearanceConstruction<'input> {
     pub(super) input: AppearanceAuthoringBatch<'input>,
-    resources: &'input [ObservedResourceAuthoring<'input>],
+    image_sources: ResourceImageSources<'input>,
     resource_images: ResourceImages,
     pub(super) shape: AppearanceStoragePlan,
     semantic_cells: u64,
 }
 
 const INLINE_RESOURCE_IMAGES: usize = 4;
-// An image index is strictly below the u32 row count.
-pub(in crate::canonical_scene::store) const UNSEEN_RESOURCE_IMAGE: u32 = u32::MAX;
-pub(in crate::canonical_scene::store) type DenseResourceImages = RetainedStorage<Vec<Cell<u32>>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ImageResourceRange {
+    resource: ResourceIdentityLocalId,
+    start: usize,
+    end: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(in crate::canonical_scene::store) struct ResourceImageSources<'input> {
+    images: &'input [ImageAuthoring<'input>],
+    resources: &'input [ObservedResourceAuthoring<'input>],
+}
+
+impl ResourceImageSources<'_> {
+    // Every row was resolved before collecting indices. Only fixed-size fields participate in
+    // comparisons, even for large images.
+    fn key(&self, image: u32) -> ImageResourceRange {
+        let ImagePayloadAuthoring::SessionResource {
+            resource, range, ..
+        } = self.images[image as usize].payload()
+        else {
+            unreachable!("the image range index contains only session resources");
+        };
+        let (start, end) = range.unwrap_or_else(|| {
+            let bytes = self.resources[resource.index() as usize]
+                .snapshot_bytes()
+                .expect("resolved resource image snapshot");
+            (0, bytes.len())
+        });
+        ImageResourceRange {
+            resource,
+            start,
+            end,
+        }
+    }
+
+    pub(in crate::canonical_scene::store) fn sort_indices<C: TypedStorageBuildControl>(
+        &self,
+        rows: &mut Vec<u32>,
+        control: &mut C,
+    ) -> BuildResult<(), C::Error> {
+        for (index, image) in self.images.iter().enumerate() {
+            control
+                .run_unit(|| {
+                    if image.resource().is_some() {
+                        rows.push(index as u32);
+                    }
+                })
+                .map_err(TypedStorageBuildError::Control)?;
+        }
+        sort_rows(rows, |&row| (self.key(row), row), control)
+    }
+}
 
 enum ResourceImages {
     Inline {
-        entries: [(u32, u32); INLINE_RESOURCE_IMAGES],
+        entries: [(ImageResourceRange, u32); INLINE_RESOURCE_IMAGES],
         len: usize,
     },
-    Dense(DenseResourceImages),
+    Sorted(RetainedStorage<Vec<u32>>),
 }
 
 impl fmt::Debug for ResourceImages {
@@ -52,60 +104,28 @@ impl fmt::Debug for ResourceImages {
                 .debug_tuple("Inline")
                 .field(&&entries[..*len])
                 .finish(),
-            Self::Dense(rows) => formatter
-                .debug_struct("Dense")
-                .field("resource_count", &rows.as_ref().len())
+            Self::Sorted(rows) => formatter
+                .debug_tuple("Sorted")
+                .field(rows.as_ref())
                 .finish(),
         }
     }
 }
 
 impl ResourceImages {
-    const fn new() -> Self {
-        Self::Inline {
-            entries: [(0, 0); INLINE_RESOURCE_IMAGES],
-            len: 0,
-        }
-    }
-
-    fn first(&self, resource: u32) -> Option<u32> {
+    fn first(&self, key: ImageResourceRange, sources: ResourceImageSources<'_>) -> Option<u32> {
         match self {
             Self::Inline { entries, len } => entries[..*len]
                 .iter()
-                .find_map(|&(id, image)| (id == resource).then_some(image)),
-            Self::Dense(rows) => {
-                let image = rows.as_ref().get(resource as usize)?.get();
-                (image != UNSEEN_RESOURCE_IMAGE).then_some(image)
+                .find_map(|&(range, image)| (range == key).then_some(image)),
+            Self::Sorted(rows) => {
+                let rows = rows.as_ref();
+                let first = rows.partition_point(|&row| sources.key(row) < key);
+                rows.get(first)
+                    .copied()
+                    .filter(|&row| sources.key(row) == key)
             }
         }
-    }
-
-    fn record<E>(
-        &mut self,
-        resource: u32,
-        image: u32,
-        allocate: impl FnOnce() -> Result<DenseResourceImages, E>,
-    ) -> Result<bool, E> {
-        if self.first(resource).is_some() {
-            return Ok(false);
-        }
-        match self {
-            Self::Inline { entries, len } => {
-                if let Some(entry) = entries.get_mut(*len) {
-                    *entry = (resource, image);
-                    *len += 1;
-                } else {
-                    let rows = allocate()?;
-                    for &(id, first) in entries.iter() {
-                        rows.as_ref()[id as usize].set(first);
-                    }
-                    rows.as_ref()[resource as usize].set(image);
-                    *self = Self::Dense(rows);
-                }
-            }
-            Self::Dense(rows) => rows.as_ref()[resource as usize].set(image),
-        }
-        Ok(true)
     }
 }
 
@@ -117,8 +137,8 @@ impl<'input> AppearanceConstruction<'input> {
         limits: SceneValidationLimits,
         control: &mut C,
     ) -> Result<Self, AppearanceAuthoringFailure<C::Error>> {
-        Self::measure_with_scratch(input, resources, limits, control, |_, _| {
-            panic!("dense image resource indexing requires operation-backed appearance measurement")
+        Self::measure_with_scratch(input, resources, limits, control, |_, _, _| {
+            panic!("large image range indexing requires operation-backed appearance measurement")
         })
     }
 
@@ -127,7 +147,11 @@ impl<'input> AppearanceConstruction<'input> {
         resources: &'input [ObservedResourceAuthoring<'input>],
         limits: SceneValidationLimits,
         control: &mut C,
-        mut allocate_rows: impl FnMut(&mut C, usize) -> Result<DenseResourceImages, E>,
+        build_index: impl FnOnce(
+            &mut C,
+            ResourceImageSources<'input>,
+            usize,
+        ) -> Result<RetainedStorage<Vec<u32>>, E>,
     ) -> Result<Self, E>
     where
         C: CanonicalAuthoringControl,
@@ -163,20 +187,36 @@ impl<'input> AppearanceConstruction<'input> {
             )
         };
         let mut payloads = [0; 2];
-        let mut resource_images = ResourceImages::new();
+        let image_sources = ResourceImageSources {
+            images: input.images(),
+            resources,
+        };
+        let mut entries = [(
+            ImageResourceRange {
+                resource: ResourceIdentityLocalId::new(0),
+                start: 0,
+                end: 0,
+            },
+            0,
+        ); INLINE_RESOURCE_IMAGES];
+        let mut inline_count = 0;
+        let mut resource_image_count = 0;
+        let mut needs_index = false;
         // Transform and strength occupy six inline numeric cells per binding.
         let mut semantic_cells = mul(rows[3], 6)?;
         require_cells(semantic_cells)?;
         for (image_index, &image) in input.images().iter().enumerate() {
-            let (image_bytes, text_bytes) = control
+            let (image_bytes, text_bytes, key) = control
                 .run_copy_unit(|| {
-                    let (bytes, media) = resolve_image_payload(image_index, image, resources)?;
+                    let ResolvedImage { bytes, media, key } =
+                        resolve_image_payload(image_index, image, resources)?;
                     Ok((
                         length(bytes.len())?,
                         match media {
                             Presence::Absent => 0,
                             Presence::Present(media) => length(media.as_str().len())?,
                         },
+                        key,
                     ))
                 })
                 .map_err(AppearanceAuthoringFailure::Control)?
@@ -184,20 +224,46 @@ impl<'input> AppearanceConstruction<'input> {
             payloads[1] = add(payloads[1], text_bytes)?;
             semantic_cells = add(semantic_cells, add(image_bytes, text_bytes)?)?;
             require_cells(semantic_cells)?;
-            // Each admitted image does one bounded lookup before the next row.
-            // The allocator meters initialization if the inline entries spill.
-            let first_payload = match image.resource() {
-                Some(resource) => {
-                    resource_images.record(resource.index(), image_index as u32, || {
-                        allocate_rows(control, resources.len())
-                    })?
+            if let Some(key) = key {
+                resource_image_count += 1;
+                if !needs_index
+                    && !entries[..inline_count]
+                        .iter()
+                        .any(|&(range, _)| range == key)
+                {
+                    if let Some(entry) = entries.get_mut(inline_count) {
+                        *entry = (key, image_index as u32);
+                        inline_count += 1;
+                    } else {
+                        needs_index = true;
+                    }
                 }
-                None => true,
-            };
-            if first_payload {
+            } else {
                 payloads[0] = add(payloads[0], image_bytes)?;
             }
         }
+        let resource_images = if needs_index {
+            let sorted = build_index(control, image_sources, resource_image_count)?;
+            let mut previous = None;
+            for &row in sorted.as_ref() {
+                let key = control
+                    .run_copy_unit(|| image_sources.key(row))
+                    .map_err(AppearanceAuthoringFailure::Control)?;
+                if previous != Some(key) {
+                    payloads[0] = add(payloads[0], length(key.end - key.start)?)?;
+                    previous = Some(key);
+                }
+            }
+            ResourceImages::Sorted(sorted)
+        } else {
+            for (key, _) in &entries[..inline_count] {
+                payloads[0] = add(payloads[0], length(key.end - key.start)?)?;
+            }
+            ResourceImages::Inline {
+                entries,
+                len: inline_count,
+            }
+        };
         for binding in input.bindings() {
             let text_bytes = control
                 .run_copy_unit(|| {
@@ -239,7 +305,7 @@ impl<'input> AppearanceConstruction<'input> {
             .map_err(AppearanceAuthoringFailure::Control)?;
         Ok(Self {
             input,
-            resources,
+            image_sources,
             resource_images,
             shape,
             semantic_cells,
@@ -269,45 +335,82 @@ impl<'input> AppearanceConstruction<'input> {
         &self,
         image: usize,
         authored: ImageAuthoring<'input>,
-    ) -> Result<
-        (&'input [u8], Presence<&'input ExtensionMediaType>),
-        AppearanceAuthoringSemanticError,
-    > {
-        resolve_image_payload(image, authored, self.resources)
+    ) -> Result<ResolvedImage<'input>, AppearanceAuthoringSemanticError> {
+        resolve_image_payload(image, authored, self.image_sources.resources)
     }
 
-    pub(super) fn first_resource_image(&self, resource: ResourceIdentityLocalId) -> Option<usize> {
+    pub(super) fn first_resource_image(&self, key: ImageResourceRange) -> Option<usize> {
         self.resource_images
-            .first(resource.index())
+            .first(key, self.image_sources)
             .map(|row| row as usize)
     }
+
+    pub(super) fn image_write_cost(&self, authored: ImageAuthoring<'_>) -> u16 {
+        match &self.resource_images {
+            ResourceImages::Sorted(rows) if authored.resource().is_some() => {
+                (usize::BITS - rows.as_ref().len().leading_zeros()) as u16 + 2
+            }
+            _ => 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ResolvedImage<'input> {
+    pub(super) bytes: &'input [u8],
+    pub(super) media: Presence<&'input ExtensionMediaType>,
+    pub(super) key: Option<ImageResourceRange>,
 }
 
 fn resolve_image_payload<'input>(
     image: usize,
     authored: ImageAuthoring<'input>,
     resources: &'input [ObservedResourceAuthoring<'input>],
-) -> Result<(&'input [u8], Presence<&'input ExtensionMediaType>), AppearanceAuthoringSemanticError>
-{
+) -> Result<ResolvedImage<'input>, AppearanceAuthoringSemanticError> {
     match authored.payload() {
-        ImagePayloadAuthoring::Encoded { bytes, media_type } => Ok((bytes, media_type)),
+        ImagePayloadAuthoring::Encoded { bytes, media_type } => Ok(ResolvedImage {
+            bytes,
+            media: media_type,
+            key: None,
+        }),
         ImagePayloadAuthoring::SessionResource {
             resource,
+            range,
             media_type,
         } => {
-            let resource = resource.index();
-            let index = usize::try_from(resource).map_err(|_| overflow())?;
+            let index = usize::try_from(resource.index()).map_err(|_| overflow())?;
             let row = resources.get(index).ok_or(
                 AppearanceAuthoringSemanticError::ImageResourceOutOfRange {
                     image,
-                    resource,
+                    resource: resource.index(),
                     resource_count: resources.len(),
                 },
             )?;
-            let bytes = row.snapshot_bytes().ok_or(
-                AppearanceAuthoringSemanticError::ImageResourceSnapshotAbsent { image, resource },
+            let snapshot = row.snapshot_bytes().ok_or(
+                AppearanceAuthoringSemanticError::ImageResourceSnapshotAbsent {
+                    image,
+                    resource: resource.index(),
+                },
             )?;
-            Ok((bytes, media_type))
+            let (start, end) = range.unwrap_or((0, snapshot.len()));
+            let bytes = snapshot.get(start..end).ok_or(
+                AppearanceAuthoringSemanticError::ImageResourceRangeOutOfBounds {
+                    image,
+                    resource: resource.index(),
+                    start,
+                    end,
+                    snapshot_bytes: snapshot.len(),
+                },
+            )?;
+            Ok(ResolvedImage {
+                bytes,
+                media: media_type,
+                key: Some(ImageResourceRange {
+                    resource,
+                    start,
+                    end,
+                }),
+            })
         }
     }
 }

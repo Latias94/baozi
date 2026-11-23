@@ -569,6 +569,19 @@ pub(super) fn appearance_validation_error(
                 resource: *resource,
             }
         }
+        Source::ImageResourceRangeOutOfBounds {
+            image,
+            resource,
+            start,
+            end,
+            snapshot_bytes,
+        } => SceneValidationError::ImageResourceRangeOutOfBounds {
+            image: *image,
+            resource: *resource,
+            start: *start,
+            end: *end,
+            snapshot_bytes: *snapshot_bytes,
+        },
         Source::MaterialBindingRangeOrder {
             material,
             expected,

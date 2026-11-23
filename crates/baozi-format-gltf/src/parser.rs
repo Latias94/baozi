@@ -13,8 +13,9 @@ use baozi_import::authoring::{
     CameraProjectionError, ExtensionMediaType, GeometryMeshInstanceAuthoring,
     GeometryTopologyAuthoring, ImageLocalId, InfluenceAuthoring, LocalAxes, LogicalMeshLocalId,
     Mat4, MaterialAssignment, MaterialLocalId, MipmapFilter, NodeAuthoringNode, NodeLocalId,
-    NodeParent, Presence, Quat, SamplerAuthoring, SamplerLocalId, SamplerState, SkinLocalId,
-    SourceObjectKind, TexelFilter, TextureAddressMode, TextureAuthoring, TextureLocalId, Vec3,
+    NodeParent, Presence, Quat, ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId,
+    SamplerState, SkinLocalId, SourceObjectKind, TexelFilter, TextureAddressMode, TextureAuthoring,
+    TextureLocalId, Vec3,
 };
 use baozi_import::{
     DiagnosticCode, DiagnosticSeverity, ImportWorkClass, MeteredString, MeteredVec, ParseContext,
@@ -228,7 +229,7 @@ fn read_and_submit_gltf<'scope>(
         &prepared.animation_contracts,
         &prepared.resource_closure,
     )?;
-    let buffers = load_buffers(ctx, &gltf, gltf.bin_bytes(), &prepared.resource_closure)?;
+    let buffers = load_buffers(ctx, &gltf, &prepared.resource_closure)?;
     accessor::validate_sparse_indices(ctx, &gltf, buffers.as_slice(), &prepared.resource_closure)?;
     // The active read and immutable bindings borrow the same stable outer buffer owners.
     let active = RefCell::new(accessor::ActiveRead::Empty);
@@ -504,8 +505,7 @@ fn add_repeated_string_bytes(
 
 fn load_buffers<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
-    gltf: &crate::document::Document<'_>,
-    glb_bin_bytes: Option<&'scope [u8]>,
+    gltf: &crate::document::Document<'scope>,
     closure: &ResourceClosure<'_>,
 ) -> Result<MeteredVec<'scope, Option<BufferData<'scope>>>> {
     // Qualify all selected external references before acquiring a dependency. The import
@@ -539,26 +539,26 @@ fn load_buffers<'scope>(
         let declared_length = buffer.length();
         let loaded = match buffer.source() {
             BufferSource::Bin => {
-                let blob = glb_bin_bytes.ok_or_else(|| {
+                let mut bin = gltf.bin().ok_or_else(|| {
                     ContentError::parse(
                         ctx.source(),
                         None,
                         format_args!("glTF buffer {} requires a GLB BIN chunk", buffer.index()),
                     )
                 })?;
-                let prefix = blob.get(..declared_length).ok_or_else(|| {
+                bin.bytes = bin.bytes.get(..declared_length).ok_or_else(|| {
                     ContentError::parse(
                         ctx.source(),
                         None,
                         format_args!(
                             "glTF buffer {} declares {declared_length} bytes but only {} bytes are available",
                             buffer.index(),
-                            blob.len(),
+                            bin.bytes.len(),
                         ),
                     )
                 })?;
                 ctx.poll()?;
-                BufferData::Primary(prefix)
+                BufferData::Primary(bin)
             }
             BufferSource::Uri(uri) if is_data_uri(uri) => {
                 load_data_uri_buffer(ctx, uri, buffer.index(), declared_length)?
@@ -789,9 +789,11 @@ fn load_external_buffer<'scope>(
             ),
         ));
     }
+    let resource = ctx.resource(&snapshot)?;
     Ok(BufferData::External {
         snapshot,
         declared_length,
+        resource,
     })
 }
 
@@ -811,11 +813,10 @@ fn normalize_document<'scope, 'bytes>(
     let mut external_buffers = ctx.vec("gltf-external-buffer-sources");
     for (source_index, buffer) in buffers.iter().enumerate() {
         ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-        if let Some(BufferData::External { snapshot, .. }) = buffer {
-            let resource = ctx.resource(snapshot)?;
+        if let Some(BufferData::External { resource, .. }) = buffer {
             ctx.push(
                 &mut external_buffers,
-                ExternalResourceSource::indexed(resource, SourceObjectKind::Buffer, source_index),
+                ExternalResourceSource::indexed(*resource, SourceObjectKind::Buffer, source_index),
             )?;
         }
     }
@@ -1043,13 +1044,10 @@ fn build_shared_appearance_resources<'scope, 'bytes>(
                 let media_type = image_media_type(image_index, mime_type)?;
                 (ImagePayloadStorage::SessionResource(resource), media_type)
             }
-            ImageSource::View { view, mime_type } => {
-                let bytes = buffer_view_image_bytes(ctx, buffers, view, image_index)?;
-                (
-                    ImagePayloadStorage::BufferView(bytes),
-                    image_media_type(image_index, Some(mime_type))?,
-                )
-            }
+            ImageSource::View { view, mime_type } => (
+                buffer_view_image_payload(ctx, buffers, view, image_index)?,
+                image_media_type(image_index, Some(mime_type))?,
+            ),
         };
         let local_id = ImageLocalId::new(authoring_u32(
             ctx,
@@ -1202,12 +1200,12 @@ fn image_media_type(
         })
 }
 
-fn buffer_view_image_bytes<'bytes>(
+fn buffer_view_image_payload<'bytes>(
     ctx: &ParseContext<'_, '_>,
     buffers: &'bytes [Option<BufferData<'_>>],
     view: crate::document::View<'_>,
     image_index: usize,
-) -> Result<&'bytes [u8]> {
+) -> Result<ImagePayloadStorage<'bytes>> {
     let buffer_index = view.buffer().index();
     let buffer = buffers
         .get(buffer_index)
@@ -1217,15 +1215,25 @@ fn buffer_view_image_bytes<'bytes>(
                 "glTF image {image_index} references unavailable buffer {buffer_index}"
             ))
         })?;
-    let end = view
-        .offset()
+    let start = view.offset();
+    let end = start
         .checked_add(view.length())
         .ok_or_else(|| ctx.allocation_failure("gltf-image-buffer-view-range"))?;
-    buffer.as_slice().get(view.offset()..end).ok_or_else(|| {
+    let bytes = buffer.as_slice().get(start..end).ok_or_else(|| {
         gltf_parse_error(format_args!(
             "glTF image {image_index} bufferView {} exceeds buffer {buffer_index}",
             view.index()
         ))
+    })?;
+    Ok(match buffer {
+        BufferData::Primary(bin) => ImagePayloadStorage::SessionResourceRange(
+            ResourceIdentityLocalId::new(0),
+            bin.offset + start..bin.offset + end,
+        ),
+        BufferData::External { resource, .. } => {
+            ImagePayloadStorage::SessionResourceRange(*resource, start..end)
+        }
+        BufferData::Decoded(_) => ImagePayloadStorage::DecodedBufferView(bytes),
     })
 }
 

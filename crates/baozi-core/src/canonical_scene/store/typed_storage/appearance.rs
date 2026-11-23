@@ -42,7 +42,7 @@ pub(in crate::canonical_scene::store) struct StoredTextureIndex(
 );
 
 /// Each image row references its exact encoded bytes. Rows authored from the
-/// same session resource share a payload range and retain individual media types.
+/// same range of a session resource share a payload and retain individual media types.
 /// Source-resource identity remains in source profile ownership.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct StoredImage {

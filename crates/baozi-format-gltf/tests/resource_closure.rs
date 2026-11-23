@@ -601,6 +601,113 @@ fn long_logical_paths_preserve_selected_resource_declarations() -> TestResult<()
 }
 
 #[test]
+fn glb_images_share_only_equal_ranges_of_the_primary_snapshot() -> TestResult<()> {
+    const SOURCE: &str = "aliases.glb";
+    let large = large_png();
+    let small = triangle_png();
+    let (document, mut buffer) = buffer_view_image_fixture(&large);
+    let mut document: Value = serde_json::from_slice(&document)?;
+    buffer.resize(buffer.len().next_multiple_of(4), 0);
+    let second_offset = buffer.len();
+    buffer.extend_from_slice(&small);
+    document["buffers"] = json!([{ "byteLength": buffer.len() }]);
+    document["bufferViews"].as_array_mut().unwrap().push(json!({
+        "buffer": 0, "byteOffset": second_offset, "byteLength": small.len()
+    }));
+    document["images"] = json!([
+        {"bufferView": 4, "mimeType": "image/png", "name": "Base"},
+        {"bufferView": 4, "mimeType": "image/png", "name": "Alias"},
+        {"bufferView": 5, "mimeType": "image/png", "name": "Other range"}
+    ]);
+    document["textures"] = json!([{"source": 0}, {"source": 1}, {"source": 2}]);
+    document["materials"][0]["emissiveTexture"] = json!({"index": 1});
+    document["materials"][0]["occlusionTexture"] = json!({"index": 2});
+    let document = append_glb_chunk(
+        glb_with_json(&serde_json::to_vec(&document)?),
+        b"BIN\0",
+        &buffer,
+    );
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_canonical_payload_bytes = 160 * 1024;
+    let (report, diagnostics) = import_assets(SOURCE, [(SOURCE, document)], options)?;
+    assert!(diagnostics.is_empty());
+    assert_eq!(report.resources().acquired().len(), 1);
+    let (scene, evidence) = report.into_parts();
+    drop(evidence);
+    let mut images = scene.images();
+    assert_eq!(images.len(), 3);
+    let [base, alias, distinct] = std::array::from_fn(|_| images.next().unwrap());
+    assert!(std::ptr::eq(base.encoded_bytes(), alias.encoded_bytes()));
+    assert_ne!(
+        base.encoded_bytes().as_ptr(),
+        distinct.encoded_bytes().as_ptr()
+    );
+    for (image, (ordinal, name, bytes)) in [base, alias, distinct].into_iter().zip([
+        (0, "Base", large.as_slice()),
+        (1, "Alias", large.as_slice()),
+        (2, "Other range", small.as_slice()),
+    ]) {
+        assert_eq!(image.encoded_bytes(), bytes);
+        assert_eq!(image.media_type(), Some("image/png"));
+        let origin = scene.source_origin(image.metadata_owner())?.unwrap();
+        assert_eq!(origin.resource().index(), 0);
+        assert_eq!(
+            structural_locator(origin.locator()).map(source_coordinates),
+            Some((SourceObjectKind::Image, None, ordinal))
+        );
+        assert!(scene.metadata_entries().any(|entry| {
+            entry.owner() == baozi_import::MetadataOwnerRef::Entity(image.metadata_owner())
+                && entry.key() == "org.baozi.gltf:source-name"
+                && matches!(entry.value(), baozi_import::MetadataValueRef::String(value) if value == name)
+        }));
+    }
+    Ok(())
+}
+
+#[test]
+fn external_image_uri_and_full_buffer_view_share_encoded_bytes() -> TestResult<()> {
+    const SOURCE: &str = "aliases.gltf";
+    let png = large_png();
+    let mut document: Value = serde_json::from_slice(&triangle_gltf())?;
+    document["buffers"].as_array_mut().unwrap().push(json!({
+        "uri": "image.png", "byteLength": png.len()
+    }));
+    document["bufferViews"].as_array_mut().unwrap().push(json!({
+        "buffer": 1, "byteLength": png.len()
+    }));
+    document["images"] = json!([
+        {"bufferView": 4, "mimeType": "image/png"},
+        {"uri": "./image.png"}
+    ]);
+    document["textures"] = json!([{"source": 0}, {"source": 1}]);
+    document["materials"][0]["emissiveTexture"] = json!({"index": 1});
+    let mut options = sidecar_options();
+    options.limits.max_canonical_payload_bytes = 160 * 1024;
+    let (report, diagnostics) = import_assets(
+        SOURCE,
+        [
+            (SOURCE, serde_json::to_vec(&document)?),
+            ("triangle.bin", triangle_bin()),
+            ("image.png", png.clone()),
+        ],
+        options,
+    )?;
+    assert!(diagnostics.is_empty());
+    assert_eq!(report.resources().acquired().len(), 3);
+    let mut images = report.scene().images();
+    assert_eq!(images.len(), 2);
+    let [view, uri] = std::array::from_fn(|_| images.next().unwrap());
+    assert_ne!(view.id(), uri.id());
+    assert_eq!(view.encoded_bytes(), png);
+    assert!(std::ptr::eq(view.encoded_bytes(), uri.encoded_bytes()));
+    assert_eq!(
+        (view.media_type(), uri.media_type()),
+        (Some("image/png"), None)
+    );
+    Ok(())
+}
+
+#[test]
 fn resource_closure_work_budget_fails_before_scope_or_dependency_io() -> TestResult<()> {
     const SOURCE: &str = "models/scene.gltf";
     let document = selected_resource_closure_fixture();

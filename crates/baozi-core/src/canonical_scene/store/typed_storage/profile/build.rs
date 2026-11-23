@@ -5,7 +5,7 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 use crate::canonical_scene::store::production::{ProfileOwner, ResourceIdentityStability};
 use crate::canonical_scene::store::typed_storage::build::{
     BYTE_COPY_CHUNK_BYTES, BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate,
-    backing_bytes, capacity, finish, push,
+    backing_bytes, capacity, finish, push, sort_rows,
 };
 use crate::provenance::SourceObjectLocator;
 
@@ -277,54 +277,4 @@ pub(super) fn finish_text<E>(value: &String, plan: CapacityPlan) -> BuildResult<
         .finish(0, value.capacity())
         .map_err(TypedStorageBuildError::Capacity)?;
     Ok(bytes)
-}
-
-/// In-place heapsort keeps sparse normalization fallible, cancellable and allocation-free.
-/// Only fixed-size origin/metadata descriptors with numeric owner/range keys may use this helper.
-/// Key extraction must not read source text or metadata payloads.
-fn sort_rows<T, K: Ord, C: TypedStorageBuildControl>(
-    rows: &mut [T],
-    key: impl Fn(&T) -> K,
-    control: &mut C,
-) -> BuildResult<(), C::Error> {
-    fn repair_cost(end: usize) -> u16 {
-        // A nonempty usize-sized heap has at most 31/63 edges on 32/64-bit targets.
-        // Charge two numeric comparisons and one descriptor swap per level, plus the
-        // extraction swap: 3 * floor(log2(end)) + 1, at most 190 credits on 64-bit.
-        3 * (usize::BITS - end.leading_zeros() - 1) as u16 + 1
-    }
-
-    fn sift<T, K: Ord>(rows: &mut [T], mut root: usize, end: usize, key: &impl Fn(&T) -> K) {
-        while root < end / 2 {
-            let mut child = root * 2 + 1;
-            if child + 1 < end && key(&rows[child]) < key(&rows[child + 1]) {
-                child += 1;
-            }
-            if key(&rows[root]) >= key(&rows[child]) {
-                break;
-            }
-            rows.swap(root, child);
-            root = child;
-        }
-    }
-
-    let length = rows.len();
-    if length <= 1 {
-        return Ok(());
-    }
-    let max_cost = repair_cost(length);
-    for start in (0..length / 2).rev() {
-        control
-            .run_bounded_unit(max_cost, || sift(rows, start, length, &key))
-            .map_err(TypedStorageBuildError::Control)?;
-    }
-    for end in (1..length).rev() {
-        control
-            .run_bounded_unit(repair_cost(end), || {
-                rows.swap(0, end);
-                sift(rows, 0, end, &key);
-            })
-            .map_err(TypedStorageBuildError::Control)?;
-    }
-    Ok(())
 }
