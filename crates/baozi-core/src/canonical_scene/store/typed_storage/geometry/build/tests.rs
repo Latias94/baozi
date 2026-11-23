@@ -3,9 +3,7 @@ use crate::canonical_scene::store::production::input::geometry::{
     AuthoringRange, GeometryAttributeLocalId, GeometryLogicalMeshAuthoring,
     GeometryMeshInstanceAuthoring,
 };
-use crate::canonical_scene::store::production::{
-    LogicalMeshLocalId, NodeLocalId, ScopedAuthoringControl,
-};
+use crate::canonical_scene::store::production::{LogicalMeshLocalId, NodeLocalId};
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     finish_output, fixture_operation, fixture_operation_with_work,
 };
@@ -140,7 +138,7 @@ fn explicit_references_alias_numeric_payloads_across_unique_attribute_blocks() {
                 input,
                 2,
                 SceneValidationLimits::default(),
-                &mut ScopedAuthoringControl::new(execution),
+                execution,
             )
             .unwrap();
             assert_eq!(construction.semantic_cell_count(), 8 * 66);
@@ -291,7 +289,7 @@ fn completion_prefix_uses_scratch_only_for_explicit_references_and_drops_before_
                 let construction = GeometryConstruction::measure(
                     GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                     SceneValidationLimits::default().with_max_scratch_bytes(scratch_bytes),
-                    &mut ScopedAuthoringControl::new(execution),
+                    execution,
                 )
                 .unwrap();
                 execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
@@ -379,7 +377,7 @@ fn completion_prefix_scratch_denial_precedes_every_numeric_source_callback() {
             let construction = GeometryConstruction::measure(
                 GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                 SceneValidationLimits::default(),
-                &mut ScopedAuthoringControl::new(execution),
+                execution,
             )
             .unwrap();
             execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
@@ -481,7 +479,7 @@ fn cancellation_after_completed_aliases_releases_partial_geometry_and_prefix_sto
             let construction = GeometryConstruction::measure(
                 GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                 SceneValidationLimits::default(),
-                &mut ScopedAuthoringControl::new(execution),
+                execution,
             )
             .unwrap();
             execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
@@ -556,12 +554,9 @@ fn instance_owners_use_checked_direct_node_rows_and_original_error_coordinates()
             GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &instances);
         let mut operation = fixture_operation();
         let result = operation.with_output_execution(|execution| {
-            let construction = GeometryConstruction::measure(
-                input,
-                SceneValidationLimits::default(),
-                &mut ScopedAuthoringControl::new(execution),
-            )
-            .unwrap();
+            let construction =
+                GeometryConstruction::measure(input, SceneValidationLimits::default(), execution)
+                    .unwrap();
             execution
                 .with_output_storage(|storage| construction.retain(storage, authored_node_count, 0))
         });
@@ -627,7 +622,7 @@ fn attribute_source_reference_is_checked_before_reading_numeric_values() {
                 input,
                 1,
                 SceneValidationLimits::default(),
-                &mut ScopedAuthoringControl::new(execution),
+                execution,
             )
             .unwrap();
             execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
@@ -700,12 +695,9 @@ fn fresh_primitive_owners_keep_names_and_descriptors_local() {
     let mut operation = fixture_operation();
     let geometry = operation
         .with_output_execution(|execution| {
-            let construction = GeometryConstruction::measure(
-                input,
-                SceneValidationLimits::default(),
-                &mut ScopedAuthoringControl::new(execution),
-            )
-            .unwrap();
+            let construction =
+                GeometryConstruction::measure(input, SceneValidationLimits::default(), execution)
+                    .unwrap();
             let geometry =
                 execution.with_output_storage(|storage| construction.retain(storage, 0, 0))?;
             Ok::<_, StoreOutputStorageBuildError<GeometryConstructionRejection<Infallible>, _>>(
@@ -1128,7 +1120,7 @@ fn retained_topology_distinguishes_absent_streams_from_present_empty_streams() {
                 let construction = GeometryConstruction::measure(
                     input,
                     SceneValidationLimits::default(),
-                    &mut ScopedAuthoringControl::new(execution),
+                    execution,
                 )
                 .unwrap();
                 execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
@@ -1194,12 +1186,9 @@ fn primitive_order_rejection_releases_the_root_and_previous_primitive_fields() {
         let mut operation = fixture_operation();
 
         let rejected = operation.with_output_execution(|execution| {
-            let construction = GeometryConstruction::measure(
-                input,
-                SceneValidationLimits::default(),
-                &mut ScopedAuthoringControl::new(execution),
-            )
-            .unwrap();
+            let construction =
+                GeometryConstruction::measure(input, SceneValidationLimits::default(), execution)
+                    .unwrap();
             execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
         });
         if indices[2] == 3 {
@@ -1581,7 +1570,7 @@ fn owned_dense_backing_keeps_capacity_bits_and_shared_lengths_after_consumption(
                     let construction = GeometryConstruction::measure(
                         GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                         SceneValidationLimits::default(),
-                        &mut ScopedAuthoringControl::new(execution),
+                        execution,
                     )
                     .unwrap();
                     execution.with_output_storage(|storage| construction.retain(storage, 0, 0))
@@ -1624,7 +1613,7 @@ fn owned_dense_backing_keeps_capacity_bits_and_shared_lengths_after_consumption(
                         GeometryConstruction::measure(
                             GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                             SceneValidationLimits::default(),
-                            &mut ScopedAuthoringControl::new(execution),
+                            execution,
                         ),
                         Err(GeometryAuthoringFailure::Semantic(
                             GeometryAuthoringSemanticError::AttributeBackingConsumed {
@@ -1829,7 +1818,7 @@ fn zero_capacity_owned_fields_need_no_fabricated_reservation() {
                 let construction = GeometryConstruction::measure(
                     GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
                     SceneValidationLimits::default(),
-                    &mut ScopedAuthoringControl::new(execution),
+                    execution,
                 )
                 .unwrap();
                 execution.with_output_storage(|storage| construction.retain(storage, 0, 0))

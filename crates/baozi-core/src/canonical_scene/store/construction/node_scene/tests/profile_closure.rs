@@ -156,7 +156,7 @@ fn retain(
                 input,
                 ProfileOwnerCatalog::new(&geometry, counts(authored_node_count)),
                 limits,
-                &mut ScopedAuthoringControl::new(execution),
+                execution,
             ) {
                 Ok(construction) => construction,
                 Err(error) => return Ok(Err(Rejection::ProfileAuthoring(error))),

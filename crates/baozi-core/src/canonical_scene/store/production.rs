@@ -41,7 +41,7 @@ pub(super) use super::typed_storage::spatial::{
 pub(super) use crate::animation::{
     AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain,
 };
-pub(super) use control::{CanonicalAuthoringControl, ScopedAuthoringControl};
+pub(super) use control::CanonicalAuthoringControl;
 #[cfg(test)]
 pub(super) use input::NodeAuthoringBatch;
 pub(super) use input::ProfileAuthoringBatch;

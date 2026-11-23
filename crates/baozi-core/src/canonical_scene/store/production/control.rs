@@ -30,35 +30,8 @@ pub(in crate::canonical_scene::store) trait CanonicalAuthoringControl {
     }
 }
 
-/// Action-scoped adapter over the operation's numeric output execution.
-///
-/// Actions and explicit checkpoints use the operation's same weighted debt. No per-domain work
-/// counter schedules another cadence. The execution borrow stays inside the authoring callback.
-pub(in crate::canonical_scene::store) struct ScopedAuthoringControl<'borrow, 'op, O, PP, U, D>
-where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + Debug + Send + Sync + 'static,
-{
-    execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, D>,
-}
-
-impl<'borrow, 'op, O, PP, U, D> ScopedAuthoringControl<'borrow, 'op, O, PP, U, D>
-where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + Debug + Send + Sync + 'static,
-{
-    pub(in crate::canonical_scene::store) const fn new(
-        execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, D>,
-    ) -> Self {
-        Self { execution }
-    }
-}
-
-impl<O, PP, U, D> CanonicalAuthoringControl for ScopedAuthoringControl<'_, '_, O, PP, U, D>
+// Authoring checks share the original output execution's admission and control debt.
+impl<O, PP, U, D> CanonicalAuthoringControl for StoreOutputExecution<'_, O, PP, U, D>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -68,18 +41,14 @@ where
     type Error = StoreRuntimeError<D>;
 
     fn poll(&mut self) -> Result<(), Self::Error> {
-        self.execution.checkpoint().map_err(StoreRuntimeError::from)
+        self.checkpoint().map_err(StoreRuntimeError::from)
     }
 
     fn run_unit<R>(&mut self, action: impl FnMut() -> R) -> Result<R, Self::Error> {
-        self.execution
-            .run_unit(action)
-            .map_err(StoreRuntimeError::from)
+        StoreOutputExecution::run_unit(self, action).map_err(StoreRuntimeError::from)
     }
 
     fn run_copy_unit<R: Copy>(&mut self, action: impl Fn() -> R + Copy) -> Result<R, Self::Error> {
-        self.execution
-            .run_copy(1, action)
-            .map_err(StoreRuntimeError::from)
+        self.run_copy(1, action).map_err(StoreRuntimeError::from)
     }
 }

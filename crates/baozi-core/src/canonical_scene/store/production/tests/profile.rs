@@ -96,7 +96,7 @@ fn completed_profile_semantic_error_precedes_unobserved_cancellation() {
     use crate::canonical_scene::store::construction::node_scene::{
         NodeSceneConstructionRejection, SceneConstructionRejection,
     };
-    use crate::canonical_scene::store::production::control::ScopedAuthoringControl;
+
     use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
         Dimension, fixture_operation_with_control,
     };
@@ -130,7 +130,7 @@ fn completed_profile_semantic_error_precedes_unobserved_cancellation() {
                     input,
                     owners,
                     SceneValidationLimits::default().with_max_metadata_string_bytes(1),
-                    &mut ScopedAuthoringControl::new(execution),
+                    execution,
                 );
                 assert!(matches!(
                     &result,

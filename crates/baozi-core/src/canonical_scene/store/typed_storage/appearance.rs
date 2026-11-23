@@ -41,8 +41,9 @@ pub(in crate::canonical_scene::store) struct StoredTextureIndex(
     pub(in crate::canonical_scene::store) u32,
 );
 
-/// Session-resource and directly encoded inputs both retain their exact resolved
-/// encoded bytes. Source-resource identity remains in source profile ownership.
+/// Each image row references its exact encoded bytes. Rows authored from the
+/// same session resource share a payload range and retain individual media types.
+/// Source-resource identity remains in source profile ownership.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct StoredImage {
     pub(in crate::canonical_scene::store) payload: TableRange<u8>,
@@ -107,8 +108,9 @@ impl StoredMaterial {
 
 /// Exactly five row tables and two pools, without nested allocations.
 ///
-/// Row order is source order. image_bytes concatenates every resolved image payload
-/// in image-row order. Text stores media types first, then each material's name
+/// Row order is source order. The image pool stores each directly encoded payload
+/// and the first occurrence of each session resource in image-row order.
+/// Text stores media types first, then each material's name
 /// and the source keys of its bindings in their authored order.
 /// Text is not interned or deduplicated. Option<TextRange> preserves absence and an
 /// explicitly authored empty name; media types and source keys retain their own

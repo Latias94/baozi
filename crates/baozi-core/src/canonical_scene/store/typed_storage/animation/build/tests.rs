@@ -9,7 +9,6 @@ use crate::canonical_scene::store::production::{
     GeometryTopologyAuthoring, LogicalMeshLocalId, LogicalMorphAuthoring,
     MeshInstanceDeformationAuthoring, MorphTargetDefinitionAuthoring, MorphTargetIdentity,
     NodeLocalId, PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring,
-    ScopedAuthoringControl,
 };
 use crate::canonical_scene::store::typed_storage::deformation::EMPTY_DEFORMATION_READ;
 use crate::canonical_scene::store::typed_storage::deformation::construction::DeformationConstruction;
@@ -92,12 +91,7 @@ fn retain_geometry(
     let mut operation = fixture_operation();
     let geometry = operation
         .with_output_execution(|execution| {
-            let construction = GeometryConstruction::measure(
-                input,
-                limits,
-                &mut ScopedAuthoringControl::new(execution),
-            )
-            .unwrap();
+            let construction = GeometryConstruction::measure(input, limits, execution).unwrap();
             execution
                 .with_output_storage(|storage| construction.retain(storage, authored_node_count, 0))
         })

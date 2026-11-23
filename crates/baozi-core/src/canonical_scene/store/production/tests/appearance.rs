@@ -19,7 +19,9 @@ use crate::appearance::{
     ThicknessFactors, TransmissionFactors,
 };
 use crate::canonical_scene::store::construction::node_scene::SceneConstructionRejection;
-use crate::canonical_scene::store::construction::node_scene::appearance::retain_appearance;
+use crate::canonical_scene::store::construction::node_scene::appearance::{
+    measure_appearance, retain_appearance,
+};
 use crate::canonical_scene::store::construction::{
     SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit, TestDimension,
 };
@@ -760,17 +762,59 @@ fn last_original_resource_and_reused_snapshot_keep_each_image_media_and_row() {
         ),
         ObservedResourceAuthoring::session_opaque(&last_identity, SessionOpaqueReason::CallerLabel)
             .with_snapshot_bytes(&last),
+        ObservedResourceAuthoring::session_opaque(
+            &first_identity,
+            SessionOpaqueReason::CallerLabel,
+        )
+        .with_snapshot_bytes(&last),
     ];
     let images = [
-        ImageAuthoring::session_resource(ResourceIdentityLocalId::new(2), Presence::Present(&png)),
+        ImageAuthoring::session_resource(ResourceIdentityLocalId::new(3), Presence::Present(&png)),
         ImageAuthoring::session_resource(ResourceIdentityLocalId::new(0), Presence::Absent),
-        ImageAuthoring::session_resource(ResourceIdentityLocalId::new(2), Presence::Present(&jpeg)),
+        ImageAuthoring::session_resource(ResourceIdentityLocalId::new(3), Presence::Present(&jpeg)),
+        ImageAuthoring::session_resource(ResourceIdentityLocalId::new(2), Presence::Absent),
+        ImageAuthoring::encoded(&last, Presence::Absent),
+        ImageAuthoring::encoded(&last, Presence::Absent),
     ];
-    let (rows, payloads) = write(
-        AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]),
+    let input = AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]);
+    let construction = AppearanceConstruction::measure(
+        input,
         &resources,
+        SceneValidationLimits::default().with_max_scratch_bytes(0),
+        &mut TestControl::default(),
+    )
+    .unwrap();
+    assert_eq!(construction.semantic_cell_count(), 11 + 9 + 10);
+    let plan = construction.storage_plan();
+    assert_eq!(plan.payload_counts(), [9, 19]);
+    let mut writer = WriteControl::default();
+    let (AppearanceStorage { rows, payloads }, _) = construction
+        .build(&plan.capacities().unwrap(), &mut writer)
+        .unwrap();
+    assert_eq!(writer.completed, 6 + 9 + 19);
+    assert_eq!(payloads.image_bytes, [20, 30, 10, 20, 30, 20, 30, 20, 30]);
+    assert_eq!(
+        rows.images
+            .iter()
+            .map(|row| (row.payload.start(), row.payload.len()))
+            .collect::<Vec<_>>(),
+        [(0, 2), (2, 1), (0, 2), (3, 2), (5, 2), (7, 2)]
     );
-    assert_eq!(payloads.image_bytes, [20, 30, 10, 20, 30]);
+    assert!(matches!(
+        AppearanceConstruction::measure(
+            input,
+            &resources,
+            SceneValidationLimits::default().with_max_payload_cells(29),
+            &mut TestControl::default(),
+        ),
+        Err(AppearanceAuthoringFailure::Semantic(
+            AppearanceAuthoringSemanticError::LimitExceeded {
+                limit: AppearanceAuthoringLimit::SemanticCells,
+                actual: 30,
+                maximum: 29,
+            }
+        ))
+    ));
     assert_eq!(
         rows.images[0].media_type.unwrap().get(&payloads.text),
         Some("image/png")
@@ -780,6 +824,123 @@ fn last_original_resource_and_reused_snapshot_keep_each_image_media_and_row() {
         rows.images[2].media_type.unwrap().get(&payloads.text),
         Some("image/jpeg")
     );
+}
+
+#[test]
+fn dense_resource_image_index_uses_scoped_scratch_with_typed_admission() {
+    use std::mem::size_of;
+
+    let identity = ResourceIdentity::new("fixtures/dense-index.png").unwrap();
+    let snapshots = [[0_u8], [1], [2], [3], [4], [5]];
+    let resources = snapshots.each_ref().map(|bytes| {
+        ObservedResourceAuthoring::session_opaque(&identity, SessionOpaqueReason::CallerLabel)
+            .with_snapshot_bytes(bytes)
+    });
+    let images = [4, 0, 4, 2, 1, 3, 0, 3, 5, 2, 5].map(|resource| {
+        ImageAuthoring::session_resource(ResourceIdentityLocalId::new(resource), Presence::Absent)
+    });
+    let input = AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]);
+    let scratch_bytes = (resources.len() * size_of::<u32>()) as u64;
+    let retained_bytes = (images.len() * size_of::<StoredImage>() + 6) as u64;
+    for (work, scratch, scene_scratch) in [
+        (u64::MAX, scratch_bytes, scratch_bytes),
+        (u64::MAX, scratch_bytes - 1, scratch_bytes),
+        (u64::MAX, scratch_bytes, scratch_bytes - 1),
+        (7, scratch_bytes, scratch_bytes),
+    ] {
+        let mut operation = retained_operation(
+            OperationControl::default(),
+            [work, scratch, retained_bytes, 0],
+        );
+        let result = operation.with_output_execution(|execution| {
+            execution.with_output_storage(|storage| {
+                let construction = measure_appearance(
+                    storage.execution(),
+                    input,
+                    &resources,
+                    SceneValidationLimits::default().with_max_scratch_bytes(scene_scratch),
+                )?;
+                retain_appearance(storage, construction)
+            })
+        });
+        let requested = match result {
+            Ok(storage) => {
+                assert_eq!(
+                    (work, scratch, scene_scratch),
+                    (u64::MAX, scratch_bytes, scratch_bytes),
+                );
+                let appearance = storage.as_ref();
+                assert_eq!(appearance.payloads.image_bytes, [4, 0, 2, 1, 3, 5]);
+                assert_eq!(
+                    appearance
+                        .rows
+                        .images
+                        .iter()
+                        .map(|row| row.payload.start())
+                        .collect::<Vec<_>>(),
+                    [0, 1, 0, 2, 3, 4, 1, 4, 5, 2, 5],
+                );
+                assert_eq!(
+                    retained_state(&mut operation, RetainedDimension::Scratch),
+                    (0, 0, 0),
+                );
+                assert_eq!(
+                    retained_state(&mut operation, RetainedDimension::Retained),
+                    (0, 0, retained_bytes),
+                );
+                drop(storage);
+                None
+            }
+            Err(error) => {
+                if scene_scratch < scratch_bytes {
+                    assert_eq!(
+                        error.scene_validation_error(),
+                        Some(crate::SceneValidationError::LimitExceeded {
+                            domain: crate::SceneValidationDomain::Scene,
+                            limit: crate::SceneValidationLimit::ScratchBytes,
+                            actual: scratch_bytes,
+                            maximum: scene_scratch,
+                        }),
+                    );
+                } else {
+                    let (dimension, class, value, limit) = if scratch < scratch_bytes {
+                        (
+                            RetainedDimension::Scratch,
+                            CounterClass::Live,
+                            scratch_bytes,
+                            scratch,
+                        )
+                    } else {
+                        assert_eq!(work, 7);
+                        (RetainedDimension::Work, CounterClass::Attempted, 8, work)
+                    };
+                    assert_eq!(
+                        error.runtime_error(),
+                        Some(&StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+                            dimension,
+                            class,
+                            value,
+                            limit,
+                        })),
+                    );
+                }
+                Some(error.stable_code())
+            }
+        };
+        let finished = operation
+            .finish_without_output(
+                requested,
+                FinalProgress::new(
+                    SceneConstructionPhase::Publication,
+                    SceneConstructionUnit::Scene,
+                    1,
+                ),
+            )
+            .expect("the temporary index and pending appearance must release all backing");
+        if work == 7 {
+            assert_eq!(finished.resources.consumed_work(), 7);
+        }
+    }
 }
 
 #[test]

@@ -14,10 +14,9 @@ use crate::canonical_scene::store::production::input::{
     spatial::SpatialAuthoringBatch,
 };
 use crate::canonical_scene::store::production::{
-    AnimationAuthoringFailure, AppearanceConstruction, DeformationConstruction,
-    ProfileOwnerCatalog, ProfileOwnerCounts, ScopedAuthoringControl, SpatialAuthoringFailure,
-    SpatialConstruction, animation_metrics, appearance_metrics, deformation_metrics,
-    remaining_limits_after, spatial_metrics,
+    AnimationAuthoringFailure, DeformationConstruction, ProfileOwnerCatalog, ProfileOwnerCounts,
+    SpatialAuthoringFailure, SpatialConstruction, animation_metrics, appearance_metrics,
+    deformation_metrics, remaining_limits_after, spatial_metrics,
 };
 use crate::canonical_scene::store::typed_storage::animation::build::{
     AnimationConstruction, AnimationStorageBuildError,
@@ -28,7 +27,7 @@ use crate::canonical_scene::store::typed_storage::profile::construction::Profile
 use crate::canonical_scene::store::typed_storage::spatial::SpatialStorage;
 use crate::canonical_scene::store::typed_storage::{GeometryStorage, NodeStorage, SceneTables};
 
-use super::super::appearance::retain_appearance;
+use super::super::appearance::{measure_appearance, retain_appearance};
 use super::super::deformation::retain_deformation;
 use super::super::node_spatial::{retain_nodes, retain_spatial};
 use super::super::profile::retain_profile;
@@ -131,12 +130,8 @@ impl<'input> SceneHead<'input> {
         U: ProgressUnit,
         D: Copy + fmt::Debug + Send + Sync + 'static,
     {
-        let spatial = SpatialConstruction::measure(
-            input.spatial,
-            limits,
-            &mut ScopedAuthoringControl::new(execution.execution()),
-        )
-        .map_err(NodeSceneConstructionRejection::SpatialAuthoring)?;
+        let spatial = SpatialConstruction::measure(input.spatial, limits, execution.execution())
+            .map_err(NodeSceneConstructionRejection::SpatialAuthoring)?;
         let spatial_facts = spatial_metrics(&spatial);
         let remaining = remaining_limits_after(spatial_facts, limits)
             .map_err(NodeSceneConstructionRejection::Aggregate)?;
@@ -153,13 +148,12 @@ impl<'input> SceneHead<'input> {
         let (nodes, node_facts) = retain_nodes(execution, input.nodes, &spatial, remaining)?;
         let remaining = remaining_limits_after(node_facts, remaining)
             .map_err(NodeSceneConstructionRejection::Aggregate)?;
-        let appearance = AppearanceConstruction::measure(
+        let appearance = measure_appearance(
+            execution.execution(),
             input.appearance,
             input.profile.resources(),
             remaining,
-            &mut ScopedAuthoringControl::new(execution.execution()),
-        )
-        .map_err(NodeSceneConstructionRejection::AppearanceAuthoring)?;
+        )?;
         let appearance_facts = appearance_metrics(&appearance);
         let remaining = remaining_limits_after(appearance_facts, remaining)
             .map_err(NodeSceneConstructionRejection::Aggregate)?;
@@ -219,7 +213,7 @@ where
             &geometry,
             nodes.authored_node_count(),
             remaining,
-            &mut ScopedAuthoringControl::new(execution.execution()),
+            execution.execution(),
         )
         .map_err(NodeSceneConstructionRejection::DeformationAuthoring)?;
         let remaining = remaining_limits_after(deformation_metrics(&construction), remaining)
@@ -236,12 +230,9 @@ where
     let (animation, remaining) = if input.animations.is_empty() {
         (None, remaining)
     } else {
-        let construction = AnimationConstruction::measure(
-            input.animations,
-            remaining,
-            &mut ScopedAuthoringControl::new(execution.execution()),
-        )
-        .map_err(NodeSceneConstructionRejection::AnimationAuthoring)?;
+        let construction =
+            AnimationConstruction::measure(input.animations, remaining, execution.execution())
+                .map_err(NodeSceneConstructionRejection::AnimationAuthoring)?;
         let remaining = remaining_limits_after(animation_metrics(&construction), remaining)
             .map_err(NodeSceneConstructionRejection::Aggregate)?;
         let animation = execution
@@ -302,7 +293,7 @@ where
         input.profile,
         ProfileOwnerCatalog::new(&geometry, owners),
         remaining,
-        &mut ScopedAuthoringControl::new(execution.execution()),
+        execution.execution(),
     )
     .map_err(NodeSceneConstructionRejection::ProfileAuthoring)?;
     let profile = retain_profile(execution, profile)?;

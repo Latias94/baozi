@@ -161,10 +161,13 @@ impl AppearanceConstruction<'_> {
             image_bytes: allocate(image_capacity)?,
             text: allocate(text_capacity)?,
         };
-        for image in 0..self.input.images().len() {
-            let (bytes, media) =
-                write_row(&mut rows.images, capacities[IMAGES], &mut control, || {
-                    let (bytes, media) = self.resolve_image(image)?;
+        for (image, &authored) in self.input.images().iter().enumerate() {
+            let (bytes, media) = write_row(
+                &mut rows.images,
+                capacities[IMAGES],
+                &mut control,
+                |written| {
+                    let (bytes, media) = self.resolve_image(image, authored)?;
                     if bytes.is_empty() {
                         return Err(AppearanceAuthoringSemanticError::EmptyEncodedPayload {
                             image,
@@ -172,7 +175,23 @@ impl AppearanceConstruction<'_> {
                         .into());
                     }
                     validate_encoded_payload_limit(image, bytes.len())?;
-                    let payload = TableRange::new(payloads.image_bytes.len(), bytes.len());
+                    let first = match authored.resource() {
+                        Some(resource) => self
+                            .first_resource_image(resource)
+                            .ok_or(TypedStorageBuildError::Invariant)?,
+                        None => image,
+                    };
+                    let (payload, bytes) = if first == image {
+                        (
+                            TableRange::new(payloads.image_bytes.len(), bytes.len()),
+                            Some(bytes),
+                        )
+                    } else {
+                        let first = written
+                            .get(first)
+                            .ok_or(TypedStorageBuildError::Invariant)?;
+                        (first.payload, None)
+                    };
                     let media = match media {
                         Presence::Absent => Presence::Absent,
                         Presence::Present(media) => Presence::Present(media.as_str()),
@@ -185,13 +204,16 @@ impl AppearanceConstruction<'_> {
                         },
                         (bytes, media),
                     ))
-                })?;
-            append_bytes(
-                &mut payloads.image_bytes,
-                image_capacity,
-                bytes,
-                &mut control,
+                },
             )?;
+            if let Some(bytes) = bytes {
+                append_bytes(
+                    &mut payloads.image_bytes,
+                    image_capacity,
+                    bytes,
+                    &mut control,
+                )?;
+            }
             append_name(&mut payloads.text, text_capacity, media, &mut control)?;
         }
         for sampler in self.input.samplers() {
@@ -214,7 +236,7 @@ impl AppearanceConstruction<'_> {
                 &mut rows.textures,
                 capacities[TEXTURES],
                 &mut control,
-                || {
+                |_| {
                     let image = authored.image().index();
                     let sampler = authored.sampler().index();
                     if image >= image_count {
@@ -252,7 +274,7 @@ impl AppearanceConstruction<'_> {
                 &mut rows.materials,
                 capacities[MATERIALS],
                 &mut control,
-                || {
+                |_| {
                     let name = authored.name();
                     let range = authored.bindings();
                     let expected = u32::try_from(first_binding)
@@ -298,7 +320,7 @@ impl AppearanceConstruction<'_> {
                     &mut rows.bindings,
                     capacities[BINDINGS],
                     &mut control,
-                    || {
+                    |_| {
                         let texture = authored.texture().index();
                         if texture >= texture_count {
                             return Err(
@@ -371,20 +393,20 @@ pub(in crate::canonical_scene::store) fn validate_encoded_payload_limit(
     }
 }
 
-// Borrowed bytes returned by a row are copied at the same pool tail after the
-// row action. Copy chunks have their own work admission and cancellation.
+// New bytes returned by a row are copied at the pool tail before the next row.
+// Copy chunks have their own work admission and cancellation.
 fn write_row<T, R, C: TypedStorageBuildControl>(
     rows: &mut Vec<T>,
     capacity: CapacityPlan,
     control: &mut C,
-    row: impl FnOnce() -> AppearanceBuildResult<(T, R), C::Error>,
+    row: impl FnOnce(&[T]) -> AppearanceBuildResult<(T, R), C::Error>,
 ) -> AppearanceBuildResult<R, C::Error> {
     if rows.len() >= capacity.desired_capacity() || rows.len() == rows.capacity() {
         return Err(TypedStorageBuildError::Invariant.into());
     }
     control
         .run_unit(|| {
-            let (row, source) = row()?;
+            let (row, source) = row(rows)?;
             rows.push(row);
             Ok(source)
         })

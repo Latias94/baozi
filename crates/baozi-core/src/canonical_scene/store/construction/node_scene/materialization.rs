@@ -7,8 +7,8 @@ use baozi_operation::__retained_store_integration::authority::{
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
 use crate::canonical_scene::store::production::{
-    GeometryAuthoringFailure, SceneAuthoringBatch, ScopedAuthoringControl, geometry_metrics,
-    remaining_limits_after, validate_scene_input_envelope,
+    GeometryAuthoringFailure, SceneAuthoringBatch, geometry_metrics, remaining_limits_after,
+    validate_scene_input_envelope,
 };
 use crate::canonical_scene::store::typed_storage::geometry::build::{
     GeometryConstruction, GeometryConstructionRejection,
@@ -325,7 +325,7 @@ impl<'common, 'geometry, 'source, E: Copy> SceneConstruction<'common, 'geometry,
                 geometry_input,
                 source_count,
                 head.remaining,
-                &mut ScopedAuthoringControl::new(storage.execution()),
+                storage.execution(),
             )
             .map_err(NodeSceneConstructionRejection::GeometryAuthoring)?;
             let geometry_facts = geometry_metrics(&geometry);

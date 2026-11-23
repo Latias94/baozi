@@ -10,8 +10,7 @@ use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeE
 use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::input::NodeAuthoringBatch;
 use crate::canonical_scene::store::production::{
-    NodeAuthoringFailure, SceneDomainMetrics, ScopedAuthoringControl, SpatialAuthoringFailure,
-    node_metrics,
+    NodeAuthoringFailure, SceneDomainMetrics, SpatialAuthoringFailure, node_metrics,
 };
 use crate::canonical_scene::store::typed_storage::NodeStorage;
 use crate::canonical_scene::store::typed_storage::node::NodeAuthoringSemanticError;
@@ -72,12 +71,8 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    let construction = measure_nodes(
-        input,
-        limits,
-        &mut ScopedAuthoringControl::new(storage.execution()),
-    )
-    .map_err(NodeSceneConstructionRejection::NodeAuthoring)?;
+    let construction = measure_nodes(input, limits, storage.execution())
+        .map_err(NodeSceneConstructionRejection::NodeAuthoring)?;
     let shape = construction.storage_shape();
     let nodes = storage
         .build_inline(

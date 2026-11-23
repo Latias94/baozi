@@ -57,6 +57,18 @@ fn data_uri_image_fixture() -> Vec<u8> {
         .into_bytes()
 }
 
+fn large_png() -> Vec<u8> {
+    let mut image = triangle_png();
+    // Insert a PNG tEXt chunk before IEND. Its CRC covers the type, keyword and payload below.
+    let end = image.split_off(image.len() - 12);
+    image.extend_from_slice(&(128_u32 * 1024 + 8).to_be_bytes());
+    image.extend_from_slice(b"tEXtComment\0");
+    image.resize(image.len() + 128 * 1024, b'x');
+    image.extend_from_slice(&0x4330_acd5_u32.to_be_bytes());
+    image.extend_from_slice(&end);
+    image
+}
+
 fn buffer_view_image_fixture(image: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut buffer = triangle_bin();
     let image_offset = buffer.len();
@@ -459,7 +471,7 @@ fn long_logical_paths_preserve_selected_resource_declarations() -> TestResult<()
     document["materials"][0]["emissiveTexture"] = json!({"index": 1});
     let document = serde_json::to_vec(&document)?;
     let buffer = triangle_bin();
-    let png = triangle_png();
+    let png = large_png();
 
     let directory_at_limit = format!(
         "{}/{}/{}",
@@ -482,6 +494,8 @@ fn long_logical_paths_preserve_selected_resource_declarations() -> TestResult<()
         ];
         let mut options = sidecar_options();
         options.limits.max_string_bytes = 1_024;
+        // The provider owns the snapshot. This fits one canonical copy and both image rows.
+        options.limits.max_live_bytes = 200 * 1024;
         if path_bytes > 512 {
             // The Scene keeps three short generated identities. Each acquired path
             // stays in the separate resource observations without a second string charge.
@@ -493,18 +507,21 @@ fn long_logical_paths_preserve_selected_resource_declarations() -> TestResult<()
             options,
         )?;
         assert!(diagnostics.is_empty());
-        let acquired = report.resources().acquired();
-        assert_eq!(acquired.len(), assets.len());
-        for (path, bytes) in assets {
-            assert_eq!(path.len(), path_bytes);
-            let resource = acquired
-                .clone()
-                .find(|row| row.identity().value().as_str() == path)
-                .expect("selected input path must be acquired");
-            assert_eq!(resource.byte_length(), bytes.len() as u64);
+        {
+            let acquired = report.resources().acquired();
+            assert_eq!(acquired.len(), assets.len());
+            for (path, bytes) in assets {
+                assert_eq!(path.len(), path_bytes);
+                let resource = acquired
+                    .clone()
+                    .find(|row| row.identity().value().as_str() == path)
+                    .expect("selected input path must be acquired");
+                assert_eq!(resource.byte_length(), bytes.len() as u64);
+            }
         }
 
-        let scene = report.scene();
+        let (scene, evidence) = report.into_parts();
+        drop(evidence);
         assert_eq!(scene.profile_resource_count(), 3);
         let mut sources = scene.source_identities();
         let [
@@ -563,6 +580,10 @@ fn long_logical_paths_preserve_selected_resource_declarations() -> TestResult<()
             }
         }
         assert_eq!(scene.images().len(), 2);
+        let mut images = scene.images();
+        let (first, second) = (images.next().unwrap(), images.next().unwrap());
+        assert_ne!(first.id(), second.id());
+        assert!(std::ptr::eq(first.encoded_bytes(), second.encoded_bytes()));
         for (image, (source_index, media_type)) in
             scene.images().zip([(0, Some("image/png")), (2, None)])
         {
@@ -774,14 +795,7 @@ fn selected_buffer_view_image_is_materialized_from_selected_buffer() -> TestResu
 
 #[test]
 fn buffer_view_image_fits_with_source_and_final_payload_live() -> TestResult<()> {
-    let mut image = triangle_png();
-    // Insert a PNG tEXt chunk before IEND. Its CRC covers the type, keyword and payload below.
-    let end = image.split_off(image.len() - 12);
-    image.extend_from_slice(&(128_u32 * 1024 + 8).to_be_bytes());
-    image.extend_from_slice(b"tEXtComment\0");
-    image.resize(image.len() + 128 * 1024, b'x');
-    image.extend_from_slice(&0x4330_acd5_u32.to_be_bytes());
-    image.extend_from_slice(&end);
+    let image = large_png();
     let (document, buffer) = buffer_view_image_fixture(&image);
     let mut document: Value = serde_json::from_slice(&document)?;
     document["buffers"][0]

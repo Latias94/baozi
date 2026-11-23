@@ -1,19 +1,90 @@
 //! Builds both appearance fields inside one source-bound pending output.
 
+use std::cell::Cell;
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    StoreOutputStorage, StoreOutputStorageBuildError,
+    StoreOutputExecution, StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
+use crate::SceneValidationLimits;
+use crate::canonical_scene::store::production::input::{
+    appearance::AppearanceAuthoringBatch, source::ObservedResourceAuthoring,
+};
+use crate::canonical_scene::store::production::{
+    AppearanceConstruction, SceneAuthoringAggregateError, SceneAuthoringAggregateLimit,
+};
 use crate::canonical_scene::store::typed_storage::appearance::build::AppearanceStorageBuildError;
-use crate::canonical_scene::store::typed_storage::appearance::construction::AppearanceConstruction;
+use crate::canonical_scene::store::typed_storage::appearance::construction::UNSEEN_RESOURCE_IMAGE;
 use crate::canonical_scene::store::typed_storage::appearance::{
     AppearanceAuthoringFailure, AppearanceAuthoringSemanticError, AppearanceStorage,
 };
+use crate::canonical_scene::store::typed_storage::build::{allocate, capacity};
 
 use super::{NodeSceneConstructionRejection, SceneConstructionRejection};
+
+pub(in crate::canonical_scene::store) fn measure_appearance<'input, O, PP, U, D>(
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    input: AppearanceAuthoringBatch<'input>,
+    resources: &'input [ObservedResourceAuthoring<'input>],
+    limits: SceneValidationLimits,
+) -> Result<AppearanceConstruction<'input>, SceneConstructionRejection<D>>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    AppearanceConstruction::measure_with_scratch(
+        input,
+        resources,
+        limits,
+        execution,
+        |execution, count| {
+            let plan = capacity::<Cell<u32>>(count as u64).map_err(StoreRuntimeError::Plan)?;
+            let actual = plan.envelope_delta_bytes();
+            let maximum = limits.max_scratch_bytes();
+            if actual > maximum {
+                return Err(NodeSceneConstructionRejection::Aggregate(
+                    SceneAuthoringAggregateError::LimitExceeded {
+                        limit: SceneAuthoringAggregateLimit::ScratchBytes,
+                        actual,
+                        maximum,
+                    },
+                )
+                .into());
+            }
+            let reservation = execution.reserve(actual).map_err(StoreRuntimeError::from)?;
+            // The exact plan requires the observed capacity to match the reservation.
+            let mut rows = allocate(plan).map_err(StoreRuntimeError::<D>::from)?;
+            for _ in 0..count {
+                execution
+                    .run_unit(|| rows.push(Cell::new(UNSEEN_RESOURCE_IMAGE)))
+                    .map_err(StoreRuntimeError::from)?;
+            }
+            Ok(reservation.bind_storage(rows))
+        },
+    )
+}
+
+impl<D> From<AppearanceAuthoringFailure<StoreRuntimeError<D>>> for SceneConstructionRejection<D>
+where
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    fn from(error: AppearanceAuthoringFailure<StoreRuntimeError<D>>) -> Self {
+        NodeSceneConstructionRejection::AppearanceAuthoring(error).into()
+    }
+}
+
+impl<D> From<AppearanceAuthoringSemanticError> for SceneConstructionRejection<D>
+where
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    fn from(error: AppearanceAuthoringSemanticError) -> Self {
+        AppearanceAuthoringFailure::Semantic(error).into()
+    }
+}
 
 pub(in crate::canonical_scene::store) fn retain_appearance<O, PP, U, D>(
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,

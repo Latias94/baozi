@@ -14,7 +14,7 @@ use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneConstructionRejection, SceneConstructionRejection,
 };
 use crate::canonical_scene::store::construction::{SceneConstructionPhase, SceneConstructionUnit};
-use crate::canonical_scene::store::production::control::ScopedAuthoringControl;
+
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AnimationClipAuthoring, AppearanceAuthoringBatch, AuthoringRange,
     ImageAuthoring, NodeAuthoringBatch, NodeLocalId, Presence,
@@ -122,13 +122,12 @@ fn descriptor_cancellation_uses_the_original_operation_prefix_without_scratch() 
                         |execution| {
                             // The entry poll succeeds. Request before the selected due poll.
                             signal.arm_after_polls(interval);
-                            let mut control = ScopedAuthoringControl::new(execution);
                             let result = if appearance {
                                 AppearanceConstruction::measure(
                                     AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]),
                                     &[],
                                     SceneValidationLimits::default(),
-                                    &mut control,
+                                    execution,
                                 )
                                 .map(drop)
                                 .map_err(NodeSceneConstructionRejection::AppearanceAuthoring)
@@ -136,7 +135,7 @@ fn descriptor_cancellation_uses_the_original_operation_prefix_without_scratch() 
                                 AnimationConstruction::measure(
                                     AnimationAuthoringBatch::new(&clips, &[], &[], &[]),
                                     SceneValidationLimits::default(),
-                                    &mut control,
+                                    execution,
                                 )
                                 .map(drop)
                                 .map_err(NodeSceneConstructionRejection::AnimationAuthoring)
