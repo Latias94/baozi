@@ -152,6 +152,12 @@ fn mask_reuses_coverage_equivalent_first_corners() {
             [0.0, 0.75],
         ),
         (
+            0.75,
+            TextureChannelSwizzle::RGBA,
+            [f64::from(0.75_f32.next_down()), 0.25, 0.5, 0.0],
+            [0.0; 2],
+        ),
+        (
             0.0,
             TextureChannelSwizzle::RGBA,
             [0.5, 1.0, 0.75, 0.0],

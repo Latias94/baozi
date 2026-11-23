@@ -293,7 +293,7 @@ impl MaskVertices {
                 alpha: [u32::MAX; 2],
             });
         }
-        let cutoff = material.has_unit_texture_alpha().then_some(cutoff);
+        let unit_texture_alpha = material.has_unit_texture_alpha();
         let max_runs = (source.indices.len() / 3) as u64;
         for (triangle, corners) in source.indices.chunks_exact(3).enumerate() {
             planning.charge(3)?;
@@ -304,11 +304,18 @@ impl MaskVertices {
             let [a, b, c] = [corners[0], corners[1], corners[2]].map(alpha);
             let min = a.min(b).min(c);
             let max = a.max(b).max(c);
-            let bounds = match cutoff {
+            let bounds = if unit_texture_alpha {
                 // Any vertex alpha gives the same untextured coverage on this triangle.
-                Some(cutoff) if min >= cutoff || max < cutoff => [a.to_bits(); 2],
-                Some(_) => UNIT_ALPHA_BITS,
-                None => [min.to_bits(), max.to_bits()],
+                if min >= cutoff || max < cutoff {
+                    [a.to_bits(); 2]
+                } else {
+                    UNIT_ALPHA_BITS
+                }
+            } else if max < cutoff {
+                // The clamped alpha stays below the positive cutoff even with a white texel.
+                [0.0_f32.to_bits(); 2]
+            } else {
+                [min.to_bits(), max.to_bits()]
             };
             let vertex = corners[0];
             let entry = &mut layout.vertices[vertex as usize];
