@@ -331,6 +331,7 @@ impl SharedContributions {
         }
         kernel::finish_smooth_buckets(
             self.order.values(),
+            std::convert::identity,
             members,
             |corner| faces[corner / 3].wide,
             kernel::BucketOutput::Shared,

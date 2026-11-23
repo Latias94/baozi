@@ -73,6 +73,7 @@ pub(crate) enum Action {
     PrefixChunk,
     ScatterChunk,
     OrderInitChunk,
+    BucketOrderScan,
     HeapStep,
     SharedHeapStep,
     HeapExtract,
@@ -98,6 +99,7 @@ impl Action {
             | Self::SharedComponentScan { .. }
             | Self::DirectVertexFinish
             | Self::VertexExpand
+            | Self::BucketOrderScan
             | Self::SmoothCandidate
             | Self::SharedSmoothCandidate
             | Self::OutputElement
@@ -171,6 +173,8 @@ impl Action {
             | Self::PrefixChunk
             | Self::ScatterChunk
             | Self::OrderInitChunk => 32,
+            // Visit the vertex end and compare adjacent corners by their full smoothing keys.
+            Self::BucketOrderScan => 16,
             Self::HeapStep => 3,
             Self::SharedHeapStep => 16,
             Self::PrimitiveScale
@@ -468,20 +472,20 @@ impl Output<'_> {
 
     /// Writes the normalizer's result at the selected width. Core qualifies the completed
     /// buffer before retaining it as a Scene field.
-    pub(super) fn write_rows(&mut self, rows: &[usize], normal: [f64; 3]) {
+    pub(super) fn write_rows(&mut self, rows: impl IntoIterator<Item = usize>, normal: [f64; 3]) {
         match self {
             Self::F32(values) => {
                 let normal = normal.map(|value| {
                     let value = value as f32;
                     if value == 0.0 { 0.0 } else { value }
                 });
-                for &row in rows {
+                for row in rows {
                     values[row] = normal;
                 }
             }
             Self::F64(values) => {
                 let normal = normal.map(|value| if value == 0.0 { 0.0 } else { value });
-                for &row in rows {
+                for row in rows {
                     values[row] = normal;
                 }
             }
@@ -492,10 +496,11 @@ impl Output<'_> {
 #[derive(Debug)]
 pub(crate) struct Workspace<'a> {
     /// Exactly C entries when smoothing needs grouping; otherwise empty.
-    pub corner_order: &'a mut [usize],
+    pub corner_order: &'a mut [u32],
     /// Optional V count/cursor entries only for grouped Smooth with 0 < C and V <= C.
-    /// Initial contents are ignored. Without this scratch, ordering uses the general key sort.
-    pub vertex_cursors: Option<&'a mut [usize]>,
+    /// Scatter leaves one exclusive corner end per vertex. Without this scratch, ordering
+    /// uses the general key sort.
+    pub vertex_cursors: Option<&'a mut [u32]>,
     /// Exactly C / 3 face crosses and their error bounds when smoothing needs grouping.
     /// Initial contents are ignored.
     pub face_crosses: &'a mut [Estimate3],
@@ -574,11 +579,12 @@ pub(crate) enum Error<E> {
 /// fully referenced Vertex output. The caller supplies exactly F output slots without grouping,
 /// otherwise C output slots.
 ///
-/// Dense F32 work is O(C) for independent faces or vertex-bucket Smooth, O(C log C) for general Smooth.
+/// Dense F32 work is O(C) for independent faces or ordered vertex buckets. Unordered buckets
+/// are sorted individually with cursor scratch; without it, grouped Smooth sorts all C corners.
 /// F64 collects full-domain magnitudes for a single primitive scale: O(V) for dense positions,
 /// O(K + 1) for K explicit sparse rows and one default only when the logical domain uses it.
-/// Sparse lookup has at most 33 comparisons per tuple. Grouped Smooth uses C caller-owned usize
-/// entries, optional V count/cursor entries bounded by C, and C / 3 face crosses.
+/// Sparse lookup has at most 33 comparisons per tuple. Grouped Smooth uses C caller-owned u32
+/// entries, optional V u32 cursor entries bounded by C, and C / 3 face crosses.
 /// Uncertain narrow buckets replay their own corner range with one exact accumulator.
 /// Independent faces need only constant stack space beyond the output.
 /// Every input-sized loop exposes semantic chunks: <=64 numeric rows or <=32 Copy rows,
@@ -657,7 +663,7 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                     workspace.face_crosses[face] = cross;
                 }
                 if let Some(normal) = face_normal {
-                    output.write_rows(&[face], normal);
+                    output.write_rows([face], normal);
                 }
             }
             Ok(())
@@ -666,32 +672,35 @@ pub(crate) fn generate_into<E, P: PositionSource>(
 
     if grouping {
         control(WorkEvent::Checkpoint).map_err(Error::Control)?;
+        let corner_index = |corner: u32| corner as usize;
+        let less = |left, right| {
+            let left = corner_index(left);
+            let right = corner_index(right);
+            (smoothing_key(input, left), left) < (smoothing_key(input, right), right)
+        };
         if let Some(cursors) = workspace.vertex_cursors.as_deref_mut()
             && !cursors.is_empty()
-            && uniform_smoothing_groups(input.smoothing_groups, &mut control)?
         {
+            let uniform = uniform_smoothing_groups(input.smoothing_groups, &mut control)?;
             stable_vertex_order(input, workspace.corner_order, cursors, &mut control)?;
+            if !uniform {
+                sort_vertex_buckets(workspace.corner_order, cursors, less, &mut control)?;
+            }
         } else {
             for (chunk_index, chunk) in workspace.corner_order.chunks_mut(32).enumerate() {
                 run_action(&mut control, Action::OrderInitChunk, || {
                     for (offset, slot) in chunk.iter_mut().enumerate() {
-                        *slot = chunk_index * 32 + offset;
+                        *slot = (chunk_index * 32 + offset) as u32;
                     }
                     Ok(())
                 })?;
             }
-            heapsort(
-                workspace.corner_order,
-                Action::HeapStep,
-                |left, right| {
-                    (smoothing_key(input, left), left) < (smoothing_key(input, right), right)
-                },
-                &mut control,
-            )?;
+            heapsort(workspace.corner_order, Action::HeapStep, less, &mut control)?;
         }
         control(WorkEvent::Checkpoint).map_err(Error::Control)?;
         finish_smooth_buckets(
             workspace.corner_order,
+            corner_index,
             &mut output,
             |_| wide,
             BucketOutput::Corner,
@@ -707,7 +716,9 @@ pub(crate) fn generate_into<E, P: PositionSource>(
             |_, corner| {
                 read_unscaled_face(input.positions, input.face_vertices(corner / 3)).map(Some)
             },
-            |output, rows, normal| output.write_rows(rows, normal),
+            |output, rows, normal| {
+                output.write_rows(rows.iter().copied().map(corner_index), normal)
+            },
             |_, cause| Err(cause),
             &mut control,
         )?;
@@ -729,8 +740,9 @@ pub(super) enum BucketOutput {
 /// Finishes buckets ordered by smoothing identity and then by their original corner order.
 /// An absent location skips the bucket. A handled bucket failure can stop the scan early.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn finish_smooth_buckets<E, K: Eq, T: ?Sized>(
-    order: &[usize],
+pub(super) fn finish_smooth_buckets<E, K: Eq, T: ?Sized, Row: Copy>(
+    order: &[Row],
+    corner_index: impl Fn(Row) -> usize,
     context: &mut T,
     wide_at: impl Fn(usize) -> bool,
     output: BucketOutput,
@@ -738,7 +750,7 @@ pub(super) fn finish_smooth_buckets<E, K: Eq, T: ?Sized>(
     location: impl Fn(usize) -> Option<(usize, Option<u32>, usize)>,
     cross_at: impl Fn(usize) -> Estimate3,
     replay_at: impl Fn(&T, usize) -> Result<Option<[[f64; 3]; 3]>, Error<E>>,
-    mut write: impl FnMut(&mut T, &[usize], [f64; 3]),
+    mut write: impl FnMut(&mut T, &[Row], [f64; 3]),
     mut reject: impl FnMut(usize, Error<E>) -> Result<bool, Error<E>>,
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<(), Error<E>> {
@@ -759,7 +771,7 @@ pub(super) fn finish_smooth_buckets<E, K: Eq, T: ?Sized>(
     let mut start = 0;
     while start < order.len() {
         let (first, key, location, wide) = run_action(control, start_action, || {
-            let first = order[start];
+            let first = corner_index(order[start]);
             Ok((first, key_at(first), location(first), wide_at(first)))
         })?;
         let mut reject_bucket = |cause| match cause {
@@ -782,7 +794,7 @@ pub(super) fn finish_smooth_buckets<E, K: Eq, T: ?Sized>(
             match run_action(control, candidate_action, || {
                 let limit = end + (order.len() - end).min(candidate_action.chunk_len());
                 while end < limit {
-                    let corner = order[end];
+                    let corner = corner_index(order[end]);
                     if key_at(corner) != key {
                         return Ok(false);
                     }
@@ -818,7 +830,7 @@ pub(super) fn finish_smooth_buckets<E, K: Eq, T: ?Sized>(
                     normal
                 } else {
                     replay_smooth_normal(
-                        &order[start..end],
+                        order[start..end].iter().copied().map(&corner_index),
                         vertex,
                         group,
                         corner,
@@ -846,7 +858,7 @@ pub(super) fn finish_smooth_buckets<E, K: Eq, T: ?Sized>(
 }
 
 fn replay_smooth_normal<E>(
-    corners: &[usize],
+    corners: impl Iterator<Item = usize>,
     vertex: usize,
     group: Option<u32>,
     first_corner: usize,
@@ -854,7 +866,7 @@ fn replay_smooth_normal<E>(
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<[f64; 3], Error<E>> {
     let mut exact = ExactF32Area::default();
-    for &corner in corners {
+    for corner in corners {
         let positions = run_action(control, Action::ExactSmoothRead, || read_face(corner))?;
         if let Some(positions) = positions {
             run_action(control, Action::ExactSmoothFace, || {
@@ -874,7 +886,7 @@ fn replay_smooth_normal<E>(
 
 pub(super) fn check_input<E>(input: Input<'_, impl PositionSource>) -> Result<usize, Error<E>> {
     let corners = input.corner_count();
-    if !corners.is_multiple_of(3) {
+    if !corners.is_multiple_of(3) || u32::try_from(corners).is_err() {
         return Err(Error::CornerCount { actual: corners });
     }
     let faces = corners / 3;
@@ -1201,8 +1213,8 @@ fn uniform_smoothing_groups<E>(
 /// Groups corners in vertex order. Each cursor ends at its bucket's exclusive upper bound.
 fn stable_vertex_order<E>(
     input: Input<'_, impl PositionSource>,
-    order: &mut [usize],
-    cursors: &mut [usize],
+    order: &mut [u32],
+    cursors: &mut [u32],
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<(), Error<E>> {
     for chunk in cursors.chunks_mut(32) {
@@ -1220,7 +1232,8 @@ fn stable_vertex_order<E>(
             Ok(())
         })?;
     }
-    let mut next = 0;
+    // The checked corner count bounds every histogram count and exclusive end.
+    let mut next = 0_u32;
     for chunk in cursors.chunks_mut(32) {
         run_action(control, Action::PrefixChunk, || {
             for slot in chunk {
@@ -1238,11 +1251,43 @@ fn stable_vertex_order<E>(
             for corner in start..start + count {
                 let vertex = input.vertex(corner);
                 let destination = cursors[vertex];
-                order[destination] = corner;
+                order[destination as usize] = corner as u32;
                 cursors[vertex] = destination + 1;
             }
             Ok(())
         })?;
+    }
+    Ok(())
+}
+
+fn sort_vertex_buckets<E>(
+    order: &mut [u32],
+    vertex_ends: &[u32],
+    less: impl Fn(u32, u32) -> bool,
+    control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
+) -> Result<(), Error<E>> {
+    let action = Action::BucketOrderScan;
+    let mut start = 0;
+    for vertex_end in vertex_ends {
+        let mut next = start;
+        loop {
+            // Visit empty buckets under the same admission as occupied ones.
+            let (end, limit, disordered) = run_action(control, action, || {
+                let end = *vertex_end as usize;
+                let limit = next + (end - next).min(action.chunk_len());
+                let disordered =
+                    (next.max(start + 1)..limit).any(|row| less(order[row], order[row - 1]));
+                Ok((end, limit, disordered))
+            })?;
+            if disordered {
+                heapsort(&mut order[start..end], Action::HeapStep, &less, control)?;
+            } else if limit < end {
+                next = limit;
+                continue;
+            }
+            start = end;
+            break;
+        }
     }
     Ok(())
 }

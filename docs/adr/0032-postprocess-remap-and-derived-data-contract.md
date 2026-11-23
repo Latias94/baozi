@@ -453,18 +453,21 @@ Sparse magnitude collection charges explicit tuples and the default only when us
 sparse lookups or repeated implicit-default visits.
 
 Ordering preserves the original Corner order within each smoothing bucket, including its
-floating accumulation and first-error attribution. Indexed Smooth input may use a stable
-Vertex histogram/prefix/forward scatter when groups are absent or uniformly nonzero and the
-logical Vertex count V fits the Corner count C. The optional V-slot cursor tail shares the
-C-slot order allocation, is bounded by C, and is admitted before use. The kernel proves group
-uniformity after F64 magnitude collection when needed and actual face evaluation. Mixed/zero
-groups and source-sparse domains use the general key sort. Both routes share the same cross,
-accumulation, normalization and publication logic; allocation/work/control rejection never
-silently selects another route.
-If direct Vertex accumulation needs an exact replay, it orders the source corners by vertex
-and revisits the incident faces of each uncertain vertex. Certified rows and accumulated
-values stay in place. Complete Vertex coverage retains that domain. Partial coverage expands
-the finished rows to Corner order.
+floating accumulation and first-error attribution. A stable Vertex histogram, prefix and
+forward scatter groups corners when the admitted workspace includes V cursor slots. Both
+the C corner ordinals and the cursor tail use `u32`, within the projected corner domain.
+On 64-bit targets the tail fits the previous corner-only allocation when V fits C.
+The kernel checks group uniformity after magnitude collection and actual face evaluation.
+Mixed and zero groups use the same smoothing keys within each vertex bucket, sorting only
+out-of-order buckets. When the workspace contains only corner ordinals, the kernel sorts the
+whole list by those keys. Both routes share cross, accumulation, normalization and publication.
+An allocation, work or control rejection ends the edit.
+
+If direct Vertex accumulation finds an uncertain result, it scans the source corners once
+and tries to replay that vertex's incident faces from a 32-entry inline list. A second
+uncertain result or a larger neighborhood uses the stable corner order. Certified rows and
+accumulated values stay in place. Complete Vertex coverage retains that domain. Partial
+coverage expands the finished rows to Corner order.
 Cursor scratch changes actual work/peak evidence without changing the options or scene-value
 contract. Every bounded physical leaf retains immediate completion and the shared control bound.
 

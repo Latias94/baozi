@@ -121,8 +121,8 @@ pub(crate) fn replay_into<E>(
     states: &mut [VertexSum],
     output: &mut Output<'_>,
     pending: VertexFinish,
-    corner_order: &mut [usize],
-    vertex_ends: &mut [usize],
+    corner_order: &mut [u32],
+    vertex_ends: &mut [u32],
     mut control: impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<AttributeDomain, Error<E>> {
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
@@ -151,7 +151,7 @@ pub(crate) fn replay_into<E>(
 fn collect_incident_corners<E>(
     input: Input<'_, impl PositionSource>,
     vertex: usize,
-    incident: &mut [usize; LOCAL_REPLAY_CAPACITY],
+    incident: &mut [u32; LOCAL_REPLAY_CAPACITY],
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<Option<usize>, Error<E>> {
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
@@ -167,7 +167,7 @@ fn collect_incident_corners<E>(
                 if count == incident.len() {
                     return Ok(true);
                 }
-                incident[count] = corner;
+                incident[count] = corner as u32;
                 count += 1;
             }
             Ok(false)
@@ -184,7 +184,7 @@ fn finish_vertices<E>(
     states: &mut [VertexSum],
     output: &mut Output<'_>,
     mut finish: VertexFinish,
-    ordered: Option<(&[usize], &[usize])>,
+    ordered: Option<(&[u32], &[u32])>,
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
 ) -> Result<Finish, Error<E>> {
     let wide = input.positions.is_f64();
@@ -198,8 +198,12 @@ fn finish_vertices<E>(
             let mut incident;
             let corners = match ordered {
                 Some((order, ends)) => {
-                    let first = if start == 0 { 0 } else { ends[start - 1] };
-                    &order[first..ends[start]]
+                    let first = if start == 0 {
+                        0
+                    } else {
+                        ends[start - 1] as usize
+                    };
+                    &order[first..ends[start] as usize]
                 }
                 None if !scanned => {
                     scanned = true;
@@ -216,7 +220,7 @@ fn finish_vertices<E>(
             let corner = states[start].first_corner as usize;
             let group = input.smoothing_groups.map(|groups| groups[corner / 3]);
             let normal = replay_smooth_normal(
-                corners,
+                corners.iter().map(|&corner| corner as usize),
                 start,
                 group,
                 corner,
@@ -226,7 +230,7 @@ fn finish_vertices<E>(
                 control,
             )?;
             run_action(control, Action::OutputElement, || {
-                output.write_rows(&[start], normal);
+                output.write_rows([start], normal);
                 states[start].needs_replay = false;
                 Ok(())
             })?;
@@ -250,7 +254,7 @@ fn finish_vertices<E>(
                         state.needs_replay = true;
                         break;
                     };
-                    output.write_rows(&[vertex], normal);
+                    output.write_rows([vertex], normal);
                 }
                 finish.next_vertex += 1;
             }

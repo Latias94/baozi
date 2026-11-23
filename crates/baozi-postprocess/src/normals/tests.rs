@@ -65,8 +65,8 @@ fn run_direct<E>(
     match direct::generate_into(input, &mut states, &mut output, &mut control)? {
         Finish::Complete(domain) => Ok(domain),
         Finish::Replay(pending) => {
-            let mut order = vec![usize::MAX; input.corner_count()];
-            let mut ends = vec![usize::MAX; states.len()];
+            let mut order = vec![u32::MAX; input.corner_count()];
+            let mut ends = vec![u32::MAX; states.len()];
             direct::replay_into(
                 input,
                 &mut states,
@@ -92,10 +92,10 @@ fn run(input: Input<'_>, mode: Mode) -> Result<Vec<[f32; 3]>, Error<Infallible>>
     }
     let grouping = input.needs_grouping(mode);
     let mut output = vec![[f32::NAN; 3]; if grouping { corners } else { corners / 3 }];
-    let mut order = vec![usize::MAX; if grouping { corners } else { 0 }];
+    let mut order = vec![u32::MAX; if grouping { corners } else { 0 }];
     let mut cursors = vec![
-        usize::MAX;
-        if direct_candidate {
+        u32::MAX;
+        if usize::BITS == 32 && direct_candidate {
             0
         } else {
             input.vertex_cursor_count(mode)
@@ -640,6 +640,29 @@ fn malformed_triangle_cardinality_is_rejected() {
             }
         }
     }
+    let max_corners = u32::MAX as usize;
+    if let Some(overflow) = max_corners.checked_add(3) {
+        for (count, expected) in [
+            (max_corners, Ok(max_corners / 3)),
+            (overflow, Err(Error::CornerCount { actual: overflow })),
+        ] {
+            let input = Input {
+                positions: super::BoundPositions {
+                    count,
+                    data: baozi_core::AttributeData::SparseF32 {
+                        lanes: 3,
+                        logical_count: u32::MAX,
+                        indices: &[],
+                        values: &[],
+                        default: &[0.0; 3],
+                    },
+                },
+                vertex_ids: VertexIds::NonIndexed,
+                smoothing_groups: None,
+            };
+            assert_eq!(super::check_input::<Infallible>(input), expected);
+        }
+    }
 }
 
 #[test]
@@ -696,7 +719,7 @@ fn cancelling_face_sums_are_errors_without_a_fallback_normal() {
     let ids = [0, 1, 2, 0, 2, 1];
     for groups in [None, Some([9, 9].as_slice())] {
         let mut output = [[73.0; 3]; 6];
-        let mut order = [usize::MAX; 6];
+        let mut order = [u32::MAX; 6];
         let mut crosses = [cross_slot(f64::NAN); 2];
         assert_eq!(
             generate(
@@ -791,7 +814,7 @@ fn output_and_workspace_shapes_are_exact() {
                 expected_crosses
             };
             let mut output = vec![[73.0; 3]; output_count];
-            let mut order = vec![usize::MAX; order_count];
+            let mut order = vec![u32::MAX; order_count];
             let mut crosses = vec![cross_slot(73.0); cross_count];
             let mut events = Vec::new();
             assert_eq!(
@@ -822,7 +845,7 @@ fn output_and_workspace_shapes_are_exact() {
             );
             assert_eq!(events, [WorkEvent::Checkpoint]);
             assert_eq!(output, vec![[73.0; 3]; output_count]);
-            assert_eq!(order, vec![usize::MAX; order_count]);
+            assert_eq!(order, vec![u32::MAX; order_count]);
             assert!(
                 crosses
                     .iter()
@@ -1104,6 +1127,7 @@ fn every_work_event_error_stops_immediately_in_all_paths_without_nesting() {
         indexed(&POSITIONS, &IDS, None),
         indexed(&POSITIONS, &IDS, Some(&[7, 7])),
         indexed(&POSITIONS, &IDS, Some(&[0, 7])),
+        indexed(&POSITIONS, &IDS, Some(&[7, 0])),
         indexed(&POSITIONS, &IDS, Some(&[7, 9])),
         indexed(&POSITIONS, &[2, 0, 1], None),
         indexed(&POSITIONS, &[2, 0, 1], Some(&[0])),
@@ -1130,8 +1154,8 @@ fn every_work_event_error_stops_immediately_in_all_paths_without_nesting() {
             let grouping = input.needs_grouping(mode);
             let output_rows = if grouping { corners } else { corners / 3 };
             let mut output = vec![[73.0; 3]; output_rows];
-            let mut order = vec![usize::MAX; if grouping { corners } else { 0 }];
-            let mut cursors = vec![usize::MAX; input.vertex_cursor_count(mode)];
+            let mut order = vec![u32::MAX; if grouping { corners } else { 0 }];
+            let mut cursors = vec![u32::MAX; input.vertex_cursor_count(mode)];
             let mut crosses = vec![cross_slot(73.0); if grouping { corners / 3 } else { 0 }];
             let mut events = Vec::new();
             generate(
@@ -1156,8 +1180,8 @@ fn every_work_event_error_stops_immediately_in_all_paths_without_nesting() {
             assert_eq!(events.last(), Some(&WorkEvent::Checkpoint));
             for fail_at in 1..=total + 1 {
                 output.fill([73.0; 3]);
-                order.fill(usize::MAX);
-                cursors.fill(usize::MAX);
+                order.fill(u32::MAX);
+                cursors.fill(u32::MAX);
                 crosses.fill(cross_slot(73.0));
                 let mut calls = 0;
                 let mut observed = Vec::new();
@@ -1196,8 +1220,8 @@ fn every_work_event_error_stops_immediately_in_all_paths_without_nesting() {
                     assert!(output.iter().flatten().all(|v| v.is_finite()));
                     if fail_at == 1 {
                         assert_eq!(output, vec![[73.0; 3]; output_rows]);
-                        assert!(order.iter().all(|&corner| corner == usize::MAX));
-                        assert!(cursors.iter().all(|&cursor| cursor == usize::MAX));
+                        assert!(order.iter().all(|&corner| corner == u32::MAX));
+                        assert!(cursors.iter().all(|&cursor| cursor == u32::MAX));
                         assert!(crosses.iter().all(|cross| cross.value == [73.0; 3]));
                     }
                     if fail_at == total {
@@ -1233,8 +1257,8 @@ fn run_f64(
     }
     let grouping = input.needs_grouping(mode);
     let mut output = vec![[73.0; 3]; if grouping { ids.len() } else { ids.len() / 3 }];
-    let mut order = vec![usize::MAX; if grouping { ids.len() } else { 0 }];
-    let mut cursors = vec![usize::MAX; input.vertex_cursor_count(mode)];
+    let mut order = vec![u32::MAX; if grouping { ids.len() } else { 0 }];
+    let mut cursors = vec![u32::MAX; input.vertex_cursor_count(mode)];
     let mut crosses = vec![cross_slot(f64::NAN); if grouping { ids.len() / 3 } else { 0 }];
     super::generate_into(
         input,
@@ -1402,13 +1426,13 @@ fn output_corner_groups_keep_width_bits() {
             [73.0; 3],
         ];
         let mut narrow = [[73.0_f32; 3]; 6];
-        super::Output::F32(&mut narrow).write_rows(&corners, normal);
+        super::Output::F32(&mut narrow).write_rows(corners, normal);
         assert_eq!(
             narrow.map(|row| row.map(f32::to_bits)),
             expected.map(|row| row.map(|value| (value as f32).to_bits()))
         );
         let mut wide = [[73.0_f64; 3]; 6];
-        super::Output::F64(&mut wide).write_rows(&corners, normal);
+        super::Output::F64(&mut wide).write_rows(corners, normal);
         assert_eq!(
             wide.map(|row| row.map(f64::to_bits)),
             expected.map(|row| row.map(f64::to_bits))

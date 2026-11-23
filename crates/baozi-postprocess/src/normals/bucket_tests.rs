@@ -20,9 +20,10 @@ fn input<'a>(positions: &'a [[f32; 3]], groups: Option<&'a [u32]>) -> Input<'a> 
     }
 }
 
-fn oracle(input: Input<'_, impl PositionSource>) -> Vec<usize> {
-    let mut order: Vec<_> = (0..input.corner_count()).collect();
+fn oracle(input: Input<'_, impl PositionSource>) -> Vec<u32> {
+    let mut order: Vec<_> = (0..input.corner_count() as u32).collect();
     order.sort_unstable_by_key(|&corner| {
+        let corner = corner as usize;
         let vertex = match input.vertex_ids {
             VertexIds::Indexed(ids) => ids[corner] as usize,
             VertexIds::NonIndexed => corner,
@@ -42,23 +43,24 @@ fn oracle(input: Input<'_, impl PositionSource>) -> Vec<usize> {
 
 #[test]
 fn stable_buckets_and_general_groups_match_an_independent_total_order() {
-    for (groups, uniform) in [
-        (None, true),
-        (Some([1, 1].as_slice()), true),
-        (Some([7, 7].as_slice()), true),
-        (Some([u32::MAX, u32::MAX].as_slice()), true),
+    for (groups, disordered) in [
+        (None, false),
+        (Some([1, 1].as_slice()), false),
+        (Some([7, 7].as_slice()), false),
+        (Some([u32::MAX, u32::MAX].as_slice()), false),
         (Some([0, 0].as_slice()), false),
-        (Some([7, 0].as_slice()), false),
+        (Some([7, 0].as_slice()), true),
         (Some([0, 7].as_slice()), false),
-        (Some([9, 7].as_slice()), false),
+        (Some([9, 7].as_slice()), true),
         (Some([7, 9].as_slice()), false),
     ] {
         for supplied in [false, true] {
             let input = input(&POSITIONS, groups);
             let mut output = [[73.0; 3]; 6];
-            let mut order = [usize::MAX; 6];
-            let mut cursors = [usize::MAX; 3];
+            let mut order = [u32::MAX; 6];
+            let mut cursors = [u32::MAX; 3];
             let mut crosses = [Estimate3::default(); 2];
+            let mut extracts = 0;
             generate_into(
                 input,
                 Mode::Smooth,
@@ -68,7 +70,10 @@ fn stable_buckets_and_general_groups_match_an_independent_total_order() {
                     vertex_cursors: supplied.then_some(&mut cursors),
                     face_crosses: &mut crosses,
                 },
-                |_| Ok::<_, Infallible>(()),
+                |event| {
+                    extracts += usize::from(event == WorkEvent::Begin(Action::HeapExtract));
+                    Ok::<_, Infallible>(())
+                },
             )
             .unwrap();
             assert_eq!(order.as_slice(), oracle(input));
@@ -76,9 +81,15 @@ fn stable_buckets_and_general_groups_match_an_independent_total_order() {
             if groups.is_none() {
                 assert_eq!(order, [1, 5, 2, 3, 0, 4]);
             }
-            if !supplied || !uniform {
-                assert_eq!(cursors, [usize::MAX; 3]);
-            }
+            assert_eq!(cursors, if supplied { [2, 4, 6] } else { [u32::MAX; 3] });
+            assert_eq!(
+                extracts,
+                if supplied {
+                    3 * usize::from(disordered)
+                } else {
+                    5
+                }
+            );
         }
     }
 }
@@ -92,8 +103,8 @@ fn cursor_domain_bound_includes_unused_rows_without_allocating_for_larger_domain
         let expected = if vertices <= IDS.len() { vertices } else { 0 };
         assert_eq!(input.vertex_cursor_count(Mode::Smooth), expected);
         assert_eq!(input.vertex_cursor_count(Mode::Flat), 0);
-        let mut order = [usize::MAX; 6];
-        let mut cursors = vec![usize::MAX; expected];
+        let mut order = [u32::MAX; 6];
+        let mut cursors = vec![u32::MAX; expected];
         let mut output = [[73.0; 3]; 6];
         let mut crosses = [Estimate3::default(); 2];
         generate_into(
@@ -164,8 +175,8 @@ fn supplied_cursor_shapes_are_checked_before_any_workspace_mutation() {
         let corners = input.corner_count();
         let grouping = input.needs_grouping(mode);
         let mut output = vec![[73.0; 3]; if grouping { corners } else { corners / 3 }];
-        let mut order = vec![usize::MAX; if grouping { corners } else { 0 }];
-        let mut cursors = vec![usize::MAX; actual];
+        let mut order = vec![u32::MAX; if grouping { corners } else { 0 }];
+        let mut cursors = vec![u32::MAX; actual];
         let mut crosses = vec![Estimate3::default(); if grouping { corners / 3 } else { 0 }];
         let mut events = Vec::new();
         assert_eq!(
@@ -191,8 +202,8 @@ fn supplied_cursor_shapes_are_checked_before_any_workspace_mutation() {
         );
         assert_eq!(events, [WorkEvent::Checkpoint]);
         assert!(output.iter().all(|row| *row == [73.0; 3]));
-        assert!(order.iter().all(|slot| *slot == usize::MAX));
-        assert!(cursors.iter().all(|slot| *slot == usize::MAX));
+        assert!(order.iter().all(|slot| *slot == u32::MAX));
+        assert!(cursors.iter().all(|slot| *slot == u32::MAX));
         assert!(
             crosses
                 .iter()
@@ -235,7 +246,7 @@ fn ungrouped_inputs_require_face_rows_and_reject_retired_scratch_before_any_muta
                     }
                 ];
                 let mut order = vec![
-                    usize::MAX;
+                    u32::MAX;
                     if buffer == Buffer::CornerOrder {
                         actual
                     } else {
@@ -277,7 +288,7 @@ fn ungrouped_inputs_require_face_rows_and_reject_retired_scratch_before_any_muta
                 );
                 assert_eq!(events, [WorkEvent::Checkpoint]);
                 assert!(output.iter().all(|row| *row == [73.0; 3]));
-                assert!(order.iter().all(|slot| *slot == usize::MAX));
+                assert!(order.iter().all(|slot| *slot == u32::MAX));
                 assert!(
                     crosses
                         .iter()
@@ -318,8 +329,8 @@ fn equal_vertex_and_corner_counts_still_group_shared_indexed_faces() {
     ];
     for supplied in [false, true] {
         let mut output = [[73.0; 3]; 6];
-        let mut order = [usize::MAX; 6];
-        let mut cursors = [usize::MAX; 6];
+        let mut order = [u32::MAX; 6];
+        let mut cursors = [u32::MAX; 6];
         let mut crosses = [Estimate3::default(); 2];
         let mut actions = Vec::new();
         generate_into(
@@ -417,40 +428,61 @@ fn uniform_group_chunks_never_convert_rejection_into_general_sort() {
 
 #[test]
 fn ordering_chunk_denial_and_completion_keep_literal_physical_prefixes() {
-    const U: usize = usize::MAX;
-    // This fixture has four operations: reset, six histogram records, prefix, six scatter records.
-    for (reject_begin, stop, expected_cursors, expected_order) in [
-        (true, 1, [U, U, U], [U; 6]),
-        (false, 1, [0, 0, 0], [U; 6]),
-        (true, 2, [0, 0, 0], [U; 6]),
-        (false, 2, [2, 2, 2], [U; 6]),
-        (true, 3, [2, 2, 2], [U; 6]),
-        (false, 3, [0, 2, 4], [U; 6]),
-        (true, 4, [0, 2, 4], [U; 6]),
-        (false, 4, [2, 4, 6], [1, 5, 2, 3, 0, 4]),
+    use Action::{
+        BucketOrderScan, CursorResetChunk, HeapExtract, HeapStep, HistogramChunk, PrefixChunk,
+        ScatterChunk,
+    };
+
+    const U: u32 = u32::MAX;
+    const ENDS: [u32; 3] = [2, 4, 6];
+    const SCATTERED: [u32; 6] = [1, 5, 2, 3, 0, 4];
+    const FIRST_SORTED: [u32; 6] = [5, 1, 2, 3, 0, 4];
+    assert_eq!(BucketOrderScan.chunk_len(), 16);
+    assert_eq!(BucketOrderScan.control_cost(), 256);
+    for (denied, reject_begin, expected_cursors, expected_order) in [
+        (CursorResetChunk, true, [U; 3], [U; 6]),
+        (CursorResetChunk, false, [0; 3], [U; 6]),
+        (HistogramChunk, true, [0; 3], [U; 6]),
+        (HistogramChunk, false, [2; 3], [U; 6]),
+        (PrefixChunk, true, [2; 3], [U; 6]),
+        (PrefixChunk, false, [0, 2, 4], [U; 6]),
+        (ScatterChunk, true, [0, 2, 4], [U; 6]),
+        (ScatterChunk, false, ENDS, SCATTERED),
+        (BucketOrderScan, true, ENDS, SCATTERED),
+        (BucketOrderScan, false, ENDS, SCATTERED),
+        (HeapStep, true, ENDS, SCATTERED),
+        (HeapStep, false, ENDS, SCATTERED),
+        (HeapExtract, true, ENDS, SCATTERED),
+        (HeapExtract, false, ENDS, FIRST_SORTED),
     ] {
         let mut order = [U; 6];
         let mut cursors = [U; 3];
-        let (mut begins, mut completes) = (0, 0);
-        let result = stable_vertex_order(
-            input(&POSITIONS, None),
-            &mut order,
-            &mut cursors,
-            &mut |event| {
-                begins += usize::from(matches!(event, WorkEvent::Begin(_)));
-                completes += usize::from(event == WorkEvent::Complete);
-                if begins == stop && matches!(event, WorkEvent::Begin(_)) == reject_begin {
-                    Err(stop)
-                } else {
-                    Ok(())
-                }
+        let mut crosses = [Estimate3::default(); 2];
+        let mut output = [[73.0; 3]; 6];
+        let mut active = None;
+        let result = generate_into(
+            input(&POSITIONS, Some(&[7, 0])),
+            Mode::Smooth,
+            Output::F32(&mut output),
+            Workspace {
+                corner_order: &mut order,
+                vertex_cursors: Some(&mut cursors),
+                face_crosses: &mut crosses,
+            },
+            |event| {
+                let reject = match event {
+                    WorkEvent::Begin(action) => {
+                        active = Some(action);
+                        reject_begin && action == denied
+                    }
+                    WorkEvent::Complete => active.take() == Some(denied) && !reject_begin,
+                    WorkEvent::Checkpoint => false,
+                };
+                if reject { Err(denied) } else { Ok(()) }
             },
         );
-        assert_eq!(result, Err(Error::Control(stop)));
-        assert_eq!(
-            (begins, completes),
-            (stop, stop - usize::from(reject_begin))
-        );
+        assert_eq!(result, Err(Error::Control(denied)));
+        assert_eq!(output, [[73.0; 3]; 6]);
         assert_eq!(cursors, expected_cursors);
         assert_eq!(order, expected_order);
     }
@@ -460,8 +492,8 @@ fn ordering_chunk_denial_and_completion_keep_literal_physical_prefixes() {
 fn copy_scan_boundaries_admit_no_part_of_the_denied_chunk() {
     for corners in [0, 1, 31, 32, 33] {
         let ids = vec![0_u32; corners];
-        let mut order = vec![usize::MAX; corners];
-        let mut cursors = [usize::MAX];
+        let mut order = vec![u32::MAX; corners];
+        let mut cursors = [u32::MAX];
         let mut scatters = 0;
         let result = stable_vertex_order(
             Input {
@@ -484,29 +516,34 @@ fn copy_scan_boundaries_admit_no_part_of_the_denied_chunk() {
         if corners == 33 {
             assert_eq!(result, Err(Error::Control("second scatter denied")));
             assert_eq!(cursors, [32]);
-            assert_eq!(order[32], usize::MAX);
+            assert_eq!(order[32], u32::MAX);
         } else {
             result.unwrap();
-            assert_eq!(cursors, [corners]);
+            assert_eq!(cursors, [corners as u32]);
         }
         for (index, value) in order.iter().take(corners.min(32)).enumerate() {
-            assert_eq!(*value, index);
+            assert_eq!(*value, index as u32);
         }
     }
 }
 
 fn check_cancelling_bucket<P: PositionSource>(positions: P) {
-    let ids = [1, 2, 0, 0, 2, 1];
-    for groups in [None, Some([7, 7].as_slice())] {
+    let opposing = [1, 2, 0, 0, 2, 1];
+    let mixed = [1, 2, 0, 1, 2, 0, 0, 2, 1];
+    for (ids, groups, corner) in [
+        (opposing.as_slice(), None, 2),
+        (opposing.as_slice(), Some([7, 7].as_slice()), 2),
+        (mixed.as_slice(), Some([9, 7, 7].as_slice()), 5),
+    ] {
         for supplied in [false, true] {
-            let mut output = [[73.0; 3]; 6];
-            let mut order = [usize::MAX; 6];
-            let mut cursors = [usize::MAX; 3];
-            let mut crosses = [Estimate3::default(); 2];
+            let mut output = vec![[73.0; 3]; ids.len()];
+            let mut order = vec![u32::MAX; ids.len()];
+            let mut cursors = [u32::MAX; 3];
+            let mut crosses = vec![Estimate3::default(); ids.len() / 3];
             let result = generate_into(
                 Input {
                     positions,
-                    vertex_ids: VertexIds::Indexed(&ids),
+                    vertex_ids: VertexIds::Indexed(ids),
                     smoothing_groups: groups,
                 },
                 Mode::Smooth,
@@ -518,23 +555,23 @@ fn check_cancelling_bucket<P: PositionSource>(positions: P) {
                 },
                 |_| Ok::<_, Infallible>(()),
             );
-            let group = groups.map(|groups| groups[0]);
+            let group = groups.map(|groups| groups[corner / 3]);
             let expected = if positions.is_f64() {
                 Error::SmoothNumerical {
                     vertex: 0,
                     group,
-                    corner: 2,
+                    corner,
                     issue: GeometryNumericIssue::UncertainDirection,
                 }
             } else {
                 Error::InvalidSmoothSum {
                     vertex: 0,
                     group,
-                    corner: 2,
+                    corner,
                 }
             };
             assert_eq!(result, Err(expected));
-            assert_eq!(output, [[73.0; 3]; 6]);
+            assert_eq!(output, vec![[73.0; 3]; ids.len()]);
         }
     }
 }
@@ -543,12 +580,15 @@ fn check_weighted_bits<P: PositionSource>(positions: P) {
     // Each shared bucket spans multiple candidate and output chunks in both source widths.
     let ids = [0, 1, 2, 0, 3, 4].repeat(33);
     let groups = vec![7; ids.len() / 3];
-    for groups in [None, Some(groups.as_slice())] {
+    let mut mixed = groups.clone();
+    // For vertex zero the inversion crosses the first scan boundary.
+    mixed[16] = 0;
+    for groups in [None, Some(groups.as_slice()), Some(mixed.as_slice())] {
         let mut expected = None;
         for supplied in [false, true] {
             let mut output = vec![[73.0; 3]; ids.len()];
-            let mut order = vec![usize::MAX; ids.len()];
-            let mut cursors = [usize::MAX; 5];
+            let mut order = vec![u32::MAX; ids.len()];
+            let mut cursors = [u32::MAX; 5];
             let mut crosses = vec![Estimate3::default(); ids.len() / 3];
             generate_into(
                 Input {
@@ -601,15 +641,15 @@ fn f32_and_f64_cancellation_keep_the_original_bucket_error() {
 fn face_validation_precedes_cursor_access() {
     let ids = [0, 1, 99, 0, 1, 2];
     let mut output = [[73.0; 3]; 6];
-    let mut order = [usize::MAX; 6];
-    let mut cursors = [usize::MAX; 3];
+    let mut order = [u32::MAX; 6];
+    let mut cursors = [u32::MAX; 3];
     let mut crosses = [Estimate3::default(); 2];
     assert_eq!(
         generate_into(
             Input {
                 positions: POSITIONS.as_slice(),
                 vertex_ids: VertexIds::Indexed(&ids),
-                smoothing_groups: None,
+                smoothing_groups: Some(&[7, 0]),
             },
             Mode::Smooth,
             Output::F32(&mut output),
@@ -627,8 +667,8 @@ fn face_validation_precedes_cursor_access() {
         })
     );
     assert_eq!(output, [[73.0; 3]; 6]);
-    assert_eq!(order, [usize::MAX; 6]);
-    assert_eq!(cursors, [usize::MAX; 3]);
+    assert_eq!(order, [u32::MAX; 6]);
+    assert_eq!(cursors, [u32::MAX; 3]);
 }
 
 #[test]
@@ -642,8 +682,8 @@ fn general_bucket_output_denial_keeps_only_completed_rows() {
         (false, 3, 6),
     ] {
         let mut output = [[73.0; 3]; 6];
-        let mut order = [usize::MAX; 6];
-        let mut cursors = [usize::MAX; 3];
+        let mut order = [u32::MAX; 6];
+        let mut cursors = [u32::MAX; 3];
         let mut crosses = [Estimate3::default(); 2];
         let mut output_active = false;
         let mut begins = 0;
@@ -691,8 +731,8 @@ fn general_bucket_output_denial_keeps_only_completed_rows() {
 #[test]
 fn final_checkpoint_rejects_completed_bucket_output() {
     let mut output = [[73.0; 3]; 6];
-    let mut order = [usize::MAX; 6];
-    let mut cursors = [usize::MAX; 3];
+    let mut order = [u32::MAX; 6];
+    let mut cursors = [u32::MAX; 3];
     let mut crosses = [Estimate3::default(); 2];
     let mut checkpoints = 0;
     let result = generate_into(
@@ -1056,7 +1096,7 @@ fn production_sparse_unused_vertices_expand_the_same_completed_state() {
 #[test]
 fn production_zero_and_mixed_groups_keep_corner_face_directions() {
     use baozi_core::AttributeData;
-    let ids = [1, 2, 0, 3, 4, 0];
+    let ids = [1, 2, 0, 3, 4, 0].repeat(33);
     for data in [
         AttributeData::DenseF32 {
             lanes: 3,
@@ -1069,8 +1109,13 @@ fn production_zero_and_mixed_groups_keep_corner_face_directions() {
     ] {
         let (mut scene, evidence) = direct_scene(data, &ids).into_parts();
         for groups in [[0, 0], [0, 7], [7, 0], [7, 9], [9, 7]] {
-            let (domain, bits, _) = projected_bits(&mut scene, Some(&groups), false, false);
+            let source_groups = groups.repeat(33);
+            let (domain, bits, actions) =
+                projected_bits(&mut scene, Some(&source_groups), false, false);
             assert_eq!(domain, AttributeDomain::Corner);
+            if groups == [0, 0] {
+                assert_eq!(actions <= 1_024, usize::BITS == 64);
+            }
             assert_eq!(
                 bits,
                 [
@@ -1081,6 +1126,7 @@ fn production_zero_and_mixed_groups_keep_corner_face_directions() {
                     [0, 0x3f80_0000, 0],
                     [0, 0x3f80_0000, 0],
                 ]
+                .repeat(33)
             );
         }
         assert!(evidence.matches_scene(&scene));

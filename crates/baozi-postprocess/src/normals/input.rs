@@ -157,7 +157,7 @@ impl GeneratedNormals {
     }
 
     pub(crate) fn write_shared_row(&mut self, corner: usize, normal: [f64; 3]) {
-        self.normals.output().write_rows(&[corner], normal);
+        self.normals.output().write_rows([corner], normal);
     }
 
     pub(crate) const fn domain(&self) -> AttributeDomain {
@@ -277,7 +277,9 @@ pub(crate) fn generate(
     let grouping = input.needs_grouping(mode);
     let output_rows = if grouping { corners } else { faces };
     let mut normals = NormalValues::new(operation, output_rows as usize, source.wide_output)?;
-    let cursor_count = if direct_candidate {
+    // On 64-bit, C + V u32 slots fit within the old C usize slots for V <= C.
+    // On 32-bit, a rejected direct candidate keeps its corner-only allocation.
+    let cursor_count = if usize::BITS == 32 && direct_candidate {
         0
     } else {
         input.vertex_cursor_count(mode)
@@ -362,7 +364,7 @@ fn corner_order_count(corners: usize, vertices: usize) -> Result<usize, InputErr
 }
 
 fn initialize_corner_order(
-    order: &mut ScratchVec<usize>,
+    order: &mut ScratchVec<u32>,
     count: usize,
     operation: &mut ActiveRuntime<'_>,
 ) -> Result<(), InputError> {

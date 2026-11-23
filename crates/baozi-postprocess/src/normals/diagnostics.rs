@@ -45,7 +45,7 @@ fn repeated_triangles_separate_kernel_and_position_reads_from_operation_cost() {
 
 fn sample<P: PositionSource>(label: &str, positions: P, indices: &[u32], groups: &[u32]) {
     let mut output = vec![[f32::NAN; 3]; indices.len()];
-    let mut order = vec![usize::MAX; indices.len()];
+    let mut order = vec![u32::MAX; indices.len()];
     let mut crosses = vec![
         Estimate3 {
             value: [f64::NAN; 3],
