@@ -51,3 +51,21 @@ and was clean when removed. The raw results and patch use the
 `positioned-ledger-20261123` prefix under `target/review/format-depth-execution`.
 The [complete comparison on `5fd5a062`](2026-11-23-scene-ordered-output.md)
 remains the acceptance record for the production source.
+
+## Single detector evidence
+
+Automatic selection with a unique suffix still reserved a separate history
+buffer for its first result. A second isolated trial keeps the first outcome
+inline and allocates a history when a later cohort requires more rows. The
+same one-result cancellation case peaks at 1,234 B of live import storage,
+down from 1,396 B. At the measured prefix limit, both builds retain the
+first outcome on fallback allocation denial and skip the denied detector.
+The original import cancellation and detection suites also pass.
+
+The two reversed 64-path rounds pass all original oracles. STL1 memory
+Import is 45.5000 / 45.2915 µs before and 47.8340 / 45.5415 µs with inline
+evidence. Assimp is 13.7710 / 15.8750 µs in the candidate rounds. No path
+changes beyond both Baozi IQRs and the stage floor in the same direction
+twice. The candidate adds an inline variant to the larger owned import
+result. The isolated worktree is retired with its exact patch and data under
+the `inline-detector-20261123` prefix.
