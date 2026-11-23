@@ -934,6 +934,7 @@ fn zero_morph_weights_keep_vertex_bits_with_only_one_extra_stream_visit() -> Res
 
 #[test]
 fn active_sparse_zero_rows_follow_dense_signed_zero_arithmetic() -> Result<()> {
+    const VERTICES: usize = 16;
     let mut asset = asset();
     asset.mesh_morph_weights[0] = vec![-1.0];
     asset.instances.push(Instance {
@@ -944,12 +945,12 @@ fn active_sparse_zero_rows_follow_dense_signed_zero_arithmetic() -> Result<()> {
     });
     edit_draw(&mut asset, |draw| {
         draw.vertices[0].position[0] = -0.0;
-        draw.vertices.resize(3, draw.vertices[0].clone());
+        draw.vertices.resize(VERTICES, draw.vertices[0].clone());
         draw.morphs.push(MorphStream {
             target: 0,
             semantic: MorphDeltaSemantic::Position,
             payload: MorphPayload::Sparse {
-                logical_count: 3,
+                logical_count: VERTICES,
                 indices: vec![1, 2],
                 values: vec![[-0.0, 0.0, 0.0], [0.0; 3]],
             },
@@ -963,19 +964,173 @@ fn active_sparse_zero_rows_follow_dense_signed_zero_arithmetic() -> Result<()> {
         sparse.accounting.scratch_bytes
     );
     edit_draw(&mut asset, |draw| {
-        draw.morphs[0].payload = MorphPayload::Dense {
-            values: vec![[0.0; 3], [-0.0, 0.0, 0.0], [0.0; 3]],
-        };
+        let mut values = vec![[0.0; 3]; VERTICES];
+        values[1][0] = -0.0;
+        draw.morphs[0].payload = MorphPayload::Dense { values };
     });
     let dense = sampled(&asset, FramePolicy::PositionOnly)?;
     for output in [&sparse, &dense] {
         assert_eq!(output.draws.len(), 2);
         for draw in &output.draws {
-            assert_eq!(draw.positions.len(), 3);
-            for (position, x) in draw.positions.iter().zip([-0.0_f64, 0.0, -0.0]) {
+            assert_eq!(draw.positions.len(), VERTICES);
+            for (vertex, position) in draw.positions.iter().enumerate() {
+                let x = if vertex == 1 { 0.0_f64 } else { -0.0 };
                 assert_eq!(position[0].to_bits(), x.to_bits());
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn sparse_morph_gaps_fit_the_work_budget_and_keep_dense_frame_bits() -> Result<()> {
+    const VERTICES: usize = 512;
+    const TARGETS: usize = 32;
+    let mut asset = asset();
+    asset.mesh_morph_weights[0] = vec![1.0; TARGETS];
+    asset.mesh_morph_weights[0][1] = -1.0;
+    edit_draw(&mut asset, |draw| {
+        draw.vertices[0].position[0] = -0.0;
+        draw.vertices.resize(VERTICES, draw.vertices[0].clone());
+        for target in 0..TARGETS {
+            let (indices, values) = match target {
+                0 | 1 => (vec![0], vec![[0.0, 0.0, 2.0_f32.powi(70)]]),
+                31 => (Vec::new(), Vec::new()),
+                _ => (vec![target as u32], vec![[0.0, 0.0, 1.0]]),
+            };
+            draw.morphs.push(MorphStream {
+                target,
+                semantic: MorphDeltaSemantic::Position,
+                payload: MorphPayload::Sparse {
+                    logical_count: VERTICES,
+                    indices,
+                    values,
+                },
+            });
+        }
+        for semantic in [MorphDeltaSemantic::Normal, MorphDeltaSemantic::Tangent] {
+            draw.morphs.push(MorphStream {
+                target: 0,
+                semantic,
+                payload: MorphPayload::Sparse {
+                    logical_count: VERTICES,
+                    indices: vec![2],
+                    values: vec![[0.0, 0.0, 0.25]],
+                },
+            });
+        }
+    });
+
+    let bounded = || {
+        let mut request = request(FramePolicy::PositionOnly);
+        request.limits.max_work_units = 2_048;
+        request
+    };
+    evaluate(&asset, None, SampleTime::Declared(0.0), bounded())?;
+    let sparse = sampled(&asset, FramePolicy::FrozenWeight)?;
+    assert_eq!(sparse.draws[0].positions[0], [0.0, 2.0, 3.0]);
+    assert_eq!(sparse.draws[0].positions[2], [0.0, 2.0, 4.0]);
+
+    edit_draw(&mut asset, |draw| {
+        for stream in &mut draw.morphs {
+            let MorphPayload::Sparse {
+                indices, values, ..
+            } = &stream.payload
+            else {
+                unreachable!();
+            };
+            let mut dense = vec![[0.0; 3]; VERTICES];
+            for (&index, &value) in indices.iter().zip(values) {
+                dense[index as usize] = value;
+            }
+            stream.payload = MorphPayload::Dense { values: dense };
+        }
+    });
+    assert!(matches!(
+        evaluate(&asset, None, SampleTime::Declared(0.0), bounded()),
+        Err(EvaluationError::LimitExceeded {
+            limit: EvaluationLimit::Work
+        })
+    ));
+    let dense = sampled(&asset, FramePolicy::FrozenWeight)?;
+    let bits = |rows: &[[f64; 3]]| {
+        rows.iter()
+            .map(|row| row.map(f64::to_bits))
+            .collect::<Vec<_>>()
+    };
+    let sparse_draw = &sparse.draws[0];
+    let dense_draw = &dense.draws[0];
+    assert_eq!(bits(&sparse_draw.positions), bits(&dense_draw.positions));
+    assert_eq!(
+        bits(&sparse_draw.world_positions),
+        bits(&dense_draw.world_positions)
+    );
+    assert_eq!(
+        bits(sparse_draw.world_normals.as_deref().unwrap()),
+        bits(dense_draw.world_normals.as_deref().unwrap())
+    );
+    let tangent_bits = |draw: &EvaluatedDraw| {
+        draw.world_tangents
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|row| row.map(f64::to_bits))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tangent_bits(sparse_draw), tangent_bits(dense_draw));
+    assert_eq!(
+        sparse_draw.world_orientations,
+        dense_draw.world_orientations
+    );
+    Ok(())
+}
+
+#[test]
+fn active_morph_capacity_fits_the_budget_in_both_instance_orders() -> Result<()> {
+    const TARGETS: usize = 32;
+    let mut asset = asset();
+    asset.nodes = (0..TARGETS)
+        .map(|index| node(matrix([1.0; 3], [index as f32, 0.0, 0.0])))
+        .collect();
+    asset.roots = (0..TARGETS).collect();
+    asset.mesh_morph_weights[0] = vec![0.0; TARGETS];
+    edit_draw(&mut asset, |draw| {
+        draw.morphs = (0..TARGETS)
+            .map(|target| MorphStream {
+                target,
+                semantic: MorphDeltaSemantic::Position,
+                payload: MorphPayload::Dense {
+                    values: vec![[0.0, 1.0, 0.0]],
+                },
+            })
+            .collect();
+    });
+    asset.instances = (1..=TARGETS)
+        .map(|count| {
+            let mut weights = vec![0.0; TARGETS];
+            weights[..count].fill(1.0);
+            Instance {
+                node: count - 1,
+                mesh: 0,
+                skin: None,
+                morph_weights: Some(weights),
+            }
+        })
+        .collect();
+    let bounded = || {
+        let mut request = request(FramePolicy::PositionOnly);
+        request.limits.max_scratch_bytes = 16 * 1024;
+        request
+    };
+    let increasing = evaluate(&asset, None, SampleTime::Declared(0.0), bounded())?;
+    asset.instances.reverse();
+    let decreasing = evaluate(&asset, None, SampleTime::Declared(0.0), bounded())?;
+    assert_eq!(
+        increasing.accounting.work_units,
+        decreasing.accounting.work_units
+    );
+    for (a, b) in increasing.draws.iter().zip(decreasing.draws.iter().rev()) {
+        assert_eq!(a.world_positions, b.world_positions);
     }
     Ok(())
 }

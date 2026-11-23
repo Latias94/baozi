@@ -324,8 +324,11 @@ Morph deltas copied from a validated Scene remain aligned with the detached draw
 `replace_draws` checks the domain, finite rows, and ordered, in-bounds sparse indices before
 installing an edited draw. Evaluation selects streams by effective weight and frame policy, and
 reuses the active list across draws in a sample. Each active sparse stream advances a cursor in
-draw vertex order. Its stored and implicit rows follow the same weighted sum as dense rows. Both
-signs of zero weight leave the authored vertex unchanged.
+draw vertex order. When only sparsely populated streams are active, the next stored row marks
+the end of a gap. The evaluator applies the combined signed-zero effect in the gap and keeps the
+original weighted sum order at each stored row. Both signs of zero weight leave the authored
+vertex unchanged. The active list grows geometrically within the draw's stream count and the
+current scratch and total byte limits.
 
 `FrozenWeightNormalsOnly` requests normals and orientation. The unchanged untextured
 AnimatedMorphCube needs this policy because one source tangent is parallel to its normal.

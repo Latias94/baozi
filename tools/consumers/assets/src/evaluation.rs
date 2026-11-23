@@ -514,7 +514,7 @@ pub fn evaluate(
             } else {
                 (false, false)
             };
-            select_morph_streams(
+            let mut sparse_gaps = select_morph_streams(
                 draw,
                 weights,
                 (has_normals, has_tangents),
@@ -539,13 +539,26 @@ pub fn evaluate(
                 let mut position = vertex.position;
                 let mut normal = vertex.normal.filter(|_| has_normals);
                 let mut tangent = if has_tangents { vertex.tangent } else { None };
-                if !active_morphs.is_empty() {
+                if let Some(gaps) = sparse_gaps
+                    .as_ref()
+                    .filter(|gaps| vertex_index < gaps.next_vertex)
+                {
+                    gaps.apply_implicit_zeros([
+                        Some(&mut position[..]),
+                        normal.as_mut().map(|value| &mut value[..]),
+                        tangent.as_mut().map(|value| &mut value[..3]),
+                    ]);
+                } else if !active_morphs.is_empty() {
                     let mut position_sum = (Some(&mut position[..]), [0.0; 3]);
                     let mut normal_sum = (normal.as_mut().map(|v| &mut v[..]), [0.0; 3]);
                     let mut tangent_sum = (tangent.as_mut().map(|v| &mut v[..3]), [0.0; 3]);
+                    let mut next_explicit = usize::MAX;
                     for active in &mut active_morphs {
                         budget.work(1)?;
                         let delta = active.value_at_next_vertex(vertex_index);
+                        if sparse_gaps.is_some() {
+                            next_explicit = next_explicit.min(active.next_explicit_vertex());
+                        }
                         let (output, residuals) = match active.stream.semantic {
                             MorphDeltaSemantic::Position => &mut position_sum,
                             MorphDeltaSemantic::Normal => &mut normal_sum,
@@ -570,6 +583,9 @@ pub fn evaluate(
                                 }
                             }
                         }
+                    }
+                    if let Some(gaps) = &mut sparse_gaps {
+                        gaps.next_vertex = next_explicit;
                     }
                 }
                 finite(position, "morph evaluation")?;
@@ -1228,6 +1244,44 @@ impl ActiveMorphStream<'_> {
             }
         }
     }
+
+    fn next_explicit_vertex(&self) -> usize {
+        match &self.stream.payload {
+            MorphPayload::Sparse { indices, .. } => indices
+                .get(self.next_sparse_row)
+                .map_or(usize::MAX, |&index| index as usize),
+            MorphPayload::Dense { .. } => usize::MAX,
+        }
+    }
+}
+
+struct SparseMorphGaps {
+    next_vertex: usize,
+    positive_weights: [bool; 3],
+}
+
+impl SparseMorphGaps {
+    fn observe(&mut self, active: &ActiveMorphStream<'_>) {
+        self.next_vertex = self.next_vertex.min(active.next_explicit_vertex());
+        let slot = match active.stream.semantic {
+            MorphDeltaSemantic::Position => 0,
+            MorphDeltaSemantic::Normal => 1,
+            MorphDeltaSemantic::Tangent => 2,
+        };
+        self.positive_weights[slot] |= active.weight > 0.0;
+    }
+
+    fn apply_implicit_zeros(&self, fields: [Option<&mut [f64]>; 3]) {
+        // Every unstored delta is +0. An all-negative set of weights leaves the
+        // base zero sign alone. Any positive weight adds +0 to that component.
+        for (field, positive) in fields.into_iter().zip(self.positive_weights) {
+            if positive && let Some(field) = field {
+                for value in field {
+                    *value += 0.0;
+                }
+            }
+        }
+    }
 }
 
 fn select_morph_streams<'a>(
@@ -1238,7 +1292,7 @@ fn select_morph_streams<'a>(
     (instance, draw_index): (usize, usize),
     active: &mut Vec<ActiveMorphStream<'a>>,
     budget: &mut Budget<'_>,
-) -> Result<()> {
+) -> Result<Option<SparseMorphGaps>> {
     active.clear();
     let needs = |semantic| match semantic {
         MorphDeltaSemantic::Position => true,
@@ -1278,24 +1332,48 @@ fn select_morph_streams<'a>(
         }
     }
     if count == 0 {
-        return Ok(());
+        return Ok(None);
     }
     if active.capacity() < count {
-        *active = budget.reserved(count, Storage::Scratch)?;
+        let preferred = count.max(active.capacity().saturating_mul(2).min(draw.morphs.len()));
+        let affordable = preferred
+            .checked_mul(std::mem::size_of::<ActiveMorphStream<'_>>())
+            .is_some_and(|bytes| budget.admit_bytes(bytes, Storage::Scratch).is_ok());
+        let capacity = if affordable { preferred } else { count };
+        *active = budget.reserved(capacity, Storage::Scratch)?;
     }
+    // The total stored rows bound the number of vertices that need the full
+    // stream loop. Route dense and heavily populated sparse streams straight to it.
+    let mut remaining_sparse_rows = draw.vertices.len() / 4;
+    let mut gaps = Some(SparseMorphGaps {
+        next_vertex: usize::MAX,
+        positive_weights: [false; 3],
+    });
     // Keep applied streams in input order for compensated summation.
     for stream in &draw.morphs {
         budget.work(1)?;
         let weight = weights[stream.target];
         if weight != 0.0 && needs(stream.semantic) {
-            active.push(ActiveMorphStream {
+            let selected = ActiveMorphStream {
                 stream,
                 weight,
                 next_sparse_row: 0,
-            });
+            };
+            if let Some(sparse) = &mut gaps {
+                match &stream.payload {
+                    MorphPayload::Sparse { indices, .. }
+                        if indices.len() <= remaining_sparse_rows =>
+                    {
+                        remaining_sparse_rows -= indices.len();
+                        sparse.observe(&selected);
+                    }
+                    _ => gaps = None,
+                }
+            }
+            active.push(selected);
         }
     }
-    Ok(())
+    Ok(gaps)
 }
 
 struct EvaluatedFrame {
