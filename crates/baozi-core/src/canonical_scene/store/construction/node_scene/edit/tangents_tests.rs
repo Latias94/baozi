@@ -4,8 +4,10 @@ use std::cell::Cell;
 
 use crate::ValidatedScene;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
+use crate::canonical_scene::store::construction::final_progress;
 use crate::canonical_scene::store::construction::node_scene::edit::tests::{
-    direct_scene_edit_operation, publish_selected_edit,
+    DEFAULT_EDIT_WORK_LIMIT, EditOperation, direct_scene_edit_operation, direct_scene_edit_runtime,
+    publish_selected_edit,
 };
 use crate::canonical_scene::store::construction::node_scene::tests::{
     single_trs_batch, successful_parts, test_limits,
@@ -265,27 +267,11 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
     }
 }
 
-#[test]
-fn mixed_selected_edit_bounds_cancellation_during_metadata_removal_scan() {
-    use baozi_operation::{
-        CancellationOrigin, CancellationSignal, ControlCause, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS,
-        OperationControl,
-    };
-
-    use crate::SceneSnapshotLimits;
-    use crate::canonical_scene::store::construction::final_progress;
-
-    struct CancelOnRow(usize);
-    impl CancellationSignal for CancelOnRow {
-        fn is_cancelled(&self) -> bool {
-            METADATA_REMOVAL_ROWS.get() >= self.0
-        }
-    }
-
-    const PRIMITIVE_COUNT: usize = 4_096;
-    const REMOVE_FLAG_START: usize = 1_024;
-    const TANGENT_REPLACEMENT_START: usize = 2_048;
-    const REMOVAL_ROW: usize = PRIMITIVE_COUNT - 1;
+fn triangle_scene(
+    primitive_count: usize,
+    first_tangent: usize,
+    entries: &[MetadataAuthoringEntry<'_>],
+) -> ValidatedScene {
     let positions = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
     let texcoords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
     let tangents = &TANGENTS[..3];
@@ -295,10 +281,10 @@ fn mixed_selected_edit_bounds_cancellation_during_metadata_removal_scan() {
         (AttributeSemantic::Texcoord(0), 2, texcoords.as_slice()),
     ];
     let mut attributes = Vec::new();
-    let primitives: Vec<_> = (0..PRIMITIVE_COUNT)
+    let primitives: Vec<_> = (0..primitive_count)
         .map(|row| {
             let start = attributes.len() as u32;
-            let fields = if row < TANGENT_REPLACEMENT_START {
+            let fields = if row < first_tangent {
                 &fields[..1]
             } else {
                 &fields[..]
@@ -322,17 +308,8 @@ fn mixed_selected_edit_bounds_cancellation_during_metadata_removal_scan() {
         .collect();
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(
         0,
-        PRIMITIVE_COUNT as u32,
+        primitive_count as u32,
     ))];
-    let key = NamespacedName::new("test:retained").unwrap();
-    let entries = [MetadataAuthoringEntry::new(
-        ProfileOwner::Attribute {
-            primitive: REMOVAL_ROW as u32,
-            local: 1,
-        },
-        &key,
-        ExtensionValueRef::String("authored tangent"),
-    )];
     let authoring = SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
         single_trs_batch(),
@@ -340,7 +317,7 @@ fn mixed_selected_edit_bounds_cancellation_during_metadata_removal_scan() {
         GeometryAuthoringBatch::new(&meshes, &primitives, &mut attributes, &[]),
         DeformationAuthoringBatch::empty(),
         AnimationAuthoringBatch::empty(),
-        ProfileAuthoringBatch::new(&[], &[], MetadataAuthoringBatch::new(&entries)),
+        ProfileAuthoringBatch::new(&[], &[], MetadataAuthoringBatch::new(entries)),
     );
     let source = successful_parts(
         NodeSceneTestTransaction::try_new(
@@ -354,7 +331,136 @@ fn mixed_selected_edit_bounds_cancellation_during_metadata_removal_scan() {
         .complete_for_test()
         .unwrap(),
     );
-    let mut input = ValidatedScene::from_node_scene(source.scene);
+    ValidatedScene::from_node_scene(source.scene)
+}
+
+#[test]
+fn dense_tangent_removals_admit_one_unrelated_metadata_entry() {
+    use baozi_operation::{OperationControl, StoreTerminalCause};
+
+    const PRIMITIVE_COUNT: usize = 4_096;
+    let key = NamespacedName::new("test:retained").unwrap();
+    let source_with_metadata = |local| {
+        triangle_scene(
+            PRIMITIVE_COUNT,
+            0,
+            &[MetadataAuthoringEntry::new(
+                ProfileOwner::Attribute {
+                    primitive: 0,
+                    local,
+                },
+                &key,
+                ExtensionValueRef::String("authored attribute"),
+            )],
+        )
+    };
+    let remove_tangents = |input: &mut ValidatedScene, work_limit| {
+        let (runtime, policy) = direct_scene_edit_runtime(OperationControl::default(), work_limit);
+        let mut operation = EditOperation::from_operation(input, runtime);
+        let selection = operation
+            .with_action_execution(|source, execution| {
+                let edits = source
+                    .meshes()
+                    .next()
+                    .unwrap()
+                    .primitives()
+                    .map(|primitive| SceneGeometryReplacement {
+                        remove_tangents: true,
+                        ..SceneGeometryReplacement::new(primitive.id())
+                    });
+                capture_geometry_fixtures(execution, policy.scratch_dimension, edits)
+            })
+            .unwrap();
+        let completed = operation
+            .edit_geometry(selection, final_progress())
+            .unwrap();
+        assert_eq!(
+            completed.terminal_cause,
+            StoreTerminalCause::Success,
+            "{:?}",
+            completed.rejection
+        );
+        completed
+    };
+
+    // A hit on the first selected Tangent supplies a work ceiling for the paired miss.
+    let mut tangent_metadata = source_with_metadata(1);
+    let control = remove_tangents(&mut tangent_metadata, DEFAULT_EDIT_WORK_LIMIT);
+    assert_eq!(control.evidence.unwrap().removed_metadata_entries(), 1);
+    assert_eq!(tangent_metadata.metadata_count(), 0);
+
+    let work_limit = control.resources.consumed_work();
+    let mut position_metadata = source_with_metadata(0);
+    let output = remove_tangents(&mut position_metadata, work_limit);
+    let evidence = output.evidence.unwrap();
+    assert_eq!(evidence.field_effects().tangent_removals, PRIMITIVE_COUNT);
+    assert_eq!(evidence.removed_metadata_entries(), 0);
+    assert!(output.resources.consumed_work() <= work_limit);
+
+    let mesh = position_metadata.meshes().next().unwrap();
+    assert!(mesh.primitives().all(|primitive| {
+        primitive
+            .attribute(
+                crate::AttributeSemanticRef::Tangent,
+                AttributeDomain::Vertex,
+            )
+            .is_none()
+    }));
+    let position = mesh.primitives().next().unwrap().positions().unwrap();
+    let mut entries = position_metadata.metadata_entries();
+    let entry = entries.next().unwrap();
+    assert_eq!(
+        entry.owner(),
+        MetadataOwnerRef::Entity(position.metadata_owner())
+    );
+    assert_eq!(entry.key(), "test:retained");
+    assert!(matches!(
+        entry.value(),
+        MetadataValueRef::String("authored attribute")
+    ));
+    assert!(entries.next().is_none());
+}
+
+#[test]
+fn mixed_selected_edit_bounds_cancellation_during_metadata_removal_scan() {
+    use baozi_operation::{
+        CancellationOrigin, CancellationSignal, ControlCause, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS,
+        OperationControl,
+    };
+
+    use crate::SceneSnapshotLimits;
+
+    struct CancelOnRow(usize);
+    impl CancellationSignal for CancelOnRow {
+        fn is_cancelled(&self) -> bool {
+            METADATA_REMOVAL_ROWS.get() >= self.0
+        }
+    }
+
+    const PRIMITIVE_COUNT: usize = 4_096;
+    const REMOVE_FLAG_START: usize = 1_024;
+    const TANGENT_REPLACEMENT_START: usize = 2_048;
+    const REMOVAL_ROW: usize = PRIMITIVE_COUNT - 1;
+    let key = NamespacedName::new("test:retained").unwrap();
+    // Keep the selection smaller than the metadata directory to exercise the selection scan.
+    let mut entries: Vec<_> = (0..PRIMITIVE_COUNT)
+        .map(|row| {
+            MetadataAuthoringEntry::new(
+                ProfileOwner::Primitive(row as u32),
+                &key,
+                ExtensionValueRef::Bool(true),
+            )
+        })
+        .collect();
+    entries.push(MetadataAuthoringEntry::new(
+        ProfileOwner::Attribute {
+            primitive: REMOVAL_ROW as u32,
+            local: 1,
+        },
+        &key,
+        ExtensionValueRef::String("authored tangent"),
+    ));
+    let mut input = triangle_scene(PRIMITIVE_COUNT, TANGENT_REPLACEMENT_START, &entries);
     let generation = input.generation();
     let limits = SceneSnapshotLimits::try_new(16_384, 8, 8_000_000).unwrap();
     let digest = input.capture_snapshot(limits).unwrap().digest();
@@ -362,6 +468,7 @@ fn mixed_selected_edit_bounds_cancellation_during_metadata_removal_scan() {
     let original_entries = profile.state.metadata_entries.as_ptr();
     let original_text = profile.metadata.text.as_ptr();
     let normals = [[0.0, 0.0, 1.0]; 3];
+    let tangents = &TANGENTS[..3];
     let edits: Vec<_> = input
         .meshes()
         .next()

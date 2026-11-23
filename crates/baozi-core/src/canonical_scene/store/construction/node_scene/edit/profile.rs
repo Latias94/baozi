@@ -38,7 +38,22 @@ fn removes_attribute_metadata<C: TypedStorageBuildControl>(
     if geometry.field_effects().tangent_removals == 0 || entries.is_empty() {
         return Ok(false);
     }
-    let mut rows = 0..geometry.len();
+    let selection_len = geometry.len();
+    if entries.len() <= selection_len {
+        // One owner read, at most ceil(log2(selection_len)) + 1 comparisons, and one removal check.
+        let search_cost = (usize::BITS - (selection_len - 1).leading_zeros()) as u16 + 3;
+        for entry in entries {
+            if control
+                .run_bounded_unit(search_cost, || geometry.removes_owner(entry.owner))
+                .map_err(TypedStorageBuildError::Control)?
+            {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+
+    let mut rows = 0..selection_len;
     while !rows.is_empty() {
         // A batch still needs control admission when it finds no removal.
         let batch_len = rows.len().min(MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS);
