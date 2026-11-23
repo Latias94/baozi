@@ -74,6 +74,7 @@ pub(crate) enum Action {
     ScatterChunk,
     OrderInitChunk,
     BucketOrderScan,
+    BucketInsertChunk,
     HeapStep,
     SharedHeapStep,
     HeapExtract,
@@ -100,6 +101,7 @@ impl Action {
             | Self::DirectVertexFinish
             | Self::VertexExpand
             | Self::BucketOrderScan
+            | Self::BucketInsertChunk
             | Self::SmoothCandidate
             | Self::SharedSmoothCandidate
             | Self::OutputElement
@@ -175,6 +177,8 @@ impl Action {
             | Self::OrderInitChunk => 32,
             // Visit the vertex end and compare adjacent corners by their full smoothing keys.
             Self::BucketOrderScan => 16,
+            // Compare adjacent smoothing keys and swap the corners when inserting the tail.
+            Self::BucketInsertChunk => 20,
             Self::HeapStep => 3,
             Self::SharedHeapStep => 16,
             Self::PrimitiveScale
@@ -579,8 +583,9 @@ pub(crate) enum Error<E> {
 /// fully referenced Vertex output. The caller supplies exactly F output slots without grouping,
 /// otherwise C output slots.
 ///
-/// Dense F32 work is O(C) for independent faces or ordered vertex buckets. Unordered buckets
-/// are sorted individually with cursor scratch; without it, grouped Smooth sorts all C corners.
+/// Dense F32 work is O(C) for independent faces or vertex buckets with at most one out-of-order
+/// tail corner. Other unordered buckets are sorted individually with cursor scratch. Without
+/// cursor scratch, grouped Smooth sorts all C corners.
 /// F64 collects full-domain magnitudes for a single primitive scale: O(V) for dense positions,
 /// O(K + 1) for K explicit sparse rows and one default only when the logical domain uses it.
 /// Sparse lookup has at most 33 comparisons per tuple. Grouped Smooth uses C caller-owned u32
@@ -1272,15 +1277,21 @@ fn sort_vertex_buckets<E>(
         let mut next = start;
         loop {
             // Visit empty buckets under the same admission as occupied ones.
-            let (end, limit, disordered) = run_action(control, action, || {
+            let (end, limit, inversion) = run_action(control, action, || {
                 let end = *vertex_end as usize;
                 let limit = next + (end - next).min(action.chunk_len());
-                let disordered =
-                    (next.max(start + 1)..limit).any(|row| less(order[row], order[row - 1]));
-                Ok((end, limit, disordered))
+                let inversion =
+                    (next.max(start + 1)..limit).find(|&row| less(order[row], order[row - 1]));
+                Ok((end, limit, inversion))
             })?;
-            if disordered {
-                heapsort(&mut order[start..end], Action::HeapStep, &less, control)?;
+            if let Some(row) = inversion {
+                let bucket = &mut order[start..end];
+                if row == end - 1 && bucket.len() > action.chunk_len() {
+                    // The first inversion is at the tail, so the prefix is already sorted.
+                    insert_bucket_tail(bucket, &less, control)?;
+                } else {
+                    heapsort(bucket, Action::HeapStep, &less, control)?;
+                }
             } else if limit < end {
                 next = limit;
                 continue;
@@ -1288,6 +1299,32 @@ fn sort_vertex_buckets<E>(
             start = end;
             break;
         }
+    }
+    Ok(())
+}
+
+fn insert_bucket_tail<E>(
+    order: &mut [u32],
+    less: &impl Fn(u32, u32) -> bool,
+    control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
+) -> Result<(), Error<E>> {
+    let action = Action::BucketInsertChunk;
+    let mut tail = order.len() - 1;
+    while tail > 0 {
+        let start = tail.saturating_sub(action.chunk_len());
+        let inserted = run_action(control, action, || {
+            for previous in (start..tail).rev() {
+                if !less(order[previous + 1], order[previous]) {
+                    return Ok(true);
+                }
+                order.swap(previous, previous + 1);
+            }
+            Ok(false)
+        })?;
+        if inserted {
+            break;
+        }
+        tail = start;
     }
     Ok(())
 }

@@ -458,9 +458,11 @@ forward scatter groups corners when the admitted workspace includes V cursor slo
 the C corner ordinals and the cursor tail use `u32`, within the projected corner domain.
 On 64-bit targets the tail fits the previous corner-only allocation when V fits C.
 The kernel checks group uniformity after magnitude collection and actual face evaluation.
-Mixed and zero groups use the same smoothing keys within each vertex bucket, sorting only
-out-of-order buckets. When the workspace contains only corner ordinals, the kernel sorts the
-whole list by those keys. Both routes share cross, accumulation, normalization and publication.
+Mixed and zero groups use the same smoothing keys within each vertex bucket. A large bucket
+with a sorted prefix and one displaced tail corner inserts that corner in bounded steps.
+Other out-of-order buckets use the existing in-place sort. When the workspace contains only
+corner ordinals, the kernel sorts the whole list by those keys. Both routes share cross,
+accumulation, normalization and publication.
 An allocation, work or control rejection ends the edit.
 
 If direct Vertex accumulation finds an uncertain result, it finishes a bounded prefix of
@@ -486,8 +488,9 @@ its Position, Normal, Tangent, or secondary field slot. Public owner descriptors
 resolve that slot to the current primitive-local attribute ordinal. Adding a direction field or
 replacing the sole field in its family leaves the metadata descriptors and payloads in place.
 Generated directions have no authored source origin. A removed Tangent can own metadata that
-must be released, so the edit searches for that owner and compacts the surviving entries and
-payloads when it finds a match. Removed entry counts report the actual deletion.
+must be released, so the edit searches from the smaller of the affected selection and metadata
+directories. It compacts the surviving entries and payloads when it finds a match. Removed entry
+counts report the actual deletion.
 
 Postprocess moves generated values with their original scratch admission into the consuming
 selection. The selected writer qualifies those actual values and destination relations, then adopts

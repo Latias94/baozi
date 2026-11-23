@@ -206,6 +206,108 @@ fn obj_zero_groups_stay_hard_with_or_without_shared_participants() {
     }
 }
 
+// For this mixed-group input, the production path supplies vertex cursors on 64-bit targets.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn obj_cone_with_one_hard_face_fits_the_work_budget_in_both_orders() {
+    const FACES: usize = 512;
+    let mut positions = String::from("v 0 0 1024\n");
+    // Integer rim coordinates keep the cone's area sums exact.
+    for face in 0..FACES {
+        let angle = std::f64::consts::TAU * face as f64 / FACES as f64;
+        let (sin, cos) = angle.sin_cos();
+        let x = (cos * 1_024.0).round();
+        let y = (sin * 1_024.0).round();
+        writeln!(positions, "v {x} {y} 0").unwrap();
+    }
+    let options = TrianglePreparationOptions {
+        budgets: PostProcessBudgets {
+            max_work_actions: 4_096,
+            ..Default::default()
+        },
+        ..smooth_options()
+    };
+    let prepare = |first_face: usize| {
+        let mut source = positions.clone();
+        for offset in 0..FACES {
+            let face = (first_face + offset) % FACES;
+            match face {
+                0 => source.push_str("s off\n"),
+                1 => source.push_str("s 1\n"),
+                _ => {}
+            }
+            writeln!(source, "f 1 {} {}", face + 2, (face + 1) % FACES + 2).unwrap();
+        }
+        let mut scene = import_obj(source.as_bytes()).into_parts().0;
+        let report =
+            prepare_scene_triangles(&mut scene, options, PostProcessControl::default()).unwrap();
+        let mut primitives = last_mesh_primitives(&scene);
+        let primitive = primitives.next().unwrap();
+        assert!(primitives.next().is_none());
+        assert!(primitive.normals(AttributeDomain::Corner).is_some());
+        let mut bits: Vec<_> = corner_normals(primitive)
+            .into_iter()
+            .map(|normal| normal.map(f32::to_bits))
+            .collect();
+        assert_eq!(bits.len(), 3 * FACES);
+        bits.rotate_right(3 * first_face);
+        (bits, report.resources().consumed_work_actions())
+    };
+    let (hard_first, first_work) = prepare(0);
+    let (hard_last, last_work) = prepare(1);
+    assert_ne!(hard_first[0], hard_first[3]);
+    assert_eq!(hard_first, hard_last);
+    // Allow the extra group scans and ordering work at the apex and rim.
+    assert!(last_work <= first_work + 96, "{first_work} vs {last_work}");
+}
+
+fn mixed_group_error_obj(group_three_faces: &str) -> String {
+    let mut source = String::from("v 0 0 0\nv 1 0 0\nv 0 1 0\nv 2 0 0\ns 1\n");
+    for _ in 0..16 {
+        source.push_str("f 1 2 3\n");
+    }
+    source.push_str("s 2\nf 1 2 3\nf 1 3 2\ns 3\n");
+    source.push_str(group_three_faces);
+    source.push_str("s off\nf 1 2 3\n");
+    source
+}
+
+#[test]
+fn obj_mixed_groups_keep_the_first_failing_smoothing_corner() {
+    let source = mixed_group_error_obj("f 1 2 3\nf 1 3 2\n");
+    let mut scene = import_obj(source.as_bytes()).into_parts().0;
+    let error =
+        prepare_scene_triangles(&mut scene, smooth_options(), PostProcessControl::default())
+            .unwrap_err();
+    assert!(matches!(
+        error,
+        PostProcessRunError::Rejected {
+            cause: PostProcessCause::Normal(NormalIssue::InvalidSmoothSum {
+                vertex: 0,
+                group: Some(2),
+                corner: 48,
+            }),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn obj_mixed_groups_keep_the_first_degenerate_face() {
+    let source = mixed_group_error_obj("f 1 2 4\nf 1 4 2\n");
+    let mut scene = import_obj(source.as_bytes()).into_parts().0;
+    let error =
+        prepare_scene_triangles(&mut scene, smooth_options(), PostProcessControl::default())
+            .unwrap_err();
+    assert!(matches!(
+        error,
+        PostProcessRunError::Rejected {
+            cause: PostProcessCause::Normal(NormalIssue::DegenerateFace { face: 18 }),
+            ..
+        }
+    ));
+}
+
 #[test]
 fn obj_shared_normal_lookahead_keeps_the_first_degenerate_face_in_selection_order() {
     let source = format!(
