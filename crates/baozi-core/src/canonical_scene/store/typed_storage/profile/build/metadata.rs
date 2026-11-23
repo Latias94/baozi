@@ -98,7 +98,7 @@ impl ProfileConstruction<'_, '_> {
         if !canonical_order {
             sort_rows(&mut entries, |row| (row.owner, row.key.0.start()), control)?;
         }
-        validate_key_order(&entries, &pools.text, self.owners, control)?;
+        validate_key_order(&entries, &pools.text, self.owners, canonical_order, control)?;
         let bytes = backing_bytes([
             finish_text(&pools.text, p[0])?,
             finish(&pools.bytes, p[1])?,
@@ -267,9 +267,10 @@ fn validate_key_order<C: TypedStorageBuildControl>(
     entries: &[StoredMetadataEntry],
     text: &str,
     owners: ProfileOwnerCatalog<'_>,
+    canonical_order: bool,
     control: &mut C,
 ) -> ProfileBuildResult<(), C::Error> {
-    for pair in entries.windows(2) {
+    for (index, pair) in entries.windows(2).enumerate() {
         let previous = pair[0];
         let entry = pair[1];
         let order = control
@@ -282,7 +283,11 @@ fn validate_key_order<C: TypedStorageBuildControl>(
             .map_err(TypedStorageBuildError::Control)?
             .ok_or(TypedStorageBuildError::Invariant)?;
         if order != Ordering::Less {
-            let (first, duplicate) = input_ordinals(entries, previous.key, entry.key, control)?;
+            let (first, duplicate) = if canonical_order {
+                (index, index + 1)
+            } else {
+                input_ordinals(entries, previous.key, entry.key, control)?
+            };
             return Err(match order {
                 Ordering::Equal => {
                     ProfileAuthoringSemanticError::DuplicateMetadataKey { first, duplicate }

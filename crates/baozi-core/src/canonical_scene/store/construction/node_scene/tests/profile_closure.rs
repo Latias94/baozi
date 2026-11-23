@@ -489,6 +489,51 @@ fn interleaved_entity_and_source_metadata_keep_independent_ordered_buckets_and_v
 }
 
 #[test]
+fn ordered_duplicate_metadata_keeps_its_ordinals_at_the_valid_work_budget() {
+    with_input(|input| {
+        let keys: Vec<_> = (0..4096)
+            .map(|index| NamespacedName::new(format!("test:key-{index:04}")).unwrap())
+            .collect();
+        let entry = |key| {
+            MetadataAuthoringEntry::new(ProfileOwner::Scene, key, ExtensionValueRef::Bool(true))
+        };
+        let mut entries: Vec<_> = keys.iter().map(entry).collect();
+        let limits = SceneValidationLimits::default();
+        let mut valid = operation(OperationControl::default(), u64::MAX);
+        let storage = retain(
+            &mut valid,
+            input.with_metadata(MetadataAuthoringBatch::new(&entries)),
+            1,
+            limits,
+        )
+        .unwrap();
+        drop(storage);
+        let work = valid
+            .with_output_execution(|execution| execution.consumed_work())
+            .unwrap();
+
+        entries[4095] = entry(&keys[4094]);
+        let mut duplicate = operation(OperationControl::default(), work);
+        assert!(matches!(
+            retain(
+                &mut duplicate,
+                input.with_metadata(MetadataAuthoringBatch::new(&entries)),
+                1,
+                limits,
+            ),
+            Err(Rejection::ProfileAuthoring(
+                ProfileAuthoringFailure::Semantic(
+                    ProfileAuthoringSemanticError::DuplicateMetadataKey {
+                        first: 4094,
+                        duplicate: 4095,
+                    }
+                )
+            ))
+        ));
+    });
+}
+
+#[test]
 fn every_nonfinite_metadata_shape_reports_the_original_interleaved_entry() {
     with_input(|input| {
         let a = NamespacedName::new("test:a").unwrap();
