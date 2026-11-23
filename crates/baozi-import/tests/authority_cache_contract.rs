@@ -10,12 +10,15 @@ use baozi_import::{
     ImportFailure, ImportLossKind, ImportOperationControl, ImportPlan, ImportReport, ImportRequest,
     ImportRequestLayer, ImportResult, LossPolicy, NoFormatOptions, OptionCompileError,
     OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits,
-    RegistryBuildScope, RegistryBuilder, ResourceIdentityStability, ResourceReference,
-    ResourceRequestOutcome, ResourceUnavailableClass, ScopeAbortCause,
+    RegistryBuildScope, RegistryBuilder, ResourceIdentityStability, ResourceLimitsOverlay,
+    ResourceReference, ResourceRequestOutcome, ResourceUnavailableClass, ScopeAbortCause,
 };
 use baozi_io::{AssetIo, AssetOpenError, AssetPath, AuthorityDomain, MemoryAssetIo, OpenedAsset};
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+const RESOURCE_LABEL_WORK_LIMIT: u64 = 600_000;
 
 #[derive(Debug)]
 struct CountingMemoryIo {
@@ -53,6 +56,29 @@ impl AssetIo for CountingMemoryIo {
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
         self.opens.fetch_add(1, Ordering::AcqRel);
         self.inner.open(path)
+    }
+}
+
+struct PassThroughResolver;
+
+impl DependencyResolver for PassThroughResolver {
+    fn authorize<'a>(
+        &'a self,
+        primary: &'a dyn AssetIo,
+        primary_authority: &AuthorityDomain,
+        _primary_path: &AssetPath,
+        _role: &DependencyRoleId,
+        reference: DependencyReference<'_>,
+    ) -> Result<AuthorizedDependency<'a>, DependencyPolicyError> {
+        let path = reference
+            .normalized()
+            .try_clone()
+            .map_err(|_| DependencyPolicyError::AllocationFailed)?;
+        Ok(AuthorizedDependency::new(
+            primary,
+            primary_authority.clone(),
+            path,
+        ))
     }
 }
 
@@ -279,12 +305,7 @@ impl DependencyResolver for AlternatingNamespaceResolver {
         reference: DependencyReference<'_>,
     ) -> Result<AuthorizedDependency<'a>, DependencyPolicyError> {
         let index = self.calls.fetch_add(1, Ordering::AcqRel);
-        let backend = self
-            .backends
-            .get(index)
-            .ok_or(DependencyPolicyError::ResolverContract {
-                code: "test-alternating-resolver-exhausted",
-            })?;
+        let backend = &self.backends[index % self.backends.len()];
         let path = reference
             .normalized()
             .try_clone()
@@ -307,7 +328,7 @@ struct SnapshotObservation {
 struct DependencyStep {
     role: DependencyRoleId,
     requirement: DependencyRequirement,
-    raw_reference: &'static str,
+    raw_reference: Cow<'static, str>,
 }
 
 #[derive(Clone)]
@@ -383,8 +404,11 @@ impl Format for DependencySequenceImporter {
         for step in &self.steps {
             let observation = match step.requirement {
                 DependencyRequirement::Required => {
-                    let snapshot =
-                        support::required_root_dependency(context, &step.role, step.raw_reference)?;
+                    let snapshot = support::required_root_dependency(
+                        context,
+                        &step.role,
+                        &step.raw_reference,
+                    )?;
                     if self.publish_images {
                         let resource = context.resource(&snapshot)?;
                         context.push(
@@ -399,7 +423,7 @@ impl Format for DependencySequenceImporter {
                 }
                 DependencyRequirement::Optional => {
                     let outcome =
-                        support::root_dependency(context, &step.role, step.raw_reference)?;
+                        support::root_dependency(context, &step.role, &step.raw_reference)?;
                     let Some(snapshot) = outcome.snapshot() else {
                         continue;
                     };
@@ -433,11 +457,14 @@ fn role(value: &str) -> DependencyRoleId {
     DependencyRoleId::new(value).expect("test dependency role must be valid")
 }
 
-fn required(role: &DependencyRoleId, raw_reference: &'static str) -> DependencyStep {
+fn required(
+    role: &DependencyRoleId,
+    raw_reference: impl Into<Cow<'static, str>>,
+) -> DependencyStep {
     DependencyStep {
         role: role.clone(),
         requirement: DependencyRequirement::Required,
-        raw_reference,
+        raw_reference: raw_reference.into(),
     }
 }
 
@@ -445,7 +472,7 @@ fn optional(role: &DependencyRoleId, raw_reference: &'static str) -> DependencyS
     DependencyStep {
         role: role.clone(),
         requirement: DependencyRequirement::Optional,
-        raw_reference,
+        raw_reference: raw_reference.into(),
     }
 }
 
@@ -515,6 +542,74 @@ fn observations(log: &Arc<Mutex<Vec<SnapshotObservation>>>) -> Vec<SnapshotObser
         .clone()
 }
 
+fn resource_label_config() -> ImportConfigOverlay {
+    let mut limits = ResourceLimitsOverlay::default();
+    limits.max_work_units = Some(RESOURCE_LABEL_WORK_LIMIT);
+    ImportConfigOverlay::default().with_resource_limits(limits)
+}
+
+#[test]
+fn authoring_resource_labels_fit_work_budget_for_512_dependencies() {
+    const COUNT: usize = 512;
+    let source = AssetPath::new("models/asset.resource-work").unwrap();
+    let primary = CountingMemoryIo::with_asset(source.clone(), b"primary");
+    let image_role = role("image.required");
+    let tile = |index| format!("textures/tile-{index:04}.png");
+    let steps = (0..COUNT)
+        .rev()
+        .map(|index| {
+            let reference = tile(index);
+            let path = source.resolve_from_file(&reference).unwrap();
+            primary
+                .inner
+                .try_insert(path, Arc::from(&b"image"[..]))
+                .unwrap();
+            required(&image_role, reference)
+        })
+        .collect();
+    let mut importer = DependencySequenceImporter::new(
+        "dev.baozi.test.resource-work",
+        "resource-work",
+        vec![(image_role, DependencyRequirement::Required)],
+        steps,
+    );
+    importer.publish_images = true;
+    let request = prepared_request(importer, resource_label_config());
+
+    let pass_through = PassThroughResolver;
+    for resolver in [None, Some(&pass_through as &dyn DependencyResolver)] {
+        let opens_before = primary.open_count();
+        let report = match resolver {
+            None => operation_result(request.read_asset(
+                &primary,
+                source.clone(),
+                ImportOperationControl::default(),
+            )),
+            Some(resolver) => import_with_resolver(&request, &primary, source.clone(), resolver),
+        }
+        .unwrap_or_else(|failure| {
+            let resolver = if resolver.is_some() {
+                "pass-through"
+            } else {
+                "default"
+            };
+            panic!("512 resource labels must fit the {resolver} import work budget: {failure:?}");
+        });
+
+        assert_eq!(primary.open_count() - opens_before, COUNT + 1);
+        assert_eq!(report.resources().acquired().len(), COUNT + 1);
+        assert_eq!(report.resources().requests().len(), COUNT);
+        assert_eq!(report.scene().images().len(), COUNT);
+        assert!(report.resource_usage().attempted_work() <= RESOURCE_LABEL_WORK_LIMIT);
+        let mut resources = report.scene().profile_resources();
+        assert_eq!(resources.len(), COUNT + 1);
+        assert_eq!(resources.next().unwrap().identity(), source.as_str());
+        for (index, resource) in (0..COUNT).rev().zip(resources) {
+            assert_eq!(resource.identity(), format!("models/{}", tile(index)));
+        }
+    }
+}
+
 #[test]
 fn same_logical_path_in_distinct_authority_domains_has_distinct_snapshots() {
     let source = AssetPath::new("models/asset.authority-domains").unwrap();
@@ -535,16 +630,30 @@ fn assert_distinct_authority_resources(source: &AssetPath, reference: &'static s
         vec![(buffer_role.clone(), DependencyRequirement::Required)],
         vec![
             required(&buffer_role, reference),
+            // Grow the label index before the second authority resolves the first path.
+            required(&buffer_role, "index-a.bin"),
+            required(&buffer_role, "index-b.bin"),
             required(&buffer_role, reference),
+            required(&buffer_role, format!("./{reference}")),
+            required(&buffer_role, format!("./{reference}")),
         ],
     );
     importer.publish_images = true;
     let observation_log = importer.observation_log();
-    let request = prepared_request(importer, ImportConfigOverlay::default());
+    let request = prepared_request(importer, resource_label_config());
     let resolver = AlternatingNamespaceResolver::new(
         CountingMemoryIo::with_asset(dependency_path.clone(), b"authority-a"),
         CountingMemoryIo::with_asset(dependency_path, b"authority-b"),
     );
+    for (backend, reference) in [(1, "index-a.bin"), (0, "index-b.bin")] {
+        resolver.backends[backend]
+            .inner
+            .try_insert(
+                source.resolve_from_file(reference).unwrap(),
+                Arc::from(&b"index-entry"[..]),
+            )
+            .unwrap();
+    }
     assert_ne!(
         resolver.backends[0].authority_domain(),
         resolver.backends[1].authority_domain(),
@@ -556,30 +665,31 @@ fn assert_distinct_authority_resources(source: &AssetPath, reference: &'static s
         .expect("distinct authority domains must both resolve");
 
     assert_eq!(
-        observations(&observation_log),
+        observations(&observation_log)
+            .iter()
+            .map(|snapshot| snapshot.cache_disposition)
+            .collect::<Vec<_>>(),
         [
-            SnapshotObservation {
-                bytes: b"authority-a".to_vec(),
-                cache_disposition: DependencyCacheDisposition::Fresh,
-            },
-            SnapshotObservation {
-                bytes: b"authority-b".to_vec(),
-                cache_disposition: DependencyCacheDisposition::Fresh,
-            },
+            DependencyCacheDisposition::Fresh,
+            DependencyCacheDisposition::Fresh,
+            DependencyCacheDisposition::Fresh,
+            DependencyCacheDisposition::Fresh,
+            DependencyCacheDisposition::Reused,
+            DependencyCacheDisposition::Reused,
         ]
     );
-    assert_eq!(resolver.call_count(), 2);
-    assert_eq!(resolver.backend_open_count(0), 1);
-    assert_eq!(resolver.backend_open_count(1), 1);
+    assert_eq!(resolver.call_count(), 6);
+    assert_eq!(resolver.backend_open_count(0), 2);
+    assert_eq!(resolver.backend_open_count(1), 2);
     let observations = report.resources();
-    assert_eq!(observations.acquired().len(), 3);
-    assert_eq!(observations.requests().len(), 2);
+    assert_eq!(observations.acquired().len(), 5);
+    assert_eq!(observations.requests().len(), 6);
     assert_eq!(
         observations
             .requests()
             .filter(|request| matches!(request.outcome(), ResourceRequestOutcome::Available { .. }))
             .count(),
-        2
+        6
     );
     assert!(observations.acquired().all(|class| matches!(
         class.identity().stability(),
@@ -591,14 +701,27 @@ fn assert_distinct_authority_resources(source: &AssetPath, reference: &'static s
             .profile_resources()
             .map(|resource| resource.identity())
             .collect::<Vec<_>>(),
-        [source.as_str(), label, "session/resource/2"],
+        [
+            source.as_str(),
+            label,
+            "models/index-a.bin",
+            "models/index-b.bin",
+            "session/resource/4",
+        ],
     );
     assert_eq!(
         scene
             .images()
             .map(|image| image.encoded_bytes())
             .collect::<Vec<_>>(),
-        [b"authority-a", b"authority-b"],
+        [
+            b"authority-a",
+            b"index-entry",
+            b"index-entry",
+            b"authority-b",
+            b"authority-a",
+            b"authority-b",
+        ],
     );
 }
 

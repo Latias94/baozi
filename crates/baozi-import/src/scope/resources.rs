@@ -6,10 +6,14 @@ use crate::authoring::{
     MAX_RESOURCE_IDENTITY_LEN, ObservedResourceAuthoring, ResourceIdentity, ResourceIdentityError,
     ResourceIdentityLocalId, SessionOpaqueReason,
 };
-use crate::dependency::SharedDependencySnapshot;
+use crate::dependency::{DEPENDENCY_INDEX_EMPTY, DependencyIndex, SharedDependencySnapshot};
 use crate::metered_storage::capacity_plan_cause;
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 
 const GENERATED_PREFIX: &str = "session/resource/";
+const LABEL_INDEX_RESOURCE: &str = "scene-resource-label-index";
+const LABEL_INDEX_FULL: &str = "authoring-resource-label-index-full";
 
 pub(crate) struct AuthoringResource {
     pub(crate) identity: AuthoringResourceIdentity,
@@ -21,6 +25,182 @@ pub(crate) struct AuthoringResourceIdentity {
     pub(crate) value: ResourceIdentity,
     _storage: ImportStoreReservation,
     pub(crate) reason: SessionOpaqueReason,
+}
+
+pub(super) struct AuthoringResources<'session> {
+    rows: MeteredVec<'session, AuthoringResource>,
+    labels: Option<LabelIndex<'session>>,
+}
+
+impl<'session> AuthoringResources<'session> {
+    fn new(context: &ParseContext<'session, '_>) -> Self {
+        Self {
+            rows: context.vec("scene-acquired-resources"),
+            // The registered resolver stays within one authority, where the snapshot cache
+            // already guarantees one resource per normalized path.
+            labels: matches!(context.resolver, ResolverBinding::Custom(_)).then(|| LabelIndex {
+                slots: context.vec(LABEL_INDEX_RESOURCE),
+                hash_builder: RandomState::new(),
+                len: 0,
+            }),
+        }
+    }
+
+    fn register(
+        &mut self,
+        context: &mut ParseContext<'session, '_>,
+        dependency: &DependencySnapshot<'session>,
+    ) -> ParseResult<ResourceIdentityLocalId> {
+        let snapshot = dependency.shared_snapshot();
+        if let Some(id) = snapshot.authoring_resource() {
+            return Ok(ResourceIdentityLocalId::new(id));
+        }
+        let row = self.rows.len();
+        let ordinal = row
+            .checked_add(1)
+            .and_then(|ordinal| u32::try_from(ordinal).ok())
+            .ok_or_else(|| {
+                context.resource_limit_exceeded("scene-resource-count", u64::from(u32::MAX))
+            })?;
+        let path = dependency.identity().path().as_str();
+        let label = caller_label(path).filter(|&label| label != context.source().as_str());
+        let (label, vacancy) = if let (Some(label), Some(labels)) = (label, &self.labels) {
+            let vacancy = labels.find_vacancy(context, self.rows.as_slice(), label)?;
+            (vacancy.as_ref().map(|_| label), vacancy)
+        } else {
+            (label, None)
+        };
+        let identity = resource_identity(context, label, ordinal)?;
+        let index_update = match (&mut self.labels, vacancy) {
+            (Some(labels), Some(vacancy))
+                if identity.reason == SessionOpaqueReason::CallerLabel =>
+            {
+                let slot = labels.prepare_insert(context, self.rows.as_slice(), vacancy)?;
+                Some((labels, slot))
+            }
+            _ => None,
+        };
+        context.push(
+            &mut self.rows,
+            AuthoringResource {
+                identity,
+                snapshot: Arc::clone(snapshot),
+            },
+        )?;
+        // The row is present before either lookup can expose its ID.
+        if let Some((labels, slot)) = index_update {
+            labels.slots.as_mut_slice()[slot] = row;
+            labels.len += 1;
+        }
+        snapshot.register_authoring_resource(ordinal);
+        Ok(ResourceIdentityLocalId::new(ordinal))
+    }
+}
+
+// The resource rows own the labels. Slots only route lookups to their first registration.
+struct LabelIndex<'session> {
+    slots: MeteredVec<'session, usize>,
+    hash_builder: RandomState,
+    len: usize,
+}
+
+struct LabelVacancy {
+    hash: u64,
+    slot: Option<usize>,
+}
+
+impl<'session> LabelIndex<'session> {
+    fn hash(&self, context: &mut ParseContext<'session, '_>, label: &str) -> ParseResult<u64> {
+        context.charge(ImportWorkClass::WorkUnits, label.len() as u64 + 1)?;
+        Ok(self.hash_builder.hash_one(label))
+    }
+
+    fn find_vacancy(
+        &self,
+        context: &mut ParseContext<'session, '_>,
+        rows: &[AuthoringResource],
+        label: &str,
+    ) -> ParseResult<Option<LabelVacancy>> {
+        let hash = self.hash(context, label)?;
+        let probe = DependencyIndex::try_probe_hashed_slots(
+            self.slots.as_slice(),
+            hash,
+            context,
+            charge_label_probe,
+            |context, row| {
+                let other = rows[row].identity.value.as_str();
+                if other.len() != label.len() {
+                    return Ok(false);
+                }
+                context.charge(ImportWorkClass::WorkUnits, label.len() as u64)?;
+                Ok(other == label)
+            },
+        )?;
+        Ok(probe.record_index.is_none().then_some(LabelVacancy {
+            hash,
+            slot: probe.insertion_slot,
+        }))
+    }
+
+    fn prepare_insert(
+        &mut self,
+        context: &mut ParseContext<'session, '_>,
+        rows: &[AuthoringResource],
+        vacancy: LabelVacancy,
+    ) -> ParseResult<usize> {
+        if self.len < self.slots.len() / 2 {
+            return vacancy
+                .slot
+                .ok_or_else(|| context.descriptor_contract_failure(LABEL_INDEX_FULL));
+        }
+
+        let count = self
+            .slots
+            .len()
+            .max(2)
+            .checked_mul(2)
+            .ok_or_else(|| context.resource_limit_exceeded(LABEL_INDEX_RESOURCE, u64::MAX))?;
+        context.charge(ImportWorkClass::WorkUnits, count as u64)?;
+        let mut replacement = context.vec_with_capacity(LABEL_INDEX_RESOURCE, count)?;
+        context.resize(&mut replacement, count, DEPENDENCY_INDEX_EMPTY)?;
+        // Account for empty slots as well as the probes used to place live entries.
+        for batch in self.slots.as_slice().chunks(64) {
+            context.charge(ImportWorkClass::WorkUnits, batch.len() as u64)?;
+            for row in batch
+                .iter()
+                .copied()
+                .filter(|&row| row != DEPENDENCY_INDEX_EMPTY)
+            {
+                let hash = self.hash(context, rows[row].identity.value.as_str())?;
+                let slot = free_label_slot(context, replacement.as_slice(), hash)?;
+                replacement.as_mut_slice()[slot] = row;
+            }
+        }
+        let slot = free_label_slot(context, replacement.as_slice(), vacancy.hash)?;
+        self.slots = replacement;
+        Ok(slot)
+    }
+}
+
+fn charge_label_probe(context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
+    context.charge(ImportWorkClass::WorkUnits, 1)
+}
+
+fn free_label_slot(
+    context: &mut ParseContext<'_, '_>,
+    slots: &[usize],
+    hash: u64,
+) -> ParseResult<usize> {
+    let probe = DependencyIndex::try_probe_hashed_slots(
+        slots,
+        hash,
+        context,
+        charge_label_probe,
+        |_, _| Ok(false),
+    )?;
+    probe
+        .insertion_slot
+        .ok_or_else(|| context.descriptor_contract_failure(LABEL_INDEX_FULL))
 }
 
 impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
@@ -51,54 +231,10 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         let mut resources = self
             .authoring_resources
             .take()
-            .unwrap_or_else(|| self.vec("scene-acquired-resources"));
-        let result = self.register_resource(&mut resources, dependency);
+            .unwrap_or_else(|| AuthoringResources::new(self));
+        let result = resources.register(self, dependency);
         self.authoring_resources = Some(resources);
         result
-    }
-
-    fn register_resource(
-        &mut self,
-        resources: &mut MeteredVec<'session, AuthoringResource>,
-        dependency: &DependencySnapshot<'session>,
-    ) -> ParseResult<ResourceIdentityLocalId> {
-        let snapshot = dependency.shared_snapshot();
-        if let Some(id) = snapshot.authoring_resource() {
-            return Ok(ResourceIdentityLocalId::new(id));
-        }
-        let ordinal = resources.len().checked_add(1).ok_or_else(|| {
-            self.resource_limit_exceeded("scene-resource-count", u64::from(u32::MAX))
-        })?;
-        let id = resource_id(self, ordinal)?;
-        let path = dependency.identity().path().as_str();
-        let mut collision = path == self.primary.source().as_str();
-        // The registered resolver stays within one authority. A repeated path has already
-        // returned its cached authoring ID above. Custom resolvers can mix authorities.
-        if !collision && matches!(self.resolver, ResolverBinding::Custom(_)) {
-            for resource in resources.as_slice() {
-                let other = resource.identity.value.as_str();
-                let work = if other.len() == path.len() {
-                    path.len() + 1
-                } else {
-                    1
-                };
-                self.charge(ImportWorkClass::WorkUnits, work as u64)?;
-                if other == path {
-                    collision = true;
-                    break;
-                }
-            }
-        }
-        let identity = resource_identity(self, (!collision).then_some(path), ordinal)?;
-        self.push(
-            resources,
-            AuthoringResource {
-                identity,
-                snapshot: Arc::clone(snapshot),
-            },
-        )?;
-        snapshot.register_authoring_resource(ordinal as u32);
-        Ok(id)
     }
 
     pub(crate) fn complete_authoring<E: Copy + crate::FormatFailureEvidenceProducer>(
@@ -111,7 +247,9 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         let result = crate::authoring::completion::submit(
             self,
             input,
-            resources.as_ref().map_or(&[], MeteredVec::as_slice),
+            resources
+                .as_ref()
+                .map_or(&[], |table| table.rows.as_slice()),
         );
         self.authoring_resources = resources;
         result
@@ -135,22 +273,16 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     }
 }
 
-fn resource_id(
-    context: &ParseContext<'_, '_>,
-    ordinal: usize,
-) -> ParseResult<ResourceIdentityLocalId> {
-    u32::try_from(ordinal)
-        .map(ResourceIdentityLocalId::new)
-        .map_err(|_| context.resource_limit_exceeded("scene-resource-count", u64::from(u32::MAX)))
+fn caller_label(path: &str) -> Option<&str> {
+    (path.len() <= MAX_RESOURCE_IDENTITY_LEN && !path.starts_with(GENERATED_PREFIX)).then_some(path)
 }
 
 fn resource_identity(
     context: &mut ParseContext<'_, '_>,
     path: Option<&str>,
-    ordinal: usize,
+    ordinal: u32,
 ) -> ParseResult<AuthoringResourceIdentity> {
-    if let Some(path) = path
-        && !path.starts_with(GENERATED_PREFIX)
+    if let Some(path) = path.and_then(caller_label)
         && let Some(identity) = copy_identity(context, path, SessionOpaqueReason::CallerLabel)?
     {
         return Ok(identity);

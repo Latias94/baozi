@@ -834,7 +834,7 @@ impl<'scope> DependencyOutcome<'scope> {
     }
 }
 
-const DEPENDENCY_INDEX_EMPTY: usize = usize::MAX;
+pub(crate) const DEPENDENCY_INDEX_EMPTY: usize = usize::MAX;
 const DEPENDENCY_INDEX_TOMBSTONE: usize = usize::MAX - 1;
 const MIN_DEPENDENCY_INDEX_SLOTS: usize = 8;
 const DEPENDENCY_INDEX_INIT_CHUNK_SLOTS: usize = 256;
@@ -1345,7 +1345,7 @@ struct DependencyCacheRecord {
     _identity_path_reservation: ImportStoreReservation,
 }
 
-struct DependencyIndex {
+pub(crate) struct DependencyIndex {
     slots: Vec<usize>,
     tombstones: usize,
     hash_builder: Option<RandomState>,
@@ -1408,12 +1408,32 @@ impl DependencyIndex {
         if slots.is_empty() {
             return Ok(DependencyIndexProbe::empty());
         }
+        Self::try_probe_hashed_slots(
+            slots,
+            hash_builder.hash_one(identity),
+            &mut before_probe,
+            |before_probe| before_probe(),
+            |_, record| Ok(matches(record)),
+        )
+    }
+
+    /// Probes caller-owned slots, admitting each visit before accessing its slot or record.
+    pub(crate) fn try_probe_hashed_slots<S, E>(
+        slots: &[usize],
+        hash: u64,
+        state: &mut S,
+        mut before_probe: impl FnMut(&mut S) -> Result<(), E>,
+        mut matches: impl FnMut(&mut S, usize) -> Result<bool, E>,
+    ) -> Result<DependencyIndexProbe, E> {
+        if slots.is_empty() {
+            return Ok(DependencyIndexProbe::empty());
+        }
         debug_assert!(slots.len().is_power_of_two());
         let mask = slots.len() - 1;
-        let mut slot = hash_builder.hash_one(identity) as usize & mask;
+        let mut slot = hash as usize & mask;
         let mut first_tombstone = None;
         for probes in 1..=slots.len() {
-            before_probe()?;
+            before_probe(state)?;
             match slots[slot] {
                 DEPENDENCY_INDEX_EMPTY => {
                     return Ok(DependencyIndexProbe {
@@ -1426,7 +1446,7 @@ impl DependencyIndex {
                 DEPENDENCY_INDEX_TOMBSTONE => {
                     first_tombstone.get_or_insert(slot);
                 }
-                record_index if matches(record_index) => {
+                record_index if matches(state, record_index)? => {
                     return Ok(DependencyIndexProbe {
                         record_index: Some(record_index),
                         matched_slot: Some(slot),
@@ -1461,10 +1481,10 @@ impl DependencyIndex {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct DependencyIndexProbe {
-    record_index: Option<usize>,
+pub(crate) struct DependencyIndexProbe {
+    pub(crate) record_index: Option<usize>,
     matched_slot: Option<usize>,
-    insertion_slot: Option<usize>,
+    pub(crate) insertion_slot: Option<usize>,
     _probes: usize,
 }
 

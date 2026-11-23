@@ -215,7 +215,7 @@ pub struct ParseContext<'session, 'inv: 'session> {
     format_failure_storage: &'session RefCell<FailureEvidenceStorage>,
     dependency_failure: RefCell<Option<DependencyResolutionContext>>,
     dependency_failure_context: RefCell<Option<DependencyFailureContext>>,
-    authoring_resources: Option<crate::MeteredVec<'session, resources::AuthoringResource>>,
+    authoring_resources: Option<resources::AuthoringResources<'session>>,
     callback_active: Cell<bool>,
     terminal: &'session RefCell<Option<ScopeAbortCause>>,
     store_owner: &'inv mut ImportStoreSessionOwner,
