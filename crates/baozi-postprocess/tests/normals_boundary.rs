@@ -471,6 +471,99 @@ fn assert_disjoint_obj_strips_fit_the_local_normal_budget(side: usize, interleav
 }
 
 #[test]
+fn compact_overlap_handles_a_small_sparse_source_vertex_range() {
+    const SIDE: usize = 32;
+    const WIDTH: usize = SIDE + 1;
+    let small = ["v 0 0 0", "v 1 0 0", "v 1 1 0", "v 0 1 0"];
+    let prepare = |small_before_grid: usize| {
+        let mut source = small[..small_before_grid].join("\n");
+        source.push('\n');
+        for row in 0..WIDTH {
+            for column in 0..WIDTH {
+                writeln!(source, "v {} {row} 0", column + 4).unwrap();
+            }
+        }
+        for vertex in &small[small_before_grid..] {
+            writeln!(source, "{vertex}").unwrap();
+        }
+        let small_vertex =
+            |ordinal| 1 + ordinal + usize::from(ordinal >= small_before_grid) * WIDTH * WIDTH;
+        let [lower_left, lower_right, upper_right, upper_left] =
+            std::array::from_fn::<_, 4, _>(small_vertex);
+        let first_grid_vertex = 1 + small_before_grid;
+        write!(
+            source,
+            "vt 0 0\nvt 0 0 0\ns 1\n\
+             f {lower_left}/1 {lower_right}/1 {upper_right}/1\n\
+             f {lower_left}/1 {upper_right}/1 {upper_left}/1\n\
+             f {lower_right}/2 {first_grid_vertex}/2 {upper_right}/2\n\
+             f {first_grid_vertex}/2 {}/2 {upper_right}/2\n",
+            first_grid_vertex + WIDTH
+        )
+        .unwrap();
+        for row in 0..SIDE {
+            for column in 0..SIDE {
+                let lower_left = first_grid_vertex + row * WIDTH + column;
+                let lower_right = lower_left + 1;
+                let upper_right = lower_right + WIDTH;
+                let upper_left = lower_left + WIDTH;
+                write!(
+                    source,
+                    "f {lower_left}/1 {lower_right}/1 {upper_right}/1\n\
+                     f {lower_left}/1 {upper_right}/1 {upper_left}/1\n",
+                )
+                .unwrap();
+            }
+        }
+        let mut scene = import_obj(source.as_bytes()).into_parts().0;
+        let [small, bridge, grid] = last_mesh_primitives(&scene)
+            .map(|primitive| primitive.id())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        let report = prepare_triangles(
+            &mut scene,
+            &[small, grid],
+            TrianglePreparationOptions {
+                budgets: PostProcessBudgets {
+                    max_work_actions: 4_096,
+                    storage_bytes: 128 * 1024,
+                },
+                ..smooth_options()
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap();
+        let geometry = common::geometry(&report);
+        assert_eq!(geometry.field_effects().normal_writes, 2);
+        for (target, count) in [(small, 4), (grid, WIDTH * WIDTH)] {
+            let primitive = geometry.resolve_primitive(&scene, target).unwrap();
+            let values = primitive.normals(AttributeDomain::Vertex).unwrap().data();
+            let AttributeData::DenseF32 { lanes: 3, values } = values else {
+                panic!("expected Vertex normals");
+            };
+            assert_eq!(values.len(), 3 * count);
+            assert!(
+                values
+                    .chunks_exact(3)
+                    .all(|normal| normal == [0.0, 0.0, 1.0])
+            );
+        }
+        assert!(
+            geometry
+                .resolve_primitive(&scene, bridge)
+                .unwrap()
+                .normals(AttributeDomain::Vertex)
+                .is_none()
+        );
+        report.resources().consumed_work_actions()
+    };
+    let disjoint_ranges = prepare(4);
+    let disjoint_vertices = prepare(3);
+    assert!(disjoint_vertices <= disjoint_ranges + 128);
+}
+
+#[test]
 fn disjoint_selected_smoothing_is_independent_of_source_vertex_order() {
     const SIDE: usize = 32;
     const VERTICES: usize = (SIDE + 1) * (SIDE + 1);

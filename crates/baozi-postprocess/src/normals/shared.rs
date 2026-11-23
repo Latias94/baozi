@@ -415,12 +415,13 @@ fn may_share_source_vertices<'a>(
                     maximum = maximum.max(vertex);
                 }
             })?;
-            if let Some((low, high, first)) = earlier
-                && minimum <= high
-                && low <= maximum
-            {
-                return may_share_compact_source_vertices(first, rows, low..=high, operation);
-            }
+        }
+        if let Some((low, high, first)) = earlier
+            && minimum <= high
+            && low <= maximum
+        {
+            let overlap = minimum.max(low)..=maximum.min(high);
+            return may_share_compact_source_vertices(first, rows, overlap, operation);
         }
         if let Some(ranges) = &mut ranges {
             run_unit(operation, || ranges.values_mut().push((minimum, maximum)))?;
@@ -454,10 +455,14 @@ fn may_share_compact_source_vertices(
 ) -> Result<bool, InputError> {
     let minimum = *bounds.start();
     let byte_count = (*bounds.end() - minimum) / 8 + 1;
-    // Limit the bitset to one scratch byte per first-member row.
-    if byte_count > first.len() as u64 {
+    if byte_count > first.len().max(second.len()) as u64 {
         return Ok(true);
     }
+    let (record, probe) = if first.len() <= second.len() {
+        (first, second)
+    } else {
+        (second, first)
+    };
     let byte_count = byte_count as usize;
     let mut membership = ScratchVec::new(operation, byte_count)?;
     let bits = membership.values_mut();
@@ -470,15 +475,18 @@ fn may_share_compact_source_vertices(
         ((offset / 8) as usize, 1_u8 << (offset % 8))
     };
     let action = Action::SharedVertexMembership;
-    for chunk in first.chunks(action.chunk_len()) {
+    for chunk in record.chunks(action.chunk_len()) {
         run_copy_action(operation, action, || {
             for &row in chunk {
-                let (byte, mask) = bit_address(source_vertex(row));
-                bits[byte] |= mask;
+                let vertex = source_vertex(row);
+                if bounds.contains(&vertex) {
+                    let (byte, mask) = bit_address(vertex);
+                    bits[byte] |= mask;
+                }
             }
         })?;
     }
-    for chunk in second.chunks(action.chunk_len()) {
+    for chunk in probe.chunks(action.chunk_len()) {
         if run_copy_action(operation, action, || {
             chunk.iter().copied().any(|row| {
                 let vertex = source_vertex(row);
