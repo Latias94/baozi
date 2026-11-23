@@ -383,6 +383,36 @@ fn linear_translation_preserves_the_residual_near_the_last_key() -> Result<()> {
 }
 
 #[test]
+fn adjacent_linear_sample_times_keep_a_large_translation_monotone() -> Result<()> {
+    let mut asset = asset();
+    let base = 1.5 * 2.0_f32.powi(53);
+    asset.nodes[0].transform = translation(-base);
+    asset.nodes[0].children.push(1);
+    asset.nodes.push(node(base));
+    asset.instances[0].node = 1;
+    edit_draw(&mut asset, |draw| draw.vertices[0].position = [0.0; 3]);
+    set_channels(
+        &mut asset,
+        vec![0.0, 1.0],
+        [channel(
+            ChannelTarget::Translation(1),
+            Interpolation::Linear,
+            &[base, 0.0, 0.0, base.next_up(), 0.0, 0.0],
+        )],
+    )?;
+
+    // The two samples round to the same local translation before the parent cancels the base.
+    for time in [0.2_f64, 0.2_f64.next_up()] {
+        let sampled = at(&asset, time)?;
+        assert_eq!(
+            sampled.draws[0].world_positions[0],
+            [214_748_364.0, 0.0, 0.0]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn linear_rotation_preserves_the_residual_near_the_last_key() -> Result<()> {
     let mut asset = asset();
     let radius = 2.0_f32.powi(53);
