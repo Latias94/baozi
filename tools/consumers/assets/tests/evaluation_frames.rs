@@ -1085,65 +1085,170 @@ fn sparse_morph_gaps_fit_the_work_budget_and_keep_dense_frame_bits() -> Result<(
     Ok(())
 }
 
-#[test]
-fn overlapping_sparse_morph_rows_keep_gap_scheduling() -> Result<()> {
-    const VERTICES: usize = 12_288;
-    const TARGETS: usize = 32;
-    const SHARED_ROWS: u32 = 96;
-    const EXTRA_VERTEX: usize = SHARED_ROWS as usize * 3;
+const MORPH_VERTICES: usize = 12_288;
+const MORPH_TARGETS: usize = 32;
 
+fn sparse_position_morph_asset(rows: impl Fn(usize) -> Vec<u32>) -> ApplicationAsset {
     let mut asset = asset();
-    asset.mesh_morph_weights[0] = vec![1.0; TARGETS];
+    asset.mesh_morph_weights[0] = vec![1.0; MORPH_TARGETS];
     edit_draw(&mut asset, |draw| {
-        draw.vertices.resize(VERTICES, draw.vertices[0].clone());
-        for target in 0..TARGETS {
+        draw.vertices[0].position[0] = -0.0;
+        draw.vertices
+            .resize(MORPH_VERTICES, draw.vertices[0].clone());
+        for target in 0..MORPH_TARGETS {
+            let indices = rows(target);
+            let values = vec![[0.0, 0.0, 1.0]; indices.len()];
             draw.morphs.push(MorphStream {
                 target,
                 semantic: MorphDeltaSemantic::Position,
                 payload: MorphPayload::Sparse {
-                    logical_count: VERTICES,
-                    indices: (0..SHARED_ROWS).map(|index| 3 * index).collect(),
-                    values: vec![[0.0, 0.0, 1.0]; SHARED_ROWS as usize],
+                    logical_count: MORPH_VERTICES,
+                    indices,
+                    values,
                 },
             });
         }
     });
-    let evaluate_frame = |asset: &ApplicationAsset| {
+    asset
+}
+
+fn assert_sparse_morph_positions(output: &EvaluatedAsset, z_delta: impl Fn(usize) -> f64) {
+    let draw = &output.draws[0];
+    for positions in [&draw.positions, &draw.world_positions] {
+        assert_eq!(positions.len(), MORPH_VERTICES);
+        for (vertex, &position) in positions.iter().enumerate() {
+            // Positive weights turn the base -0 into +0 even on implicit rows.
+            let expected = [0.0, 2.0, 3.0 + z_delta(vertex)];
+            assert_eq!(
+                position.map(f64::to_bits),
+                expected.map(f64::to_bits),
+                "vertex {vertex}"
+            );
+        }
+    }
+}
+
+#[test]
+fn overlapping_sparse_morph_rows_keep_gap_scheduling() -> Result<()> {
+    const SHARED_ROWS: u32 = 3_072;
+    const HALF_ROWS: u32 = SHARED_ROWS / 2;
+    const END: u32 = MORPH_VERTICES as u32;
+    for (layout, shared, extra_vertex, work_limit) in [
+        (
+            "strided",
+            (0..96).map(|row| 3 * row).collect::<Vec<_>>(),
+            288,
+            20_000,
+        ),
+        (
+            "contiguous",
+            (0..SHARED_ROWS).collect(),
+            SHARED_ROWS,
+            160_000,
+        ),
+        (
+            "split",
+            (0..HALF_ROWS).chain(END - HALF_ROWS..END).collect(),
+            HALF_ROWS,
+            160_000,
+        ),
+    ] {
+        let mut asset = sparse_position_morph_asset(|_| shared.clone());
+        let evaluate_frame = |asset: &ApplicationAsset, extra_delta: f32| -> Result<u64> {
+            let mut request = request(FramePolicy::PositionOnly);
+            request.limits.max_work_units = work_limit;
+            let output = evaluate(asset, None, SampleTime::Declared(0.0), request)?;
+            assert_sparse_morph_positions(&output, |vertex| {
+                let vertex = vertex as u32;
+                if vertex == extra_vertex {
+                    f64::from(extra_delta)
+                } else if shared.binary_search(&vertex).is_ok() {
+                    MORPH_TARGETS as f64
+                } else {
+                    0.0
+                }
+            });
+            Ok(output.accounting.work_units)
+        };
+        let original_work = evaluate_frame(&asset, 0.0)?;
+        for delta in [0.0, 1.0] {
+            edit_draw(&mut asset, |draw| {
+                let MorphPayload::Sparse {
+                    indices, values, ..
+                } = &mut draw.morphs[MORPH_TARGETS - 1].payload
+                else {
+                    unreachable!();
+                };
+                match indices.binary_search(&extra_vertex) {
+                    Ok(row) => values[row][2] = delta,
+                    Err(row) => {
+                        indices.insert(row, extra_vertex);
+                        values.insert(row, [0.0, 0.0, delta]);
+                    }
+                }
+            });
+            let changed_work = evaluate_frame(&asset, delta)?;
+            assert_eq!(
+                changed_work,
+                original_work + MORPH_TARGETS as u64,
+                "{layout} with added delta {delta}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn disjoint_and_full_sparse_morph_rows_charge_per_covered_vertex() -> Result<()> {
+    const WORK_LIMIT: u64 = 160_000;
+    let evaluate_frame = |asset: &ApplicationAsset, work_limit| {
         let mut request = request(FramePolicy::PositionOnly);
-        request.limits.max_work_units = 20_000;
+        request.limits.max_work_units = work_limit;
         evaluate(asset, None, SampleTime::Declared(0.0), request)
     };
-    let original = evaluate_frame(&asset)?;
-    for delta in [0.0, 1.0] {
-        edit_draw(&mut asset, |draw| {
-            let MorphPayload::Sparse {
-                indices, values, ..
-            } = &mut draw.morphs[TARGETS - 1].payload
-            else {
-                unreachable!();
-            };
-            indices.truncate(SHARED_ROWS as usize);
-            values.truncate(SHARED_ROWS as usize);
-            indices.push(EXTRA_VERTEX as u32);
-            values.push([0.0, 0.0, delta]);
-        });
-        let changed = evaluate_frame(&asset)?;
-        for (before, after) in [
-            (&original.draws[0].positions, &changed.draws[0].positions),
-            (
-                &original.draws[0].world_positions,
-                &changed.draws[0].world_positions,
-            ),
-        ] {
-            assert_eq!(after.len(), VERTICES);
-            for (i, (&before, &after)) in before.iter().zip(after).enumerate() {
-                let mut expected = before;
-                if i == EXTRA_VERTEX {
-                    expected[2] += f64::from(delta);
-                }
-                assert_eq!(after.map(f64::to_bits), expected.map(f64::to_bits));
+    let empty = sparse_position_morph_asset(|_| Vec::new());
+    let base_work = evaluate_frame(&empty, WORK_LIMIT)?.accounting.work_units;
+    for (layout, stride, rows_per_stream) in [
+        ("disjoint", 4, 96),
+        ("collectively full", 1, MORPH_VERTICES / MORPH_TARGETS),
+        ("fully explicit", 1, MORPH_VERTICES),
+    ] {
+        let fully_explicit = rows_per_stream == MORPH_VERTICES;
+        let asset = sparse_position_morph_asset(|target| {
+            if fully_explicit {
+                (0..MORPH_VERTICES as u32).collect()
+            } else {
+                (0..rows_per_stream)
+                    .map(|row| ((row * MORPH_TARGETS + target) * stride) as u32)
+                    .collect()
             }
-        }
+        });
+        let expected_work = base_work + (MORPH_VERTICES / stride * MORPH_TARGETS) as u64;
+        let bounded = evaluate_frame(&asset, WORK_LIMIT);
+        let output = if stride == 1 {
+            assert!(
+                matches!(
+                    bounded,
+                    Err(EvaluationError::LimitExceeded {
+                        limit: EvaluationLimit::Work
+                    })
+                ),
+                "{layout} must charge for all vertices"
+            );
+            evaluate_frame(&asset, expected_work)?
+        } else {
+            bounded?
+        };
+        assert_eq!(output.accounting.work_units, expected_work, "{layout}");
+        assert_sparse_morph_positions(&output, |vertex| {
+            if !vertex.is_multiple_of(stride) {
+                0.0
+            } else if fully_explicit {
+                MORPH_TARGETS as f64
+            } else {
+                1.0
+            }
+        });
     }
     Ok(())
 }
