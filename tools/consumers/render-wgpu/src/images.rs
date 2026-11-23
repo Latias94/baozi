@@ -14,6 +14,7 @@ pub struct ImageLimits {
     pub max_active_encoded: u64,
     pub max_dimension: u32,
     pub max_pixels: u64,
+    /// Bounds live image buffers, including transfer discovery scratch during preparation.
     pub max_resident_bytes: u64,
     /// Passed to image::Limits for PNG; TurboJPEG scratch is outside this cap.
     pub best_effort_decoder_alloc: u64,
@@ -458,6 +459,13 @@ impl PreparedImages {
         control: Control<'_>,
     ) -> Result<Self> {
         control.check()?;
+        let transfers = [
+            ColorInterpretation::SrgbColor,
+            ColorInterpretation::LinearColor,
+            ColorInterpretation::Data,
+        ];
+        let image_count = asset.images.len();
+        let mut transfer_uses = Vec::<u8>::new();
         // Compiled materials own their slots; callers may have edited either
         // those slots or the asset tables since compilation.
         for material in materials {
@@ -473,37 +481,49 @@ impl PreparedImages {
                     .get(slot.sampler)
                     .ok_or(Error::InvalidAsset("sampler index"))?;
                 sampler_descriptor(sampler.state)?;
+                let transfer = transfers
+                    .iter()
+                    .position(|&transfer| transfer == slot.transfer)
+                    .ok_or(Error::InvalidAsset("image color interpretation"))?;
+                if transfer_uses.is_empty() {
+                    cap(
+                        "image transfer scratch bytes",
+                        image_count as u64,
+                        limits.max_resident_bytes,
+                    )?;
+                    transfer_uses = vec_with_capacity(image_count)?;
+                    cap(
+                        "image transfer scratch bytes",
+                        transfer_uses.capacity() as u64,
+                        limits.max_resident_bytes,
+                    )?;
+                    while transfer_uses.len() < image_count {
+                        control.check()?;
+                        let end = transfer_uses.len().saturating_add(4096).min(image_count);
+                        transfer_uses.resize(end, 0);
+                    }
+                }
+                transfer_uses[slot.image] |= 1 << transfer;
             }
         }
+        // The table stays live through decoding and mip generation. The result
+        // accounts only for the image variants it owns.
+        let limits = ImageLimits {
+            max_resident_bytes: limits.max_resident_bytes - transfer_uses.capacity() as u64,
+            ..limits
+        };
         let mut out = Self {
             variants: Vec::new(),
             encoded_bytes: 0,
             resident_bytes: 0,
             mip_work: 0,
         };
-        let transfers = [
-            ColorInterpretation::SrgbColor,
-            ColorInterpretation::LinearColor,
-            ColorInterpretation::Data,
-        ];
-        for image in 0..asset.images.len() {
+        for (image, (source, uses)) in asset.images.iter().zip(transfer_uses).enumerate() {
             control.check()?;
-            let mut uses = [false; 3];
-            for material in materials {
-                control.check()?;
-                for slot in material.slots.iter().flatten().filter(|s| s.image == image) {
-                    let transfer = transfers
-                        .iter()
-                        .position(|&t| t == slot.transfer)
-                        .ok_or(Error::InvalidAsset("image color interpretation"))?;
-                    uses[transfer] = true;
-                }
-            }
-            let variants = uses.iter().filter(|&&used| used).count();
+            let variants = uses.count_ones() as usize;
             if variants == 0 {
                 continue;
             }
-            let source = &asset.images[image];
             out.encoded_bytes = add(out.encoded_bytes, source.encoded_bytes.len() as u64)?;
             cap(
                 "active encoded bytes",
@@ -562,8 +582,8 @@ impl PreparedImages {
                 local,
                 control,
             )?;
-            for (transfer, used) in transfers.into_iter().zip(uses) {
-                if !used {
+            for (index, transfer) in transfers.into_iter().enumerate() {
+                if uses & (1 << index) == 0 {
                     continue;
                 }
                 let remaining = limits

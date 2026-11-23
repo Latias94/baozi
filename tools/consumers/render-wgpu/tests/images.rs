@@ -380,6 +380,23 @@ fn shared_image_variants_report_all_owned_live_capacities() {
 }
 
 #[test]
+fn image_transfer_scratch_counts_toward_resident_budget() {
+    let (asset, compiled) = textured_asset();
+    // The variant, its mip, and the two live RGBA pixels fit without scratch.
+    let limits = ImageLimits {
+        max_resident_bytes: (size_of::<ImageVariant>() + size_of::<Mip>() + 8) as u64,
+        ..Default::default()
+    };
+    assert!(matches!(
+        PreparedImages::prepare(&asset, &[compiled], limits, Control::default()),
+        Err(Error::Limit {
+            dimension: "image mip bytes",
+            ..
+        })
+    ));
+}
+
+#[test]
 fn color_and_data_mips_differ_and_odd_edges_are_included() {
     let source = DecodedImage {
         width: 3,
