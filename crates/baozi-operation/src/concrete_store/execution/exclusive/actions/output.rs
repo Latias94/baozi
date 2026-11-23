@@ -87,7 +87,9 @@ impl<
             .map(|(_, consumed)| consumed)
     }
 
-    fn reject(&mut self, cause: StoreRuntimeError<D>) -> StoreWorkError<D> {
+    /// Records a runtime failure observed by the trusted builder on this execution.
+    /// Returns the original latched failure without polling or admitting another action.
+    pub fn reject(&mut self, cause: StoreRuntimeError<D>) -> StoreWorkError<D> {
         reject_output_work(
             self.actions.context.parts.ordinary.failure,
             &mut self.sticky,

@@ -3,14 +3,49 @@ mod common;
 use baozi_core::Mat4;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    ImportTerminalCause, ImportTerminalFailureClass, SceneValidationError, SourceObjectKind,
+    ImportCause, ImportOperationControl, ImportPhase, ImportProgressPhase, ImportProgressUnit,
+    ImportTerminalCause, ImportTerminalFailureClass, SceneValidationError, ScopeAbortCause,
+    SourceObjectKind,
+};
+use baozi_operation::{
+    CancellationOrigin, ControlCause, ProgressDecision, ProgressEvent, StoreRuntimeError,
 };
 use common::{
     TestResult, assert_gltf_failure, expected_error, import_assets, import_assets_result,
-    sidecar_options, skinned_triangle_bin, skinned_triangle_bin_with_joint_index,
-    skinned_triangle_gltf, skinned_triangle_without_inverse_bind_matrices_gltf, source_coordinates,
-    structural_locator,
+    import_assets_result_with_control, sidecar_options, skinned_triangle_bin,
+    skinned_triangle_bin_with_joint_index, skinned_triangle_gltf,
+    skinned_triangle_without_inverse_bind_matrices_gltf, source_coordinates, structural_locator,
 };
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+thread_local! {
+    static FAIL_RELATION_ALLOCATION: Cell<usize> = const { Cell::new(0) };
+}
+
+struct TestAllocator;
+
+// SAFETY: Successful allocations and their deallocation use System with the original layouts.
+unsafe impl GlobalAlloc for TestAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if FAIL_RELATION_ALLOCATION
+            .try_with(|bytes| layout.size() == bytes.get() && bytes.replace(0) != 0)
+            .unwrap_or(false)
+        {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: The caller supplies a valid allocation layout.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: The pointer was allocated by System with the same layout.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: TestAllocator = TestAllocator;
 
 fn replace_fixture_fragment(source: String, from: &str, to: &str) -> String {
     assert!(source.contains(from), "fixture fragment not found: {from}");
@@ -38,6 +73,54 @@ fn imports_skinned_triangle_with_node_level_binding() -> TestResult<()> {
     )?;
 
     assert!(diagnostics.is_empty());
+    Ok(())
+}
+
+#[test]
+fn relation_allocation_failure_precedes_finalize_cancellation() -> TestResult<()> {
+    // This fixture reserves one palette maximum and four influence-uniqueness marks.
+    for (allocation_bytes, cancel) in [(16, false), (16, true), (32, true)] {
+        let control = ImportOperationControl::default().with_progress_observer(
+            move |event: ProgressEvent<ImportProgressPhase, ImportProgressUnit>| {
+                if event.phase() == ImportProgressPhase::Validate {
+                    FAIL_RELATION_ALLOCATION.set(allocation_bytes);
+                }
+                if event.phase() == ImportProgressPhase::Finalize {
+                    assert_eq!(FAIL_RELATION_ALLOCATION.replace(0), 0);
+                    if cancel {
+                        return ProgressDecision::Cancel;
+                    }
+                }
+                ProgressDecision::Continue
+            },
+        );
+        let (result, _) = import_assets_result_with_control(
+            "models/skin.gltf",
+            [
+                ("models/skin.gltf", skinned_triangle_gltf()),
+                ("models/skin.bin", skinned_triangle_bin()),
+            ],
+            sidecar_options(),
+            control,
+        )?;
+        let failure = expected_error(result)?;
+        let ImportCause::Scope(abort) = failure.cause() else {
+            panic!("expected the original allocation error, got {failure:?}");
+        };
+        assert!(
+            matches!(
+                abort.cause(),
+                ScopeAbortCause::SceneAllocation(StoreRuntimeError::BatchAllocationFailed)
+            ),
+            "unexpected cause: {:?}",
+            abort.cause()
+        );
+        assert_eq!(failure.last_completed().phase(), ImportPhase::DraftBuilt);
+        let terminal_control = cancel.then_some(ControlCause::Cancelled {
+            origin: CancellationOrigin::Observer,
+        });
+        assert_eq!(failure.terminal_control_cause(), terminal_control.as_ref());
+    }
     Ok(())
 }
 

@@ -533,7 +533,8 @@ impl ImportFailure {
 
     /// Returns a later terminal interruption retained alongside the primary failure.
     ///
-    /// A later cancellation does not replace an already selected ledger or semantic rejection.
+    /// A later cancellation does not replace an already selected ledger, allocation, or semantic
+    /// rejection.
     pub const fn terminal_control_cause(&self) -> Option<&baozi_operation::ControlCause> {
         self.terminal_control_cause.as_ref()
     }

@@ -64,7 +64,7 @@ where
         });
     }
     let mut owner = ScopedSceneRelationScratch::try_allocate(execution, capacities, bytes)
-        .map_err(SceneRelationFailure::Runtime)?;
+        .map_err(|cause| SceneRelationFailure::Runtime(execution.reject(cause).into()))?;
     if !owner
         .initialize(execution)
         .map_err(|cause| SceneRelationFailure::Runtime(cause.into()))?
