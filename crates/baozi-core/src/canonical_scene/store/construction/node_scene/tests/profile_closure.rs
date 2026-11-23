@@ -1156,6 +1156,64 @@ fn canonical_origin_order_avoids_reordering_work() {
 }
 
 #[test]
+fn canonical_metadata_owner_order_avoids_reordering_work() {
+    with_input(|input| {
+        const COUNT: u32 = 256;
+        let keys = ["test:a", "test:z"].map(|key| NamespacedName::new(key).unwrap());
+        let build = |nodes: Vec<u32>| {
+            let entries: Vec<_> = nodes
+                .into_iter()
+                .flat_map(|node| {
+                    keys.iter().map(move |key| {
+                        MetadataAuthoringEntry::new(
+                            ProfileOwner::Node(NodeLocalId::new(node)),
+                            key,
+                            ExtensionValueRef::U64(u64::from(node)),
+                        )
+                    })
+                })
+                .collect();
+            let mut operation = operation(OperationControl::default(), u64::MAX);
+            let output = retain(
+                &mut operation,
+                input.with_metadata(MetadataAuthoringBatch::new(&entries)),
+                COUNT as usize,
+                SceneValidationLimits::default(),
+            )
+            .unwrap();
+            let work = operation
+                .with_output_execution(|execution| execution.consumed_work())
+                .unwrap();
+            let profile = finish_profile(operation, output);
+            let rows: Vec<_> = profile
+                .state
+                .metadata_entries
+                .iter()
+                .map(|row| {
+                    let StoredMetadataValue::U64(value) = row.value else {
+                        panic!("expected unsigned metadata");
+                    };
+                    (
+                        row.owner,
+                        row.key.get_str(&profile.metadata.text).unwrap().to_owned(),
+                        profile.metadata.u64s[value.start()],
+                    )
+                })
+                .collect();
+            (work, rows)
+        };
+        let (ordered_work, ordered) = build((0..COUNT).collect());
+        let (reordered_work, reordered) = build((0..COUNT).rev().collect());
+        assert_eq!(ordered, reordered);
+        assert_eq!(ordered.len(), 2 * COUNT as usize);
+        assert!(
+            ordered_work < reordered_work,
+            "{ordered_work} versus {reordered_work} actions"
+        );
+    });
+}
+
+#[test]
 fn invalid_supplied_origins_and_unused_source_resources_are_rejected_without_fallback() {
     with_input(|input| {
         let retired_attribute = [SourceOriginAuthoring::new(

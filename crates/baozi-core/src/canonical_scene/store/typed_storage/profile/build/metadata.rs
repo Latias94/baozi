@@ -67,7 +67,7 @@ impl ProfileConstruction<'_, '_> {
         let p = &plan.capacities;
         let source_count =
             u32::try_from(sources.len()).map_err(|_| TypedStorageBuildError::Invariant)?;
-        let mut entries = allocate(p[7])?;
+        let mut entries = allocate::<StoredMetadataEntry, _>(p[7])?;
         let mut pools = MetadataPayloads {
             text: allocate_text(p[0])?,
             bytes: allocate(p[1])?,
@@ -77,6 +77,7 @@ impl ProfileConstruction<'_, '_> {
             f64s: allocate(p[5])?,
             f32s: allocate(p[6])?,
         };
+        let mut canonical_order = true;
         for (index, entry) in self.input.metadata().entries().iter().copied().enumerate() {
             let key = text(&mut pools.text, p[0], entry.key().as_str(), control)?;
             let value = write_value(&mut pools, p, entry.value(), index, control)?;
@@ -85,12 +86,18 @@ impl ProfileConstruction<'_, '_> {
                 let owner = self
                     .owners
                     .normalize_metadata(entry.owner(), source_count, index)?;
+                canonical_order = canonical_order
+                    && entries
+                        .last()
+                        .is_none_or(|previous| previous.owner <= owner);
                 entries.push(StoredMetadataEntry { owner, key, value });
                 Ok(())
             })?;
         }
         // Pool offsets preserve author order within each owner without an all-owner directory.
-        sort_rows(&mut entries, |row| (row.owner, row.key.0.start()), control)?;
+        if !canonical_order {
+            sort_rows(&mut entries, |row| (row.owner, row.key.0.start()), control)?;
+        }
         validate_key_order(&entries, &pools.text, self.owners, control)?;
         let bytes = backing_bytes([
             finish_text(&pools.text, p[0])?,
