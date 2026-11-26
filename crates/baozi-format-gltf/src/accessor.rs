@@ -2,11 +2,11 @@ use std::mem::size_of;
 use std::ops::Range;
 
 use baozi_core::MorphDelta;
-use baozi_import::{Diagnostic, ImportContext, ImportError, ImportLimits, ImportMode, try_reserve};
+use baozi_import::{Diagnostic, ImportContext, ImportError, ImportLimits, ImportMode};
 use serde::{Deserialize, Deserializer, de};
 
+use crate::budget::{DecodeBudget, decoded_array};
 use crate::integer::{self, Integer};
-use crate::mesh::{MeshBudget, decoded_array};
 use crate::resources::Resources;
 use crate::schema::{Document, item};
 
@@ -55,7 +55,7 @@ impl Component {
         }
     }
 
-    fn divisor(self) -> Option<f64> {
+    pub(crate) fn normalization_divisor(self) -> Option<f64> {
         match self {
             Self::I8 => Some(i8::MAX.into()),
             Self::U8 => Some(u8::MAX.into()),
@@ -407,7 +407,7 @@ impl<'a> AccessorData<'a> {
         let divisor = if normalized {
             Some(
                 component
-                    .divisor()
+                    .normalization_divisor()
                     .ok_or_else(|| invalid("invalid normalized accessor component"))?,
             )
         } else {
@@ -491,12 +491,24 @@ impl<'a> AccessorData<'a> {
         ctx: &mut ImportContext<'_>,
         emit: impl FnMut(usize, &[f64]) -> Result<(), ImportError>,
     ) -> Result<(), ImportError> {
+        self.for_prefix(self.accessor.count, ctx, emit)
+    }
+
+    pub(crate) fn for_prefix(
+        &self,
+        count: usize,
+        ctx: &mut ImportContext<'_>,
+        emit: impl FnMut(usize, &[f64]) -> Result<(), ImportError>,
+    ) -> Result<(), ImportError> {
+        if count > self.accessor.count {
+            return Err(invalid("accessor prefix exceeds its declared count"));
+        }
         let mut patches = self
             .sparse
             .into_iter()
             .flat_map(SparseData::entries)
             .peekable();
-        let rows = (0..self.accessor.count).map(|row| {
+        let rows = (0..count).map(|row| {
             if patches
                 .peek()
                 .is_some_and(|&(target, _)| target as usize == row)
@@ -506,19 +518,20 @@ impl<'a> AccessorData<'a> {
                 self.base.map(|base| base.row(row))
             }
         });
-        self.visit(rows, false, ctx, emit)
+        self.visit(rows, false, count == self.accessor.count, ctx, emit)
     }
 
     fn visit(
         &self,
         rows: impl Iterator<Item = Option<&'a [u8]>>,
         missing_zeros: bool,
+        complete: bool,
         ctx: &mut ImportContext<'_>,
         mut emit: impl FnMut(usize, &[f64]) -> Result<(), ImportError>,
     ) -> Result<(), ImportError> {
-        let has_data = self.base.is_some() || self.sparse.is_some();
-        let check_min = has_data && self.accessor.min.is_some();
-        let check_max = has_data && self.accessor.max.is_some();
+        let check_bounds = complete && (self.base.is_some() || self.sparse.is_some());
+        let check_min = check_bounds && self.accessor.min.is_some();
+        let check_max = check_bounds && self.accessor.max.is_some();
         let mut min = [f64::INFINITY; 16];
         let mut max = [f64::NEG_INFINITY; 16];
         if missing_zeros {
@@ -549,7 +562,7 @@ impl<'a> AccessorData<'a> {
             }
             emit(row, values)?;
         }
-        if has_data {
+        if check_bounds {
             self.check_extrema(&min, &max, ctx)?;
         }
         Ok(())
@@ -597,25 +610,12 @@ impl<'a> AccessorData<'a> {
     pub(crate) fn floats<const N: usize>(
         &self,
         ctx: &mut ImportContext<'_>,
-    ) -> Result<Vec<[f32; N]>, ImportError> {
-        self.floats_with_budget(ctx, None)
-    }
-
-    pub(crate) fn floats_with_budget<const N: usize>(
-        &self,
-        ctx: &mut ImportContext<'_>,
-        budget: Option<&mut MeshBudget>,
+        budget: &mut DecodeBudget,
     ) -> Result<Vec<[f32; N]>, ImportError> {
         if N != self.accessor.shape.lanes() {
             return Err(invalid("accessor has the wrong number of components"));
         }
-        let mut values = if let Some(budget) = budget {
-            budget.array(self.accessor.count, "accessor values", ctx.limits())?
-        } else {
-            let mut values = Vec::new();
-            try_reserve(&mut values, self.accessor.count, "accessor values")?;
-            values
-        };
+        let mut values = budget.array(self.accessor.count, "accessor values")?;
         if cfg!(target_endian = "little")
             && self.layout.component == Component::F32
             && self.sparse.is_none()
@@ -654,53 +654,37 @@ impl<'a> AccessorData<'a> {
     pub(crate) fn morph_delta(
         &self,
         ctx: &mut ImportContext<'_>,
-        budget: &mut MeshBudget,
+        budget: &mut DecodeBudget,
     ) -> Result<MorphDelta, ImportError> {
         if self.accessor.shape != Shape::Vec3 {
             return Err(invalid("morph accessor must be VEC3"));
         }
         if let (None, Some(sparse)) = (self.base, self.sparse) {
-            budget.charge_arrays(
-                &[
-                    (sparse.count, size_of::<u32>()),
-                    (sparse.count, size_of::<[f32; 3]>()),
-                ],
-                ctx.limits(),
-            )?;
+            budget.charge_arrays(&[
+                (sparse.count, size_of::<u32>()),
+                (sparse.count, size_of::<[f32; 3]>()),
+            ])?;
             let mut indices = decoded_array(sparse.count, "morph indices")?;
             let mut values = decoded_array(sparse.count, "morph values")?;
             let rows = sparse.entries().map(|(index, bytes)| {
                 indices.push(index);
                 Some(bytes)
             });
-            self.visit(rows, sparse.count < self.accessor.count, ctx, |_, row| {
-                values.push(std::array::from_fn(|lane| row[lane] as f32));
-                Ok(())
-            })?;
+            self.visit(
+                rows,
+                sparse.count < self.accessor.count,
+                true,
+                ctx,
+                |_, row| {
+                    values.push(std::array::from_fn(|lane| row[lane] as f32));
+                    Ok(())
+                },
+            )?;
             Ok(MorphDelta::Sparse { indices, values })
         } else {
-            Ok(MorphDelta::Dense(
-                self.floats_with_budget(ctx, Some(budget))?,
-            ))
+            Ok(MorphDelta::Dense(self.floats(ctx, budget)?))
         }
     }
-}
-
-pub(crate) fn read_f32<const N: usize>(
-    document: &Document,
-    resources: &Resources<'_>,
-    index: usize,
-    maximum: usize,
-    ctx: &mut ImportContext<'_>,
-) -> Result<Vec<[f32; N]>, ImportError> {
-    let accessor = item(&document.accessors, index, "accessor")?;
-    let (shape, component, normalized) = accessor.encoding();
-    if shape.lanes() != N || component != Component::F32 || normalized {
-        return Err(invalid(format!(
-            "accessor {index} has the wrong float encoding"
-        )));
-    }
-    AccessorData::open(document, resources, index, maximum, false, ctx)?.floats(ctx)
 }
 
 fn invalid(message: impl Into<String>) -> ImportError {

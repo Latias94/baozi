@@ -3,6 +3,7 @@
 
 mod accessor;
 mod appearance;
+mod budget;
 mod glb;
 mod integer;
 mod materials;

@@ -2,8 +2,8 @@ use std::mem::size_of;
 use std::sync::Arc;
 
 use baozi_core::{
-    ColorChannel, CustomAttribute, ImageData, MorphDelta, MorphTargetDeltas, MorphTargetInfo,
-    Primitive, TexcoordChannel,
+    ColorChannel, CustomAttribute, ImageData, Mat4, MorphDelta, MorphTargetDeltas, MorphTargetInfo,
+    NodeId, Primitive, TexcoordChannel,
 };
 use baozi_format_gltf::GltfImporter;
 use baozi_import::{
@@ -146,7 +146,7 @@ fn geometry_budget_counts_distinct_mesh_allocations_but_not_instances() {
     assert_eq!(scene.mesh_instances.len(), 3);
     assert_limit(
         read(&glb, decoded - 1, u64::MAX).unwrap_err(),
-        "glTF decoded geometry bytes",
+        "glTF decoded bytes",
         decoded - 1,
         decoded,
     );
@@ -188,7 +188,9 @@ fn skinned_morph_glb(has_base: bool) -> Vec<u8> {
 
 #[test]
 fn geometry_budget_counts_csr_and_the_retained_morph_representation() {
-    let through_csr = (size_of::<Primitive>()
+    let through_csr = (size_of::<NodeId>()
+        + size_of::<Mat4>()
+        + size_of::<Primitive>()
         + size_of::<MorphTargetInfo>()
         + size_of::<f32>()
         + VERTICES * size_of::<[f32; 3]>()
@@ -223,16 +225,62 @@ fn geometry_budget_counts_csr_and_the_retained_morph_representation() {
         }
         assert_limit(
             read(&glb, through_csr - 1, u64::MAX).unwrap_err(),
-            "glTF decoded geometry bytes",
+            "glTF decoded bytes",
             through_csr - 1,
             through_csr,
         );
         assert_limit(
             read(&glb, decoded - 1, u64::MAX).unwrap_err(),
-            "glTF decoded geometry bytes",
+            "glTF decoded bytes",
             decoded - 1,
             decoded,
         );
+    }
+}
+
+#[test]
+fn decoded_budget_combines_geometry_skin_and_animation() {
+    let vertex_count = 64;
+    let decoded = (size_of::<Primitive>()
+        + vertex_count * size_of::<[f32; 3]>()
+        + size_of::<NodeId>()
+        + size_of::<Mat4>()
+        + size_of::<f64>()
+        + size_of::<[f32; 3]>()) as u64;
+    for explicit_binds in [false, true] {
+        let mut bin = Bin::default();
+        let time = bin.floats([[0.0]]);
+        let mut accessors = vec![
+            json!({"componentType":5126,"type":"VEC3","count":vertex_count,"min":[0,0,0],"max":[0,0,0]}),
+            json!({"bufferView":time,"componentType":5126,"type":"SCALAR","count":1,"min":[0],"max":[0]}),
+            json!({"componentType":5126,"type":"VEC3","count":1}),
+        ];
+        let mut skin = json!({"joints":[2]});
+        if explicit_binds {
+            let bind = Mat4::IDENTITY.to_cols_array_2d();
+            let view = bin.floats([bind, bind].into_iter().flatten());
+            skin["inverseBindMatrices"] = json!(accessors.len());
+            accessors.push(json!({"bufferView":view,"componentType":5126,"type":"MAT4","count":2}));
+        }
+        let glb = bin.glb(json!({
+            "asset":{"version":"2.0"},
+            "scenes":[{"nodes":[0,1,2]}],
+            "nodes":[{"mesh":0,"skin":0},{"mesh":0,"skin":0},{}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":0}]}],
+            "skins":[skin],
+            "accessors":accessors,
+            "animations":[{"samplers":[{"input":1,"output":2}],
+                "channels":[{"sampler":0,"target":{"node":2,"path":"translation"}}]}]
+        }));
+        assert!((glb.len() as u64) < decoded);
+        let scene = read(&glb, decoded, u64::MAX).unwrap().scene;
+        assert_eq!(scene.mesh_instances.len(), 2);
+        assert_eq!(scene.skins[0].inverse_bind_matrices, [Mat4::IDENTITY]);
+        assert_eq!(scene.animations[0].channels[0].timestamps, [0.0]);
+        let Err(error) = read(&glb, decoded - 1, u64::MAX) else {
+            panic!("geometry, skin and animation exceeded the combined budget");
+        };
+        assert_limit(error, "glTF decoded bytes", decoded - 1, decoded);
     }
 }
 

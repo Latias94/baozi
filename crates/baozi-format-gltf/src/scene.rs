@@ -2,6 +2,7 @@ mod animation;
 mod attachment;
 
 use std::collections::HashMap;
+use std::mem::size_of;
 
 use baozi_core::{
     AuthoredTransform, Mat4, MeshId, MeshInstance, MeshInstanceId, MetadataValue, Node, NodeId,
@@ -14,9 +15,10 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::GltfSceneSelection;
-use crate::accessor::read_f32;
+use crate::accessor::{AccessorData, Component, Shape};
+use crate::budget::{DecodeBudget, decoded_array};
 use crate::integer;
-use crate::mesh::{MeshBudget, read_mesh};
+use crate::mesh::read_mesh;
 use crate::resources::Resources;
 use crate::schema::{Document, Extensions, id, item, metadata};
 
@@ -117,7 +119,7 @@ pub(crate) fn read_scene(
     let mut attachments = Attachments::default();
     let mut meshes = HashMap::new();
     let mut skins = HashMap::new();
-    let mut mesh_budget = MeshBudget::default();
+    let mut budget = DecodeBudget::new(*ctx.limits());
     for (index, raw) in doc.nodes.iter().enumerate() {
         let Some(node_id) = nodes[index] else {
             continue;
@@ -142,20 +144,27 @@ pub(crate) fn read_scene(
                     .skin
                     .map(|source| {
                         read_once(source, &mut skins, &mut scene.skins, SkinId, || {
-                            read_skin(doc, resources, source, &nodes, ctx)
+                            read_skin(doc, resources, source, &nodes, &mut budget, ctx)
                         })
                     })
                     .transpose()?;
                 let mesh = read_once(source, &mut meshes, &mut scene.meshes, MeshId, || {
-                    read_mesh(doc, resources, source, ctx, &mut mesh_budget)
+                    read_mesh(doc, resources, source, ctx, &mut budget)
                 })?;
+                let morph_weights = if let Some(weights) = &raw.weights {
+                    let mut values = budget.array(weights.len(), "glTF instance morph weights")?;
+                    values.extend_from_slice(weights);
+                    Some(values)
+                } else {
+                    None
+                };
                 let instance = MeshInstanceId(id(scene.mesh_instances.len())?);
                 try_reserve(&mut scene.mesh_instances, 1, "glTF mesh instances")?;
                 scene.mesh_instances.push(MeshInstance {
                     node: node_id,
                     mesh,
                     skin,
-                    morph_weights: raw.weights.clone(),
+                    morph_weights,
                     metadata: Default::default(),
                 });
                 node.mesh_instances.push(instance);
@@ -170,7 +179,7 @@ pub(crate) fn read_scene(
         attachments.read(doc, raw, &mut node, scene)?;
         scene.nodes.push(node);
     }
-    animation::read_animations(doc, resources, &nodes, scene, ctx)
+    animation::read_animations(doc, resources, &nodes, scene, &mut budget, ctx)
 }
 
 fn select_scene<'a>(
@@ -337,6 +346,7 @@ fn read_skin(
     resources: &Resources<'_>,
     index: usize,
     nodes: &[Option<NodeId>],
+    budget: &mut DecodeBudget,
     ctx: &mut ImportContext<'_>,
 ) -> Result<Skin, ImportError> {
     let raw = item(&doc.skins, index, "skin")?;
@@ -355,29 +365,43 @@ fn read_skin(
     }
     ImportLimits::check_count("skin joints", count, nodes.len())?;
     let skeleton = raw.skeleton.map(resolve).transpose()?;
-    let mut joints = Vec::new();
-    try_reserve(&mut joints, count, "glTF skin joints")?;
+    budget.charge_arrays(&[(count, size_of::<NodeId>()), (count, size_of::<Mat4>())])?;
+    let mut joints = decoded_array(count, "glTF skin joints")?;
     for &joint in &raw.joints {
         joints.push(resolve(joint)?);
     }
-    let inverse_bind_matrices = if let Some(accessor) = raw.inverse_bind_matrices {
-        let max = ctx.limits().max_total_bytes / std::mem::size_of::<Mat4>() as u64;
-        let matrices = read_f32::<16>(
-            doc,
-            resources,
-            accessor,
-            usize::try_from(max).unwrap_or(usize::MAX),
-            ctx,
-        )?;
-        if matrices.len() < count {
+    let bindings = if let Some(source) = raw.inverse_bind_matrices {
+        let accessor = item(&doc.accessors, source, "accessor")?;
+        if accessor.encoding() != (Shape::Mat4, Component::F32, false) {
+            return Err(ImportError::invalid_data(format!(
+                "accessor {source} has the wrong float encoding"
+            )));
+        }
+        if accessor.count() < count {
             return Err(ImportError::invalid_data(format!(
                 "skin {index} has fewer inverse bind matrices than joints"
             )));
         }
-        matrices.into_iter().take(count).map(Mat4::from).collect()
+        Some(AccessorData::open(
+            doc,
+            resources,
+            source,
+            accessor.count(),
+            false,
+            ctx,
+        )?)
     } else {
-        filled(count, Mat4::IDENTITY, "glTF inverse bind matrices")?
+        None
     };
+    let mut inverse_bind_matrices = decoded_array(count, "glTF inverse bind matrices")?;
+    if let Some(data) = bindings {
+        data.for_prefix(count, ctx, |_, row| {
+            inverse_bind_matrices.push(Mat4::from(std::array::from_fn(|lane| row[lane] as f32)));
+            Ok(())
+        })?;
+    } else {
+        inverse_bind_matrices.resize(count, Mat4::IDENTITY);
+    }
     Ok(Skin {
         name: raw.name.clone(),
         joints,
