@@ -230,7 +230,7 @@ impl BakeTransform {
             }
             point
         })?;
-        primitive.bounds = extrema.map(|(min, max)| Aabb::from_f64_extrema(min, max));
+        primitive.bounds = extrema.and_then(|(min, max)| Aabb::try_from_f64_extrema(min, max));
 
         if let Some(normals) = &mut primitive.normals {
             for normal in &mut normals.values {

@@ -10,6 +10,13 @@ Conversion applies to geometry, winding, node placement, animation, inverse bind
 light distances and UV-dependent attributes. Camera and light right/up/forward directions
 remain independent of their placing node and track basis changes through `LocalAxes`.
 
+Front-face winding describes the projected order of the corners for the target's conventional
+view. Conversion reverses the corners when the source and target front-face orders differ.
+Geometry passes account for both winding and basis handedness when interpreting a cross product.
+Conversion inherits an unspecified source convention from the target without moving geometry for
+that convention. Direction generation uses right-handed and counter-clockwise defaults for unset
+fields. Set both source fields explicitly when comparing generation before and after conversion.
+
 Matrices are column-major and act on column vectors. Local TRS composes as `T * R * S`.
 World composition multiplies a parent's world transform by its child's local transform.
 `FlipUVs` changes the UV origin and keeps texture transforms and tangent handedness consistent.

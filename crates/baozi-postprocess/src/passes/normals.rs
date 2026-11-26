@@ -1,9 +1,8 @@
 use std::collections::HashMap;
 
-use baozi_core::{
-    AttributeDomain, FrontFaceWinding, Primitive, Scene, TopologyKind, TypedAttribute,
-};
+use baozi_core::{AttributeDomain, Primitive, Scene, TopologyKind, TypedAttribute};
 
+use super::space::invert_cross_sign;
 use super::topology::{checked_vertex, checkpoint, finite_position, validate_topology};
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
@@ -92,7 +91,7 @@ impl GenerateNormals {
         &self,
         primitive: &mut Primitive,
         min_dot: Option<f64>,
-        clockwise: bool,
+        invert_cross: bool,
         ctx: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         let frame = PositionFrame::from_triangles(primitive, ctx)?;
@@ -102,7 +101,7 @@ impl GenerateNormals {
             AttributeDomain::Face
         };
         let mut output = face_normals(primitive, domain, ctx, |face| {
-            frame.face_area(primitive, face, clockwise)
+            frame.face_area(primitive, face, invert_cross)
         })?;
         if let Some(min_dot) = min_dot {
             let groups = checked_smoothing_groups(primitive, output.areas.len())?;
@@ -124,7 +123,7 @@ impl GenerateNormals {
         primitives: &mut [Primitive],
         groups: &GroupOwners,
         min_dot: f64,
-        clockwise: bool,
+        invert_cross: bool,
         ctx: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         let mut pending = Vec::new();
@@ -135,7 +134,7 @@ impl GenerateNormals {
                 continue;
             }
             let Some(face_groups) = primitive.smoothing_groups.as_deref() else {
-                self.generate_primitive(primitive, Some(min_dot), clockwise, ctx)?;
+                self.generate_primitive(primitive, Some(min_dot), invert_cross, ctx)?;
                 continue;
             };
             let frame = PositionFrame::from_triangles(primitive, ctx)?;
@@ -151,7 +150,7 @@ impl GenerateNormals {
                 } else {
                     &frame
                 };
-                frame.face_area(primitive, face, clockwise)
+                frame.face_area(primitive, face, invert_cross)
             })?;
             let face_groups = checked_smoothing_groups(primitive, output.areas.len())?;
             let mut corners = Vec::new();
@@ -260,18 +259,18 @@ impl PostProcessPass for GenerateNormals {
                 Some(angle.cos() - 4.0 * f64::EPSILON)
             }
         };
-        let clockwise = scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise);
+        let invert_cross = invert_cross_sign(scene.space);
         for mesh in &mut scene.meshes {
             if let Some(min_dot) = min_dot
                 && let Some(groups) = self.shared_groups(&mesh.primitives, ctx)?
             {
-                self.generate_shared(&mut mesh.primitives, &groups, min_dot, clockwise, ctx)?;
+                self.generate_shared(&mut mesh.primitives, &groups, min_dot, invert_cross, ctx)?;
                 continue;
             }
             for primitive in &mut mesh.primitives {
                 ctx.check_cancelled()?;
                 if self.needs_normals(primitive) {
-                    self.generate_primitive(primitive, min_dot, clockwise, ctx)?;
+                    self.generate_primitive(primitive, min_dot, invert_cross, ctx)?;
                 }
             }
         }
@@ -577,7 +576,7 @@ impl PositionFrame {
         &self,
         primitive: &Primitive,
         face: usize,
-        clockwise: bool,
+        invert_cross: bool,
     ) -> [f64; 3] {
         let [a, b, c] = std::array::from_fn(|local| {
             primitive
@@ -595,7 +594,7 @@ impl PositionFrame {
             })
         };
         let [ab, ac] = [edge(b), edge(c)];
-        if clockwise {
+        if invert_cross {
             cross(ac, ab)
         } else {
             cross(ab, ac)

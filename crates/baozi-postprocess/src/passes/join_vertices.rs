@@ -174,12 +174,14 @@ impl PartialEq for Scalars<'_> {
         match (*self, *other) {
             (Self::F32(a), Self::F32(b)) => a
                 .iter()
-                .map(|v| v.to_bits())
-                .eq(b.iter().map(|v| v.to_bits())),
+                .copied()
+                .map(key_f32)
+                .eq(b.iter().copied().map(key_f32)),
             (Self::F64(a), Self::F64(b)) => a
                 .iter()
-                .map(|v| v.to_bits())
-                .eq(b.iter().map(|v| v.to_bits())),
+                .copied()
+                .map(key_f64)
+                .eq(b.iter().copied().map(key_f64)),
             (Self::I32(a), Self::I32(b)) => a == b,
             (Self::U32(a), Self::U32(b)) => a == b,
             _ => false,
@@ -190,12 +192,20 @@ impl PartialEq for Scalars<'_> {
 impl Hash for Scalars<'_> {
     fn hash<H: Hasher>(&self, hasher: &mut H) {
         match *self {
-            Self::F32(values) => values.iter().for_each(|v| v.to_bits().hash(hasher)),
-            Self::F64(values) => values.iter().for_each(|v| v.to_bits().hash(hasher)),
+            Self::F32(values) => values.iter().for_each(|&value| key_f32(value).hash(hasher)),
+            Self::F64(values) => values.iter().for_each(|&value| key_f64(value).hash(hasher)),
             Self::I32(values) => values.hash(hasher),
             Self::U32(values) => values.hash(hasher),
         }
     }
+}
+
+fn key_f32(value: f32) -> u32 {
+    if value == 0.0 { 0 } else { value.to_bits() }
+}
+
+fn key_f64(value: f64) -> u64 {
+    if value == 0.0 { 0 } else { value.to_bits() }
 }
 
 impl<'a> Scalars<'a> {
@@ -357,7 +367,7 @@ impl<'a> VertexKey<'a> {
                     sparse_row(indices, self.source.vertex).map(|row| values[row])
                 }
             };
-            value.map(|value| value.map(f32::to_bits))
+            value.map(|value| value.map(key_f32))
         })
     }
 }

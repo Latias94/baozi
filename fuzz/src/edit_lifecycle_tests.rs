@@ -1,7 +1,9 @@
 use baozi::{
     Scene,
     postprocess::{PostProcessDiagnostic, PostProcessErrorKind},
-    scene::{AttributeDomain, Handedness, Primitive, TexcoordValues, TopologyKind},
+    scene::{
+        AttributeDomain, FrontFaceWinding, Handedness, Primitive, TexcoordValues, TopologyKind,
+    },
 };
 
 use crate::edit_lifecycle::{EditResult, run};
@@ -114,7 +116,7 @@ fn replacement_overwrites_authored_normals() {
 }
 
 #[test]
-fn conversion_reflects_winding_and_scales_positions_to_centimeters() {
+fn conversion_reflects_and_scales_positions_without_changing_front_winding() {
     let run = run(include_bytes!(
         "../corpus/edit_lifecycle/space_centimeters.bin"
     ))
@@ -122,8 +124,12 @@ fn conversion_reflects_winding_and_scales_positions_to_centimeters() {
     assert!(edited(&run.conversion).is_empty());
     assert_eq!(run.scene.space.handedness, Some(Handedness::LeftHanded));
     assert_eq!(run.scene.space.unit_scale_to_meters, Some(0.01));
+    assert_eq!(
+        run.scene.space.front_face_winding,
+        Some(FrontFaceWinding::CounterClockwise)
+    );
     let primitive = &run.scene.meshes[0].primitives[0];
-    assert_eq!(primitive.indices.as_deref(), Some(&[0, 2, 1][..]));
+    assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2][..]));
     assert_eq!(
         primitive.positions.as_f32().unwrap(),
         [
@@ -187,7 +193,7 @@ fn individual_edits_stay_on_the_selected_primitive_before_scene_conversion() {
     );
     let panel = &complete.scene.meshes[1].primitives[0];
     assert_eq!(panel.positions.get_f32(0), [-100., 100., 100.]);
-    assert_eq!(panel.indices.as_deref(), Some(&[0, 2, 1, 0, 3, 2][..]));
+    assert_eq!(panel.indices.as_deref(), Some(&[0, 1, 2, 0, 2, 3][..]));
     assert_positive_z(panel, AttributeDomain::Corner, 6);
 }
 
@@ -272,7 +278,7 @@ fn cancellation_keeps_triangulation_and_allows_conversion_to_continue() {
     assert_cancelled(&run_cancelled.normals);
     assert!(edited(&run_cancelled.conversion).is_empty());
     let primitive = &run_cancelled.scene.meshes[0].primitives[0];
-    assert_eq!(primitive.indices.as_deref(), Some(&[0, 2, 1, 0, 3, 2][..]));
+    assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2, 0, 2, 3][..]));
     assert_eq!(primitive.positions.get_f32(2), [-200., 300., 0.]);
     assert!(primitive.normals.is_none());
 }

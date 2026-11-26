@@ -1,7 +1,7 @@
 use baozi_core::{
     Aabb, AnimationTarget, AnimationValues, AuthoredTransform, Axis, CameraProjection, EulerOrder,
-    LightKind, LocalAxes, Mat4, Material, MorphDelta, Positions, Primitive, Scene, SceneSpace,
-    TexcoordValues, TextureRole, TopologyKind, UvOrigin,
+    FrontFaceWinding, Handedness, LightKind, LocalAxes, Mat4, Material, MorphDelta, Positions,
+    Primitive, Scene, SceneSpace, TexcoordValues, TextureRole, TopologyKind, UvOrigin,
 };
 
 use super::topology::{
@@ -47,9 +47,8 @@ impl ConvertSpace {
         Self::new(SceneSpace::BLENDER)
     }
 
-    pub(crate) fn reverses_winding(&self, source: SceneSpace) -> bool {
-        differs(source.handedness, self.target.handedness)
-            ^ differs(source.front_face_winding, self.target.front_face_winding)
+    pub(crate) fn changes_front_winding(&self, source: SceneSpace) -> bool {
+        differs(source.front_face_winding, self.target.front_face_winding)
     }
 }
 
@@ -63,7 +62,7 @@ impl PostProcessPass for ConvertSpace {
         let source = scene.space;
         let (map, target) = SpaceMap::new(source, self.target)?;
         let spatial = map.basis != Basis::IDENTITY || map.units != 1.0;
-        let reverse = self.reverses_winding(source);
+        let reverse = self.changes_front_winding(source);
         let flip_uv = differs(source.uv_origin, target.uv_origin);
 
         if spatial {
@@ -143,6 +142,11 @@ impl PostProcessPass for FlipUVs {
         });
         Ok(())
     }
+}
+
+pub(super) fn invert_cross_sign(space: SceneSpace) -> bool {
+    (space.handedness == Some(Handedness::LeftHanded))
+        ^ (space.front_face_winding == Some(FrontFaceWinding::Clockwise))
 }
 
 fn differs<T: PartialEq>(source: Option<T>, target: Option<T>) -> bool {

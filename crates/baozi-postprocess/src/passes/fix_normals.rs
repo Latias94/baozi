@@ -1,9 +1,9 @@
 use std::collections::{HashMap, hash_map::Entry};
 
-use baozi_core::{FrontFaceWinding, MorphDelta, Primitive, Scene, TangentBasis, TopologyKind};
+use baozi_core::{MorphDelta, Primitive, Scene, TangentBasis, TopologyKind};
 
 use super::normals::{PositionFrame, attribute_row, dot, unit, vector_key};
-use super::space::reverse_winding;
+use super::space::{invert_cross_sign, reverse_winding};
 use super::topology::checkpoint;
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
@@ -18,7 +18,7 @@ impl PostProcessPass for FixInfacingNormals {
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
-        let clockwise = scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise);
+        let invert_cross = invert_cross_sign(scene.space);
         for primitive in scene
             .meshes
             .iter_mut()
@@ -29,10 +29,10 @@ impl PostProcessPass for FixInfacingNormals {
                 continue;
             }
             let frame = PositionFrame::from_triangles(primitive, ctx)?;
-            let Some(reverse) = inward(primitive, &frame, clockwise, ctx)? else {
+            let Some(reverse) = inward(primitive, &frame, invert_cross, ctx)? else {
                 continue;
             };
-            let flip_normals = normals_are_inward(primitive, &frame, clockwise ^ reverse, ctx)?;
+            let flip_normals = normals_are_inward(primitive, &frame, invert_cross ^ reverse, ctx)?;
             ctx.check_cancelled()?;
             if reverse {
                 reverse_winding(primitive, ctx)?;
@@ -71,7 +71,7 @@ type Edge = ([u64; 3], [u64; 3]);
 fn inward(
     primitive: &Primitive,
     frame: &PositionFrame,
-    clockwise: bool,
+    invert_cross: bool,
     ctx: &PassContext<'_>,
 ) -> Result<Option<bool>, PostProcessError> {
     let mut edges = HashMap::<Edge, (usize, i8)>::new();
@@ -82,7 +82,7 @@ fn inward(
     for face in 0..primitive.face_count() {
         checkpoint(Some(ctx), face)?;
         parents.push(face);
-        let area = frame.face_area(primitive, face, clockwise);
+        let area = frame.face_area(primitive, face, invert_cross);
         if area == [0.0; 3] {
             volumes.push(None);
             continue;
@@ -160,7 +160,7 @@ fn root(parents: &mut [usize], mut face: usize) -> usize {
 fn normals_are_inward(
     primitive: &Primitive,
     frame: &PositionFrame,
-    clockwise: bool,
+    invert_cross: bool,
     ctx: &PassContext<'_>,
 ) -> Result<bool, PostProcessError> {
     let Some(normals) = &primitive.normals else {
@@ -173,7 +173,7 @@ fn normals_are_inward(
     let mut magnitude = 0.0;
     for face in 0..primitive.face_count() {
         checkpoint(Some(ctx), face)?;
-        let outward = frame.face_area(primitive, face, clockwise);
+        let outward = frame.face_area(primitive, face, invert_cross);
         for corner in 3 * face..3 * face + 3 {
             let vertex = primitive.vertex_index(corner);
             let value = normals.values[attribute_row(normals.domain, corner, vertex)];

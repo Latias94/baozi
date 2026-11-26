@@ -259,7 +259,90 @@ fn unification_preserves_vertex_deformation_across_corner_seams() {
 }
 
 #[test]
-fn space_conversion_scales_and_reflects_without_losing_corner_order() {
+fn unification_welds_signed_zero_in_positions_and_morphs_after_conversion() {
+    let coordinates = [[0., 0., 0.], [-0., 0., 0.], [1., 0., 0.]];
+    for positions in [
+        Positions::F32(coordinates.to_vec()),
+        Positions::F64(coordinates.map(|point| point.map(f64::from)).to_vec()),
+    ] {
+        let mut primitive = Primitive::new(TopologyKind::Points, positions);
+        primitive.morph_deltas.push(MorphTargetDeltas {
+            positions: Some(MorphDelta::Dense(vec![
+                [0., 0., 1.],
+                [-0., 0., 1.],
+                [0., 0., 1.],
+            ])),
+            ..Default::default()
+        });
+        let mut scene = scene_with(primitive);
+        scene.meshes[0]
+            .morph_targets
+            .push(MorphTargetInfo::default());
+        scene.meshes[0].default_morph_weights.push(0.);
+        Pipeline::new()
+            .with(ConvertSpace::wgpu())
+            .with(UnifyAndJoinVertices)
+            .run(&mut scene)
+            .unwrap();
+        let primitive = &scene.meshes[0].primitives[0];
+        assert_eq!(primitive.indices.as_deref(), Some(&[0, 0, 1][..]));
+        assert_eq!(primitive.positions.len(), 2);
+    }
+}
+
+#[test]
+fn sanitizing_directions_preserves_valid_rows_and_morphs() {
+    let valid_normal = [1., 0., 0.];
+    let valid_tangent = [0., 1., 0., -1.];
+    let normal_delta = MorphDelta::Dense(vec![[0.25, 0., 0.]; 3]);
+    let primitive = Primitive {
+        normals: Some(TypedAttribute {
+            domain: AttributeDomain::Vertex,
+            values: vec![valid_normal, [0.; 3], valid_normal],
+        }),
+        tangents: Some(TangentAttribute {
+            domain: AttributeDomain::Corner,
+            values: vec![valid_tangent, [1., 0., 0., 0.], [f32::NAN, 0., 0., 1.]],
+            basis: TangentBasis::MikkTSpace,
+        }),
+        morph_deltas: vec![MorphTargetDeltas {
+            normals: Some(normal_delta.clone()),
+            ..Default::default()
+        }],
+        ..Primitive::new(
+            TopologyKind::Triangles,
+            Positions::F32(vec![[0., 0., 0.], [0., 1., 0.], [0., 0., 1.]]),
+        )
+    };
+    let mut scene = scene_with(primitive);
+    scene.meshes[0]
+        .morph_targets
+        .push(MorphTargetInfo::default());
+    scene.meshes[0].default_morph_weights.push(0.);
+
+    let warnings = Pipeline::new()
+        .with(SanitizeInvalidData)
+        .run(&mut scene)
+        .unwrap();
+    let primitive = &scene.meshes[0].primitives[0];
+    let normals = primitive.normals.as_ref().unwrap();
+    let tangents = primitive.tangents.as_ref().unwrap();
+    assert_eq!(normals.domain, AttributeDomain::Vertex);
+    assert_eq!(tangents.domain, AttributeDomain::Corner);
+    assert_eq!(normals.values, [valid_normal, [0., 1., 0.], valid_normal]);
+    assert_eq!(tangents.values[0], valid_tangent);
+    assert_eq!(tangents.values[1], [1., 0., 0., 1.]);
+    let [tangent_x, tangent_y, tangent_z, sign] = tangents.values[2];
+    let repaired = Vec3::new(tangent_x, tangent_y, tangent_z);
+    assert!((repaired.length() - 1.).abs() < 1e-6);
+    assert!(repaired.dot(Vec3::from(valid_normal)).abs() < 1e-6);
+    assert_eq!(sign, 1.);
+    assert_eq!(primitive.morph_deltas[0].normals, Some(normal_delta));
+    assert_eq!(warnings.len(), 1);
+}
+
+#[test]
+fn handedness_only_conversion_preserves_winding_while_scaling_and_flipping_uvs() {
     let mut scene = scene_with(polygon(vec![[0., 0., 0.], [100., 0., 0.], [0., 100., 0.]]));
     scene.space.unit_scale_to_meters = Some(0.01);
     scene.meshes[0].primitives[0]
@@ -280,20 +363,132 @@ fn space_conversion_scales_and_reflects_without_losing_corner_order() {
         .unwrap();
     let p = &scene.meshes[0].primitives[0];
     assert_eq!(p.corner_count(), 3);
-    assert!((p.positions.get_f32(1)[0].abs() - 1.0).abs() < 1e-6);
+    assert_eq!([0, 1, 2].map(|corner| p.vertex_index(corner)), [0, 1, 2]);
+    assert!((p.positions.get_f32(1)[0] + 1.0).abs() < 1e-6);
     assert_eq!(scene.space, destination);
     let TexcoordValues::Vec2(uv) = &p.texcoords[0].values else {
         panic!("expected 2D UVs")
     };
-    assert_eq!(
-        uv[p.indices
-            .as_ref()
-            .unwrap()
-            .iter()
-            .position(|&i| i == 0)
-            .unwrap()][1],
-        0.75
-    );
+    assert_eq!(uv, &[[0., 0.75], [1., 0.75], [0., 0.25]]);
+}
+
+#[test]
+fn left_handed_targets_project_clockwise_and_keep_generated_frames_consistent() {
+    let mut quad = polygon(vec![
+        [-1., -1., 1.],
+        [1., -1., 1.],
+        [1., 1., 1.],
+        [-1., 1., 1.],
+    ]);
+    quad.texcoords.push(TexcoordChannel {
+        name: None,
+        domain: AttributeDomain::Corner,
+        values: TexcoordValues::Vec2(vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]]),
+    });
+    let source = scene_with(quad);
+    for (target, tangent_sign) in [
+        (SceneSpace::DIRECTX, -1.),
+        (SceneSpace::UNITY, 1.),
+        (SceneSpace::UNREAL, -1.),
+    ] {
+        let front = target.front_axis.unwrap().as_vec3();
+        let up = target.up_axis.unwrap().as_vec3();
+        let eye = front * (10. / target.unit_scale_to_meters.unwrap() as f32);
+        let camera_z = (Vec3::ZERO - eye).normalize_or_zero();
+        let camera_x = up.cross(camera_z).normalize_or_zero();
+        let camera_y = camera_z.cross(camera_x);
+        let project = |point: Vec3| {
+            let relative = point - eye;
+            let depth = relative.dot(camera_z);
+            assert!(depth > 0.);
+            Vec2::new(
+                relative.dot(camera_x) / depth,
+                relative.dot(camera_y) / depth,
+            )
+        };
+
+        let mut converted_first = source.clone();
+        Pipeline::from_flags(
+            PostProcessFlags::TRIANGULATE
+                | PostProcessFlags::GENERATE_NORMALS
+                | PostProcessFlags::GENERATE_TANGENTS,
+        )
+        .with_target_space(target)
+        .run(&mut converted_first)
+        .unwrap();
+        let primitive = &converted_first.meshes[0].primitives[0];
+        assert_eq!(primitive.topology, TopologyKind::Triangles);
+        assert_eq!(primitive.face_count(), 2);
+        for face in 0..primitive.face_count() {
+            let [first, second, third] = std::array::from_fn(|corner| {
+                project(
+                    primitive
+                        .positions
+                        .get_f32(primitive.vertex_index(face * 3 + corner))
+                        .into(),
+                )
+            });
+            let right = second - first;
+            let left = third - first;
+            assert!(right.x * left.y - right.y * left.x < 0., "{target:?}");
+        }
+        assert!(
+            primitive
+                .normals
+                .as_ref()
+                .unwrap()
+                .values
+                .iter()
+                .all(|&value| Vec3::from(value) == front),
+            "{target:?}"
+        );
+        assert!(
+            primitive
+                .tangents
+                .as_ref()
+                .unwrap()
+                .values
+                .iter()
+                .all(|value| value[3] == tangent_sign),
+            "{target:?}"
+        );
+
+        let mut generated_first = source.clone();
+        Pipeline::new()
+            .with(Triangulate)
+            .with(GenerateNormals::default())
+            .with(GenerateTangents::default())
+            .with(ConvertSpace::new(target))
+            .run(&mut generated_first)
+            .unwrap();
+        assert_eq!(
+            *primitive, generated_first.meshes[0].primitives[0],
+            "{target:?}"
+        );
+    }
+}
+
+#[test]
+fn infacing_repair_preserves_an_outward_left_handed_shell() {
+    let primitive = Primitive {
+        indices: Some(vec![0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2]),
+        ..Primitive::new(
+            TopologyKind::Triangles,
+            Positions::F32(vec![
+                [0., 0., 0.],
+                [-1., 0., 0.],
+                [0., 1., 0.],
+                [0., 0., 1.],
+            ]),
+        )
+    };
+    let mut scene = scene_with(primitive.clone());
+    scene.space = SceneSpace::DIRECTX;
+    Pipeline::new()
+        .with(FixInfacingNormals)
+        .run(&mut scene)
+        .unwrap();
+    assert_eq!(scene.meshes[0].primitives[0], primitive);
 }
 
 #[test]
@@ -524,6 +719,46 @@ fn static_pretransform_preserves_placed_geometry_bounds() {
     let baked = &scene[instance.mesh].primitives[0];
     assert_eq!(baked.positions.get_f32(1), [5., 7., 9.]);
     assert_eq!(baked.bounds, bounds);
+}
+
+#[test]
+fn static_pretransform_omits_unrepresentable_bounds_without_losing_f64_positions() {
+    let mut scene = scene_with(Primitive {
+        bounds: Aabb::try_from_f64_extrema([0.; 3], [1e38, 0., 0.]),
+        ..Primitive::new(
+            TopologyKind::Points,
+            Positions::F64(vec![[0.; 3], [1e38, 0., 0.]]),
+        )
+    });
+    scene.nodes.push(Node {
+        transform: AuthoredTransform::Trs {
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: [10.; 3].into(),
+        },
+        mesh_instances: vec![MeshInstanceId(0)],
+        ..Default::default()
+    });
+    scene.roots.push(NodeId(0));
+    scene.mesh_instances.push(MeshInstance {
+        node: NodeId(0),
+        mesh: MeshId(0),
+        skin: None,
+        morph_weights: None,
+        metadata: MetadataMap::new(),
+    });
+
+    scene.validate().unwrap();
+    Pipeline::new()
+        .with(PreTransformVertices)
+        .run(&mut scene)
+        .unwrap();
+    let baked = &scene[scene.mesh_instances[0].mesh].primitives[0];
+    assert_eq!(baked.bounds, None);
+    assert_eq!(
+        baked.positions,
+        Positions::F64(vec![[0.; 3], [1e38 * 10., 0., 0.]])
+    );
 }
 
 #[test]

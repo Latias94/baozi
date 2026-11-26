@@ -112,11 +112,11 @@ impl Pipeline {
             .flags
             .contains(Flags::CONVERT_SPACE)
             .then(|| ConvertSpace::new(self.target_space.unwrap_or(SceneSpace::WGPU)));
-        let early_triangles = self.flags.contains(Flags::TRIANGULATE)
+        let triangulate_before_conversion = self.flags.contains(Flags::TRIANGULATE)
             && conversion
                 .as_ref()
-                .is_some_and(|pass| pass.reverses_winding(scene.space));
-        if early_triangles {
+                .is_some_and(|pass| pass.changes_front_winding(scene.space));
+        if triangulate_before_conversion {
             apply(&Triangulate, scene, context)?;
         }
         if let Some(pass) = conversion {
@@ -128,7 +128,7 @@ impl Pipeline {
         if self.flags.contains(Flags::PRE_TRANSFORM_VERTICES) {
             apply(&PreTransformVertices, scene, context)?;
         }
-        if self.flags.contains(Flags::TRIANGULATE) && !early_triangles {
+        if self.flags.contains(Flags::TRIANGULATE) && !triangulate_before_conversion {
             apply(&Triangulate, scene, context)?;
         }
 

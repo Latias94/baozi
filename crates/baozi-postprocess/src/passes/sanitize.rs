@@ -1,7 +1,12 @@
 use std::collections::HashSet;
 
-use baozi_core::{CustomAttributeData, MorphDelta, Primitive, Scene, TexcoordValues, TopologyKind};
+use baozi_core::{
+    AttributeDomain, CustomAttributeData, MorphDelta, Primitive, Scene, TangentBasis,
+    TexcoordValues, TopologyKind,
+};
 
+use super::normals::{FALLBACK_NORMAL, unit};
+use super::tangents::fallback_tangent;
 use super::topology::{
     CHECK_INTERVAL, checked_vertex, checkpoint, collinear, face_width, finite_position,
     fixed_face_corners, list_topology, output_corner_count, replace_faces, validate_topology,
@@ -207,30 +212,65 @@ fn is_degenerate(
 
 fn sanitize_attributes(p: &mut Primitive, ctx: &PassContext<'_>) -> Result<bool, PostProcessError> {
     let mut changed = sanitize_morphs(p, ctx)?;
-    for stream in [&mut p.normals, &mut p.bitangents] {
-        if let Some(stream_data) = stream
-            && any_invalid(&stream_data.values, |v| invalid_direction(v), ctx)?
-        {
-            *stream = None;
-            changed = true;
+    for (stream, fallback) in [
+        (&mut p.normals, FALLBACK_NORMAL),
+        (&mut p.bitangents, [0.0, 0.0, -1.0]),
+    ] {
+        if let Some(attribute) = stream {
+            changed |= replace_invalid(&mut attribute.values, fallback, invalid_direction, ctx)?;
         }
     }
-    if let Some(tangents) = &p.tangents
-        && any_invalid(&tangents.values, |v| invalid_direction(v), ctx)?
-    {
-        p.tangents = None;
-        changed = true;
+    if let Some(tangents) = &mut p.tangents {
+        let has_sign = tangents.basis != TangentBasis::Unknown;
+        let tangent_domain = tangents.domain;
+        let normal_for = |row| {
+            use AttributeDomain::{Corner, Face, Vertex};
+            let normals = p.normals.as_ref()?;
+            let normal_row = match (tangent_domain, normals.domain) {
+                (domain, other) if domain == other => row,
+                (Corner, Vertex) => match &p.indices {
+                    Some(indices) => *indices.get(row)? as usize,
+                    None => row,
+                },
+                (Corner, Face)
+                    if matches!(
+                        p.topology,
+                        TopologyKind::Points | TopologyKind::Lines | TopologyKind::Triangles
+                    ) =>
+                {
+                    row / face_width(p.topology)
+                }
+                _ => return None,
+            };
+            unit(normals.values.get(normal_row)?.map(f64::from))
+        };
+        for (row, [direction @ .., sign]) in tangents.values.iter_mut().enumerate() {
+            checkpoint(Some(ctx), row)?;
+            if invalid_direction(*direction) {
+                *direction = normal_for(row).map_or([1.0, 0.0, 0.0], fallback_tangent);
+                changed = true;
+            }
+            if !sign.is_finite() || (has_sign && sign.abs() != 1.0) {
+                *sign = if sign.is_finite() && *sign < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                changed = true;
+            }
+        }
     }
     for channel in &mut p.texcoords {
         let values = match &mut channel.values {
             TexcoordValues::Vec2(values) => values.as_flattened_mut(),
             TexcoordValues::Vec3(values) => values.as_flattened_mut(),
         };
-        changed |= replace_invalid(values, |v| !f32::is_finite(v), ctx)?;
+        changed |= replace_invalid(values, 0.0, |v| !f32::is_finite(v), ctx)?;
     }
     for channel in &mut p.colors {
         changed |= replace_invalid(
             channel.values.as_flattened_mut(),
+            0.0,
             |v| !f32::is_finite(v),
             ctx,
         )?;
@@ -238,13 +278,18 @@ fn sanitize_attributes(p: &mut Primitive, ctx: &PassContext<'_>) -> Result<bool,
     for (i, attribute) in p.custom_attributes.iter_mut().enumerate() {
         checkpoint(Some(ctx), i)?;
         changed |= match &mut attribute.data {
-            CustomAttributeData::F32(v) => replace_invalid(v, |v| !f32::is_finite(v), ctx)?,
-            CustomAttributeData::F64(v) => replace_invalid(v, |v| !f64::is_finite(v), ctx)?,
+            CustomAttributeData::F32(v) => replace_invalid(v, 0.0, |v| !f32::is_finite(v), ctx)?,
+            CustomAttributeData::F64(v) => replace_invalid(v, 0.0, |v| !f64::is_finite(v), ctx)?,
             CustomAttributeData::I32(_) | CustomAttributeData::U32(_) => false,
         };
     }
     if let Some(rows) = &mut p.influences {
-        changed |= replace_invalid(&mut rows.weights, |v| !f32::is_finite(v) || v < 0.0, ctx)?;
+        changed |= replace_invalid(
+            &mut rows.weights,
+            0.0,
+            |v| !f32::is_finite(v) || v < 0.0,
+            ctx,
+        )?;
     }
     ctx.check_cancelled()?;
     Ok(changed)
@@ -292,8 +337,8 @@ fn sanitize_morphs(p: &mut Primitive, ctx: &PassContext<'_>) -> Result<bool, Pos
     Ok(changed)
 }
 
-fn invalid_direction(values: &[f32]) -> bool {
-    values[..3].iter().all(|&v| v == 0.0) || values.iter().any(|v| !v.is_finite())
+fn invalid_direction(direction: [f32; 3]) -> bool {
+    direction == [0.0; 3] || !direction.into_iter().all(f32::is_finite)
 }
 
 fn any_invalid<T>(
@@ -310,8 +355,9 @@ fn any_invalid<T>(
     Ok(false)
 }
 
-fn replace_invalid<T: Copy + Default>(
+fn replace_invalid<T: Copy>(
     values: &mut [T],
+    fallback: T,
     invalid: impl Fn(T) -> bool,
     ctx: &PassContext<'_>,
 ) -> Result<bool, PostProcessError> {
@@ -320,7 +366,7 @@ fn replace_invalid<T: Copy + Default>(
         ctx.check_cancelled()?;
         for value in chunk {
             if invalid(*value) {
-                *value = T::default();
+                *value = fallback;
                 changed = true;
             }
         }

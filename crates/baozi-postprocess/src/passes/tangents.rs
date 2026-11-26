@@ -1,12 +1,12 @@
 use baozi_core::{
-    AttributeDomain, FrontFaceWinding, Primitive, Scene, TangentAttribute, TangentBasis,
-    TexcoordValues, TopologyKind,
+    AttributeDomain, Primitive, Scene, TangentAttribute, TangentBasis, TexcoordValues, TopologyKind,
 };
 use mikktspace::{Geometry, TangentSpace};
 
 use super::normals::{
     FALLBACK_NORMAL, PositionFrame, attribute_row, cross, dot, max_abs, sub, to_f32, unit,
 };
+use super::space::invert_cross_sign;
 use super::topology::checkpoint;
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
@@ -24,7 +24,7 @@ impl PostProcessPass for GenerateTangents {
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
-        let clockwise = scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise);
+        let invert_cross = invert_cross_sign(scene.space);
         for primitive in scene
             .meshes
             .iter_mut()
@@ -49,7 +49,7 @@ impl PostProcessPass for GenerateTangents {
                 continue;
             }
             let Some((mut geometry, zero_normals)) =
-                MikkGeometry::new(primitive, self.uv_set, clockwise, ctx)?
+                MikkGeometry::new(primitive, self.uv_set, invert_cross, ctx)?
             else {
                 continue;
             };
@@ -109,7 +109,7 @@ struct Face {
 }
 
 struct MikkGeometry {
-    clockwise: bool,
+    invert_cross: bool,
     faces: Vec<Face>,
     tangents: Vec<[f32; 4]>,
 }
@@ -118,7 +118,7 @@ impl MikkGeometry {
     fn new(
         primitive: &Primitive,
         uv_set: usize,
-        clockwise: bool,
+        invert_cross: bool,
         ctx: &PassContext<'_>,
     ) -> Result<Option<(Self, usize)>, PostProcessError> {
         let (Some(normals), Some(uvs)) = (&primitive.normals, primitive.texcoords.get(uv_set))
@@ -144,7 +144,7 @@ impl MikkGeometry {
         for face in 0..primitive.face_count() {
             checkpoint(Some(ctx), face)?;
             let mut corners = [Corner::default(); 3];
-            let area = unit(frame.face_area(primitive, face, clockwise));
+            let area = unit(frame.face_area(primitive, face, invert_cross));
             for (local, corner) in corners.iter_mut().enumerate() {
                 let index = 3 * face + local;
                 let vertex = primitive.vertex_index(index);
@@ -184,7 +184,7 @@ impl MikkGeometry {
                 && determinant.is_finite()
                 && determinant.abs() > f32::MIN_POSITIVE
             {
-                if clockwise {
+                if invert_cross {
                     -determinant.signum()
                 } else {
                     determinant.signum()
@@ -199,7 +199,7 @@ impl MikkGeometry {
         tangents.resize(primitive.corner_count(), [0.0; 4]);
         Ok(Some((
             Self {
-                clockwise,
+                invert_cross,
                 faces,
                 tangents,
             },
@@ -209,7 +209,7 @@ impl MikkGeometry {
 
     fn local_corner(&self, vertex: usize) -> usize {
         // Mikk's orientation sign assumes a counterclockwise face relative to the normal.
-        if self.clockwise && vertex != 0 {
+        if self.invert_cross && vertex != 0 {
             3 - vertex
         } else {
             vertex
@@ -246,7 +246,7 @@ impl Geometry for MikkGeometry {
     }
 }
 
-fn fallback_tangent(normal: [f64; 3]) -> [f32; 3] {
+pub(super) fn fallback_tangent(normal: [f64; 3]) -> [f32; 3] {
     let axis = (0..3)
         .min_by(|&a, &b| normal[a].abs().total_cmp(&normal[b].abs()))
         .unwrap();
