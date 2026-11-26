@@ -73,11 +73,7 @@ impl Scene {
                 .space
                 .up_axis
                 .zip(self.space.front_axis)
-                .is_some_and(|(up, front)| {
-                    let up: [i8; 3] = up.components();
-                    let front: [i8; 3] = front.components();
-                    up.into_iter().zip(front).any(|(a, b)| a != 0 && b != 0)
-                })
+                .is_some_and(|(up, front)| !up.is_orthogonal_to(front))
         {
             return Err(ValidationError::InvalidSpace);
         }

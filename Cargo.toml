@@ -1,13 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/baozi-core", "crates/baozi-import"]
+members = ["crates/baozi-core", "crates/baozi-import", "crates/baozi-postprocess"]
 exclude = [
     "crates/baozi",
     "crates/baozi-format-gltf",
     "crates/baozi-format-obj",
     "crates/baozi-format-ply",
     "crates/baozi-format-stl",
-    "crates/baozi-postprocess",
     "fuzz",
     "tools/consumers/assets",
     "tools/consumers/gltf-conformance",
@@ -32,6 +31,9 @@ mint = "0.5"
 memchr = "2"
 encoding_rs = "0.8"
 tracing = "0.1"
+bitflags = "2"
+earcut = "0.4"
+mikktspace = { package = "bevy_mikktspace", version = "1" }
 glam = "0.30"
 
 [profile.release]

@@ -1,0 +1,329 @@
+use std::collections::HashSet;
+
+use baozi_core::{CustomAttributeData, MorphDelta, Primitive, Scene, TexcoordValues, TopologyKind};
+
+use super::topology::{
+    CHECK_INTERVAL, checked_vertex, checkpoint, collinear, face_width, finite_position,
+    fixed_face_corners, list_topology, output_corner_count, replace_faces, validate_topology,
+};
+use crate::{PassContext, PostProcessError, PostProcessPass};
+
+/// Removes faces with repeated vertex indices or zero geometric length or area.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RemoveDegenerates;
+
+impl PostProcessPass for RemoveDegenerates {
+    fn name(&self) -> &'static str {
+        "remove_degenerates"
+    }
+
+    fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+        ctx.check_cancelled()?;
+        for (mesh, data) in scene.meshes.iter_mut().enumerate() {
+            ctx.check_cancelled()?;
+            for (primitive, p) in data.primitives.iter_mut().enumerate() {
+                let removed = remove_degenerate_faces(p, ctx)?;
+                if removed != 0 {
+                    ctx.warn(
+                        self.name(),
+                        format!(
+                            "mesh {mesh}, primitive {primitive}: removed {removed} degenerate faces"
+                        ),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Cleans invalid optional geometry data and rejects invalid vertex references or positions.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SanitizeInvalidData;
+
+impl PostProcessPass for SanitizeInvalidData {
+    fn name(&self) -> &'static str {
+        "sanitize_invalid_data"
+    }
+
+    fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+        ctx.check_cancelled()?;
+        for (mesh, data) in scene.meshes.iter_mut().enumerate() {
+            ctx.check_cancelled()?;
+            for (primitive, p) in data.primitives.iter_mut().enumerate() {
+                validate_geometry(p, ctx)?;
+                if sanitize_attributes(p, ctx)? {
+                    ctx.warn(self.name(), format!("mesh {mesh}, primitive {primitive}: cleaned invalid geometry attributes"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_geometry(p: &Primitive, ctx: &PassContext<'_>) -> Result<(), PostProcessError> {
+    ctx.check_cancelled()?;
+    validate_topology(p, Some(ctx))?;
+    if let Some(indices) = &p.indices {
+        for corner in 0..indices.len() {
+            checkpoint(Some(ctx), corner)?;
+            checked_vertex(p, corner)?;
+        }
+    }
+    for vertex in 0..p.positions.len() {
+        checkpoint(Some(ctx), vertex)?;
+        finite_position(p, vertex)?;
+    }
+    Ok(())
+}
+
+fn remove_degenerate_faces(
+    p: &mut Primitive,
+    ctx: &PassContext<'_>,
+) -> Result<usize, PostProcessError> {
+    validate_geometry(p, ctx)?;
+    if p.topology == TopologyKind::Points {
+        return Ok(0);
+    }
+
+    let mut seen = HashSet::new();
+    let mut rejected = Vec::new();
+    let mut offset = 0;
+    let mut removed_polygon_corners = 0;
+    for face in 0..p.face_count() {
+        checkpoint(Some(ctx), face)?;
+        let (width, corners) = face_corners(p, face, &mut offset);
+        if is_degenerate(p, width, corners, &mut seen, ctx)? {
+            rejected.try_reserve(1)?;
+            rejected.push(face);
+            if p.topology == TopologyKind::Polygons {
+                removed_polygon_corners += width;
+            }
+        }
+    }
+    let removed = rejected.len();
+    if removed == 0 {
+        return Ok(0);
+    }
+
+    let topology = list_topology(p.topology);
+    let kept = p.face_count() - removed;
+    let mut faces = Vec::new();
+    faces.try_reserve_exact(kept)?;
+    let mut corners = Vec::new();
+    let mut sizes = p.polygon_face_sizes.as_ref().map(|_| Vec::new());
+    if let Some(sizes) = &mut sizes {
+        sizes.try_reserve_exact(kept)?;
+        corners.try_reserve_exact(p.corner_count() - removed_polygon_corners)?;
+    } else {
+        corners.try_reserve_exact(output_corner_count(kept, face_width(topology))?)?;
+    }
+    let mut rejected = rejected.into_iter().peekable();
+    let mut offset = 0;
+    for face in 0..p.face_count() {
+        checkpoint(Some(ctx), face)?;
+        let (width, input) = face_corners(p, face, &mut offset);
+        if rejected.next_if_eq(&face).is_some() {
+            continue;
+        }
+        faces.push(face);
+        for (i, corner) in input.enumerate() {
+            checkpoint(Some(ctx), i)?;
+            corners.push(corner);
+        }
+        if let Some(sizes) = &mut sizes {
+            sizes.push(width as u32);
+        }
+    }
+    replace_faces(p, topology, sizes, &corners, &faces, Some(ctx))?;
+    Ok(removed)
+}
+
+fn face_corners(
+    p: &Primitive,
+    face: usize,
+    offset: &mut usize,
+) -> (usize, impl Iterator<Item = usize> + use<>) {
+    if let Some(sizes) = &p.polygon_face_sizes {
+        let width = sizes[face] as usize;
+        let start = *offset;
+        *offset += width;
+        (width, (start..*offset).chain([0; 3].into_iter().take(0)))
+    } else {
+        let width = face_width(p.topology);
+        let fixed = fixed_face_corners(p.topology, face, p.corner_count());
+        (width, (0..0).chain(fixed.into_iter().take(width)))
+    }
+}
+
+fn is_degenerate(
+    p: &Primitive,
+    width: usize,
+    corners: impl Iterator<Item = usize>,
+    seen: &mut HashSet<usize>,
+    ctx: &PassContext<'_>,
+) -> Result<bool, PostProcessError> {
+    let mut vertices = corners.map(|corner| p.vertex_index(corner));
+    let a = vertices.next().unwrap();
+    let b = vertices.next().unwrap();
+    let pa = p.positions.get_f64(a);
+    let pb = p.positions.get_f64(b);
+    if width == 2 {
+        return Ok(a == b || pa == pb);
+    }
+    if width == 3 {
+        let c = vertices.next().unwrap();
+        return Ok(a == b || a == c || b == c || collinear(pa, pb, p.positions.get_f64(c)));
+    }
+
+    if a == b {
+        return Ok(true);
+    }
+    let indexed = p.indices.is_some();
+    if indexed {
+        seen.clear();
+        seen.try_reserve(width)?;
+        seen.insert(a);
+        seen.insert(b);
+    }
+    let mut end = (pa != pb).then_some(pb);
+    let mut all_collinear = true;
+    for (i, vertex) in vertices.enumerate() {
+        checkpoint(Some(ctx), i)?;
+        if indexed && !seen.insert(vertex) {
+            return Ok(true);
+        }
+        if all_collinear {
+            let point = p.positions.get_f64(vertex);
+            if let Some(end) = end {
+                all_collinear = collinear(pa, end, point);
+            } else if pa != point {
+                end = Some(point);
+            }
+        }
+    }
+    Ok(all_collinear)
+}
+
+fn sanitize_attributes(p: &mut Primitive, ctx: &PassContext<'_>) -> Result<bool, PostProcessError> {
+    let mut changed = sanitize_morphs(p, ctx)?;
+    for stream in [&mut p.normals, &mut p.bitangents] {
+        if let Some(stream_data) = stream
+            && any_invalid(&stream_data.values, |v| invalid_direction(v), ctx)?
+        {
+            *stream = None;
+            changed = true;
+        }
+    }
+    if let Some(tangents) = &p.tangents
+        && any_invalid(&tangents.values, |v| invalid_direction(v), ctx)?
+    {
+        p.tangents = None;
+        changed = true;
+    }
+    for channel in &mut p.texcoords {
+        let values = match &mut channel.values {
+            TexcoordValues::Vec2(values) => values.as_flattened_mut(),
+            TexcoordValues::Vec3(values) => values.as_flattened_mut(),
+        };
+        changed |= replace_invalid(values, |v| !f32::is_finite(v), ctx)?;
+    }
+    for channel in &mut p.colors {
+        changed |= replace_invalid(
+            channel.values.as_flattened_mut(),
+            |v| !f32::is_finite(v),
+            ctx,
+        )?;
+    }
+    for (i, attribute) in p.custom_attributes.iter_mut().enumerate() {
+        checkpoint(Some(ctx), i)?;
+        changed |= match &mut attribute.data {
+            CustomAttributeData::F32(v) => replace_invalid(v, |v| !f32::is_finite(v), ctx)?,
+            CustomAttributeData::F64(v) => replace_invalid(v, |v| !f64::is_finite(v), ctx)?,
+            CustomAttributeData::I32(_) | CustomAttributeData::U32(_) => false,
+        };
+    }
+    if let Some(rows) = &mut p.influences {
+        changed |= replace_invalid(&mut rows.weights, |v| !f32::is_finite(v) || v < 0.0, ctx)?;
+    }
+    ctx.check_cancelled()?;
+    Ok(changed)
+}
+
+fn sanitize_morphs(p: &mut Primitive, ctx: &PassContext<'_>) -> Result<bool, PostProcessError> {
+    let mut changed = false;
+    let vertices = p.positions.len();
+    for (i, target) in p.morph_deltas.iter_mut().enumerate() {
+        checkpoint(Some(ctx), i)?;
+        for (stream, is_position) in [
+            (&mut target.positions, true),
+            (&mut target.normals, false),
+            (&mut target.tangents, false),
+        ] {
+            let Some(delta) = stream else { continue };
+            let values = match delta {
+                MorphDelta::Dense(values) if values.len() == vertices => values,
+                MorphDelta::Sparse { indices, values } if indices.len() == values.len() => {
+                    let mut previous = None;
+                    for (i, &vertex) in indices.iter().enumerate() {
+                        checkpoint(Some(ctx), i)?;
+                        if vertex as usize >= vertices
+                            || previous.is_some_and(|previous| previous >= vertex)
+                        {
+                            return Err(PostProcessError::invalid(
+                                "invalid sparse morph vertex indices",
+                            ));
+                        }
+                        previous = Some(vertex);
+                    }
+                    values
+                }
+                _ => return Err(PostProcessError::invalid("invalid morph attribute length")),
+            };
+            if any_invalid(values, |v| !v.iter().all(|v| v.is_finite()), ctx)? {
+                if is_position {
+                    return Err(PostProcessError::invalid("non-finite morph positions"));
+                }
+                *stream = None;
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+fn invalid_direction(values: &[f32]) -> bool {
+    values[..3].iter().all(|&v| v == 0.0) || values.iter().any(|v| !v.is_finite())
+}
+
+fn any_invalid<T>(
+    values: &[T],
+    invalid: impl Fn(&T) -> bool,
+    ctx: &PassContext<'_>,
+) -> Result<bool, PostProcessError> {
+    for chunk in values.chunks(CHECK_INTERVAL) {
+        ctx.check_cancelled()?;
+        if chunk.iter().any(&invalid) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn replace_invalid<T: Copy + Default>(
+    values: &mut [T],
+    invalid: impl Fn(T) -> bool,
+    ctx: &PassContext<'_>,
+) -> Result<bool, PostProcessError> {
+    let mut changed = false;
+    for chunk in values.chunks_mut(CHECK_INTERVAL) {
+        ctx.check_cancelled()?;
+        for value in chunk {
+            if invalid(*value) {
+                *value = T::default();
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}

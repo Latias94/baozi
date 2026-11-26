@@ -1,6 +1,6 @@
 use core::f32::consts::{FRAC_PI_4, PI};
 
-use crate::MetadataMap;
+use crate::{LocalAxes, MetadataMap};
 
 /// A camera definition whose placement is supplied by its referencing node.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -8,6 +8,7 @@ use crate::MetadataMap;
 pub struct Camera {
     pub name: Option<String>,
     pub projection: CameraProjection,
+    pub local_axes: LocalAxes,
     pub physical_optics: Option<PhysicalOptics>,
     pub metadata: MetadataMap,
 }
@@ -16,6 +17,7 @@ impl Camera {
     /// Checks projection parameters and any authored optical dimensions.
     pub fn is_valid(&self) -> bool {
         self.projection.is_valid()
+            && self.local_axes.is_valid()
             && self.physical_optics.is_none_or(|optics| {
                 [
                     optics.focal_length_mm,

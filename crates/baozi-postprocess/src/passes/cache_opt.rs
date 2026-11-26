@@ -1,0 +1,218 @@
+use baozi_core::{Primitive, Scene, TopologyKind};
+
+use super::{
+    topology::{checkpoint, lower_strips_with_context, validate_topology},
+    vertex_map::{Rows, VertexMap, VertexOrder, filled, reserved},
+};
+use crate::{PassContext, PostProcessError, PostProcessPass};
+
+const CACHE_SIZE: usize = 16;
+
+/// Improves triangle cache locality and lays out vertices in first-use order.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OptimizeVertexCache;
+
+impl PostProcessPass for OptimizeVertexCache {
+    fn name(&self) -> &'static str {
+        "optimize_vertex_cache"
+    }
+
+    fn run(
+        &self,
+        scene: &mut Scene,
+        context: &mut PassContext<'_>,
+    ) -> Result<(), PostProcessError> {
+        context.check_cancelled()?;
+        for primitive in scene
+            .meshes
+            .iter_mut()
+            .flat_map(|mesh| &mut mesh.primitives)
+        {
+            context.check_cancelled()?;
+            match primitive.topology {
+                TopologyKind::Triangles => optimize(primitive, context)?,
+                TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
+                    let mut lowered = primitive.clone();
+                    lower_strips_with_context(&mut lowered, Some(context))?;
+                    optimize(&mut lowered, context)?;
+                    *primitive = lowered;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn optimize(primitive: &mut Primitive, context: &PassContext<'_>) -> Result<(), PostProcessError> {
+    validate_topology(primitive, Some(context))?;
+    let Some(indices) = primitive
+        .indices
+        .as_deref()
+        .filter(|indices| !indices.is_empty())
+    else {
+        return Ok(());
+    };
+    let vertex_count = primitive.positions.len();
+    let mut order = VertexOrder::new(vertex_count)?;
+    let mut remapped = reserved(indices.len())?;
+    let corners = Rows::range(0..indices.len());
+    remap_fetch(indices, corners, &mut order, &mut remapped, context)?;
+    let before = cache_misses(indices.iter().copied(), context)?;
+    let candidate = if before > order.vertices().len() {
+        let faces = tipsify(indices, vertex_count, context)?;
+        let corners = Rows::TriangleCorners(&faces);
+        let after = cache_misses(corners.iter().map(|corner| indices[corner]), context)?;
+        // The face count is fixed, so miss counts compare ACMR without rounding.
+        (after < before).then_some(faces)
+    } else {
+        None
+    };
+
+    let (corners, faces) = if let Some(faces) = &candidate {
+        let corners = Rows::TriangleCorners(faces);
+        remap_fetch(indices, corners, &mut order, &mut remapped, context)?;
+        (corners, Rows::Mapped(faces))
+    } else {
+        (corners, Rows::range(0..primitive.face_count()))
+    };
+    // Unused source rows follow the draw order and keep their relative order.
+    if order.vertices().len() < vertex_count {
+        for vertex in 0..vertex_count {
+            checkpoint(Some(context), vertex)?;
+            order.index(vertex)?;
+        }
+    }
+    if candidate.is_none() && order.vertices().iter().copied().eq(0..vertex_count) {
+        return Ok(());
+    }
+    context.check_cancelled()?;
+    *primitive = VertexMap::Separate {
+        vertices: order.vertices(),
+        corners,
+    }
+    .remap(primitive, faces, Some(remapped))?;
+    Ok(())
+}
+
+fn remap_fetch(
+    indices: &[u32],
+    corners: Rows<'_>,
+    order: &mut VertexOrder,
+    output: &mut Vec<u32>,
+    context: &PassContext<'_>,
+) -> Result<(), PostProcessError> {
+    order.truncate(0);
+    output.clear();
+    for (i, corner) in corners.iter().enumerate() {
+        checkpoint(Some(context), i)?;
+        output.push(order.index(indices[corner] as usize)?);
+    }
+    Ok(())
+}
+
+/// Visits triangle fans using Tipsify's vertex valence and FIFO timestamp priorities.
+fn tipsify(
+    indices: &[u32],
+    vertex_count: usize,
+    context: &PassContext<'_>,
+) -> Result<Vec<usize>, PostProcessError> {
+    let mut live = filled(vertex_count, 0usize)?;
+    for (i, &index) in indices.iter().enumerate() {
+        checkpoint(Some(context), i)?;
+        live[index as usize] += 1;
+    }
+    let mut offsets = reserved(
+        vertex_count
+            .checked_add(1)
+            .ok_or_else(|| PostProcessError::invalid("vertex adjacency offset count overflow"))?,
+    )?;
+    offsets.push(0);
+    let mut offset = 0;
+    for (vertex, degree) in live.iter_mut().enumerate() {
+        checkpoint(Some(context), vertex)?;
+        offset += std::mem::take(degree);
+        offsets.push(offset);
+    }
+    let mut adjacent = filled(indices.len(), 0usize)?;
+    for (i, &index) in indices.iter().enumerate() {
+        checkpoint(Some(context), i)?;
+        let vertex = index as usize;
+        adjacent[offsets[vertex] + live[vertex]] = i / 3;
+        live[vertex] += 1;
+    }
+
+    let face_count = indices.len() / 3;
+    let mut emitted = filled(face_count, false)?;
+    let mut order = reserved(face_count)?;
+    let mut stamp = filled(vertex_count, 0usize)?;
+    let mut dead_ends = Vec::new();
+    let mut clock = CACHE_SIZE + 1;
+    let mut next = indices.first().map(|&index| index as usize);
+    let mut unvisited = 0..vertex_count;
+    while let Some(vertex) = next {
+        let recent = dead_ends.len();
+        for (i, &face) in adjacent[offsets[vertex]..offsets[vertex + 1]]
+            .iter()
+            .enumerate()
+        {
+            checkpoint(Some(context), i)?;
+            if std::mem::replace(&mut emitted[face], true) {
+                continue;
+            }
+            order.push(face);
+            dead_ends.try_reserve(3)?;
+            for &index in &indices[3 * face..3 * face + 3] {
+                let index = index as usize;
+                live[index] -= 1;
+                if live[index] != 0 {
+                    dead_ends.push(index);
+                }
+                if clock - stamp[index] > CACHE_SIZE {
+                    stamp[index] = clock;
+                    clock += 1;
+                }
+            }
+        }
+        next = dead_ends[recent..]
+            .iter()
+            .copied()
+            .filter(|&index| live[index] != 0)
+            .max_by_key(|&index| {
+                let age = clock - stamp[index];
+                if age.saturating_add(live[index].saturating_mul(2)) <= CACHE_SIZE {
+                    age
+                } else {
+                    0
+                }
+            });
+        if next.is_none() {
+            next = std::iter::from_fn(|| dead_ends.pop())
+                .find(|&index| live[index] != 0)
+                .or_else(|| unvisited.find(|&index| live[index] != 0));
+        }
+    }
+    debug_assert_eq!(order.len(), face_count);
+    Ok(order)
+}
+
+fn cache_misses(
+    indices: impl Iterator<Item = u32>,
+    context: &PassContext<'_>,
+) -> Result<usize, PostProcessError> {
+    let mut cache = [0; CACHE_SIZE];
+    let mut used = 0;
+    let mut misses = 0;
+    for (corner, index) in indices.enumerate() {
+        checkpoint(Some(context), corner)?;
+        let hit = cache[..used].iter().position(|&value| value == index);
+        let shift = hit.unwrap_or(used.min(CACHE_SIZE - 1));
+        cache.copy_within(..shift, 1);
+        cache[0] = index;
+        if hit.is_none() {
+            used = (used + 1).min(CACHE_SIZE);
+            misses += 1;
+        }
+    }
+    Ok(misses)
+}

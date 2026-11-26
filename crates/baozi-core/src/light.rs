@@ -1,6 +1,6 @@
 use core::f32::consts::FRAC_PI_2;
 
-use crate::MetadataMap;
+use crate::{LocalAxes, MetadataMap};
 
 /// A light definition whose placement is supplied by its referencing node.
 ///
@@ -10,6 +10,7 @@ use crate::MetadataMap;
 pub struct Light {
     pub name: Option<String>,
     pub kind: LightKind,
+    pub local_axes: LocalAxes,
     /// Source-authored linear RGB, stored independently of intensity.
     pub color: [f32; 3],
     pub intensity: f32,
@@ -23,6 +24,7 @@ impl Light {
         nonnegative_finite(self.intensity)
             && self.color.into_iter().all(nonnegative_finite)
             && self.kind.is_valid()
+            && self.local_axes.is_valid()
             && self.attenuation.is_none_or(|attenuation| {
                 let coefficients = [
                     attenuation.constant,

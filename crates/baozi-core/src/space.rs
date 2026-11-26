@@ -30,6 +30,40 @@ impl Axis {
         let [x, y, z] = self.components();
         Vec3::new(x as f32, y as f32, z as f32)
     }
+
+    pub fn is_orthogonal_to(self, other: Axis) -> bool {
+        self.components()
+            .into_iter()
+            .zip(other.components())
+            .all(|(a, b)| a == 0 || b == 0)
+    }
+}
+
+/// The directions a camera or light uses in its placing node's local frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LocalAxes {
+    pub right: Axis,
+    pub up: Axis,
+    pub forward: Axis,
+}
+
+impl LocalAxes {
+    pub fn is_valid(self) -> bool {
+        self.right.is_orthogonal_to(self.up)
+            && self.right.is_orthogonal_to(self.forward)
+            && self.up.is_orthogonal_to(self.forward)
+    }
+}
+
+impl Default for LocalAxes {
+    fn default() -> Self {
+        Self {
+            right: Axis::PosX,
+            up: Axis::PosY,
+            forward: Axis::NegZ,
+        }
+    }
 }
 
 /// Orientation of the scene coordinate basis.

@@ -474,6 +474,34 @@ pub struct Aabb {
     pub max: Vec3,
 }
 
+impl Aabb {
+    /// Encloses high-precision bounds by rounding each endpoint outward.
+    pub fn from_f64_extrema(min: [f64; 3], max: [f64; 3]) -> Self {
+        Self {
+            min: min
+                .map(|value| {
+                    let rounded = value as f32;
+                    if f64::from(rounded) > value {
+                        rounded.next_down()
+                    } else {
+                        rounded
+                    }
+                })
+                .into(),
+            max: max
+                .map(|value| {
+                    let rounded = value as f32;
+                    if f64::from(rounded) < value {
+                        rounded.next_up()
+                    } else {
+                        rounded
+                    }
+                })
+                .into(),
+        }
+    }
+}
+
 impl From<[[f32; 3]; 2]> for Aabb {
     fn from([min, max]: [[f32; 3]; 2]) -> Self {
         Self {

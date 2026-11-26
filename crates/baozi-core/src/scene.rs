@@ -105,10 +105,7 @@ impl Scene {
                 }
             }
         }
-        extrema.map(|(min, max)| Aabb {
-            min: min.map(round_down).into(),
-            max: max.map(round_up).into(),
-        })
+        extrema.map(|(min, max)| Aabb::from_f64_extrema(min, max))
     }
 
     pub fn into_validated(self) -> Result<Validated<Self>, ValidationError> {
@@ -128,24 +125,6 @@ fn extend_bounds(extrema: &mut Option<([f64; 3], [f64; 3])>, primitive: &Primiti
             min[lane] = min[lane].min(point[lane]);
             max[lane] = max[lane].max(point[lane]);
         }
-    }
-}
-
-fn round_down(value: f64) -> f32 {
-    let rounded = value as f32;
-    if f64::from(rounded) > value {
-        rounded.next_down()
-    } else {
-        rounded
-    }
-}
-
-fn round_up(value: f64) -> f32 {
-    let rounded = value as f32;
-    if f64::from(rounded) < value {
-        rounded.next_up()
-    } else {
-        rounded
     }
 }
 
