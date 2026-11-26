@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use baozi_core::{ImageData, Scene};
 
 use crate::{ImportError, ImportErrorKind};
@@ -58,18 +60,35 @@ impl ImportLimits {
         Self::check_count("nodes", scene.nodes.len(), self.max_nodes)?;
         Self::check_count("meshes", scene.meshes.len(), self.max_meshes)?;
         let mut vertices = 0usize;
-        let mut corners = 0usize;
+        let mut indices = 0usize;
         for p in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
             vertices = vertices.saturating_add(p.positions.len());
-            corners = corners.saturating_add(p.corner_count());
+            indices = indices.saturating_add(p.indices.as_ref().map_or(0, Vec::len));
         }
         Self::check_count("vertices", vertices, self.max_vertices)?;
-        Self::check_count("indices", corners, self.max_indices)?;
+        Self::check_count("indices", indices, self.max_indices)?;
+        let mut identities = HashSet::new();
+        let mut total = 0u64;
         for image in &scene.images {
-            if let ImageData::Encoded { bytes, .. } | ImageData::Pixels { bytes, .. } = &image.data
-            {
-                self.check_image_bytes(bytes.len() as u64)?;
+            let (ImageData::Encoded { bytes, .. } | ImageData::Pixels { bytes, .. }) = &image.data
+            else {
+                continue;
+            };
+            let identity = (bytes.as_ptr() as usize, bytes.len());
+            if identities.contains(&identity) {
+                continue;
             }
+            total = total
+                .checked_add(bytes.len() as u64)
+                .ok_or_else(|| ImportError::invalid_data("image byte count overflow"))?;
+            self.check_image_bytes(total)?;
+            identities
+                .try_reserve(1)
+                .map_err(|_| ImportErrorKind::Allocation {
+                    resource: "image byte identities",
+                    additional: 1,
+                })?;
+            identities.insert(identity);
         }
         Ok(())
     }

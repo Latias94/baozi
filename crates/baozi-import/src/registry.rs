@@ -1,5 +1,6 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 
 use baozi_core::Scene;
@@ -15,6 +16,15 @@ use crate::{
 #[derive(Default)]
 pub struct FormatRegistry {
     formats: Vec<Box<dyn FormatImporter>>,
+}
+
+impl fmt::Debug for FormatRegistry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FormatRegistry")
+            .field("formats", &self.formats().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 impl FormatRegistry {
@@ -81,6 +91,20 @@ pub struct Importer {
     pub(crate) progress: Option<Box<ProgressCallback>>,
 }
 
+impl fmt::Debug for Importer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Importer")
+            .field("registry", &self.registry)
+            .field("limits", &self.limits)
+            .field("mode", &self.mode)
+            .field("option_count", &self.options.len())
+            .field("cancellation", &self.cancellation)
+            .field("has_progress_callback", &self.progress.is_some())
+            .finish()
+    }
+}
+
 impl Importer {
     pub fn new(registry: FormatRegistry) -> Self {
         Self {
@@ -99,6 +123,15 @@ impl Importer {
 
     pub fn limits(&self) -> &ImportLimits {
         &self.limits
+    }
+
+    pub fn mode(&self) -> ImportMode {
+        self.mode
+    }
+
+    /// Retrieves the configured option of type `T`, if present.
+    pub fn option<T: 'static>(&self) -> Option<&T> {
+        self.options.get(&TypeId::of::<T>())?.downcast_ref()
     }
 
     pub fn cancellation(&self) -> &CancellationToken {
@@ -134,15 +167,20 @@ impl Importer {
     }
 
     pub fn read_bytes(&self, name: &str, bytes: &[u8]) -> Result<ImportReport, ImportError> {
-        self.check_start()?;
-        check_limit("file bytes", bytes.len() as u64, self.limits.max_file_bytes)?;
-        check_limit(
-            "total bytes",
-            bytes.len() as u64,
-            self.limits.max_total_bytes,
-        )?;
-        let path = AssetPath::new(name)?;
+        let path = self.check_memory_input(name, bytes.len())?;
         self.run(None, &path, AssetHandle::Bytes(Arc::from(bytes)))
+    }
+
+    /// Imports shared primary bytes without copying the payload.
+    ///
+    /// Use [`Self::read_asset`] when the source needs an IO backend for sidecars.
+    pub fn read_shared_bytes(
+        &self,
+        name: &str,
+        bytes: Arc<[u8]>,
+    ) -> Result<ImportReport, ImportError> {
+        let path = self.check_memory_input(name, bytes.len())?;
+        self.run(None, &path, AssetHandle::Bytes(bytes))
     }
 
     pub fn read_asset(
@@ -185,8 +223,12 @@ impl Importer {
         self.read_asset(&crate::FsAssetIo::new(root), &asset_name)
     }
 
-    pub(crate) fn option<T: 'static>(&self) -> Option<&T> {
-        self.options.get(&TypeId::of::<T>())?.downcast_ref()
+    fn check_memory_input(&self, name: &str, len: usize) -> Result<AssetPath, ImportError> {
+        self.check_start()?;
+        let len = len as u64;
+        check_limit("file bytes", len, self.limits.max_file_bytes)?;
+        check_limit("total bytes", len, self.limits.max_total_bytes)?;
+        Ok(AssetPath::new(name)?)
     }
 
     fn check_start(&self) -> Result<(), ImportError> {
@@ -221,5 +263,68 @@ impl Importer {
             diagnostics,
             loaded_assets,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct SharedBytesFormat(Arc<[u8]>);
+
+    impl FormatImporter for SharedBytesFormat {
+        fn info(&self) -> FormatInfo {
+            FormatInfo {
+                id: "shared-bytes",
+                name: "Shared bytes",
+                extensions: &["toy"],
+            }
+        }
+
+        fn import(&self, context: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+            assert!(Arc::ptr_eq(&context.read_primary()?, &self.0));
+            Ok(Scene::default())
+        }
+    }
+
+    #[test]
+    fn shared_byte_import_preserves_the_primary_allocation() {
+        let bytes: Arc<[u8]> = Arc::from(&b"asset"[..]);
+        let mut registry = FormatRegistry::new();
+        registry
+            .register(SharedBytesFormat(Arc::clone(&bytes)))
+            .unwrap();
+        let importer = Importer::new(registry)
+            .with_mode(ImportMode::Strict)
+            .with_option(42_u32);
+        assert_eq!(importer.mode(), ImportMode::Strict);
+        assert_eq!(importer.option::<u32>(), Some(&42));
+        assert!(importer.option::<u64>().is_none());
+
+        let report = importer.read_shared_bytes("model.toy", bytes).unwrap();
+        assert_eq!(report.format.id, "shared-bytes");
+    }
+
+    #[test]
+    fn shared_byte_import_checks_limits_and_cancellation_before_probing() {
+        let bytes: Arc<[u8]> = Arc::from(&b"asset"[..]);
+        let importer = Importer::default().with_limits(ImportLimits {
+            max_file_bytes: 4,
+            ..Default::default()
+        });
+        let error = importer
+            .read_shared_bytes("model.toy", Arc::clone(&bytes))
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded {
+                resource: "file bytes",
+                ..
+            }
+        ));
+
+        importer.cancellation().cancel();
+        let error = importer.read_shared_bytes("model.toy", bytes).unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
     }
 }

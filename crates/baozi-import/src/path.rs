@@ -10,6 +10,8 @@ pub enum PathError {
     Nul,
     #[error("asset path traverses above its root")]
     Escape,
+    #[error("asset path has an incomplete root prefix")]
+    IncompleteRoot,
     #[error("normalizing the relative asset path would give it a drive or URI prefix")]
     AmbiguousPrefix,
     #[error("resolving a relative reference from a URI requires a custom asset resolver")]
@@ -19,6 +21,8 @@ pub enum PathError {
 /// A UTF-8 asset location. Local paths use `/` separators, are normalized
 /// lexically, and treat `~` as a literal. URI references are stored verbatim.
 /// A single ASCII letter followed by a colon is interpreted as a Windows drive prefix.
+/// Pass ordinary UNC and device roots with leading backslashes even though
+/// their stored representation uses forward slashes.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AssetPath(String);
 
@@ -57,28 +61,30 @@ impl AssetPath {
             return Self::new(reference);
         }
 
-        let mut joined = String::from(prefix);
+        let mut joined = String::from(directory);
         if !directory.is_empty() {
-            joined.push_str(directory);
             joined.push('/');
         }
         joined.push_str(reference);
-        Self::new(joined)
+        normalize_components(prefix, &joined, root_depth).map(Self)
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// Returns the extension of the last path component, if present. For a
-    /// hierarchical URI this uses its path without the query or fragment.
+    /// Returns the extension of the last path component, excluding the query,
+    /// fragment, and authority of a URI. A `data:` URI has no path extension.
     pub fn extension(&self) -> Option<&str> {
         let path = if self.is_uri() {
-            let (_, rest) = self.0.split_once(':')?;
+            let (scheme, rest) = self.0.split_once(':')?;
+            if scheme.eq_ignore_ascii_case("data") {
+                return None;
+            }
             let path = rest.split(['?', '#']).next()?;
             match path.strip_prefix("//") {
                 Some(authority_and_path) => authority_and_path.split_once('/')?.1,
-                None => path.strip_prefix('/')?,
+                None => path,
             }
         } else {
             let (_, tail, root_depth) = local_prefix(&self.0);
@@ -161,15 +167,37 @@ fn local_prefix(path: &str) -> (&str, &str, usize) {
 }
 
 fn normalize_local(path: &str) -> Result<String, PathError> {
+    let windows_root = path.starts_with(r"\\") || path.starts_with("//?/");
     let path = if path.contains('\\') {
         Cow::Owned(path.replace('\\', "/"))
     } else {
         Cow::Borrowed(path)
     };
+    if !windows_root && let Some(tail) = path.strip_prefix("//") {
+        if !tail.starts_with('/')
+            && !tail.starts_with("./")
+            && tail != "."
+            && tail
+                .split('/')
+                .filter(|part| !matches!(*part, "" | "." | ".."))
+                .nth(1)
+                .is_none()
+        {
+            return Err(PathError::IncompleteRoot);
+        }
+        return normalize_components("/", tail, 0);
+    }
     let (prefix, tail, root_depth) = local_prefix(&path);
+    if windows_root && root_depth == 0 {
+        return Err(PathError::IncompleteRoot);
+    }
+    normalize_components(prefix, tail, root_depth)
+}
+
+fn normalize_components(prefix: &str, tail: &str, root_depth: usize) -> Result<String, PathError> {
     let mut normalized = String::from(prefix);
     let mut depth = 0;
-    for component in tail.split('/') {
+    for component in tail.split(['/', '\\']) {
         match component {
             "" | "." => {}
             ".." => {
@@ -181,6 +209,9 @@ fn normalize_local(path: &str) -> Result<String, PathError> {
                 depth -= 1;
             }
             component => {
+                if depth == 0 && prefix.ends_with(':') && component.contains(':') {
+                    return Err(PathError::AmbiguousPrefix);
+                }
                 if depth > 0 {
                     normalized.push('/');
                 }
@@ -188,6 +219,9 @@ fn normalize_local(path: &str) -> Result<String, PathError> {
                 depth += 1;
             }
         }
+    }
+    if depth < root_depth {
+        return Err(PathError::IncompleteRoot);
     }
     if normalized.is_empty() {
         return Err(PathError::Empty);
@@ -218,5 +252,114 @@ mod tests {
             AssetPath::new(r"\\?\\UNC\server\share\..\texture.png"),
             Err(PathError::Escape)
         );
+    }
+
+    #[test]
+    fn unix_double_slash_keeps_the_filename_outside_the_root() {
+        for raw in ["//models/mesh.gltf", "//./models/mesh.gltf"] {
+            let path = AssetPath::new(raw).unwrap();
+            assert_eq!(path.as_str(), "/models/mesh.gltf");
+            assert_eq!(path.extension(), Some("gltf"));
+            assert_eq!(
+                path.resolve_from_file("../preview.bin").unwrap().as_str(),
+                "/preview.bin"
+            );
+        }
+        assert_eq!(
+            AssetPath::new("//./mesh.gltf").unwrap().as_str(),
+            "/mesh.gltf"
+        );
+    }
+
+    #[test]
+    fn windows_roots_keep_their_namespace_when_resolving() {
+        let share = AssetPath::new(r"\\fixture.test\asset.share").unwrap();
+        assert_eq!(share.as_str(), "//fixture.test/asset.share");
+        assert_eq!(share.extension(), None);
+        let mesh = share.resolve_from_file(r"models\mesh.gltf").unwrap();
+        assert_eq!(mesh.as_str(), "//fixture.test/asset.share/models/mesh.gltf");
+        assert_eq!(mesh.extension(), Some("gltf"));
+        assert_eq!(
+            mesh.resolve_from_file("../preview.bin").unwrap().as_str(),
+            "//fixture.test/asset.share/preview.bin"
+        );
+        assert_eq!(
+            mesh.resolve_from_file("../../preview.bin"),
+            Err(PathError::Escape)
+        );
+
+        for (raw, normalized) in [
+            (
+                r"\\.\fixture.device\mesh.gltf",
+                "//./fixture.device/mesh.gltf",
+            ),
+            (r"\\?\C:\models\mesh.gltf", "//?/C:/models/mesh.gltf"),
+        ] {
+            let path = AssetPath::new(raw).unwrap();
+            assert_eq!(path.as_str(), normalized);
+            assert_eq!(path.extension(), Some("gltf"));
+        }
+    }
+
+    #[test]
+    fn incomplete_namespace_roots_are_rejected() {
+        for raw in [
+            "//",
+            "//server",
+            "//?/",
+            "//?/UNC/server",
+            "//?/UNC/server/.",
+            r"\\",
+            r"\\server",
+            r"\\server\.",
+            r"\\\fixture.test\asset.share",
+            r"\\?\",
+            r"\\?\UNC\server",
+            r"\\.\",
+        ] {
+            assert_eq!(
+                AssetPath::new(raw),
+                Err(PathError::IncompleteRoot),
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn drive_relative_paths_cannot_gain_another_prefix() {
+        let origin = AssetPath::new(r"C:models\mesh.gltf").unwrap();
+        assert_eq!(origin.as_str(), "C:models/mesh.gltf");
+        assert_eq!(
+            origin.resolve_from_file("../preview.bin").unwrap().as_str(),
+            "C:preview.bin"
+        );
+        assert_eq!(
+            origin.resolve_from_file("../C:preview.bin"),
+            Err(PathError::AmbiguousPrefix)
+        );
+        assert_eq!(
+            AssetPath::new("C:models/../asset:preview.bin"),
+            Err(PathError::AmbiguousPrefix)
+        );
+        assert_eq!(
+            AssetPath::new(r"C:\models\mesh.gltf").unwrap().as_str(),
+            "C:/models/mesh.gltf"
+        );
+    }
+
+    #[test]
+    fn uri_extensions_come_from_the_path_not_the_authority_or_payload() {
+        for (raw, extension) in [
+            ("asset:models/cube.gltf?v=1#mesh", Some("gltf")),
+            ("asset:/models/cube.gltf#mesh", Some("gltf")),
+            ("asset://fixture.test/models/cube.gltf", Some("gltf")),
+            ("asset://fixture.test", None),
+            ("DaTa:text/plain,models/cube.gltf", None),
+            ("data:/fixture.gltf", None),
+        ] {
+            let path = AssetPath::new(raw).unwrap();
+            assert_eq!(path.as_str(), raw);
+            assert_eq!(path.extension(), extension, "{raw:?}");
+        }
     }
 }

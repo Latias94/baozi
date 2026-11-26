@@ -97,7 +97,11 @@ impl AssetIo for FsAssetIo {
         if !fs::metadata(&target)?.is_file() {
             return Err(IoError::UnsupportedPath);
         }
-        Ok(AssetHandle::Stream(Box::new(File::open(target)?)))
+        let file = File::open(target)?;
+        if !file.metadata()?.is_file() {
+            return Err(IoError::UnsupportedPath);
+        }
+        Ok(AssetHandle::Stream(Box::new(file)))
     }
 
     fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {

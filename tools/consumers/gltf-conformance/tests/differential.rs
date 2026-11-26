@@ -12,7 +12,7 @@ mod selection;
 fn read_files(importer: &Importer, source: &str, files: &[(&str, &[u8])]) -> ImportReport {
     let mut io = MemoryAssetIo::new();
     for &(path, bytes) in files {
-        io.insert(AssetPath::new(path).unwrap(), bytes.into());
+        io.insert(AssetPath::new(path).unwrap(), bytes);
     }
     importer
         .read_asset(&io, &AssetPath::new(source).unwrap())

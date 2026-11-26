@@ -318,8 +318,9 @@ fn image_view_cache_counts_distinct_ranges_and_shares_aliases() {
     }));
     let maximum = glb.len() as u64;
     let image_bytes = tile.len() as u64;
+    let distinct_bytes = 2 * image_bytes;
     assert!(maximum < 3 * image_bytes);
-    let scene = read(&glb, maximum, image_bytes).unwrap().scene;
+    let scene = read(&glb, maximum, distinct_bytes).unwrap().scene;
     let encoded: Vec<_> = scene
         .images
         .iter()
@@ -332,6 +333,12 @@ fn image_view_cache_counts_distinct_ranges_and_shares_aliases() {
     assert_eq!(encoded[0].as_ref(), tile.as_slice());
     assert!(Arc::ptr_eq(encoded[0], encoded[1]));
     assert!(!Arc::ptr_eq(encoded[0], encoded[2]));
+    assert_limit(
+        read(&glb, maximum, distinct_bytes - 1).unwrap_err(),
+        "image bytes",
+        distinct_bytes - 1,
+        distinct_bytes,
+    );
     assert_limit(
         read(&glb, maximum, image_bytes - 1).unwrap_err(),
         "image bytes",

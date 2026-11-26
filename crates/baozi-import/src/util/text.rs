@@ -70,8 +70,9 @@ impl<'a> Iterator for TextScanner<'a> {
 
 /// Decodes UTF-8, preserving its BOM for format-specific validation.
 /// The boolean is `true` when lenient decoding replaces or transcodes bytes.
-/// With `encoding_rs`, invalid UTF-8 falls back to BOM-marked UTF-16 or Windows-1252.
-/// Otherwise, or when a UTF-8 BOM is present, lenient decoding uses UTF-8 replacement.
+/// Lenient decoding uses UTF-8 replacement unless `encoding_rs` selects
+/// BOM-marked UTF-16 or Windows-1252. A UTF-8 BOM or predominantly valid
+/// UTF-8 with multibyte characters prevents the Windows-1252 fallback.
 pub fn decode_text(bytes: &[u8], mode: ImportMode) -> Result<(Cow<'_, str>, bool), ImportError> {
     match std::str::from_utf8(bytes) {
         Ok(text) => Ok((Cow::Borrowed(text), false)),
@@ -81,12 +82,100 @@ pub fn decode_text(bytes: &[u8], mode: ImportMode) -> Result<(Cow<'_, str>, bool
         ))),
         Err(_) => {
             #[cfg(feature = "encoding_rs")]
-            if !bytes.starts_with(UTF8_BOM) {
-                // A UTF-16 BOM overrides the Windows-1252 fallback in `decode`.
+            if !bytes.starts_with(UTF8_BOM)
+                && (matches!(bytes, [0xff, 0xfe, ..] | [0xfe, 0xff, ..]) || !is_mostly_utf8(bytes))
+            {
                 return Ok((encoding_rs::WINDOWS_1252.decode(bytes).0, true));
             }
 
             Ok((String::from_utf8_lossy(bytes), true))
         }
+    }
+}
+
+#[cfg(feature = "encoding_rs")]
+fn is_mostly_utf8(bytes: &[u8]) -> bool {
+    let mut valid_bytes = 0;
+    let mut has_multibyte = false;
+    for chunk in bytes.utf8_chunks() {
+        let valid = chunk.valid();
+        valid_bytes += valid.len();
+        has_multibyte = has_multibyte || !valid.is_ascii();
+    }
+    has_multibyte && valid_bytes > bytes.len() / 2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ImportErrorKind;
+
+    #[test]
+    fn scanner_tracks_original_offsets_across_mixed_line_endings() {
+        let lines: Vec<_> = TextScanner::new("\u{feff}ab\r\n\r\u{e9}\nlast\n")
+            .map(|line| (line.text, line.number, line.byte_offset))
+            .collect();
+        assert_eq!(
+            lines,
+            [("ab", 1, 3), ("", 2, 7), ("\u{e9}", 3, 8), ("last", 4, 11)]
+        );
+        assert_eq!(TextScanner::new("\u{feff}").next(), None);
+    }
+
+    #[test]
+    fn strict_utf8_borrows_valid_text_and_rejects_invalid_bytes() {
+        assert!(matches!(
+            decode_text(b"\xef\xbb\xbfmesh", ImportMode::Strict).unwrap(),
+            (Cow::Borrowed("\u{feff}mesh"), false)
+        ));
+        let error = decode_text(b"mesh\xff", ImportMode::Strict).unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+    }
+
+    #[test]
+    fn lenient_utf8_keeps_multibyte_names_after_local_damage() {
+        let (text, recovered) = decode_text(
+            b"o fixture-\xff\nmtllib \xe6\x9d\x90\xe8\xb4\xa8.mtl\n",
+            ImportMode::Lenient,
+        )
+        .unwrap();
+        assert_eq!(
+            (text.as_ref(), recovered),
+            ("o fixture-\u{fffd}\nmtllib \u{6750}\u{8d28}.mtl\n", true)
+        );
+    }
+
+    #[test]
+    fn lenient_utf8_bom_prevents_legacy_fallback() {
+        let (text, recovered) = decode_text(b"\xef\xbb\xbfmesh\xff", ImportMode::Lenient).unwrap();
+        assert_eq!((text.as_ref(), recovered), ("\u{feff}mesh\u{fffd}", true));
+    }
+
+    #[test]
+    fn lenient_legacy_text_uses_the_configured_fallback() {
+        let (text, recovered) = decode_text(b"caf\xe9.mtl", ImportMode::Lenient).unwrap();
+        let expected = if cfg!(feature = "encoding_rs") {
+            "caf\u{e9}.mtl"
+        } else {
+            "caf\u{fffd}.mtl"
+        };
+        assert_eq!((text.as_ref(), recovered), (expected, true));
+    }
+
+    #[cfg(feature = "encoding_rs")]
+    #[test]
+    fn lenient_legacy_fallback_honors_boms_and_rejects_weak_utf8_evidence() {
+        for (bytes, expected) in [
+            (b"\xff\xfe\xc3\xa9c\0", "\u{a9c3}c"),
+            (b"\xfe\xff\xc3\xa9\0c", "\u{c3a9}c"),
+        ] {
+            let (text, recovered) = decode_text(bytes, ImportMode::Lenient).unwrap();
+            assert_eq!((text.as_ref(), recovered), (expected, true));
+        }
+        let (text, recovered) = decode_text(b"\xe9\xe9\xe9\xc3\xa9", ImportMode::Lenient).unwrap();
+        assert_eq!(
+            (text.as_ref(), recovered),
+            ("\u{e9}\u{e9}\u{e9}\u{c3}\u{a9}", true)
+        );
     }
 }

@@ -194,7 +194,7 @@ fn copy_image_view(source: &[u8], copied: &mut u64, maximum: u64) -> Result<Byte
 }
 
 fn missing_external(error: &ImportError) -> bool {
-    matches!(error.kind(), ImportErrorKind::Asset { source: baozi_import::IoError::Io(source), .. } if source.kind() == std::io::ErrorKind::NotFound)
+    matches!(error.io_error(), Some(baozi_import::IoError::Io(source)) if source.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn is_data_uri(uri: &str) -> bool {

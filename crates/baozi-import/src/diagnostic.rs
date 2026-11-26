@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{fmt, ops::Range};
 
 use crate::AssetPath;
 
@@ -19,6 +19,41 @@ pub struct SourceLocation {
     pub column: Option<usize>,
 }
 
+impl fmt::Display for SourceLocation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (&self.path, self.line, self.column) {
+            (Some(path), Some(line), Some(column)) => write!(formatter, "{path}:{line}:{column}")?,
+            (Some(path), Some(line), None) => write!(formatter, "{path}:{line}")?,
+            (Some(path), None, Some(column)) => write!(formatter, "{path}: column {column}")?,
+            (Some(path), None, None) => write!(formatter, "{path}")?,
+            (None, Some(line), Some(column)) => write!(formatter, "line {line}, column {column}")?,
+            (None, Some(line), None) => write!(formatter, "line {line}")?,
+            (None, None, Some(column)) => write!(formatter, "column {column}")?,
+            (None, None, None) => {
+                return match &self.byte_span {
+                    Some(span) => write!(formatter, "bytes {span:?}"),
+                    None => formatter.write_str("unknown location"),
+                };
+            }
+        }
+        if let Some(span) = &self.byte_span {
+            write!(formatter, " (bytes {span:?})")?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct LocationSuffix<'location>(pub(super) Option<&'location SourceLocation>);
+
+impl fmt::Display for LocationSuffix<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(location) = self.0 {
+            write!(formatter, " at {location}")?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub severity: Severity,
@@ -28,9 +63,21 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
+    pub fn info(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(Severity::Info, code, message)
+    }
+
     pub fn warning(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(Severity::Warning, code, message)
+    }
+
+    pub fn error(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(Severity::Error, code, message)
+    }
+
+    fn new(severity: Severity, code: &'static str, message: impl Into<String>) -> Self {
         Self {
-            severity: Severity::Warning,
+            severity,
             code,
             message: message.into(),
             location: None,
@@ -40,5 +87,89 @@ impl Diagnostic {
     pub fn at(mut self, location: SourceLocation) -> Self {
         self.location = Some(location);
         self
+    }
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let severity = match self.severity {
+            Severity::Info => "info",
+            Severity::Warning => "warning",
+            Severity::Error => "error",
+        };
+        write!(
+            formatter,
+            "{severity}[{}]: {}{}",
+            self.code,
+            self.message,
+            LocationSuffix(self.location.as_ref())
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_location_displays_byte_spans_with_or_without_a_path() {
+        let mut location = SourceLocation {
+            byte_span: Some(8..16),
+            ..SourceLocation::default()
+        };
+        assert_eq!(location.to_string(), "bytes 8..16");
+
+        location.path = Some(AssetPath::new("model.glb").unwrap());
+        assert_eq!(location.to_string(), "model.glb (bytes 8..16)");
+    }
+
+    #[test]
+    fn source_location_displays_coordinates_without_a_path() {
+        let location = SourceLocation {
+            line: Some(9),
+            column: Some(2),
+            ..SourceLocation::default()
+        };
+        assert_eq!(location.to_string(), "line 9, column 2");
+        assert_eq!(SourceLocation::default().to_string(), "unknown location");
+    }
+
+    #[test]
+    fn diagnostic_constructors_set_severity_and_display_code_and_message() {
+        for (diagnostic, severity, expected) in [
+            (
+                Diagnostic::info("mesh.loaded", "mesh loaded"),
+                Severity::Info,
+                "info[mesh.loaded]: mesh loaded",
+            ),
+            (
+                Diagnostic::warning("mesh.skipped", "mesh skipped"),
+                Severity::Warning,
+                "warning[mesh.skipped]: mesh skipped",
+            ),
+            (
+                Diagnostic::error("mesh.invalid", "mesh is invalid"),
+                Severity::Error,
+                "error[mesh.invalid]: mesh is invalid",
+            ),
+        ] {
+            assert_eq!(diagnostic.severity, severity);
+            assert!(diagnostic.location.is_none());
+            assert_eq!(diagnostic.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn diagnostic_display_includes_an_attached_location() {
+        let location = SourceLocation {
+            path: Some(AssetPath::new("mesh.obj").unwrap()),
+            line: Some(5),
+            ..SourceLocation::default()
+        };
+        let diagnostic = Diagnostic::warning("mesh.skipped", "mesh skipped").at(location);
+        assert_eq!(
+            diagnostic.to_string(),
+            "warning[mesh.skipped]: mesh skipped at mesh.obj:5"
+        );
     }
 }

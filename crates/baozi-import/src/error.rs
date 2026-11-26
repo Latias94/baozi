@@ -1,15 +1,17 @@
 use std::sync::Arc;
 
-use crate::{AssetPath, PathError, SourceLocation};
+use crate::{AssetPath, PathError, SourceLocation, diagnostic::LocationSuffix};
 use baozi_core::ValidationError;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum IoError {
-    #[error(transparent)]
+    #[error("{0}")]
     Io(#[from] std::io::Error),
-    #[error(transparent)]
+    #[error("{0}")]
     Path(#[from] PathError),
+    #[error("no asset I/O backend is configured")]
+    NoBackend,
     #[error("external asset references are disabled")]
     ExternalDenied,
     #[error("asset is outside the filesystem root")]
@@ -21,7 +23,7 @@ pub enum IoError {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ImportErrorKind {
-    #[error("{message}")]
+    #[error("{message}{}", LocationSuffix(.location.as_ref()))]
     InvalidData {
         message: String,
         location: Option<SourceLocation>,
@@ -32,7 +34,14 @@ pub enum ImportErrorKind {
         #[source]
         source: IoError,
     },
-    #[error(transparent)]
+    #[error("could not resolve {reference:?} from {origin}: {source}")]
+    Reference {
+        origin: AssetPath,
+        reference: String,
+        #[source]
+        source: IoError,
+    },
+    #[error("{0}")]
     Path(#[from] PathError),
     #[error("import cancelled")]
     Cancelled,
@@ -73,6 +82,16 @@ impl ImportError {
         &self.0
     }
 
+    /// Returns the I/O error from opening, reading, or resolving an asset.
+    pub fn io_error(&self) -> Option<&IoError> {
+        match self.kind() {
+            ImportErrorKind::Asset { source, .. } | ImportErrorKind::Reference { source, .. } => {
+                Some(source)
+            }
+            _ => None,
+        }
+    }
+
     pub fn invalid_data(message: impl Into<String>) -> Self {
         ImportErrorKind::InvalidData {
             message: message.into(),
@@ -96,6 +115,15 @@ impl ImportError {
         }
         .into()
     }
+
+    pub(crate) fn reference(origin: &AssetPath, reference: &str, source: IoError) -> Self {
+        ImportErrorKind::Reference {
+            origin: origin.clone(),
+            reference: reference.to_owned(),
+            source,
+        }
+        .into()
+    }
 }
 
 impl From<ImportErrorKind> for ImportError {
@@ -113,5 +141,114 @@ impl From<PathError> for ImportError {
 impl From<ValidationError> for ImportError {
     fn from(error: ValidationError) -> Self {
         ImportErrorKind::Validation(error).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{error::Error, io};
+
+    use super::*;
+
+    #[test]
+    fn asset_error_keeps_the_original_io_error_in_its_source_chain() {
+        let path = AssetPath::new("models/mesh.obj").unwrap();
+        let error = ImportError::asset(&path, io::Error::from(io::ErrorKind::NotFound));
+        let source = error
+            .source()
+            .and_then(|source| source.downcast_ref::<IoError>())
+            .expect("the import source should be an IoError");
+        assert!(std::ptr::eq(error.io_error().unwrap(), source));
+        let cause = source
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .expect("the I/O source should be the original std::io::Error");
+        assert_eq!(cause.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn io_path_error_keeps_its_path_source() {
+        let error = IoError::from(PathError::Escape);
+        assert_eq!(
+            error.source().and_then(|source| source.downcast_ref()),
+            Some(&PathError::Escape)
+        );
+    }
+
+    #[test]
+    fn import_path_error_keeps_its_path_source() {
+        let error = ImportError::from(PathError::Empty);
+        assert_eq!(
+            error.source().and_then(|source| source.downcast_ref()),
+            Some(&PathError::Empty)
+        );
+        assert_eq!(
+            error
+                .kind()
+                .source()
+                .and_then(|source| source.downcast_ref()),
+            Some(&PathError::Empty)
+        );
+        assert!(error.io_error().is_none());
+    }
+
+    #[test]
+    fn reference_error_keeps_the_origin_reference_and_path_source() {
+        let origin = AssetPath::new("mesh.obj").unwrap();
+        let reference = "../textures/albedo.png";
+        let error = ImportError::reference(&origin, reference, PathError::Escape.into());
+
+        let ImportErrorKind::Reference {
+            origin: error_origin,
+            reference: error_reference,
+            ..
+        } = error.kind()
+        else {
+            panic!("expected a reference error");
+        };
+        assert_eq!(error_origin, &origin);
+        assert_eq!(error_reference, reference);
+        assert_eq!(
+            error.to_string(),
+            "could not resolve \"../textures/albedo.png\" from mesh.obj: asset path traverses above its root"
+        );
+        let source = error.source().unwrap().downcast_ref::<IoError>().unwrap();
+        assert!(std::ptr::eq(error.io_error().unwrap(), source));
+        assert_eq!(
+            source.source().and_then(|cause| cause.downcast_ref()),
+            Some(&PathError::Escape)
+        );
+    }
+
+    #[test]
+    fn missing_backend_is_distinct_from_explicit_denial() {
+        let origin = AssetPath::new("mesh.obj").unwrap();
+        let no_backend = ImportError::reference(&origin, "mesh.mtl", IoError::NoBackend);
+        let denied = ImportError::reference(&origin, "mesh.mtl", IoError::ExternalDenied);
+        assert!(matches!(no_backend.io_error(), Some(IoError::NoBackend)));
+        assert!(matches!(denied.io_error(), Some(IoError::ExternalDenied)));
+        assert_ne!(no_backend.to_string(), denied.to_string());
+    }
+
+    #[test]
+    fn invalid_data_display_includes_the_source_location() {
+        let location = SourceLocation {
+            path: Some(AssetPath::new("models/mesh.obj").unwrap()),
+            line: Some(7),
+            column: Some(4),
+            byte_span: Some(26..33),
+        };
+        assert_eq!(
+            ImportError::invalid_at("invalid vertex", location).to_string(),
+            "invalid vertex at models/mesh.obj:7:4 (bytes 26..33)"
+        );
+    }
+
+    #[test]
+    fn invalid_data_display_without_a_location_keeps_the_original_message() {
+        assert_eq!(
+            ImportError::invalid_data("invalid vertex").to_string(),
+            "invalid vertex"
+        );
     }
 }

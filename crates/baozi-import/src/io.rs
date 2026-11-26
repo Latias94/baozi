@@ -14,9 +14,9 @@ pub trait AssetStream: Read + Seek + Send {
     }
 }
 
-impl AssetStream for Cursor<Arc<[u8]>> {
+impl<T: AsRef<[u8]> + Send> AssetStream for Cursor<T> {
     fn len_hint(&self) -> Option<u64> {
-        Some(self.get_ref().len() as u64)
+        Some(self.get_ref().as_ref().len() as u64)
     }
 }
 
@@ -54,7 +54,7 @@ pub trait AssetIo: Send + Sync {
 }
 
 /// An in-memory asset namespace that shares payloads with its callers.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct MemoryAssetIo {
     assets: HashMap<AssetPath, Arc<[u8]>>,
 }
@@ -64,16 +64,33 @@ impl MemoryAssetIo {
         Self::default()
     }
 
-    /// Inserts or replaces the bytes at `path` without copying the payload.
-    pub fn insert(&mut self, path: AssetPath, bytes: Arc<[u8]>) {
-        self.assets.insert(path, bytes);
+    /// Inserts or replaces the bytes at `path`, reusing an existing `Arc<[u8]>` as-is.
+    pub fn insert(&mut self, path: AssetPath, bytes: impl Into<Arc<[u8]>>) {
+        self.assets.insert(path, bytes.into());
+    }
+
+    /// Borrows the shared bytes stored at `path`.
+    pub fn get(&self, path: &AssetPath) -> Option<&Arc<[u8]>> {
+        self.assets.get(path)
+    }
+
+    /// Removes an asset and returns its shared bytes if it was present.
+    pub fn remove(&mut self, path: &AssetPath) -> Option<Arc<[u8]>> {
+        self.assets.remove(path)
+    }
+
+    pub fn len(&self) -> usize {
+        self.assets.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.assets.is_empty()
     }
 }
 
 impl AssetIo for MemoryAssetIo {
     fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
         let bytes = self
-            .assets
             .get(path)
             .ok_or_else(|| Error::from(ErrorKind::NotFound))?;
         Ok(AssetHandle::Bytes(Arc::clone(bytes)))
@@ -81,5 +98,36 @@ impl AssetIo for MemoryAssetIo {
 
     fn exists(&self, path: &AssetPath) -> bool {
         self.assets.contains_key(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_io_clones_share_payloads_but_keep_independent_entries() {
+        let path = AssetPath::new("model.bin").unwrap();
+        let shared: Arc<[u8]> = Arc::from(&b"original"[..]);
+        let mut original = MemoryAssetIo::new();
+        assert!(original.is_empty());
+        original.insert(path.clone(), Arc::clone(&shared));
+
+        let mut cloned = original.clone();
+        assert!(Arc::ptr_eq(cloned.get(&path).unwrap(), &shared));
+        cloned.insert(path.clone(), b"replacement".to_vec());
+        assert_eq!(cloned.len(), 1);
+        assert_eq!(cloned.remove(&path).unwrap().as_ref(), b"replacement");
+        assert!(cloned.is_empty());
+        assert!(cloned.remove(&path).is_none());
+        assert!(Arc::ptr_eq(original.get(&path).unwrap(), &shared));
+    }
+
+    #[test]
+    fn cursor_length_hint_covers_owned_and_borrowed_buffers() {
+        let mut cursor = Cursor::new(b"asset".to_vec());
+        cursor.set_position(2);
+        assert_eq!(cursor.len_hint(), Some(5));
+        assert_eq!(Cursor::new(&b"bin"[..]).len_hint(), Some(3));
     }
 }

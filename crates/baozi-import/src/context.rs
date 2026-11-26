@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
@@ -18,11 +19,26 @@ pub struct ImportContext<'a> {
     io: Option<&'a dyn AssetIo>,
     path: AssetPath,
     primary: Option<AssetHandle>,
+    primary_bytes: u64,
     cache: HashMap<AssetPath, Result<SharedBytes, ImportError>>,
     files: usize,
     total_bytes: u64,
     diagnostics: Vec<Diagnostic>,
     loaded_assets: Vec<AssetPath>,
+}
+
+impl fmt::Debug for ImportContext<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ImportContext")
+            .field("path", &self.path)
+            .field("mode", &self.mode())
+            .field("has_io", &self.io.is_some())
+            .field("files", &self.files)
+            .field("total_bytes", &self.total_bytes)
+            .field("diagnostics", &self.diagnostics.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> ImportContext<'a> {
@@ -37,13 +53,17 @@ impl<'a> ImportContext<'a> {
             io,
             path: path.clone(),
             primary: None,
+            primary_bytes: 0,
             cache: HashMap::new(),
             files: 1,
             total_bytes: 0,
             diagnostics: Vec::new(),
             loaded_assets: vec![path.clone()],
         };
-        context.primary = Some(context.admit(path, handle)?);
+        let (handle, length) = context.bound(path, handle)?;
+        context.total_bytes = context.total_after(length)?;
+        context.primary = Some(handle);
+        context.primary_bytes = length;
         Ok(context)
     }
 
@@ -66,7 +86,9 @@ impl<'a> ImportContext<'a> {
 
     pub fn read_primary(&mut self) -> Result<SharedBytes, ImportError> {
         let handle = self.open_primary()?;
-        let bytes = self.buffer(&self.path, handle)?;
+        let bytes = self.buffer(&self.path, handle).inspect_err(|_| {
+            self.total_bytes -= std::mem::take(&mut self.primary_bytes);
+        })?;
         self.primary = Some(AssetHandle::Bytes(bytes.clone()));
         Ok(bytes)
     }
@@ -81,12 +103,17 @@ impl<'a> ImportContext<'a> {
         self.check_cancelled()?;
         let io = self
             .io
-            .ok_or_else(|| ImportError::asset(origin, IoError::ExternalDenied))?;
+            .ok_or_else(|| ImportError::reference(origin, reference, IoError::NoBackend))?;
         let resolved = io.resolve(origin, reference);
         self.check_cancelled()?;
-        let path = resolved.map_err(|error| ImportError::asset(origin, error))?;
+        let path = resolved.map_err(|error| ImportError::reference(origin, reference, error))?;
         if path == self.path {
-            return Ok((path, self.read_primary()?));
+            let bytes = if self.primary.is_some() {
+                self.read_primary()?
+            } else {
+                self.reopen_primary(io, &path)?
+            };
+            return Ok((path, bytes));
         }
         if let Some(result) = self.cache.get(&path) {
             return result.clone().map(|bytes| (path, bytes));
@@ -99,8 +126,14 @@ impl<'a> ImportContext<'a> {
                 resource: "asset cache",
                 additional: 1,
             })?;
-        self.files = files;
         let result = self.read_dependency(io, &path);
+        if result
+            .as_ref()
+            .is_err_and(|error| matches!(error.kind(), ImportErrorKind::LimitExceeded { .. }))
+        {
+            return result.map(|bytes| (path, bytes));
+        }
+        self.files = files;
         if result.is_ok() {
             self.loaded_assets.push(path.clone());
         }
@@ -133,7 +166,9 @@ impl<'a> ImportContext<'a> {
     /// Accounts for a decoded embedded payload that does not pass through the IO backend.
     pub fn charge_embedded_bytes(&mut self, length: u64) -> Result<(), ImportError> {
         self.check_cancelled()?;
-        self.charge_bytes(length)
+        check_limit("embedded bytes", length, self.limits().max_file_bytes)?;
+        self.total_bytes = self.total_after(length)?;
+        Ok(())
     }
 
     pub fn report_progress(&self, fraction: Option<f32>, stage: &str) -> Result<(), ImportError> {
@@ -181,14 +216,43 @@ impl<'a> ImportContext<'a> {
         io: &dyn AssetIo,
         path: &AssetPath,
     ) -> Result<SharedBytes, ImportError> {
+        let (handle, length) = self.open_bounded(io, path)?;
+        let total = self.total_after(length)?;
+        let bytes = self.buffer(path, handle)?;
+        self.total_bytes = total;
+        Ok(bytes)
+    }
+
+    fn reopen_primary(
+        &mut self,
+        io: &dyn AssetIo,
+        path: &AssetPath,
+    ) -> Result<SharedBytes, ImportError> {
+        let (handle, length) = self.open_bounded(io, path)?;
+        let total = self.total_after(length.saturating_sub(self.primary_bytes))?;
+        let bytes = self.buffer(path, handle)?;
+        self.total_bytes = total;
+        self.primary_bytes = self.primary_bytes.max(length);
+        self.primary = Some(AssetHandle::Bytes(bytes.clone()));
+        Ok(bytes)
+    }
+
+    fn open_bounded(
+        &self,
+        io: &dyn AssetIo,
+        path: &AssetPath,
+    ) -> Result<(AssetHandle, u64), ImportError> {
         let opened = io.open(path);
         self.check_cancelled()?;
         let handle = opened.map_err(|error| ImportError::asset(path, error))?;
-        let handle = self.admit(path, handle)?;
-        self.buffer(path, handle)
+        self.bound(path, handle)
     }
 
-    fn admit(&mut self, path: &AssetPath, handle: AssetHandle) -> Result<AssetHandle, ImportError> {
+    fn bound(
+        &self,
+        path: &AssetPath,
+        handle: AssetHandle,
+    ) -> Result<(AssetHandle, u64), ImportError> {
         self.check_cancelled()?;
         let (length, handle) = match handle {
             AssetHandle::Bytes(bytes) => (bytes.len() as u64, AssetHandle::Bytes(bytes)),
@@ -208,19 +272,17 @@ impl<'a> ImportContext<'a> {
                 (length, AssetHandle::Stream(Box::new(stream)))
             }
         };
-        self.charge_bytes(length)?;
-        Ok(handle)
+        check_limit("file bytes", length, self.limits().max_file_bytes)?;
+        Ok((handle, length))
     }
 
-    fn charge_bytes(&mut self, length: u64) -> Result<(), ImportError> {
-        check_limit("file bytes", length, self.limits().max_file_bytes)?;
+    fn total_after(&self, length: u64) -> Result<u64, ImportError> {
         let total = self
             .total_bytes
             .checked_add(length)
             .ok_or_else(|| ImportError::invalid_data("total asset byte count overflow"))?;
         check_limit("total bytes", total, self.limits().max_total_bytes)?;
-        self.total_bytes = total;
-        Ok(())
+        Ok(total)
     }
 
     fn buffer(&self, path: &AssetPath, handle: AssetHandle) -> Result<SharedBytes, ImportError> {
@@ -233,16 +295,20 @@ impl<'a> ImportContext<'a> {
                 ImportError::invalid_data("asset is too large to buffer on this target")
             })?;
         let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(length)
-            .map_err(|_| ImportErrorKind::Allocation {
-                resource: "asset bytes",
-                additional: length,
-            })?;
         while bytes.len() < length {
             self.check_cancelled()?;
             let start = bytes.len();
             let end = start.saturating_add(READ_CHUNK).min(length);
+            if bytes.capacity() < end {
+                let capacity = end.max(bytes.capacity().saturating_mul(2)).min(length);
+                let additional = capacity - start;
+                bytes
+                    .try_reserve_exact(additional)
+                    .map_err(|_| ImportErrorKind::Allocation {
+                        resource: "asset bytes",
+                        additional,
+                    })?;
+            }
             bytes.resize(end, 0);
             let read = stream.read_exact(&mut bytes[start..end]);
             self.check_cancelled()?;

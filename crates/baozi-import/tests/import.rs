@@ -2,7 +2,7 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use baozi_core::{Node, NodeId, Scene};
+use baozi_core::{Image, ImageData, LogicalMesh, Node, NodeId, Primitive, Scene, TopologyKind};
 use baozi_import::*;
 
 #[test]
@@ -184,11 +184,11 @@ fn resources_share_memory_and_charge_each_opened_path_once() {
     io.insert(primary.clone(), shared.clone());
     io.insert(
         AssetPath::new("bundle/material/one.mtl").unwrap(),
-        Arc::from(&b"mtl"[..]),
+        Arc::<[u8]>::from(&b"mtl"[..]),
     );
     io.insert(
         AssetPath::new("bundle/paint.bin").unwrap(),
-        Arc::from(&b"paint"[..]),
+        Arc::<[u8]>::from(&b"paint"[..]),
     );
     let AssetHandle::Bytes(opened) = io.open(&primary).unwrap() else {
         panic!("expected memory bytes")
@@ -253,6 +253,270 @@ fn cancellation_from_progress_stops_import() {
         .unwrap_err();
     assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
     assert_eq!(seen.load(Ordering::Relaxed), 1);
+}
+
+#[derive(Clone, Copy)]
+struct ReadCase(fn(&mut ImportContext<'_>) -> Result<(), ImportError>);
+
+impl FormatImporter for ReadCase {
+    fn info(&self) -> FormatInfo {
+        Named.info()
+    }
+
+    fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+        self.0(ctx)?;
+        Ok(Scene::default())
+    }
+}
+
+#[test]
+fn relative_errors_distinguish_missing_backends_from_explicit_policy_denials() {
+    struct DenyingIo;
+    impl AssetIo for DenyingIo {
+        fn open(&self, _: &AssetPath) -> Result<AssetHandle, IoError> {
+            Ok(AssetHandle::Bytes(Arc::from(&b"primary"[..])))
+        }
+
+        fn resolve(&self, _: &AssetPath, _: &str) -> Result<AssetPath, IoError> {
+            Err(IoError::ExternalDenied)
+        }
+    }
+
+    let import = importer(ReadCase(|ctx| {
+        let origin = ctx.source_path().clone();
+        ctx.read_relative(&origin, "sidecar.bin").map(|_| ())
+    }));
+    let path = AssetPath::new("nested/model.toy").unwrap();
+    let no_backend = import.read_bytes(path.as_str(), b"primary").unwrap_err();
+    let denied = import.read_asset(&DenyingIo, &path).unwrap_err();
+    assert!(matches!(no_backend.io_error(), Some(IoError::NoBackend)));
+    assert!(matches!(denied.io_error(), Some(IoError::ExternalDenied)));
+    assert!(denied.to_string().contains("sidecar.bin"));
+    assert!(matches!(
+        denied.kind(),
+        ImportErrorKind::Reference { origin, reference, .. }
+            if *origin == path && reference == "sidecar.bin"
+    ));
+}
+
+struct StreamCase {
+    data: Cursor<&'static [u8]>,
+    reported_length: u64,
+    interrupted: bool,
+    cancel: Option<CancellationToken>,
+}
+
+impl StreamCase {
+    fn new(bytes: &'static [u8], reported_length: u64) -> Self {
+        Self {
+            data: Cursor::new(bytes),
+            reported_length,
+            interrupted: false,
+            cancel: None,
+        }
+    }
+}
+
+impl Read for StreamCase {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if !std::mem::replace(&mut self.interrupted, true) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+        let limit = bytes.len().min(2);
+        self.data.read(&mut bytes[..limit])
+    }
+}
+
+impl Seek for StreamCase {
+    fn seek(&mut self, offset: SeekFrom) -> io::Result<u64> {
+        match offset {
+            SeekFrom::End(0) => Ok(self.reported_length),
+            _ => self.data.seek(offset),
+        }
+    }
+}
+
+impl AssetStream for StreamCase {}
+
+struct Streams<F>(F);
+
+impl<F: Fn(&str) -> Result<AssetHandle, IoError> + Send + Sync> AssetIo for Streams<F> {
+    fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+        self.0(path.as_str())
+    }
+}
+
+#[test]
+fn rejected_admissions_do_not_count_against_the_file_limit() {
+    let io = Streams(|name: &str| {
+        let bytes: &[u8] = if name == "large.bin" { b"big" } else { b"x" };
+        Ok(AssetHandle::Bytes(bytes.into()))
+    });
+    let import = ReadCase(|ctx| {
+        let origin = ctx.source_path().clone();
+        let error = ctx.read_relative(&origin, "large.bin").unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded { .. }
+        ));
+        assert_eq!(ctx.read_relative(&origin, "small.bin")?.1.as_ref(), b"x");
+        Ok(())
+    });
+    let path = AssetPath::new("model.toy").unwrap();
+    for (max_file_bytes, max_total_bytes) in [(2, 8), (8, 2)] {
+        let limits = ImportLimits {
+            max_file_bytes,
+            max_total_bytes,
+            max_files: 2,
+            ..Default::default()
+        };
+        let report = importer(import)
+            .with_limits(limits)
+            .read_asset(&io, &path)
+            .unwrap();
+        assert_eq!(report.loaded_assets.len(), 2);
+    }
+}
+
+#[test]
+fn bounded_reads_retry_interruptions_cap_growth_and_refund_truncated_sidecars() {
+    let io = Streams(|name: &str| {
+        let (bytes, reported_length): (&[u8], u64) = match name {
+            "truncated.bin" => (b"short", 8),
+            "growing.bin" => (b"prefix++ignored", 8),
+            _ => return Ok(AssetHandle::Bytes(Arc::from(&b"x"[..]))),
+        };
+        Ok(AssetHandle::Stream(Box::new(StreamCase::new(
+            bytes,
+            reported_length,
+        ))))
+    });
+    let import = ReadCase(|ctx| {
+        let origin = ctx.source_path().clone();
+        let error = ctx.read_relative(&origin, "truncated.bin").unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::Asset { source: IoError::Io(source), .. }
+                if source.kind() == io::ErrorKind::UnexpectedEof
+        ));
+        let (_, bytes) = ctx.read_relative(&origin, "growing.bin")?;
+        assert_eq!(bytes.as_ref(), b"prefix++");
+        Ok(())
+    });
+    let report = importer(import)
+        .with_limits(ImportLimits {
+            max_total_bytes: 9,
+            ..Default::default()
+        })
+        .read_asset(&io, &AssetPath::new("model.toy").unwrap())
+        .unwrap();
+    assert_eq!(report.loaded_assets.len(), 2);
+}
+
+#[test]
+fn primary_can_be_reopened_as_a_relative_reference_without_double_charging() {
+    let opens = AtomicUsize::new(0);
+    let io = Streams(|_: &str| {
+        opens.fetch_add(1, Ordering::Relaxed);
+        Ok(AssetHandle::Stream(Box::new(StreamCase::new(b"data", 4))))
+    });
+    let import = ReadCase(|ctx| {
+        let origin = ctx.source_path().clone();
+        assert!(matches!(ctx.open_primary()?, AssetHandle::Stream(_)));
+        let (_, bytes) = ctx.read_relative(&origin, "model.toy")?;
+        assert_eq!(bytes.as_ref(), b"data");
+        assert!(Arc::ptr_eq(&bytes, &ctx.read_primary()?));
+        Ok(())
+    });
+    let path = AssetPath::new("folder/model.toy").unwrap();
+    let report = importer(import)
+        .with_limits(ImportLimits {
+            max_files: 1,
+            max_total_bytes: 4,
+            ..Default::default()
+        })
+        .read_asset(&io, &path)
+        .unwrap();
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    assert_eq!(report.loaded_assets, [path]);
+}
+
+#[test]
+fn cancellation_during_a_bounded_sidecar_read_is_reported_as_cancelled() {
+    let cancel = CancellationToken::new();
+    let io = Streams(|name: &str| {
+        if name == "sidecar.bin" {
+            let mut stream = StreamCase::new(b"sidecar", 7);
+            stream.cancel = Some(cancel.clone());
+            return Ok(AssetHandle::Stream(Box::new(stream)));
+        }
+        Ok(AssetHandle::Bytes(Arc::from(&b"primary"[..])))
+    });
+    let import = ReadCase(|ctx| {
+        let origin = ctx.source_path().clone();
+        ctx.read_relative(&origin, "sidecar.bin").map(|_| ())
+    });
+    let error = importer(import)
+        .with_cancellation(cancel.clone())
+        .read_asset(&io, &AssetPath::new("model.toy").unwrap())
+        .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+}
+
+#[test]
+fn scene_limits_count_distinct_images_and_only_explicit_indices() {
+    let shared: Arc<[u8]> = Arc::from([13, 29]);
+    let make_image = |bytes| Image {
+        name: None,
+        data: ImageData::Encoded {
+            bytes,
+            media_type: None,
+            uri: None,
+        },
+        metadata: Default::default(),
+    };
+    let mut scene = Scene {
+        images: vec![make_image(shared.clone()), make_image(shared)],
+        ..Default::default()
+    };
+    let limits = ImportLimits {
+        max_image_bytes: 2,
+        max_indices: 0,
+        ..Default::default()
+    };
+    limits.validate_scene(&scene).unwrap();
+    scene.images.push(make_image(Arc::from([13, 29])));
+    let error = limits.validate_scene(&scene).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "image bytes",
+            actual: 4,
+            maximum: 2
+        }
+    ));
+
+    scene.images.pop();
+    scene.meshes.push(LogicalMesh {
+        primitives: vec![Primitive::new(
+            TopologyKind::Triangles,
+            vec![[0.0_f32; 3]; 3].into(),
+        )],
+        ..Default::default()
+    });
+    limits.validate_scene(&scene).unwrap();
+    scene.meshes[0].primitives[0].indices = Some(vec![0, 1, 2]);
+    assert!(matches!(
+        limits.validate_scene(&scene).unwrap_err().kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "indices",
+            actual: 3,
+            maximum: 0
+        }
+    ));
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]

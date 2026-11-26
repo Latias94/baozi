@@ -1032,15 +1032,9 @@ impl<'a> Materials<'a> {
 }
 
 fn library_unavailable(error: &ImportError) -> bool {
-    match error.kind() {
-        ImportErrorKind::Asset {
-            source: IoError::ExternalDenied,
-            ..
-        } => true,
-        ImportErrorKind::Asset {
-            source: IoError::Io(error),
-            ..
-        } => error.kind() == ErrorKind::NotFound,
+    match error.io_error() {
+        Some(IoError::NoBackend) => true,
+        Some(IoError::Io(error)) => error.kind() == ErrorKind::NotFound,
         _ => false,
     }
 }

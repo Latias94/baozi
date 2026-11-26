@@ -1,7 +1,5 @@
 mod common;
 
-use std::sync::Arc;
-
 use baozi::scene::{Axis, Light, LightId, LocalAxes, Node, NodeId};
 use baozi::{AssetPath, Importer, MemoryAssetIo, Scene};
 use baozi_asset_consumer::{Result, evaluate, prepare_for_render};
@@ -239,8 +237,8 @@ fn scene(quantized: bool, skinned: bool) -> Result<Scene> {
     document["accessors"] = json!(accessors);
     let mut io = MemoryAssetIo::new();
     let path = AssetPath::new("scene.gltf")?;
-    io.insert(path.clone(), Arc::from(serde_json::to_vec(&document)?));
-    io.insert(AssetPath::new("mesh.bin")?, Arc::from(binary));
+    io.insert(path.clone(), serde_json::to_vec(&document)?);
+    io.insert(AssetPath::new("mesh.bin")?, binary);
     // UV0 or an omitted transform selects red. Exactly one transform selects purple.
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png).write_image(
@@ -251,7 +249,7 @@ fn scene(quantized: bool, skinned: bool) -> Result<Scene> {
         2,
         image::ExtendedColorType::Rgba8,
     )?;
-    io.insert(AssetPath::new("quadrants.png")?, Arc::from(png));
+    io.insert(AssetPath::new("quadrants.png")?, png);
     let mut scene = Importer::default().read_asset(&io, &path)?.scene;
     prepare_for_render(&mut scene)?;
     Ok(scene)

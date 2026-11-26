@@ -39,7 +39,7 @@ fn bundle(obj: &[u8], mtl: &[u8], sidecars: &[(&str, &[u8])]) -> MemoryAssetIo {
         .into_iter()
         .chain(sidecars.iter().copied())
     {
-        io.insert(AssetPath::new(path).unwrap(), bytes.into());
+        io.insert(AssetPath::new(path).unwrap(), bytes);
     }
     io
 }
@@ -299,7 +299,7 @@ fn lenient_images_propagate_paths_and_resource_limits() {
     let error = import_mtl(Importer::default(), escape, &[]).unwrap_err();
     assert!(matches!(
         error.kind(),
-        ImportErrorKind::Asset {
+        ImportErrorKind::Reference {
             source: IoError::Path(PathError::Escape),
             ..
         }
@@ -307,32 +307,35 @@ fn lenient_images_propagate_paths_and_resource_limits() {
 
     let mtl = b"newmtl paint\nmap_Kd ../textures/tile.png\n";
     let sidecars = [("models/textures/tile.png", TILE)];
-    struct DenyTextures(MemoryAssetIo);
-    impl AssetIo for DenyTextures {
+    struct DenyReferences(MemoryAssetIo, &'static str);
+    impl AssetIo for DenyReferences {
         fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
             self.0.open(path)
         }
 
         fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {
-            if origin.as_str() == MTL_PATH {
+            if origin.as_str() == self.1 {
                 return Err(IoError::ExternalDenied);
             }
             self.0.resolve(origin, reference)
         }
     }
-    let error = Importer::default()
-        .read_asset(
-            &DenyTextures(bundle(OBJ, mtl, &sidecars)),
-            &AssetPath::new(OBJ_PATH).unwrap(),
-        )
-        .unwrap_err();
-    assert!(matches!(
-        error.kind(),
-        ImportErrorKind::Asset {
-            source: IoError::ExternalDenied,
-            ..
-        }
-    ));
+    for origin in [OBJ_PATH, MTL_PATH] {
+        let error = Importer::default()
+            .read_asset(
+                &DenyReferences(bundle(OBJ, mtl, &sidecars), origin),
+                &AssetPath::new(OBJ_PATH).unwrap(),
+            )
+            .unwrap_err();
+        assert!(matches!(error.io_error(), Some(IoError::ExternalDenied)));
+    }
+    let detached = Importer::default().read_bytes(OBJ_PATH, OBJ).unwrap();
+    assert!(
+        detached
+            .diagnostics
+            .iter()
+            .any(|warning| warning.code == "obj.mtl_unavailable")
+    );
 
     for (limits, resource) in [
         (

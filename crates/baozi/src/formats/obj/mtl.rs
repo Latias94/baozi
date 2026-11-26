@@ -470,20 +470,17 @@ fn read_texture(
             }
             (path, Some(bytes))
         }
-        Err(error) => match error.kind() {
-            ImportErrorKind::Asset {
-                path,
-                source: IoError::Io(io),
-            } if ctx.mode() == ImportMode::Lenient && io.kind() == ErrorKind::NotFound => {
-                let path = if path == source.origin {
-                    source.origin.resolve_from_file(&map.path)?
-                } else {
-                    path.clone()
-                };
-                (path, None)
-            }
-            _ => return Err(error),
-        },
+        Err(error)
+            if ctx.mode() == ImportMode::Lenient
+                && matches!(error.io_error(), Some(IoError::Io(io)) if io.kind() == ErrorKind::NotFound) =>
+        {
+            let path = match error.kind() {
+                ImportErrorKind::Asset { path, .. } => path.clone(),
+                _ => source.origin.resolve_from_file(&map.path)?,
+            };
+            (path, None)
+        }
+        Err(error) => return Err(error),
     };
     let key = (path, map.clamp);
     if let Some(&texture) = textures.get(&key) {

@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::sync::Arc;
 
 #[cfg(feature = "postprocess")]
 use baozi_import::ImportErrorKind;
@@ -38,8 +39,29 @@ impl Importer {
         self.inner.registry()
     }
 
+    pub fn registry_mut(&mut self) -> &mut FormatRegistry {
+        self.inner.registry_mut()
+    }
+
     pub fn register(&mut self, format: impl FormatImporter) -> Result<(), ImportError> {
-        self.inner.registry_mut().register(format)
+        self.registry_mut().register(format)
+    }
+
+    pub fn limits(&self) -> &ImportLimits {
+        self.inner.limits()
+    }
+
+    pub fn mode(&self) -> ImportMode {
+        self.inner.mode()
+    }
+
+    /// Retrieves the configured option of type `T`, if present.
+    pub fn option<T: 'static>(&self) -> Option<&T> {
+        self.inner.option()
+    }
+
+    pub fn cancellation(&self) -> &CancellationToken {
+        self.inner.cancellation()
     }
 
     pub fn with_limits(mut self, limits: ImportLimits) -> Self {
@@ -85,6 +107,20 @@ impl Importer {
 
     pub fn read_bytes(&self, name: &str, bytes: &[u8]) -> Result<ImportReport, ImportError> {
         let report = self.inner.read_bytes(name, bytes);
+        #[cfg(feature = "postprocess")]
+        let report = self.prepare(report?);
+        report
+    }
+
+    /// Imports shared primary bytes without copying them, then runs any configured pipeline.
+    ///
+    /// Use [`Self::read_asset`] when the source needs an IO backend for sidecars.
+    pub fn read_shared_bytes(
+        &self,
+        name: &str,
+        bytes: Arc<[u8]>,
+    ) -> Result<ImportReport, ImportError> {
+        let report = self.inner.read_shared_bytes(name, bytes);
         #[cfg(feature = "postprocess")]
         let report = self.prepare(report?);
         report

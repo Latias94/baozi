@@ -215,10 +215,10 @@ fn obj_uses_material_order_from_geometry_and_resolves_late_libraries() {
     let source = AssetPath::new("models/model.obj").unwrap();
     let library = AssetPath::new("models/palette.mtl").unwrap();
     let mut io = MemoryAssetIo::new();
-    io.insert(source.clone(), input.as_bytes().into());
+    io.insert(source.clone(), input.as_bytes());
     io.insert(
         library.clone(),
-        (&b"newmtl blue\nKd 0 0 1\nnewmtl unused\nKd 0 1 0\nnewmtl red\nKd 1 0 0\n"[..]).into(),
+        &b"newmtl blue\nKd 0 0 1\nnewmtl unused\nKd 0 1 0\nnewmtl red\nKd 1 0 0\n"[..],
     );
     let report = Importer::default()
         .with_mode(ImportMode::Strict)

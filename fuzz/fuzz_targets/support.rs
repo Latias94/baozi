@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use baozi::{
     AssetPath, ImportError, ImportLimits, ImportReport, Importer, MemoryAssetIo, Scene,
@@ -72,10 +72,10 @@ pub(crate) fn read_with_sidecar(
     let mut parts = data.splitn(2, |&byte| byte == 0);
     let path = AssetPath::new(name).expect("valid fuzz asset path");
     let mut io = MemoryAssetIo::new();
-    io.insert(path.clone(), Arc::from(parts.next().unwrap_or_default()));
+    io.insert(path.clone(), parts.next().unwrap_or_default());
     if let Some(sidecar) = parts.next() {
         let path = AssetPath::new(sidecar_name).expect("valid fuzz sidecar path");
-        io.insert(path, Arc::from(sidecar));
+        io.insert(path, sidecar);
     }
     importer.read_asset(&io, &path)
 }
