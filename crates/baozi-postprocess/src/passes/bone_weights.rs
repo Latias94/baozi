@@ -25,6 +25,12 @@ impl PostProcessPass for LimitBoneWeights {
         scene: &mut Scene,
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
+        context.check_cancelled()?;
+        if self.max_weights == 0 {
+            return Err(PostProcessError::invalid(
+                "bone weight limit must be positive",
+            ));
+        }
         let mut row = Vec::new();
         for primitive in scene
             .meshes
@@ -41,6 +47,7 @@ impl PostProcessPass for LimitBoneWeights {
                 weights: Vec::new(),
             };
             reduced.offsets.try_reserve(primitive.positions.len())?;
+            let mut zero_rows = 0;
             for vertex in 0..primitive.positions.len() {
                 checkpoint(Some(context), vertex)?;
                 let (joints, weights) = source
@@ -58,19 +65,30 @@ impl PostProcessPass for LimitBoneWeights {
                     joints
                         .iter()
                         .copied()
-                        .zip(weights.iter().copied())
+                        .zip(weights.iter().copied().map(f64::from))
                         .filter(|&(_, weight)| weight > 0.0),
                 );
+                row.sort_unstable_by_key(|&(joint, _)| joint);
+                row.dedup_by(|duplicate, first| {
+                    if duplicate.0 != first.0 {
+                        return false;
+                    }
+                    first.1 += duplicate.1;
+                    true
+                });
                 if row.len() > self.max_weights {
-                    row.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    row.sort_unstable_by(|left, right| {
+                        right.1.total_cmp(&left.1).then(left.0.cmp(&right.0))
+                    });
                     row.truncate(self.max_weights);
                 }
-                let total: f64 = row.iter().map(|&(_, weight)| f64::from(weight)).sum();
+                let total: f64 = row.iter().map(|&(_, weight)| weight).sum();
+                zero_rows += usize::from(!joints.is_empty() && total == 0.0);
                 reduced.joints.try_reserve(row.len())?;
                 reduced.weights.try_reserve(row.len())?;
                 for &(joint, weight) in &row {
                     reduced.joints.push(joint);
-                    reduced.weights.push((f64::from(weight) / total) as f32);
+                    reduced.weights.push((weight / total) as f32);
                 }
                 reduced.offsets.push(
                     u32::try_from(reduced.joints.len())
@@ -78,6 +96,12 @@ impl PostProcessPass for LimitBoneWeights {
                 );
             }
             primitive.influences = Some(reduced);
+            if zero_rows != 0 {
+                context.warn(
+                    self.name(),
+                    format!("dropped {zero_rows} non-empty influence rows with zero total weight"),
+                );
+            }
         }
         Ok(())
     }

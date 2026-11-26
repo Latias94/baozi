@@ -1,10 +1,11 @@
 use std::ops::Range;
 
 use baozi_core::{
-    AttributeDomain, CustomAttributeData, InfluenceRows, MorphDelta, MorphTargetDeltas, Positions,
-    Primitive, TexcoordValues, TopologyKind,
+    AttributeDomain, InfluenceRows, MorphDelta, MorphTargetDeltas, Positions, Primitive,
+    TopologyKind,
 };
 
+use super::attribute_remap::{gather, invalid_row, rebuild_attributes};
 use super::topology::{face_width, list_topology, validate_topology};
 use crate::{PassContext, PostProcessError};
 
@@ -50,7 +51,7 @@ impl<'a> Rows<'a> {
         Self::Contiguous(range.start, range.end)
     }
 
-    fn len(self) -> usize {
+    pub(super) fn len(self) -> usize {
         match self {
             Self::Contiguous(start, end) => end - start,
             Self::Mapped(rows) => rows.len(),
@@ -91,21 +92,20 @@ impl<'a> VertexMap<'a> {
             (Self::Separate { corners, .. }, AttributeDomain::Corner) => *corners,
             (Self::Separate { .. }, AttributeDomain::Face) => faces,
         };
-        let map_channel = |domain| match self {
-            Self::Unified(_) => AttributeDomain::Vertex,
-            Self::Separate { .. } => domain,
-        };
         let vertices = rows(AttributeDomain::Vertex);
         let mut result = Primitive {
             topology: source.topology,
             material: source.material,
             indices,
-            polygon_face_sizes: gather_optional(&source.polygon_face_sizes, faces)?,
+            polygon_face_sizes: source
+                .polygon_face_sizes
+                .as_ref()
+                .map(|values| gather(values, faces))
+                .transpose()?,
             positions: match &source.positions {
                 Positions::F32(values) => Positions::F32(gather(values, vertices)?),
                 Positions::F64(values) => Positions::F64(gather(values, vertices)?),
             },
-            smoothing_groups: gather_optional(&source.smoothing_groups, faces)?,
             influences: source
                 .influences
                 .as_ref()
@@ -113,77 +113,8 @@ impl<'a> VertexMap<'a> {
                 .transpose()?,
             bounds: source.bounds,
             metadata: source.metadata.clone(),
-            ..Primitive::default()
+            ..rebuild_attributes(source, rows, faces, matches!(self, Self::Unified(_)))?
         };
-        for (input, output) in [
-            (&source.normals, &mut result.normals),
-            (&source.bitangents, &mut result.bitangents),
-        ] {
-            if let Some(input) = input {
-                *output = Some(baozi_core::TypedAttribute {
-                    domain: map_channel(input.domain),
-                    values: gather(&input.values, rows(input.domain))?,
-                });
-            }
-        }
-        if let Some(input) = &source.tangents {
-            result.tangents = Some(baozi_core::TangentAttribute {
-                domain: map_channel(input.domain),
-                basis: input.basis,
-                values: gather(&input.values, rows(input.domain))?,
-            });
-        }
-        result.texcoords.try_reserve_exact(source.texcoords.len())?;
-        for input in &source.texcoords {
-            result.texcoords.push(baozi_core::TexcoordChannel {
-                name: input.name.clone(),
-                domain: map_channel(input.domain),
-                values: match &input.values {
-                    TexcoordValues::Vec2(values) => {
-                        TexcoordValues::Vec2(gather(values, rows(input.domain))?)
-                    }
-                    TexcoordValues::Vec3(values) => {
-                        TexcoordValues::Vec3(gather(values, rows(input.domain))?)
-                    }
-                },
-            });
-        }
-        result.colors.try_reserve_exact(source.colors.len())?;
-        for input in &source.colors {
-            result.colors.push(baozi_core::ColorChannel {
-                name: input.name.clone(),
-                domain: map_channel(input.domain),
-                color_space: input.color_space,
-                values: gather(&input.values, rows(input.domain))?,
-            });
-        }
-        result
-            .custom_attributes
-            .try_reserve_exact(source.custom_attributes.len())?;
-        for input in &source.custom_attributes {
-            let source_rows = rows(input.domain);
-            let lanes = input.lanes;
-            let data = match &input.data {
-                CustomAttributeData::F32(values) => {
-                    CustomAttributeData::F32(gather_lanes(values, source_rows, lanes)?)
-                }
-                CustomAttributeData::F64(values) => {
-                    CustomAttributeData::F64(gather_lanes(values, source_rows, lanes)?)
-                }
-                CustomAttributeData::I32(values) => {
-                    CustomAttributeData::I32(gather_lanes(values, source_rows, lanes)?)
-                }
-                CustomAttributeData::U32(values) => {
-                    CustomAttributeData::U32(gather_lanes(values, source_rows, lanes)?)
-                }
-            };
-            result.custom_attributes.push(baozi_core::CustomAttribute {
-                name: input.name.clone(),
-                domain: map_channel(input.domain),
-                data,
-                lanes,
-            });
-        }
         result
             .morph_deltas
             .try_reserve_exact(source.morph_deltas.len())?;
@@ -202,42 +133,6 @@ impl<'a> VertexMap<'a> {
         }
         Ok(result)
     }
-}
-
-fn gather<T: Copy>(values: &[T], rows: Rows<'_>) -> Result<Vec<T>, PostProcessError> {
-    let mut output = reserved(rows.len())?;
-    for row in rows.iter() {
-        output.push(*values.get(row).ok_or_else(invalid_row)?);
-    }
-    Ok(output)
-}
-
-fn gather_optional<T: Copy>(
-    values: &Option<Vec<T>>,
-    rows: Rows<'_>,
-) -> Result<Option<Vec<T>>, PostProcessError> {
-    values
-        .as_ref()
-        .map(|values| gather(values, rows))
-        .transpose()
-}
-
-fn gather_lanes<T: Copy>(
-    values: &[T],
-    rows: Rows<'_>,
-    lanes: usize,
-) -> Result<Vec<T>, PostProcessError> {
-    let count = rows.len().checked_mul(lanes).ok_or_else(invalid_row)?;
-    let mut output = reserved(count)?;
-    for row in rows.iter() {
-        let start = row.checked_mul(lanes).ok_or_else(invalid_row)?;
-        let values = values
-            .get(start..)
-            .and_then(|tail| tail.get(..lanes))
-            .ok_or_else(invalid_row)?;
-        output.extend_from_slice(values);
-    }
-    Ok(output)
 }
 
 fn remap_influences(
@@ -299,10 +194,6 @@ fn remap_morph(delta: &MorphDelta, vertices: Rows<'_>) -> Result<MorphDelta, Pos
 
 pub(super) fn index32(index: usize) -> Result<u32, PostProcessError> {
     u32::try_from(index).map_err(|_| PostProcessError::invalid("remapped vertex index exceeds u32"))
-}
-
-fn invalid_row() -> PostProcessError {
-    PostProcessError::invalid("attribute remap references an invalid source row")
 }
 
 /// Reusable old-to-new vertex lookup. Truncating releases only slots touched by this chunk.

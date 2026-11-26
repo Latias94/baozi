@@ -28,11 +28,14 @@ impl PostProcessPass for GenerateBounds {
                 primitive.bounds = None;
                 continue;
             }
-            let mut min = positions.get_f64(0);
-            let mut max = min;
-            for vertex in 1..positions.len() {
+            let mut min = [f64::INFINITY; 3];
+            let mut max = [f64::NEG_INFINITY; 3];
+            for vertex in 0..positions.len() {
                 checkpoint(Some(context), vertex)?;
                 let position = positions.get_f64(vertex);
+                if !position.into_iter().all(f64::is_finite) {
+                    return Err(PostProcessError::invalid("non-finite position in bounds"));
+                }
                 for lane in 0..3 {
                     min[lane] = min[lane].min(position[lane]);
                     max[lane] = max[lane].max(position[lane]);

@@ -2,9 +2,9 @@ use baozi_core::{Scene, SceneSpace};
 
 use crate::{
     ConvertSpace, FixInfacingNormals, FlipUVs, GenerateBounds, GenerateNormals, GenerateTangents,
-    LimitBoneWeights, OptimizeVertexCache, PassContext, PostProcessDiagnostic, PostProcessError,
-    PreTransformVertices, RemoveDegenerates, SanitizeInvalidData, SplitLargeMeshes, Triangulate,
-    UnifyAndJoinVertices,
+    LimitBoneWeights, NormalMode, OptimizeVertexCache, PassContext, PostProcessDiagnostic,
+    PostProcessError, PreTransformVertices, RemoveDegenerates, SanitizeInvalidData,
+    SplitLargeMeshes, Triangulate, UnifyAndJoinVertices,
 };
 
 /// A reusable, thread-safe pass over a scene. Passes may leave partial edits on failure.
@@ -30,8 +30,20 @@ bitflags::bitflags! {
         const SPLIT_LARGE_MESHES = 1 << 10;
         const OPTIMIZE_VERTEX_CACHE = 1 << 11;
         const GENERATE_BOUNDS = 1 << 12;
+        /// Reflects V unless the requested space conversion already did so.
         const FLIP_UVS = 1 << 13;
     }
+}
+
+macro_rules! engine_presets {
+    ($($method:ident => $target:ident),+ $(,)?) => {
+        $(
+            #[doc = concat!("Adds coordinate conversion to [`SceneSpace::", stringify!($target), "`].")]
+            pub fn $method(self) -> Self {
+                self.with_target_space(SceneSpace::$target)
+            }
+        )+
+    };
 }
 
 /// Executes flagged passes in dependency order, then runs explicitly appended passes in order.
@@ -39,6 +51,9 @@ bitflags::bitflags! {
 pub struct Pipeline {
     flags: PostProcessFlags,
     target_space: Option<SceneSpace>,
+    normals: GenerateNormals,
+    bone_weights: LimitBoneWeights,
+    split_meshes: SplitLargeMeshes,
     passes: Vec<Box<dyn PostProcessPass>>,
 }
 
@@ -56,6 +71,39 @@ impl Pipeline {
 
     pub fn with(mut self, pass: impl PostProcessPass + 'static) -> Self {
         self.passes.push(Box::new(pass));
+        self
+    }
+
+    engine_presets!(
+        for_wgpu => WGPU,
+        for_vulkan => VULKAN,
+        for_opengl => OPENGL,
+        for_directx => DIRECTX,
+        for_unity => UNITY,
+        for_unreal => UNREAL,
+        for_blender => BLENDER,
+    );
+
+    /// Enables smooth normal generation at the given crease angle, in radians.
+    pub fn with_normal_angle(mut self, radians: f32) -> Self {
+        self.normals.mode = NormalMode::Smooth {
+            max_angle_radians: radians,
+        };
+        self.flags.insert(PostProcessFlags::GENERATE_NORMALS);
+        self
+    }
+
+    /// Enables the bone-weight pass with the given maximum number of influences per vertex.
+    pub fn with_max_bone_weights(mut self, max: usize) -> Self {
+        self.bone_weights.max_weights = max;
+        self.flags.insert(PostProcessFlags::LIMIT_BONE_WEIGHTS);
+        self
+    }
+
+    /// Enables mesh splitting with the given maximum vertex count per primitive.
+    pub fn with_max_mesh_vertices(mut self, max: usize) -> Self {
+        self.split_meshes.max_vertices = max;
+        self.flags.insert(PostProcessFlags::SPLIT_LARGE_MESHES);
         self
     }
 
@@ -119,10 +167,14 @@ impl Pipeline {
         if triangulate_before_conversion {
             apply(&Triangulate, scene, context)?;
         }
+        let input_uv_origin = scene.space.uv_origin;
         if let Some(pass) = conversion {
             apply(&pass, scene, context)?;
         }
-        if self.flags.contains(Flags::FLIP_UVS) {
+        let uv_already_flipped = input_uv_origin
+            .zip(scene.space.uv_origin)
+            .is_some_and(|(before, after)| before != after);
+        if self.flags.contains(Flags::FLIP_UVS) && !uv_already_flipped {
             apply(&FlipUVs, scene, context)?;
         }
         if self.flags.contains(Flags::PRE_TRANSFORM_VERTICES) {
@@ -136,11 +188,11 @@ impl Pipeline {
             (Flags::REMOVE_DEGENERATES, &RemoveDegenerates),
             (Flags::SANITIZE_INVALID_DATA, &SanitizeInvalidData),
             (Flags::FIX_INFACING_NORMALS, &FixInfacingNormals),
-            (Flags::GENERATE_NORMALS, &GenerateNormals::default()),
+            (Flags::GENERATE_NORMALS, &self.normals),
             (Flags::GENERATE_TANGENTS, &GenerateTangents::default()),
             (Flags::UNIFY_AND_JOIN_VERTICES, &UnifyAndJoinVertices),
-            (Flags::LIMIT_BONE_WEIGHTS, &LimitBoneWeights::default()),
-            (Flags::SPLIT_LARGE_MESHES, &SplitLargeMeshes::default()),
+            (Flags::LIMIT_BONE_WEIGHTS, &self.bone_weights),
+            (Flags::SPLIT_LARGE_MESHES, &self.split_meshes),
             (Flags::OPTIMIZE_VERTEX_CACHE, &OptimizeVertexCache),
             (Flags::GENERATE_BOUNDS, &GenerateBounds),
         ];

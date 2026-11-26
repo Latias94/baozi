@@ -10,10 +10,8 @@ use baozi_core::{
 };
 
 use super::{
-    topology::{checked_vertex, checkpoint, lower_strips_with_context},
-    vertex_map::{
-        Rows, VertexMap, VertexSource, face_sizes, index32, is_strip, reserved, sparse_row,
-    },
+    topology::{checked_vertex, checkpoint, lower_strips_with_context, validate_topology},
+    vertex_map::{Rows, VertexMap, VertexSource, face_sizes, filled, index32, is_strip, reserved},
 };
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
@@ -45,30 +43,53 @@ impl PostProcessPass for UnifyAndJoinVertices {
 }
 
 fn join(primitive: &mut Primitive, context: &PassContext<'_>) -> Result<(), PostProcessError> {
-    let layout = KeyLayout::new(primitive)?;
-    if layout
-        .columns
+    if primitive
+        .smoothing_groups
+        .as_ref()
+        .is_some_and(|groups| groups.len() != primitive.face_count())
+    {
+        return Err(PostProcessError::invalid(
+            "smoothing group count does not match face count",
+        ));
+    }
+    let columns = KeyLayout::columns_for(primitive)?;
+    if columns
         .iter()
         .all(|column| column.domain == AttributeDomain::Vertex)
     {
-        // An indexed vertex layout needs just one lookup per source vertex, including unused rows.
+        validate_topology(primitive, Some(context))?;
         let count = primitive.positions.len();
+        let referenced = if primitive.indices.is_some() {
+            let mut referenced = filled(count, false)?;
+            for corner in 0..primitive.corner_count() {
+                checkpoint(Some(context), corner)?;
+                referenced[checked_vertex(primitive, corner)?] = true;
+            }
+            Some(referenced)
+        } else {
+            None
+        };
+        let layout = KeyLayout::new(primitive, columns, context)?;
         let mut keys = HashMap::new();
         let mut vertices = Vec::new();
-        let mut old_to_new = reserved(count)?;
-        for vertex in 0..count {
+        let mut old_to_new = filled(count, 0)?;
+        let mut removed_unused = false;
+        for (vertex, mapped) in old_to_new.iter_mut().enumerate() {
             checkpoint(Some(context), vertex)?;
+            if referenced.as_ref().is_some_and(|used| !used[vertex]) {
+                removed_unused = true;
+                continue;
+            }
             let source = VertexSource {
                 vertex,
                 corner: 0,
                 face: 0,
             };
-            let index = intern(&mut keys, &layout, source)?;
-            if index as usize == vertices.len() {
+            *mapped = intern(&mut keys, &layout, source)?;
+            if *mapped as usize == vertices.len() {
                 vertices.try_reserve(1)?;
                 vertices.push(vertex);
             }
-            old_to_new.push(index);
         }
         drop(keys);
         if vertices.len() == count {
@@ -80,13 +101,13 @@ fn join(primitive: &mut Primitive, context: &PassContext<'_>) -> Result<(), Post
                 let mut remapped = reserved(indices.len())?;
                 for (corner, &index) in indices.iter().enumerate() {
                     checkpoint(Some(context), corner)?;
-                    remapped.push(*old_to_new.get(index as usize).ok_or_else(invalid_layout)?);
+                    remapped.push(old_to_new[index as usize]);
                 }
                 remapped
             } else {
                 old_to_new
             };
-            *primitive = VertexMap::Separate {
+            let mut result = VertexMap::Separate {
                 vertices: &vertices,
                 corners: Rows::range(0..primitive.corner_count()),
             }
@@ -95,23 +116,28 @@ fn join(primitive: &mut Primitive, context: &PassContext<'_>) -> Result<(), Post
                 Rows::range(0..primitive.face_count()),
                 Some(indices),
             )?;
+            if removed_unused {
+                result.bounds = None;
+            }
+            *primitive = result;
         }
         return Ok(());
     }
     let mut lowered;
-    let (source, layout) = if is_strip(primitive.topology) {
+    let (source, columns) = if is_strip(primitive.topology) {
         lowered = primitive.clone();
         lower_strips_with_context(&mut lowered, Some(context))?;
-        let layout = KeyLayout::new(&lowered)?;
-        (&lowered, layout)
+        (&lowered, KeyLayout::columns_for(&lowered)?)
     } else {
-        (&*primitive, layout)
+        (&*primitive, columns)
     };
+    let faces = face_sizes(source, context)?;
+    let layout = KeyLayout::new(source, columns, context)?;
     let mut keys = HashMap::new();
     let mut vertices = Vec::new();
     let mut indices = reserved(source.corner_count())?;
     let mut corner = 0usize;
-    for (face, width) in face_sizes(source, context)?.enumerate() {
+    for (face, width) in faces.enumerate() {
         for _ in 0..width {
             checkpoint(Some(context), corner)?;
             let vertex = checked_vertex(source, corner)?;
@@ -243,11 +269,11 @@ impl<'a> Column<'a> {
 struct KeyLayout<'a> {
     columns: Vec<Column<'a>>,
     skin: Option<&'a InfluenceRows>,
-    morphs: Vec<&'a MorphDelta>,
+    morphs: MorphRows<'a>,
 }
 
 impl<'a> KeyLayout<'a> {
-    fn new(primitive: &'a Primitive) -> Result<Self, PostProcessError> {
+    fn columns_for(primitive: &'a Primitive) -> Result<Vec<Column<'a>>, PostProcessError> {
         let vertex = AttributeDomain::Vertex;
         let mut columns = vec![match &primitive.positions {
             Positions::F32(values) => Column::f32(vertex, values),
@@ -304,7 +330,14 @@ impl<'a> KeyLayout<'a> {
                 return Err(invalid_layout());
             }
         }
+        Ok(columns)
+    }
 
+    fn new(
+        primitive: &'a Primitive,
+        columns: Vec<Column<'a>>,
+        context: &PassContext<'_>,
+    ) -> Result<Self, PostProcessError> {
         let count = primitive.positions.len();
         let skin = primitive.influences.as_ref();
         if skin.is_some_and(|rows| {
@@ -316,32 +349,98 @@ impl<'a> KeyLayout<'a> {
         }) {
             return Err(invalid_layout());
         }
-        let mut morphs = Vec::new();
-        for target in &primitive.morph_deltas {
-            for delta in [&target.positions, &target.normals, &target.tangents]
-                .into_iter()
-                .flatten()
-            {
-                let valid = match delta {
-                    MorphDelta::Dense(values) => values.len() == count,
-                    MorphDelta::Sparse { indices, values } => {
-                        indices.len() == values.len()
-                            && indices.windows(2).all(|pair| pair[0] < pair[1])
-                            && indices.last().is_none_or(|&last| (last as usize) < count)
-                    }
-                };
-                if !valid {
-                    return Err(invalid_layout());
-                }
-                morphs.try_reserve(1)?;
-                morphs.push(delta);
-            }
-        }
         Ok(Self {
             columns,
             skin,
-            morphs,
+            morphs: MorphRows::new(primitive, context)?,
         })
+    }
+}
+
+type MorphKeyRow = (usize, [u32; 3]);
+
+struct MorphRows<'a> {
+    dense: Vec<(usize, &'a [[f32; 3]])>,
+    offsets: Vec<usize>,
+    sparse: Vec<MorphKeyRow>,
+}
+
+impl<'a> MorphRows<'a> {
+    fn new(primitive: &'a Primitive, context: &PassContext<'_>) -> Result<Self, PostProcessError> {
+        let count = primitive.positions.len();
+        let mut dense = Vec::new();
+        let mut ends = Vec::new();
+        let mut sparse_streams = Vec::new();
+        let streams = primitive.morph_deltas.iter().flat_map(|target| {
+            [
+                target.positions.as_ref(),
+                target.normals.as_ref(),
+                target.tangents.as_ref(),
+            ]
+        });
+        for (stream, delta) in streams.enumerate() {
+            checkpoint(Some(context), stream)?;
+            match delta {
+                None => {}
+                Some(MorphDelta::Dense(values)) if values.len() == count => {
+                    dense.try_reserve(1)?;
+                    dense.push((stream, values.as_slice()));
+                }
+                Some(MorphDelta::Sparse { indices, values }) if indices.len() == values.len() => {
+                    if indices.is_empty() {
+                        continue;
+                    }
+                    if ends.is_empty() {
+                        ends = filled(count.checked_add(1).ok_or_else(invalid_layout)?, 0usize)?;
+                    }
+                    let mut previous = None;
+                    for (row, &vertex) in indices.iter().enumerate() {
+                        checkpoint(Some(context), row)?;
+                        let vertex = vertex as usize;
+                        if vertex >= count || previous.is_some_and(|last| last >= vertex) {
+                            return Err(invalid_layout());
+                        }
+                        ends[vertex] += 1;
+                        previous = Some(vertex);
+                    }
+                    sparse_streams.try_reserve(1)?;
+                    sparse_streams.push((stream, indices, values));
+                }
+                _ => return Err(invalid_layout()),
+            }
+        }
+        let mut total = 0usize;
+        for (vertex, end) in ends.iter_mut().enumerate() {
+            checkpoint(Some(context), vertex)?;
+            total = total.checked_add(*end).ok_or_else(invalid_layout)?;
+            *end = total;
+        }
+        let mut sparse = filled(total, (0, [0; 3]))?;
+        for (stream, indices, values) in sparse_streams.into_iter().rev() {
+            for (row, (&vertex, value)) in indices.iter().zip(values).enumerate() {
+                checkpoint(Some(context), row)?;
+                let end = &mut ends[vertex as usize];
+                *end -= 1;
+                sparse[*end] = (stream, value.map(key_f32));
+            }
+        }
+        Ok(Self {
+            dense,
+            offsets: ends,
+            sparse,
+        })
+    }
+
+    fn at_vertex(&self, vertex: usize) -> impl Iterator<Item = MorphKeyRow> + '_ {
+        let sparse = if self.offsets.is_empty() {
+            &[]
+        } else {
+            &self.sparse[self.offsets[vertex]..self.offsets[vertex + 1]]
+        };
+        self.dense
+            .iter()
+            .map(move |&(stream, values)| (stream, values[vertex].map(key_f32)))
+            .chain(sparse.iter().copied())
     }
 }
 
@@ -359,16 +458,8 @@ impl<'a> VertexKey<'a> {
             .map(|(joints, weights)| (joints, Scalars::F32(weights)))
     }
 
-    fn morph_rows(&self) -> impl Iterator<Item = Option<[u32; 3]>> + '_ {
-        self.layout.morphs.iter().map(|delta| {
-            let value = match delta {
-                MorphDelta::Dense(values) => Some(values[self.source.vertex]),
-                MorphDelta::Sparse { indices, values } => {
-                    sparse_row(indices, self.source.vertex).map(|row| values[row])
-                }
-            };
-            value.map(|value| value.map(key_f32))
-        })
+    fn morph_rows(&self) -> impl Iterator<Item = MorphKeyRow> + '_ {
+        self.layout.morphs.at_vertex(self.source.vertex)
     }
 }
 

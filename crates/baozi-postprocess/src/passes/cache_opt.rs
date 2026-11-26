@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use baozi_core::{Primitive, Scene, TopologyKind};
 
 use super::{
@@ -174,26 +176,32 @@ fn tipsify(
                 }
             }
         }
-        next = dead_ends[recent..]
-            .iter()
-            .copied()
-            .filter(|&index| live[index] != 0)
-            .max_by_key(|&index| {
-                let age = clock - stamp[index];
-                if age.saturating_add(live[index].saturating_mul(2)) <= CACHE_SIZE {
-                    age
-                } else {
-                    0
-                }
-            });
-        if next.is_none() {
-            next = std::iter::from_fn(|| dead_ends.pop())
-                .find(|&index| live[index] != 0)
-                .or_else(|| unvisited.find(|&index| live[index] != 0));
-        }
+        next = next_fan_vertex(&mut dead_ends, recent, &live, &stamp, clock, &mut unvisited);
     }
     debug_assert_eq!(order.len(), face_count);
     Ok(order)
+}
+
+fn next_fan_vertex(
+    dead_ends: &mut Vec<usize>,
+    recent: usize,
+    live: &[usize],
+    stamp: &[usize],
+    clock: usize,
+    unvisited: &mut Range<usize>,
+) -> Option<usize> {
+    dead_ends[recent..]
+        .iter()
+        .filter_map(|&index| {
+            let age = clock - stamp[index];
+            let degree = live[index];
+            (degree != 0 && age.saturating_add(degree.saturating_mul(2)) <= CACHE_SIZE)
+                .then_some((age, index))
+        })
+        .max_by_key(|&(age, _)| age)
+        .map(|(_, index)| index)
+        .or_else(|| std::iter::from_fn(|| dead_ends.pop()).find(|&index| live[index] != 0))
+        .or_else(|| unvisited.find(|&index| live[index] != 0))
 }
 
 fn cache_misses(
@@ -215,4 +223,28 @@ fn cache_misses(
         }
     }
     Ok(misses)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CACHE_SIZE, next_fan_vertex};
+
+    #[test]
+    fn ineligible_recent_vertices_are_consumed_by_dead_end_recovery() {
+        let clock = CACHE_SIZE + 3;
+        let live = [1, 1, 0, CACHE_SIZE];
+        let stamp = [0, clock - 3, clock - 2, clock - 1];
+        let mut dead_ends = vec![1, 3, 2];
+        let mut unvisited = 0..live.len();
+
+        let next = next_fan_vertex(&mut dead_ends, 1, &live, &stamp, clock, &mut unvisited);
+        assert_eq!(next, Some(3));
+        assert_eq!(dead_ends, [1]);
+
+        let recent = dead_ends.len();
+        let next = next_fan_vertex(&mut dead_ends, recent, &live, &stamp, clock, &mut unvisited);
+        assert_eq!(next, Some(1));
+        assert!(dead_ends.is_empty());
+        assert_eq!(unvisited, 0..live.len());
+    }
 }

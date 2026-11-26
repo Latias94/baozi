@@ -1,0 +1,272 @@
+use baozi_core::{
+    Aabb, AttributeDomain, MorphDelta, MorphTargetDeltas, MorphTargetInfo, Positions, Primitive,
+    TangentAttribute, TangentBasis, TopologyKind, TypedAttribute,
+};
+use baozi_postprocess::{
+    OptimizeVertexCache, PassContext, PostProcessErrorKind, PostProcessPass, UnifyAndJoinVertices,
+};
+
+use super::scene_with;
+
+#[test]
+fn vertex_only_unification_rejects_invalid_draw_layouts() {
+    let triangle = Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F32(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]),
+    );
+    for (case, input) in [
+        (
+            "triangle index count",
+            Primitive {
+                indices: Some(vec![0, 1]),
+                ..triangle.clone()
+            },
+        ),
+        (
+            "strip index count",
+            Primitive {
+                topology: TopologyKind::TriangleStrip,
+                indices: Some(vec![0, 1]),
+                ..triangle.clone()
+            },
+        ),
+        (
+            "polygon face sizes",
+            Primitive {
+                topology: TopologyKind::Polygons,
+                polygon_face_sizes: Some(vec![4]),
+                ..triangle.clone()
+            },
+        ),
+        (
+            "out-of-range index",
+            Primitive {
+                indices: Some(vec![0, 1, 3]),
+                ..triangle.clone()
+            },
+        ),
+        (
+            "missing smoothing group",
+            Primitive {
+                smoothing_groups: Some(vec![]),
+                ..triangle.clone()
+            },
+        ),
+        (
+            "extra smoothing group",
+            Primitive {
+                smoothing_groups: Some(vec![1, 2]),
+                ..triangle
+            },
+        ),
+    ] {
+        let mut scene = scene_with(input.clone());
+        let error = UnifyAndJoinVertices
+            .run(&mut scene, &mut PassContext::default())
+            .expect_err(case);
+        assert!(matches!(error.kind(), PostProcessErrorKind::Invalid(_)));
+        assert_eq!(scene.meshes[0].primitives[0], input, "{case}");
+    }
+}
+
+#[test]
+fn vertex_only_unification_compacts_unused_rows_without_lowering_strips() {
+    let mut scene = scene_with(Primitive {
+        indices: Some(vec![4, 5, 3, 1]),
+        smoothing_groups: Some(vec![7, 11]),
+        bounds: Some(Aabb::new([-30., 0., 0.].into(), [80., 1., 0.].into())),
+        ..Primitive::new(
+            TopologyKind::TriangleStrip,
+            Positions::F32(vec![
+                [80., 0., 0.],
+                [0., 0., 0.],
+                [-30., 0., 0.],
+                [1., 0., 0.],
+                [1., 1., 0.],
+                [0., 1., 0.],
+            ]),
+        )
+    });
+
+    UnifyAndJoinVertices
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+
+    let result = &scene.meshes[0].primitives[0];
+    assert_eq!(result.topology, TopologyKind::TriangleStrip);
+    assert_eq!(result.indices.as_deref(), Some(&[2, 3, 1, 0][..]));
+    assert_eq!(
+        result.positions.as_f32().unwrap(),
+        &[[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]]
+    );
+    assert_eq!(result.smoothing_groups.as_deref(), Some(&[7, 11][..]));
+    assert_eq!(result.bounds, None);
+    scene.validate().unwrap();
+}
+
+#[test]
+fn unification_welds_large_sparse_morphs_without_losing_authored_rows() {
+    const PAIRS: u32 = 32_768;
+    const SPARSE_TARGETS: u32 = 128;
+
+    let vertex_count = (2 * PAIRS) as usize;
+    let zero = [0.; 3];
+    let delta = [0., 0., 1.];
+    let double_delta = [0., 0., 2.];
+    let mut dense_values = vec![zero; vertex_count];
+    dense_values[11] = delta;
+    let mut morph_deltas = vec![
+        MorphTargetDeltas {
+            positions: Some(sparse_delta(
+                &[1, 2, 3, 4, 8, 9],
+                &[zero, delta, [-0., 0., 1.], delta, delta, double_delta],
+            )),
+            normals: Some(sparse_delta(&[6], &[delta])),
+            tangents: Some(sparse_delta(&[7], &[delta])),
+        },
+        MorphTargetDeltas {
+            positions: Some(sparse_delta(&[2, 3, 5], &[delta; 3])),
+            ..Default::default()
+        },
+        MorphTargetDeltas {
+            positions: Some(MorphDelta::Dense(dense_values)),
+            ..Default::default()
+        },
+    ];
+    let support = |target| {
+        let start = 8 + 64 * target;
+        (start..start + 64).step_by(4)
+    };
+    morph_deltas.extend((0..SPARSE_TARGETS).map(|target| {
+        MorphTargetDeltas {
+            positions: Some(MorphDelta::Sparse {
+                indices: support(target)
+                    .flat_map(|pair| [2 * pair, 2 * pair + 1])
+                    .collect(),
+                values: vec![delta; 32],
+            }),
+            ..Default::default()
+        }
+    }));
+
+    let target_count = morph_deltas.len();
+    let mut scene = scene_with(Primitive {
+        normals: Some(TypedAttribute {
+            domain: AttributeDomain::Vertex,
+            values: vec![[0., 0., 1.]; vertex_count],
+        }),
+        tangents: Some(TangentAttribute {
+            domain: AttributeDomain::Vertex,
+            values: vec![[1., 0., 0., 1.]; vertex_count],
+            basis: TangentBasis::SignInW,
+        }),
+        morph_deltas,
+        ..Primitive::new(
+            TopologyKind::Points,
+            Positions::F32(
+                (0..PAIRS)
+                    .flat_map(|pair| [[pair as f32, 0., 0.]; 2])
+                    .collect(),
+            ),
+        )
+    });
+    let mesh = &mut scene.meshes[0];
+    mesh.morph_targets
+        .resize(target_count, MorphTargetInfo::default());
+    mesh.default_morph_weights.resize(target_count, 0.);
+
+    UnifyAndJoinVertices
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+
+    let result = &scene.meshes[0].primitives[0];
+    assert_eq!(result.positions.len(), PAIRS as usize + 5);
+    let indices = result.indices.as_deref().unwrap();
+    assert_eq!(indices.len(), vertex_count);
+    assert_eq!(&indices[..12], &[0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    for (pair, indices) in (6..PAIRS).zip(indices[12..].as_chunks::<2>().0) {
+        assert_eq!(indices, &[pair + 5; 2]);
+        assert_eq!(
+            result.positions.get_f32((pair + 5) as usize),
+            [pair as f32, 0., 0.]
+        );
+    }
+    assert_eq!(
+        result.morph_deltas[0],
+        MorphTargetDeltas {
+            positions: Some(sparse_delta(
+                &[1, 2, 3, 7, 8],
+                &[zero, delta, delta, delta, double_delta]
+            )),
+            normals: Some(sparse_delta(&[5], &[delta])),
+            tangents: Some(sparse_delta(&[6], &[delta])),
+        }
+    );
+    assert_eq!(
+        result.morph_deltas[1].positions,
+        Some(sparse_delta(&[2, 4], &[delta; 2]))
+    );
+    let mut dense_values = vec![zero; PAIRS as usize + 5];
+    dense_values[10] = delta;
+    assert_eq!(
+        result.morph_deltas[2].positions,
+        Some(MorphDelta::Dense(dense_values))
+    );
+    for (target, morph) in (0..SPARSE_TARGETS).zip(&result.morph_deltas[3..]) {
+        let new_indices: Vec<_> = support(target).map(|pair| pair + 5).collect();
+        assert_eq!(
+            morph.positions,
+            Some(sparse_delta(&new_indices, &[delta; 16]))
+        );
+    }
+    scene.validate().unwrap();
+}
+
+fn sparse_delta(indices: &[u32], values: &[[f32; 3]]) -> MorphDelta {
+    MorphDelta::Sparse {
+        indices: indices.to_vec(),
+        values: values.to_vec(),
+    }
+}
+
+#[test]
+fn cache_optimizer_resumes_the_high_valence_fan_before_disconnected_faces() {
+    let hub = 162;
+    let mut triangles = vec![[0, hub, 1]];
+    for first in (2..hub).step_by(20) {
+        for vertex in (first..first + 18).step_by(3) {
+            triangles.push([vertex, vertex + 1, vertex + 2]);
+        }
+        triangles.push([hub, first + 18, first + 19]);
+    }
+    let positions: Vec<_> = (0..=hub)
+        .map(|vertex| [vertex as f32, (vertex * vertex) as f32, 0.])
+        .collect();
+    let mut scene = scene_with(Primitive {
+        indices: Some(triangles.iter().flatten().copied().collect()),
+        smoothing_groups: Some((0..triangles.len() as u32).collect()),
+        ..Primitive::new(TopologyKind::Triangles, Positions::F32(positions.clone()))
+    });
+
+    OptimizeVertexCache
+        .run(&mut scene, &mut PassContext::default())
+        .unwrap();
+
+    let result = &scene.meshes[0].primitives[0];
+    let faces = result.smoothing_groups.as_deref().unwrap();
+    assert_eq!(&faces[..9], &[0, 7, 14, 21, 28, 35, 42, 49, 56]);
+    let mut sorted_faces = faces.to_vec();
+    sorted_faces.sort_unstable();
+    assert!(sorted_faces.into_iter().eq(0..triangles.len() as u32));
+    for (face, &source) in faces.iter().enumerate() {
+        for (corner, &vertex) in triangles[source as usize].iter().enumerate() {
+            assert_eq!(
+                result
+                    .positions
+                    .get_f32(result.vertex_index(face * 3 + corner)),
+                positions[vertex as usize]
+            );
+        }
+    }
+    scene.validate().unwrap();
+}

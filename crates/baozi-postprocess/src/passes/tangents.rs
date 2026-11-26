@@ -54,7 +54,11 @@ impl PostProcessPass for GenerateTangents {
                 continue;
             };
             ctx.check_cancelled()?;
-            if geometry.faces.iter().any(|face| face.sign != 0.0) {
+            if geometry
+                .faces
+                .iter()
+                .any(|face| face.orientation.sign().is_some())
+            {
                 mikktspace::generate_tangents(&mut geometry)
                     .map_err(|error| PostProcessError::invalid(format!("MikkTSpace: {error}")))?;
             }
@@ -66,17 +70,18 @@ impl PostProcessPass for GenerateTangents {
                 .enumerate()
             {
                 checkpoint(Some(ctx), face_index)?;
+                let expected_sign = face.orientation.sign();
                 for (corner, tangent) in face.corners.iter().zip(tangents) {
                     let normal = corner.normal.map(f64::from);
                     let [x, y, z, sign] = *tangent;
                     let direction = [x, y, z].map(f64::from);
                     if !((sign == 1.0 || sign == -1.0)
-                        && sign == face.sign
+                        && expected_sign.is_none_or(|expected| sign == expected)
                         && (dot(direction, direction) - 1.0).abs() <= 1e-4
                         && dot(direction, normal).abs() <= 1e-4)
                     {
                         let [x, y, z] = fallback_tangent(normal);
-                        *tangent = [x, y, z, if face.sign < 0.0 { -1.0 } else { 1.0 }];
+                        *tangent = [x, y, z, expected_sign.unwrap_or(1.0)];
                         fallbacks += 1;
                     }
                 }
@@ -87,6 +92,9 @@ impl PostProcessPass for GenerateTangents {
                 values: geometry.tangents,
                 basis: TangentBasis::MikkTSpace,
             });
+            if self.overwrite {
+                primitive.bitangents = None;
+            }
             if fallbacks > 0 || zero_normals > 0 {
                 ctx.warn(self.name(), format!("used {fallbacks} fallback tangents and substituted {zero_normals} zero-length normals during MikkTSpace generation"));
             }
@@ -104,8 +112,23 @@ struct Corner {
 
 struct Face {
     corners: [Corner; 3],
-    // Zero marks faces that need fallback tangents at every corner.
-    sign: f32,
+    orientation: FaceOrientation,
+}
+
+#[derive(Clone, Copy)]
+enum FaceOrientation {
+    Excluded,
+    DegenerateUv,
+    Signed(f32),
+}
+
+impl FaceOrientation {
+    fn sign(self) -> Option<f32> {
+        match self {
+            Self::Signed(sign) => Some(sign),
+            Self::Excluded | Self::DegenerateUv => None,
+        }
+    }
 }
 
 struct MikkGeometry {
@@ -179,20 +202,21 @@ impl MikkGeometry {
             let [a, b, c] = corners.map(|corner| corner.position.map(f64::from));
             let [[u0, v0], [u1, v1], [u2, v2]] = corners.map(|corner| corner.uv);
             let determinant = (u1 - u0) * (v2 - v0) - (u2 - u0) * (v1 - v0);
-            let sign = if area.is_some()
-                && cross(sub(b, a), sub(c, a)) != [0.0; 3]
-                && determinant.is_finite()
-                && determinant.abs() > f32::MIN_POSITIVE
+            let orientation = if area.is_none()
+                || !determinant.is_finite()
+                || cross(sub(b, a), sub(c, a)) == [0.0; 3]
             {
-                if invert_cross {
-                    -determinant.signum()
-                } else {
-                    determinant.signum()
-                }
+                FaceOrientation::Excluded
+            } else if determinant.abs() <= f32::MIN_POSITIVE {
+                FaceOrientation::DegenerateUv
             } else {
-                0.0
+                let sign = determinant.signum();
+                FaceOrientation::Signed(if invert_cross { -sign } else { sign })
             };
-            faces.push(Face { corners, sign });
+            faces.push(Face {
+                corners,
+                orientation,
+            });
         }
         let mut tangents = Vec::new();
         tangents.try_reserve_exact(primitive.corner_count())?;
@@ -223,7 +247,10 @@ impl Geometry for MikkGeometry {
     }
 
     fn num_vertices_of_face(&self, face: usize) -> usize {
-        if self.faces[face].sign == 0.0 { 0 } else { 3 }
+        match self.faces[face].orientation {
+            FaceOrientation::Excluded => 0,
+            FaceOrientation::DegenerateUv | FaceOrientation::Signed(_) => 3,
+        }
     }
 
     fn position(&self, face: usize, vertex: usize) -> [f32; 3] {

@@ -1,10 +1,12 @@
 use baozi_core::{Primitive, Scene, TopologyKind};
 use earcut::Earcut;
 
+use super::float_scale::{binary_exponent, binary_parts, power_of_two};
 use super::topology::{
-    binary_parts, checked_vertex, checkpoint, collinear, finite_position,
-    lower_strips_with_context, output_corner_count, replace_faces, validate_topology,
+    checked_vertex, checkpoint, collinear, finite_position, lower_strips_with_context,
+    output_corner_count, replace_faces, validate_topology,
 };
+use super::vertex_map::Rows;
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
 /// Converts polygon faces, triangle strips, and triangle fans into triangle lists.
@@ -89,7 +91,7 @@ pub(crate) fn triangulate_primitive(
         TopologyKind::Triangles,
         None,
         &corners,
-        &faces,
+        Rows::Mapped(&faces),
         Some(ctx),
     )?;
     if skipped != 0 {
@@ -121,10 +123,24 @@ fn triangulate_face(
     let projected = |i: usize| project(points[i], axis);
     let turn = |a, b, c| orient(projected(a), projected(b), projected(c));
     let sign = signed_area.signum();
-    if points.len() == 4 && (0..4).all(|i| turn(i, (i + 1) % 4, (i + 2) % 4) * sign > 0.0) {
-        triangles.try_reserve(6)?;
-        triangles.extend([0, 1, 2, 0, 2, 3]);
-        return Ok(());
+    if points.len() == 4 {
+        let turns =
+            [0, 1, 2, 3].map(|corner| turn((corner + 3) % 4, corner, (corner + 1) % 4) * sign);
+        let start = match turns.iter().filter(|&&area| area > 0.0).count() {
+            4 => Some(0),
+            3 => turns.iter().position(|&area| area < 0.0).filter(|&reflex| {
+                let second = turn(reflex, (reflex + 2) % 4, (reflex + 3) % 4) * sign;
+                let covered = turns[(reflex + 1) % 4] + second;
+                second > 0.0 && covers_ring(covered, signed_area, area_terms, 4)
+            }),
+            _ => None,
+        };
+        if let Some(start) = start {
+            let [first, next, opposite, previous] = [0, 1, 2, 3].map(|offset| (start + offset) % 4);
+            triangles.try_reserve(6)?;
+            triangles.extend([first, next, opposite, first, opposite, previous]);
+            return Ok(());
+        }
     }
 
     triangles.try_reserve(output_corner_count(points.len(), 3)?)?;
@@ -151,13 +167,17 @@ fn triangulate_face(
         covered_area += area.abs();
     }
     // Reject partial triangulations when projected triangle coverage disagrees with the ring.
-    let rounding = (area_terms + covered_area) * (points.len() as f64 * 8.0 * f64::EPSILON);
-    if (covered_area - signed_area.abs()).abs() > rounding {
-        triangles.clear();
-    } else {
+    if covers_ring(covered_area, signed_area, area_terms, points.len()) {
         triangles.truncate(written);
+    } else {
+        triangles.clear();
     }
     Ok(())
+}
+
+fn covers_ring(covered: f64, signed_area: f64, area_terms: f64, corners: usize) -> bool {
+    let rounding = (area_terms + covered) * (corners as f64 * 8.0 * f64::EPSILON);
+    (covered - signed_area.abs()).abs() <= rounding
 }
 
 fn newell_projection(
@@ -178,15 +198,9 @@ fn newell_projection(
     let exponents = extent.map(|value| match value {
         0.0 => 0,
         f64::INFINITY => 1023,
-        _ => binary_parts(value).1,
+        _ => binary_exponent(value),
     });
-    let scales = exponents.map(|exponent| {
-        if exponent < -1022 {
-            f64::from_bits(1_u64 << (exponent + 1074))
-        } else {
-            f64::from_bits(((exponent + 1023) as u64) << 52)
-        }
-    });
+    let scales = exponents.map(power_of_two);
     let normalize = |point: [f64; 3]| {
         std::array::from_fn(|axis| {
             (point[axis] * prescale[axis] - origin[axis] * prescale[axis]) / scales[axis]

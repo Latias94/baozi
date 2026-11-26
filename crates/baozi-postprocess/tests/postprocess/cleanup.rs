@@ -1,0 +1,505 @@
+use baozi_core::*;
+use baozi_postprocess::*;
+
+use super::scene_with;
+
+fn scene_with_morph(primitive: Primitive) -> Scene {
+    let mut scene = scene_with(primitive);
+    scene.meshes[0]
+        .morph_targets
+        .push(MorphTargetInfo::default());
+    scene.meshes[0].default_morph_weights.push(0.);
+    scene
+}
+
+#[test]
+fn sanitize_zeroes_only_non_finite_morph_direction_rows() {
+    let mut primitive = Primitive::new(TopologyKind::Points, Positions::F32(vec![[0.; 3]; 4]));
+    primitive.normals = Some(TypedAttribute {
+        domain: AttributeDomain::Vertex,
+        values: vec![[0., 0., 1.]; 4],
+    });
+    primitive.tangents = Some(TangentAttribute {
+        domain: AttributeDomain::Vertex,
+        values: vec![[1., 0., 0., 1.]; 4],
+        basis: TangentBasis::SignInW,
+    });
+    primitive.morph_deltas.push(MorphTargetDeltas {
+        normals: Some(MorphDelta::Dense(vec![
+            [0.25, 0., 0.],
+            [0.25, f32::NAN, 0.],
+            [0.; 3],
+            [0., 0.5, 0.],
+        ])),
+        tangents: Some(MorphDelta::Sparse {
+            indices: vec![0, 2, 3],
+            values: vec![[0., 1., 0.], [0., 1., f32::INFINITY], [-0.5, 0., 0.]],
+        }),
+        ..Default::default()
+    });
+    let mut scene = scene_with_morph(primitive);
+
+    let warnings = Pipeline::new()
+        .with(SanitizeInvalidData)
+        .run(&mut scene)
+        .unwrap();
+
+    let target = &scene.meshes[0].primitives[0].morph_deltas[0];
+    assert_eq!(
+        target.normals,
+        Some(MorphDelta::Dense(vec![
+            [0.25, 0., 0.],
+            [0.; 3],
+            [0.; 3],
+            [0., 0.5, 0.],
+        ]))
+    );
+    assert_eq!(
+        target.tangents,
+        Some(MorphDelta::Sparse {
+            indices: vec![0, 2, 3],
+            values: vec![[0., 1., 0.], [0.; 3], [-0.5, 0., 0.]],
+        })
+    );
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].pass, "sanitize_invalid_data");
+}
+
+#[test]
+fn sanitize_clears_invalid_bounds_and_preserves_valid_bounds() {
+    let valid = Aabb::new(Vec3::new(-1., 0., 0.), Vec3::new(1., 0., 0.));
+    let bounds = [
+        valid,
+        Aabb::new(Vec3::new(f32::NAN, 0., 0.), valid.max),
+        Aabb::new(valid.min, Vec3::new(1., f32::INFINITY, 0.)),
+        Aabb::new(Vec3::new(2., 0., 0.), valid.max),
+        valid,
+    ];
+    let mut scene = scene_with(Primitive::new(TopologyKind::Points, Positions::default()));
+    scene.meshes[0].primitives = bounds
+        .into_iter()
+        .enumerate()
+        .map(|(index, bounds)| Primitive {
+            bounds: Some(bounds),
+            ..Primitive::new(
+                TopologyKind::Points,
+                Positions::F32(if index == 4 { vec![] } else { vec![[0.; 3]] }),
+            )
+        })
+        .collect();
+
+    let warnings = Pipeline::new()
+        .with(SanitizeInvalidData)
+        .run(&mut scene)
+        .unwrap();
+
+    let primitives = &scene.meshes[0].primitives;
+    assert_eq!(primitives[0].bounds, Some(valid));
+    assert!(primitives[1..].iter().all(|value| value.bounds.is_none()));
+    assert_eq!(warnings.len(), 4);
+    for (index, warning) in warnings.iter().enumerate() {
+        assert_eq!(warning.pass, "sanitize_invalid_data");
+        assert!(
+            warning
+                .message
+                .contains(&format!("primitive {}", index + 1))
+        );
+        assert!(warning.message.contains("bounds"));
+    }
+}
+
+#[test]
+fn sanitize_rejects_non_finite_morph_positions_and_invalid_sparse_indices() {
+    let cases = [
+        (
+            MorphDelta::Dense(vec![[0.; 3], [0., 0., f32::INFINITY]]),
+            "non-finite morph positions",
+        ),
+        (
+            MorphDelta::Sparse {
+                indices: vec![1, 0],
+                values: vec![[0.; 3]; 2],
+            },
+            "invalid sparse morph vertex indices",
+        ),
+    ];
+    for (positions, message) in cases {
+        let mut primitive = Primitive::new(TopologyKind::Points, Positions::F32(vec![[0.; 3]; 2]));
+        primitive.morph_deltas.push(MorphTargetDeltas {
+            positions: Some(positions),
+            ..Default::default()
+        });
+        let mut scene = scene_with_morph(primitive);
+        let error = Pipeline::new()
+            .with(SanitizeInvalidData)
+            .run(&mut scene)
+            .unwrap_err();
+        assert!(matches!(error.kind(), PostProcessErrorKind::Invalid(text) if text == message));
+    }
+}
+
+#[test]
+fn remove_degenerates_keeps_corner_face_and_vertex_data_aligned() {
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F32(vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [2., 0., 0.],
+            [1., 1., 0.],
+        ]),
+    );
+    primitive.indices = Some(vec![0, 1, 2, 0, 0, 1, 0, 1, 3, 1, 4, 2]);
+    primitive.smoothing_groups = Some(vec![3, 5, 7, 9]);
+    let texcoords: Vec<_> = (0..12).map(|index| [index as f32, 0.25]).collect();
+    primitive.texcoords.push(TexcoordChannel {
+        name: None,
+        domain: AttributeDomain::Corner,
+        values: TexcoordValues::Vec2(texcoords.clone()),
+    });
+    let morph = MorphTargetDeltas {
+        positions: Some(MorphDelta::Sparse {
+            indices: vec![3, 4],
+            values: vec![[0., 0., 1.], [0., 1., 0.]],
+        }),
+        ..Default::default()
+    };
+    primitive.morph_deltas.push(morph.clone());
+    let positions = primitive.positions.clone();
+    let mut scene = scene_with_morph(primitive);
+
+    let warnings = Pipeline::new()
+        .with(RemoveDegenerates)
+        .run(&mut scene)
+        .unwrap();
+
+    let result = &scene.meshes[0].primitives[0];
+    assert_eq!(result.indices.as_deref().unwrap(), &[0, 1, 2, 1, 4, 2]);
+    assert_eq!(result.smoothing_groups.as_deref().unwrap(), &[3, 9]);
+    assert_eq!(result.texcoords[0].domain, AttributeDomain::Corner);
+    assert_eq!(
+        result.texcoords[0].values,
+        TexcoordValues::Vec2([&texcoords[..3], &texcoords[9..]].concat())
+    );
+    assert_eq!(result.positions, positions);
+    assert_eq!(result.morph_deltas, [morph]);
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].pass, "remove_degenerates");
+    assert!(warnings[0].message.contains("removed 2 degenerate faces"));
+}
+
+const OUTWARD_TETRAHEDRON: [[u32; 3]; 4] = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+const INWARD_TETRAHEDRON: [[u32; 3]; 4] = [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]];
+const TETRAHEDRON_NORMALS: [[f32; 3]; 4] =
+    [[0., 0., -1.], [0., -1., 0.], [-1., 0., 0.], [1., 1., 1.]];
+
+fn tetrahedron_positions(offset: f32) -> [[f32; 3]; 4] {
+    [
+        [offset, 0., 0.],
+        [offset + 1., 0., 0.],
+        [offset, 1., 0.],
+        [offset, 0., 1.],
+    ]
+}
+
+#[test]
+fn infacing_repair_flips_only_the_inward_closed_shell() {
+    let [base, side_y, side_x, diagonal] = OUTWARD_TETRAHEDRON;
+    let inconsistent = [INWARD_TETRAHEDRON[0], side_y, side_x, diagonal];
+    let non_manifold = [base, side_y, side_x, diagonal, base];
+    let shells: [&[[u32; 3]]; 5] = [
+        &INWARD_TETRAHEDRON,
+        &OUTWARD_TETRAHEDRON,
+        &INWARD_TETRAHEDRON[..3],
+        &inconsistent,
+        &non_manifold,
+    ];
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F32(
+            [0., 3., 6., 9., 12.]
+                .into_iter()
+                .flat_map(tetrahedron_positions)
+                .collect(),
+        ),
+    );
+    let indices: Vec<_> = (0..)
+        .zip(shells)
+        .flat_map(|(shell, faces)| faces.iter().flatten().map(move |index| index + shell * 4))
+        .collect();
+    let groups: Vec<_> = (1..).take(indices.len() / 3).collect();
+    let texcoords: Vec<_> = (0..indices.len())
+        .map(|index| [index as f32, 0.25])
+        .collect();
+    let normals: Vec<_> = TETRAHEDRON_NORMALS
+        .map(|normal| normal.map(|value| -value))
+        .into_iter()
+        .chain(TETRAHEDRON_NORMALS.into_iter().cycle())
+        .take(groups.len())
+        .collect();
+    primitive.indices = Some(indices.clone());
+    primitive.smoothing_groups = Some(groups.clone());
+    primitive.normals = Some(TypedAttribute {
+        domain: AttributeDomain::Face,
+        values: normals.clone(),
+    });
+    primitive.tangents = Some(TangentAttribute {
+        domain: AttributeDomain::Corner,
+        values: vec![[1., 0., 0., 1.]; indices.len()],
+        basis: TangentBasis::MikkTSpace,
+    });
+    primitive.texcoords.push(TexcoordChannel {
+        name: None,
+        domain: AttributeDomain::Corner,
+        values: TexcoordValues::Vec2(texcoords.clone()),
+    });
+    let mut scene = scene_with(primitive);
+
+    Pipeline::new()
+        .with(FixInfacingNormals)
+        .run(&mut scene)
+        .unwrap();
+
+    let repaired = &scene.meshes[0].primitives[0];
+    let repaired_indices = repaired.indices.as_deref().unwrap();
+    assert_eq!(&repaired_indices[..12], OUTWARD_TETRAHEDRON.as_flattened());
+    assert_eq!(&repaired_indices[12..], &indices[12..]);
+    assert_eq!(repaired.smoothing_groups, Some(groups));
+    let repaired_normals = repaired.normals.as_ref().unwrap();
+    assert_eq!(repaired_normals.domain, AttributeDomain::Face);
+    assert_eq!(&repaired_normals.values[..4], &TETRAHEDRON_NORMALS);
+    assert_eq!(&repaired_normals.values[4..], &normals[4..]);
+    let repaired_tangents = repaired.tangents.as_ref().unwrap();
+    assert_eq!(repaired_tangents.domain, AttributeDomain::Corner);
+    assert_eq!(repaired_tangents.values[..12], [[1., 0., 0., -1.]; 12]);
+    assert!(
+        repaired_tangents.values[12..]
+            .iter()
+            .all(|&value| value == [1., 0., 0., 1.])
+    );
+    let TexcoordValues::Vec2(repaired_uvs) = &repaired.texcoords[0].values else {
+        panic!("expected two-component texture coordinates");
+    };
+    assert_eq!(
+        &repaired_uvs[..12],
+        &[
+            texcoords[0],
+            texcoords[2],
+            texcoords[1],
+            texcoords[3],
+            texcoords[5],
+            texcoords[4],
+            texcoords[6],
+            texcoords[8],
+            texcoords[7],
+            texcoords[9],
+            texcoords[11],
+            texcoords[10],
+        ]
+    );
+    assert_eq!(&repaired_uvs[12..], &texcoords[12..]);
+}
+
+#[test]
+fn infacing_repair_preserves_attributes_at_a_vertex_shared_with_an_open_shell() {
+    let mut positions = tetrahedron_positions(0.).to_vec();
+    positions.extend([[-1., 0., 0.], [0., -1., 0.]]);
+    let mut primitive = Primitive::new(TopologyKind::Triangles, Positions::F32(positions));
+    let mut indices = INWARD_TETRAHEDRON.as_flattened().to_vec();
+    indices.extend([0, 4, 5]);
+    primitive.indices = Some(indices);
+    primitive.normals = Some(TypedAttribute {
+        domain: AttributeDomain::Vertex,
+        values: vec![
+            [1., 1., 1.],
+            [-1., 0., 0.],
+            [0., -1., 0.],
+            [0., 0., -1.],
+            [0., 0., 1.],
+            [0., 0., 1.],
+        ],
+    });
+    primitive.tangents = Some(TangentAttribute {
+        domain: AttributeDomain::Vertex,
+        values: vec![[1., -1., 0., -1.]; 6],
+        basis: TangentBasis::SignInW,
+    });
+    primitive.custom_attributes.push(CustomAttribute {
+        name: "vertex_data".into(),
+        domain: AttributeDomain::Vertex,
+        lanes: 2,
+        data: CustomAttributeData::U32(vec![11, 22, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+    });
+    primitive.morph_deltas.push(MorphTargetDeltas {
+        positions: Some(MorphDelta::Sparse {
+            indices: vec![0],
+            values: vec![[0., 0.5, 0.]],
+        }),
+        normals: Some(MorphDelta::Sparse {
+            indices: vec![0, 2, 4],
+            values: vec![[0.25, 0., 0.], [0., 0.5, 0.], [0., 0., 0.75]],
+        }),
+        tangents: Some(MorphDelta::Dense(vec![[0., 0., 0.25]; 6])),
+    });
+    let mut scene = scene_with_morph(primitive);
+    let repair = Pipeline::new().with(FixInfacingNormals);
+
+    repair.run(&mut scene).unwrap();
+
+    let primitive = &scene.meshes[0].primitives[0];
+    let indices = primitive.indices.as_deref().unwrap();
+    let split = indices[0];
+    let split_vertex = split as usize;
+    assert_ne!(split, 0);
+    let closed: Vec<_> = OUTWARD_TETRAHEDRON
+        .as_flattened()
+        .iter()
+        .map(|&index| if index == 0 { split } else { index })
+        .collect();
+    assert_eq!(&indices[..12], closed);
+    assert_eq!(&indices[12..], &[0, 4, 5]);
+    assert_eq!(primitive.positions.len(), 7);
+    assert_eq!(primitive.positions.get_f32(split_vertex), [0.; 3]);
+    let normals = primitive.normals.as_ref().unwrap();
+    assert_eq!(normals.domain, AttributeDomain::Vertex);
+    assert_eq!(normals.values[0], [1., 1., 1.]);
+    assert_eq!(normals.values[split_vertex], [-1., -1., -1.]);
+    let tangents = primitive.tangents.as_ref().unwrap();
+    assert_eq!(tangents.domain, AttributeDomain::Vertex);
+    assert_eq!(tangents.values[0], [1., -1., 0., -1.]);
+    assert_eq!(tangents.values[split_vertex], [1., -1., 0., 1.]);
+    assert_eq!(
+        primitive.custom_attributes[0].data,
+        CustomAttributeData::U32(vec![11, 22, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 22])
+    );
+    let target = &primitive.morph_deltas[0];
+    assert_eq!(
+        target.positions,
+        Some(MorphDelta::Sparse {
+            indices: vec![0, split],
+            values: vec![[0., 0.5, 0.]; 2],
+        })
+    );
+    assert_eq!(
+        target.normals,
+        Some(MorphDelta::Sparse {
+            indices: vec![0, 2, 4, split],
+            values: vec![
+                [0.25, 0., 0.],
+                [0., -0.5, 0.],
+                [0., 0., 0.75],
+                [-0.25, 0., 0.],
+            ],
+        })
+    );
+    assert_eq!(
+        target.tangents,
+        Some(MorphDelta::Dense(vec![[0., 0., 0.25]; 7]))
+    );
+    let repaired = primitive.clone();
+    repair.run(&mut scene).unwrap();
+    assert_eq!(scene.meshes[0].primitives[0], repaired);
+}
+
+#[test]
+fn infacing_repair_uses_local_volume_for_distant_closed_shells() {
+    let positions = [-1.0e15, 1.0e15]
+        .into_iter()
+        .flat_map(|offset| {
+            tetrahedron_positions(0.).map(|point| {
+                let [x, y, z] = point.map(f64::from);
+                [x + offset, y, z]
+            })
+        })
+        .collect();
+    let outward_at_positive_x = OUTWARD_TETRAHEDRON.map(|face| face.map(|index| index + 4));
+    let mut primitive = Primitive::new(TopologyKind::Triangles, Positions::F64(positions));
+    primitive.indices = Some(
+        INWARD_TETRAHEDRON
+            .into_iter()
+            .chain(outward_at_positive_x)
+            .flatten()
+            .collect(),
+    );
+    let mut scene = scene_with(primitive);
+
+    Pipeline::new()
+        .with(FixInfacingNormals)
+        .run(&mut scene)
+        .unwrap();
+
+    let indices = scene.meshes[0].primitives[0].indices.as_deref().unwrap();
+    assert_eq!(&indices[..12], OUTWARD_TETRAHEDRON.as_flattened());
+    assert_eq!(&indices[12..], outward_at_positive_x.as_flattened());
+}
+
+#[test]
+fn infacing_repair_orients_an_unindexed_inverted_cube_in_gltf_and_directx_space() {
+    let vertices = [
+        [-1., -1., -1.],
+        [1., -1., -1.],
+        [1., 1., -1.],
+        [-1., 1., -1.],
+        [-1., -1., 1.],
+        [1., -1., 1.],
+        [1., 1., 1.],
+        [-1., 1., 1.],
+    ];
+    let inward = [
+        [0, 1, 2],
+        [0, 2, 3],
+        [4, 6, 5],
+        [4, 7, 6],
+        [0, 5, 1],
+        [0, 4, 5],
+        [1, 6, 2],
+        [1, 5, 6],
+        [2, 7, 3],
+        [2, 6, 7],
+        [3, 4, 0],
+        [3, 7, 4],
+    ];
+    let positions: Vec<_> = inward
+        .into_iter()
+        .flatten()
+        .map(|index| vertices[index])
+        .collect();
+    for (space, normal_sign) in [(SceneSpace::GLTF, -1.), (SceneSpace::DIRECTX, 1.)] {
+        let mut primitive =
+            Primitive::new(TopologyKind::Triangles, Positions::F32(positions.clone()));
+        primitive.normals = Some(TypedAttribute {
+            domain: AttributeDomain::Vertex,
+            values: positions
+                .iter()
+                .map(|point| point.map(|value| value * normal_sign))
+                .collect(),
+        });
+        primitive.tangents = Some(TangentAttribute {
+            domain: AttributeDomain::Vertex,
+            values: vec![[1., 0., 0., 0.25]; positions.len()],
+            basis: TangentBasis::Unknown,
+        });
+        let mut scene = scene_with(primitive);
+        scene.space = space;
+
+        Pipeline::new()
+            .with(FixInfacingNormals)
+            .run(&mut scene)
+            .unwrap();
+
+        let repaired = &scene.meshes[0].primitives[0];
+        for start in (0..repaired.corner_count()).step_by(3) {
+            let point =
+                |corner| Vec3::from(repaired.positions.get_f32(repaired.vertex_index(corner)));
+            let [first, second, third] = [point(start), point(start + 1), point(start + 2)];
+            let area = (second - first).cross(third - first);
+            assert!(area.dot(first) > 0., "{space:?}, face {}", start / 3);
+        }
+        assert_eq!(repaired.normals.as_ref().unwrap().values, positions);
+        assert_eq!(
+            repaired.tangents.as_ref().unwrap().values,
+            vec![[1., 0., 0., 0.25]; positions.len()]
+        );
+    }
+}

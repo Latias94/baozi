@@ -1,13 +1,14 @@
 use baozi_core::{
     Aabb, AnimationTarget, AnimationValues, AuthoredTransform, Axis, CameraProjection, EulerOrder,
     FrontFaceWinding, Handedness, LightKind, LocalAxes, Mat4, Material, MorphDelta, Positions,
-    Primitive, Scene, SceneSpace, TexcoordValues, TextureRole, TopologyKind, UvOrigin,
+    Primitive, Scene, SceneSpace, TangentBasis, TexcoordValues, TextureRole, TopologyKind,
+    UvOrigin,
 };
 
 use super::topology::{
     CHECK_INTERVAL, checkpoint, fixed_face_corners, replace_faces, validate_topology,
 };
-use super::vertex_map::reserved;
+use super::vertex_map::{Rows, reserved};
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
 /// Converts the scene to a new coordinate, unit, and rendering convention.
@@ -119,7 +120,7 @@ pub struct FlipUVs;
 
 impl PostProcessPass for FlipUVs {
     fn name(&self) -> &'static str {
-        "FlipUVs"
+        "flip_uvs"
     }
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
@@ -436,9 +437,10 @@ impl SpaceMap {
             }
         }
         if let Some(tangents) = &mut p.tangents {
+            let reverse_sign = self.basis.reflected && tangents.basis != TangentBasis::Unknown;
             for [x, y, z, w] in &mut tangents.values {
                 [*x, *y, *z] = self.basis.direction([*x, *y, *z]);
-                if self.basis.reflected {
+                if reverse_sign {
                     *w = -*w;
                 }
             }
@@ -638,7 +640,9 @@ fn flip_primitive_uvs(p: &mut Primitive) {
             TexcoordValues::Vec3(values) => flip(values),
         }
     }
-    if let Some(tangents) = &mut p.tangents {
+    if let Some(tangents) = &mut p.tangents
+        && tangents.basis != TangentBasis::Unknown
+    {
         for tangent in &mut tangents.values {
             tangent[3] = -tangent[3];
         }
@@ -712,8 +716,7 @@ pub(super) fn reverse_winding(
         return Ok(());
     }
     let face_count = p.face_count();
-    let mut faces = reserved(face_count)?;
-    faces.extend(0..face_count);
+    let faces = Rows::range(0..face_count);
     if let Some(sizes) = &p.polygon_face_sizes {
         let mut corners = reserved(count)?;
         let mut start = 0;
@@ -731,7 +734,7 @@ pub(super) fn reverse_winding(
             TopologyKind::Polygons,
             Some(output_sizes),
             &corners,
-            &faces,
+            faces,
             ctx,
         )
     } else {
@@ -744,6 +747,6 @@ pub(super) fn reverse_winding(
             let [a, b, c] = fixed_face_corners(p.topology, face, count);
             corners.extend([a, c, b]);
         }
-        replace_faces(p, TopologyKind::Triangles, None, &corners, &faces, ctx)
+        replace_faces(p, TopologyKind::Triangles, None, &corners, faces, ctx)
     }
 }

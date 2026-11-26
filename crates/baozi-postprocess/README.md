@@ -6,11 +6,11 @@ pipelines return warnings and validate the final scene.
 
 ```rust
 use baozi_core::Scene;
-use baozi_postprocess::{ConvertSpace, Pipeline};
+use baozi_postprocess::Pipeline;
 
 let mut scene = Scene::default();
 let warnings = Pipeline::realtime_quality()
-    .with(ConvertSpace::wgpu())
+    .for_wgpu()
     .run(&mut scene)?;
 # Ok::<(), baozi_postprocess::PostProcessError>(())
 ```

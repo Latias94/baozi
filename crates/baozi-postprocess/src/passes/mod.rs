@@ -1,7 +1,9 @@
+mod attribute_remap;
 mod bone_weights;
 mod bounds;
 mod cache_opt;
 mod fix_normals;
+mod float_scale;
 mod join_vertices;
 mod normals;
 mod pretransform;

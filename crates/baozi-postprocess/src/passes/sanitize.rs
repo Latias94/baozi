@@ -11,6 +11,7 @@ use super::topology::{
     CHECK_INTERVAL, checked_vertex, checkpoint, collinear, face_width, finite_position,
     fixed_face_corners, list_topology, output_corner_count, replace_faces, validate_topology,
 };
+use super::vertex_map::Rows;
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
 /// Removes faces with repeated vertex indices or zero geometric length or area.
@@ -58,7 +59,19 @@ impl PostProcessPass for SanitizeInvalidData {
             for (primitive, p) in data.primitives.iter_mut().enumerate() {
                 validate_geometry(p, ctx)?;
                 if sanitize_attributes(p, ctx)? {
-                    ctx.warn(self.name(), format!("mesh {mesh}, primitive {primitive}: cleaned invalid geometry attributes"));
+                    ctx.warn(
+                        self.name(),
+                        format!("mesh {mesh}, primitive {primitive}: cleaned invalid geometry attributes"),
+                    );
+                }
+                if p.bounds
+                    .is_some_and(|bounds| p.positions.is_empty() || !bounds.is_valid())
+                {
+                    p.bounds = None;
+                    ctx.warn(
+                        self.name(),
+                        format!("mesh {mesh}, primitive {primitive}: cleared invalid bounds"),
+                    );
                 }
             }
         }
@@ -140,7 +153,14 @@ fn remove_degenerate_faces(
             sizes.push(width as u32);
         }
     }
-    replace_faces(p, topology, sizes, &corners, &faces, Some(ctx))?;
+    replace_faces(
+        p,
+        topology,
+        sizes,
+        &corners,
+        Rows::Mapped(&faces),
+        Some(ctx),
+    )?;
     Ok(removed)
 }
 
@@ -260,20 +280,19 @@ fn sanitize_attributes(p: &mut Primitive, ctx: &PassContext<'_>) -> Result<bool,
             }
         }
     }
-    for channel in &mut p.texcoords {
-        let values = match &mut channel.values {
+    let texcoords = p
+        .texcoords
+        .iter_mut()
+        .map(|channel| match &mut channel.values {
             TexcoordValues::Vec2(values) => values.as_flattened_mut(),
             TexcoordValues::Vec3(values) => values.as_flattened_mut(),
-        };
-        changed |= replace_invalid(values, 0.0, |v| !f32::is_finite(v), ctx)?;
-    }
-    for channel in &mut p.colors {
-        changed |= replace_invalid(
-            channel.values.as_flattened_mut(),
-            0.0,
-            |v| !f32::is_finite(v),
-            ctx,
-        )?;
+        });
+    let colors = p
+        .colors
+        .iter_mut()
+        .map(|channel| channel.values.as_flattened_mut());
+    for values in texcoords.chain(colors) {
+        changed |= replace_invalid(values, 0.0, |value| !value.is_finite(), ctx)?;
     }
     for (i, attribute) in p.custom_attributes.iter_mut().enumerate() {
         checkpoint(Some(ctx), i)?;
@@ -325,12 +344,15 @@ fn sanitize_morphs(p: &mut Primitive, ctx: &PassContext<'_>) -> Result<bool, Pos
                 }
                 _ => return Err(PostProcessError::invalid("invalid morph attribute length")),
             };
-            if any_invalid(values, |v| !v.iter().all(|v| v.is_finite()), ctx)? {
-                if is_position {
-                    return Err(PostProcessError::invalid("non-finite morph positions"));
+            if is_position {
+                for chunk in values.chunks(CHECK_INTERVAL) {
+                    ctx.check_cancelled()?;
+                    if chunk.iter().copied().any(non_finite_row) {
+                        return Err(PostProcessError::invalid("non-finite morph positions"));
+                    }
                 }
-                *stream = None;
-                changed = true;
+            } else {
+                changed |= replace_invalid(values, [0.0; 3], non_finite_row, ctx)?;
             }
         }
     }
@@ -338,21 +360,11 @@ fn sanitize_morphs(p: &mut Primitive, ctx: &PassContext<'_>) -> Result<bool, Pos
 }
 
 fn invalid_direction(direction: [f32; 3]) -> bool {
-    direction == [0.0; 3] || !direction.into_iter().all(f32::is_finite)
+    direction == [0.0; 3] || non_finite_row(direction)
 }
 
-fn any_invalid<T>(
-    values: &[T],
-    invalid: impl Fn(&T) -> bool,
-    ctx: &PassContext<'_>,
-) -> Result<bool, PostProcessError> {
-    for chunk in values.chunks(CHECK_INTERVAL) {
-        ctx.check_cancelled()?;
-        if chunk.iter().any(&invalid) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+fn non_finite_row(row: [f32; 3]) -> bool {
+    !row.into_iter().all(f32::is_finite)
 }
 
 fn replace_invalid<T: Copy>(
