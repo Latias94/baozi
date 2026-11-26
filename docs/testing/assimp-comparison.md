@@ -207,7 +207,7 @@ Report individual case/capability results instead of an aggregate winner or assu
 
 ## v2 Reset Results
 
-On an Apple M4 Pro running macOS 27.2.1, Baozi `bcef2088` and Assimp 6.0.6 completed
+On an Apple M4 Pro running macOS 27.2.1, Baozi `42830ef5` and Assimp 6.0.6 completed
 110 case/stage/IO combinations with 2,200 retained pairs. All 5,060 observations, including
 warm-ups, passed the case checks. The ordinary campaign used warm caches and a fresh process
 per observation. A separate `/usr/bin/time -l` campaign collected five pairs per memory-mode
@@ -216,30 +216,35 @@ manifests were supplied to the collector.
 
 | Memory-mode workload | Metric | Baozi | Assimp |
 | --- | --- | ---: | ---: |
-| STL, 1 triangle, Import | Median | 10.98 µs | 16.63 µs |
-| OBJ, 1 triangle, Prepare | Median | 8.33 µs | 6.15 µs |
-| OBJ, 16,384 repeated faces, Import | Median | 0.957 ms | 2.794 ms |
-| OBJ, 16,384 repeated faces, Prepare | Median | 2.282 ms | 0.569 ms |
-| OBJ, 16,384 repeated faces, Pipeline | Median peak RSS | 9.94 MiB | 25.64 MiB |
-| OBJ, 128 × 128 grid, Pipeline | Median | 6.83 ms | 9.57 ms |
-| OBJ, 128 × 128 grid, Pipeline | Median peak RSS | 15.11 MiB | 36.30 MiB |
-| GLB, 32 shared instances, Pipeline | Median peak RSS | 2.94 MiB | 2.88 MiB |
+| STL, 1 triangle, Import | Median | 7.96 µs | 13.63 µs |
+| OBJ, 1 triangle, Prepare | Median | 4.58 µs | 4.31 µs |
+| OBJ, 16,384 repeated faces, Import | Median | 0.834 ms | 2.339 ms |
+| OBJ, 16,384 repeated faces, Prepare | Median | 0.312 ms | 0.529 ms |
+| OBJ, 16,384 repeated faces, Pipeline | Median | 1.347 ms | 3.343 ms |
+| OBJ, 16,384 repeated faces, Pipeline | Median peak RSS | 6.88 MiB | 25.63 MiB |
+| OBJ, 128 × 128 grid, Pipeline | Median | 6.21 ms | 8.36 ms |
+| OBJ, 128 × 128 grid, Pipeline | Median peak RSS | 15.11 MiB | 36.31 MiB |
+| GLB, 32 primitives and 64 placements, Pipeline | Median peak RSS | 2.92 MiB | 2.89 MiB |
 
-Four Xcode 27.2 Processor Trace recordings used byte-identical copies of the ordinary
+The OBJ1 Prepare difference of 0.27 µs is smaller than either engine's IQR. The earlier
+`bcef2088` campaign measured 2.282 ms for Baozi on the repeated-face Prepare case. The final
+worker skips smoothing's corner sort when all nondegenerate faces already share one direction.
+
+Four Xcode 27.2 Processor Trace recordings used byte-identical copies of the final campaign's
 workers and inputs. Each worker exited successfully and passed the same case checks. The
-disassembled clock call sites bound each measured interval within 0.21 µs of the worker clock,
+disassembled clock call sites bound each measured interval within 0.17 µs of the worker clock,
 with no trace gaps in those intervals. Counts below include distinct 16 KiB VM Page Cache Hit
 pages wholly inside the main executable's `__TEXT,__text`, using its verified Mach-O UUID and
 trace load address.
 
 | Memory-mode workload | Pre-reset Baozi | v2 Baozi | Assimp 6.0.6 |
 | --- | ---: | ---: | ---: |
-| `stl-repeated-1` Import | 45 | 7 | 3 |
-| `obj-repeated-1` Prepare | 24 | 8 | 2 |
+| `stl-repeated-1` Import | 45 | 5 | 3 |
+| `obj-repeated-1` Prepare | 24 | 5 | 2 |
 
 The pre-reset column comes from earlier single captures of Baozi `1beb6119` and its superseded
 public calls. The v2 captures show fewer first-touch code pages on both paths, with Assimp still
 faulting fewer. These counts describe one trace per worker and workload. The ordinary timing
 campaign above supplies the latency results. Raw timing and RSS reports are under
-`target/assimp-v2-timing/` and `target/assimp-v2-memory/`. The trace directory is recorded in
-`target/baozi-v2-trace-location.txt`.
+`target/assimp-v2-final-timing/` and `target/assimp-v2-final-memory/`. The trace directory is
+recorded in `target/baozi-v2-final-trace-location.txt`.
