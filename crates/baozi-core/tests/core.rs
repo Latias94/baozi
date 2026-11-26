@@ -1,5 +1,10 @@
 use baozi_core::*;
 
+#[path = "core/scene.rs"]
+mod scene;
+#[path = "core/validation.rs"]
+mod validation;
+
 fn triangle() -> Primitive {
     Primitive::new(
         TopologyKind::Triangles,
@@ -32,6 +37,101 @@ fn math_uses_column_major_transforms_and_preserves_array_components() {
             .inverse()
             .is_none()
     );
+
+    let rotated = Mat4::from_trs(
+        [5.0, 7.0, 11.0].into(),
+        Quat::from_xyzw(0.0, 0.0, 2.0, 2.0),
+        [2.0, 3.0, 4.0].into(),
+    );
+    assert_eq!(
+        rotated.transform_point3([1.0, 1.0, 1.0].into()),
+        [2.0, 9.0, 15.0].into()
+    );
+}
+
+#[test]
+fn quaternion_operations_cover_non_unit_and_extreme_magnitudes() {
+    let rotation = Quat::from_xyzw(1.0, -2.0, 3.0, 4.0);
+    assert_eq!(rotation.length_squared(), 30.0);
+    assert_eq!(rotation.length(), 30.0_f32.sqrt());
+    assert_eq!(rotation.dot(Quat::from_xyzw(2.0, 3.0, 5.0, 7.0)), 39.0);
+    assert_eq!(rotation.conjugate(), [-1.0, 2.0, -3.0, 4.0].into());
+    assert!((rotation.normalize().unwrap().length() - 1.0).abs() < 1e-6);
+    let product = rotation * rotation.inverse().unwrap();
+    assert!(product.dot(Quat::IDENTITY) > 1.0 - 1e-6);
+    assert!(product.to_array()[..3].iter().all(|part| part.abs() < 1e-6));
+
+    let tiny = Quat::from_xyzw(f32::from_bits(1), 0.0, 0.0, 0.0);
+    let huge = Quat::from_xyzw(f32::MAX, -f32::MAX, 0.0, 0.0);
+    assert_eq!(tiny.normalize(), Some([1.0, 0.0, 0.0, 0.0].into()));
+    assert!(tiny.inverse().is_none());
+    assert_eq!(
+        huge.normalize(),
+        Some(
+            [
+                std::f32::consts::FRAC_1_SQRT_2,
+                -std::f32::consts::FRAC_1_SQRT_2,
+                0.0,
+                0.0
+            ]
+            .into()
+        )
+    );
+    for invalid in [
+        Quat::from([0.0; 4]),
+        Quat::from_xyzw(0.0, 0.0, 0.0, f32::NAN),
+        Quat::from_xyzw(f32::INFINITY, 0.0, 0.0, 1.0),
+    ] {
+        assert!(invalid.normalize().is_none());
+        assert!(invalid.inverse().is_none());
+        assert_eq!(invalid.normalize_or_identity(), Quat::IDENTITY);
+    }
+}
+
+#[test]
+fn quaternion_slerp_takes_the_short_arc_and_stays_normalized() {
+    let turn = Quat::from_xyzw(0.0, 0.0, 3.0, 0.0);
+    let halfway = Quat::IDENTITY.slerp(turn, 0.5);
+    let angle = std::f32::consts::FRAC_1_SQRT_2;
+    assert_eq!(halfway, [0.0, 0.0, angle, angle].into());
+    assert_eq!(halfway.slerp(-halfway, 0.5), halfway);
+    let almost_identity = Quat::from_xyzw(0.0, 0.0, -0.0002, -1.0);
+    let nearby = Quat::IDENTITY.slerp(almost_identity, 0.5);
+    assert!((nearby.z - 0.0001).abs() < 1e-7);
+    assert!((nearby.length() - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn aabb_operations_enclose_finite_points_and_round_outward() {
+    let first = Vec3::new(4.0, 5.0, 6.0);
+    let second = Vec3::new(-2.0, 1.0, -3.0);
+    let bounds = Aabb::new([-2.0, 1.0, -3.0].into(), first);
+    assert_eq!(Aabb::from_points([first, second]), Some(bounds));
+    assert_eq!(Aabb::new(first, first).extend_point(second), bounds);
+    assert_eq!(
+        Aabb::new(first, first).union(Aabb::new(second, second)),
+        bounds
+    );
+    assert_eq!(bounds.center(), [1.0, 3.0, 1.5].into());
+    assert_eq!(bounds.extents(), [6.0, 4.0, 9.0].into());
+    assert!(bounds.is_valid());
+    assert!(!Aabb::new(first, second).is_valid());
+    assert!(Aabb::from_points([]).is_none());
+    assert!(Aabb::from_points([first, [f32::NAN, 0.0, 0.0].into()]).is_none());
+    assert_eq!(
+        Aabb::new([f32::MAX; 3].into(), [f32::MAX; 3].into()).center(),
+        [f32::MAX; 3].into()
+    );
+
+    let between = (1.0 + f64::from(1.0_f32.next_up())) / 2.0;
+    let wide = f64::from(f32::MAX);
+    let bounds = Aabb::try_from_f64_extrema([-wide, between, 0.0], [wide, between, 0.0]).unwrap();
+    assert_eq!(bounds.min, [-f32::MAX, 1.0, 0.0].into());
+    assert_eq!(bounds.max, [f32::MAX, 1.0_f32.next_up(), 0.0].into());
+    assert!(Aabb::try_from_f64_extrema([-wide.next_up(); 3], [wide; 3]).is_none());
+    assert!(Aabb::try_from_f64_extrema([0.0; 3], [wide.next_up(); 3]).is_none());
+    assert!(Aabb::try_from_f64_extrema([between; 3], [1.0; 3]).is_none());
+    assert!(Aabb::try_from_f64_extrema([0.0; 3], [f64::NAN; 3]).is_none());
 }
 
 #[test]
@@ -358,7 +458,13 @@ fn all_five_math_types_round_trip_through_each_enabled_integration() {
         ($value:expr, $math:ty, $mint:ty, $glam:ty) => {{
             let value: $math = $value;
             #[cfg(feature = "mint")]
-            assert_eq!(<$math>::from(<$mint>::from(value)), value);
+            {
+                fn into_mint<T: mint::IntoMint>(value: T) -> T::MintType {
+                    value.into()
+                }
+                let converted: $mint = into_mint(value);
+                assert_eq!(<$math>::from(converted), value);
+            }
             #[cfg(feature = "glam")]
             assert_eq!(<$math>::from(<$glam>::from(value)), value);
             #[cfg(feature = "bytemuck")]
@@ -403,4 +509,34 @@ fn all_five_math_types_round_trip_through_each_enabled_integration() {
         mint::ColumnMatrix4<f32>,
         glam::Mat4
     );
+}
+
+#[cfg(any(feature = "mint", feature = "glam"))]
+#[test]
+fn math_integrations_map_distinct_components_and_columns() {
+    let quaternion = Quat::from_xyzw(1.0, 2.0, 3.0, 4.0);
+    let matrix = Mat4::from_cols_array_2d([
+        [1.0, 2.0, 3.0, 4.0],
+        [5.0, 6.0, 7.0, 8.0],
+        [9.0, 10.0, 11.0, 12.0],
+        [13.0, 14.0, 15.0, 16.0],
+    ]);
+    #[cfg(feature = "mint")]
+    {
+        let quaternion = mint::Quaternion::from(quaternion);
+        let matrix = mint::ColumnMatrix4::from(matrix);
+        assert_eq!(quaternion.s, 4.0);
+        assert_eq!(quaternion.v.y, 2.0);
+        assert_eq!(matrix.x.y, 2.0);
+        assert_eq!(matrix.y.x, 5.0);
+    }
+    #[cfg(feature = "glam")]
+    {
+        let quaternion = glam::Quat::from(quaternion);
+        let matrix = glam::Mat4::from(matrix);
+        assert_eq!(quaternion.w, 4.0);
+        assert_eq!(quaternion.y, 2.0);
+        assert_eq!(matrix.x_axis.y, 2.0);
+        assert_eq!(matrix.y_axis.x, 5.0);
+    }
 }

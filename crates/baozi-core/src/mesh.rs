@@ -31,6 +31,18 @@ impl Default for Positions {
     }
 }
 
+impl From<Vec<[f32; 3]>> for Positions {
+    fn from(values: Vec<[f32; 3]>) -> Self {
+        Self::F32(values)
+    }
+}
+
+impl From<Vec<[f64; 3]>> for Positions {
+    fn from(values: Vec<[f64; 3]>) -> Self {
+        Self::F64(values)
+    }
+}
+
 impl Positions {
     pub fn len(&self) -> usize {
         match self {
@@ -82,6 +94,14 @@ impl Positions {
                 .iter()
                 .map(|value| value.map(|component| component as f32))
                 .collect(),
+        }
+    }
+
+    /// Copies positions into an owned vector, widening `f32` components when needed.
+    pub fn to_f64_vec(&self) -> Vec<[f64; 3]> {
+        match self {
+            Self::F32(values) => values.iter().map(|value| value.map(f64::from)).collect(),
+            Self::F64(values) => values.clone(),
         }
     }
 }
@@ -146,6 +166,15 @@ impl Primitive {
         self.indices
             .as_ref()
             .map_or(corner, |indices| indices[corner] as usize)
+    }
+
+    /// Returns `None` if the corner or its referenced vertex is out of bounds.
+    pub fn try_vertex_index(&self, corner: usize) -> Option<usize> {
+        let vertex = match &self.indices {
+            Some(indices) => usize::try_from(*indices.get(corner)?).ok()?,
+            None => corner,
+        };
+        (vertex < self.positions.len()).then_some(vertex)
     }
 
     pub fn domain_len(&self, domain: AttributeDomain) -> usize {

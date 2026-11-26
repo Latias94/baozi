@@ -29,10 +29,14 @@ pub struct Scene {
 }
 
 macro_rules! arena {
-    ($get:ident, $field:ident, $id:ty, $value:ty) => {
+    ($get:ident, $get_mut:ident, $field:ident, $id:ty, $value:ty) => {
         impl Scene {
             pub fn $get(&self, id: $id) -> Option<&$value> {
                 self.$field.get(id.index())
+            }
+
+            pub fn $get_mut(&mut self, id: $id) -> Option<&mut $value> {
+                self.$field.get_mut(id.index())
             }
         }
 
@@ -52,34 +56,48 @@ macro_rules! arena {
     };
 }
 
-arena!(node, nodes, NodeId, Node);
-arena!(mesh, meshes, MeshId, LogicalMesh);
-arena!(mesh_instance, mesh_instances, MeshInstanceId, MeshInstance);
-arena!(material, materials, MaterialId, Material);
-arena!(image, images, ImageId, Image);
-arena!(sampler, samplers, SamplerId, Sampler);
-arena!(texture, textures, TextureId, Texture);
-arena!(skin, skins, SkinId, Skin);
-arena!(camera, cameras, CameraId, Camera);
-arena!(light, lights, LightId, Light);
-arena!(animation, animations, AnimationClipId, AnimationClip);
+arena!(node, node_mut, nodes, NodeId, Node);
+arena!(mesh, mesh_mut, meshes, MeshId, LogicalMesh);
+arena!(
+    mesh_instance,
+    mesh_instance_mut,
+    mesh_instances,
+    MeshInstanceId,
+    MeshInstance
+);
+arena!(material, material_mut, materials, MaterialId, Material);
+arena!(image, image_mut, images, ImageId, Image);
+arena!(sampler, sampler_mut, samplers, SamplerId, Sampler);
+arena!(texture, texture_mut, textures, TextureId, Texture);
+arena!(skin, skin_mut, skins, SkinId, Skin);
+arena!(camera, camera_mut, cameras, CameraId, Camera);
+arena!(light, light_mut, lights, LightId, Light);
+arena!(
+    animation,
+    animation_mut,
+    animations,
+    AnimationClipId,
+    AnimationClip
+);
 
 impl Scene {
     /// Computes local-to-world transforms in node arena order without recursing on the hierarchy.
+    /// Follows `roots` and `children`, using the parent transform along the first path visited.
     /// Unreachable nodes in an invalid scene keep their identity entries.
     pub fn compute_world_transforms(&self) -> Vec<Mat4> {
         let mut worlds = vec![Mat4::IDENTITY; self.nodes.len()];
         let mut visited = vec![false; self.nodes.len()];
-        let mut pending = self.roots.clone();
-        while let Some(id) = pending.pop() {
+        let mut pending: Vec<(NodeId, Option<Mat4>)> =
+            self.roots.iter().map(|&id| (id, None)).collect();
+        while let Some((id, parent)) = pending.pop() {
             let Some(node) = self.node(id) else { continue };
             if std::mem::replace(&mut visited[id.index()], true) {
                 continue;
             }
-            let parent = node.parent.and_then(|parent| worlds.get(parent.index()));
             let local = node.transform.to_matrix();
-            worlds[id.index()] = parent.map_or(local, |parent| parent.mul_mat4(local));
-            pending.extend_from_slice(&node.children);
+            let world = parent.map_or(local, |parent| parent.mul_mat4(local));
+            worlds[id.index()] = world;
+            pending.extend(node.children.iter().map(|&child| (child, Some(world))));
         }
         worlds
     }
@@ -135,7 +153,9 @@ fn extend_bounds(
 }
 
 /// Read-only proof that the contained scene passed structural validation.
+/// Deserialize a [`Scene`] and validate it again to obtain a new proof.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Validated<T>(T);
 
 impl<T> Validated<T> {
@@ -155,5 +175,19 @@ impl<T> Deref for Validated<T> {
 
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+impl TryFrom<Scene> for Validated<Scene> {
+    type Error = ValidationError;
+
+    fn try_from(scene: Scene) -> Result<Self, Self::Error> {
+        scene.into_validated()
+    }
+}
+
+impl From<Validated<Scene>> for Scene {
+    fn from(scene: Validated<Scene>) -> Self {
+        scene.into_inner()
     }
 }

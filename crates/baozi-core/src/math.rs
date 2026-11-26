@@ -167,6 +167,95 @@ impl Quat {
         self.to_array().into_iter().all(f32::is_finite)
     }
 
+    pub fn length(self) -> f32 {
+        self.dot_f64(self).sqrt() as f32
+    }
+
+    pub fn length_squared(self) -> f32 {
+        self.dot(self)
+    }
+
+    /// Returns a unit quaternion, or `None` for a zero or non-finite input.
+    pub fn normalize(self) -> Option<Self> {
+        let length = self.dot_f64(self).sqrt();
+        (length > 0.0 && length.is_finite()).then(|| {
+            Self::from_array(
+                self.to_array()
+                    .map(|part| (f64::from(part) / length) as f32),
+            )
+        })
+    }
+
+    /// Normalizes the quaternion, substituting the identity for an invalid input.
+    pub fn normalize_or_identity(self) -> Self {
+        self.normalize().unwrap_or(Self::IDENTITY)
+    }
+
+    pub const fn conjugate(self) -> Self {
+        Self::from_xyzw(-self.x, -self.y, -self.z, self.w)
+    }
+
+    pub fn dot(self, other: Self) -> f32 {
+        self.dot_f64(other) as f32
+    }
+
+    fn dot_f64(self, other: Self) -> f64 {
+        self.to_array()
+            .into_iter()
+            .zip(other.to_array())
+            .map(|(left, right)| f64::from(left) * f64::from(right))
+            .sum()
+    }
+
+    /// Returns the multiplicative inverse when it can be stored as a finite quaternion.
+    pub fn inverse(self) -> Option<Self> {
+        let norm_squared = self.dot_f64(self);
+        if norm_squared == 0.0 || !norm_squared.is_finite() {
+            return None;
+        }
+        let inverse = Self::from_array(
+            self.conjugate()
+                .to_array()
+                .map(|part| (f64::from(part) / norm_squared) as f32),
+        );
+        inverse.is_finite().then_some(inverse)
+    }
+
+    /// Interpolates normalized rotations along their shortest arc.
+    ///
+    /// Zero or non-finite endpoints are treated as the identity. Factors outside
+    /// `0..=1` extrapolate, and a non-finite factor returns the normalized start.
+    pub fn slerp(self, other: Self, factor: f32) -> Self {
+        let start = self.normalize_or_identity();
+        if !factor.is_finite() {
+            return start;
+        }
+        let mut end = other.normalize_or_identity();
+        let mut cosine = start.dot_f64(end);
+        if cosine < 0.0 {
+            end = -end;
+            cosine = -cosine;
+        }
+        let factor = f64::from(factor);
+        let start = start.to_array().map(f64::from);
+        let end = end.to_array().map(f64::from);
+        let blended = if cosine > 0.9995 {
+            std::array::from_fn(|lane| start[lane] + (end[lane] - start[lane]) * factor)
+        } else {
+            let angle = cosine.acos();
+            let (sin, cos) = (factor * angle).sin_cos();
+            let right = sin / angle.sin();
+            let left = cos - cosine * right;
+            std::array::from_fn(|lane| start[lane] * left + end[lane] * right)
+        };
+        let length = blended
+            .iter()
+            .map(|value| value * value)
+            .sum::<f64>()
+            .sqrt();
+        Self::from_array(blended.map(|part| (part / length) as f32))
+    }
+
     /// Any finite, nonzero quaternion can represent a rotation.
     pub fn is_admissible_rotation(self) -> bool {
         self.is_finite() && self.to_array().into_iter().any(|value| value != 0.0)
@@ -503,6 +592,62 @@ pub struct Aabb {
 }
 
 impl Aabb {
+    /// Stores the corners as supplied. Use [`Self::is_valid`] to check them.
+    pub const fn new(min: Vec3, max: Vec3) -> Self {
+        Self { min, max }
+    }
+
+    pub fn is_valid(self) -> bool {
+        self.min.is_finite()
+            && self.max.is_finite()
+            && self
+                .min
+                .to_array()
+                .into_iter()
+                .zip(self.max.to_array())
+                .all(|(min, max)| min <= max)
+    }
+
+    /// Returns the smallest box containing two valid boxes.
+    pub fn union(self, other: Self) -> Self {
+        let [min, max] = <[[f32; 3]; 2]>::from(self);
+        let [other_min, other_max] = <[[f32; 3]; 2]>::from(other);
+        Self::new(
+            std::array::from_fn(|axis| min[axis].min(other_min[axis])).into(),
+            std::array::from_fn(|axis| max[axis].max(other_max[axis])).into(),
+        )
+    }
+
+    /// Extends a valid box to include one finite point.
+    pub fn extend_point(self, point: Vec3) -> Self {
+        self.union(Self::new(point, point))
+    }
+
+    /// Encloses the points, returning `None` for an empty input or any non-finite point.
+    pub fn from_points(points: impl IntoIterator<Item = Vec3>) -> Option<Self> {
+        let mut points = points.into_iter();
+        let first = points.next()?;
+        if !first.is_finite() {
+            return None;
+        }
+        points.try_fold(Self::new(first, first), |bounds, point| {
+            point.is_finite().then(|| bounds.extend_point(point))
+        })
+    }
+
+    pub fn center(self) -> Vec3 {
+        Vec3::new(
+            self.min.x.midpoint(self.max.x),
+            self.min.y.midpoint(self.max.y),
+            self.min.z.midpoint(self.max.z),
+        )
+    }
+
+    /// The full width along each axis.
+    pub fn extents(self) -> Vec3 {
+        self.max - self.min
+    }
+
     /// Returns a finite enclosing box when both endpoints fit in `f32`.
     pub fn try_from_f64_extrema(min: [f64; 3], max: [f64; 3]) -> Option<Self> {
         let bounds = Self::from_f64_extrema(min, max);
@@ -541,10 +686,7 @@ impl Aabb {
 
 impl From<[[f32; 3]; 2]> for Aabb {
     fn from([min, max]: [[f32; 3]; 2]) -> Self {
-        Self {
-            min: min.into(),
-            max: max.into(),
-        }
+        Self::new(min.into(), max.into())
     }
 }
 
@@ -583,6 +725,10 @@ mod mint_conversions {
                 fn from(value: $baozi) -> Self {
                     Self::from(<$array>::from(value))
                 }
+            }
+
+            impl mint::IntoMint for $baozi {
+                type MintType = $mint;
             }
         };
     }

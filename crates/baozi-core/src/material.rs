@@ -13,7 +13,7 @@ pub struct Material {
     pub legacy: Option<LegacyMaterial>,
     pub emissive: [f32; 3],
     pub emissive_strength: f32,
-    /// Authored index of refraction, including the glTF zero sentinel.
+    /// Finite, nonnegative index of refraction, including the glTF zero sentinel and OBJ `Ni`.
     pub ior: Option<f32>,
     pub specular: Option<SpecularFactors>,
     pub clearcoat: Option<ClearcoatFactors>,
@@ -76,7 +76,7 @@ impl Material {
                     && factors.attenuation_color.into_iter().all(unit)
             })
             && self.sheen.is_none_or(|factors| {
-                factors.color.into_iter().all(nonnegative_finite) && unit(factors.roughness)
+                factors.color.into_iter().all(unit) && unit(factors.roughness)
             })
             && self
                 .anisotropy
@@ -289,7 +289,7 @@ impl Default for VolumeFactors {
     }
 }
 
-/// Color and roughness of the sheen layer.
+/// Linear RGB color and roughness of the sheen layer, each component in `[0, 1]`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SheenFactors {

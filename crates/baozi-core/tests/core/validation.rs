@@ -1,0 +1,678 @@
+use super::triangle;
+use baozi_core::*;
+
+fn scene_with_primitive(primitive: Primitive) -> Scene {
+    Scene {
+        meshes: vec![LogicalMesh {
+            primitives: vec![primitive],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+fn texture_binding(
+    role: TextureRole,
+    swizzle: TextureChannelSwizzle,
+    color_interpretation: ColorInterpretation,
+) -> TextureBinding {
+    TextureBinding {
+        texture: TextureId(0),
+        role,
+        blend_op: TextureBlendOp::Replace,
+        transform: TextureTransform::IDENTITY,
+        uv_set: 0,
+        swizzle,
+        color_interpretation,
+        strength: 1.0,
+    }
+}
+
+#[test]
+fn material_preserves_nonnegative_ior_and_requires_unit_sheen_color() {
+    let mut scene = Scene {
+        materials: vec![Material {
+            sheen: Some(SheenFactors {
+                color: [0.0, 0.5, 1.0],
+                roughness: 1.0,
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for ior in [0.0, 0.5, 1.5] {
+        scene.materials[0].ior = Some(ior);
+        assert_eq!(scene.validate(), Ok(()));
+    }
+    for ior in [-1.0, f32::INFINITY, f32::NAN] {
+        scene.materials[0].ior = Some(ior);
+        assert_eq!(scene.validate(), Err(ValidationError::InvalidMaterial(0)));
+    }
+    scene.materials[0].ior = Some(0.0);
+    for component in [1.0_f32.next_up(), -0.1, f32::NAN] {
+        scene.materials[0].sheen.as_mut().unwrap().color[1] = component;
+        assert_eq!(scene.validate(), Err(ValidationError::InvalidMaterial(0)));
+    }
+}
+
+#[test]
+fn texture_strength_is_signed_only_for_direction_and_displacement_roles() {
+    use ColorInterpretation::{Data, SrgbColor};
+    use TextureChannelSwizzle as Swizzle;
+    use TextureRole::*;
+
+    for (role, swizzle, color, signed) in [
+        (Normal, Swizzle::RGB, Data, true),
+        (ClearcoatNormal, Swizzle::RGB, Data, true),
+        (Height, Swizzle::RED, Data, true),
+        (Displacement, Swizzle::RED, Data, true),
+        (BaseColor, Swizzle::RGBA, SrgbColor, false),
+        (Metallic, Swizzle::RED, Data, false),
+        (Emissive, Swizzle::RGB, SrgbColor, false),
+        (SheenColor, Swizzle::RGB, SrgbColor, false),
+        (SpecularGlossiness, Swizzle::RGBA, SrgbColor, false),
+        (Anisotropy, Swizzle::RGB, Data, false),
+    ] {
+        let mut material = Material {
+            bindings: vec![texture_binding(role, swizzle, color)],
+            ..Default::default()
+        };
+        for (strength, valid) in [
+            (0.0, true),
+            (2.0, true),
+            (-1.0, signed),
+            (f32::INFINITY, false),
+        ] {
+            material.bindings[0].strength = strength;
+            assert_eq!(material.is_valid(), valid, "{role:?} strength {strength}");
+        }
+    }
+    let mut material = Material {
+        bindings: vec![texture_binding(Occlusion, Swizzle::RED, Data)],
+        ..Default::default()
+    };
+    for (strength, valid) in [(0.0, true), (1.0, true), (-0.1, false), (1.01, false)] {
+        material.bindings[0].strength = strength;
+        assert_eq!(material.is_valid(), valid, "occlusion strength {strength}");
+    }
+}
+
+#[test]
+fn texture_channel_swizzles_preserve_channel_order() {
+    use TextureChannel::*;
+    use TextureChannelSwizzle as Swizzle;
+
+    assert_eq!(Swizzle::GREEN.as_slice(), &[Green]);
+    assert_eq!(Swizzle::BLUE.as_slice(), &[Blue]);
+    assert_eq!(Swizzle::ALPHA.as_slice(), &[Alpha]);
+    assert_eq!(Swizzle::BLUE_GREEN.as_slice(), &[Blue, Green]);
+}
+
+#[test]
+fn texture_bindings_validate_output_lanes_and_color_interpretation() {
+    use ColorInterpretation::{Data, LinearColor, SrgbColor};
+    use TextureChannelSwizzle as Swizzle;
+    use TextureRole::*;
+
+    for (role, swizzle, color, valid) in [
+        (BaseColor, Swizzle::RGB, LinearColor, true),
+        (BaseColor, Swizzle::RGBA, SrgbColor, true),
+        (BaseColor, Swizzle::RGB, Data, false),
+        (Emissive, Swizzle::RGBA, SrgbColor, false),
+        (SpecularGlossiness, Swizzle::RGB, LinearColor, false),
+        (MetallicRoughness, Swizzle::BLUE_GREEN, Data, true),
+        (MetallicRoughness, Swizzle::ALPHA, Data, false),
+        (MetallicRoughness, Swizzle::BLUE_GREEN, LinearColor, false),
+        (Normal, Swizzle::BLUE_GREEN, Data, true),
+        (Normal, Swizzle::RGBA, Data, false),
+        (Opacity, Swizzle::ALPHA, Data, true),
+        (Opacity, Swizzle::ALPHA, SrgbColor, false),
+    ] {
+        assert_eq!(
+            texture_binding(role, swizzle, color).is_valid(),
+            valid,
+            "{role:?} with {swizzle:?} and {color:?}"
+        );
+    }
+    let mut binding = texture_binding(BaseColor, Swizzle::RGBA, SrgbColor);
+    binding.transform.rotation = f32::NAN;
+    assert!(!binding.is_valid());
+}
+
+#[test]
+fn texture_transforms_require_only_finite_components() {
+    let identity = TextureTransform::IDENTITY;
+    assert!(identity.is_valid());
+    assert!(
+        TextureTransform {
+            scale: Vec2::new(-1.0, 0.0),
+            ..identity
+        }
+        .is_valid()
+    );
+    for transform in [
+        TextureTransform {
+            offset: Vec2::new(0.0, f32::NAN),
+            ..identity
+        },
+        TextureTransform {
+            rotation: f32::INFINITY,
+            ..identity
+        },
+        TextureTransform {
+            scale: Vec2::new(f32::NEG_INFINITY, 1.0),
+            ..identity
+        },
+        TextureTransform {
+            pivot: Vec2::new(f32::NAN, 0.0),
+            ..identity
+        },
+    ] {
+        assert!(!transform.is_valid());
+    }
+}
+
+#[test]
+fn rejects_empty_image_payloads_and_invalid_pixel_byte_counts() {
+    let mut scene = Scene {
+        images: vec![Image {
+            name: None,
+            data: ImageData::Pixels {
+                width: 2,
+                height: 1,
+                format: PixelFormat::Rgb8,
+                bytes: vec![0; 6].into(),
+            },
+            metadata: MetadataMap::new(),
+        }],
+        ..Default::default()
+    };
+    assert_eq!(scene.validate(), Ok(()));
+    for data in [
+        ImageData::Encoded {
+            bytes: [].into(),
+            media_type: None,
+            uri: None,
+        },
+        ImageData::External {
+            uri: String::new(),
+            media_type: None,
+        },
+        ImageData::Pixels {
+            width: 2,
+            height: 1,
+            format: PixelFormat::Rgb8,
+            bytes: vec![0; 5].into(),
+        },
+        ImageData::Pixels {
+            width: u32::MAX,
+            height: u32::MAX,
+            format: PixelFormat::Rgba32Float,
+            bytes: [].into(),
+        },
+    ] {
+        scene.images[0].data = data;
+        assert_eq!(scene.validate(), Err(ValidationError::InvalidImage(0)));
+    }
+}
+
+#[test]
+fn rejects_collinear_scene_axes_and_invalid_unit_scales() {
+    let mut scene = Scene {
+        space: SceneSpace::GLTF,
+        ..Default::default()
+    };
+    assert_eq!(scene.validate(), Ok(()));
+    scene.space.front_axis = Some(Axis::NegY);
+    assert_eq!(scene.validate(), Err(ValidationError::InvalidSpace));
+    for scale in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+        scene.space = SceneSpace {
+            unit_scale_to_meters: Some(scale),
+            ..SceneSpace::GLTF
+        };
+        assert_eq!(scene.validate(), Err(ValidationError::InvalidSpace));
+    }
+}
+
+#[test]
+fn rejects_invalid_polygon_faces_and_line_strip_fan_counts() {
+    use TopologyKind::*;
+
+    for (topology, corners, polygon_face_sizes) in [
+        (Polygons, 3, None),
+        (Polygons, 2, Some(vec![2])),
+        (Polygons, 4, Some(vec![3, 3])),
+        (TriangleStrip, 2, None),
+        (TriangleFan, 2, None),
+        (LineStrip, 1, None),
+        (LineLoop, 1, None),
+        (Lines, 3, None),
+    ] {
+        let mut primitive = Primitive::new(topology, Positions::F32(vec![[0.0; 3]; corners]));
+        primitive.polygon_face_sizes = polygon_face_sizes;
+        assert_eq!(
+            scene_with_primitive(primitive).validate(),
+            Err(ValidationError::TopologyMismatch { topology, corners })
+        );
+    }
+}
+
+fn skinned_scene(rows: InfluenceRows) -> Scene {
+    let mut primitive = triangle();
+    primitive.influences = Some(rows);
+    let mut scene = scene_with_primitive(primitive);
+    scene.nodes.push(Node {
+        mesh_instances: vec![MeshInstanceId(0)],
+        ..Default::default()
+    });
+    scene.roots.push(NodeId(0));
+    scene.mesh_instances.push(MeshInstance {
+        node: NodeId(0),
+        mesh: MeshId(0),
+        skin: Some(SkinId(0)),
+        morph_weights: None,
+        metadata: MetadataMap::new(),
+    });
+    scene.skins.push(Skin {
+        joints: vec![NodeId(0)],
+        inverse_bind_matrices: vec![Mat4::IDENTITY],
+        ..Default::default()
+    });
+    scene
+}
+
+#[test]
+fn rejects_malformed_csr_rows_and_out_of_palette_joint_indices() {
+    let rows = InfluenceRows {
+        offsets: vec![0, 1, 1, 2],
+        joints: vec![0, 0],
+        weights: vec![1.0, 1.0],
+    };
+    let mut scene = skinned_scene(rows.clone());
+    assert_eq!(scene.validate(), Ok(()));
+    for invalid in [
+        InfluenceRows {
+            offsets: vec![0, 1, 2],
+            ..rows.clone()
+        },
+        InfluenceRows {
+            offsets: vec![1, 1, 1, 2],
+            ..rows.clone()
+        },
+        InfluenceRows {
+            offsets: vec![0, 1, 1, 1],
+            ..rows.clone()
+        },
+        InfluenceRows {
+            offsets: vec![0, 2, 1, 2],
+            ..rows.clone()
+        },
+        InfluenceRows {
+            weights: vec![1.0],
+            ..rows.clone()
+        },
+        InfluenceRows {
+            weights: vec![1.0, -0.1],
+            ..rows.clone()
+        },
+        InfluenceRows {
+            weights: vec![1.0, f32::NAN],
+            ..rows.clone()
+        },
+        InfluenceRows {
+            joints: vec![0, 1],
+            ..rows
+        },
+    ] {
+        scene.meshes[0].primitives[0].influences = Some(invalid);
+        assert_eq!(scene.validate(), Err(ValidationError::InvalidInfluences));
+    }
+}
+
+#[test]
+fn empty_skin_is_reported_before_its_joint_palette_is_used() {
+    let mut scene = skinned_scene(InfluenceRows {
+        offsets: vec![0, 1, 2, 3],
+        joints: vec![0; 3],
+        weights: vec![1.0; 3],
+    });
+    assert_eq!(scene.validate(), Ok(()));
+    scene.skins[0] = Skin::default();
+    assert_eq!(scene.validate(), Err(ValidationError::InvalidSkin(0)));
+}
+
+fn scene_with_morph(deltas: MorphTargetDeltas) -> Scene {
+    let mut primitive = triangle();
+    primitive.morph_deltas.push(deltas);
+    let mut scene = scene_with_primitive(primitive);
+    scene.meshes[0]
+        .morph_targets
+        .push(MorphTargetInfo::default());
+    scene.meshes[0].default_morph_weights.push(0.0);
+    scene
+}
+
+#[test]
+fn morph_normal_deltas_require_vertex_domain_base_normals() {
+    let mut scene = scene_with_morph(MorphTargetDeltas {
+        normals: Some(MorphDelta::Dense(vec![[0.0; 3]; 3])),
+        ..Default::default()
+    });
+    for (domain, count, expected) in [
+        (Some(AttributeDomain::Vertex), 3, Ok(())),
+        (None, 0, Err(ValidationError::InvalidMorph)),
+        (
+            Some(AttributeDomain::Corner),
+            3,
+            Err(ValidationError::InvalidMorph),
+        ),
+        (
+            Some(AttributeDomain::Face),
+            1,
+            Err(ValidationError::InvalidMorph),
+        ),
+    ] {
+        scene.meshes[0].primitives[0].normals = domain.map(|domain| TypedAttribute {
+            domain,
+            values: vec![[0.0, 0.0, 1.0]; count],
+        });
+        assert_eq!(scene.validate(), expected, "base normal domain {domain:?}");
+    }
+}
+
+#[test]
+fn morph_tangent_deltas_require_vertex_domain_base_tangents() {
+    let mut scene = scene_with_morph(MorphTargetDeltas {
+        tangents: Some(MorphDelta::Sparse {
+            indices: vec![1],
+            values: vec![[0.0, 1.0, 0.0]],
+        }),
+        ..Default::default()
+    });
+    for (domain, count, expected) in [
+        (Some(AttributeDomain::Vertex), 3, Ok(())),
+        (None, 0, Err(ValidationError::InvalidMorph)),
+        (
+            Some(AttributeDomain::Corner),
+            3,
+            Err(ValidationError::InvalidMorph),
+        ),
+        (
+            Some(AttributeDomain::Face),
+            1,
+            Err(ValidationError::InvalidMorph),
+        ),
+    ] {
+        scene.meshes[0].primitives[0].tangents = domain.map(|domain| TangentAttribute {
+            domain,
+            basis: TangentBasis::SignInW,
+            values: vec![[1.0, 0.0, 0.0, 1.0]; count],
+        });
+        assert_eq!(scene.validate(), expected, "base tangent domain {domain:?}");
+    }
+}
+
+#[test]
+fn rejects_invalid_dense_and_sparse_morph_delta_payloads() {
+    let mut scene = scene_with_morph(MorphTargetDeltas {
+        positions: Some(MorphDelta::Dense(vec![[0.0; 3]; 3])),
+        ..Default::default()
+    });
+    assert_eq!(scene.validate(), Ok(()));
+    for (indices, count) in [(vec![0], 0), (vec![1, 0], 2), (vec![1, 1], 2), (vec![3], 1)] {
+        scene.meshes[0].primitives[0].morph_deltas[0].positions = Some(MorphDelta::Sparse {
+            indices,
+            values: vec![[0.0; 3]; count],
+        });
+        assert_eq!(scene.validate(), Err(ValidationError::InvalidMorph));
+    }
+    scene.meshes[0].primitives[0].morph_deltas[0].positions =
+        Some(MorphDelta::Dense(vec![[0.0; 3]; 2]));
+    assert_eq!(scene.validate(), Err(ValidationError::InvalidMorph));
+    scene.meshes[0].primitives[0].morph_deltas[0].positions =
+        Some(MorphDelta::Dense(vec![[0.0, f32::NAN, 0.0]; 3]));
+    assert_eq!(
+        scene.validate(),
+        Err(ValidationError::NonFiniteValue("morph delta"))
+    );
+}
+
+#[test]
+fn tangent_handedness_is_exact_only_for_bases_that_encode_it() {
+    let mut scene = scene_with_primitive(triangle());
+    for (basis, sign, valid) in [
+        (TangentBasis::SignInW, 1.0, true),
+        (TangentBasis::MikkTSpace, -1.0, true),
+        (TangentBasis::SignInW, 0.0, false),
+        (TangentBasis::MikkTSpace, 1.0_f32.next_down(), false),
+        (TangentBasis::Unknown, 0.0, true),
+    ] {
+        scene.meshes[0].primitives[0].tangents = Some(TangentAttribute {
+            domain: AttributeDomain::Vertex,
+            basis,
+            values: vec![[1.0, 0.0, 0.0, sign]; 3],
+        });
+        let expected = if valid {
+            Ok(())
+        } else {
+            Err(ValidationError::InvalidTangentSign)
+        };
+        assert_eq!(scene.validate(), expected, "{basis:?} sign {sign}");
+    }
+}
+
+#[test]
+fn custom_attribute_layout_errors_distinguish_name_lanes_and_scalar_count() {
+    let mut primitive = triangle();
+    let valid = CustomAttribute {
+        name: "_TEMPERATURE".to_owned(),
+        domain: AttributeDomain::Vertex,
+        lanes: 1,
+        data: CustomAttributeData::F64(vec![0.0; 3]),
+    };
+    primitive.custom_attributes.push(valid.clone());
+    let mut scene = scene_with_primitive(primitive);
+    assert_eq!(scene.validate(), Ok(()));
+    scene.meshes[0].primitives[0].custom_attributes[0] = CustomAttribute {
+        name: String::new(),
+        ..valid.clone()
+    };
+    assert_eq!(
+        scene.validate(),
+        Err(ValidationError::EmptyCustomAttributeName)
+    );
+    scene.meshes[0].primitives[0].custom_attributes[0] = CustomAttribute {
+        lanes: 0,
+        data: CustomAttributeData::F64(Vec::new()),
+        ..valid.clone()
+    };
+    let error = scene.validate().expect_err("accepted zero attribute lanes");
+    assert_eq!(error, ValidationError::ZeroCustomAttributeLanes);
+    assert!(error.to_string().contains("lane"), "{error}");
+    scene.meshes[0].primitives[0].custom_attributes[0] = CustomAttribute {
+        lanes: 2,
+        ..valid.clone()
+    };
+    assert!(matches!(
+        scene.validate(),
+        Err(ValidationError::AttributeLengthMismatch(error)) if error.expected == 6 && error.actual == 3
+    ));
+    scene.meshes[0].primitives[0].custom_attributes[0] = CustomAttribute {
+        data: CustomAttributeData::F64(vec![0.0, f64::NAN, 0.0]),
+        ..valid
+    };
+    assert_eq!(
+        scene.validate(),
+        Err(ValidationError::NonFiniteValue("custom attribute"))
+    );
+}
+
+#[test]
+fn bounds_require_nonempty_positions() {
+    let primitive = Primitive::new(TopologyKind::Points, Positions::F32(Vec::new()));
+    let mut scene = scene_with_primitive(primitive);
+    assert_eq!(scene.validate(), Ok(()));
+    scene.meshes[0].primitives[0].bounds = Some(Aabb {
+        min: Vec3::ZERO,
+        max: Vec3::ONE,
+    });
+    assert_eq!(scene.validate(), Err(ValidationError::InvalidBounds));
+    scene.meshes[0].primitives[0].positions = Positions::F32(vec![[0.0; 3]]);
+    assert_eq!(scene.validate(), Ok(()));
+}
+
+fn scene_with_channel(channel: AnimationChannel) -> Scene {
+    Scene {
+        roots: vec![NodeId(0)],
+        nodes: vec![Node::default()],
+        animations: vec![AnimationClip {
+            duration: 1.0,
+            channels: vec![channel],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn slerp_accepts_quaternion_samples_but_not_vector_samples() {
+    let mut scene = scene_with_channel(AnimationChannel {
+        target: AnimationTarget::NodeTranslation(NodeId(0)),
+        interpolation: AnimationInterpolation::Linear,
+        extrapolation: AnimationExtrapolation::Clamp,
+        timestamps: vec![0.0, 1.0],
+        values: AnimationValues::Vec3(vec![[0.0; 3], [1.0, 0.0, 0.0]]),
+    });
+    assert_eq!(scene.validate(), Ok(()));
+    scene.animations[0].channels[0].interpolation = AnimationInterpolation::Slerp;
+    assert_eq!(scene.validate(), Err(ValidationError::InvalidAnimation(0)));
+
+    let channel = &mut scene.animations[0].channels[0];
+    let samples = vec![[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0]];
+    channel.target = AnimationTarget::Pointer("/custom/rotation".to_owned());
+    channel.values = AnimationValues::Vec4(samples.clone());
+    assert_eq!(scene.validate(), Err(ValidationError::InvalidAnimation(0)));
+    let channel = &mut scene.animations[0].channels[0];
+    channel.target = AnimationTarget::NodeRotation(NodeId(0));
+    channel.values = AnimationValues::Quat(samples);
+    assert_eq!(scene.validate(), Ok(()));
+}
+
+#[test]
+fn cubic_quaternion_channels_require_three_values_per_key_and_unit_samples() {
+    let mut samples = vec![
+        [0.0; 4],
+        [0.0, 0.0, 0.0, 1.0],
+        [2.0, 0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0; 4],
+    ];
+    let mut scene = scene_with_channel(AnimationChannel {
+        target: AnimationTarget::NodeRotation(NodeId(0)),
+        interpolation: AnimationInterpolation::CubicSpline,
+        extrapolation: AnimationExtrapolation::Clamp,
+        timestamps: vec![0.0, 1.0],
+        values: AnimationValues::Quat(samples.clone()),
+    });
+    assert_eq!(scene.validate(), Ok(()));
+    scene.animations[0].channels[0].values = AnimationValues::Quat(samples[..5].to_vec());
+    assert_eq!(scene.validate(), Err(ValidationError::InvalidAnimation(0)));
+    samples[4] = [0.0; 4];
+    scene.animations[0].channels[0].values = AnimationValues::Quat(samples);
+    assert_eq!(scene.validate(), Err(ValidationError::InvalidAnimation(0)));
+}
+
+#[test]
+fn camera_and_light_attachments_may_be_shared_but_not_repeated_on_one_node() {
+    let mut scene = Scene {
+        cameras: vec![Camera::default(); 2],
+        lights: vec![Light::default(); 2],
+        nodes: vec![
+            Node {
+                cameras: vec![CameraId(0), CameraId(1)],
+                lights: vec![LightId(0), LightId(1)],
+                ..Default::default()
+            },
+            Node {
+                cameras: vec![CameraId(0)],
+                lights: vec![LightId(0)],
+                ..Default::default()
+            },
+        ],
+        roots: vec![NodeId(0), NodeId(1)],
+        ..Default::default()
+    };
+    assert_eq!(scene.validate(), Ok(()));
+    scene.nodes[0].cameras.push(CameraId(0));
+    let camera = scene.validate();
+    scene.nodes[0].cameras.pop();
+    scene.nodes[0].lights.push(LightId(0));
+    let light = scene.validate();
+    assert_eq!(
+        camera,
+        Err(ValidationError::DuplicateCameraAttachment {
+            node: NodeId(0),
+            camera: CameraId(0),
+        })
+    );
+    assert_eq!(
+        light,
+        Err(ValidationError::DuplicateLightAttachment {
+            node: NodeId(0),
+            light: LightId(0),
+        })
+    );
+}
+
+#[test]
+fn rejects_invalid_light_ranges_cones_and_area_dimensions() {
+    for kind in [
+        LightKind::Point { range: Some(0.0) },
+        LightKind::Spot {
+            range: None,
+            inner_cone_angle: 0.5,
+            outer_cone_angle: 0.25,
+        },
+        LightKind::Area {
+            width: 0.0,
+            height: 1.0,
+        },
+    ] {
+        let scene = Scene {
+            lights: vec![Light {
+                kind,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(scene.validate(), Err(ValidationError::InvalidLight(0)));
+    }
+}
+
+#[test]
+fn rejects_invalid_clip_planes_and_orthographic_extents() {
+    for projection in [
+        CameraProjection::Perspective {
+            yfov: 0.75,
+            aspect_ratio: None,
+            znear: 1.0,
+            zfar: Some(1.0),
+        },
+        CameraProjection::Orthographic {
+            xmag: 1.0,
+            ymag: 0.0,
+            znear: 0.0,
+            zfar: 1.0,
+        },
+    ] {
+        let scene = Scene {
+            cameras: vec![Camera {
+                projection,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(scene.validate(), Err(ValidationError::InvalidCamera(0)));
+    }
+}

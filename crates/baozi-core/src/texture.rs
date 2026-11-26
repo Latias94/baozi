@@ -151,6 +151,18 @@ pub struct Texture {
 }
 
 /// One texture use in a material's ordered binding list.
+///
+/// The role determines how many output lanes the swizzle must supply:
+///
+/// - `BaseColor` and `Diffuse` use RGB or RGBA.
+/// - `Ambient`, `Specular`, `SpecularColor`, `Emissive`, `SheenColor`, and `ToonShade` use RGB.
+/// - `SpecularGlossiness` uses RGB for color and a fourth lane for linear glossiness.
+/// - `Normal` and `ClearcoatNormal` use two or three data lanes. `MetallicRoughness` uses two
+///   data lanes in metallic, roughness order, and `Anisotropy` uses three data lanes.
+/// - All other roles use one data lane.
+///
+/// Color roles require [`ColorInterpretation::SrgbColor`] or [`ColorInterpretation::LinearColor`].
+/// Alpha remains linear. Data roles require [`ColorInterpretation::Data`], with no color transfer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextureBinding {
@@ -162,13 +174,26 @@ pub struct TextureBinding {
     pub uv_set: u32,
     pub swizzle: TextureChannelSwizzle,
     pub color_interpretation: ColorInterpretation,
-    /// Role-specific multiplier. An occlusion strength is in `[0, 1]`.
+    /// Finite role-specific multiplier. Only `Normal`, `ClearcoatNormal`, `Height`, and
+    /// `Displacement` may have negative strengths. Occlusion strength is in `[0, 1]`.
     pub strength: f32,
 }
 
 impl TextureBinding {
-    pub(crate) fn is_valid(&self) -> bool {
+    /// Checks local binding parameters without resolving the texture or UV set.
+    pub fn is_valid(&self) -> bool {
         if !self.transform.is_valid() || !self.strength.is_finite() {
+            return false;
+        }
+        if self.strength < 0.0
+            && !matches!(
+                self.role,
+                TextureRole::Normal
+                    | TextureRole::ClearcoatNormal
+                    | TextureRole::Height
+                    | TextureRole::Displacement
+            )
+        {
             return false;
         }
 
@@ -278,7 +303,8 @@ impl TextureTransform {
         pivot: Vec2::ZERO,
     };
 
-    fn is_valid(self) -> bool {
+    /// Checks that all UV transform components are finite.
+    pub fn is_valid(self) -> bool {
         self.offset.is_finite()
             && self.rotation.is_finite()
             && self.scale.is_finite()
@@ -326,6 +352,10 @@ pub enum TextureChannelSwizzle {
 
 impl TextureChannelSwizzle {
     pub const RED: Self = Self::One([TextureChannel::Red]);
+    pub const GREEN: Self = Self::One([TextureChannel::Green]);
+    pub const BLUE: Self = Self::One([TextureChannel::Blue]);
+    pub const ALPHA: Self = Self::One([TextureChannel::Alpha]);
+    pub const BLUE_GREEN: Self = Self::Two([TextureChannel::Blue, TextureChannel::Green]);
     pub const RGB: Self = Self::Three([
         TextureChannel::Red,
         TextureChannel::Green,

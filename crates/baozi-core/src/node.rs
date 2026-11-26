@@ -43,7 +43,8 @@ impl AuthoredTransform {
         }
     }
 
-    pub(crate) fn is_valid(self) -> bool {
+    /// Checks for finite TRS components and a nonzero quaternion, or a finite affine matrix.
+    pub fn is_valid(self) -> bool {
         match self {
             Self::Trs {
                 translation,

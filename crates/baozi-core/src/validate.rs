@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, AuthoredTransform,
-    CustomAttributeData, MorphDelta, NodeId, Positions, Primitive, Quat, Scene, TexcoordValues,
-    TopologyKind, TypedAttribute,
+    AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, AttributeDomain,
+    AuthoredTransform, CameraId, CustomAttributeData, LightId, MorphDelta, NodeId, Positions,
+    Primitive, Quat, Scene, TangentBasis, TexcoordValues, TopologyKind, TypedAttribute,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -19,6 +19,10 @@ pub enum ValidationError {
     InvalidTransform(NodeId),
     #[error("mesh instance {0} must belong to exactly one node")]
     InvalidInstance(usize),
+    #[error("node {node:?} attaches camera {camera:?} more than once")]
+    DuplicateCameraAttachment { node: NodeId, camera: CameraId },
+    #[error("node {node:?} attaches light {light:?} more than once")]
+    DuplicateLightAttachment { node: NodeId, light: LightId },
     #[error("invalid corner or polygon counts for {topology:?} with {corners} corners")]
     TopologyMismatch {
         topology: TopologyKind,
@@ -26,6 +30,12 @@ pub enum ValidationError {
     },
     #[error(transparent)]
     AttributeLengthMismatch(Box<AttributeLengthError>),
+    #[error("custom attribute name must not be empty")]
+    EmptyCustomAttributeName,
+    #[error("custom attribute lane count must be greater than zero")]
+    ZeroCustomAttributeLanes,
+    #[error("tangent handedness must be -1 or 1")]
+    InvalidTangentSign,
     #[error("non-finite value in {0}")]
     NonFiniteValue(&'static str),
     #[error("vertex index {index} exceeds vertex count {vertices}")]
@@ -78,9 +88,9 @@ impl Scene {
             return Err(ValidationError::InvalidSpace);
         }
         self.validate_hierarchy()?;
+        self.validate_attachments()?;
         self.validate_meshes()?;
         self.validate_appearance()?;
-        self.validate_attachments()?;
         self.validate_animations()
     }
 
@@ -109,11 +119,19 @@ impl Scene {
                     return Err(ValidationError::InvalidInstance(instance.index()));
                 }
             }
+            let mut cameras = (node.cameras.len() > 1).then(HashSet::new);
             for &camera in &node.cameras {
                 check_id("camera", camera.0, self.cameras.len())?;
+                if cameras.as_mut().is_some_and(|seen| !seen.insert(camera)) {
+                    return Err(ValidationError::DuplicateCameraAttachment { node: id, camera });
+                }
             }
+            let mut lights = (node.lights.len() > 1).then(HashSet::new);
             for &light in &node.lights {
                 check_id("light", light.0, self.lights.len())?;
+                if lights.as_mut().is_some_and(|seen| !seen.insert(light)) {
+                    return Err(ValidationError::DuplicateLightAttachment { node: id, light });
+                }
             }
         }
         if let Some(index) = linked.iter().position(|linked| !linked) {
@@ -163,6 +181,19 @@ impl Scene {
                     return Err(ValidationError::InvalidMorph);
                 }
                 for target in &primitive.morph_deltas {
+                    if (target.normals.is_some()
+                        && primitive
+                            .normals
+                            .as_ref()
+                            .is_none_or(|normals| normals.domain != AttributeDomain::Vertex))
+                        || (target.tangents.is_some()
+                            && primitive
+                                .tangents
+                                .as_ref()
+                                .is_none_or(|tangents| tangents.domain != AttributeDomain::Vertex))
+                    {
+                        return Err(ValidationError::InvalidMorph);
+                    }
                     for delta in [&target.positions, &target.normals, &target.tangents]
                         .into_iter()
                         .flatten()
@@ -259,14 +290,16 @@ impl Scene {
                 primitive.domain_len(tangents.domain),
                 tangents.values.len(),
             )?;
-            check_finite(
-                "tangents",
-                tangents
-                    .values
-                    .iter()
-                    .flatten()
-                    .all(|value| value.is_finite()),
-            )?;
+            let signed = matches!(
+                tangents.basis,
+                TangentBasis::SignInW | TangentBasis::MikkTSpace
+            );
+            for tangent in &tangents.values {
+                check_finite("tangents", tangent.iter().all(|value| value.is_finite()))?;
+                if signed && !matches!(tangent[3], -1.0 | 1.0) {
+                    return Err(ValidationError::InvalidTangentSign);
+                }
+            }
         }
         for texcoord in &primitive.texcoords {
             let (length, finite) = match &texcoord.values {
@@ -299,6 +332,12 @@ impl Scene {
             check_len("smoothing groups", primitive.face_count(), groups.len())?;
         }
         for attribute in &primitive.custom_attributes {
+            if attribute.name.is_empty() {
+                return Err(ValidationError::EmptyCustomAttributeName);
+            }
+            if attribute.lanes == 0 {
+                return Err(ValidationError::ZeroCustomAttributeLanes);
+            }
             let (length, finite) = match &attribute.data {
                 CustomAttributeData::F32(values) => {
                     (values.len(), values.iter().all(|v| v.is_finite()))
@@ -312,7 +351,7 @@ impl Scene {
             let expected = primitive
                 .domain_len(attribute.domain)
                 .checked_mul(attribute.lanes);
-            if attribute.lanes == 0 || expected != Some(length) {
+            if expected != Some(length) {
                 return Err(length_error(
                     "custom attribute scalars",
                     expected.unwrap_or(usize::MAX),
@@ -334,16 +373,10 @@ impl Scene {
         {
             return Err(ValidationError::InvalidInfluences);
         }
-        if let Some(bounds) = primitive.bounds {
-            let min: [f32; 3] = bounds.min.into();
-            let max: [f32; 3] = bounds.max.into();
-            if !min
-                .into_iter()
-                .zip(max)
-                .all(|(min, max)| min.is_finite() && max.is_finite() && min <= max)
-            {
-                return Err(ValidationError::InvalidBounds);
-            }
+        if let Some(bounds) = primitive.bounds
+            && (vertices == 0 || !bounds.is_valid())
+        {
+            return Err(ValidationError::InvalidBounds);
         }
         Ok(())
     }
@@ -441,6 +474,11 @@ impl Scene {
         channel: &AnimationChannel,
         duration: f64,
     ) -> Result<bool, ValidationError> {
+        if channel.interpolation == AnimationInterpolation::Slerp
+            && !matches!(channel.values, AnimationValues::Quat(_))
+        {
+            return Ok(false);
+        }
         let keys = &channel.timestamps;
         let cubic = matches!(
             channel.interpolation,
