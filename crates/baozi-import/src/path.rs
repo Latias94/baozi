@@ -16,9 +16,9 @@ pub enum PathError {
     RelativeToUri,
 }
 
-/// A UTF-8 asset location. Local paths use `/` separators and are normalized
-/// lexically. URI references are stored verbatim. A single ASCII letter followed
-/// by a colon is interpreted as a Windows drive prefix.
+/// A UTF-8 asset location. Local paths use `/` separators, are normalized
+/// lexically, and treat `~` as a literal. URI references are stored verbatim.
+/// A single ASCII letter followed by a colon is interpreted as a Windows drive prefix.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AssetPath(String);
 
@@ -140,8 +140,9 @@ fn local_prefix(path: &str) -> (&str, &str, usize) {
     }
     if let Some(tail) = path.strip_prefix("//?/") {
         let is_unc = tail
-            .get(..4)
-            .is_some_and(|head| head.eq_ignore_ascii_case("UNC/"));
+            .split('/')
+            .find(|part| !part.is_empty() && *part != ".")
+            .is_some_and(|part| part.eq_ignore_ascii_case("UNC"));
         return ("//?/", tail, if is_unc { 3 } else { 1 });
     }
     if let Some(tail) = path.strip_prefix("//./") {
@@ -195,4 +196,27 @@ fn normalize_local(path: &str) -> Result<String, PathError> {
         return Err(PathError::AmbiguousPrefix);
     }
     Ok(normalized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unc_parent_resolution_stays_within_the_share() {
+        let origin = AssetPath::new(r"\\?\\UNC\server\share\models\model.gltf").unwrap();
+        assert_eq!(origin.as_str(), "//?/UNC/server/share/models/model.gltf");
+        assert_eq!(
+            origin.resolve_from_file("../texture.png").unwrap().as_str(),
+            "//?/UNC/server/share/texture.png"
+        );
+        assert_eq!(
+            origin.resolve_from_file("../../texture.png"),
+            Err(PathError::Escape)
+        );
+        assert_eq!(
+            AssetPath::new(r"\\?\\UNC\server\share\..\texture.png"),
+            Err(PathError::Escape)
+        );
+    }
 }
