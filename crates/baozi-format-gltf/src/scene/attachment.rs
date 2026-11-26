@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_4;
 
-use baozi_core::{Camera, CameraId, CameraProjection, Light, LightId, LightKind, Node, Scene};
+use baozi_core::{
+    Axis, Camera, CameraId, CameraProjection, Light, LightId, LightKind, LocalAxes, Node, Scene,
+};
 use baozi_import::ImportError;
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -123,6 +125,7 @@ fn read_camera(doc: &Document, index: usize) -> Result<Camera, ImportError> {
     let raw = item(&doc.cameras, index, "camera")?;
     let raw: CameraDefinition = serde_json::from_str(raw.0.get())
         .map_err(|error| ImportError::invalid_data(format!("camera {index}: {error}")))?;
+    let mut local_axes = LocalAxes::default();
     let projection = match (raw.kind.as_str(), raw.perspective, raw.orthographic) {
         ("perspective", Some(p), None) => CameraProjection::Perspective {
             yfov: p.yfov,
@@ -130,12 +133,20 @@ fn read_camera(doc: &Document, index: usize) -> Result<Camera, ImportError> {
             znear: p.znear,
             zfar: p.zfar,
         },
-        ("orthographic", None, Some(p)) => CameraProjection::Orthographic {
-            xmag: p.xmag,
-            ymag: p.ymag,
-            znear: p.znear,
-            zfar: p.zfar,
-        },
+        ("orthographic", None, Some(p)) => {
+            if p.xmag < 0.0 {
+                local_axes.right = Axis::NegX;
+            }
+            if p.ymag < 0.0 {
+                local_axes.up = Axis::NegY;
+            }
+            CameraProjection::Orthographic {
+                xmag: p.xmag.abs(),
+                ymag: p.ymag.abs(),
+                znear: 0.0 + p.znear,
+                zfar: p.zfar,
+            }
+        }
         _ => {
             return Err(ImportError::invalid_data(format!(
                 "camera {index} has an invalid projection type or payload"
@@ -145,6 +156,7 @@ fn read_camera(doc: &Document, index: usize) -> Result<Camera, ImportError> {
     let camera = Camera {
         name: raw.name,
         projection,
+        local_axes,
         metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
         ..Default::default()
     };

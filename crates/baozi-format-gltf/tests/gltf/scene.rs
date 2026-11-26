@@ -241,3 +241,21 @@ fn selected_camera_and_light_preserve_authored_values_and_share_definitions() {
     assert_eq!(scene.lights[0].color, [0.125, 0.5, 1.0]);
     assert_eq!(scene.lights[0].intensity, 3.0);
 }
+
+#[test]
+fn signed_orthographic_magnification_preserves_reflected_axes() {
+    let doc = json!({
+        "asset":{"version":"2.0"}, "nodes":[{"camera":0}],
+        "cameras":[{"type":"orthographic", "orthographic":{"xmag":-2,"ymag":-3,"znear":-0.0,"zfar":10}}]
+    });
+    let scene = read(&importer(), &doc).unwrap().scene;
+    let camera = &scene.cameras[0];
+    let CameraProjection::Orthographic { xmag, ymag, znear, zfar } = camera.projection else {
+        panic!("expected an orthographic camera");
+    };
+    assert_eq!([xmag, ymag, zfar], [2.0, 3.0, 10.0]);
+    assert_eq!(znear.to_bits(), 0.0f32.to_bits());
+    assert_eq!(camera.local_axes.right, Axis::NegX);
+    assert_eq!(camera.local_axes.up, Axis::NegY);
+    assert_eq!(camera.local_axes.forward, Axis::NegZ);
+}
