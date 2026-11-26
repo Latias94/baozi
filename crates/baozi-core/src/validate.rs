@@ -1,0 +1,577 @@
+use std::collections::HashSet;
+
+use crate::{
+    AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues,
+    CustomAttributeData, MorphDelta, NodeId, Positions, Primitive, Quat, Scene, TexcoordValues,
+    TopologyKind, TypedAttribute,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ValidationError {
+    #[error("invalid {arena} ID {id}")]
+    InvalidId { arena: &'static str, id: u32 },
+    #[error("node hierarchy contains a cycle at {0:?}")]
+    CycleDetected(NodeId),
+    #[error("inconsistent parent, child, or root link for {0:?}")]
+    InvalidHierarchy(NodeId),
+    #[error("invalid local transform for {0:?}")]
+    InvalidTransform(NodeId),
+    #[error("mesh instance {0} must belong to exactly one node")]
+    InvalidInstance(usize),
+    #[error("invalid corner or polygon counts for {topology:?} with {corners} corners")]
+    TopologyMismatch {
+        topology: TopologyKind,
+        corners: usize,
+    },
+    #[error(transparent)]
+    AttributeLengthMismatch(Box<AttributeLengthError>),
+    #[error("non-finite value in {0}")]
+    NonFiniteValue(&'static str),
+    #[error("vertex index {index} exceeds vertex count {vertices}")]
+    InvalidIndex { index: u32, vertices: usize },
+    #[error("inconsistent morph targets or deltas")]
+    InvalidMorph,
+    #[error("invalid vertex influence rows or joint palette indices")]
+    InvalidInfluences,
+    #[error("invalid skin {0}")]
+    InvalidSkin(usize),
+    #[error("invalid animation {0}")]
+    InvalidAnimation(usize),
+    #[error("invalid material {0}")]
+    InvalidMaterial(usize),
+    #[error("invalid image {0}")]
+    InvalidImage(usize),
+    #[error("invalid camera {0}")]
+    InvalidCamera(usize),
+    #[error("invalid light {0}")]
+    InvalidLight(usize),
+    #[error("invalid scene space")]
+    InvalidSpace,
+    #[error("invalid primitive bounds")]
+    InvalidBounds,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{attribute} has {actual} values, expected {expected}")]
+pub struct AttributeLengthError {
+    pub attribute: &'static str,
+    pub expected: usize,
+    pub actual: usize,
+}
+
+const _: () = assert!(std::mem::size_of::<ValidationError>() <= 24);
+
+impl Scene {
+    /// Checks arena references, hierarchy consistency, and entity payloads.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self
+            .space
+            .unit_scale_to_meters
+            .is_some_and(|scale| !scale.is_finite() || scale <= 0.0)
+            || self
+                .space
+                .up_axis
+                .zip(self.space.front_axis)
+                .is_some_and(|(up, front)| {
+                    let up: [i8; 3] = up.components();
+                    let front: [i8; 3] = front.components();
+                    up.into_iter().zip(front).any(|(a, b)| a != 0 && b != 0)
+                })
+        {
+            return Err(ValidationError::InvalidSpace);
+        }
+        self.validate_hierarchy()?;
+        self.validate_meshes()?;
+        self.validate_appearance()?;
+        self.validate_attachments()?;
+        self.validate_animations()
+    }
+
+    fn validate_hierarchy(&self) -> Result<(), ValidationError> {
+        let mut linked = vec![false; self.nodes.len()];
+        for &root in &self.roots {
+            self.check_link(&mut linked, root, None)?;
+        }
+        let mut placed = vec![false; self.mesh_instances.len()];
+        for (index, node) in self.nodes.iter().enumerate() {
+            let id = NodeId(index as u32);
+            if let Some(parent) = node.parent {
+                check_id("node", parent.0, self.nodes.len())?;
+            }
+            if !node.transform.is_valid() {
+                return Err(ValidationError::InvalidTransform(id));
+            }
+            for &child in &node.children {
+                self.check_link(&mut linked, child, Some(id))?;
+            }
+            for &instance in &node.mesh_instances {
+                check_id("mesh instance", instance.0, self.mesh_instances.len())?;
+                if self[instance].node != id
+                    || std::mem::replace(&mut placed[instance.index()], true)
+                {
+                    return Err(ValidationError::InvalidInstance(instance.index()));
+                }
+            }
+            for &camera in &node.cameras {
+                check_id("camera", camera.0, self.cameras.len())?;
+            }
+            for &light in &node.lights {
+                check_id("light", light.0, self.lights.len())?;
+            }
+        }
+        if let Some(index) = linked.iter().position(|linked| !linked) {
+            return Err(ValidationError::InvalidHierarchy(NodeId(index as u32)));
+        }
+        for (index, instance) in self.mesh_instances.iter().enumerate() {
+            check_id("node", instance.node.0, self.nodes.len())?;
+            if !placed[index] {
+                return Err(ValidationError::InvalidInstance(index));
+            }
+        }
+
+        linked.fill(false);
+        let mut pending = self.roots.clone();
+        while let Some(node) = pending.pop() {
+            // Unique, matching incoming links were checked above.
+            linked[node.index()] = true;
+            pending.extend_from_slice(&self[node].children);
+        }
+        if let Some(index) = linked.iter().position(|linked| !linked) {
+            return Err(ValidationError::CycleDetected(NodeId(index as u32)));
+        }
+        Ok(())
+    }
+
+    fn check_link(
+        &self,
+        linked: &mut [bool],
+        child: NodeId,
+        parent: Option<NodeId>,
+    ) -> Result<(), ValidationError> {
+        check_id("node", child.0, self.nodes.len())?;
+        if self[child].parent != parent || std::mem::replace(&mut linked[child.index()], true) {
+            return Err(ValidationError::InvalidHierarchy(child));
+        }
+        Ok(())
+    }
+
+    fn validate_meshes(&self) -> Result<(), ValidationError> {
+        for mesh in &self.meshes {
+            if !valid_morph_weights(&mesh.default_morph_weights, mesh.morph_targets.len()) {
+                return Err(ValidationError::InvalidMorph);
+            }
+            for primitive in &mesh.primitives {
+                self.validate_primitive(primitive)?;
+                if primitive.morph_deltas.len() != mesh.morph_targets.len() {
+                    return Err(ValidationError::InvalidMorph);
+                }
+                for target in &primitive.morph_deltas {
+                    for delta in [&target.positions, &target.normals, &target.tangents]
+                        .into_iter()
+                        .flatten()
+                    {
+                        validate_morph_delta(delta, primitive.positions.len())?;
+                    }
+                }
+            }
+        }
+        for instance in &self.mesh_instances {
+            check_id("mesh", instance.mesh.0, self.meshes.len())?;
+            let mesh = &self[instance.mesh];
+            if instance
+                .morph_weights
+                .as_ref()
+                .is_some_and(|weights| !valid_morph_weights(weights, mesh.morph_targets.len()))
+            {
+                return Err(ValidationError::InvalidMorph);
+            }
+            if let Some(skin) = instance.skin {
+                check_id("skin", skin.0, self.skins.len())?;
+                let joint_count = self[skin].joints.len();
+                for primitive in &mesh.primitives {
+                    if primitive.influences.as_ref().is_some_and(|rows| {
+                        rows.joints
+                            .iter()
+                            .any(|joint| *joint as usize >= joint_count)
+                    }) {
+                        return Err(ValidationError::InvalidInfluences);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_primitive(&self, primitive: &Primitive) -> Result<(), ValidationError> {
+        let vertices = primitive.positions.len();
+        let corners = primitive.corner_count();
+        let valid_topology = match (primitive.topology, &primitive.polygon_face_sizes) {
+            (TopologyKind::Polygons, Some(sizes)) => {
+                sizes.iter().try_fold(0usize, |total, &size| {
+                    (size >= 3)
+                        .then(|| total.checked_add(size as usize))
+                        .flatten()
+                }) == Some(corners)
+            }
+            (TopologyKind::Polygons, None) | (_, Some(_)) => false,
+            (TopologyKind::Points, None) => true,
+            (TopologyKind::Lines, None) => corners.is_multiple_of(2),
+            (TopologyKind::Triangles, None) => corners.is_multiple_of(3),
+            (TopologyKind::LineLoop | TopologyKind::LineStrip, None) => {
+                corners == 0 || corners >= 2
+            }
+            (TopologyKind::TriangleStrip | TopologyKind::TriangleFan, None) => {
+                corners == 0 || corners >= 3
+            }
+        };
+        if !valid_topology {
+            return Err(ValidationError::TopologyMismatch {
+                topology: primitive.topology,
+                corners,
+            });
+        }
+        if let Some(material) = primitive.material {
+            check_id("material", material.0, self.materials.len())?;
+        }
+        if let Some(indices) = &primitive.indices
+            && let Some(&index) = indices.iter().find(|&&index| index as usize >= vertices)
+        {
+            return Err(ValidationError::InvalidIndex { index, vertices });
+        }
+        match &primitive.positions {
+            Positions::F32(values) => {
+                check_finite("positions", values.iter().flatten().all(|v| v.is_finite()))?
+            }
+            Positions::F64(values) => {
+                check_finite("positions", values.iter().flatten().all(|v| v.is_finite()))?
+            }
+        }
+        for (name, attribute) in [
+            ("normals", &primitive.normals),
+            ("bitangents", &primitive.bitangents),
+        ] {
+            if let Some(attribute) = attribute {
+                validate_vectors(primitive, name, attribute)?;
+            }
+        }
+        if let Some(tangents) = &primitive.tangents {
+            check_len(
+                "tangents",
+                primitive.domain_len(tangents.domain),
+                tangents.values.len(),
+            )?;
+            check_finite(
+                "tangents",
+                tangents
+                    .values
+                    .iter()
+                    .flatten()
+                    .all(|value| value.is_finite()),
+            )?;
+        }
+        for texcoord in &primitive.texcoords {
+            let (length, finite) = match &texcoord.values {
+                TexcoordValues::Vec2(values) => {
+                    (values.len(), values.iter().flatten().all(|v| v.is_finite()))
+                }
+                TexcoordValues::Vec3(values) => {
+                    (values.len(), values.iter().flatten().all(|v| v.is_finite()))
+                }
+            };
+            check_len(
+                "texture coordinates",
+                primitive.domain_len(texcoord.domain),
+                length,
+            )?;
+            check_finite("texture coordinates", finite)?;
+        }
+        for color in &primitive.colors {
+            check_len(
+                "colors",
+                primitive.domain_len(color.domain),
+                color.values.len(),
+            )?;
+            check_finite(
+                "colors",
+                color.values.iter().flatten().all(|value| value.is_finite()),
+            )?;
+        }
+        if let Some(groups) = &primitive.smoothing_groups {
+            check_len("smoothing groups", primitive.face_count(), groups.len())?;
+        }
+        for attribute in &primitive.custom_attributes {
+            let (length, finite) = match &attribute.data {
+                CustomAttributeData::F32(values) => {
+                    (values.len(), values.iter().all(|v| v.is_finite()))
+                }
+                CustomAttributeData::F64(values) => {
+                    (values.len(), values.iter().all(|v| v.is_finite()))
+                }
+                CustomAttributeData::I32(values) => (values.len(), true),
+                CustomAttributeData::U32(values) => (values.len(), true),
+            };
+            let expected = primitive
+                .domain_len(attribute.domain)
+                .checked_mul(attribute.lanes);
+            if attribute.lanes == 0 || expected != Some(length) {
+                return Err(length_error(
+                    "custom attribute scalars",
+                    expected.unwrap_or(usize::MAX),
+                    length,
+                ));
+            }
+            check_finite("custom attribute", finite)?;
+        }
+        if let Some(rows) = &primitive.influences
+            && (rows.offsets.len() != vertices.saturating_add(1)
+                || rows.offsets.first() != Some(&0)
+                || rows.offsets.last().map(|&end| end as usize) != Some(rows.joints.len())
+                || rows.joints.len() != rows.weights.len()
+                || rows.offsets.windows(2).any(|pair| pair[0] > pair[1])
+                || rows
+                    .weights
+                    .iter()
+                    .any(|&weight| !weight.is_finite() || weight < 0.0))
+        {
+            return Err(ValidationError::InvalidInfluences);
+        }
+        if let Some(bounds) = primitive.bounds {
+            let min: [f32; 3] = bounds.min.into();
+            let max: [f32; 3] = bounds.max.into();
+            if !min.into_iter().zip(max).all(|(min, max)| min <= max) {
+                return Err(ValidationError::InvalidBounds);
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_appearance(&self) -> Result<(), ValidationError> {
+        for (index, image) in self.images.iter().enumerate() {
+            if !image.is_valid() {
+                return Err(ValidationError::InvalidImage(index));
+            }
+        }
+        for texture in &self.textures {
+            check_id("image", texture.image.0, self.images.len())?;
+            if let Some(sampler) = texture.sampler {
+                check_id("sampler", sampler.0, self.samplers.len())?;
+            }
+        }
+        for (index, material) in self.materials.iter().enumerate() {
+            if !material.is_valid() {
+                return Err(ValidationError::InvalidMaterial(index));
+            }
+            for binding in &material.bindings {
+                check_id("texture", binding.texture.0, self.textures.len())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_attachments(&self) -> Result<(), ValidationError> {
+        for (index, skin) in self.skins.iter().enumerate() {
+            if skin.joints.is_empty()
+                || skin.joints.len() != skin.inverse_bind_matrices.len()
+                || !skin
+                    .inverse_bind_matrices
+                    .iter()
+                    .all(|matrix| matrix.is_finite() && matrix.is_affine())
+            {
+                return Err(ValidationError::InvalidSkin(index));
+            }
+            if let Some(skeleton) = skin.skeleton {
+                check_id("node", skeleton.0, self.nodes.len())?;
+            }
+            let mut joints = HashSet::with_capacity(skin.joints.len());
+            for &joint in &skin.joints {
+                check_id("node", joint.0, self.nodes.len())?;
+                if !joints.insert(joint) {
+                    return Err(ValidationError::InvalidSkin(index));
+                }
+            }
+        }
+        for (index, camera) in self.cameras.iter().enumerate() {
+            if !camera.is_valid() {
+                return Err(ValidationError::InvalidCamera(index));
+            }
+        }
+        for (index, light) in self.lights.iter().enumerate() {
+            if !light.is_valid() {
+                return Err(ValidationError::InvalidLight(index));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_animations(&self) -> Result<(), ValidationError> {
+        for (index, clip) in self.animations.iter().enumerate() {
+            if !clip.duration.is_finite() || clip.duration < 0.0 {
+                return Err(ValidationError::InvalidAnimation(index));
+            }
+            for channel in &clip.channels {
+                if !self.valid_channel(channel, clip.duration)? {
+                    return Err(ValidationError::InvalidAnimation(index));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn valid_channel(
+        &self,
+        channel: &AnimationChannel,
+        duration: f64,
+    ) -> Result<bool, ValidationError> {
+        let keys = &channel.timestamps;
+        let cubic = matches!(
+            channel.interpolation,
+            AnimationInterpolation::CubicSpline | AnimationInterpolation::Bezier
+        );
+        let stride = if cubic { 3 } else { 1 };
+        if keys.is_empty()
+            || keys
+                .iter()
+                .any(|&time| !time.is_finite() || !(0.0..=duration).contains(&time))
+            || keys.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Ok(false);
+        }
+        let Some(samples) = keys.len().checked_mul(stride) else {
+            return Ok(false);
+        };
+        let valid = match &channel.values {
+            AnimationValues::Scalar(v) => v.len() == samples && v.iter().all(|x| x.is_finite()),
+            AnimationValues::Vec2(v) => finite_samples(v, samples),
+            AnimationValues::Vec3(v) => finite_samples(v, samples),
+            AnimationValues::Vec4(v) => finite_samples(v, samples),
+            AnimationValues::Quat(v) => {
+                finite_samples(v, samples)
+                    && v.iter()
+                        .skip(usize::from(cubic))
+                        .step_by(stride)
+                        .all(|&q| Quat::from(q).is_admissible_rotation())
+            }
+            AnimationValues::MorphWeights {
+                target_count,
+                values,
+            } => {
+                *target_count != 0
+                    && samples.checked_mul(*target_count) == Some(values.len())
+                    && values.iter().all(|weight| weight.is_finite())
+            }
+        };
+        let compatible = match &channel.target {
+            AnimationTarget::NodeTranslation(node)
+            | AnimationTarget::NodeScale(node)
+            | AnimationTarget::NodeEulerRotation { node, .. } => {
+                check_id("node", node.0, self.nodes.len())?;
+                matches!(channel.values, AnimationValues::Vec3(_))
+            }
+            AnimationTarget::NodeRotation(node) => {
+                check_id("node", node.0, self.nodes.len())?;
+                matches!(channel.values, AnimationValues::Quat(_))
+            }
+            AnimationTarget::MeshInstanceMorphWeights(instance) => {
+                check_id("mesh instance", instance.0, self.mesh_instances.len())?;
+                let mesh = self[*instance].mesh;
+                matches!(channel.values, AnimationValues::MorphWeights { target_count, .. } if target_count == self[mesh].morph_targets.len())
+            }
+            AnimationTarget::SparseMorphWeight {
+                instance,
+                target_index,
+            } => {
+                check_id("mesh instance", instance.0, self.mesh_instances.len())?;
+                let mesh = self[*instance].mesh;
+                matches!(channel.values, AnimationValues::Scalar(_))
+                    && (*target_index as usize) < self[mesh].morph_targets.len()
+            }
+            AnimationTarget::Pointer(pointer) => !pointer.is_empty(),
+        };
+        Ok(valid && compatible)
+    }
+}
+
+fn valid_morph_weights(weights: &[f32], count: usize) -> bool {
+    weights.len() == count && weights.iter().all(|weight| weight.is_finite())
+}
+
+fn validate_morph_delta(delta: &MorphDelta, vertices: usize) -> Result<(), ValidationError> {
+    let values = match delta {
+        MorphDelta::Dense(values) if values.len() == vertices => values,
+        MorphDelta::Sparse { indices, values }
+            if indices.len() == values.len()
+                && indices.windows(2).all(|pair| pair[0] < pair[1])
+                && indices
+                    .last()
+                    .is_none_or(|&last| (last as usize) < vertices) =>
+        {
+            values
+        }
+        _ => return Err(ValidationError::InvalidMorph),
+    };
+    check_finite(
+        "morph delta",
+        values.iter().flatten().all(|value| value.is_finite()),
+    )
+}
+
+fn finite_samples<const N: usize>(samples: &[[f32; N]], expected: usize) -> bool {
+    samples.len() == expected && samples.iter().flatten().all(|value| value.is_finite())
+}
+
+fn validate_vectors<const N: usize>(
+    primitive: &Primitive,
+    name: &'static str,
+    attribute: &TypedAttribute<[f32; N]>,
+) -> Result<(), ValidationError> {
+    check_len(
+        name,
+        primitive.domain_len(attribute.domain),
+        attribute.values.len(),
+    )?;
+    check_finite(
+        name,
+        attribute
+            .values
+            .iter()
+            .flatten()
+            .all(|value| value.is_finite()),
+    )
+}
+
+fn check_len(
+    attribute: &'static str,
+    expected: usize,
+    actual: usize,
+) -> Result<(), ValidationError> {
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(length_error(attribute, expected, actual))
+    }
+}
+
+fn length_error(attribute: &'static str, expected: usize, actual: usize) -> ValidationError {
+    ValidationError::AttributeLengthMismatch(Box::new(AttributeLengthError {
+        attribute,
+        expected,
+        actual,
+    }))
+}
+
+fn check_finite(name: &'static str, finite: bool) -> Result<(), ValidationError> {
+    if finite {
+        Ok(())
+    } else {
+        Err(ValidationError::NonFiniteValue(name))
+    }
+}
+
+fn check_id(arena: &'static str, id: u32, len: usize) -> Result<(), ValidationError> {
+    if (id as usize) < len {
+        Ok(())
+    } else {
+        Err(ValidationError::InvalidId { arena, id })
+    }
+}

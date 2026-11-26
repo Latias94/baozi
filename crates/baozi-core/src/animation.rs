@@ -1,56 +1,93 @@
-//! Fundamental animation curve declarations shared by authoring, storage, and read APIs.
-//!
-//! These domain values are independent of a Scene generation, storage layout,
-//! importer, or curve evaluation backend.
+use crate::{MeshInstanceId, MetadataMap, NodeId};
 
-/// Authored units for duration, key times, and cubic tangent derivatives.
-///
-/// Seconds carry no rate. Frame rates and declared tick rates must be finite and
-/// positive when validated. An unknown tick rate stays None; no default is invented.
-/// Key times may be negative; canonical validation requires finite, strictly increasing
-/// keys and a finite, non-negative clip duration. Conversion to another time domain
-/// is an explicit operation, not a read behavior.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum AnimationTimeDomain {
-    Seconds,
-    Frames { rate: f64 },
-    Ticks { rate: Option<f64> },
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct AnimationClip {
+    pub name: Option<String>,
+    /// Clip duration in seconds.
+    pub duration: f64,
+    pub channels: Vec<AnimationChannel>,
+    pub metadata: MetadataMap,
 }
 
-/// Property sampled by a curve, independent of the target it is bound to.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct AnimationChannel {
+    pub target: AnimationTarget,
+    pub interpolation: AnimationInterpolation,
+    pub extrapolation: AnimationExtrapolation,
+    /// Key times in seconds.
+    pub timestamps: Vec<f64>,
+    pub values: AnimationValues,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum AnimationTarget {
+    NodeTranslation(NodeId),
+    NodeRotation(NodeId),
+    NodeScale(NodeId),
+    /// Angles are stored in radians as `[x, y, z]`.
+    NodeEulerRotation {
+        node: NodeId,
+        order: EulerOrder,
+    },
+    MeshInstanceMorphWeights(MeshInstanceId),
+    SparseMorphWeight {
+        instance: MeshInstanceId,
+        target_index: u32,
+    },
+    Pointer(String),
+}
+
+/// Order of intrinsic rotations about the local axes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AnimationCurveKind {
-    Translation,
-    Rotation,
-    Scale,
-    MorphWeights,
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum EulerOrder {
+    Xyz,
+    Xzy,
+    Yxz,
+    Yzx,
+    Zxy,
+    Zyx,
 }
 
-impl AnimationCurveKind {
-    pub(crate) const fn fixed_width(self) -> Option<usize> {
-        match self {
-            Self::Translation | Self::Scale => Some(3),
-            Self::Rotation => Some(4),
-            Self::MorphWeights => None,
-        }
-    }
-}
-
-/// Retained curve interpolation. Cubic tangents are derivatives in the clip's
-/// declared time domain, not normalized quaternion samples or per-second guesses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AnimationInterpolation {
     Step,
     Linear,
+    Slerp,
+    /// Each key stores an in tangent, sample value, and out tangent, in glTF order.
     CubicSpline,
+    /// Each key stores an incoming control value, sample value, and outgoing control value.
+    Bezier,
 }
 
-/// Retained behavior before the first key or after the last key.
-/// SourceDefault preserves the source declaration without evaluating a default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AnimationExtrapolation {
+    /// Use the nearest endpoint sample.
+    #[default]
+    Clamp,
+    /// Use the target's authored base value.
     SourceDefault,
-    Constant,
     Linear,
     Repeat,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum AnimationValues {
+    Scalar(Vec<f32>),
+    Vec2(Vec<[f32; 2]>),
+    Vec3(Vec<[f32; 3]>),
+    Vec4(Vec<[f32; 4]>),
+    /// Quaternion samples in `[x, y, z, w]` order with component derivatives for cubic tangents.
+    Quat(Vec<[f32; 4]>),
+    /// Consecutive groups of `target_count` scalars, one group per sample or cubic tangent.
+    MorphWeights {
+        target_count: usize,
+        values: Vec<f32>,
+    },
 }

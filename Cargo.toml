@@ -1,8 +1,17 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/baozi-core"]
 exclude = [
     "candidates/baozi-native-io",
+    "crates/baozi",
+    "crates/baozi-format-gltf",
+    "crates/baozi-format-obj",
+    "crates/baozi-format-ply",
+    "crates/baozi-format-stl",
+    "crates/baozi-import",
+    "crates/baozi-io",
+    "crates/baozi-postprocess",
+    "fuzz",
     "tools/consumers/assets",
     "tools/consumers/gltf-conformance",
     "tools/consumers/render-wgpu",
@@ -11,31 +20,18 @@ exclude = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Latias94/baozi"
-documentation = "https://docs.rs/baozi"
 authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
-description = "Rust-native asset import crates for loading 3D model formats into an owned scene IR"
 
 [workspace.dependencies]
-baozi-operation = { path = "crates/baozi-operation", version = "0.1.0" }
-baozi-core = { path = "crates/baozi-core", version = "0.1.0" }
-baozi-io = { path = "crates/baozi-io", version = "0.1.0", default-features = false }
-baozi-import = { path = "crates/baozi-import", version = "0.1.0", default-features = false }
-baozi-postprocess = { path = "crates/baozi-postprocess", version = "0.1.0" }
-baozi-format-stl = { path = "crates/baozi-format-stl", version = "0.1.0" }
-baozi-format-obj = { path = "crates/baozi-format-obj", version = "0.1.0" }
-baozi-format-ply = { path = "crates/baozi-format-ply", version = "0.1.0" }
-baozi-format-gltf = { path = "crates/baozi-format-gltf", version = "0.1.0" }
-base64 = "0.22"
 thiserror = "2"
-tracing = "0.1"
+bytemuck = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
 mint = "0.5"
-triomphe = { version = "=0.1.17", default-features = false }
-criterion = { version = "0.8.2", default-features = false }
-serde_json = "1"
-sha2 = "0.11.1"
+glam = "0.30"
 
 [profile.release]
 lto = "thin"

@@ -1,185 +1,34 @@
 #![forbid(unsafe_code)]
-
-//! Canonical Baozi scene, math, and domain types.
+//! Owned 3D scene data, math, and structural validation.
 
 mod animation;
-mod appearance;
 mod attribute;
-mod base_pose;
-mod canonical_scene;
+mod camera;
 mod deform;
-mod entity;
-mod extension;
-mod format_id;
-#[allow(
-    dead_code,
-    reason = "canonical domain implementation is exposed through sealed views"
-)]
-mod geometry;
-mod geometry_precision;
-#[allow(
-    dead_code,
-    reason = "canonical domain implementation is exposed through sealed views"
-)]
-mod identity;
-mod image;
-pub mod local_axes;
+mod id;
+mod light;
+mod material;
 mod math;
-#[allow(
-    dead_code,
-    reason = "canonical domain implementation is exposed through sealed views"
-)]
-mod namespaced;
-mod ordered_map;
-mod provenance;
-mod relations;
-#[allow(
-    dead_code,
-    reason = "canonical domain implementation is exposed through sealed views"
-)]
-mod scene_space;
-mod space_conversion;
-mod validation_control;
+mod mesh;
+mod metadata;
+mod node;
+mod scene;
+mod space;
+mod texture;
+mod validate;
 
-/// Internal Scene construction and edit integration used by the workspace adapters.
-///
-/// Cargo feature selection does not grant publication authority. These names are always
-/// available; private fields, single-use values, central validation, and paired handoff enforce
-/// the protocol. Format plugins use `baozi_import::authoring` instead of this internal namespace.
-///
-/// Construction descriptions keep their input private:
-///
-/// ```compile_fail,E0616
-/// use baozi_core::__scene_integration::integration::SceneConstruction;
-/// fn extract(construction: SceneConstruction<'_, '_, '_>) { let _ = construction.0; }
-/// ```
-///
-/// A validated candidate keeps its actual table owners and proof inseparable:
-///
-/// ```compile_fail,E0616
-/// use baozi_core::__scene_integration::integration::SceneCandidate;
-/// fn extract(candidate: SceneCandidate) { let _ = candidate.candidate; }
-/// ```
-///
-/// The candidate cannot publish twice:
-///
-/// ```compile_fail,E0382
-/// use baozi_core::__scene_integration::integration::SceneCandidate;
-/// fn duplicate(candidate: SceneCandidate) -> (SceneCandidate, SceneCandidate) {
-///     (candidate, candidate)
-/// }
-/// ```
-#[doc(hidden)]
-pub mod __scene_integration {
-    #[doc(hidden)]
-    pub mod geometry_precision {
-        pub use crate::geometry_precision::{
-            AreaAccumulator3, Estimate, Estimate3, ExactF32Area, GeometryNumericIssue, Pow2Scale,
-            UNIT_ERROR, area_add, area_add_f32, area_finish, certified_uv_sign, common_scale,
-            cross_f64, dot_with_error, face_cross_f32, face_cross_f64, max_abs3, observe_magnitude,
-            orient2_f32, orient2_f64, scale_exact, unit_estimate, unit_f64, up_add, up_mul,
-        };
-    }
-
-    /// Authority-free values used to describe one complete canonical Scene input.
-    ///
-    /// Custom format importers should use the re-export at `baozi_import::authoring` so they do not
-    /// depend on core transaction internals.
-    pub mod authoring {
-        pub use crate::canonical_scene::store::api::authoring::*;
-    }
-
-    /// Canonical Scene construction and edit transactions consumed by workspace adapters.
-    ///
-    /// Rust has no workspace-private visibility, so this module is nameable but intentionally
-    /// hidden from generated documentation and ordinary importer APIs.
-    #[doc(hidden)]
-    pub mod integration {
-        pub use crate::canonical_scene::store::api::integration::*;
-    }
-}
-
-pub use animation::{
-    AnimationCurveKind, AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain,
-};
-pub use appearance::{
-    AlphaCutoff, AlphaMode, ClearcoatFactors, ColorInterpretation, EmissionFactors,
-    LegacyMaterialFactors, MaterialAssignment, MaterialFactorError, MaterialFactorField,
-    MaterialFactors, PbrMetallicRoughnessFactors, PbrSpecularGlossinessFactors, ShadingModel,
-    SheenFactors, TextureBlendOperation, TextureChannel, TextureChannelSwizzle, TextureRole,
-    TextureStrength, TextureTransform, ThicknessFactors, TransmissionFactors,
-};
-pub use attribute::{
-    AttributeDomain, AttributeSemantic, AttributeSemanticKind, CustomAttributeSemantic,
-    TangentBasisConvention, TangentConventionField, TangentConventions,
-    TangentConventionsValidationError, TangentHandednessEncoding, TangentSchemaBindingError,
-};
-pub use base_pose::{
-    BasePoseWorldTransforms, SpatialQueryError, SpatialQueryLimit, SpatialQueryLimits,
-};
-pub use canonical_scene::store::api::integration::SceneEditLimitUnit;
-pub use canonical_scene::store::api::read::SourceOriginLookupError;
-pub use canonical_scene::store::api::read::{
-    AnimationChannelRef, AnimationClipRef, AnimationTarget,
-};
-pub use canonical_scene::store::api::read::{
-    AttributeData, AttributeElement, AttributeRef, AttributeSemanticRef, CameraRef, ImageRef,
-    LightRef, LogicalMeshRef, MaterialBindingRef, MaterialRef, MeshInstanceRef, NodeChildren,
-    NodeRef, PrimitiveRef, SamplerRef, SceneSpaceRef, TangentBasisRef, TangentConventionsRef,
-    TangentEncodingRef, TextureRef,
-};
-pub use canonical_scene::store::api::read::{
-    EntityMetadataOwner, MetadataArrayRef, MetadataEntryRef, MetadataOwnerRef, MetadataValueRef,
-    ProfileResourceRef, ProfileSessionOpaqueReason, SourceIdentityRef, SourceObjectLocatorRef,
-};
-pub use canonical_scene::store::api::read::{
-    InfluenceRef, InfluenceRowRef, InfluenceRows, MorphDeltaData, MorphDeltaRef,
-    MorphTargetDefinitionRef, MorphTargetRef, SkinRef,
-};
-pub use canonical_scene::store::api::scene::{
-    SceneSnapshot, SceneSnapshotError, SceneSnapshotLimits, ValidatedScene,
-};
-pub use canonical_scene::store::api::validation::{
-    AppearanceBuildResource, AppearanceLimitDimension, MaterialFactorGroup, SceneAnimationRateKind,
-    SceneAnimationSamplePart, SceneAnimationTarget, SceneAppearanceRule, SceneAuthoredProfileOwner,
-    SceneInputCollection, SceneLightEmissionRule, SceneMetadataOwner, SceneProfileOwner,
-    SceneValidationDomain, SceneValidationError, SceneValidationLimit, TextureStrengthRequirement,
-};
-pub use deform::{
-    MorphDeltaSemantic, SkinMatrixCorrection, SkinMatrixCorrectionError, SkinMatrixSpace,
-    SkinMatrixSpaces,
-};
-pub use entity::{
-    AuthoredTransform, AuthoredTransformError, AuthoredTransformKind, CameraProjection,
-    CameraProjectionError, LightDefinition, LightEmissionError, LightError, LightKind,
-    LightKindCategory, OrthographicProjection, PerspectiveProjection, TrsTransform,
-};
-pub use extension::{ExtensionSchemaId, ExtensionSchemaIdError};
-pub use format_id::{FormatId, FormatIdError, MAX_FORMAT_ID_LEN};
-pub use geometry::{PrimitiveTopologies, TopologyKind};
-pub use identity::AnimationClipId;
-pub use identity::SceneGenerationId;
-pub use identity::{
-    AttributeId, CameraId, ImageId, LightId, LogicalMeshId, MaterialId, MeshInstanceId, NodeId,
-    PrimitiveId, SamplerId, SceneEntityKind, SceneLookupError, TextureId,
-};
-pub use identity::{MorphTargetId, SkinId};
-pub use image::{MipmapFilter, SamplerState, TexelFilter, TextureAddressMode};
-pub use local_axes::{LocalAxes, LocalAxesError, LocalAxis};
-pub use math::{Aabb, Color, Mat4, Quat, Vec2, Vec3, Vec4, normalize_rotation_f64};
-pub use namespaced::{NamespacedName, NamespacedNameError};
-pub use ordered_map::{
-    OrderedMap, OrderedMapCapacityPlan, OrderedMapError, OrderedMapIter, PreparedOrderedMapCapacity,
-};
-pub use provenance::{DigestAlgorithm, SourceObjectKind, StructuralSourceObjectLocator};
-pub use relations::{
-    RelationsQueryError, RelationsQueryLimit, RelationsQueryLimits, SceneRelations,
-};
-pub use scene_space::{
-    Axis, FrontFaceWinding, Handedness, SceneSpace, SceneSpaceField, SceneSpaceValidationError,
-    UvOrigin,
-};
-pub use space_conversion::{
-    ConventionValue, LengthRounding, NumericConversionError, SourceSpaceError, TargetSpace,
-};
-pub use validation_control::SceneValidationLimits;
+pub use animation::*;
+pub use attribute::*;
+pub use camera::*;
+pub use deform::*;
+pub use id::*;
+pub use light::*;
+pub use material::*;
+pub use math::*;
+pub use mesh::*;
+pub use metadata::*;
+pub use node::*;
+pub use scene::*;
+pub use space::*;
+pub use texture::*;
+pub use validate::{AttributeLengthError, ValidationError};

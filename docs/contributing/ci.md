@@ -10,8 +10,8 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo nextest run --locked --workspace --all-features
 cargo test --locked --doc --workspace --all-features
 cargo deny --locked check
-cargo check --locked -p baozi --no-default-features --features all-formats,postprocess --target wasm32-unknown-unknown
-cargo package --locked -p baozi-operation -p baozi-io
+cargo check --locked -p baozi-core --all-features --target wasm32-unknown-unknown
+cargo package --locked -p baozi-core
 ```
 
 Install `wasm32-unknown-unknown` with `rustup target add wasm32-unknown-unknown`. The

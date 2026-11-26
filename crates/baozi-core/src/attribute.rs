@@ -1,158 +1,108 @@
-use crate::namespaced::{MAX_NAMESPACED_NAME_LEN, NamespacedNameError, validate_namespace};
+use crate::ColorInterpretation;
 
-mod tangent;
-
-pub use tangent::{
-    TangentBasisConvention, TangentConventionField, TangentConventions,
-    TangentConventionsValidationError, TangentHandednessEncoding, TangentSchemaBindingError,
-};
-
-/// The primitive-owned cardinality domain of an attribute.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AttributeDomain {
     Vertex,
     Corner,
     Face,
 }
 
-/// A bounded custom attribute identity with a controlled namespace and an exact source-local name.
-///
-/// The namespace follows the lowercase ASCII namespace rules used by other Baozi identifiers.
-/// The nonempty local name is UTF-8 without control characters and is never case-folded or
-/// sanitized; punctuation, including additional colons, belongs to the local name. The complete
-/// `namespace:local_name` is limited to 64 encoded bytes, like other namespaced identifiers.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CustomAttributeSemantic {
-    bytes: [u8; MAX_NAMESPACED_NAME_LEN],
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct TypedAttribute<T> {
+    pub domain: AttributeDomain,
+    pub values: Vec<T>,
 }
 
-impl CustomAttributeSemantic {
-    pub fn new(value: impl AsRef<str>) -> Result<Self, NamespacedNameError> {
-        let value = value.as_ref();
-        validate_custom_attribute_name(value)?;
-        let mut bytes = [0; MAX_NAMESPACED_NAME_LEN];
-        bytes[..value.len()].copy_from_slice(value.as_bytes());
-        Ok(Self { bytes })
-    }
-
-    pub fn namespace(&self) -> &str {
-        self.as_str()
-            .split_once(':')
-            .expect("validated namespace")
-            .0
-    }
-
-    pub fn local_name(&self) -> &str {
-        self.as_str()
-            .split_once(':')
-            .expect("validated local name")
-            .1
-    }
-
-    pub fn as_str(&self) -> &str {
-        let len = self
-            .bytes
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(self.bytes.len());
-        std::str::from_utf8(&self.bytes[..len]).expect("validated UTF-8 custom attribute name")
-    }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum TangentBasis {
+    /// The construction and bitangent encoding are unspecified.
+    #[default]
+    Unknown,
+    /// The bitangent is `w * cross(normal, xyz)`.
+    SignInW,
+    /// MikkTSpace tangents with the handedness sign in `w`.
+    MikkTSpace,
 }
 
-impl std::fmt::Debug for CustomAttributeSemantic {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_tuple("CustomAttributeSemantic")
-            .field(&self.as_str())
-            .finish()
-    }
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct TangentAttribute {
+    pub domain: AttributeDomain,
+    pub values: Vec<[f32; 4]>,
+    pub basis: TangentBasis,
 }
 
-pub(crate) fn validate_custom_attribute_name(value: &str) -> Result<(), NamespacedNameError> {
-    if value.is_empty() {
-        return Err(NamespacedNameError::Empty);
-    }
-    if value.len() > MAX_NAMESPACED_NAME_LEN {
-        return Err(NamespacedNameError::TooLong {
-            maximum: MAX_NAMESPACED_NAME_LEN,
-        });
-    }
-    let (namespace, local_name) = value
-        .split_once(':')
-        .filter(|(namespace, local_name)| !namespace.is_empty() && !local_name.is_empty())
-        .ok_or(NamespacedNameError::Separator)?;
-    validate_namespace(namespace)?;
-    if let Some((offset, _)) = local_name
-        .char_indices()
-        .find(|(_, character)| character.is_control())
-    {
-        return Err(NamespacedNameError::InvalidByte {
-            offset: namespace.len() + 1 + offset,
-        });
-    }
-    Ok(())
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum TexcoordValues {
+    Vec2(Vec<[f32; 2]>),
+    Vec3(Vec<[f32; 3]>),
 }
 
-/// Canonical built-in and extension attribute semantics.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum AttributeSemantic {
-    Position,
-    Normal,
-    Tangent,
-    Texcoord(u32),
-    Color(u32),
-    SmoothingGroup,
-    Custom(CustomAttributeSemantic),
-    /// Dense Vertex-domain U32 pairs identifying source vertices within the owning logical mesh.
-    /// Each pair stores a zero-based `u64` source vertex ordinal, low word first.
-    SmoothingVertex,
-}
-
-impl AttributeSemantic {
-    pub fn kind(&self) -> AttributeSemanticKind {
+impl TexcoordValues {
+    pub fn len(&self) -> usize {
         match self {
-            Self::Position => AttributeSemanticKind::Position,
-            Self::Normal => AttributeSemanticKind::Normal,
-            Self::Tangent => AttributeSemanticKind::Tangent,
-            Self::Texcoord(_) => AttributeSemanticKind::Texcoord,
-            Self::Color(_) => AttributeSemanticKind::Color,
-            Self::SmoothingGroup => AttributeSemanticKind::SmoothingGroup,
-            Self::Custom(_) => AttributeSemanticKind::Custom,
-            Self::SmoothingVertex => AttributeSemanticKind::SmoothingVertex,
+            Self::Vec2(values) => values.len(),
+            Self::Vec3(values) => values.len(),
         }
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
-/// A text-free semantic category suitable for diagnostics and errors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum AttributeSemanticKind {
-    Position,
-    Normal,
-    Tangent,
-    Texcoord,
-    Color,
-    SmoothingGroup,
-    Custom,
-    SmoothingVertex,
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct TexcoordChannel {
+    pub name: Option<String>,
+    pub domain: AttributeDomain,
+    pub values: TexcoordValues,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{AttributeSemantic, AttributeSemanticKind, CustomAttributeSemantic};
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ColorChannel {
+    pub name: Option<String>,
+    pub domain: AttributeDomain,
+    pub color_space: ColorInterpretation,
+    pub values: Vec<[f32; 4]>,
+}
 
-    #[test]
-    fn custom_semantics_preserve_validated_names() {
-        let semantic = CustomAttributeSemantic::new("ply:temperature").unwrap();
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum CustomAttributeData {
+    F32(Vec<f32>),
+    F64(Vec<f64>),
+    I32(Vec<i32>),
+    U32(Vec<u32>),
+}
 
-        assert_eq!(semantic.as_str(), "ply:temperature");
-        assert_eq!(
-            AttributeSemantic::Custom(semantic).kind(),
-            AttributeSemanticKind::Custom
-        );
+impl CustomAttributeData {
+    /// Returns the scalar count in the flat payload.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::F32(values) => values.len(),
+            Self::F64(values) => values.len(),
+            Self::I32(values) => values.len(),
+            Self::U32(values) => values.len(),
+        }
     }
 
-    #[test]
-    fn custom_semantics_reject_unqualified_names() {
-        assert!(CustomAttributeSemantic::new("temperature").is_err());
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CustomAttribute {
+    pub name: String,
+    pub domain: AttributeDomain,
+    pub data: CustomAttributeData,
+    /// Number of consecutive scalars per domain element.
+    pub lanes: usize,
 }
