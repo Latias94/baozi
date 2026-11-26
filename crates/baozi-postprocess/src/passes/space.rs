@@ -454,10 +454,10 @@ impl SpaceMap {
                 }
             }
         }
-        if let Some(bounds) = &mut p.bounds {
+        if let Some(bounds) = p.bounds {
             let a = self.point(bounds.min.to_array().map(f64::from));
             let b = self.point(bounds.max.to_array().map(f64::from));
-            *bounds = Aabb::from_f64_extrema(
+            p.bounds = Aabb::try_from_f64_extrema(
                 std::array::from_fn(|i| a[i].min(b[i])),
                 std::array::from_fn(|i| a[i].max(b[i])),
             );

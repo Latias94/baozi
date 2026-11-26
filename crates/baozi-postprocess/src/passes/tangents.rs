@@ -37,6 +37,17 @@ impl PostProcessPass for GenerateTangents {
             {
                 continue;
             }
+            if primitive
+                .morph_deltas
+                .iter()
+                .any(|target| target.normals.is_some() || target.tangents.is_some())
+            {
+                ctx.warn(
+                    self.name(),
+                    "preserved tangent data on a primitive with authored morph directions",
+                );
+                continue;
+            }
             let Some((mut geometry, zero_normals)) =
                 MikkGeometry::new(primitive, self.uv_set, clockwise, ctx)?
             else {

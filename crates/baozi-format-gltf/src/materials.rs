@@ -10,6 +10,8 @@ use baozi_import::{ImportContext, ImportError, try_reserve};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
+use crate::appearance::{selected, update_ids};
+use crate::integer;
 use crate::schema::{Document, Extensions, extension, id, item, metadata};
 
 #[derive(Deserialize)]
@@ -32,9 +34,13 @@ pub(crate) struct RawMaterial {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RawSampler {
     name: Option<String>,
+    #[serde(default, deserialize_with = "integer::optional")]
     mag_filter: Option<u32>,
+    #[serde(default, deserialize_with = "integer::optional")]
     min_filter: Option<u32>,
+    #[serde(default, deserialize_with = "integer::optional")]
     wrap_s: Option<u32>,
+    #[serde(default, deserialize_with = "integer::optional")]
     wrap_t: Option<u32>,
     extras: Option<Box<RawValue>>,
     extensions: Option<Extensions>,
@@ -43,7 +49,9 @@ pub(crate) struct RawSampler {
 #[derive(Deserialize)]
 pub(crate) struct RawTexture {
     name: Option<String>,
+    #[serde(default, deserialize_with = "integer::optional")]
     sampler: Option<usize>,
+    #[serde(default, deserialize_with = "integer::optional")]
     source: Option<usize>,
     extras: Option<Box<RawValue>>,
     extensions: Option<Extensions>,
@@ -60,7 +68,9 @@ enum RawAlphaMode {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawTextureInfo {
+    #[serde(deserialize_with = "integer::deserialize")]
     index: usize,
+    #[serde(default, deserialize_with = "integer::optional")]
     tex_coord: Option<u32>,
     scale: Option<f32>,
     strength: Option<f32>,
@@ -69,12 +79,12 @@ struct RawTextureInfo {
 }
 
 macro_rules! appearance_properties {
-    ($(struct $name:ident { $($field:ident: $ty:ty,)* })*) => {
+    ($(struct $name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty,)* })*) => {
         $(
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct $name {
-                $($field: Option<$ty>,)*
+                $($(#[$attr])* $field: Option<$ty>,)*
                 extras: Option<Box<RawValue>>,
                 extensions: Option<Extensions>,
             }
@@ -156,6 +166,7 @@ appearance_properties! {
         offset: [f32; 2],
         rotation: f32,
         scale: [f32; 2],
+        #[serde(default, deserialize_with = "integer::optional")]
         tex_coord: u32,
     }
 }
@@ -165,45 +176,89 @@ pub(crate) fn read_appearance(
     scene: &mut Scene,
     ctx: &mut ImportContext<'_>,
 ) -> Result<(), ImportError> {
-    let sampler_start = scene.samplers.len();
-    let texture_start = scene.textures.len();
-    try_reserve(&mut scene.samplers, doc.samplers.len(), "glTF samplers")?;
-    try_reserve(&mut scene.textures, doc.textures.len(), "glTF textures")?;
-    try_reserve(&mut scene.materials, doc.materials.len(), "glTF materials")?;
-
-    for raw in &doc.samplers {
+    let materials = selected(
+        doc.materials.len(),
+        scene
+            .meshes
+            .iter()
+            .flat_map(|mesh| &mesh.primitives)
+            .filter_map(|primitive| primitive.material.map(|material| material.index())),
+        "material",
+    )?;
+    try_reserve(
+        &mut scene.materials,
+        selected_count(&materials),
+        "glTF materials",
+    )?;
+    let texture_table = TextureTable {
+        rows: &doc.textures,
+    };
+    for (raw, &keep) in doc.materials.iter().zip(&materials) {
+        if !keep {
+            continue;
+        }
         ctx.check_cancelled()?;
-        scene.samplers.push(read_sampler(raw)?);
+        scene.materials.push(read_material(raw, &texture_table)?);
     }
-    for (index, raw) in doc.textures.iter().enumerate() {
+    let textures = selected(
+        doc.textures.len(),
+        scene
+            .materials
+            .iter()
+            .flat_map(|material| &material.bindings)
+            .map(|binding| binding.texture.index()),
+        "texture",
+    )?;
+    try_reserve(
+        &mut scene.textures,
+        selected_count(&textures),
+        "glTF textures",
+    )?;
+    for (index, (raw, &keep)) in doc.textures.iter().zip(&textures).enumerate() {
+        if !keep {
+            continue;
+        }
         ctx.check_cancelled()?;
         let source = raw.source.ok_or_else(|| {
             ImportError::invalid_data(format!("texture {index} has no supported image source"))
         })?;
         item(&doc.images, source, "image")?;
-        let sampler = raw
-            .sampler
-            .map(|index| {
-                item(&doc.samplers, index, "sampler")?;
-                id(sampler_start + index).map(SamplerId)
-            })
-            .transpose()?;
         scene.textures.push(Texture {
             image: ImageId(id(source)?),
-            sampler,
+            sampler: raw
+                .sampler
+                .map(|index| id(index).map(SamplerId))
+                .transpose()?,
             name: raw.name.clone(),
             metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
         });
     }
-    let textures = TextureTable {
-        rows: &scene.textures[texture_start..],
-        start: texture_start,
-    };
-    for raw in &doc.materials {
+    let samplers = selected(
+        doc.samplers.len(),
+        scene
+            .textures
+            .iter()
+            .filter_map(|texture| texture.sampler.map(|sampler| sampler.index())),
+        "sampler",
+    )?;
+    try_reserve(
+        &mut scene.samplers,
+        selected_count(&samplers),
+        "glTF samplers",
+    )?;
+    for (raw, &keep) in doc.samplers.iter().zip(&samplers) {
+        if !keep {
+            continue;
+        }
         ctx.check_cancelled()?;
-        scene.materials.push(read_material(raw, &textures)?);
+        scene.samplers.push(read_sampler(raw)?);
     }
-    Ok(())
+    ctx.check_cancelled()?;
+    update_ids(scene, &materials, &textures, &samplers)
+}
+
+fn selected_count(selected: &[bool]) -> usize {
+    selected.iter().filter(|&&keep| keep).count()
 }
 
 fn read_sampler(raw: &RawSampler) -> Result<Sampler, ImportError> {
@@ -450,8 +505,7 @@ fn read_extensions(
 }
 
 struct TextureTable<'a> {
-    rows: &'a [Texture],
-    start: usize,
+    rows: &'a [RawTexture],
 }
 
 impl TextureTable<'_> {
@@ -470,7 +524,7 @@ impl TextureTable<'_> {
         for &(role, info) in slots {
             let Some(info) = info else { continue };
             item(self.rows, info.index, "texture")?;
-            let texture = TextureId(id(self.start + info.index)?);
+            let texture = TextureId(id(info.index)?);
             let (key, swizzle, color_interpretation) = binding_layout(role)?;
             let mut details = metadata(info.extras.as_deref(), info.extensions.as_ref())?;
             let mut uv_set = info.tex_coord.unwrap_or_default();

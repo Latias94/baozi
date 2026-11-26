@@ -62,6 +62,8 @@ impl Importer {
         self
     }
 
+    /// Observes the import phase. The `complete` event marks import and scene
+    /// validation, before any separately configured postprocessing.
     pub fn with_progress(
         mut self,
         callback: impl Fn(ProgressEvent<'_>) + Send + Sync + 'static,

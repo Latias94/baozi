@@ -850,6 +850,22 @@ impl Element<'_> {
             if kind == Kind::Face { capacity } else { 0 },
             "PLY face sizes",
         )?;
+        let strip_attribute_width = if kind == Kind::Strip {
+            usize::from(output.normals.is_some()) * std::mem::size_of::<[f32; 3]>()
+                + output.colors.len() * std::mem::size_of::<[f32; 4]>()
+                + output
+                    .custom_attributes
+                    .iter()
+                    .map(|attribute| match &attribute.data {
+                        CustomAttributeData::F64(_) => std::mem::size_of::<f64>(),
+                        _ => std::mem::size_of::<u32>(),
+                    })
+                    .sum::<usize>()
+        } else {
+            0
+        };
+        let strip_attribute_limit =
+            usize::try_from(ctx.limits().max_total_bytes).unwrap_or(usize::MAX);
         let mut polygon = false;
         for index in 0..self.count {
             poll(ctx, index)?;
@@ -862,6 +878,19 @@ impl Element<'_> {
                 push(&mut sizes, corners as u32, "PLY face sizes")?;
             }
             if kind != Kind::Ignored && repetitions != 0 {
+                if strip_attribute_width != 0 {
+                    let bytes = output
+                        .face_count()
+                        .checked_mul(strip_attribute_width)
+                        .ok_or_else(|| {
+                            ImportError::invalid_data("PLY strip attribute size overflow")
+                        })?;
+                    ImportLimits::check_count(
+                        "PLY strip attribute bytes",
+                        bytes,
+                        strip_attribute_limit,
+                    )?;
+                }
                 record.emit(ctx, &mut output, kind, repetitions)?;
             }
         }

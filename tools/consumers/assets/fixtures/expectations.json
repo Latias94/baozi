@@ -22,8 +22,8 @@
     "images": "Source image definitions used by selected materials; encoded resources, not decoded pixels.",
     "bounds": "POSITION accessor min/max in base mesh local coordinates, before transforms, skinning and morph application. Floating-point comparisons require tolerance.",
     "mode": "glTF primitive mode; absent mode means TRIANGLES (4).",
-    "expected_outcome": "Inferred from the selected profile and unchanged source facts, not importer output. Consumer preservation workflows use NormalIntent::Preserve, retaining source normals or their absence; default normal completion is tested separately.",
-    "source_metadata": "Selected extras retained as source-owned Bytes with application/json media type. byte_offset and byte_length locate the exact JSON value in the unchanged primary file, using zero-based byte offsets; decoded_json records independently inspected source facts.",
+    "expected_outcome": "Inferred from the selected profile and unchanged source facts, not importer output. The preservation profile retains source normals or their absence. The render pipeline generates missing normals.",
+    "source_metadata": "Independent facts about authored extras. byte_offset and byte_length locate the exact JSON value in the unchanged primary file, using zero-based byte offsets; decoded_json records independently inspected source facts.",
     "animation_samples": "Key ordinals are zero-based. Binary F32 components are decoded directly without normalization; quaternion components use glTF XYZW order. Squared norms are calculated in binary64 from those decoded components.",
     "joint_indices": "JOINTS_0 components index the skin's ordered joints array; they are not source node indices.",
     "matrices": "Source MAT4 values and node matrices are stored in glTF column-major order.",
@@ -113,7 +113,7 @@
         "scope": "Unchanged glTF and all four external buffers; unlimited issues, no suppression or severity override. This is the validator's result, not Baozi admission.",
         "record": "docs/research/2026-11-02-quaternion-compatibility.md"
       },
-      "notes": ["The 2026-11-19 authored/effective contract supersedes the historical quaternion rejection; the November 2 validator evidence and all upstream bytes remain unchanged.", "Source-preserving consumer workflows explicitly select NormalIntent::Preserve and detached FramePolicy::PositionOnly. Options::default() still rejects implicit Flat completion on this skinned source without normals as ImplicitFlatSkinUnsupported."],
+      "notes": ["The 2026-11-19 authored/effective contract supersedes the historical quaternion rejection; the November 2 validator evidence and all upstream bytes remain unchanged.", "The v2 default importer loads this scene. The render pipeline generates missing normals and evaluates the skin before indexed drawing."],
       "source_pointers": ["/scenes/0", "/nodes", "/meshes/0", "/skins/0", "/animations/0", "/accessors/0", "/accessors/1", "/accessors/4", "/accessors/5", "/accessors/6"]
     },
     {

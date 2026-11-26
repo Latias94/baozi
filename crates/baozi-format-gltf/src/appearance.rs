@@ -1,36 +1,17 @@
 use baozi_core::{ImageId, MaterialId, SamplerId, Scene, TextureId};
-use baozi_import::{ImportContext, ImportError};
+use baozi_import::{ImportError, try_reserve};
 
 use crate::schema::{id, item};
 
-pub(crate) fn retain_selected(
+pub(crate) fn update_ids(
     scene: &mut Scene,
-    ctx: &ImportContext<'_>,
+    materials: &[bool],
+    textures: &[bool],
+    samplers: &[bool],
 ) -> Result<(), ImportError> {
-    let mut materials = vec![false; scene.materials.len()];
-    for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
-        if let Some(material) = primitive.material {
-            mark(&mut materials, material.index(), "material")?;
-        }
-    }
-    let mut textures = vec![false; scene.textures.len()];
-    for (material, selected) in scene.materials.iter().zip(&materials) {
-        if *selected {
-            for binding in &material.bindings {
-                mark(&mut textures, binding.texture.index(), "texture")?;
-            }
-        }
-    }
-    let mut samplers = vec![false; scene.samplers.len()];
-    for (texture, selected) in scene.textures.iter().zip(&textures) {
-        if *selected && let Some(sampler) = texture.sampler {
-            mark(&mut samplers, sampler.index(), "sampler")?;
-        }
-    }
-    ctx.check_cancelled()?;
-    let materials = retain(&mut scene.materials, &materials)?;
-    let textures = retain(&mut scene.textures, &textures)?;
-    let samplers = retain(&mut scene.samplers, &samplers)?;
+    let materials = compact_id_map(materials)?;
+    let textures = compact_id_map(textures)?;
+    let samplers = compact_id_map(samplers)?;
     for primitive in scene
         .meshes
         .iter_mut()
@@ -54,33 +35,38 @@ pub(crate) fn retain_selected(
 }
 
 pub(crate) fn image_projection(scene: &mut Scene, images: usize) -> Result<Vec<bool>, ImportError> {
-    let mut selected = vec![false; images];
-    for texture in &scene.textures {
-        mark(&mut selected, texture.image.index(), "image")?;
-    }
-    let mut index = 0;
-    let mut remap = vec![0; images];
-    for (source, selected) in selected.iter().enumerate() {
-        if *selected {
-            remap[source] = id(index)?;
-            index += 1;
-        }
-    }
+    let selected = selected(
+        images,
+        scene.textures.iter().map(|texture| texture.image.index()),
+        "image",
+    )?;
+    let remap = compact_id_map(&selected)?;
     for texture in &mut scene.textures {
         texture.image = ImageId(remap[texture.image.index()]);
     }
     Ok(selected)
 }
 
-fn mark(selected: &mut [bool], index: usize, name: &str) -> Result<(), ImportError> {
-    *selected.get_mut(index).ok_or_else(|| {
-        ImportError::invalid_data(format!("{name} index {index} is out of range"))
-    })? = true;
-    Ok(())
+pub(crate) fn selected(
+    count: usize,
+    indices: impl IntoIterator<Item = usize>,
+    name: &str,
+) -> Result<Vec<bool>, ImportError> {
+    let mut mask = Vec::new();
+    try_reserve(&mut mask, count, "glTF appearance selection")?;
+    mask.resize(count, false);
+    for index in indices {
+        *mask.get_mut(index).ok_or_else(|| {
+            ImportError::invalid_data(format!("{name} index {index} is out of range"))
+        })? = true;
+    }
+    Ok(mask)
 }
 
-fn retain<T>(arena: &mut Vec<T>, selected: &[bool]) -> Result<Vec<u32>, ImportError> {
-    let mut remap = vec![0; selected.len()];
+fn compact_id_map(selected: &[bool]) -> Result<Vec<u32>, ImportError> {
+    let mut remap = Vec::new();
+    try_reserve(&mut remap, selected.len(), "glTF appearance IDs")?;
+    remap.resize(selected.len(), 0);
     let mut next = 0;
     for (index, &keep) in selected.iter().enumerate() {
         if keep {
@@ -88,7 +74,5 @@ fn retain<T>(arena: &mut Vec<T>, selected: &[bool]) -> Result<Vec<u32>, ImportEr
             next += 1;
         }
     }
-    let mut flags = selected.iter().copied();
-    arena.retain(|_| flags.next().unwrap_or(false));
     Ok(remap)
 }

@@ -1,6 +1,8 @@
 use baozi_core::*;
 use baozi_format_gltf::{GltfImporter, GltfOptions, GltfSceneSelection};
-use baozi_import::{FormatRegistry, ImportError, ImportLimits, ImportMode, ImportReport, Importer};
+use baozi_import::{
+    FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport, Importer,
+};
 use serde_json::{Value, json};
 
 fn importer() -> Importer {
@@ -27,10 +29,21 @@ fn lenient_defaults_to_first_scene_and_preserves_optional_extensions() {
     assert_eq!(report.scene.nodes.len(), 1);
     assert_eq!(report.scene.lights[0].color, [0.0, 0.0, 1.0]);
     assert_eq!(report.scene.lights[0].intensity, 2.0);
-    assert!(report.scene.metadata.contains_key("VENDOR_note"));
+    assert_eq!(
+        report.scene.metadata.get("VENDOR_note"),
+        Some(&MetadataValue::String(r#"{"labels":["a","b"]}"#.into()))
+    );
     assert!(report.scene.nodes[0].metadata.contains_key("extras"));
     assert!(report.diagnostics.len() >= 2);
-    assert!(read(&importer().with_mode(ImportMode::Strict), &document).is_err());
+    let mut explicit_scene = document.clone();
+    explicit_scene["scene"] = json!(0);
+    let strict = importer().with_mode(ImportMode::Strict);
+    let error = read(&strict, &explicit_scene).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unrecognized glTF extension VENDOR_note")
+    );
     let report = read(
         &importer().with_option(GltfOptions {
             scene_selection: GltfSceneSelection::Index(1),
@@ -58,43 +71,22 @@ fn malformed_glb_and_declared_required_extensions_are_rejected() {
 }
 
 #[test]
-fn khronos_simple_skin_is_admitted_with_default_options() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tools/consumers/assets/fixtures/upstream/Models/SimpleSkin");
-    let path = root.join("glTF/SimpleSkin.gltf");
-    let bytes = std::fs::read(path).unwrap();
-    let mut io = baozi_import::MemoryAssetIo::new();
-    let source = baozi_import::AssetPath::new("SimpleSkin.gltf").unwrap();
-    io.insert(source.clone(), bytes.into());
-    for entry in std::fs::read_dir(root.join("glTF")).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name().into_string().unwrap();
-        if name.ends_with(".bin") {
-            io.insert(
-                baozi_import::AssetPath::new(&name).unwrap(),
-                std::fs::read(entry.path()).unwrap().into(),
-            );
-        }
-    }
-    let report = importer().read_asset(&io, &source).unwrap();
-    assert_eq!(report.scene.skins.len(), 1);
-    assert!(!report.scene.animations.is_empty());
-    let primitive = &report.scene.meshes[0].primitives[0];
-    assert!(primitive.influences.is_some());
-    report.scene.validate().unwrap();
-}
-
-#[test]
 fn accessor_count_limits_precede_implicit_zero_allocation() {
-    let document = json!({"asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}], "nodes":[{"mesh":0}],
-        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
-        "accessors":[{"count":1000000, "type":"VEC3", "componentType":5126}]
-    });
+    let mut document = point_document();
+    document["accessors"][0]["count"] = json!(1_000_000);
     let limits = ImportLimits {
         max_vertices: 3,
         ..Default::default()
     };
-    assert!(read(&importer().with_limits(limits), &document).is_err());
+    let error = read(&importer().with_limits(limits), &document).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "vertices",
+            actual: 1_000_000,
+            maximum: 3,
+        }
+    ));
 }
 
 fn point_document() -> Value {
@@ -129,6 +121,16 @@ fn selected_scene_ignores_unused_resource_uris_and_shares_encoded_images() {
     assert!(std::sync::Arc::ptr_eq(a, b));
     assert_eq!(&**a, &[0, 1, 2]);
     assert_eq!(report.loaded_assets.len(), 1);
+    doc["textures"][0] = json!({"extensions":{"VENDOR_image":{"source":0}}});
+    let report = read(&importer(), &doc).unwrap();
+    assert_eq!(report.scene.textures.len(), 2);
+    doc["meshes"][0]["primitives"][0]["material"] = json!(0);
+    let error = read(&importer(), &doc).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("texture 0 has no supported image source")
+    );
 }
 
 #[test]
@@ -174,7 +176,9 @@ fn glb_and_interleaved_sparse_accessors_emit_all_primitive_modes() {
     glb.extend(b"BIN\0");
     glb.extend(bin);
     let report = importer().read_bytes("synthetic.glb", &glb).unwrap();
-    for (p, mode) in report.scene.meshes[0].primitives.iter().zip(modes) {
+    let primitives = &report.scene.meshes[0].primitives;
+    assert_eq!(primitives.len(), modes.len());
+    for (p, mode) in primitives.iter().zip(modes) {
         assert_eq!(p.topology, mode);
         assert_eq!(p.positions.get_f32(1), [1.0, 42.0, 0.0]);
         assert_eq!(p.positions.get_f32(5), [5.0, 0.0, 0.0]);

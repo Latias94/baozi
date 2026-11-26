@@ -81,6 +81,7 @@ impl<'a> Resources<'a> {
     ) -> Result<(), ImportError> {
         let mut ranges = HashMap::<(usize, usize, usize), Bytes>::new();
         let mut inline = HashMap::<&str, UriData>::new();
+        let mut copied_view_bytes = 0u64;
         let selected = crate::appearance::image_projection(scene, self.doc.images.len())?;
         try_reserve(
             &mut scene.images,
@@ -115,7 +116,12 @@ impl<'a> Resources<'a> {
                     let bytes = if let Some(bytes) = ranges.get(&key) {
                         bytes.clone()
                     } else {
-                        let bytes: Bytes = self.view(index, ctx)?.into();
+                        let source = self.view(index, ctx)?;
+                        let bytes = copy_image_view(
+                            source,
+                            &mut copied_view_bytes,
+                            ctx.limits().max_total_bytes,
+                        )?;
                         ranges.insert(key, bytes.clone());
                         bytes
                     };
@@ -169,6 +175,22 @@ impl<'a> Resources<'a> {
         }
         Ok(())
     }
+}
+
+fn copy_image_view(source: &[u8], copied: &mut u64, maximum: u64) -> Result<Bytes, ImportError> {
+    let actual = copied
+        .checked_add(source.len() as u64)
+        .ok_or_else(|| ImportError::invalid_data("image buffer view byte count overflow"))?;
+    if actual > maximum {
+        return Err(ImportErrorKind::LimitExceeded {
+            resource: "glTF image buffer view bytes",
+            maximum,
+            actual,
+        }
+        .into());
+    }
+    *copied = actual;
+    Ok(source.into())
 }
 
 fn missing_external(error: &ImportError) -> bool {
@@ -254,5 +276,48 @@ fn check_size(length: u64, maximum: u64) -> Result<(), ImportError> {
             actual: length,
         }
         .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Engine, ImportErrorKind, copy_image_view, general_purpose};
+
+    #[test]
+    fn distinct_image_copies_have_an_aggregate_limit() {
+        let pixel = general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwqXgIAAJxAY7F4bg7AAAAAElFTkSuQmCC")
+            .unwrap();
+        let second_offset = pixel.len().next_multiple_of(4);
+        let mut bin = pixel.clone();
+        bin.resize(second_offset, 0);
+        bin.extend_from_slice(&pixel);
+        let first = &bin[..pixel.len()];
+        let second = &bin[second_offset..];
+        let total = (first.len() + second.len()) as u64;
+        let maximum = total - 1;
+        let mut copied = 0;
+        assert_eq!(
+            copy_image_view(first, &mut copied, maximum)
+                .unwrap()
+                .as_ref(),
+            first
+        );
+        let error = copy_image_view(second, &mut copied, maximum).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded {
+                resource: "glTF image buffer view bytes",
+                maximum: limit,
+                actual,
+            } if (*limit, *actual) == (maximum, total)
+        ));
+        assert_eq!(copied, first.len() as u64);
+        assert_eq!(
+            copy_image_view(second, &mut copied, total)
+                .unwrap()
+                .as_ref(),
+            second
+        );
     }
 }

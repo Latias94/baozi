@@ -28,6 +28,26 @@ pub fn load_file(path: impl AsRef<std::path::Path>) -> Result<ImportReport, Impo
 }
 
 /// Loads a self-contained asset from memory. The name supplies a format hint.
+#[cfg_attr(
+    feature = "format-stl",
+    doc = r#"
+
+```
+let stl = b"solid triangle
+  facet normal 0 0 1
+    outer loop
+      vertex 0 0 0
+      vertex 1 0 0
+      vertex 0 1 0
+    endloop
+  endfacet
+endsolid triangle";
+let report = baozi::load_bytes("triangle.stl", stl)?;
+assert_eq!(report.scene.meshes[0].primitives[0].face_count(), 1);
+# Ok::<(), baozi::ImportError>(())
+```
+"#
+)]
 pub fn load_bytes(name: &str, bytes: &[u8]) -> Result<ImportReport, ImportError> {
     Importer::default().read_bytes(name, bytes)
 }

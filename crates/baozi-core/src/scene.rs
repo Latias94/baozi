@@ -86,7 +86,8 @@ impl Scene {
 
     /// Computes the bounds of authored positions in their base-pose placements.
     /// A scene without instances uses mesh-local positions. Skinning and morph evaluation are
-    /// independent of this query.
+    /// independent of this query. Returns `None` for empty geometry or bounds outside the
+    /// finite `f32` range.
     pub fn compute_bounds(&self) -> Option<Aabb> {
         let mut extrema = None;
         if self.mesh_instances.is_empty() {
@@ -105,7 +106,7 @@ impl Scene {
                 }
             }
         }
-        extrema.map(|(min, max)| Aabb::from_f64_extrema(min, max))
+        extrema.and_then(|(min, max)| Aabb::try_from_f64_extrema(min, max))
     }
 
     pub fn into_validated(self) -> Result<Validated<Self>, ValidationError> {

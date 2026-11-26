@@ -425,8 +425,8 @@ impl Renderer {
         let color = Attachment::new(device, size, COLOR_FORMAT, wgpu::TextureUsages::COPY_SRC);
         let id = Attachment::new(device, size, DRAW_FORMAT, wgpu::TextureUsages::COPY_SRC);
         let depth = Attachment::new(device, size, DEPTH_FORMAT, wgpu::TextureUsages::empty());
-        let color_readback = Readback::new(device, size, 8);
-        let id_readback = Readback::new(device, size, 4);
+        let color_readback = Readback::new(device, &color.texture);
+        let id_readback = Readback::new(device, &id.texture);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Baozi render and readback"),
         });
@@ -695,7 +695,12 @@ struct Readback {
 }
 
 impl Readback {
-    fn new(device: &wgpu::Device, size: wgpu::Extent3d, pixel_bytes: u32) -> Self {
+    fn new(device: &wgpu::Device, texture: &wgpu::Texture) -> Self {
+        let size = texture.size();
+        let pixel_bytes = texture
+            .format()
+            .block_copy_size(None)
+            .expect("render targets use a single color aspect");
         let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded_row = (size.width * pixel_bytes).div_ceil(alignment) * alignment;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {

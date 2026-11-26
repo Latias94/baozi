@@ -91,7 +91,7 @@ impl AssetPath {
         (!stem.is_empty() && !extension.is_empty()).then_some(extension)
     }
 
-    /// Returns whether the location is an opaque URI for a custom backend to resolve.
+    /// Returns whether the path has a URI scheme.
     pub fn is_uri(&self) -> bool {
         has_uri_scheme(&self.0)
     }

@@ -84,6 +84,8 @@ fn khronos_simple_skin_preserves_bind_matrices_and_animation_timing() {
     let get_buffer = |buffer: gltf::Buffer<'_>| buffers.get(buffer.index()).map(|&(_, data)| data);
 
     assert_eq!(report.scene.skins.len(), 1);
+    assert!(report.scene.meshes[0].primitives[0].influences.is_some());
+    report.scene.validate().unwrap();
     assert_eq!(report.scene.mesh_instances[0].skin, Some(SkinId(0)));
     let skin = &report.scene[SkinId(0)];
     let source_skin = reference.skins().next().unwrap();

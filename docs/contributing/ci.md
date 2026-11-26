@@ -1,21 +1,22 @@
 # Continuous Integration
 
-The [CI workflow](../../.github/workflows/ci.yml) checks formatting, Clippy, workspace tests,
-doctests, the dependency policy, the browser WebAssembly build, and Cargo archives on stable Rust.
-Run the same checks from the workspace root.
+The [CI workflow](../../.github/workflows/ci.yml) checks formatting, Clippy, tests, doctests,
+licenses, WASM compilation and Cargo packages. It runs headless GPU tests on Linux Vulkan using
+Mesa's software adapter. On macOS, the renderer tests use Metal.
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo nextest run --locked --workspace --all-features
 cargo test --locked --doc --workspace --all-features
-cargo deny --locked check
-cargo check --locked -p baozi --no-default-features --features all-formats,postprocess --target wasm32-unknown-unknown
-cargo package --locked -p baozi-core
+cargo deny --locked --all-features check
+cargo +1.88.0 check --locked --workspace --all-targets --all-features
+cargo +1.88.0 check --locked -p baozi --no-default-features --features all-formats,postprocess --target wasm32-unknown-unknown
 ```
 
-Install `wasm32-unknown-unknown` with `rustup target add wasm32-unknown-unknown`. The
-[dependency policy](../../deny.toml) lists accepted licenses, registry sources, and runtime bans.
+Install the WASM target with `rustup target add --toolchain 1.88.0 wasm32-unknown-unknown`.
+The [release policy](release-policy.md) lists the package verification command.
 
-Linux CI runs a bounded AddressSanitizer smoke for each fuzz target. Longer scheduled runs retain
-corpora for later campaigns. See [Fuzzing](fuzzing.md) for the toolchain and local commands.
+The six fuzz targets have separate AddressSanitizer smoke jobs and a
+[scheduled campaign](../../.github/workflows/fuzz.yml).
+[Fuzzing](fuzzing.md) · [Renderer adapter selection](../../tools/consumers/render-wgpu/README.md)

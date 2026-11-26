@@ -4,6 +4,7 @@
 mod accessor;
 mod appearance;
 mod glb;
+mod integer;
 mod materials;
 mod mesh;
 mod options;
@@ -41,7 +42,7 @@ impl FormatImporter for GltfImporter {
             .strip_prefix(UTF8_BOM)
             .unwrap_or(header)
             .trim_ascii_start();
-        if json.first() == Some(&b'{') && json.windows(7).any(|span| span == b"\"asset\"") {
+        if json.first() == Some(&b'{') && schema::has_gltf_asset(json) {
             MatchConfidence::High
         } else if matches!(extension_hint, Some("gltf" | "glb")) {
             MatchConfidence::ExtensionOnly
@@ -112,6 +113,7 @@ impl FormatImporter for GltfImporter {
             .iter()
             .flatten()
             .chain(doc.extensions.iter().flat_map(|map| map.keys()))
+            .chain(doc.asset.extensions.iter().flat_map(|map| map.keys()))
         {
             if !SUPPORTED_EXTENSIONS.contains(&extension.as_str()) {
                 if ctx.mode() == ImportMode::Strict {
@@ -141,15 +143,19 @@ impl FormatImporter for GltfImporter {
                 MetadataValue::String(copyright.clone()),
             );
         }
+        for (key, value) in
+            schema::metadata(doc.asset.extras.as_deref(), doc.asset.extensions.as_ref())?
+        {
+            scene.metadata.insert(format!("asset.{key}"), value);
+        }
         let resources = resources::Resources::new(&doc, bin)?;
-        materials::read_appearance(&doc, &mut scene, ctx)?;
         let selection = ctx
             .option::<GltfOptions>()
             .copied()
             .unwrap_or_default()
             .scene_selection;
         scene::read_scene(&doc, &resources, selection, &mut scene, ctx)?;
-        appearance::retain_selected(&mut scene, ctx)?;
+        materials::read_appearance(&doc, &mut scene, ctx)?;
         resources.read_images(&mut scene, ctx)?;
         Ok(scene)
     }

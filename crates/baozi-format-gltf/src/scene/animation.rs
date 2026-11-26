@@ -11,6 +11,7 @@ use serde_json::value::RawValue;
 
 use super::{is_unit, quaternion_length};
 use crate::accessor::{AccessorData, Component, Shape, read_f32};
+use crate::integer;
 use crate::resources::Resources;
 use crate::schema::{Document, Extensions, item, metadata};
 
@@ -25,19 +26,23 @@ pub(crate) struct RawAnimation {
 
 #[derive(Deserialize)]
 struct RawChannel {
+    #[serde(deserialize_with = "integer::deserialize")]
     sampler: usize,
     target: RawTarget,
 }
 
 #[derive(Deserialize)]
 struct RawTarget {
+    #[serde(default, deserialize_with = "integer::optional")]
     node: Option<usize>,
     path: String,
 }
 
 #[derive(Deserialize)]
 struct RawSampler {
+    #[serde(deserialize_with = "integer::deserialize")]
     input: usize,
+    #[serde(deserialize_with = "integer::deserialize")]
     output: usize,
     interpolation: Option<String>,
 }
@@ -121,7 +126,7 @@ fn declared_end(doc: &Document, animation: &RawAnimation, channel: &RawChannel) 
     if input.encoding() != (Shape::Scalar, Component::F32, false) || input.count() == 0 {
         return None;
     }
-    let end = f64::from(input.scalar_max()? as f32);
+    let end = input.scalar_max()?;
     (end.is_finite() && end >= 0.0).then_some(end)
 }
 

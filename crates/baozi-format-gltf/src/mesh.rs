@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::mem::size_of;
 
 use baozi_core::{
     AttributeDomain, ColorChannel, ColorInterpretation, CustomAttribute, CustomAttributeData,
@@ -13,12 +14,13 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::accessor::{AccessorData, Component, Shape};
+use crate::integer::{self, Integer};
 use crate::resources::Resources;
 use crate::schema::{Document, Extensions, id, item, metadata};
 
 const VERTEX: AttributeDomain = AttributeDomain::Vertex;
 const FLOAT_ROUNDING: f64 = 4.0 * f32::EPSILON as f64;
-type Attributes = BTreeMap<String, usize>;
+type Attributes = BTreeMap<String, Integer<usize>>;
 type AttributeSet = Vec<(u32, usize)>;
 
 #[derive(Deserialize)]
@@ -33,8 +35,11 @@ pub(crate) struct RawMesh {
 #[derive(Deserialize)]
 pub(crate) struct RawPrimitive {
     attributes: Attributes,
+    #[serde(default, deserialize_with = "integer::optional")]
     indices: Option<usize>,
+    #[serde(default, deserialize_with = "integer::optional")]
     material: Option<usize>,
+    #[serde(default, deserialize_with = "integer::optional")]
     mode: Option<u32>,
     targets: Option<Vec<Attributes>>,
     extensions: Option<Extensions>,
@@ -45,6 +50,7 @@ pub(crate) struct RawPrimitive {
 pub(crate) struct MeshBudget {
     vertices: usize,
     indices: usize,
+    decoded_bytes: u64,
 }
 
 impl MeshBudget {
@@ -65,6 +71,56 @@ impl MeshBudget {
         ImportLimits::check_count("vertices", self.vertices, limits.max_vertices)?;
         ImportLimits::check_count("indices", self.indices, limits.max_indices)
     }
+
+    pub(crate) fn charge_arrays(
+        &mut self,
+        arrays: &[(usize, usize)],
+        limits: &ImportLimits,
+    ) -> Result<(), ImportError> {
+        let actual = arrays
+            .iter()
+            .try_fold(self.decoded_bytes, |used, &(count, size)| {
+                (count as u64)
+                    .checked_mul(size as u64)
+                    .and_then(|bytes| used.checked_add(bytes))
+            })
+            .ok_or_else(|| ImportError::invalid_data("decoded geometry byte count overflow"))?;
+        let maximum = limits.max_total_bytes;
+        if actual > maximum {
+            return Err(ImportErrorKind::LimitExceeded {
+                resource: "glTF decoded geometry bytes",
+                maximum,
+                actual,
+            }
+            .into());
+        }
+        self.decoded_bytes = actual;
+        Ok(())
+    }
+
+    pub(crate) fn array<T>(
+        &mut self,
+        count: usize,
+        resource: &'static str,
+        limits: &ImportLimits,
+    ) -> Result<Vec<T>, ImportError> {
+        self.charge_arrays(&[(count, size_of::<T>())], limits)?;
+        decoded_array(count, resource)
+    }
+}
+
+pub(crate) fn decoded_array<T>(
+    count: usize,
+    resource: &'static str,
+) -> Result<Vec<T>, ImportError> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(count)
+        .map_err(|_| ImportErrorKind::Allocation {
+            resource,
+            additional: count,
+        })?;
+    Ok(values)
 }
 
 pub(crate) fn read_mesh(
@@ -125,15 +181,13 @@ pub(crate) fn read_mesh(
         metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
         ..Default::default()
     };
-    try_reserve(
-        &mut mesh.default_morph_weights,
-        target_count,
-        "mesh morph weights",
-    )?;
+    if let Some(weights) = &raw.weights
+        && (weights.len() != target_count || weights.iter().any(|weight| !weight.is_finite()))
+    {
+        return Err(ImportError::invalid_data("invalid glTF mesh morph weights"));
+    }
+    mesh.default_morph_weights = used.array(target_count, "mesh morph weights", ctx.limits())?;
     if let Some(weights) = &raw.weights {
-        if weights.len() != target_count || weights.iter().any(|weight| !weight.is_finite()) {
-            return Err(ImportError::invalid_data("invalid glTF mesh morph weights"));
-        }
         mesh.default_morph_weights.extend_from_slice(weights);
     } else {
         mesh.default_morph_weights.resize(target_count, 0.0);
@@ -145,7 +199,7 @@ pub(crate) fn read_mesh(
         },
         _ => &[],
     };
-    try_reserve(&mut mesh.morph_targets, target_count, "mesh morph targets")?;
+    mesh.morph_targets = used.array(target_count, "mesh morph targets", ctx.limits())?;
     for target in 0..target_count {
         let name = match target_names.get(target) {
             Some(MetadataValue::String(name)) => Some(name.clone()),
@@ -156,20 +210,17 @@ pub(crate) fn read_mesh(
             ..Default::default()
         });
     }
-    try_reserve(
-        &mut mesh.primitives,
-        raw.primitives.len(),
-        "mesh primitives",
-    )?;
+    mesh.primitives = used.array(raw.primitives.len(), "mesh primitives", ctx.limits())?;
     for raw in &raw.primitives {
         ctx.check_cancelled()?;
         let position = position(raw)?;
         let vertices = document.accessors[position].count();
-        let reader = MeshReader {
+        let mut reader = MeshReader {
             document,
             resources,
             vertices,
             quantized,
+            budget: &mut used,
         };
         mesh.primitives
             .push(reader.primitive(raw, position, target_count, ctx)?);
@@ -181,7 +232,7 @@ pub(crate) fn read_mesh(
 fn position(raw: &RawPrimitive) -> Result<usize, ImportError> {
     raw.attributes
         .get("POSITION")
-        .copied()
+        .map(|index| index.0)
         .ok_or_else(|| ImportError::invalid_data("glTF primitive has no POSITION"))
 }
 
@@ -233,7 +284,7 @@ impl Semantic {
 
 fn attribute_sets(attributes: &Attributes) -> Result<[AttributeSet; 4], ImportError> {
     let mut sets: [AttributeSet; 4] = Default::default();
-    for (name, &accessor) in attributes {
+    for (name, &Integer(accessor)) in attributes {
         if matches!(name.as_str(), "POSITION" | "NORMAL" | "TANGENT") || name.starts_with('_') {
             continue;
         }
@@ -282,21 +333,22 @@ fn attribute_sets(attributes: &Attributes) -> Result<[AttributeSet; 4], ImportEr
     Ok(sets)
 }
 
-struct MeshReader<'a> {
+struct MeshReader<'a, 'budget> {
     document: &'a Document,
     resources: &'a Resources<'a>,
     vertices: usize,
     quantized: bool,
+    budget: &'budget mut MeshBudget,
 }
 
-impl MeshReader<'_> {
+impl<'a> MeshReader<'a, '_> {
     fn attribute(
         &self,
         index: usize,
         semantic: Semantic,
         morph: bool,
         ctx: &mut ImportContext<'_>,
-    ) -> Result<AccessorData<'_>, ImportError> {
+    ) -> Result<AccessorData<'a>, ImportError> {
         let accessor = item(&self.document.accessors, index, "vertex accessor")?;
         if accessor.count() != self.vertices
             || !semantic.accepts(accessor.encoding(), self.quantized, morph)
@@ -323,7 +375,7 @@ impl MeshReader<'_> {
     }
 
     fn primitive(
-        &self,
+        &mut self,
         raw: &RawPrimitive,
         position: usize,
         target_count: usize,
@@ -335,7 +387,7 @@ impl MeshReader<'_> {
             topology,
             Positions::F32(
                 self.attribute(position, Semantic::Position, false, ctx)?
-                    .floats(ctx)?,
+                    .floats_with_budget(ctx, Some(self.budget))?,
             ),
         );
         if let Some(material) = raw.material {
@@ -345,13 +397,13 @@ impl MeshReader<'_> {
         if let Some(index) = raw.indices {
             result.indices = Some(self.indices(index, ctx)?);
         }
-        if let Some(&index) = raw.attributes.get("NORMAL") {
+        if let Some(&Integer(index)) = raw.attributes.get("NORMAL") {
             result.normals = Some(TypedAttribute {
                 domain: VERTEX,
                 values: self.directions(index, Semantic::Normal, ctx)?,
             });
         }
-        if let Some(&index) = raw.attributes.get("TANGENT") {
+        if let Some(&Integer(index)) = raw.attributes.get("TANGENT") {
             if result.normals.is_none() {
                 let message = "glTF TANGENT has no matching NORMAL attribute";
                 if ctx.mode() == ImportMode::Strict {
@@ -365,26 +417,27 @@ impl MeshReader<'_> {
                 basis: TangentBasis::SignInW,
             });
         }
-        try_reserve(
-            &mut result.texcoords,
-            texcoords.len(),
-            "texture coordinate sets",
-        )?;
+        result.texcoords =
+            self.budget
+                .array(texcoords.len(), "texture coordinate sets", ctx.limits())?;
         for (set, index) in texcoords {
             result.texcoords.push(TexcoordChannel {
                 name: Some(format!("TEXCOORD_{set}")),
                 domain: VERTEX,
                 values: TexcoordValues::Vec2(
                     self.attribute(index, Semantic::Texcoord, false, ctx)?
-                        .floats(ctx)?,
+                        .floats_with_budget(ctx, Some(self.budget))?,
                 ),
             });
         }
-        try_reserve(&mut result.colors, colors.len(), "color sets")?;
+        result.colors = self
+            .budget
+            .array(colors.len(), "color sets", ctx.limits())?;
         for (set, index) in colors {
             let colors = self.attribute(index, Semantic::Color, false, ctx)?;
-            let mut values = Vec::new();
-            try_reserve(&mut values, self.vertices, "vertex colors")?;
+            let mut values = self
+                .budget
+                .array(self.vertices, "vertex colors", ctx.limits())?;
             colors.for_each(ctx, |_, row| {
                 if row.iter().any(|value| !(0.0..=1.0).contains(value)) {
                     return Err(ImportError::invalid_data(
@@ -406,14 +459,19 @@ impl MeshReader<'_> {
                 values,
             });
         }
-        for (name, &index) in raw
+        let custom = raw
             .attributes
             .iter()
-            .filter(|(name, _)| name.starts_with('_'))
-        {
-            let attribute = self.custom(name, index, ctx)?;
-            try_reserve(&mut result.custom_attributes, 1, "custom vertex attributes")?;
-            result.custom_attributes.push(attribute);
+            .filter(|(name, _)| name.starts_with('_'));
+        result.custom_attributes = self.budget.array(
+            custom.clone().count(),
+            "custom vertex attributes",
+            ctx.limits(),
+        )?;
+        for (name, &Integer(index)) in custom {
+            result
+                .custom_attributes
+                .push(self.custom(name, index, ctx)?);
         }
         if !joints.is_empty() {
             result.influences = Some(self.influences(&joints, &weights, ctx)?);
@@ -447,7 +505,11 @@ impl MeshReader<'_> {
         Ok(topology)
     }
 
-    fn indices(&self, index: usize, ctx: &mut ImportContext<'_>) -> Result<Vec<u32>, ImportError> {
+    fn indices(
+        &mut self,
+        index: usize,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Vec<u32>, ImportError> {
         let accessor = item(&self.document.accessors, index, "index accessor")?;
         let (shape, component, normalized) = accessor.encoding();
         let Some(restart) = component
@@ -464,8 +526,9 @@ impl MeshReader<'_> {
             false,
             ctx,
         )?;
-        let mut indices = Vec::new();
-        try_reserve(&mut indices, accessor.count(), "primitive indices")?;
+        let mut indices = self
+            .budget
+            .array(accessor.count(), "primitive indices", ctx.limits())?;
         data.for_each(ctx, |_, row| {
             let index = row[0] as u32;
             if index == restart || index as usize >= self.vertices {
@@ -480,7 +543,7 @@ impl MeshReader<'_> {
     }
 
     fn directions<const N: usize>(
-        &self,
+        &mut self,
         index: usize,
         semantic: Semantic,
         ctx: &mut ImportContext<'_>,
@@ -489,8 +552,9 @@ impl MeshReader<'_> {
         let component = self.document.accessors[index].encoding().1;
         let strict = ctx.mode() == ImportMode::Strict;
         let mut adjusted = false;
-        let mut values = Vec::new();
-        try_reserve(&mut values, self.vertices, "vertex directions")?;
+        let mut values = self
+            .budget
+            .array(self.vertices, "vertex directions", ctx.limits())?;
         data.for_each(ctx, |_, row| {
             if row.get(3).is_some_and(|&sign| sign != -1.0 && sign != 1.0) {
                 return Err(ImportError::invalid_data(
@@ -530,7 +594,7 @@ impl MeshReader<'_> {
     }
 
     fn custom(
-        &self,
+        &mut self,
         name: &str,
         index: usize,
         ctx: &mut ImportContext<'_>,
@@ -544,12 +608,18 @@ impl MeshReader<'_> {
             .ok_or_else(|| ImportError::invalid_data("custom attribute size overflow"))?;
         let data = match (component, normalized) {
             (Component::F32, _) | (_, true) => {
-                CustomAttributeData::F32(flat_values(&data, count, ctx, |value| value as f32)?)
+                CustomAttributeData::F32(flat_values(&data, count, self.budget, ctx, |value| {
+                    value as f32
+                })?)
             }
             (Component::I8 | Component::I16, false) => {
-                CustomAttributeData::I32(flat_values(&data, count, ctx, |value| value as i32)?)
+                CustomAttributeData::I32(flat_values(&data, count, self.budget, ctx, |value| {
+                    value as i32
+                })?)
             }
-            _ => CustomAttributeData::U32(flat_values(&data, count, ctx, |value| value as u32)?),
+            _ => CustomAttributeData::U32(flat_values(&data, count, self.budget, ctx, |value| {
+                value as u32
+            })?),
         };
         Ok(CustomAttribute {
             name: format!("gltf:{name}"),
@@ -560,16 +630,17 @@ impl MeshReader<'_> {
     }
 
     fn morphs(
-        &self,
+        &mut self,
         raw: &RawPrimitive,
         count: usize,
         ctx: &mut ImportContext<'_>,
     ) -> Result<Vec<MorphTargetDeltas>, ImportError> {
-        let mut targets = Vec::new();
-        try_reserve(&mut targets, count, "primitive morph targets")?;
+        let mut targets = self
+            .budget
+            .array(count, "primitive morph targets", ctx.limits())?;
         for target in raw.targets.iter().flatten() {
             let mut deltas = MorphTargetDeltas::default();
-            for (name, &index) in target {
+            for (name, &Integer(index)) in target {
                 let (semantic, out) = match name.as_str() {
                     "POSITION" => (Semantic::Position, &mut deltas.positions),
                     "NORMAL" => (Semantic::Normal, &mut deltas.normals),
@@ -587,7 +658,7 @@ impl MeshReader<'_> {
                 }
                 *out = Some(
                     self.attribute(index, semantic, true, ctx)?
-                        .morph_delta(ctx)?,
+                        .morph_delta(ctx, self.budget)?,
                 );
             }
             targets.push(deltas);
@@ -597,7 +668,7 @@ impl MeshReader<'_> {
     }
 
     fn influences(
-        &self,
+        &mut self,
         joint_sets: &AttributeSet,
         weight_sets: &AttributeSet,
         ctx: &mut ImportContext<'_>,
@@ -622,12 +693,21 @@ impl MeshReader<'_> {
                 lenient_tolerance.max(1.0 / f64::from(component.unsigned_max().unwrap_or(255)));
             sets.push((joints, weights));
         }
-        let mut joints = Vec::new();
-        let mut weights = Vec::new();
-        let mut offsets = Vec::new();
-        try_reserve(&mut joints, count, "skin joints")?;
-        try_reserve(&mut weights, count, "skin weights")?;
-        try_reserve(&mut offsets, self.vertices + 1, "skin row offsets")?;
+        let offset_count = self
+            .vertices
+            .checked_add(1)
+            .ok_or_else(|| ImportError::invalid_data("influence offset count overflow"))?;
+        self.budget.charge_arrays(
+            &[
+                (count, size_of::<u32>()),
+                (count, size_of::<f32>()),
+                (offset_count, size_of::<u32>()),
+            ],
+            ctx.limits(),
+        )?;
+        let mut joints = decoded_array(count, "skin joints")?;
+        let mut weights = decoded_array(count, "skin weights")?;
+        let mut offsets = decoded_array(offset_count, "skin row offsets")?;
         joints.resize(count, 0);
         weights.resize(count, 0.0);
         for (set, (joint_data, weight_data)) in sets.iter().enumerate() {
@@ -706,11 +786,11 @@ impl MeshReader<'_> {
 fn flat_values<T>(
     data: &AccessorData<'_>,
     count: usize,
+    budget: &mut MeshBudget,
     ctx: &mut ImportContext<'_>,
     convert: impl Fn(f64) -> T,
 ) -> Result<Vec<T>, ImportError> {
-    let mut values = Vec::new();
-    try_reserve(&mut values, count, "custom attribute values")?;
+    let mut values = budget.array(count, "custom attribute values", ctx.limits())?;
     data.for_each(ctx, |_, row| {
         values.extend(row.iter().copied().map(&convert));
         Ok(())

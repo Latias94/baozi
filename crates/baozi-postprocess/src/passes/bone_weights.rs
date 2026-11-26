@@ -2,6 +2,8 @@ use baozi_core::{InfluenceRows, Scene};
 
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
+use super::topology::checkpoint;
+
 #[derive(Debug, Clone, Copy)]
 pub struct LimitBoneWeights {
     pub max_weights: usize,
@@ -40,9 +42,7 @@ impl PostProcessPass for LimitBoneWeights {
             };
             reduced.offsets.try_reserve(primitive.positions.len())?;
             for vertex in 0..primitive.positions.len() {
-                if vertex.is_multiple_of(4096) {
-                    context.check_cancelled()?;
-                }
+                checkpoint(Some(context), vertex)?;
                 let (joints, weights) = source
                     .row(vertex)
                     .ok_or_else(|| PostProcessError::invalid("invalid bone weight row"))?;

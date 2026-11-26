@@ -148,14 +148,15 @@ fn upload(
     srgb: bool,
     mips: bool,
 ) -> wgpu::TextureView {
+    let size = extent(image.width(), image.height());
     let levels = if mips {
-        image.width().max(image.height()).ilog2() + 1
+        size.max_mips(wgpu::TextureDimension::D2)
     } else {
         1
     };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Baozi material image"),
-        size: extent(image.width(), image.height()),
+        size,
         mip_level_count: levels,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,

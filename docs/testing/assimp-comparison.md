@@ -63,21 +63,19 @@ The memory/file modes use the same bytes; their backend and security-policy diff
 
 Original source labels, including their extensions, remain part of both public calls. Assimp 6.0.6
 selects a unique extension claimant directly, tests shared claimants with `CanRead`, and uses
-signature fallback only when no importer was selected. Baozi's ADR 0029 confirms a strong preferred
-or extension-cohort detector result before content fallback. A weak `Maybe` still permits other
-formats' content detection. Neither library retries another parser after its selected parser fails.
-The changed Baozi default withdraws exhaustive/global-highest-confidence detection; it must be
-disclosed with that source's measurements, rather than benchmarked using forced formats or
-rewritten labels. Wrong-extension recovery is separate behavior coverage, outside this corpus.
+signature fallback only when no importer was selected. Baozi v2 gives each registered detector the
+same bounded prefix and extension hint. The registry uses the highest confidence and reports a
+tie at that confidence as ambiguous. Both comparison workers preserve the original labels and
+use normal format detection. Wrong-extension recovery is covered outside this corpus.
 
 ## Timers and Ownership
 
 | Endpoint | Before clock | Timed work | State at stop |
 | --- | --- | --- | --- |
-| Import | Input/IO, importer and compiled request/properties exist | One public native-scene import | Scene/evidence alive, no preparation/extraction |
-| Prepare | Fresh import complete | Target collection, explicit normals/topology/UV work, intermediate report/old-generation cleanup | Prepared Scene/evidence alive |
+| Import | Input/IO, importer and request/properties exist | One public native-scene import | Scene and import report alive, before preparation |
+| Prepare | Fresh import complete | Target collection and explicit normals/topology/UV work | Prepared Scene and import report alive |
 | Extract | Fresh import and preparation complete | Construct only selected owned fields and draw placements | Scene and output alive together |
-| Pipeline | Arguments and optional single-file preload complete | IO/importer/request setup, import, preparation, extraction, destruction of native Scene/evidence/importer/IO | Only detached output and symmetric preloaded input remain |
+| Pipeline | Arguments and optional single-file preload complete | IO/importer/request setup, import, preparation, extraction and destruction of native objects | Detached output and preloaded input remain |
 | Parent wall | Before child launch | Complete child lifetime | Includes startup, semantic checks and JSON serialization |
 
 Use monotonic nanosecond clocks.
@@ -161,23 +159,11 @@ after the initial pair a first-position child follows the same comparison execut
 second-position child follows the other. Precision or executable changes at lane boundaries
 must be read from the actual binary identities.
 Launch position is therefore not an independent observation of scheduling or core placement.
-The [current transition and identical-byte alias controls](../reviews/2026-11-16-process-image-transitions.md)
-reproduce a file-identity association at a fixed alias path. Keep the pooled ordinary results
-and reconstruct transitions from original command order/binary identities when diagnosing it.
-Changed launch schedules and image aliases are separate diagnostics, not replacement qualified
-samples. An IQR describes sample dispersion; it is not a confidence interval for a source effect
-or evidence of equivalence. Declare a practical effect and uncertainty criterion before a new
-source-treatment experiment, and preserve its campaign replication and predecessor-image history.
-
-Darwin allocator grouping can also depend on executable identity. A
-[signature-only control](../reviews/2026-11-16-allocator-code-identity.md) keeps every byte outside
-the embedded signature identical across four workers at one launch path, yet retains a 2.562 us
-GLB32 Extract median range in both reversed rounds. The installed xzone allocator mixes callsite
-type hashes with process-identity keys; official source relates those keys to boot session and
-executable CDHash. Within-image IQRs do not measure this cross-identity uncertainty. Preserve
-ordinary signed artifacts and attribute a small unrelated-path change before calling it a source
-effect. Re-signing, choosing a favorable identity, allocator flags or warmups are diagnostics,
-not replacements for the maintained full-lane acceptance results.
+Keep the pooled ordinary results and preserve signed binaries and launch order. Earlier local
+diagnostics observed timing shifts from changing the executable file identity or its code
+signature. Rebuild both sources at the same absolute path when attributing a small change to
+source. An IQR describes dispersion within an observed lane. Replicate the campaign before
+attributing a small shift to the implementation.
 
 Linux `/usr/bin/time -f %M` supplies each child's whole-lifetime peak RSS in KiB, converted to bytes.
 On Darwin, ordinary timing launches probes directly. Run a separate collection with
@@ -212,10 +198,48 @@ For a causal Baozi before/after comparison, also build both sources at the same 
 Two builds of identical runtime sources at different paths can produce different linked code and
 small endpoint timings. Keep earlier observations; use a same-path baseline to resolve that
 confound when it affects the decision.
-The first B0 and its source-qualified observations are recorded in the [execution record](../reviews/2026-11-02-pre-release-evolution.md).
-The [frozen per-lane budget](assimp-b0-budget.json) uses each Baozi B0 median plus the larger of three B0 interquartile ranges and the measurement floor: 1 microsecond for time, 4 KiB for GNU time RSS.
+The historical [frozen per-lane budget](assimp-b0-budget.json) uses each Baozi B0 median plus the larger of three B0 interquartile ranges and the measurement floor (1 microsecond for time and 4 KiB for GNU time RSS).
 Its stored `b1_median_limit` is the integer ceiling of that result in nanoseconds or bytes; this rounding can add less than one nanosecond to a time limit.
 Compare the B1 median for the unchanged lane and build policy to this limit; Assimp supplies the external comparison and host control, rather than the regression target.
 Retain every observation, including outliers. A baseline time IQR greater than 25% of its median makes that lane descriptive: repeat the same lane before attributing a breach, and retain the original B0.
 A breach requires investigation and an explicit semantic-cost disposition; the budget does not authorize deleting data, weakening correctness or requiring Baozi to beat Assimp.
 Report individual case/capability results instead of an aggregate winner or assumed superiority.
+
+## v2 Reset Results
+
+On an Apple M4 Pro running macOS 27.2.1, Baozi `bcef2088` and Assimp 6.0.6 completed
+110 case/stage/IO combinations with 2,200 retained pairs. All 5,060 observations, including
+warm-ups, passed the case checks. The ordinary campaign used warm caches and a fresh process
+per observation. A separate `/usr/bin/time -l` campaign collected five pairs per memory-mode
+Pipeline case. The reports record binary hashes and the Assimp revision. No external build
+manifests were supplied to the collector.
+
+| Memory-mode workload | Metric | Baozi | Assimp |
+| --- | --- | ---: | ---: |
+| STL, 1 triangle, Import | Median | 10.98 µs | 16.63 µs |
+| OBJ, 1 triangle, Prepare | Median | 8.33 µs | 6.15 µs |
+| OBJ, 16,384 repeated faces, Import | Median | 0.957 ms | 2.794 ms |
+| OBJ, 16,384 repeated faces, Prepare | Median | 2.282 ms | 0.569 ms |
+| OBJ, 16,384 repeated faces, Pipeline | Median peak RSS | 9.94 MiB | 25.64 MiB |
+| OBJ, 128 × 128 grid, Pipeline | Median | 6.83 ms | 9.57 ms |
+| OBJ, 128 × 128 grid, Pipeline | Median peak RSS | 15.11 MiB | 36.30 MiB |
+| GLB, 32 shared instances, Pipeline | Median peak RSS | 2.94 MiB | 2.88 MiB |
+
+Four Xcode 27.2 Processor Trace recordings used byte-identical copies of the ordinary
+workers and inputs. Each worker exited successfully and passed the same case checks. The
+disassembled clock call sites bound each measured interval within 0.21 µs of the worker clock,
+with no trace gaps in those intervals. Counts below include distinct 16 KiB VM Page Cache Hit
+pages wholly inside the main executable's `__TEXT,__text`, using its verified Mach-O UUID and
+trace load address.
+
+| Memory-mode workload | Pre-reset Baozi | v2 Baozi | Assimp 6.0.6 |
+| --- | ---: | ---: | ---: |
+| `stl-repeated-1` Import | 45 | 7 | 3 |
+| `obj-repeated-1` Prepare | 24 | 8 | 2 |
+
+The pre-reset column comes from earlier single captures of Baozi `1beb6119` and its superseded
+public calls. The v2 captures show fewer first-touch code pages on both paths, with Assimp still
+faulting fewer. These counts describe one trace per worker and workload. The ordinary timing
+campaign above supplies the latency results. Raw timing and RSS reports are under
+`target/assimp-v2-timing/` and `target/assimp-v2-memory/`. The trace directory is recorded in
+`target/baozi-v2-trace-location.txt`.

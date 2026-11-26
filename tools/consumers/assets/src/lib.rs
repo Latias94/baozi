@@ -36,7 +36,6 @@ pub fn prepare_for_render(scene: &mut Scene) -> Result<()> {
     Ok(())
 }
 
-/// Prepares only the normal treatment requested by the asset profiler.
 pub fn prepare_for_profile(
     scene: &mut Scene,
     normal_intent: &str,

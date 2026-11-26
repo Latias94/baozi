@@ -1,8 +1,9 @@
 # Real-Asset Consumer
 
-This private workspace member checks that the public facade loads and prepares the eight pinned
-[Khronos fixtures](fixtures/README.md). Its scene evaluator supplies positions and normals for
-static, skinned, and morphed draws to the headless wgpu consumer.
+This private workspace member checks that the public facade prepares eight pinned Khronos assets
+for indexed drawing and retains the material extensions in AttenuationTest and SpecularTest.
+Its scene evaluator supplies positions and normals for static, skinned, and morphed draws to
+the headless wgpu consumer. [Fixture inventory](fixtures/README.md)
 
 ```sh
 cargo nextest run -p baozi-asset-consumer

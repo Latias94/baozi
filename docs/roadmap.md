@@ -29,21 +29,12 @@ foundations:
   degraded gracefully with structured `Diagnostic` warnings in default `Lenient` mode, with an
   opt-in `Strict` validation mode.
 
-## Current Reset Milestones (M0–M7)
+## v2 Foundation
 
-Detailed specifications, exact crate layouts, Rust signatures, and verification gates live in the
-[Fearless Architecture Reset Plan](plans/2026-11-26-fearless-architecture-reset-plan.md):
-
-| Milestone | Scope |
-| --- | --- |
-| **M0** | Governance & workspace hygiene (remove `baozi-xtask`, `baozi-test-support`, fake-registry scripts, `tools/consumers/scene`; move runtime bans to `deny.toml`; streamline CI) |
-| **M1** | Delete `baozi-operation`; rebuild open owned `baozi-core` v2 (`< 6,000` prod LOC, zero `sha2`, zero `#[doc(hidden)]` backdoors) |
-| **M2** | Merge `baozi-io` into `baozi-import` with `Read + Seek` and portable `FsAssetIo`; delete `candidates/baozi-native-io` (and 18.9k vendored `cap-*`) |
-| **M3** | Rebuild composable `baozi-postprocess` (`PostProcessPass`, `Pipeline`, 12 production passes including `UnifyAndJoinVertices` and MikkTSpace) |
-| **M4** | Rewrite `baozi-format-gltf` on `serde_json` (`RawValue`), expanding KHR PBR extension coverage and real-world compatibility |
-| **M5** | Rebuild modular `baozi` facade with inlined feature-gated `stl`, `obj`, `ply` formats and clean examples |
-| **M6** | Update `gltf-conformance`, `render-wgpu`, `assets`, and `fuzz/` (all 6 targets) to the v2 API |
-| **M7** | Verify `cargo package --locked` across all publishable crates, re-benchmark against Assimp 6.0.6, and refresh user docs |
+The workspace contains five library crates and shared Cargo verification for the consumer tools.
+The default importer covers four formats, with rooted native filesystem loading and configurable
+post-processing. The Khronos fixture suite includes Metal readback for all eight pinned assets.
+[Architecture plan](plans/2026-11-26-fearless-architecture-reset-plan.md) · [Verification](testing/behavior-gates.md)
 
 ## Post-Reset Format & Ecosystem Priorities
 

@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::{RawNode, read_once};
+use crate::integer;
 use crate::schema::{Document, Extensions, extension, item, metadata};
 
 const PUNCTUAL_LIGHTS: &str = "KHR_lights_punctual";
@@ -52,6 +53,7 @@ struct LightDefinitions {
 
 #[derive(Deserialize)]
 struct LightReference {
+    #[serde(deserialize_with = "integer::deserialize")]
     light: usize,
 }
 

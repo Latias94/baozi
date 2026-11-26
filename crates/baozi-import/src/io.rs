@@ -7,7 +7,8 @@ use crate::{AssetPath, IoError};
 
 /// A readable, seekable asset stream.
 pub trait AssetStream: Read + Seek + Send {
-    /// Returns a length hint in bytes, independent of the current position.
+    /// Returns an optional length estimate in bytes. Import admission uses the stream's
+    /// seekable length instead of this hint.
     fn len_hint(&self) -> Option<u64> {
         None
     }

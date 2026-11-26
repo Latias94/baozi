@@ -2,6 +2,8 @@ use baozi_core::{Aabb, Scene};
 
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
+use super::topology::checkpoint;
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GenerateBounds;
 
@@ -29,16 +31,17 @@ impl PostProcessPass for GenerateBounds {
             let mut min = positions.get_f64(0);
             let mut max = min;
             for vertex in 1..positions.len() {
-                if vertex.is_multiple_of(4096) {
-                    context.check_cancelled()?;
-                }
+                checkpoint(Some(context), vertex)?;
                 let position = positions.get_f64(vertex);
                 for lane in 0..3 {
                     min[lane] = min[lane].min(position[lane]);
                     max[lane] = max[lane].max(position[lane]);
                 }
             }
-            primitive.bounds = Some(Aabb::from_f64_extrema(min, max));
+            primitive.bounds = Aabb::try_from_f64_extrema(min, max);
+            if primitive.bounds.is_none() {
+                context.warn(self.name(), "bounds are outside the finite f32 range");
+            }
         }
         Ok(())
     }

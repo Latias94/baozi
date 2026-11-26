@@ -22,6 +22,7 @@ fn polygon(positions: Vec<[f32; 3]>) -> Primitive {
 
 #[test]
 fn triangulation_keeps_corner_and_face_values() {
+    let uvs = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
     for positions in [
         vec![[0., 0., 0.], [2., 0., 0.], [2., 2., 0.001], [0., 2., 0.]],
         vec![[0., 0., 0.], [2., 0., 0.], [0.5, 0.5, 0.], [0., 2., 0.]],
@@ -31,7 +32,7 @@ fn triangulation_keeps_corner_and_face_values() {
         primitive.texcoords.push(TexcoordChannel {
             name: None,
             domain: AttributeDomain::Corner,
-            values: TexcoordValues::Vec2(vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]]),
+            values: TexcoordValues::Vec2(uvs.to_vec()),
         });
         let mut scene = scene_with(primitive);
         Pipeline::new().with(Triangulate).run(&mut scene).unwrap();
@@ -39,8 +40,78 @@ fn triangulation_keeps_corner_and_face_values() {
         assert_eq!(result.topology, TopologyKind::Triangles);
         assert_eq!(result.corner_count(), 6);
         assert_eq!(result.smoothing_groups, Some(vec![8, 8]));
+        let [channel] = result.texcoords.as_slice() else {
+            panic!("expected one UV channel after triangulation");
+        };
+        assert_eq!(channel.domain, AttributeDomain::Corner);
+        assert_eq!(
+            channel.values,
+            TexcoordValues::Vec2(
+                (0..result.corner_count())
+                    .map(|corner| uvs[result.vertex_index(corner)])
+                    .collect(),
+            ),
+        );
         scene.validate().unwrap();
     }
+}
+
+#[test]
+fn tangent_generation_preserves_authored_morph_tangent_frames() {
+    let mut primitive = Primitive {
+        tangents: Some(TangentAttribute {
+            domain: AttributeDomain::Vertex,
+            values: vec![[0.0, 1.0, 0.0, 1.0]; 3],
+            basis: TangentBasis::SignInW,
+        }),
+        normals: Some(TypedAttribute {
+            domain: AttributeDomain::Vertex,
+            values: vec![[0.0, 0.0, 1.0]; 3],
+        }),
+        texcoords: vec![TexcoordChannel {
+            domain: AttributeDomain::Vertex,
+            name: None,
+            values: TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+        }],
+        ..Primitive::new(
+            TopologyKind::Triangles,
+            Positions::F32(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        )
+    };
+    primitive.morph_deltas.push(MorphTargetDeltas {
+        normals: Some(MorphDelta::Dense(vec![[0.0, 1.0, -1.0]; 3])),
+        ..Default::default()
+    });
+    let mut scene = scene_with(primitive);
+    scene.meshes[0]
+        .morph_targets
+        .push(MorphTargetInfo::default());
+    scene.meshes[0].default_morph_weights.push(0.0);
+    let original = scene.clone();
+    let warnings = Pipeline::new()
+        .with(GenerateTangents {
+            overwrite: true,
+            ..Default::default()
+        })
+        .run(&mut scene)
+        .unwrap();
+    assert_eq!(scene, original);
+    assert_eq!(warnings.len(), 1);
+}
+
+#[test]
+fn bounds_generation_keeps_f64_positions_when_the_cache_cannot_enclose_them() {
+    let positions = Positions::F64(vec![[f64::from(f32::MAX) * 2.0, 0.0, 0.0]]);
+    let mut scene = scene_with(Primitive::new(TopologyKind::Points, positions.clone()));
+    let diagnostics = Pipeline::new()
+        .with(GenerateBounds)
+        .run(&mut scene)
+        .unwrap();
+    let primitive = &scene.meshes[0].primitives[0];
+    assert_eq!(primitive.positions, positions);
+    assert_eq!(primitive.bounds, None);
+    assert_eq!(scene.compute_bounds(), None);
+    assert_eq!(diagnostics.len(), 1);
 }
 
 #[test]

@@ -15,6 +15,7 @@ use serde_json::value::RawValue;
 
 use crate::GltfSceneSelection;
 use crate::accessor::read_f32;
+use crate::integer;
 use crate::mesh::{MeshBudget, read_mesh};
 use crate::resources::Resources;
 use crate::schema::{Document, Extensions, id, item, metadata};
@@ -26,6 +27,7 @@ pub(crate) use attachment::RawCamera;
 #[derive(Deserialize)]
 pub(crate) struct RawScene {
     name: Option<String>,
+    #[serde(default, deserialize_with = "integer::optional_vec")]
     nodes: Option<Vec<usize>>,
     extensions: Option<Extensions>,
     extras: Option<Box<RawValue>>,
@@ -34,9 +36,13 @@ pub(crate) struct RawScene {
 #[derive(Deserialize)]
 pub(crate) struct RawNode {
     name: Option<String>,
+    #[serde(default, deserialize_with = "integer::optional_vec")]
     children: Option<Vec<usize>>,
+    #[serde(default, deserialize_with = "integer::optional")]
     mesh: Option<usize>,
+    #[serde(default, deserialize_with = "integer::optional")]
     skin: Option<usize>,
+    #[serde(default, deserialize_with = "integer::optional")]
     camera: Option<usize>,
     weights: Option<Vec<f32>>,
     matrix: Option<[f32; 16]>,
@@ -57,8 +63,11 @@ impl RawNode {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RawSkin {
     name: Option<String>,
+    #[serde(deserialize_with = "integer::vec")]
     joints: Vec<usize>,
+    #[serde(default, deserialize_with = "integer::optional")]
     skeleton: Option<usize>,
+    #[serde(default, deserialize_with = "integer::optional")]
     inverse_bind_matrices: Option<usize>,
     extensions: Option<Extensions>,
     extras: Option<Box<RawValue>>,

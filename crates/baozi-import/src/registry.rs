@@ -151,13 +151,14 @@ impl Importer {
         path: &AssetPath,
     ) -> Result<ImportReport, ImportError> {
         self.check_start()?;
-        let handle = io
-            .open(path)
-            .map_err(|error| ImportError::asset(path, error))?;
+        let opened = io.open(path);
+        self.cancellation.check()?;
+        let handle = opened.map_err(|error| ImportError::asset(path, error))?;
         self.run(Some(io), path, handle)
     }
 
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    /// Opens a native asset whose filename can be represented without changing its components.
     pub fn read_file(
         &self,
         path: impl AsRef<std::path::Path>,
@@ -169,12 +170,19 @@ impl Importer {
             .ok_or_else(|| {
                 ImportError::invalid_data("expected an asset filename represented as UTF-8")
             })?;
-        let name = AssetPath::new(name)?;
+        let asset_name = AssetPath::new(name)?;
+        if asset_name.as_str() != name {
+            return Err(ImportError::invalid_data(
+                "the asset filename is not a single portable path component",
+            ));
+        }
         let root = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(std::path::Path::new("."));
-        self.read_asset(&crate::FsAssetIo::new(root), &name)
+        let root =
+            std::path::absolute(root).map_err(|error| ImportError::asset(&asset_name, error))?;
+        self.read_asset(&crate::FsAssetIo::new(root), &asset_name)
     }
 
     pub(crate) fn option<T: 'static>(&self) -> Option<&T> {

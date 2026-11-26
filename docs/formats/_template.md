@@ -1,72 +1,17 @@
-# Format Support Template
+# Format Name
 
-Copy this file to `docs/formats/<format>.md` when adding or promoting a format.
+## Feature and inputs
 
-## Summary
+Describe the Cargo feature, relevant versions, recognized framing, and asset IO requirements.
 
-- Format:
-- Crate:
-- Default feature:
-- Parser backend:
-- Supported extensions:
-- Supported media types:
-- Primary references:
+## Scene data
 
-## Capability Matrix
+Describe geometry, attributes, coordinate declarations, appearance and retained source data.
 
-| Capability | Status | Notes | Tests |
-| --- | --- | --- | --- |
-| Geometry | Unknown |  |  |
-| Hierarchy and transforms | Unknown |  |  |
-| Materials | Unknown |  |  |
-| Textures and sidecars | Unknown |  |  |
-| Cameras and lights | Unknown |  |  |
-| Animation | Unknown |  |  |
-| Skinning | Unknown |  |  |
-| Morph targets | Unknown |  |  |
-| Metadata | Unknown |  |  |
-| Compression or containers | Unknown |  |  |
-| Coordinate and unit metadata | Unknown |  |  |
-| Malformed input diagnostics | Unknown |  |  |
-| Resource limits | Unknown |  |  |
+## Import modes
 
-Status values: `Supported`, `Partial`, `ParsedLossy`, `IgnoredWithDiagnostic`, `Unsupported`, `Unknown`.
+Describe diagnostics, deviations accepted by Lenient mode, and failures shared by both modes.
 
-## Import Behavior
+## Verification
 
-- Raw import behavior:
-- Default coordinate behavior:
-- Unit handling:
-- UV origin handling:
-- Winding handling:
-- Material mapping:
-- Texture color-space rules:
-- Sidecar resolution:
-
-## Known Limitations
-
--
-
-## Security Notes
-
-- Resource limits:
-- Path and sidecar constraints:
-- Archive constraints:
-- Fuzz targets:
-- Malformed fixtures:
-
-## Compatibility Notes
-
-- Assimp comparison:
-- Known tolerated differences:
-- Known Baozi deviations:
-
-## Dependencies and Licenses
-
-| Dependency | Role | License | Notes |
-| --- | --- | --- | --- |
-
-## Fixtures
-
-| Fixture | Purpose | License | Snapshot |
-| --- | --- | --- | --- |
+Link to the relevant fixtures, differential checks and fuzz targets.

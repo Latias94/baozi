@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 
-use baozi::scene::{AttributeDomain, SceneSpace, TangentBasis};
+use baozi::scene::{
+    AttributeDomain, ColorInterpretation, ImageData, MetadataValue, SceneSpace, TangentBasis,
+    TextureRole,
+};
 use baozi_asset_consumer::{evaluate, load_for_render};
 
 const MODELS: &[&str] = &[
@@ -67,4 +70,48 @@ fn real_skin_and_morph_animations_change_evaluated_world_positions() {
         });
         assert!(changed, "{model}");
     }
+}
+
+#[test]
+fn authored_asset_extras_are_preserved_on_the_scene() {
+    let report = baozi::load_file(sample("MorphPrimitivesTest")).unwrap();
+    let Some(MetadataValue::Map(extras)) = report.scene.metadata.get("asset.extras") else {
+        panic!("expected asset extras on the scene");
+    };
+    assert_eq!(
+        extras["title"],
+        MetadataValue::String("multiple_primitives".into())
+    );
+    assert_eq!(extras["author"], MetadataValue::String("ft-lab".into()));
+}
+
+#[test]
+fn authored_khronos_material_extensions_survive_import() {
+    let attenuation = baozi::load_file(sample("AttenuationTest")).unwrap().scene;
+    let thickness = attenuation
+        .materials
+        .iter()
+        .find(|material| material.name.as_deref() == Some("R3_ThicknessTex_Mat"))
+        .unwrap();
+    assert_eq!(thickness.transmission.unwrap().factor, 1.0);
+    let volume = thickness.volume.unwrap();
+    assert_eq!(volume.thickness, 2.0);
+    assert_eq!(volume.attenuation_distance, Some(1.0));
+    assert_eq!(volume.attenuation_color, [0.1, 0.5, 0.9]);
+    let binding = thickness
+        .bindings
+        .iter()
+        .find(|binding| binding.role == TextureRole::Thickness)
+        .unwrap();
+    assert_eq!(binding.color_interpretation, ColorInterpretation::Data);
+    let image = &attenuation[attenuation[binding.texture].image];
+    assert!(matches!(&image.data, ImageData::Encoded { bytes, .. } if !bytes.is_empty()));
+
+    let specular = baozi::load_file(sample("SpecularTest")).unwrap().scene;
+    let hdr = specular
+        .materials
+        .iter()
+        .find(|material| material.name.as_deref() == Some("M7.5_HDR"))
+        .unwrap();
+    assert_eq!(hdr.specular.unwrap().color, [25.0; 3]);
 }

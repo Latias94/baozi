@@ -72,7 +72,7 @@ impl<'a> ImportContext<'a> {
     }
 
     /// Loads a reference relative to the asset that declared it.
-    /// Aliases resolved to the same path share both bytes and the original IO failure.
+    /// Reads of the same resolved sidecar share bytes and the original IO failure.
     pub fn read_relative(
         &mut self,
         origin: &AssetPath,
@@ -82,9 +82,9 @@ impl<'a> ImportContext<'a> {
         let io = self
             .io
             .ok_or_else(|| ImportError::asset(origin, IoError::ExternalDenied))?;
-        let path = io
-            .resolve(origin, reference)
-            .map_err(|error| ImportError::asset(origin, error))?;
+        let resolved = io.resolve(origin, reference);
+        self.check_cancelled()?;
+        let path = resolved.map_err(|error| ImportError::asset(origin, error))?;
         if path == self.path {
             return Ok((path, self.read_primary()?));
         }
@@ -160,13 +160,14 @@ impl<'a> ImportContext<'a> {
             AssetHandle::Bytes(bytes) => Ok(&bytes[..bytes.len().min(PROBE_BYTES)]),
             AssetHandle::Stream(stream) => {
                 let size = stream.len_hint().unwrap_or(0).min(PROBE_BYTES as u64) as usize;
-                stream
-                    .read_exact(&mut buffer[..size])
-                    .map_err(|error| ImportError::asset(&self.path, error))?;
-                stream
-                    .rewind()
-                    .map_err(|error| ImportError::asset(&self.path, error))?;
-                Ok(&buffer[..size])
+                let read = stream.read_exact(&mut buffer[..size]);
+                self.importer.cancellation.check()?;
+                read.map_err(|error| ImportError::asset(&self.path, error))?;
+                let rewind = stream.rewind();
+                self.importer.cancellation.check()?;
+                rewind
+                    .map(|()| &buffer[..size])
+                    .map_err(|error| ImportError::asset(&self.path, error))
             }
         }
     }
@@ -180,9 +181,9 @@ impl<'a> ImportContext<'a> {
         io: &dyn AssetIo,
         path: &AssetPath,
     ) -> Result<SharedBytes, ImportError> {
-        let handle = io
-            .open(path)
-            .map_err(|error| ImportError::asset(path, error))?;
+        let opened = io.open(path);
+        self.check_cancelled()?;
+        let handle = opened.map_err(|error| ImportError::asset(path, error))?;
         let handle = self.admit(path, handle)?;
         self.buffer(path, handle)
     }
@@ -192,15 +193,12 @@ impl<'a> ImportContext<'a> {
         let (length, handle) = match handle {
             AssetHandle::Bytes(bytes) => (bytes.len() as u64, AssetHandle::Bytes(bytes)),
             AssetHandle::Stream(mut stream) => {
-                let length = match stream.len_hint() {
-                    Some(length) => length,
-                    None => stream
-                        .seek(SeekFrom::End(0))
-                        .map_err(|error| ImportError::asset(path, error))?,
-                };
-                stream
-                    .rewind()
-                    .map_err(|error| ImportError::asset(path, error))?;
+                let length = stream.seek(SeekFrom::End(0));
+                self.check_cancelled()?;
+                let length = length.map_err(|error| ImportError::asset(path, error))?;
+                let rewind = stream.rewind();
+                self.check_cancelled()?;
+                rewind.map_err(|error| ImportError::asset(path, error))?;
                 let stream = BoundedStream {
                     stream,
                     length,

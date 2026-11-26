@@ -22,7 +22,8 @@ pub enum ExternalRefPolicy {
 /// targets must be under the canonical root. This rejects symlinks to files
 /// outside the root on a stable filesystem. Canonicalization, metadata, and
 /// opening are separate `std::fs` operations. Concurrent renames or link changes
-/// can race these checks, so confinement assumes a stable directory tree.
+/// can race these checks, so confinement assumes a stable directory tree. Supply
+/// an absolute root if the process can change its working directory between reads.
 #[derive(Debug, Clone)]
 pub struct FsAssetIo {
     root: PathBuf,

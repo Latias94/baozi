@@ -238,6 +238,39 @@ fn validates_skin_animation_light_camera_and_keeps_linear_rgb_unchanged() {
     ));
 }
 
+#[test]
+fn animated_trs_channels_require_an_authored_trs_transform() {
+    let mut scene = Scene {
+        roots: vec![NodeId(0)],
+        nodes: vec![Node::default()],
+        animations: vec![AnimationClip {
+            duration: 1.0,
+            channels: vec![AnimationChannel {
+                target: AnimationTarget::NodeTranslation(NodeId(0)),
+                interpolation: AnimationInterpolation::Linear,
+                extrapolation: AnimationExtrapolation::Clamp,
+                timestamps: vec![0.0, 1.0],
+                values: AnimationValues::Vec3(vec![[0.0; 3], [1.0, 0.0, 0.0]]),
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    scene.validate().unwrap();
+    let channel = scene.animations[0].channels[0].clone();
+    scene.animations[0].channels.push(channel);
+    assert!(matches!(
+        scene.validate(),
+        Err(ValidationError::InvalidAnimation(_))
+    ));
+    scene.animations[0].channels.pop();
+    scene.nodes[0].transform = AuthoredTransform::Matrix(Mat4::IDENTITY);
+    assert!(matches!(
+        scene.validate(),
+        Err(ValidationError::InvalidAnimation(_))
+    ));
+}
+
 #[cfg(any(
     feature = "mint",
     feature = "glam",

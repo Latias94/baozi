@@ -18,15 +18,7 @@ pub(super) fn checkpoint(
 
 /// Reorders, duplicates, or removes corner and face attributes using output-to-source maps.
 /// Call with the source topology and index stream still in place.
-pub(crate) fn remap_corners_and_faces(
-    p: &mut Primitive,
-    corners: &[usize],
-    faces: &[usize],
-) -> Result<(), PostProcessError> {
-    remap(p, corners, faces, None)
-}
-
-fn remap(
+fn remap_corners_and_faces(
     p: &mut Primitive,
     corners: &[usize],
     faces: &[usize],
@@ -181,11 +173,6 @@ fn gather<T: Copy>(
 }
 
 /// Expands connected line and triangle streams into indexed lists.
-#[allow(dead_code, reason = "context-free entry point for topology callers")]
-pub(crate) fn lower_strips(p: &mut Primitive) -> Result<(), PostProcessError> {
-    lower_strips_with_context(p, None)
-}
-
 pub(super) fn lower_strips_with_context(
     p: &mut Primitive,
     ctx: Option<&PassContext<'_>>,
@@ -268,11 +255,7 @@ pub(super) fn replace_faces(
                 .map_err(|_| PostProcessError::invalid("vertex index exceeds u32"))?,
         );
     }
-    if ctx.is_some() {
-        remap(p, corners, faces, ctx)?;
-    } else {
-        remap_corners_and_faces(p, corners, faces)?;
-    }
+    remap_corners_and_faces(p, corners, faces, ctx)?;
     p.indices = Some(indices);
     p.topology = topology;
     p.polygon_face_sizes = sizes;

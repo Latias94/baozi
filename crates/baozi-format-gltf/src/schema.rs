@@ -2,11 +2,12 @@ use std::collections::HashMap;
 
 use baozi_core::{MetadataMap, MetadataValue};
 use baozi_import::ImportError;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de};
 use serde_json::value::RawValue;
 
 use crate::{
     accessor::Accessor,
+    integer,
     materials::{RawMaterial, RawSampler, RawTexture},
     mesh::RawMesh,
     scene::{RawAnimation, RawCamera, RawNode, RawScene, RawSkin},
@@ -14,10 +15,42 @@ use crate::{
 
 pub(crate) type Extensions = HashMap<String, Box<RawValue>>;
 
+pub(crate) fn has_gltf_asset(header: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Version {
+        version: String,
+    }
+
+    struct Probe<'a>(&'a mut bool);
+    impl<'de> de::Visitor<'de> for Probe<'_> {
+        type Value = ();
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a glTF document")
+        }
+
+        fn visit_map<M: de::MapAccess<'de>>(self, mut entries: M) -> Result<(), M::Error> {
+            while let Some(key) = entries.next_key::<String>()? {
+                if key == "asset" {
+                    *self.0 = entries.next_value::<Version>()?.version == "2.0";
+                    break;
+                }
+                entries.next_value::<de::IgnoredAny>()?;
+            }
+            Ok(())
+        }
+    }
+
+    let mut matched = false;
+    let _ = serde_json::Deserializer::from_slice(header).deserialize_map(Probe(&mut matched));
+    matched
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Document {
     pub asset: AssetInfo,
+    #[serde(default, deserialize_with = "integer::optional")]
     pub scene: Option<usize>,
     #[serde(default, deserialize_with = "optional_vec")]
     pub scenes: Vec<RawScene>,
@@ -64,11 +97,14 @@ pub(crate) struct AssetInfo {
     pub min_version: Option<String>,
     pub generator: Option<String>,
     pub copyright: Option<String>,
+    pub extras: Option<Box<RawValue>>,
+    pub extensions: Option<Extensions>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RawBuffer {
+    #[serde(deserialize_with = "integer::deserialize")]
     pub byte_length: usize,
     pub uri: Option<String>,
 }
@@ -76,9 +112,13 @@ pub(crate) struct RawBuffer {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BufferView {
+    #[serde(deserialize_with = "integer::deserialize")]
     pub buffer: usize,
+    #[serde(default, deserialize_with = "integer::optional")]
     pub byte_offset: Option<usize>,
+    #[serde(deserialize_with = "integer::deserialize")]
     pub byte_length: usize,
+    #[serde(default, deserialize_with = "integer::optional")]
     pub byte_stride: Option<usize>,
 }
 
@@ -87,6 +127,7 @@ pub(crate) struct BufferView {
 pub(crate) struct RawImage {
     pub name: Option<String>,
     pub uri: Option<String>,
+    #[serde(default, deserialize_with = "integer::optional")]
     pub buffer_view: Option<usize>,
     pub mime_type: Option<String>,
     pub extensions: Option<Extensions>,

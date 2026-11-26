@@ -73,7 +73,11 @@ impl Seek for CountingStream {
         self.inner.seek(at)
     }
 }
-impl AssetStream for CountingStream {}
+impl AssetStream for CountingStream {
+    fn len_hint(&self) -> Option<u64> {
+        Some(1)
+    }
+}
 
 struct CountingIo(Arc<AtomicUsize>);
 impl AssetIo for CountingIo {
@@ -120,7 +124,7 @@ impl FormatImporter for Probe {
 }
 
 #[test]
-fn probing_reads_only_the_header_and_ranks_or_rejects_ties() {
+fn probing_uses_the_seekable_length_and_ranks_or_rejects_ties() {
     let bytes_read = Arc::new(AtomicUsize::new(0));
     let io = CountingIo(bytes_read.clone());
     let path = AssetPath::new("model.bin").unwrap();
@@ -302,5 +306,9 @@ fn filesystem_stream_keeps_io_errors_and_resolves_nested_sidecars() {
             io.open(&AssetPath::new("linked.bin").unwrap()),
             Err(IoError::OutsideRoot)
         ));
+        let error = importer(Resources)
+            .read_file(bundle.join(r"material\one.mtl"))
+            .unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
     }
 }

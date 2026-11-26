@@ -475,6 +475,15 @@ pub struct Aabb {
 }
 
 impl Aabb {
+    /// Returns a finite enclosing box when both endpoints fit in `f32`.
+    pub fn try_from_f64_extrema(min: [f64; 3], max: [f64; 3]) -> Option<Self> {
+        let bounds = Self::from_f64_extrema(min, max);
+        (bounds.min.is_finite()
+            && bounds.max.is_finite()
+            && min.into_iter().zip(max).all(|(min, max)| min <= max))
+        .then_some(bounds)
+    }
+
     /// Encloses high-precision bounds by rounding each endpoint outward.
     pub fn from_f64_extrema(min: [f64; 3], max: [f64; 3]) -> Self {
         Self {

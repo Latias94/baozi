@@ -21,6 +21,54 @@ fn default_importer_lists_only_enabled_formats() {
     assert_eq!(ids, expected);
 }
 
+#[cfg(feature = "format-gltf")]
+#[test]
+fn unrelated_json_with_asset_metadata_keeps_its_plugin() {
+    use baozi::import::{FormatImporter, FormatInfo, ImportContext, MatchConfidence};
+
+    struct AssetManifest;
+    impl FormatImporter for AssetManifest {
+        fn info(&self) -> FormatInfo {
+            FormatInfo {
+                id: "asset-manifest",
+                name: "Asset manifest",
+                extensions: &["manifest"],
+            }
+        }
+
+        fn can_read(&self, _header: &[u8], hint: Option<&str>) -> MatchConfidence {
+            if hint == Some("manifest") {
+                MatchConfidence::ExtensionOnly
+            } else {
+                MatchConfidence::None
+            }
+        }
+
+        fn import(&self, _ctx: &mut ImportContext<'_>) -> Result<baozi::Scene, baozi::ImportError> {
+            Ok(baozi::Scene::default())
+        }
+    }
+
+    let mut importer = Importer::default();
+    importer.register(AssetManifest).unwrap();
+    let report = importer
+        .read_bytes(
+            "model.manifest",
+            br#"{"asset":{"name":"not a glTF asset"}}"#,
+        )
+        .unwrap();
+    assert_eq!(report.format.id, "asset-manifest");
+
+    let document = format!(
+        "{{\"asset\":{{\"version\":\"2.0\"}},\"extras\":\"{}\"}}",
+        "x".repeat(5_000),
+    );
+    let report = importer
+        .read_bytes("model.data", document.as_bytes())
+        .unwrap();
+    assert_eq!(report.format.id, "gltf");
+}
+
 #[cfg(feature = "format-stl")]
 #[test]
 fn cad_stl_without_endsolid_imports_with_a_diagnostic() {

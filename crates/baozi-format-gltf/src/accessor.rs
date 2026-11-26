@@ -1,14 +1,17 @@
+use std::mem::size_of;
 use std::ops::Range;
 
 use baozi_core::MorphDelta;
 use baozi_import::{Diagnostic, ImportContext, ImportError, ImportLimits, ImportMode, try_reserve};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de};
 
+use crate::integer::{self, Integer};
+use crate::mesh::{MeshBudget, decoded_array};
 use crate::resources::Resources;
 use crate::schema::{Document, item};
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "u16")]
+#[serde(try_from = "Integer<u16>")]
 pub(crate) enum Component {
     I8,
     U8,
@@ -18,11 +21,11 @@ pub(crate) enum Component {
     F32,
 }
 
-impl TryFrom<u16> for Component {
+impl TryFrom<Integer<u16>> for Component {
     type Error = &'static str;
 
-    fn try_from(value: u16) -> Result<Self, Self::Error> {
-        match value {
+    fn try_from(value: Integer<u16>) -> Result<Self, Self::Error> {
+        match value.0 {
             5120 => Ok(Self::I8),
             5121 => Ok(Self::U8),
             5122 => Ok(Self::I16),
@@ -126,10 +129,13 @@ impl Shape {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Accessor {
+    #[serde(default, deserialize_with = "integer::optional")]
     buffer_view: Option<usize>,
+    #[serde(default, deserialize_with = "integer::optional")]
     byte_offset: Option<usize>,
     #[serde(rename = "componentType")]
     component: Component,
+    #[serde(deserialize_with = "integer::deserialize")]
     count: usize,
     #[serde(rename = "type")]
     shape: Shape,
@@ -154,7 +160,7 @@ impl Accessor {
 
     pub(crate) fn scalar_max(&self) -> Option<f64> {
         match (self.shape, self.max.as_deref()) {
-            (Shape::Scalar, Some(&[max])) if max.is_finite() => Some(max),
+            (Shape::Scalar, Some(&[max])) if max.is_finite() => Some(self.bound(max)),
             _ => None,
         }
     }
@@ -191,7 +197,9 @@ impl Accessor {
 
 #[derive(Deserialize)]
 struct Sparse {
+    #[serde(deserialize_with = "integer::deserialize")]
     count: usize,
+    #[serde(deserialize_with = "deserialize_sparse_indices")]
     indices: SparseIndices,
     values: SparseView,
 }
@@ -199,16 +207,40 @@ struct Sparse {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SparseView {
+    #[serde(deserialize_with = "integer::deserialize")]
     buffer_view: usize,
+    #[serde(default, deserialize_with = "integer::optional")]
     byte_offset: Option<usize>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SparseIndices {
-    #[serde(flatten)]
-    view: SparseView,
+    #[serde(deserialize_with = "integer::deserialize")]
+    buffer_view: usize,
+    #[serde(default, deserialize_with = "integer::optional")]
+    byte_offset: Option<usize>,
     component_type: Component,
+}
+
+fn deserialize_sparse_indices<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<SparseIndices, D::Error> {
+    struct Object;
+
+    impl<'de> de::Visitor<'de> for Object {
+        type Value = SparseIndices;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a sparse indices object")
+        }
+
+        fn visit_map<M: de::MapAccess<'de>>(self, entries: M) -> Result<Self::Value, M::Error> {
+            SparseIndices::deserialize(de::value::MapAccessDeserializer::new(entries))
+        }
+    }
+
+    input.deserialize_map(Object)
 }
 
 #[derive(Clone, Copy)]
@@ -404,7 +436,7 @@ impl<'a> AccessorData<'a> {
             {
                 return Err(invalid("invalid sparse accessor count or index component"));
             }
-            let indices = &sparse.indices.view;
+            let indices = &sparse.indices;
             let values = &sparse.values;
             let index_span = Span::new(
                 document,
@@ -566,11 +598,24 @@ impl<'a> AccessorData<'a> {
         &self,
         ctx: &mut ImportContext<'_>,
     ) -> Result<Vec<[f32; N]>, ImportError> {
+        self.floats_with_budget(ctx, None)
+    }
+
+    pub(crate) fn floats_with_budget<const N: usize>(
+        &self,
+        ctx: &mut ImportContext<'_>,
+        budget: Option<&mut MeshBudget>,
+    ) -> Result<Vec<[f32; N]>, ImportError> {
         if N != self.accessor.shape.lanes() {
             return Err(invalid("accessor has the wrong number of components"));
         }
-        let mut values = Vec::new();
-        try_reserve(&mut values, self.accessor.count, "accessor values")?;
+        let mut values = if let Some(budget) = budget {
+            budget.array(self.accessor.count, "accessor values", ctx.limits())?
+        } else {
+            let mut values = Vec::new();
+            try_reserve(&mut values, self.accessor.count, "accessor values")?;
+            values
+        };
         if cfg!(target_endian = "little")
             && self.layout.component == Component::F32
             && self.sparse.is_none()
@@ -609,15 +654,21 @@ impl<'a> AccessorData<'a> {
     pub(crate) fn morph_delta(
         &self,
         ctx: &mut ImportContext<'_>,
+        budget: &mut MeshBudget,
     ) -> Result<MorphDelta, ImportError> {
         if self.accessor.shape != Shape::Vec3 {
             return Err(invalid("morph accessor must be VEC3"));
         }
         if let (None, Some(sparse)) = (self.base, self.sparse) {
-            let mut indices = Vec::new();
-            let mut values = Vec::new();
-            try_reserve(&mut indices, sparse.count, "morph indices")?;
-            try_reserve(&mut values, sparse.count, "morph values")?;
+            budget.charge_arrays(
+                &[
+                    (sparse.count, size_of::<u32>()),
+                    (sparse.count, size_of::<[f32; 3]>()),
+                ],
+                ctx.limits(),
+            )?;
+            let mut indices = decoded_array(sparse.count, "morph indices")?;
+            let mut values = decoded_array(sparse.count, "morph values")?;
             let rows = sparse.entries().map(|(index, bytes)| {
                 indices.push(index);
                 Some(bytes)
@@ -628,7 +679,9 @@ impl<'a> AccessorData<'a> {
             })?;
             Ok(MorphDelta::Sparse { indices, values })
         } else {
-            Ok(MorphDelta::Dense(self.floats(ctx)?))
+            Ok(MorphDelta::Dense(
+                self.floats_with_budget(ctx, Some(budget))?,
+            ))
         }
     }
 }

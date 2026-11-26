@@ -27,7 +27,7 @@ That source is licensed `MIT OR Apache-2.0`; its original
 [Apache-2.0 license](https://github.com/gltf-rs/gltf/blob/0f1e94f5e2307de7336be6d3a65c38c4d34aea08/LICENSE-APACHE)
 remain available at the exact upstream source revision. The complete vendor trees and both
 maintained package identities were removed when Baozi's owned selected-profile document replaced
-them. The current portable dependency graph contains no gltf-rs decoder package. Historical source
+them. The gltf-rs 1.4.1 decoder is used by the development-only glTF differential consumer. Historical source
 and its original notices remain in repository history; the archived qualification for that older
 decoder is not qualification of its replacement.
 

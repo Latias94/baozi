@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
-    AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues,
+    AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, AuthoredTransform,
     CustomAttributeData, MorphDelta, NodeId, Positions, Primitive, Quat, Scene, TexcoordValues,
     TopologyKind, TypedAttribute,
 };
@@ -172,6 +172,7 @@ impl Scene {
                 }
             }
         }
+        let mut max_joints = HashMap::new();
         for instance in &self.mesh_instances {
             check_id("mesh", instance.mesh.0, self.meshes.len())?;
             let mesh = &self[instance.mesh];
@@ -185,14 +186,15 @@ impl Scene {
             if let Some(skin) = instance.skin {
                 check_id("skin", skin.0, self.skins.len())?;
                 let joint_count = self[skin].joints.len();
-                for primitive in &mesh.primitives {
-                    if primitive.influences.as_ref().is_some_and(|rows| {
-                        rows.joints
-                            .iter()
-                            .any(|joint| *joint as usize >= joint_count)
-                    }) {
-                        return Err(ValidationError::InvalidInfluences);
-                    }
+                let max_joint = max_joints.entry(instance.mesh).or_insert_with(|| {
+                    mesh.primitives
+                        .iter()
+                        .filter_map(|primitive| primitive.influences.as_ref())
+                        .flat_map(|rows| rows.joints.iter().copied())
+                        .max()
+                });
+                if max_joint.is_some_and(|joint| joint as usize >= joint_count) {
+                    return Err(ValidationError::InvalidInfluences);
                 }
             }
         }
@@ -335,7 +337,11 @@ impl Scene {
         if let Some(bounds) = primitive.bounds {
             let min: [f32; 3] = bounds.min.into();
             let max: [f32; 3] = bounds.max.into();
-            if !min.into_iter().zip(max).all(|(min, max)| min <= max) {
+            if !min
+                .into_iter()
+                .zip(max)
+                .all(|(min, max)| min.is_finite() && max.is_finite() && min <= max)
+            {
                 return Err(ValidationError::InvalidBounds);
             }
         }
@@ -405,8 +411,24 @@ impl Scene {
             if !clip.duration.is_finite() || clip.duration < 0.0 {
                 return Err(ValidationError::InvalidAnimation(index));
             }
+            let mut targets = HashSet::new();
+            let mut rotations = HashSet::new();
+            let mut grouped_morphs = HashSet::new();
+            let mut sparse_morphs = HashSet::new();
             for channel in &clip.channels {
-                if !self.valid_channel(channel, clip.duration)? {
+                let unique = match &channel.target {
+                    AnimationTarget::NodeRotation(node)
+                    | AnimationTarget::NodeEulerRotation { node, .. } => rotations.insert(node),
+                    AnimationTarget::MeshInstanceMorphWeights(instance) => {
+                        !sparse_morphs.contains(instance) && grouped_morphs.insert(instance)
+                    }
+                    AnimationTarget::SparseMorphWeight { instance, .. } => {
+                        sparse_morphs.insert(instance);
+                        !grouped_morphs.contains(instance) && targets.insert(&channel.target)
+                    }
+                    _ => targets.insert(&channel.target),
+                };
+                if !unique || !self.valid_channel(channel, clip.duration)? {
                     return Err(ValidationError::InvalidAnimation(index));
                 }
             }
@@ -462,11 +484,13 @@ impl Scene {
             | AnimationTarget::NodeScale(node)
             | AnimationTarget::NodeEulerRotation { node, .. } => {
                 check_id("node", node.0, self.nodes.len())?;
-                matches!(channel.values, AnimationValues::Vec3(_))
+                matches!(self[*node].transform, AuthoredTransform::Trs { .. })
+                    && matches!(channel.values, AnimationValues::Vec3(_))
             }
             AnimationTarget::NodeRotation(node) => {
                 check_id("node", node.0, self.nodes.len())?;
-                matches!(channel.values, AnimationValues::Quat(_))
+                matches!(self[*node].transform, AuthoredTransform::Trs { .. })
+                    && matches!(channel.values, AnimationValues::Quat(_))
             }
             AnimationTarget::MeshInstanceMorphWeights(instance) => {
                 check_id("mesh instance", instance.0, self.mesh_instances.len())?;
