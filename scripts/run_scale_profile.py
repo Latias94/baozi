@@ -93,8 +93,8 @@ def collect(artifact_root: Path, report: dict) -> None:
         return record
 
     run("contract", [
-        "cargo", "nextest", "run", *CARGO_FLAGS, "--test", "import_scale_contract",
-        "--test", "unique_vertex_growth_contract",
+        "cargo", "nextest", "run", *CARGO_FLAGS, "--test", "integration",
+        "-E", "test(obj_scale_preserves_shared_positions)",
     ], 900)
     run("criterion", [
         "cargo", "bench", *CARGO_FLAGS, "--bench", "import_baseline", "--",

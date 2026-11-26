@@ -1,0 +1,257 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use baozi::import::ImportErrorKind;
+use baozi::scene::{AttributeDomain, MeshId, MeshInstanceId, NodeId, TopologyKind};
+use baozi::{CancellationToken, ImportLimits, ImportMode, Importer, SceneSpace};
+
+const FACET: &str = "facet normal 2 -3 4\nouter loop\nvertex -0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n";
+const VERTICES: [[f32; 3]; 3] = [[-0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+
+fn solid(name: &str) -> String {
+    format!("solid {name}\n{FACET}endsolid {name}\n")
+}
+
+fn binary(count: u32) -> Vec<u8> {
+    let mut bytes = vec![b' '; 80];
+    let header = b"solid plausible text\nfacet normal 2 -3 4\nouter loop\n";
+    bytes[..header.len()].copy_from_slice(header);
+    bytes.extend(count.to_le_bytes());
+    for _ in 0..count {
+        for vector in [[2.0, -3.0, 4.0], VERTICES[0], VERTICES[1], VERTICES[2]] {
+            for component in vector {
+                bytes.extend(component.to_le_bytes());
+            }
+        }
+        bytes.extend([0, 0]);
+    }
+    bytes
+}
+
+#[test]
+fn binary_length_wins_over_a_text_like_header() {
+    let bytes = binary(2);
+    let report = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("shape.data", &bytes)
+        .unwrap();
+    assert_eq!(report.format.id, "stl");
+    assert!(report.diagnostics.is_empty());
+
+    let scene = report.scene;
+    assert_eq!(scene.space, SceneSpace::UNKNOWN);
+    assert_eq!(scene.roots, [NodeId(0)]);
+    assert_eq!(scene.nodes[0].mesh_instances, [MeshInstanceId(0)]);
+    assert_eq!(scene.mesh_instances[0].node, NodeId(0));
+    assert_eq!(scene.mesh_instances[0].mesh, MeshId(0));
+    let primitive = &scene.meshes[0].primitives[0];
+    assert_eq!(primitive.topology, TopologyKind::Triangles);
+    assert!(primitive.indices.is_none());
+    assert_eq!(primitive.face_count(), 2);
+    let positions = primitive.positions.as_f32().unwrap();
+    assert_eq!(positions, [VERTICES, VERTICES].concat());
+    assert_eq!(positions[0][0].to_bits(), (-0.0_f32).to_bits());
+    let normals = primitive.normals.as_ref().unwrap();
+    assert_eq!(normals.domain, AttributeDomain::Face);
+    assert_eq!(normals.values, [[2.0, -3.0, 4.0]; 2]);
+}
+
+#[test]
+fn partial_binary_probe_can_recognize_a_file_without_a_hint() {
+    let mut bytes = binary(100);
+    bytes[..80].fill(b'X');
+    let report = baozi::load_bytes("model.data", &bytes).unwrap();
+    assert_eq!(report.scene.meshes[0].primitives[0].face_count(), 100);
+}
+
+#[test]
+fn binary_padding_uses_the_declared_end_in_both_modes() {
+    let mut bytes = binary(1);
+    let start = bytes.len();
+    bytes.extend([0, 0xff, b'\n']);
+    let span = Some(start..bytes.len());
+    let report = baozi::load_bytes("padded.data", &bytes).unwrap();
+    assert_eq!(report.scene.meshes[0].primitives[0].face_count(), 1);
+    let [warning] = report.diagnostics.as_slice() else {
+        panic!("expected one padding warning");
+    };
+    assert_eq!(warning.code, "stl-padding");
+    assert_eq!(warning.location.as_ref().unwrap().byte_span, span);
+
+    let error = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("padded.data", &bytes)
+        .unwrap_err();
+    let ImportErrorKind::InvalidData {
+        location: Some(location),
+        ..
+    } = error.kind()
+    else {
+        panic!("expected a located padding error, got {error:?}");
+    };
+    assert_eq!(location.byte_span, span);
+}
+
+#[test]
+fn ascii_compatibility_diagnostics_are_mode_specific() {
+    let canonical = solid("part");
+    let strict = Importer::default().with_mode(ImportMode::Strict);
+    for (document, code, name) in [
+        (format!("\u{feff}{canonical}"), "stl-bom", "part"),
+        (canonical.replace('\n', "\r"), "stl-bare-cr", "part"),
+        (solid("零件 p"), "stl-utf8-name", "零件 p"),
+        (
+            canonical.replace("endsolid part", "endsolid"),
+            "stl-endsolid-name",
+            "part",
+        ),
+        (
+            canonical.replace("endsolid part", "endsolid other"),
+            "stl-endsolid-name",
+            "part",
+        ),
+    ] {
+        let report = baozi::load_bytes("ascii.data", document.as_bytes()).unwrap();
+        assert_eq!(report.scene.meshes[0].name.as_deref(), Some(name));
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, code);
+        let location = report.diagnostics[0].location.as_ref().unwrap();
+        assert_eq!(location.path.as_ref().unwrap().as_str(), "ascii.data");
+        assert!(location.byte_span.is_some());
+        assert!(
+            strict
+                .read_bytes("ascii.data", document.as_bytes())
+                .is_err(),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn strict_crlf_solids_keep_independent_meshes_and_share_limits() {
+    let document =
+        format!("{}{}", solid("first part"), solid("second\tpart")).replace('\n', "\r\n");
+    let importer = || Importer::default().with_mode(ImportMode::Strict);
+    let report = importer()
+        .read_bytes("multi.stl", document.as_bytes())
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.scene.roots, [NodeId(0), NodeId(1)]);
+    assert_eq!(report.scene.meshes[1].name.as_deref(), Some("second\tpart"));
+    assert_eq!(report.scene.mesh_instances[1].mesh, MeshId(1));
+    assert_eq!(report.scene.meshes[1].primitives[0].face_count(), 1);
+
+    for (limits, resource) in [
+        (
+            ImportLimits {
+                max_vertices: 5,
+                ..Default::default()
+            },
+            "vertices",
+        ),
+        (
+            ImportLimits {
+                max_indices: 5,
+                ..Default::default()
+            },
+            "indices",
+        ),
+        (
+            ImportLimits {
+                max_meshes: 1,
+                ..Default::default()
+            },
+            "meshes",
+        ),
+        (
+            ImportLimits {
+                max_nodes: 1,
+                ..Default::default()
+            },
+            "nodes",
+        ),
+    ] {
+        let error = importer()
+            .with_limits(limits)
+            .read_bytes("multi.stl", document.as_bytes())
+            .unwrap_err();
+        assert!(
+            matches!(error.kind(), ImportErrorKind::LimitExceeded { resource: actual, .. } if *actual == resource)
+        );
+    }
+}
+
+#[test]
+fn malformed_counts_and_components_fail_in_either_mode() {
+    let valid = binary(1);
+    let mut excessive = valid.clone();
+    excessive[80..84].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut non_finite = valid.clone();
+    non_finite[96..100].copy_from_slice(&f32::INFINITY.to_le_bytes());
+    let ascii_non_finite = solid("part").replace("normal 2", "normal NaN");
+    let ascii_incomplete_facet = solid("part").replace("vertex 0 1 0\n", "");
+    for mode in [ImportMode::Lenient, ImportMode::Strict] {
+        for (bytes, span) in [
+            (&valid[..valid.len() - 1], 80..84),
+            (excessive.as_slice(), 80..84),
+            (non_finite.as_slice(), 96..100),
+        ] {
+            let error = Importer::default()
+                .with_mode(mode)
+                .read_bytes("broken.stl", bytes)
+                .unwrap_err();
+            let ImportErrorKind::InvalidData {
+                location: Some(location),
+                ..
+            } = error.kind()
+            else {
+                panic!("expected a located binary record error, got {error:?}");
+            };
+            assert_eq!(location.byte_span, Some(span));
+        }
+        for document in [&ascii_non_finite, &ascii_incomplete_facet] {
+            assert!(
+                Importer::default()
+                    .with_mode(mode)
+                    .read_bytes("broken.stl", document.as_bytes())
+                    .is_err()
+            );
+        }
+    }
+
+    let error = Importer::default()
+        .with_limits(ImportLimits {
+            max_vertices: 2,
+            ..Default::default()
+        })
+        .read_bytes("limited.stl", &non_finite)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "vertices",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn binary_decode_polls_cancellation_between_batches() {
+    let token = CancellationToken::new();
+    let observed = Arc::new(AtomicUsize::new(0));
+    let observed_in_callback = observed.clone();
+    let token_in_callback = token.clone();
+    let error = Importer::default()
+        .with_cancellation(token)
+        .with_progress(move |event| {
+            if event.stage == "stl-binary"
+                && observed_in_callback.fetch_add(1, Ordering::Relaxed) == 1
+            {
+                token_in_callback.cancel();
+            }
+        })
+        .read_bytes("large.stl", &binary(1_400))
+        .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+    assert_eq!(observed.load(Ordering::Relaxed), 2);
+}

@@ -47,7 +47,14 @@ impl ImportLimits {
         check_limit("image bytes", bytes, self.max_image_bytes)
     }
 
-    pub(crate) fn check_scene(&self, scene: &Scene) -> Result<(), ImportError> {
+    /// Validates arena structure and applies the import limits to an assembled scene.
+    pub fn validate_scene(&self, scene: &Scene) -> Result<(), ImportError> {
+        self.check_scene(scene)?;
+        scene.validate()?;
+        self.check_depth(scene)
+    }
+
+    fn check_scene(&self, scene: &Scene) -> Result<(), ImportError> {
         Self::check_count("nodes", scene.nodes.len(), self.max_nodes)?;
         Self::check_count("meshes", scene.meshes.len(), self.max_meshes)?;
         let mut vertices = 0usize;
@@ -68,7 +75,7 @@ impl ImportLimits {
     }
 
     /// Walks a structurally valid scene's hierarchy.
-    pub(crate) fn check_depth(&self, scene: &Scene) -> Result<(), ImportError> {
+    fn check_depth(&self, scene: &Scene) -> Result<(), ImportError> {
         let mut pending: Vec<_> = scene.roots.iter().map(|&id| (id, 1usize)).collect();
         while let Some((id, depth)) = pending.pop() {
             Self::check_count("node depth", depth, self.max_depth)?;

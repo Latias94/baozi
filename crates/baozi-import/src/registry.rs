@@ -204,9 +204,7 @@ impl Importer {
         let result = importer.import(&mut context);
         context.check_cancelled()?;
         let scene = result?;
-        self.limits.check_scene(&scene)?;
-        scene.validate()?;
-        self.limits.check_depth(&scene)?;
+        self.limits.validate_scene(&scene)?;
         context.report_progress(Some(1.0), "complete")?;
         let (diagnostics, loaded_assets) = context.finish();
         Ok(ImportReport {

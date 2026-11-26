@@ -1,0 +1,30 @@
+//! The built-in format plugins enabled by Cargo features.
+
+#[cfg(feature = "format-gltf")]
+pub use baozi_format_gltf as gltf;
+#[cfg(feature = "format-obj")]
+pub mod obj;
+#[cfg(feature = "format-ply")]
+pub mod ply;
+#[cfg(feature = "format-stl")]
+pub mod stl;
+
+pub(crate) fn register(registry: &mut baozi_import::FormatRegistry) {
+    let _ = &mut *registry;
+    #[cfg(feature = "format-stl")]
+    registry
+        .register(stl::StlImporter)
+        .expect("unique built-in format ID");
+    #[cfg(feature = "format-obj")]
+    registry
+        .register(obj::ObjImporter)
+        .expect("unique built-in format ID");
+    #[cfg(feature = "format-ply")]
+    registry
+        .register(ply::PlyImporter)
+        .expect("unique built-in format ID");
+    #[cfg(feature = "format-gltf")]
+    registry
+        .register(gltf::GltfImporter)
+        .expect("unique built-in format ID");
+}

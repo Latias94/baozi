@@ -7,60 +7,48 @@ license.workspace = true
 repository.workspace = true
 documentation = "https://docs.rs/baozi"
 authors.workspace = true
-description = "Rust-native model import facade with typed scene readers and explicit postprocessing"
+description = "Rust-native 3D asset import and geometry processing"
 readme = "README.md"
 
 [features]
-default = ["default-formats"]
-default-formats = ["format-stl", "format-obj"]
+default = ["fs", "all-formats", "postprocess"]
+fs = ["baozi-import/fs"]
 all-formats = ["format-stl", "format-obj", "format-ply", "format-gltf"]
-format-stl = ["dep:baozi-format-stl"]
-format-obj = ["dep:baozi-format-obj"]
-format-ply = ["dep:baozi-format-ply"]
+format-stl = []
+format-obj = ["baozi-import/encoding_rs"]
+format-ply = []
 format-gltf = ["dep:baozi-format-gltf"]
 postprocess = ["dep:baozi-postprocess"]
 tracing = ["baozi-import/tracing", "baozi-postprocess?/tracing"]
 mint = ["baozi-core/mint"]
+glam = ["baozi-core/glam"]
+bytemuck = ["baozi-core/bytemuck"]
+serde = ["baozi-core/serde"]
 
 [dependencies]
 baozi-core.workspace = true
 baozi-import.workspace = true
-baozi-io.workspace = true
-baozi-operation.workspace = true
 baozi-postprocess = { workspace = true, optional = true }
-thiserror.workspace = true
-baozi-format-stl = { workspace = true, optional = true }
-baozi-format-obj = { workspace = true, optional = true }
-baozi-format-ply = { workspace = true, optional = true }
 baozi-format-gltf = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true
-tracing.workspace = true
 
 [[example]]
-name = "import_bytes"
+name = "load_file"
+required-features = ["fs", "postprocess"]
+
+[[example]]
+name = "load_bytes"
 required-features = ["format-obj"]
 
 [[example]]
-name = "import_memory_sidecars"
-required-features = ["format-obj"]
+name = "custom_format"
+required-features = ["postprocess"]
 
 [[example]]
-name = "import_host_bundle"
-required-features = ["format-obj"]
-
-[[example]]
-name = "import_control"
-required-features = ["format-obj"]
-
-[[example]]
-name = "diagnostics"
-required-features = ["format-obj"]
-
-[[example]]
-name = "wasm_memory"
-required-features = ["format-obj"]
+name = "diagnostics_and_cancel"
+required-features = ["format-stl"]
 
 [[bench]]
 name = "import_baseline"

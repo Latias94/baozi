@@ -34,5 +34,5 @@ jobs:
       - run: cargo nextest run --locked --workspace --all-features
       - run: cargo test --locked --doc --workspace --all-features
       - run: cargo deny --locked check
-      - run: cargo check --locked -p baozi-core --all-features --target wasm32-unknown-unknown
+      - run: cargo check --locked -p baozi --no-default-features --features all-formats,postprocess --target wasm32-unknown-unknown
       - run: cargo package --locked -p baozi-core

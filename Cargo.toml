@@ -5,12 +5,9 @@ members = [
     "crates/baozi-import",
     "crates/baozi-postprocess",
     "crates/baozi-format-gltf",
+    "crates/baozi",
 ]
 exclude = [
-    "crates/baozi",
-    "crates/baozi-format-obj",
-    "crates/baozi-format-ply",
-    "crates/baozi-format-stl",
     "fuzz",
     "tools/consumers/assets",
     "tools/consumers/gltf-conformance",
@@ -26,6 +23,9 @@ repository = "https://github.com/Latias94/baozi"
 authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
 
 [workspace.dependencies]
+baozi-postprocess = { path = "crates/baozi-postprocess", version = "0.1.0" }
+baozi-format-gltf = { path = "crates/baozi-format-gltf", version = "0.1.0" }
+criterion = { version = "0.8", default-features = false }
 baozi-core = { path = "crates/baozi-core", version = "0.1.0" }
 baozi-import = { path = "crates/baozi-import", version = "0.1.0", default-features = false }
 thiserror = "2"

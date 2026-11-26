@@ -1,0 +1,274 @@
+use baozi::formats::obj::{ObjImporter, ObjOptions};
+use baozi::import::{FormatImporter, ImportErrorKind, MatchConfidence};
+use baozi::scene::{
+    AttributeDomain, Axis, CustomAttributeData, MaterialId, MeshId, MetadataValue, NodeId,
+    TexcoordValues, TopologyKind, UvOrigin,
+};
+use baozi::{AssetPath, ImportLimits, ImportMode, Importer, MemoryAssetIo, SceneSpace};
+
+const POSITIONS: &str = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
+
+#[test]
+fn obj_mixed_geometry_resolves_independent_indices_and_channels() {
+    let bytes = b"\xef\xbb\xbfo mixed\r\n\
+        v 4 6 8 2\r\n\
+        v 1 0 0 1 0 0\r\n\
+        v 0 1 0 0 1 0 0.5\r\n\
+        vt 0.25\r\n\
+        vt 0.5 0.75\r\n\
+        vt 1 0 0\r\n\
+        vn 0 0 1\r\n\
+        vn 0 0 -1\r\n\
+        p -1\r\n\
+        l -3/-3 -2/-2 -1/-1\r\n\
+        l 2/1 1/3\r\n\
+        f 1/1/1 2/2/1 3/3/1\r\n\
+        s 7\r\n\
+        f -3/-1/-1 -1/-2/-1 \\\r\n -2/-3/-1 # continued\r\n\
+        s off\r\n\
+        f 2/2/1 1/1/1 3/3/1\r\n\
+        f 1 2 3 1\r\n";
+    let report = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("mesh.data", bytes)
+        .unwrap();
+    assert_eq!(report.format.id, "obj");
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.scene.space.uv_origin, Some(UvOrigin::BottomLeft));
+    assert_eq!(report.scene.space.up_axis, None);
+    assert_eq!(report.scene.space.unit_scale_to_meters, None);
+    let mesh = &report.scene.meshes[0];
+    assert_eq!(mesh.name.as_deref(), Some("mixed"));
+    let [point, lines, triangles, polygon] = mesh.primitives.as_slice() else {
+        panic!("expected points, lines, triangles and polygons");
+    };
+    assert_eq!(point.topology, TopologyKind::Points);
+    assert_eq!(point.positions.as_f32().unwrap(), [[0.0, 1.0, 0.0]]);
+    assert_eq!(lines.topology, TopologyKind::Lines);
+    assert_eq!(lines.indices.as_deref(), Some(&[0, 1, 1, 2, 1, 0][..]));
+    assert_eq!(
+        lines.texcoords[0].values,
+        TexcoordValues::Vec3(vec![
+            [0.25, 0.0, 0.0],
+            [0.5, 0.75, 0.0],
+            [0.5, 0.75, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.25, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ]),
+    );
+    assert_eq!(triangles.topology, TopologyKind::Triangles);
+    assert_eq!(triangles.positions.len(), 3);
+    assert_eq!(triangles.positions.get_f32(0), [2.0, 3.0, 4.0]);
+    assert_eq!(
+        triangles.indices.as_deref(),
+        Some(&[0, 1, 2, 0, 2, 1, 1, 0, 2][..])
+    );
+    let normals = triangles.normals.as_ref().unwrap();
+    assert_eq!(normals.domain, AttributeDomain::Corner);
+    assert_eq!(&normals.values[3..6], &[[0.0, 0.0, -1.0]; 3]);
+    assert_eq!(triangles.texcoords[0].domain, AttributeDomain::Corner);
+    assert_eq!(triangles.colors[0].domain, AttributeDomain::Vertex);
+    assert_eq!(
+        triangles.colors[0].values,
+        [[1.0; 4], [1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.5]],
+    );
+    assert_eq!(
+        triangles.custom_attributes[0].data,
+        CustomAttributeData::U32(vec![0, 3, 4])
+    );
+    assert_eq!(triangles.smoothing_groups.as_deref(), Some(&[0, 7, 0][..]));
+    assert_eq!(polygon.topology, TopologyKind::Polygons);
+    assert_eq!(polygon.polygon_face_sizes.as_deref(), Some(&[4][..]));
+}
+
+#[test]
+fn obj_preserves_group_ranges_and_repeated_object_names() {
+    let input = format!(
+        "{POSITIONS}o repeated\ng front shared\nf 1 2 3\ng back shared\nf 3 2 1\ng\nf 2 1 3\no empty\no repeated\nf 3 1 2\n"
+    );
+    let limits = ImportLimits {
+        max_vertices: 6,
+        ..Default::default()
+    };
+    let importer = Importer::default().with_limits(limits);
+    let report = importer.read_bytes("groups.obj", input.as_bytes()).unwrap();
+    let scene = report.scene;
+    let [first, second] = scene.meshes.as_slice() else {
+        panic!("expected two populated objects");
+    };
+    assert_eq!(first.name, second.name);
+    assert_eq!(second.metadata["obj:ordinal"], MetadataValue::Uint(2));
+    assert_eq!(scene.roots, [NodeId(0), NodeId(1)]);
+    assert_eq!(scene.mesh_instances[1].mesh, MeshId(1));
+    assert_eq!(first.primitives.len(), 1);
+    let primitive = &first.primitives[0];
+    assert_eq!(primitive.positions.len(), 3);
+    assert_eq!(primitive.face_count(), 3);
+    assert_eq!(
+        primitive.metadata["obj:group0_names"],
+        MetadataValue::String("front shared".into())
+    );
+    assert_eq!(
+        primitive.metadata["obj:group1_names"],
+        MetadataValue::String("back shared".into())
+    );
+    assert_eq!(
+        primitive.metadata["obj:group2_names"],
+        MetadataValue::String(String::new())
+    );
+    assert_eq!(
+        primitive.metadata["obj:group2_start"],
+        MetadataValue::Uint(2)
+    );
+    let error = importer
+        .with_limits(ImportLimits {
+            max_vertices: 5,
+            ..limits
+        })
+        .read_bytes("groups.obj", input.as_bytes())
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "vertices",
+            actual: 6,
+            maximum: 5
+        }
+    ));
+}
+
+#[test]
+fn obj_partial_channels_are_filled_only_in_lenient_mode() {
+    let input = format!("{POSITIONS}vt 0.5\nvn 0 0 1\nf 1/1/1 2//1 3/1\n");
+    let report = baozi::load_bytes("partial.obj", input.as_bytes()).unwrap();
+    let primitive = &report.scene.meshes[0].primitives[0];
+    assert_eq!(
+        primitive.texcoords[0].values,
+        TexcoordValues::Vec2(vec![[0.5, 0.0], [0.0; 2], [0.5, 0.0]])
+    );
+    assert_eq!(
+        primitive.normals.as_ref().unwrap().values,
+        [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0; 3]]
+    );
+    assert_eq!(
+        report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect::<Vec<_>>(),
+        ["obj.partial_texcoord_channel", "obj.partial_normal_channel"]
+    );
+    let error = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("partial.obj", input.as_bytes())
+        .unwrap_err();
+    assert!(
+        matches!(error.kind(), ImportErrorKind::InvalidData { location: Some(location), .. } if location.line == Some(6))
+    );
+}
+
+#[test]
+fn obj_rejects_malformed_references_and_checks_expanded_lines() {
+    for statement in [
+        "p 1/1",
+        "l 1/ 2",
+        "l 1//1 2",
+        "f 1 2",
+        "f 0 2 3",
+        "f -4 2 3",
+        "f 1 2 4",
+        "f 1/1/1/1 2 3",
+        "f 1 2 3 \\",
+        "s -1\nf 1 2 3",
+    ] {
+        let input = format!("{POSITIONS}{statement}\n");
+        let error = baozi::load_bytes("broken.obj", input.as_bytes()).unwrap_err();
+        assert!(
+            matches!(error.kind(), ImportErrorKind::InvalidData { location: Some(location), .. } if location.line == Some(4)),
+            "{statement}: {error}"
+        );
+    }
+    let source = format!("{POSITIONS}l 1 2 3\n");
+    let error = Importer::default()
+        .with_limits(ImportLimits {
+            max_indices: 3,
+            ..Default::default()
+        })
+        .read_bytes("line.obj", source.as_bytes())
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "indices",
+            actual: 4,
+            maximum: 3
+        }
+    ));
+}
+
+#[test]
+fn obj_uses_material_order_from_geometry_and_resolves_late_libraries() {
+    let input = format!(
+        "{POSITIONS}usemtl red\nf 1 2 3\nusemtl unused\nusemtl red\nf 2 3 1\nusemtl blue\nf 1 3 2\nusemtl\nf 3 2 1\nmtllib palette.mtl ./palette.mtl\n"
+    );
+    let source = AssetPath::new("models/model.obj").unwrap();
+    let library = AssetPath::new("models/palette.mtl").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(source.clone(), input.as_bytes().into());
+    io.insert(
+        library.clone(),
+        (&b"newmtl blue\nKd 0 0 1\nnewmtl unused\nKd 0 1 0\nnewmtl red\nKd 1 0 0\n"[..]).into(),
+    );
+    let report = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_asset(&io, &source)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.loaded_assets, [source, library]);
+    let scene = report.scene;
+    assert_eq!(scene.materials.len(), 2);
+    assert_eq!(scene[MaterialId(0)].name.as_deref(), Some("red"));
+    assert_eq!(
+        scene[MaterialId(1)].legacy.unwrap().diffuse,
+        [0.0, 0.0, 1.0]
+    );
+    let [red, blue, unassigned] = scene.meshes[0].primitives.as_slice() else {
+        panic!("expected three ordered material runs");
+    };
+    assert_eq!(red.material, Some(MaterialId(0)));
+    assert_eq!(red.face_count(), 2);
+    assert_eq!(blue.material, Some(MaterialId(1)));
+    assert_eq!(unassigned.material, None);
+}
+
+#[test]
+fn obj_point_probe_and_source_space_override() {
+    let importer = ObjImporter;
+    assert_eq!(size_of::<ObjImporter>(), 0);
+    assert_eq!(
+        importer.can_read(b"v 0 0 0\np 1\n", None),
+        MatchConfidence::High
+    );
+    assert_eq!(
+        importer.can_read(b"o part\ng shared\ns 1\n", None),
+        MatchConfidence::None
+    );
+    let space = SceneSpace {
+        up_axis: Some(Axis::PosZ),
+        unit_scale_to_meters: Some(0.01),
+        uv_origin: Some(UvOrigin::TopLeft),
+        ..SceneSpace::UNKNOWN
+    };
+    let report = Importer::default()
+        .with_option(ObjOptions {
+            source_space: space,
+        })
+        .read_bytes("point.data", b"v 1 2 3\np 1\n")
+        .unwrap();
+    assert_eq!(report.scene.space, space);
+    assert_eq!(
+        report.scene.meshes[0].primitives[0].positions.get_f32(0),
+        [1.0, 2.0, 3.0]
+    );
+}

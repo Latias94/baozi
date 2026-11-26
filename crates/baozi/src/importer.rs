@@ -1,170 +1,146 @@
-use crate::error::Result;
-use baozi_core::FormatId;
-use baozi_import::{
-    Format, FormatDescriptor, FormatUnavailability, ImportOperationControl, ImportPlan,
-    ImportReport, ImportRequest, OptionCompileLimits, RegistryBuildLimits, RegistryBuilder,
-    RegistrySnapshot,
-};
-use baozi_io::{AssetIo, AssetPath};
+use std::any::Any;
 
-/// Mutable registry proposal that can publish one immutable [`Importer`].
-pub struct ImporterBuilder {
-    registry: RegistryBuilder,
-    limits: RegistryBuildLimits,
+#[cfg(feature = "postprocess")]
+use baozi_import::ImportErrorKind;
+use baozi_import::{FormatImporter, FormatRegistry, ProgressEvent};
+
+use crate::{
+    AssetIo, AssetPath, CancellationToken, ImportError, ImportLimits, ImportMode, ImportReport,
+};
+#[cfg(feature = "postprocess")]
+use crate::{Diagnostic, Pipeline, PostProcessFlags};
+
+/// A reusable importer configured with built-in or application-provided plugins.
+pub struct Importer {
+    inner: baozi_import::Importer,
+    #[cfg(feature = "postprocess")]
+    pipeline: Option<Pipeline>,
 }
 
-#[allow(
-    clippy::result_large_err,
-    reason = "facade results preserve complete bounded terminal evidence without heap indirection"
-)]
-impl ImporterBuilder {
-    /// Creates an empty registry proposal.
-    pub fn new() -> Self {
+impl Default for Importer {
+    fn default() -> Self {
+        let mut registry = FormatRegistry::new();
+        crate::formats::register(&mut registry);
+        Self::new(registry)
+    }
+}
+
+impl Importer {
+    pub fn new(registry: FormatRegistry) -> Self {
         Self {
-            registry: RegistryBuilder::new(),
-            limits: RegistryBuildLimits::default(),
+            inner: baozi_import::Importer::new(registry),
+            #[cfg(feature = "postprocess")]
+            pipeline: None,
         }
     }
 
-    /// Creates a proposal populated by every enabled first-party format.
-    pub fn with_builtin_formats() -> Result<Self> {
-        let mut builder = Self::new();
-        builder.register_builtin_formats()?;
-        Ok(builder)
+    pub fn registry(&self) -> &FormatRegistry {
+        self.inner.registry()
     }
 
-    pub fn with_registry_build_limits(mut self, limits: RegistryBuildLimits) -> Self {
-        self.limits = limits;
+    pub fn register(&mut self, format: impl FormatImporter) -> Result<(), ImportError> {
+        self.inner.registry_mut().register(format)
+    }
+
+    pub fn with_limits(mut self, limits: ImportLimits) -> Self {
+        self.inner = self.inner.with_limits(limits);
         self
     }
 
-    pub fn register<I>(&mut self, importer: I) -> Result<&mut Self>
-    where
-        I: Format,
-    {
-        self.registry.register(importer)?;
-        Ok(self)
+    pub fn with_mode(mut self, mode: ImportMode) -> Self {
+        self.inner = self.inner.with_mode(mode);
+        self
     }
 
-    pub fn declare_unavailable(
-        &mut self,
-        id: FormatId,
-        reason: FormatUnavailability,
-    ) -> Result<&mut Self> {
-        self.registry.declare_unavailable(id, reason)?;
-        Ok(self)
+    pub fn with_option<T: Any + Send + Sync>(mut self, option: T) -> Self {
+        self.inner = self.inner.with_option(option);
+        self
     }
 
-    pub fn build(self) -> Result<Importer> {
-        Ok(Importer {
-            registry: self.registry.freeze(self.limits)?,
-        })
+    pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
+        self.inner = self.inner.with_cancellation(token);
+        self
     }
 
-    fn register_builtin_formats(&mut self) -> Result<()> {
-        #[cfg(feature = "format-stl")]
-        baozi_format_stl::register(&mut self.registry)?;
-        #[cfg(feature = "format-obj")]
-        baozi_format_obj::register(&mut self.registry)?;
-        #[cfg(feature = "format-ply")]
-        baozi_format_ply::register(&mut self.registry)?;
-        #[cfg(feature = "format-gltf")]
-        baozi_format_gltf::register(&mut self.registry)?;
-        Ok(())
-    }
-}
-
-impl Default for ImporterBuilder {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Immutable, reentrant facade over one frozen format registry.
-pub struct Importer {
-    registry: RegistrySnapshot,
-}
-
-impl std::fmt::Debug for Importer {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Importer")
-            .field("formats", &self.registry)
-            .finish()
-    }
-}
-
-#[allow(
-    clippy::result_large_err,
-    reason = "facade results preserve complete bounded terminal evidence without heap indirection"
-)]
-impl Importer {
-    /// Freezes every enabled first-party format under the default build limits.
-    pub fn new() -> Result<Self> {
-        ImporterBuilder::with_builtin_formats()?.build()
+    pub fn with_progress(
+        mut self,
+        callback: impl Fn(ProgressEvent<'_>) + Send + Sync + 'static,
+    ) -> Self {
+        self.inner = self.inner.with_progress(callback);
+        self
     }
 
-    /// Freezes a registry containing no formats.
-    pub fn empty() -> Result<Self> {
-        ImporterBuilder::new().build()
+    #[cfg(feature = "postprocess")]
+    pub fn with_postprocess(mut self, pipeline: Pipeline) -> Self {
+        self.pipeline = Some(pipeline);
+        self
     }
 
-    /// Starts an empty custom registry proposal.
-    pub fn builder() -> ImporterBuilder {
-        ImporterBuilder::new()
+    #[cfg(feature = "postprocess")]
+    pub fn with_flags(self, flags: PostProcessFlags) -> Self {
+        self.with_postprocess(Pipeline::from_flags(flags))
     }
 
-    /// Starts a custom proposal containing every enabled first-party format.
-    pub fn builder_with_builtin_formats() -> Result<ImporterBuilder> {
-        ImporterBuilder::with_builtin_formats()
+    pub fn read_bytes(&self, name: &str, bytes: &[u8]) -> Result<ImportReport, ImportError> {
+        let report = self.inner.read_bytes(name, bytes);
+        #[cfg(feature = "postprocess")]
+        let report = self.prepare(report?);
+        report
     }
 
-    pub fn formats(&self) -> impl ExactSizeIterator<Item = &FormatDescriptor> {
-        self.registry.descriptors()
-    }
-
-    pub fn format(&self, id: &FormatId) -> Option<&FormatDescriptor> {
-        self.registry.descriptor(id)
-    }
-
-    /// Compiles typed format invocations before any session or asset IO exists.
-    pub fn plan(&self, request: &ImportRequest, limits: OptionCompileLimits) -> Result<ImportPlan> {
-        Ok(self.registry.plan(request, limits)?)
-    }
-
-    /// Compiles an empty request using the registry's cached defaults.
-    pub fn default_plan(&self) -> Result<ImportPlan> {
-        self.plan(&ImportRequest::new(), OptionCompileLimits::default())
-    }
-
-    /// Imports bytes with a new default plan. Repeated or controlled imports can retain a plan.
-    pub fn read_bytes(
+    pub fn read_asset(
         &self,
-        source: impl AsRef<str>,
-        bytes: impl AsRef<[u8]>,
-    ) -> Result<ImportReport> {
-        Ok(self.default_plan()?.read_bytes(
-            AssetPath::new(source.as_ref())?,
-            bytes.as_ref(),
-            ImportOperationControl::default(),
-        )?)
+        io: &dyn AssetIo,
+        path: &AssetPath,
+    ) -> Result<ImportReport, ImportError> {
+        let report = self.inner.read_asset(io, path);
+        #[cfg(feature = "postprocess")]
+        let report = self.prepare(report?);
+        report
     }
 
-    /// Imports one authorized asset using a new default plan.
-    pub fn read_asset(&self, io: &dyn AssetIo, source: AssetPath) -> Result<ImportReport> {
-        Ok(self
-            .default_plan()?
-            .read_asset(io, source, ImportOperationControl::default())?)
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn read_file(
+        &self,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<ImportReport, ImportError> {
+        let report = self.inner.read_file(path);
+        #[cfg(feature = "postprocess")]
+        let report = self.prepare(report?);
+        report
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn empty_registry_is_frozen_and_has_no_formats() {
-        let importer = Importer::empty().expect("empty registry must freeze");
-        assert_eq!(importer.formats().len(), 0);
+    #[cfg(feature = "postprocess")]
+    fn prepare(&self, mut report: ImportReport) -> Result<ImportReport, ImportError> {
+        let Some(pipeline) = &self.pipeline else {
+            return Ok(report);
+        };
+        let limits = self.inner.limits();
+        let max_diagnostics = limits
+            .max_diagnostics
+            .saturating_sub(report.diagnostics.len());
+        let mut context =
+            crate::postprocess::PassContext::new(Some(self.inner.cancellation().flag()))
+                .with_max_diagnostics(max_diagnostics);
+        pipeline
+            .run_with(&mut report.scene, &mut context)
+            .map_err(|error| {
+                if matches!(
+                    error.kind(),
+                    crate::postprocess::PostProcessErrorKind::Cancelled
+                ) {
+                    ImportErrorKind::Cancelled
+                } else {
+                    ImportErrorKind::Processing(Box::new(error))
+                }
+            })?;
+        limits.validate_scene(&report.scene)?;
+        report.diagnostics.extend(
+            context
+                .into_diagnostics()
+                .into_iter()
+                .map(|warning| Diagnostic::warning(warning.pass, warning.message)),
+        );
+        Ok(report)
     }
 }

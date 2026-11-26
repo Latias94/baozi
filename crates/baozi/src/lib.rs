@@ -1,129 +1,33 @@
 #![forbid(unsafe_code)]
+//! Load 3D assets into owned scenes and prepare them with composable passes.
 
-//! Public Baozi facade.
-//!
-//! Custom [`AssetIo`] backends and [`DependencyResolver`] policies use the types re-exported
-//! here. Implementing format parsers additionally requires `baozi_import` for parser scopes,
-//! typed format options, descriptor construction, and Scene authoring contracts.
-
-mod error;
+pub mod formats;
 mod importer;
 
-pub use error::{Error, Result};
-pub use importer::{Importer, ImporterBuilder};
-
-/// Explicit, controlled operations on immutable validated Scenes.
+pub use baozi_core as scene;
+pub use baozi_core::{Aabb, Mat4, Quat, Scene, SceneSpace, Validated, Vec2, Vec3, Vec4};
+pub use baozi_import as import;
+pub use baozi_import::io;
+pub use baozi_import::{
+    AssetIo, AssetPath, CancellationToken, Diagnostic, ImportError, ImportLimits, ImportMode,
+    ImportReport, MemoryAssetIo,
+};
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub use baozi_import::{ExternalRefPolicy, FsAssetIo};
 #[cfg(feature = "postprocess")]
 pub use baozi_postprocess as postprocess;
+#[cfg(feature = "postprocess")]
+pub use baozi_postprocess::{Pipeline, PostProcessFlags};
 
-#[cfg(feature = "format-gltf")]
-pub use baozi_format_gltf::{GltfImportOptions, GltfSceneSelection};
+pub use importer::Importer;
 
-#[cfg(feature = "format-obj")]
-pub use baozi_format_obj::{ObjImportOptions, ObjTextDecodingMode};
+/// Loads a model and its external resources from the model's directory.
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub fn load_file(path: impl AsRef<std::path::Path>) -> Result<ImportReport, ImportError> {
+    Importer::default().read_file(path)
+}
 
-pub use baozi_core::{
-    Aabb, Color, FormatId, FormatIdError, Mat4, Quat, SceneGenerationId, Vec2, Vec3, Vec4,
-    normalize_rotation_f64,
-};
-pub use baozi_core::{
-    AlphaCutoff, AlphaMode, ClearcoatFactors, ColorInterpretation, EmissionFactors,
-    ExtensionSchemaId, ExtensionSchemaIdError, LegacyMaterialFactors, MaterialAssignment,
-    MaterialFactorError, MaterialFactorField, MaterialFactors, NamespacedName, NamespacedNameError,
-    PbrMetallicRoughnessFactors, PbrSpecularGlossinessFactors, ShadingModel, SheenFactors,
-    TextureBlendOperation, TextureChannel, TextureChannelSwizzle, TextureRole, TextureStrength,
-    TextureTransform, ThicknessFactors, TransmissionFactors,
-};
-pub use baozi_core::{
-    AnimationChannelRef, AnimationClipId, AnimationClipRef, AnimationCurveKind,
-    AnimationExtrapolation, AnimationInterpolation, AnimationTarget, AnimationTimeDomain,
-};
-pub use baozi_core::{
-    AppearanceBuildResource, AppearanceLimitDimension, MaterialFactorGroup, SceneAnimationRateKind,
-    SceneAnimationSamplePart, SceneAnimationTarget, SceneAppearanceRule, SceneAuthoredProfileOwner,
-    SceneInputCollection, SceneLightEmissionRule, SceneProfileOwner, SceneValidationDomain,
-    SceneValidationError, SceneValidationLimit, TextureStrengthRequirement,
-};
-pub use baozi_core::{
-    AttributeData, AttributeDomain, AttributeElement, AttributeId, AttributeRef, AttributeSemantic,
-    AttributeSemanticKind, AttributeSemanticRef, AuthoredTransform, AuthoredTransformError,
-    AuthoredTransformKind, Axis, CameraId, CameraProjection, CameraRef, CustomAttributeSemantic,
-    FrontFaceWinding, Handedness, ImageId, ImageRef, LightId, LightKind, LightRef, LogicalMeshId,
-    LogicalMeshRef, MaterialBindingRef, MaterialId, MaterialRef, MeshInstanceId, MeshInstanceRef,
-    MipmapFilter, NodeChildren, NodeId, NodeRef, PrimitiveId, PrimitiveRef, PrimitiveTopologies,
-    SamplerId, SamplerRef, SamplerState, SceneEntityKind, SceneLookupError, SceneSpaceRef,
-    TangentBasisRef, TangentConventionsRef, TangentEncodingRef, TexelFilter, TextureAddressMode,
-    TextureId, TextureRef, TopologyKind, TrsTransform, UvOrigin,
-};
-pub use baozi_core::{
-    BasePoseWorldTransforms, SpatialQueryError, SpatialQueryLimit, SpatialQueryLimits,
-};
-pub use baozi_core::{
-    CameraProjectionError, LightDefinition, LightEmissionError, LightError, LightKindCategory,
-    LocalAxes, LocalAxesError, LocalAxis, OrthographicProjection, PerspectiveProjection,
-};
-pub use baozi_core::{
-    ConventionValue, NumericConversionError, SceneSpace, SceneSpaceField,
-    SceneSpaceValidationError, SourceSpaceError, TargetSpace,
-};
-pub use baozi_core::{
-    DigestAlgorithm, EntityMetadataOwner, MetadataArrayRef, MetadataEntryRef, MetadataOwnerRef,
-    MetadataValueRef, ProfileResourceRef, ProfileSessionOpaqueReason, SceneMetadataOwner,
-    SourceIdentityRef, SourceObjectKind, SourceObjectLocatorRef, SourceOriginLookupError,
-    StructuralSourceObjectLocator,
-};
-pub use baozi_core::{
-    InfluenceRef, InfluenceRowRef, InfluenceRows, MorphDeltaData, MorphDeltaRef,
-    MorphDeltaSemantic, MorphTargetDefinitionRef, MorphTargetId, MorphTargetRef, SkinId,
-    SkinMatrixCorrection, SkinMatrixCorrectionError, SkinMatrixSpace, SkinMatrixSpaces, SkinRef,
-};
-pub use baozi_core::{
-    RelationsQueryError, RelationsQueryLimit, RelationsQueryLimits, SceneRelations,
-};
-pub use baozi_core::{
-    TangentBasisConvention, TangentConventionField, TangentConventions,
-    TangentConventionsValidationError, TangentHandednessEncoding, TangentSchemaBindingError,
-};
-pub use baozi_import::{
-    AuthorizedDependency, CapabilityStatus, CauseOwner, ConformancePolicy,
-    DependencyCacheDisposition, DependencyFailureContext, DependencyIdentity,
-    DependencyPolicyError, DependencyReference, DependencyRequirement, DependencyResolver,
-    DependencyRoleId, DependencyRoleIdError, DependencySourceIdentity, DetectionEvidence,
-    DetectionFailure, DetectionFault, DetectionFaultCode, DetectionInconclusive, DetectionOptions,
-    DetectionOptionsError, DetectionOutcome, DiagnosticByteRange, DiagnosticCause, DiagnosticCode,
-    DiagnosticDetail, DiagnosticDetailValue, DiagnosticLineColumn, DiagnosticSeverity,
-    DiagnosticSummary, Format, FormatCapability, FormatDescriptor, FormatEncoding,
-    FormatFailureDetail, FormatFailureDetailValue, FormatFailureEnvelope, FormatFailureEvidence,
-    FormatOptionEnvelope, FormatOptionEnvelopeError, FormatOptionSchemaId,
-    FormatOptionSchemaIdError, FormatOptionSchemaKey, FormatSelection, FormatUnavailability,
-    ImportCause, ImportConfig, ImportConfigOverlay, ImportDiagnostic, ImportDimension,
-    ImportEvidence, ImportFailure, ImportInitializationError, ImportLossDisposition,
-    ImportLossEvidence, ImportLossKind, ImportLossSubject, ImportOperationControl, ImportPhase,
-    ImportPhaseEvidence, ImportPlan, ImportPreset, ImportProgressPhase, ImportProgressUnit,
-    ImportReport, ImportRequest, ImportRequestBuildError, ImportRequestLayer, ImportResource,
-    ImportResourceUsage, ImportResources, ImportRunError, ImportTerminalCause,
-    ImportTerminalFailure, ImportTerminalFailureClass, LossPolicy, OptionCompileLimits,
-    OptionScopeLimits, OptionalDependencyEvidence, ReadConfidence, RegistryBuildError,
-    RegistryBuildLimits, RegistryRegistrationError, RequestError, ResourceIdentity,
-    ResourceIdentityStability, ResourceKind, ResourceLimits, ResourceLimitsOverlay,
-    ResourceReference, ResourceReferenceDetail, ResourceRequest, ResourceRequestOutcome,
-    ResourceSessionOpaqueReason, ResourceUnavailableClass, ResourceUnavailableCode, SceneSnapshot,
-    SceneSnapshotError, SceneSnapshotLimits, ScopeAbort, ScopeAbortCause, SourceScopeCounts,
-    SourceScopeDisposition, SourceScopeDocumentIdentity, SourceScopeEntityKind, SourceScopeRecord,
-    SourceScopeSelectionOutcome, SourceScopeSelectionRequest, SourceScopeSourceIdentity,
-    TextBomPolicy, TextControlPolicy, TextDecodingMode, TextHardCapDimension, TextHardCaps,
-    TextLexicalMode, TextNewline, TextProfile, TextProfileBuilder, TextProfileError,
-    TextProfileField, TextSourceEncoding, TrustedExtensionBoundary, ValidatedScene,
-};
-pub use baozi_io::{
-    AssetIo, AssetLength, AssetObjectKind, AssetOpenError, AssetOpenErrorKind, AssetOpenStage,
-    AssetPath, AssetReadContractViolation, AssetReadError, AssetReadErrorKind, AssetReader,
-    AuthorityDomain, ImmutableMemoryAssetBuildError, ImmutableMemoryAssetIo,
-    MemoryAssetInsertError, MemoryAssetIo, OpenedAsset, PathError, PathErrorCode,
-};
-pub use baozi_operation::{
-    CancellationOrigin, CancellationSignal, CancellationToken, ControlCause, CounterClass,
-    LedgerCause, LedgerEvidenceError, LedgerLimitsError, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS,
-    ProgressDecision, ProgressDeliveryLimits, ProgressEvent, ProgressObserver,
-    ProgressStorageError, ProgressViolation,
-};
+/// Loads a self-contained asset from memory. The name supplies a format hint.
+pub fn load_bytes(name: &str, bytes: &[u8]) -> Result<ImportReport, ImportError> {
+    Importer::default().read_bytes(name, bytes)
+}
