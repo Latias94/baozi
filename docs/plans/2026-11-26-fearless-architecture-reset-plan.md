@@ -701,13 +701,9 @@ Execute these milestones strictly in order. Commit cleanly after each milestone 
 **Goal**: Eliminate repo clutter, governance theater, and dead tooling before touching Rust architecture.
 
 **Exact Actions**:
-1. Delete dead documentation exhaust:
-   - `docs/reviews/` (all ~1,200 micro-experiment `.md`/`.csv`/`.json` files)
-   - `docs/plans/*` **EXCEPT** `docs/plans/2026-11-26-fearless-architecture-reset-plan.md` (this file!)
-   - `docs/knowledge/` (all 77 agent scratch files)
-   - `docs/conformance/` (dead `contracts.toml`)
-   - Stale micro-cost & xtask closure files in `docs/research/` (keep `assimp-replication-study.md` and `2026-11-03-baozi-assimp-next-steps.md` as compact historical reference, or move to `docs/archive/`).
-   - Remove untracked `.git/baozi-review/` scratch dir if present locally.
+1. Finish removing remaining `baozi-xtask`-coupled research files *(note: `CONTEXT.md`, `GLOSSARY.md`, `docs/reviews/`, `docs/knowledge/`, `docs/conformance/`, `docs/release/`, old `docs/plans/`, and `.git/baozi-review/` were already pruned pre-M0)*:
+   - Delete `docs/research/u4c-repository-input-capability.md`, `docs/research/native-filesystem-bound-handle-admission.md`, `docs/research/native-filesystem-resolved-closure.json`, and `docs/research/native-filesystem-repository-resolved-closure.json` alongside `crates/baozi-xtask/`.
+   - Keep `docs/research/assimp-replication-study.md` and `docs/research/2026-11-03-baozi-assimp-next-steps.md` as compact historical reference.
 2. Delete governance theater & obsolete tooling:
    - `crates/baozi-xtask/`
    - `crates/baozi-test-support/` (first copy the 189-line OBJ scale generator helper into `tools/consumers/assets/` or `scripts/` if needed)
@@ -717,7 +713,6 @@ Execute these milestones strictly in order. Commit cleanly after each milestone 
 4. Simplify `.github/workflows/ci.yml`:
    - Remove `native-fs-candidate` 3-triple compile-error test job, `baozi-xtask` invocations, and the 6-runner `check_packages.py` fake-registry matrix.
    - Replace with clean standard jobs: `fmt` + `clippy` + `nextest` + `doc-test` + `deny` + `wasm32` check + standard `cargo package --locked` + `fuzz` smoke.
-5. Update `CONTEXT.md` to concisely point to `docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md` and this plan.
 
 **Verification Gate (M0)**:
 - `git status` clean of removed bloat; `deny.toml` parses cleanly (`cargo deny check` once workspace manifests are updated in M1).
