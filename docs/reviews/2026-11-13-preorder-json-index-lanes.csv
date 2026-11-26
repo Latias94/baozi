@@ -1,3 +1,0 @@
-case,stage,io_mode,round,reference_ns,reference_iqr_ns,candidate_ns,candidate_iqr_ns,delta_ns,candidate_assimp_ns,candidate_assimp_iqr_ns,candidate_ratio,above_both_iqrs,repeated_gain,repeated_regression
-gltf-dependency-unique-256,import,memory,1,2645416.5,159666.25,2475395.5,99822.5,-170021.0,1150687.5,79791.75,2.1512317636195752,True,False,False
-gltf-dependency-unique-256,import,memory,2,2620583.5,90322.75,2516687.0,170458.75,-103896.5,1127104.5,55926.75,2.2328781404031304,False,False,False

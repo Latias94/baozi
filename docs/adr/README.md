@@ -1,5 +1,15 @@
 # Architecture Decision Records
 
+> [!IMPORTANT]
+> **Active Architecture Charter (2026-11-26 Reset)**: [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md)
+> is now the **controlling architecture decision** for Baozi's pre-release v2 ecosystem reset and
+> supersedes the conflicting pre-reset ADRs (`0001`, `0007`–`0010`, `0012`–`0013`, `0016`–`0019`,
+> `0021`, `0023`, `0026`–`0027`, `0029`, `0032`–`0033`, `0035`, `0040`–`0041`, `0044`–`0048`).
+> Follow [ADR 0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) and the
+> [Fearless Architecture Reset Plan](../plans/2026-11-26-fearless-architecture-reset-plan.md)
+> for all implementation work; earlier superseded ADRs remain historical reference only until
+> pruned during Milestone M0.
+
 This directory is the canonical index for Baozi architecture decisions. Only an `Accepted` ADR is
 normative. `Proposed` ADRs are non-authoritative candidates; `Superseded` and `Rejected` ADRs are
 historical context.
@@ -151,50 +161,51 @@ an ID above the maximum.
 
 | ADR | Title | Status | Authority |
 | --- | --- | --- | --- |
-| [0001](0001-baozi-assimp-compatible-architecture.md) | Rust-Owned Canonical Import Architecture | Accepted | Normative |
+| [0001](0001-baozi-assimp-compatible-architecture.md) | Rust-Owned Canonical Import Architecture | Superseded | Historical (superseded by 0049) |
 | [0002](0002-runtime-concurrency-observability.md) | Runtime Neutrality, Host Concurrency, and Execution Backends | Accepted | Normative |
 | [0003](0003-core-scene-ir-and-material-model.md) | Canonical Scene IR Ownership and State Model | Superseded | Historical |
 | [0004](0004-parser-backend-and-format-coverage-policy.md) | Parser Backend and Format Coverage Policy | Accepted | Normative |
 | [0005](0005-testing-fuzzing-and-differential-oracle-strategy.md) | Testing, Fuzzing, and Differential Oracle Strategy | Accepted | Normative |
 | [0006](0006-public-api-versioning-and-crate-stability-policy.md) | Public API, Versioning, and Crate Stability Policy | Accepted | Normative |
-| [0007](0007-workspace-crate-graph-feature-flags-msrv-and-ci-gates.md) | Workspace Crate Graph, Feature Membership, MSRV, and CI Gates | Accepted | Normative |
-| [0008](0008-math-coordinate-units-and-numeric-policy.md) | Math Types, Scene Space, Units, and Numeric Policy | Accepted | Normative |
-| [0009](0009-data-ownership-zero-copy-lifetimes-and-memory-layout.md) | Data Ownership, Zero-Copy, Lifetimes, and Memory Layout | Accepted | Normative |
-| [0010](0010-asset-io-virtual-filesystem-uri-archive-and-path-security.md) | Asset IO, Virtual Filesystem, URI, and Path Security | Accepted | Normative |
+| [0007](0007-workspace-crate-graph-feature-flags-msrv-and-ci-gates.md) | Workspace Crate Graph, Feature Membership, MSRV, and CI Gates | Superseded | Historical (superseded by 0049) |
+| [0008](0008-math-coordinate-units-and-numeric-policy.md) | Math Types, Scene Space, Units, and Numeric Policy | Superseded | Historical (superseded by 0049) |
+| [0009](0009-data-ownership-zero-copy-lifetimes-and-memory-layout.md) | Data Ownership, Zero-Copy, Lifetimes, and Memory Layout | Superseded | Historical (superseded by 0049) |
+| [0010](0010-asset-io-virtual-filesystem-uri-archive-and-path-security.md) | Asset IO, Virtual Filesystem, URI, and Path Security | Superseded | Historical (superseded by 0049) |
 | [0011](0011-format-support-tiers-and-compatibility-charter.md) | Format Maturity and Evidence Charter | Accepted | Normative |
-| [0012](0012-material-texture-image-and-color-space-policy.md) | Material, Image, Texture, Sampler, and Color-Space Policy | Accepted | Normative |
-| [0013](0013-post-process-pipeline-semantics-presets-and-mutation-model.md) | Direct Postprocess Operations, Composition, and Triangulation Boundary | Accepted | Normative |
+| [0012](0012-material-texture-image-and-color-space-policy.md) | Material, Image, Texture, Sampler, and Color-Space Policy | Superseded | Historical (superseded by 0049) |
+| [0013](0013-post-process-pipeline-semantics-presets-and-mutation-model.md) | Direct Postprocess Operations, Composition, and Triangulation Boundary | Superseded | Historical (superseded by 0049) |
 | [0014](0014-parser-security-unsafe-ffi-and-panic-boundary-policy.md) | Parser Security, Unsafe, FFI, and Panic Boundaries | Accepted | Normative |
 | [0015](0015-mesh-topology-vertex-attributes-skinning-and-animation-semantics.md) | Mesh, Attribute, Skinning, and Animation Semantics | Superseded | Historical |
-| [0016](0016-import-options-presets-and-configuration-precedence.md) | Import Options, Presets, and Configuration Precedence | Accepted | Normative |
-| [0017](0017-serialization-snapshot-and-cache-boundary.md) | Serialization, Snapshot, and Cache Boundary | Accepted | Normative |
-| [0018](0018-parser-tooling-and-format-owned-parser-policy.md) | Parser Tooling and Format-Owned Parser Policy | Accepted | Normative |
-| [0019](0019-parser-diagnostic-streaming-and-generated-code-contract.md) | Parser Diagnostics, Input Consumption, and Generated Code | Accepted | Normative |
+| [0016](0016-import-options-presets-and-configuration-precedence.md) | Import Options, Presets, and Configuration Precedence | Superseded | Historical (superseded by 0049) |
+| [0017](0017-serialization-snapshot-and-cache-boundary.md) | Serialization, Snapshot, and Cache Boundary | Superseded | Historical (superseded by 0049) |
+| [0018](0018-parser-tooling-and-format-owned-parser-policy.md) | Parser Tooling and Format-Owned Parser Policy | Superseded | Historical (superseded by 0049) |
+| [0019](0019-parser-diagnostic-streaming-and-generated-code-contract.md) | Parser Diagnostics, Input Consumption, and Generated Code | Superseded | Historical (superseded by 0049) |
 | [0020](0020-import-lifecycle-and-report-contract.md) | Import Lifecycle, ParseScope, and Outcome Contract | Superseded | Historical |
-| [0021](0021-extension-registry-and-format-descriptor-governance.md) | Extension Registry and Format Descriptor Governance | Accepted | Normative |
+| [0021](0021-extension-registry-and-format-descriptor-governance.md) | Extension Registry and Format Descriptor Governance | Superseded | Historical (superseded by 0049) |
 | [0022](0022-per-import-resource-ledger-and-budget-accounting.md) | Per-Import Resource Ledger and Phase Budget Accounting | Superseded | Historical |
-| [0023](0023-material-and-custom-attribute-extension-model.md) | Material and Custom Attribute Extension Model | Accepted | Normative |
+| [0023](0023-material-and-custom-attribute-extension-model.md) | Material and Custom Attribute Extension Model | Superseded | Historical (superseded by 0049) |
 | [0024](0024-public-api-hardening-and-stability-tiers.md) | Public API Hardening and Stability Tiers | Superseded | Historical |
 | [0025](0025-scene-ir-invariants-and-validation-boundaries.md) | Scene IR Invariants and Validation Boundaries | Superseded | Historical |
-| [0026](0026-validation-snapshot-and-fuzz-gates.md) | Validation, Snapshot, and Fuzz Evidence Contract | Accepted | Normative |
-| [0027](0027-gltf-backend-ownership-and-replacement-policy.md) | glTF Backend Ownership and Replacement Policy | Accepted | Normative |
-| [0029](0029-format-detection-stable-input-and-failure-contract.md) | Format Detection, Stable Input, and Failure Evidence | Accepted | Normative |
+| [0026](0026-validation-snapshot-and-fuzz-gates.md) | Validation, Snapshot, and Fuzz Evidence Contract | Superseded | Historical (superseded by 0049) |
+| [0027](0027-gltf-backend-ownership-and-replacement-policy.md) | glTF Backend Ownership and Replacement Policy | Superseded | Historical (superseded by 0049) |
+| [0029](0029-format-detection-stable-input-and-failure-contract.md) | Format Detection, Stable Input, and Failure Evidence | Superseded | Historical (superseded by 0049) |
 | [0030](0030-logical-mesh-primitive-and-attribute-domain.md) | Logical Mesh, Primitive, and Attribute Domains | Accepted | Normative |
 | [0031](0031-animation-skin-morph-and-deformer-contract.md) | Animation, Skin, Morph, and Deformer Contract | Accepted | Normative |
-| [0032](0032-postprocess-remap-and-derived-data-contract.md) | Postprocess Remap, Edit Transaction, and Derived Data Contract | Accepted | Normative |
-| [0033](0033-operation-control-and-observability.md) | Operation Control and Observability | Accepted | Normative |
+| [0032](0032-postprocess-remap-and-derived-data-contract.md) | Postprocess Remap, Edit Transaction, and Derived Data Contract | Superseded | Historical (superseded by 0049) |
+| [0033](0033-operation-control-and-observability.md) | Operation Control and Observability | Superseded | Historical (superseded by 0049) |
 | [0034](0034-supported-targets-and-portability.md) | Supported Targets and Portability | Accepted | Normative |
-| [0035](0035-text-decoding-conformance-and-recovery.md) | Text Decoding Conformance and Recovery | Accepted | Normative |
+| [0035](0035-text-decoding-conformance-and-recovery.md) | Text Decoding Conformance and Recovery | Superseded | Historical (superseded by 0049) |
 | [0036](0036-source-identity-provenance-and-metadata.md) | Source Identity, Provenance, and Metadata | Superseded | Historical |
 | [0037](0037-archive-and-container-security.md) | Archive and Container Security | Proposed | Non-authoritative |
 | [0038](0038-export-transaction-and-loss-contract.md) | Export Transaction and Loss Contract | Proposed | Non-authoritative |
 | [0039](0039-source-document-scene-selection-and-import-closure.md) | Source Document Scene Selection and Import Closure | Accepted | Normative |
-| [0040](0040-camera-and-light-canonical-semantics.md) | Camera and Light Canonical Semantics | Accepted | Normative |
-| [0041](0041-resource-dependency-graph-and-successful-input-manifest.md) | Resource Dependency Graph and Successful Input Manifest | Accepted | Normative |
+| [0040](0040-camera-and-light-canonical-semantics.md) | Camera and Light Canonical Semantics | Superseded | Historical (superseded by 0049) |
+| [0041](0041-resource-dependency-graph-and-successful-input-manifest.md) | Resource Dependency Graph and Successful Input Manifest | Superseded | Historical (superseded by 0049) |
 | [0042](0042-shared-canonical-storage-accounts-and-generation-lineage.md) | Shared Canonical Storage Accounts and Generation Lineage | Superseded | Historical |
 | [0043](0043-producer-attestation-closed-input-qualification-and-import-build-identity.md) | Producer Attestation, Closed-Input Qualification, and Import Build Identity | Proposed | Non-authoritative |
-| [0044](0044-retained-physical-storage-ownership-and-account-lineage.md) | Invocation-Local Storage Ownership and Final-Owner Release | Accepted | Normative |
-| [0045](0045-canonical-scene-ownership-construction-and-generation.md) | Canonical Scene Ownership, Construction, and Generation | Accepted | Normative |
-| [0046](0046-import-session-lifecycle-and-outcome-ownership.md) | Import Session Lifecycle and Outcome Ownership | Accepted | Normative |
-| [0047](0047-operation-ledger-evidence-and-resource-accounting.md) | Operation Ledger Evidence and Resource Accounting | Accepted | Normative |
-| [0048](0048-direct-source-facts-without-derivation-graphs.md) | Direct Source Facts Without Derivation Graphs | Accepted | Normative |
+| [0044](0044-retained-physical-storage-ownership-and-account-lineage.md) | Invocation-Local Storage Ownership and Final-Owner Release | Superseded | Historical (superseded by 0049) |
+| [0045](0045-canonical-scene-ownership-construction-and-generation.md) | Canonical Scene Ownership, Construction, and Generation | Superseded | Historical (superseded by 0049) |
+| [0046](0046-import-session-lifecycle-and-outcome-ownership.md) | Import Session Lifecycle and Outcome Ownership | Superseded | Historical (superseded by 0049) |
+| [0047](0047-operation-ledger-evidence-and-resource-accounting.md) | Operation Ledger Evidence and Resource Accounting | Superseded | Historical (superseded by 0049) |
+| [0048](0048-direct-source-facts-without-derivation-graphs.md) | Direct Source Facts Without Derivation Graphs | Superseded | Historical (superseded by 0049) |
+| [0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) | Fearless Pre-Release Architecture Reset and Rust Ecosystem Foundation | Accepted | Normative (Controlling Charter) |

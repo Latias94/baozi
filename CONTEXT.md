@@ -1,5 +1,10 @@
 # Baozi Scene Import
 
+> **Active Architecture Charter (2026-11-26 Reset)**: Baozi is undergoing a pre-release v2
+> architecture reset governed by [ADR 0049](docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md)
+> and [the Fearless Architecture Reset Plan](docs/plans/2026-11-26-fearless-architecture-reset-plan.md).
+> Where legacy generation/transactional terms below conflict with ADR 0049, ADR 0049 governs.
+
 Baozi turns heterogeneous model assets into one loss-aware scene domain that can be inspected,
 validated, and deliberately transformed without inheriting a source format's object model.
 

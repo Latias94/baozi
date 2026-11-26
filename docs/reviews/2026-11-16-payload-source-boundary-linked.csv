@@ -1,3 +1,0 @@
-variant,binary_sha256,text_section_bytes,selected_range_bytes,write_payload_symbols,write_payload_range_bytes,named_new_helpers
-reference,c09423e72110b4f477cc7aae9a0407a99768ec68c1f8794c54cb52c5deb756b0,4055164,497532,4,61464,0
-candidate,371b9b3d963810365e6f4a49a9c3a25a711d0b24c78603d91b8d66298ea52e9a,4054664,497032,4,60964,0

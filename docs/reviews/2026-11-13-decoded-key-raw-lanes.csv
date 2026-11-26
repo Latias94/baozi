@@ -1,3 +1,0 @@
-round,case,stage,io_mode,before_median_ns,before_iqr_ns,after_median_ns,after_iqr_ns,after_minus_before_ns,assimp_median_ns,assimp_iqr_ns,after_over_assimp
-1,gltf-dependency-unique-256,import,memory,3096562.5,155562.25,2994708.5,235198.25,-101854.0,1156333.5,82895.75,2.589831134357
-2,gltf-dependency-unique-256,import,memory,3163333.0,66218.75,3109750.0,163459.25,-53583.0,1206999.5,57052.75,2.5764302305013382

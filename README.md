@@ -280,18 +280,16 @@ cargo bench -p baozi --bench import_baseline --no-run --all-features
 
 Start here:
 
-- [Completed library delivery plan](docs/plans/2026-10-29-001-refactor-library-delivery-plan.md)
-- [Offline real-asset consumer and profiling](tools/consumers/assets/README.md)
-- [Real-asset integration findings and measurements](docs/reviews/2026-10-31-real-asset-consumer.md)
-- [2026-10-29 library state review](docs/reviews/2026-10-29-library-state-review.md)
-- [`docs/research/assimp-replication-study.md`](docs/research/assimp-replication-study.md)
+- [ADR 0049: Fearless Pre-Release Architecture Reset (Controlling Charter)](docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md)
+- [Fearless Architecture Reset Plan (M0–M7)](docs/plans/2026-11-26-fearless-architecture-reset-plan.md)
+- [`docs/roadmap.md`](docs/roadmap.md)
 - [`docs/adr/README.md`](docs/adr/README.md)
-- [`docs/adr/0001-baozi-assimp-compatible-architecture.md`](docs/adr/0001-baozi-assimp-compatible-architecture.md)
+- [`docs/research/assimp-replication-study.md`](docs/research/assimp-replication-study.md)
 - [`docs/model/scene-ir.md`](docs/model/scene-ir.md)
 - [Reading a validated Scene](docs/model/reading-scenes.md)
 - [`docs/model/coordinate-and-render-conventions.md`](docs/model/coordinate-and-render-conventions.md)
 - [`docs/security/parser-threat-model.md`](docs/security/parser-threat-model.md)
-- [`docs/roadmap.md`](docs/roadmap.md)
+- [Offline real-asset consumer and profiling](tools/consumers/assets/README.md)
 
 ## Development
 

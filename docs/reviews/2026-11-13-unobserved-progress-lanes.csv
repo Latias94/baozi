@@ -1,9 +1,0 @@
-case,stage,io_mode,round,reference_ns,reference_iqr_ns,candidate_ns,candidate_iqr_ns,delta_ns,assimp_ns,assimp_iqr_ns,ratio,separated,repeated_gain,repeated_regression
-stl-repeated-1,import,memory,1,112854.0,26645.5,106854.5,26802.0,-5999.5,17437.0,3812.5,6.1280323450134775,False,False,False
-stl-repeated-1,import,memory,2,113520.5,38250.0,107999.5,36364.0,-5521.0,19854.0,6135.75,5.439684698297572,False,False,False
-gltf-shared-32,import,memory,1,362229.5,30896.0,352958.5,58333.0,-9271.0,165666.5,25500.0,2.1305363486281172,False,False,False
-gltf-shared-32,import,memory,2,327687.5,70656.0,337000.0,66844.25,9312.5,160291.5,14208.5,2.102419654192518,False,False,False
-obj-grid-128,import,memory,1,11354937.0,189062.0,11396708.5,228884.75,41771.5,7771417.0,164479.25,1.466490409664029,False,False,False
-obj-grid-128,import,memory,2,11464250.0,238344.0,11417062.5,153801.5,-47187.5,7750875.0,198489.5,1.4730030480429628,False,False,False
-ply-f64-neighbors,import,memory,1,128958.0,41468.75,118375.0,38531.75,-10583.0,135354.0,18583.25,0.8745585649482098,False,False,False
-ply-f64-neighbors,import,memory,2,133041.5,27864.5,123541.5,41906.25,-9500.0,137667.0,14478.5,0.8973937109111116,False,False,False

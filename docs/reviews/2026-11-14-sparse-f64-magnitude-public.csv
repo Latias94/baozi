@@ -1,5 +1,0 @@
-round,logical_count,explicit_rows,reference_ns,reference_iqr_ns,candidate_ns,candidate_iqr_ns,reference_consumed_actions,candidate_consumed_actions,reference_peak_staging_bytes,candidate_peak_staging_bytes,reduction_percent,qualified_gain,qualified_regression
-1,7,2,24125.0,7500.25,23624.5,1624.75,33,33,960,960,2.0746113989637305,False,False
-1,100003,2,399271.0,23979.25,24520.5,4333.0,14319,33,960,960,93.85868244876286,True,False
-2,7,2,24604.0,2865.25,23250.0,1531.25,33,33,960,960,5.503170216225004,False,False
-2,100003,2,423396.0,47155.75,23708.0,4917.0,14319,33,960,960,94.40051393966877,True,False

@@ -1,5 +1,0 @@
-case,round,stage_ns,stage_ns_iqr,snapshot_specific_ns,snapshot_specific_ns_iqr,with_coupled_initialization_ns,with_coupled_initialization_ns_iqr,staging_allocation_ns,staging_allocation_iqr_ns,coupled_row_initialization_ns,coupled_row_initialization_iqr_ns,dedicated_reservation_ns,dedicated_reservation_iqr_ns,final_projection_ns,final_projection_iqr_ns,retained_binding_ns,retained_binding_iqr_ns,backing_drop_after_clock_ns,backing_drop_after_clock_iqr_ns
-stl-repeated-1,1,79854.0,25458.0,3792.0,687.5,5105.0,854.5,1125.0,218.5,1250.0,198.25,2625.5,448.25,42.0,42.0,42.0,11.25,83.0,41.0
-stl-repeated-1,2,72979.5,12468.75,3542.0,386.25,4916.5,489.25,1000.0,94.25,1291.5,83.0,2458.5,342.5,42.0,11.25,42.0,0.25,42.0,41.0
-stl-repeated-1024,1,106583.5,22520.5,3854.5,676.25,5230.0,769.75,1166.5,177.5,1333.5,229.0,2666.5,500.0,42.0,11.25,42.0,43.0,83.0,41.0
-stl-repeated-1024,2,101958.0,30624.5,3749.0,552.0,5063.0,624.5,1042.0,145.75,1333.0,104.5,2666.5,385.25,42.0,1.0,42.0,52.5,83.0,42.0

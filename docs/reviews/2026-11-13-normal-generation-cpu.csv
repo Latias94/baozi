@@ -1,5 +1,0 @@
-case,round,root_samples,generation_samples,determinant_samples,position_read_samples,publish_samples,begin_samples,complete_samples
-obj-repeated-16384,1,3770,1004,415,108,24,48,22
-obj-normal-grid-128,1,3774,749,222,62,18,89,58
-obj-normal-grid-128,2,3769,737,237,45,6,83,39
-obj-repeated-16384,2,3766,1024,427,88,25,62,26

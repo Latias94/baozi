@@ -1,3 +1,0 @@
-case,finish_scene_ns_count,finish_scene_ns_median,finish_scene_ns_iqr,finish_scene_ns_min,finish_scene_ns_max,report_assembly_ns_count,report_assembly_ns_median,report_assembly_ns_iqr,report_assembly_ns_min,report_assembly_ns_max,whole_diagnostic_import_ns_count,whole_diagnostic_import_ns_median,whole_diagnostic_import_ns_iqr,whole_diagnostic_import_ns_min,whole_diagnostic_import_ns_max
-gltf-shared-32,20,1250.0,301.25,1000,2458,20,417.0,177.25,333,708,20,261729.0,43979.25,228291,344000
-stl-repeated-1,20,1208.5,427.25,959,1875,20,375.0,93.5,333,666,20,59062.5,12405.5,51666,73667

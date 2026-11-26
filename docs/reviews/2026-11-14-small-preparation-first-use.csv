@@ -1,9 +1,0 @@
-case,round,first_median_ns,first_iqr_ns,subsequent_child_median_ns,subsequent_child_median_iqr_ns,last_median_ns,last_iqr_ns
-obj-repeated-1,1,29417.0,17188.0,3375.0,77.875,3395.5,135.5
-obj-repeated-1024,1,92666.5,14093.75,55104.5,1817.75,53937.5,5885.75
-gltf-shared-1,1,1125.0,261.25,0.0,10.25,0.0,42.0
-stl-repeated-1,1,812.5,167.0,0.0,0.0,41.0,42.0
-obj-repeated-1,2,29041.5,6051.5,3375.0,41.0,3354.5,168.0
-obj-repeated-1024,2,86395.5,9854.25,55937.25,1874.375,55958.0,6333.75
-gltf-shared-1,2,833.0,42.0,0.0,0.0,0.0,41.25
-stl-repeated-1,2,792.0,135.5,0.0,0.0,20.5,42.0
