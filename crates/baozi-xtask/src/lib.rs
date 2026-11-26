@@ -1,5 +1,0 @@
-//! Repository-local governance checks.
-
-pub mod crate_graph;
-pub mod native_fs;
-pub mod runtime_admission;

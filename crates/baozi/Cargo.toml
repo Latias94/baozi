@@ -35,7 +35,6 @@ baozi-format-ply = { workspace = true, optional = true }
 baozi-format-gltf = { workspace = true, optional = true }
 
 [dev-dependencies]
-baozi-test-support.workspace = true
 criterion.workspace = true
 tracing.workspace = true
 

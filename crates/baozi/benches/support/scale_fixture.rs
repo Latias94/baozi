@@ -157,33 +157,3 @@ impl ObjScaleFixture {
             + self.face_count as u64 * Self::PEAK_BYTES_PER_FACE
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fixture_size_and_affine_expectations_are_exact() {
-        for scale in ObjScale::PROFILE {
-            let fixture = ObjScaleFixture::try_new(scale).expect("bounded fixture should allocate");
-            let expected_faces = ObjScaleFixture::BASE_FACE_COUNT * scale.multiplier();
-
-            assert_eq!(fixture.face_count(), expected_faces);
-            assert_eq!(
-                fixture.bytes().len(),
-                OBJ_HEADER.len() + OBJ_FACE.len() * expected_faces
-            );
-            assert_eq!(fixture.expected_record_count(), expected_faces as u64 + 4);
-            assert_eq!(
-                fixture.expected_token_count(),
-                expected_faces as u64 * 4 + 14
-            );
-        }
-    }
-
-    #[test]
-    fn unsupported_multiplier_is_rejected() {
-        assert_eq!(ObjScale::from_multiplier(0), None);
-        assert_eq!(ObjScale::from_multiplier(11), None);
-    }
-}

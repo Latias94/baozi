@@ -98,8 +98,6 @@ not the approved expected-state manifest required for a real train.
 
 The following packages currently set `publish = false`:
 
-- `baozi-test-support`: test-only helpers
-- `baozi-xtask`: repository-only governance tooling
 - `baozi-format-ply`: intended for the release unit and locally qualified in the
   [candidate record](../release/portable-0.1.0-candidate.md); publication remains disabled pending
   the separate registry release gates
@@ -163,46 +161,10 @@ disabled in a particular build. Every admitted facade dependency must therefore 
 or removed from the release manifest by an explicit architecture decision. The preferred
 first-release path is to complete PLY's publication evidence and publish it before `baozi`.
 
-CI packages both release-unit leaves, `baozi-operation` and `baozi-io`, before the canonical registry
-train. Registry-based verification of dependent crates follows publish order after their internal
-dependencies exist on crates.io at the matching version. The existing
-[`check_packages.py`](../../scripts/check_packages.py) additionally rehearses the complete local
-production closure before registry publication. It creates actual `.crate` archives and retains
-their normalized manifests unchanged. Independent consumers declare exact version-only roots and
-resolve against a standard Cargo directory-source snapshot containing those archives' extracted
-contents and the required registry dependencies. No consumer-root patches, rewritten artifact
-dependency paths, or checkout sources satisfy this rehearsal. The supplied snapshot does not
-establish that unpublished versions exist on crates.io or that their names are available.
-
-Run `python scripts/check_packages.py --toolchain 1.95.0` for all maintained cases, and use
-`--toolchain stable --release` for the current-stable release matrix. Local archive creation uses
-`--locked --offline --allow-dirty --no-verify --exclude-lockfile`, omitting generated package
-lockfiles. The scene consumer keeps its handwritten source and fixed feature cases. Its checked-in
-lockfile is staging input; the initial offline resolution regenerates or transitions only the
-staging consumer locks to registry identities. Subsequent checks, builds and runs use
-`--locked --offline`, without an unlocked retry. Source manifests and lockfiles remain unchanged.
-
-Add `--native --features repository-capture` to rehearse the unpublished native chain. In runtime
-mode the native baseline executes file import; the repository feature is an additional compile
-check, not an executed capture result. `--native` also runs a separate compile-only all-feature
-helper consumer covering retained upstream helpers such as `arbitrary`, `fs_utf8`, and
-`arf_strings`; candidate `--all-features` does not enable all dependency features. Neither helper
-coverage nor repository compilation expands the admitted runtime feature set. CI configures the
-scene matrix, native baseline, optional repository compilation and helper all-feature checks on
-Linux x86_64, Windows x86_64, and Apple ARM64, with MSRV/debug and current-stable/release jobs on
-each host.
-
-For the copied native packages, the historical upstream `Cargo.toml.orig` and `.cargo_vcs_info.json`
-remain in the checkout but are excluded from package inputs. Cargo generates a new archive
-`Cargo.toml.orig` from the maintained active manifest and a normalized archive `Cargo.toml`.
-Upstream checksums identify original archives; new maintained archive digests identify the actual
-rehearsal artifacts. See [the package procedure](package-consumer-checks.md) for these boundaries.
-
-Workflow configuration and archive creation are not execution receipts. Record the actual source
-revision, cases, targets, toolchains and results once executed; an in-progress implementation has
-no frozen qualification revision. The rehearsal does not replace exact-tag packaging, registry
-ownership/authentication checks, or the real release commands above, and it does not authorize
-publication or native target promotion.
+CI packages the workspace's release leaves with `cargo package --locked`. Package dependent
+crates in dependency order after the matching dependency versions are available on crates.io.
+Use `cargo publish --locked --dry-run` to verify the archive and its registry dependencies
+before a real upload.
 
 ## Release Checklist
 
@@ -214,8 +176,8 @@ Before any crate publish:
 - `cargo fmt --all -- --check`
 - `cargo check --locked --workspace --all-targets`
 - `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
-- `cargo nextest run --locked --workspace --exclude baozi-xtask`
-- `cargo nextest run --locked --workspace --all-features --exclude baozi-xtask`
+- `cargo nextest run --locked --workspace`
+- `cargo nextest run --locked --workspace --all-features`
 - `cargo test --locked --doc --workspace --all-features`
 - `cargo doc --locked --workspace --all-features --no-deps` with `RUSTDOCFLAGS=-D warnings`
 - `cargo deny --locked check`

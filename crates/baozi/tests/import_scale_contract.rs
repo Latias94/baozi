@@ -1,10 +1,16 @@
 #![cfg(feature = "format-obj")]
 
 mod common;
+#[allow(
+    dead_code,
+    reason = "Shared by the independent scale test and benchmark targets"
+)]
+#[path = "../benches/support/scale_fixture.rs"]
+mod scale_fixture;
 
 use baozi::Importer;
-use baozi_test_support::{ObjScale, ObjScaleFixture};
 use common::{scene_snapshot_with_limits, snapshot_line};
+use scale_fixture::{ObjScale, ObjScaleFixture};
 
 #[test]
 fn obj_scale_work_is_affine_and_declared_live_memory_stays_inside_reviewed_envelope() {

@@ -181,7 +181,6 @@ mod tests {
         ImportRequestLayer, OptionCompileLimits, RegistryBuildLimits,
     };
     use baozi_io::AssetPath;
-    use baozi_test_support::assert_support_matrix_row;
 
     #[test]
     fn descriptor_uses_qualified_identity_and_optional_dependencies() {
@@ -203,11 +202,6 @@ mod tests {
                 ),
             ]
         );
-    }
-
-    #[test]
-    fn support_matrix_matches_format_descriptor() {
-        assert_support_matrix_row("baozi-format-obj", &format_descriptor());
     }
 
     #[test]

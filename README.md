@@ -35,8 +35,6 @@ Bounded snapshots are available separately for test and debug evidence.
 | `baozi-format-obj` | OBJ/MTL importer |
 | `baozi-format-ply` | PLY importer; admitted for source builds but not yet published |
 | `baozi-format-gltf` | Selected glTF/GLB profile with a private metered document decoder; source-admitted |
-| `baozi-test-support` | Format declarations and generated fixture helpers |
-| `baozi-xtask` | Bounded repository conformance and architecture-support checks; ADR semantics remain human-reviewed |
 
 ## Format Status
 
@@ -114,16 +112,9 @@ indexes paths in a shared hash map and can replace individual payloads.
 
 ### Owned Mesh Buffers
 
-If your application requires triangles, lower polygons explicitly and read the primitive from
-the output generation. The independent consumer uses `triangle_vertices` to copy Position, Normal,
-and Corner UV fields into its own buffers. Its external-format test shows exact F64 packing and
-keeps distinct UV tuples at a shared Vertex. Choose any conversion to F32 when you pack the
-application layout.
-[Independent Scene consumer and format authoring](tools/consumers/scene/README.md) · [Application list buffers](docs/model/reading-scenes.md#application-list-buffers)
-
-```powershell
-cargo run --locked --manifest-path tools/consumers/scene/Cargo.toml --target-dir target --no-default-features --features format-obj,postprocess -- obj
-```
+If your application requires triangles, triangulate the primitive before packing position,
+normal, and corner UV attributes into your application buffers.
+[Application list buffers](docs/model/reading-scenes.md#application-list-buffers)
 
 ## Features and Import Control
 
@@ -131,9 +122,8 @@ Baozi requires the Rust standard library. With `default-features = false`, selec
 `format-stl`, `format-obj`, `format-ply`, or `format-gltf` features as needed. `default-formats`
 enables STL and OBJ/MTL. `all-formats` adds PLY and glTF/GLB. Optional `postprocess`, `tracing`,
 and `mint` enable geometry operations, spans, and `Vec3` conversions, respectively. Parser-free
-builds, independent parsers, `format-obj,postprocess`, and the all-feature union have dedicated
-consumer checks. The facade examples and benchmarks require `format-obj`.
-[Feature policy](docs/adr/0007-workspace-crate-graph-feature-flags-msrv-and-ci-gates.md) · [Consumer feature matrix](scripts/check_features.py)
+builds, independent parsers, `format-obj,postprocess`, and the all-feature union have workspace tests. The facade examples and benchmarks require `format-obj`.
+[Feature policy](docs/adr/0007-workspace-crate-graph-feature-flags-msrv-and-ci-gates.md)
 
 `Importer::new()` registers every enabled built-in format. Use
 `Importer::builder_with_builtin_formats()` or `ImporterBuilder::with_builtin_formats()` to extend

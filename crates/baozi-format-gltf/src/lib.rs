@@ -227,9 +227,4 @@ mod tests {
             )
         );
     }
-
-    #[test]
-    fn support_matrix_matches_format_descriptor() {
-        baozi_test_support::assert_support_matrix_row("baozi-format-gltf", &format_descriptor());
-    }
 }

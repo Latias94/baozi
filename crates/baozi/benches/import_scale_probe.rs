@@ -1,5 +1,12 @@
+#[allow(
+    dead_code,
+    reason = "Shared by the independent scale test and benchmark targets"
+)]
+#[path = "support/scale_fixture.rs"]
+mod scale_fixture;
+
 use baozi::{Error as BaoziError, Importer, SceneSnapshotError, SceneSnapshotLimits};
-use baozi_test_support::{ObjScale, ObjScaleFixture, ObjScaleFixtureError};
+use scale_fixture::{ObjScale, ObjScaleFixture, ObjScaleFixtureError};
 use std::error::Error;
 use std::fmt;
 

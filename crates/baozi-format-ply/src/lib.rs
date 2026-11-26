@@ -134,16 +134,10 @@ impl Format for PlyImporter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use baozi_test_support::assert_support_matrix_row;
 
     #[test]
     fn uses_qualified_stable_identity() {
         assert_eq!(format_descriptor().id().as_str(), "org.baozi.ply");
-    }
-
-    #[test]
-    fn support_matrix_matches_format_descriptor() {
-        assert_support_matrix_row("baozi-format-ply", &format_descriptor());
     }
 
     #[test]

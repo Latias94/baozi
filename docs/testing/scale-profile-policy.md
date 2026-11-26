@@ -6,7 +6,7 @@ keeps their output, and writes a short report; timing and RSS have no pass thres
 
 ## Rust Workloads and Contract
 
-`baozi-test-support::ObjScaleFixture` generates `obj_repeated_triangle_faces`: three vertices followed
+`ObjScaleFixture` generates `obj_repeated_triangle_faces`: three vertices followed
 by repeated triangle records, with 256 faces at 1x. `import_scale_contract` checks 1x, 10x, and 100x.
 `import_baseline` and `import_scale_probe` also exercise 1000x.
 

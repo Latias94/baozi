@@ -16,7 +16,18 @@ ignore = []
 
 [bans]
 multiple-versions = "warn"
-wildcards = "warn"
+wildcards = "deny"
+deny = [
+    { crate = "tokio" },
+    { crate = "async-std" },
+    { crate = "smol" },
+    { crate = "rayon" },
+    { crate = "futures-executor" },
+    { crate = "actix-rt" },
+    { crate = "monoio" },
+    { crate = "glommio" },
+    { crate = "compio" },
+]
 
 [sources]
 unknown-registry = "deny"

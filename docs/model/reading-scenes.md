@@ -558,7 +558,3 @@ handedness declarations; a morph delta does not own or override those convention
 See [reading retained animation](reading-animation.md) for time domains and interpolation. These
 readers expose retained data. The application-owned CPU reference linked there demonstrates
 curve, morph and skin evaluation without adding a playback engine to the Scene model.
-
-The [independent consumer](../../tools/consumers/scene) exercises actual public geometry and hierarchy
-values outside workspace feature unification. Its fixed feature cases run with
-`python scripts/check_features.py`; `--check` records compile evidence only.

@@ -10,10 +10,6 @@ slow-timeout = { period = "5s", terminate-after = 6 }
 filter = "package(baozi-postprocess) & test(=space::tests::ordinary_host_unwind_drops_converted_scene_and_detached_report)"
 success-output = "final"
 
-[[profile.default.overrides]]
-filter = "package(baozi-xtask)"
-slow-timeout = { period = "10s", terminate-after = 2 }
-
 # Explicitly ignored, complete-pipeline storage pilots include 8 MiB payload scans in debug.
 [[profile.default.overrides]]
 filter = "test(storage_scale)"

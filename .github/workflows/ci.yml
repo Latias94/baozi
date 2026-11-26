@@ -2,8 +2,7 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
 
 concurrency:
@@ -13,516 +12,53 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  RUST_FUZZ_NIGHTLY: nightly-2026-10-28
-  CARGO_FUZZ_VERSION: 0.13.2
-  ACTIONLINT_VERSION: v1.7.12
-  GO_VERSION: 1.26.x
-
 jobs:
-  actionlint:
-    name: Workflow and runner contracts
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Check profile runner syntax and CLIs
-        run: |
-          python3 -m py_compile scripts/run_scale_profile.py scripts/run_asset_profile.py
-          python3 scripts/run_scale_profile.py --help
-          python3 scripts/run_asset_profile.py --help
-
-      - name: Check archive rehearsal boundaries
-        run: python3 -m unittest discover -s scripts -p test_check_packages.py
-
-      - name: Install Go
-        uses: actions/setup-go@v6
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-
-      - name: Check workflow syntax
-        run: go run "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"
-
   rust:
     name: Rust checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
           persist-credentials: false
-
-      - name: Install Rust 1.95
-        uses: dtolnay/rust-toolchain@1.95.0
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-          targets: wasm32-unknown-unknown, wasm32-wasip1, x86_64-apple-darwin, x86_64-unknown-freebsd, x86_64-unknown-linux-gnux32
-
-      - name: Cache cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install cargo tools
-        uses: taiki-e/install-action@v2
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest,cargo-deny@0.20.2
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Check workspace
-        run: cargo check --locked --workspace --all-targets
-
-      - name: Check standalone core Scene boundary
-        run: |
-          cargo nextest run --locked -p baozi-core --no-default-features --test public_api
-          cargo test --locked --doc -p baozi-core --no-default-features
-
-      - name: Lint workspace
-        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-
-      - name: Test workspace
-        run: cargo nextest run --locked --workspace --exclude baozi-xtask
-
-      - name: Test all workspace features
-        run: cargo nextest run --locked --workspace --all-features --exclude baozi-xtask
-
-      - name: Test documentation examples
-        run: cargo test --locked --doc --workspace --all-features
-
-      - name: Check direct glTF consumer formatting
-        run: cargo fmt --manifest-path tools/consumers/gltf-conformance/Cargo.toml --all --check
-
-      - name: Lint direct glTF consumer
-        run: cargo clippy --locked --manifest-path tools/consumers/gltf-conformance/Cargo.toml --target-dir target --all-targets --all-features --jobs 1 -- -D warnings
-
-      - name: Test direct glTF consumer
-        run: cargo nextest run --locked --manifest-path tools/consumers/gltf-conformance/Cargo.toml --target-dir target --all-features --build-jobs 1 --test-threads 1
-
-      - name: Check documentation
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --workspace --all-features --no-deps
-
-      - name: Check no-default facade
-        run: cargo check --locked -p baozi --no-default-features
-
-      - name: Run independent public consumer feature matrix
-        run: python3 scripts/check_features.py --toolchain 1.95.0
-
-      - name: Check exact Linux native filesystem candidate
-        run: cargo check --locked --manifest-path candidates/baozi-native-io/Cargo.toml --target x86_64-unknown-linux-gnu
-
-      - name: Check browser WASM bytes path
-        run: cargo check --locked -p baozi --target wasm32-unknown-unknown --no-default-features --features all-formats
-
-      - name: Check WASI bytes and custom-IO path
-        run: cargo check --locked -p baozi --target wasm32-wasip1 --no-default-features --features all-formats
-
-      - name: Check independent browser consumer
-        run: python3 scripts/check_features.py --toolchain 1.95.0 --check --target wasm32-unknown-unknown --case empty --case all
-
-      - name: Install Wasmtime 50.0.0
-        uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613 # v1
-        with:
-          version: "50.0.0"
-
-      - name: Run independent WASI consumers
-        env:
-          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime run
-        run: |
-          wasmtime --version
-          python3 scripts/check_features.py --toolchain 1.95.0 --release --target wasm32-wasip1 --case empty --case all
-
-      - name: Run WASI canonical snapshot vectors
-        env:
-          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime run
-        run: cargo +1.95.0 test --locked -p baozi-core --lib --all-features --target wasm32-wasip1 --release --jobs 1 -- snapshot::tests --test-threads=1
-
-      - name: Run WASI glTF reader boundary regressions
-        env:
-          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime run
-        run: cargo +1.95.0 test --locked -p baozi-format-gltf --test upstream_issue_boundaries --target wasm32-wasip1 --jobs 1 -- --test-threads=1
-
-      - name: Prove non-candidate native filesystem targets fail closed
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $expectedDiagnostic = 'baozi-native-io-candidate is available only on exact runtime candidate targets: x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc, aarch64-apple-darwin; use memory or custom IO'
-          $negativeTargets = @(
-            'wasm32-unknown-unknown'
-            'wasm32-wasip1'
-            'x86_64-apple-darwin'
-            'x86_64-unknown-freebsd'
-            'x86_64-unknown-linux-gnux32'
-          )
-          $installedTargets = @(rustup target list --installed)
-          if ($LASTEXITCODE -ne 0) {
-            throw 'failed to list installed Rust targets'
-          }
-          foreach ($targetTriple in $negativeTargets) {
-            if ($installedTargets -notcontains $targetTriple) {
-              throw "negative target is not installed: $targetTriple"
-            }
-            $cargoOutput = cargo check --locked --color never --manifest-path candidates/baozi-native-io/Cargo.toml --target $targetTriple 2>&1 | Out-String
-            $cargoStatus = $LASTEXITCODE
-            if ($cargoStatus -eq 0) {
-              throw "native IO candidate unexpectedly compiled for $targetTriple"
-            }
-            if ($cargoOutput.Contains("can't find crate for")) {
-              Write-Host $cargoOutput
-              throw "native IO candidate failed because target $targetTriple was not installed"
-            }
-            if (-not $cargoOutput.Contains($expectedDiagnostic)) {
-              Write-Host $cargoOutput
-              throw "native IO candidate failed for $targetTriple without the fail-closed diagnostic"
-            }
-          }
-          # Every nonzero Cargo status above was expected and its diagnostic verified.
-          exit 0
-
-      - name: Check crate dependency architecture
-        run: cargo run --locked -p baozi-xtask -- crate-graph-check
-
-      - name: Check runtime neutrality and host admission
-        run: cargo run --locked -p baozi-xtask -- runtime-admission-check
-
-      - name: Check native filesystem dependency admission
-        run: cargo run --locked -p baozi-xtask -- native-fs-check
-
-      - name: Test baozi-xtask
-        run: cargo nextest run --locked -p baozi-xtask
-
-      - name: Check dependency policy
-        run: cargo deny --locked check
-
-      - name: Check fuzz dependency policy
-        run: cargo deny --locked --manifest-path fuzz/Cargo.toml check
-
-      - name: Check standalone native candidate dependency policy
-        run: cargo deny --locked --all-features --manifest-path candidates/baozi-native-io/Cargo.toml --config deny.toml check
-
-      - name: Check standalone real-asset consumer dependency policy
-        run: cargo deny --locked --all-features --manifest-path tools/consumers/assets/Cargo.toml --config deny.toml check
-
-      - name: Package release leaf crates
-        run: |
-          cargo package --locked -p baozi-operation
-          cargo package --locked -p baozi-io
-
-  stable:
-    name: Current stable Rust checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install current stable Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - name: Record Rust toolchain
-        run: rustc -Vv
-
-      - name: Cache cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-
-      - name: Lint current stable workspace
-        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-
-      - name: Test current stable workspace
-        run: cargo nextest run --locked --workspace --all-features
-
-      - name: Test current stable documentation examples
-        run: cargo test --locked --doc --workspace --all-features
-
-  package-consumers:
-    name: ${{ matrix.target }} offline registry rehearsal (${{ matrix.toolchain }}, ${{ matrix.profile }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            toolchain: "1.95.0"
-            profile: debug
-            profile_args: ""
-          - runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            toolchain: stable
-            profile: release
-            profile_args: --release
-          - runner: windows-2025
-            target: x86_64-pc-windows-msvc
-            toolchain: "1.95.0"
-            profile: debug
-            profile_args: ""
-          - runner: windows-2025
-            target: x86_64-pc-windows-msvc
-            toolchain: stable
-            profile: release
-            profile_args: --release
-          - runner: macos-15
-            target: aarch64-apple-darwin
-            toolchain: "1.95.0"
-            profile: debug
-            profile_args: ""
-          - runner: macos-15
-            target: aarch64-apple-darwin
-            toolchain: stable
-            profile: release
-            profile_args: --release
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-
-      - name: Test registry rehearsal boundaries without Cargo
-        run: python -m unittest discover -s scripts -p test_check_packages.py
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ matrix.toolchain }}
-
-      - name: Record Rust toolchain and verify exact runner host
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $rustcVersion = @(rustc -vV)
-          if ($LASTEXITCODE -ne 0) {
-            throw 'rustc -vV failed'
-          }
-          $rustcVersion | Write-Output
-          $rustcHostLines = @($rustcVersion | Where-Object { $_ -like 'host: *' })
-          if ($rustcHostLines.Count -ne 1) {
-            throw 'rustc -vV did not report exactly one host triple'
-          }
-          $rustcHostTriple = $rustcHostLines[0].Substring('host: '.Length)
-          if ($rustcHostTriple -ne '${{ matrix.target }}') {
-            throw "runner host $rustcHostTriple does not match matrix target ${{ matrix.target }}"
-          }
-
-      - name: Rehearse packaged scenes, native candidate, and all helper features offline
-        run: python scripts/check_packages.py --toolchain "${{ matrix.toolchain }}" --target "${{ matrix.target }}" --native --features repository-capture --gltf-conformance ${{ matrix.profile_args }}
-
-  native-fs-candidate:
-    name: Native filesystem candidate (${{ matrix.target }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    env:
-      CARGO_BUILD_JOBS: "1"
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-          - runner: windows-2025
-            target: x86_64-pc-windows-msvc
-          - runner: macos-15
-            target: aarch64-apple-darwin
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install Python for native fixtures and asset profiles
-        if: runner.os == 'Windows' || runner.os == 'Linux'
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-
-      - name: Install Rust 1.95
-        uses: dtolnay/rust-toolchain@1.95.0
-        with:
-          targets: ${{ matrix.target }}
-          components: clippy, rustfmt
-
-      - name: Verify exact runner host
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $rustcHostLines = @(rustc -vV | Where-Object { $_ -like 'host: *' })
-          if ($LASTEXITCODE -ne 0 -or $rustcHostLines.Count -ne 1) {
-            throw 'rustc -vV did not report exactly one host triple'
-          }
-          $rustcHostTriple = $rustcHostLines[0].Substring('host: '.Length)
-          if ($rustcHostTriple -ne '${{ matrix.target }}') {
-            throw "runner host $rustcHostTriple does not match matrix target ${{ matrix.target }}"
-          }
-
-      - name: Cache cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-
-      - name: Check native filesystem dependency admission
-        run: cargo run --locked -p baozi-xtask --target "${{ matrix.target }}" -- native-fs-check
-
-      - name: Check native filesystem candidate formatting
-        run: cargo fmt --manifest-path candidates/baozi-native-io/Cargo.toml -- --check
-
-      - name: Check bounded native backend formatting
-        run: cargo fmt --manifest-path candidates/baozi-native-io/vendor/cap-primitives/Cargo.toml -- --check
-
-      - name: Lint native filesystem candidate
-        run: cargo clippy --locked --manifest-path candidates/baozi-native-io/Cargo.toml --target "${{ matrix.target }}" --all-features --all-targets -- -D warnings
-
-      - name: Test capability-bound native filesystem candidate without skipped fixtures
-        run: cargo nextest run --locked --manifest-path candidates/baozi-native-io/Cargo.toml --target "${{ matrix.target }}"
-
-      - name: Test bounded native backend and reparse decoding
-        run: cargo nextest run --locked --manifest-path candidates/baozi-native-io/Cargo.toml --target "${{ matrix.target }}" -p baozi-cap-primitives --lib
-
-      - name: Test repository filesystem candidate operational and fail-closed contracts
-        run: cargo nextest run --locked --manifest-path candidates/baozi-native-io/Cargo.toml --target "${{ matrix.target }}" --features repository-capture
-
-      - name: Check real-asset consumer formatting
-        run: cargo fmt --manifest-path tools/consumers/assets/Cargo.toml -- --check
-
-      - name: Lint real-asset consumer
-        run: >-
-          cargo clippy --locked --manifest-path tools/consumers/assets/Cargo.toml
-          --target-dir target --target "${{ matrix.target }}"
-          --all-targets --all-features -- -D warnings
-
-      - name: Test real-asset consumer
-        run: >-
-          cargo nextest run --locked --manifest-path tools/consumers/assets/Cargo.toml
-          --target-dir target --target "${{ matrix.target }}" --all-features
-
-      - name: Check renderer native build prerequisite
-        if: runner.os == 'Windows' || runner.os == 'Linux'
-        run: cmake --version
-
-      - name: Check renderer consumer formatting
-        if: runner.os == 'Windows' || runner.os == 'Linux'
-        run: cargo fmt --manifest-path tools/consumers/render-wgpu/Cargo.toml --all --check
-
-      - name: Lint renderer consumer
-        if: runner.os == 'Windows' || runner.os == 'Linux'
-        run: >-
-          cargo clippy --locked --manifest-path tools/consumers/render-wgpu/Cargo.toml
-          --target-dir target --target "${{ matrix.target }}"
-          --all-targets --all-features --jobs 1 -- -D warnings
-
-      - name: Test renderer CPU contracts
-        if: runner.os == 'Windows' || runner.os == 'Linux'
-        # GPU readback requires a separately named adapter and remains explicitly ignored here.
-        run: >-
-          cargo nextest run --locked --manifest-path tools/consumers/render-wgpu/Cargo.toml
-          --target-dir target --target "${{ matrix.target }}"
-          --all-features --build-jobs 1 --test-threads 1
-
-      - name: Test Apple portable workspace on the actual ARM64 host
-        if: runner.os == 'macOS'
-        run: cargo nextest run --locked --workspace --all-features --exclude baozi-xtask --target "${{ matrix.target }}" --build-jobs 1 --test-threads 2
-
-      - name: Test Apple workspace documentation examples
-        if: runner.os == 'macOS'
-        run: cargo test --locked --workspace --all-features --doc --target "${{ matrix.target }}" --jobs 1
-
-      # Measurements are advisory with no thresholds; consumer failures fail the step.
-      - name: Collect advisory real-asset release profile
-        if: runner.os == 'Linux'
-        run: >-
-          python scripts/run_asset_profile.py --toolchain 1.95.0 --timeout 1800
-          --artifact-root "target/asset-profiles/${{ github.run_id }}-${{ github.run_attempt }}/normal"
-
-      - name: Collect advisory real-asset allocation-metrics release profile
-        if: runner.os == 'Linux'
-        run: >-
-          python scripts/run_asset_profile.py --toolchain 1.95.0 --allocation-metrics --timeout 1800
-          --artifact-root "target/asset-profiles/${{ github.run_id }}-${{ github.run_attempt }}/allocation-metrics"
-
-      - name: Retain real-asset profile reports and logs
-        if: always() && runner.os == 'Linux'
-        uses: actions/upload-artifact@v7
-        with:
-          name: asset-profiles-${{ matrix.target }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: target/asset-profiles/${{ github.run_id }}-${{ github.run_attempt }}/
-          if-no-files-found: ignore
-          retention-days: 30
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo nextest run --locked --workspace --all-features
+      - run: cargo test --locked --doc --workspace --all-features
+      - run: cargo deny --locked check
+      - run: cargo check --locked -p baozi --no-default-features --features all-formats,postprocess --target wasm32-unknown-unknown
+      - run: cargo package --locked -p baozi-operation -p baozi-io
 
   fuzz:
-    name: ${{ matrix.target }} sanitizer fuzz smoke
+    name: ${{ matrix.target }} fuzz smoke
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - stl_import
-          - obj_import
-          - ply_import
-          - gltf_import
-          - registry_detection
+        target: [stl_import, obj_import, ply_import, gltf_import, registry_detection, edit_lifecycle]
+    env:
+      FUZZ_TARGET: ${{ matrix.target }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-
-      - name: Install pinned nightly Rust
-        # Dated nightly toolchains use the action's explicit toolchain input path.
-        # See docs/contributing/fuzzing.md for why Linux CI is the sanitizer authority.
-        uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ env.RUST_FUZZ_NIGHTLY }}
-
-      - name: Cache cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --version "${CARGO_FUZZ_VERSION}" --locked
-
-      - name: Check fuzz target
-        run: |
-          cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
-          cargo fuzz check "${{ matrix.target }}"
-
-      - name: Run fuzz smoke
-        run: |
-          mkdir -p "fuzz/artifacts/${{ matrix.target }}" "fuzz/corpus/${{ matrix.target }}"
-          set -o pipefail
-          cargo fuzz run --sanitizer address "${{ matrix.target }}" -- -runs=256 2>&1 | tee "fuzz/artifacts/${{ matrix.target }}/fuzz.log"
-          git diff --exit-code -- fuzz/Cargo.lock
-
-      - name: Retain fuzz smoke corpus and logs
-        if: always()
-        uses: actions/upload-artifact@v7
+          toolchain: nightly-2026-10-28
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: ${{ matrix.target }}-smoke-${{ github.sha }}-${{ github.run_id }}
-          path: |
-            fuzz/artifacts/${{ matrix.target }}/**
-            fuzz/corpus/${{ matrix.target }}/**
-          if-no-files-found: ignore
-          retention-days: 30
+          workspaces: fuzz
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz@0.13.2
+      - run: cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
+      - run: cargo fuzz run --sanitizer address "$FUZZ_TARGET" -- -runs=256

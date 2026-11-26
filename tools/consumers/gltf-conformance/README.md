@@ -130,13 +130,7 @@ passing results.
 cargo +1.95.0 nextest run --locked --offline --manifest-path tools/consumers/gltf-conformance/Cargo.toml --target-dir target --build-jobs 1 --test selected_profile --test-threads 1
 cargo +1.95.0 clippy --locked --offline --manifest-path tools/consumers/gltf-conformance/Cargo.toml --target-dir target --all-targets --jobs 1 -- -D warnings
 cargo +1.95.0 fmt --manifest-path tools/consumers/gltf-conformance/Cargo.toml --all --check
-python scripts/check_packages.py --offline --toolchain 1.95.0 --gltf-conformance
 ```
-
-The package command preserves the existing twelve facade cases and additionally runs
-this source against version-only direct format/import/IO archive roots, with the exact
-reference features. `--check` proves compilation only. Neither path-based execution nor
-the offline archive rehearsal proves live registry availability or authorizes release.
 
 On the source states recorded in the
 [evolution execution record](../../../docs/reviews/2026-11-02-pre-release-evolution.md),

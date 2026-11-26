@@ -4,12 +4,6 @@ Use this checklist before adding or promoting a `baozi-format-*` crate.
 
 ## Start from a complete adapter
 
-The [independent binary format](../../tools/consumers/scene/fixtures/external-format/src/lib.rs)
-uses only public Core and Import APIs. It reads dynamic F64 geometry, Corner UVs, a typed scalar
-option and nested material/texture dependencies, then submits borrowed authoring data through the
-same host that produces owned Scenes for built-ins. The [scene consumer](../../tools/consumers/scene)
-exercises this crate against both local dependencies and extracted package archives.
-
 A format implements `Format`, reads through `ParseContext`, and submits a `SceneAuthoringBatch`.
 Start with the data your source actually contains. Omitted domains receive
 their final defaults from Core. Scratch vectors collect parse results without exposing a ledger,

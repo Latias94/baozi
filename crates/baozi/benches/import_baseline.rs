@@ -1,6 +1,13 @@
+#[allow(
+    dead_code,
+    reason = "Shared by the independent scale test and benchmark targets"
+)]
+#[path = "support/scale_fixture.rs"]
+mod scale_fixture;
+
 use baozi::Importer;
-use baozi_test_support::{ObjScale, ObjScaleFixture};
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use scale_fixture::{ObjScale, ObjScaleFixture};
 use std::hint::black_box;
 
 // These microbenchmarks include default-request compilation and destruction of each import
