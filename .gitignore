@@ -2,7 +2,4 @@
 /repo-ref
 /fuzz/target
 /fuzz/artifacts
-/tools/consumers/assets/target
-/tools/consumers/gltf-conformance/target
-/tools/consumers/render-wgpu/target
 __pycache__/

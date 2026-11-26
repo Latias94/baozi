@@ -1,22 +1,10 @@
 #![no_main]
 
-mod support;
-
-use baozi_format_ply::PlyImporter;
-use baozi_import::{ImportOperationControl, ImportPlan};
-use baozi_io::{AssetPath, MemoryAssetIo};
+use baozi_fuzz::support::{assert_scene_reads, read_ply};
 use libfuzzer_sys::fuzz_target;
-use std::sync::{Arc, OnceLock};
 
 fuzz_target!(|data: &[u8]| {
-    static REQUEST: OnceLock<ImportPlan> = OnceLock::new();
-    let request = REQUEST.get_or_init(|| support::import_plan(PlyImporter, "org.baozi.ply"));
-    let source = AssetPath::new("fuzz.ply").expect("the static fuzz path must be valid");
-    let io = MemoryAssetIo::new();
-    io.try_insert(source.clone(), Arc::<[u8]>::from(data))
-        .expect("the fuzz asset insertion must succeed");
-
-    if let Ok(report) = request.read_asset(&io, source, ImportOperationControl::default()) {
-        support::assert_validated_snapshot(report.scene());
+    if let Ok(report) = read_ply(data) {
+        assert_scene_reads(&report.scene);
     }
 });

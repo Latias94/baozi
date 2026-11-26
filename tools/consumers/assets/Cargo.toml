@@ -1,28 +1,17 @@
 [package]
 name = "baozi-asset-consumer"
 version = "0.0.0"
-edition = "2024"
-rust-version = "1.95"
+edition.workspace = true
+rust-version.workspace = true
 publish = false
-license = "MIT OR Apache-2.0"
-description = "Offline real-asset consumer and advisory profiling for Baozi"
+license.workspace = true
+description = "Real-asset checks and profiling for Baozi"
 readme = "README.md"
 
-[workspace]
-resolver = "3"
-
 [dependencies]
-baozi = { path = "../../../crates/baozi", version = "=0.1.0", default-features = false, features = ["all-formats", "postprocess"] }
-baozi-native-io-candidate = { path = "../../../candidates/baozi-native-io", version = "=0.1.0" }
-serde_json = "1"
-allocation-counter = { version = "=0.8.1", optional = true }
-
-[dev-dependencies]
-baozi-import = { path = "../../../crates/baozi-import", version = "=0.1.0", default-features = false }
+baozi = { workspace = true, features = ["fs", "all-formats", "postprocess"] }
+serde_json.workspace = true
+allocation-counter = { version = "0.8.1", optional = true }
 
 [features]
 allocation-metrics = ["dep:allocation-counter"]
-
-[profile.release]
-lto = "thin"
-codegen-units = 1

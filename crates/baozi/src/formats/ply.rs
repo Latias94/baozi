@@ -371,7 +371,10 @@ impl<'a> Header<'a> {
         ImportLimits::check_count("meshes", 1, limits.max_meshes)?;
         ImportLimits::check_count("nodes", 1, limits.max_nodes)?;
         ImportLimits::check_count("node depth", 1, limits.max_depth)?;
-        let has_vertex_normals = vertex.scalars(["nx", "ny", "nz"]).iter().all(Option::is_some);
+        let has_vertex_normals = vertex
+            .scalars(["nx", "ny", "nz"])
+            .iter()
+            .all(Option::is_some);
         let mut body = match self.encoding {
             Encoding::Ascii => Body::Ascii(text),
             Encoding::Binary(little) => Body::Binary(BinaryBody {
@@ -674,7 +677,9 @@ impl Element<'_> {
             }
             fallback = std::array::from_fn(|lane| fallback[lane].or(slots[lane]));
         }
-        preferred.map_or(fallback, |slots| std::array::from_fn(|lane| slots[lane].or(fallback[lane])))
+        preferred.map_or(fallback, |slots| {
+            std::array::from_fn(|lane| slots[lane].or(fallback[lane]))
+        })
     }
 
     fn layout(
@@ -696,12 +701,17 @@ impl Element<'_> {
         if kind == Kind::Vertex {
             let xyz = self.scalars(["x", "y", "z"]);
             if !xyz.iter().all(Option::is_some) {
-                return Err(self.mark.error(ctx, "PLY vertex requires scalar x, y and z"));
+                return Err(self
+                    .mark
+                    .error(ctx, "PLY vertex requires scalar x, y and z"));
             }
             self.bind(xyz, Field::Xyz);
-            let wide = xyz.into_iter().flatten().any(|index| matches!(
-                self.properties[index].shape.fixed(), Scalar::F64 | Scalar::I32 | Scalar::U32
-            ));
+            let wide = xyz.into_iter().flatten().any(|index| {
+                matches!(
+                    self.properties[index].shape.fixed(),
+                    Scalar::F64 | Scalar::I32 | Scalar::U32
+                )
+            });
             output.positions = if wide {
                 Positions::F64(reserved(capacity, "PLY positions")?)
             } else {
@@ -725,7 +735,10 @@ impl Element<'_> {
                 values: reserved(capacity, "PLY normals")?,
             });
         }
-        let rgba = self.aliases(&[["red", "green", "blue", "alpha"], ["r", "g", "b", "a"]], 3);
+        let rgba = self.aliases(
+            &[["red", "green", "blue", "alpha"], ["r", "g", "b", "a"]],
+            3,
+        );
         if complete(ctx, self.mark, &rgba, 3, "colors")? {
             self.bind(rgba, Field::Color);
             let integer_rgb = rgba[..3].iter().flatten().all(|&index| {
@@ -748,7 +761,8 @@ impl Element<'_> {
         let mut topology = false;
         for (index, property) in self.properties.iter_mut().enumerate() {
             poll(ctx, index)?;
-            if matches!(property.shape, Shape::List { .. }) && matches!(kind, Kind::Face | Kind::Strip)
+            if matches!(property.shape, Shape::List { .. })
+                && matches!(kind, Kind::Face | Kind::Strip)
                 && matches!(property.name, "vertex_indices" | "vertex_index")
             {
                 if topology
@@ -760,7 +774,10 @@ impl Element<'_> {
                 }
                 property.field = Field::Indices;
                 topology = true;
-            } else if matches!(property.shape, Shape::List { .. }) && kind == Kind::Face && property.name == "texcoord" {
+            } else if matches!(property.shape, Shape::List { .. })
+                && kind == Kind::Face
+                && property.name == "texcoord"
+            {
                 if !matches!(property.shape, Shape::List { item, .. } if item.is_float()) {
                     return Err(property
                         .mark

@@ -288,8 +288,8 @@ def capture_context(arguments: argparse.Namespace, artifact_root: Path, report: 
         else:
             report["git_dirty"] = bool(text) if text is not None else None
     report["source_manifests"] = [
-        snapshot(path, artifact_root, f"baozi-source-{path.name}")
-        for path in (CONSUMER / "Cargo.toml", CONSUMER / "Cargo.lock") if path.is_file()
+        snapshot(path, artifact_root, f"baozi-source-{path.parent.name}-{path.name}")
+        for path in (CONSUMER / "Cargo.toml", ROOT / "Cargo.toml", ROOT / "Cargo.lock") if path.is_file()
     ]
     report["collector"] = snapshot(Path(__file__), artifact_root, "collector.py")
     report["protocol_document"] = snapshot(ROOT / "docs/testing/assimp-comparison.md",
@@ -666,8 +666,6 @@ def collect_assets(arguments: argparse.Namespace, artifact_root: Path, report: d
     executable = baozi_executable(arguments, artifact_root, report)
     record_binaries(arguments, artifact_root, report, executable)
     forwarded = ["--assume-standard-space"] if arguments.assume_standard_space else []
-    if arguments.max_work_units is not None:
-        forwarded += ["--max-work-units", str(arguments.max_work_units)]
     for repetition in range(1, arguments.repetitions + 1):
         for index, asset in enumerate(assets, 1):
             command = ([executable] if executable else []) + [report["root"], asset, *forwarded]
@@ -724,7 +722,8 @@ def main() -> int:
             parser.error("--comparison-cases requires --assimp-probe")
         if arguments.asset or arguments.allocation_metrics or arguments.assume_standard_space:
             parser.error("full-asset options cannot change the uninstrumented source-space comparison task")
-    elif arguments.case or arguments.stage or arguments.io_mode or arguments.assimp_probe or arguments.assimp_double_probe:
+    elif (arguments.case or arguments.stage or arguments.io_mode or arguments.assimp_probe
+          or arguments.assimp_double_probe or arguments.max_work_units is not None):
         parser.error("comparison selections require --comparison-cases")
     default_root = Path("target/assimp-comparison" if arguments.comparison_cases else "target/asset-profiles")
     default_root /= datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")

@@ -250,7 +250,13 @@ fn signed_orthographic_magnification_preserves_reflected_axes() {
     });
     let scene = read(&importer(), &doc).unwrap().scene;
     let camera = &scene.cameras[0];
-    let CameraProjection::Orthographic { xmag, ymag, znear, zfar } = camera.projection else {
+    let CameraProjection::Orthographic {
+        xmag,
+        ymag,
+        znear,
+        zfar,
+    } = camera.projection
+    else {
         panic!("expected an orthographic camera");
     };
     assert_eq!([xmag, ymag, zfar], [2.0, 3.0, 10.0]);

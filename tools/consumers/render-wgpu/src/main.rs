@@ -1,25 +1,25 @@
-use baozi::{CameraProjection, LocalAxes};
-use baozi_asset_consumer::{
-    EvaluationLimits, EvaluationRequest, FramePolicy, SampleTime, evaluate, process_file_for_render,
-};
-use baozi_render_wgpu::{
-    Control,
-    deformation::evaluated_frames,
-    device::{DeviceLimits, DevicePlan},
-    renderer::{AdapterSelector, Backend, RenderSettings, Renderer, adapter_report, adapters},
-    spatial::{CameraInput, IDENTITY},
-};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, error::Error, path::PathBuf};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+use baozi::scene::NodeId;
+use baozi_render_wgpu::{
+    AdapterSelector, Backend, CameraInput, RenderSettings, Renderer, adapter_report, adapters,
+};
+use serde_json::json;
+
+fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let command = args
         .next()
         .ok_or("expected adapters or render; see README.md")?;
     let mut options = BTreeMap::new();
+    let mut fallback = false;
     while let Some(key) = args.next() {
+        if key == "--fallback" && command == "render" && !fallback {
+            fallback = true;
+            continue;
+        }
         if !key.starts_with("--") {
-            return Err(format!("unexpected argument: {key}").into());
+            return Err(format!("unexpected argument {key}").into());
         }
         let value = args
             .next()
@@ -28,167 +28,123 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("duplicate option".into());
         }
     }
-    let get = |key: &str| {
-        options
-            .get(key)
-            .map(String::as_str)
-            .ok_or_else(|| format!("required option {key}"))
+    let explicit = options
+        .remove("--backend")
+        .map(|value| value.parse::<Backend>())
+        .transpose()?;
+    let backends = match &explicit {
+        Some(backend) => std::slice::from_ref(backend),
+        None => Backend::native(),
     };
-    let backend = match get("--backend")? {
-        "dx12" => Backend::Dx12,
-        "vulkan" => Backend::Vulkan,
-        _ => return Err("backend must be dx12 or vulkan".into()),
-    };
-    if command == "adapters" {
-        if options.len() != 1 {
-            return Err("adapters accepts only --backend".into());
-        }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &adapters(backend)
-                    .iter()
-                    .map(adapter_report)
-                    .collect::<Vec<_>>()
-            )?
-        );
+    if command == "adapters" && options.is_empty() {
+        let report = backends
+            .iter()
+            .copied()
+            .flat_map(adapters)
+            .map(|info| adapter_report(&info))
+            .collect::<Vec<_>>();
+        println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
     if command != "render" {
-        return Err("expected adapters or render".into());
+        return Err(
+            "expected adapters [--backend NAME] or render with asset and output options".into(),
+        );
     }
-    let allowed = [
-        "--backend",
-        "--adapter",
-        "--vendor",
-        "--device",
-        "--root",
-        "--asset",
-        "--output",
-        "--camera-node",
-        "--eye",
-        "--clip",
-        "--time",
-        "--width",
-        "--height",
-        "--source-revision",
-    ];
-    if options.keys().any(|k| !allowed.contains(&k.as_str())) {
-        return Err("unknown option; see README.md".into());
-    }
-    let selector = AdapterSelector {
-        backend,
-        name: get("--adapter")?.into(),
-        vendor: parse_id(get("--vendor")?)?,
-        device: parse_id(get("--device")?)?,
+    let selector = match (
+        options.remove("--adapter"),
+        options.remove("--vendor"),
+        options.remove("--device"),
+    ) {
+        (Some(name), Some(vendor), Some(device)) => Some(AdapterSelector {
+            name,
+            vendor: parse_id(&vendor)?,
+            device: parse_id(&device)?,
+        }),
+        (None, None, None) => None,
+        _ => return Err("--adapter, --vendor, and --device must be supplied together".into()),
     };
-    let root = PathBuf::from(get("--root")?);
-    let relative = get("--asset")?;
-    let output = PathBuf::from(get("--output")?);
+    let asset = PathBuf::from(options.remove("--asset").ok_or("required option --asset")?);
+    let output = PathBuf::from(
+        options
+            .remove("--output")
+            .ok_or("required option --output")?,
+    );
+    let path = options
+        .remove("--root")
+        .map_or_else(|| asset.clone(), |root| PathBuf::from(root).join(&asset));
     let width = options
-        .get("--width")
+        .remove("--width")
         .map(|v| v.parse())
         .transpose()?
         .unwrap_or(512);
     let height = options
-        .get("--height")
+        .remove("--height")
         .map(|v| v.parse())
         .transpose()?
         .unwrap_or(512);
     let clip = options
-        .get("--clip")
+        .remove("--clip")
         .map(|v| v.parse::<usize>())
         .transpose()?;
     let time = options
-        .get("--time")
+        .remove("--time")
         .map(|v| v.parse::<f64>())
         .transpose()?
         .unwrap_or(0.0);
-    let camera = match (options.get("--camera-node"), options.get("--eye")) {
-        (Some(node), None) => CameraInput::Node(node.parse()?),
+    let camera = match (options.remove("--camera-node"), options.remove("--eye")) {
+        (Some(node), None) => CameraInput::Node(NodeId(node.parse()?)),
         (None, Some(eye)) => {
             let coordinates = eye
                 .split(',')
-                .map(str::parse::<f64>)
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            if coordinates.len() != 3 || coordinates.iter().any(|v| !v.is_finite()) {
-                return Err("--eye requires finite x,y,z".into());
-            }
-            let mut world = IDENTITY;
-            world[3][..3].copy_from_slice(&coordinates);
-            CameraInput::Explicit {
-                projection: CameraProjection::perspective(
-                    LocalAxes::STANDARD,
-                    std::f64::consts::FRAC_PI_2,
-                    None,
-                    0.01,
-                    None,
-                )?,
-                world,
-            }
+                .map(str::parse::<f32>)
+                .collect::<Result<Vec<_>, _>>()?;
+            let eye: [f32; 3] = coordinates.try_into().map_err(|_| "--eye requires x,y,z")?;
+            CameraInput::Eye(eye)
         }
-        _ => {
-            return Err(
-                "choose exactly one of --camera-node or --eye (eye looks along -Z, +Y up)".into(),
-            );
-        }
+        (None, None) => CameraInput::Fit,
+        (Some(_), Some(_)) => return Err("choose either --camera-node or --eye".into()),
     };
-    // The loader destroys Scene, importer, and IO before this function creates any GPU resource.
-    let loaded = process_file_for_render(&root, relative)?;
-    let asset = loaded.asset;
-    drop(loaded.import_evidence);
-    let frame_policy = FramePolicy::MaterialNormalsOnly;
-    let evaluation = evaluate(
-        &asset,
+    let source_revision = options.remove("--source-revision");
+    if let Some(option) = options.keys().next() {
+        return Err(format!("unknown option {option}; see README.md").into());
+    }
+    let mut errors = Vec::new();
+    let renderer = backends
+        .iter()
+        .find_map(
+            |&backend| match Renderer::new(backend, selector.as_ref(), fallback) {
+                Ok(renderer) => Some(renderer),
+                Err(error) => {
+                    errors.push(error.to_string());
+                    None
+                }
+            },
+        )
+        .ok_or_else(|| errors.join("\n"))?;
+    let frame = renderer.render_file(
+        path,
         clip,
-        SampleTime::Declared(time),
-        EvaluationRequest {
-            frames: frame_policy,
-            limits: EvaluationLimits::default(),
-            cancellation: None,
-        },
-    )?;
-    let frames = evaluated_frames(&evaluation)?;
-    let plan = DevicePlan::prepare(
-        &asset,
-        &evaluation,
-        &frames,
-        DeviceLimits::default(),
-        Control::default(),
-    )?;
-    let renderer = Renderer::new(&selector)?;
-    let uploaded = renderer.upload(
-        &plan,
-        camera,
+        time,
         RenderSettings {
             width,
             height,
-            ..Default::default()
+            camera,
         },
-        &[],
-        Control::default(),
     )?;
-    drop(plan);
-    drop(frames);
-    drop(evaluation);
-    drop(asset);
-    let mut frame = renderer.render(&uploaded, Control::default())?;
-    frame.report["source_revision"] = options
-        .get("--source-revision")
-        .map(|v| serde_json::json!(v))
-        .unwrap_or(serde_json::Value::Null);
-    frame.report["asset_path"] = serde_json::json!(relative);
-    frame.report["clip"] = serde_json::json!(clip);
-    frame.report["declared_time"] = serde_json::json!(time);
-    frame.report["evaluation_frame_policy"] = serde_json::json!(format!("{frame_policy:?}"));
-    frame.report["target"] = serde_json::json!(std::env::consts::ARCH);
-    frame.report["os"] = serde_json::json!(std::env::consts::OS);
-    frame.save(&output)?;
-    println!("{}", serde_json::to_string_pretty(&frame.report)?);
+    let mut report = frame.report();
+    report["source_revision"] = json!(source_revision);
+    report["asset_path"] = json!(asset);
+    report["clip"] = json!(clip);
+    report["declared_time"] = json!(time);
+    report["target"] = json!(std::env::consts::ARCH);
+    report["os"] = json!(std::env::consts::OS);
+    frame.save(&output, &report)?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
 
-fn parse_id(value: &str) -> Result<u32, Box<dyn std::error::Error>> {
+fn parse_id(value: &str) -> Result<u32, Box<dyn Error>> {
     Ok(if let Some(hex) = value.strip_prefix("0x") {
         u32::from_str_radix(hex, 16)?
     } else {

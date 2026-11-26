@@ -514,7 +514,7 @@ class AssetProfileCLI(unittest.TestCase):
         result = subprocess.run([sys.executable, str(SCRIPT), "--asset", case["path"],
             "--root", str(self.root), "--baozi-probe", sys.executable, "--timeout", "5",
             "--artifact-root", str(artifacts), "--assume-standard-space", "--allocation-metrics",
-            "--max-work-units", "1200", "--repetitions", "2"], capture_output=True, text=True, timeout=30,
+            "--repetitions", "2"], capture_output=True, text=True, timeout=30,
             env={**os.environ, "BAOZI_TEST_SECRET": "synthetic-secret-must-not-be-recorded"})
         self.assertEqual(result.returncode, 0, result.stderr)
         text = (artifacts / "report.json").read_text()
@@ -527,7 +527,7 @@ class AssetProfileCLI(unittest.TestCase):
         self.assertEqual(len(samples), 2)
         for sample in samples:
             self.assertEqual(sample["summary"]["workflow"], "full-asset")
-            self.assertEqual(sample["summary"]["args"], ["--assume-standard-space", "--max-work-units", "1200"])
+            self.assertEqual(sample["summary"]["args"], ["--assume-standard-space"])
             self.assertNotIn("--comparison", sample["probe_argv"])
 
     def test_timeout_is_required_finite_and_positive_before_any_run(self):

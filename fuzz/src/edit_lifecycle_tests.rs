@@ -1,392 +1,291 @@
 use baozi::{
-    AttributeData, AttributeDomain, AttributeRef, Handedness, SceneLookupError, SceneSpaceField,
-    SourceSpaceError, TopologyKind,
-    postprocess::{
-        GeometryFieldEffects, GeometryPreparationReport, PostProcessCause, PostProcessOperation,
-        PostProcessOutcome, PostProcessReport, PostProcessRunDisposition, PostProcessRunError,
-    },
+    Scene,
+    postprocess::{PostProcessDiagnostic, PostProcessErrorKind},
+    scene::{AttributeDomain, Handedness, Primitive, TexcoordValues, TopologyKind},
 };
 
-use crate::edit_lifecycle::{LifecycleRun, assert_token_cancellation, read_digest, run};
+use crate::edit_lifecycle::{EditResult, run};
 
-fn changed(result: &Option<Result<PostProcessReport, PostProcessRunError>>) -> &PostProcessReport {
-    let report = result
+fn edited(result: &Option<EditResult>) -> &[PostProcessDiagnostic] {
+    result
         .as_ref()
-        .expect("the seed must reach the operation")
+        .expect("seed must reach the pipeline step")
         .as_ref()
-        .expect("the seed must publish a successful edit");
-    assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
-    assert_ne!(report.input_generation(), report.output_generation());
-    report
+        .expect("pipeline step must succeed")
 }
 
-fn geometry(report: &PostProcessReport) -> &GeometryPreparationReport {
-    let PostProcessOutcome::Geometry(geometry) = report.outcome() else {
-        panic!("the seed must report changed geometry");
-    };
-    geometry
+fn assert_cancelled(result: &Option<EditResult>) {
+    let error = result
+        .as_ref()
+        .expect("seed must reach the pipeline step")
+        .as_ref()
+        .unwrap_err();
+    assert!(matches!(error.kind(), PostProcessErrorKind::Cancelled));
 }
 
-fn assert_original(run: &LifecycleRun) {
-    assert_eq!(run.scene.generation(), run.input_generation);
-    assert_eq!(read_digest(&run.scene), run.input_digest);
+fn source_scene(seed: &[u8]) -> Scene {
+    let mut input = seed.to_vec();
+    input[1] = 0;
+    run(&input).unwrap().scene
 }
 
-fn dense_f32(attribute: AttributeRef<'_>) -> &[f32] {
-    let AttributeData::DenseF32 { values, .. } = attribute.data() else {
-        panic!("the authored seed must expose F32 storage");
-    };
-    values
+fn assert_positive_z(primitive: &Primitive, domain: AttributeDomain, count: usize) {
+    let normals = primitive.normals.as_ref().unwrap();
+    assert_eq!(normals.domain, domain);
+    assert_eq!(normals.values, vec![[0.0, 0.0, 1.0]; count]);
 }
 
 #[test]
-fn quad_seed_really_changes_triangulation() {
-    let run = run(include_bytes!(
-        "../corpus/edit_lifecycle/triangulate_quad.bin"
+fn triangulation_preserves_quad_positions_and_remaps_corner_uvs() {
+    let seed = include_bytes!("../corpus/edit_lifecycle/triangulate_quad.bin");
+    let source = source_scene(seed);
+    assert_eq!(
+        source.meshes[0].primitives[0].polygon_face_sizes.as_deref(),
+        Some(&[4][..])
+    );
+    let run = run(seed).unwrap();
+    assert!(edited(&run.triangulation).is_empty());
+    let primitive = &run.scene.meshes[0].primitives[0];
+    assert_eq!(primitive.topology, TopologyKind::Triangles);
+    assert!(primitive.polygon_face_sizes.is_none());
+    assert_eq!(primitive.face_count(), 2);
+    assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2, 0, 2, 3][..]));
+    assert_eq!(
+        primitive.positions,
+        source.meshes[0].primitives[0].positions
+    );
+    let uv = &primitive.texcoords[0];
+    assert_eq!(uv.domain, AttributeDomain::Corner);
+    assert_eq!(
+        uv.values,
+        TexcoordValues::Vec2(vec![
+            [0., 0.],
+            [1., 0.],
+            [1., 1.],
+            [0., 0.],
+            [1., 1.],
+            [0., 1.]
+        ])
+    );
+}
+
+#[test]
+fn smooth_and_flat_normals_use_corner_and_face_domains() {
+    let run_smooth = run(include_bytes!(
+        "../corpus/edit_lifecycle/normals_smooth.bin"
     ))
     .unwrap();
-    let report = changed(&run.triangulation);
-    assert!(run.normals.is_none());
-    assert!(run.conversion.is_none());
-    let effects = geometry(report);
-    assert_eq!(effects.remaps().len(), 1);
-    let remap = effects
-        .remaps()
-        .next()
-        .expect("changed triangulation origins");
-    let primitive = run
-        .scene
-        .meshes()
-        .next()
-        .unwrap()
-        .primitives()
-        .next()
-        .unwrap();
-    assert_eq!(primitive.id(), remap.output_target());
-    assert_eq!(primitive.topology(), TopologyKind::TriangleList);
-    assert_eq!(
-        (
-            primitive.vertex_count(),
-            primitive.corner_count(),
-            primitive.face_count()
-        ),
-        (4, 6, 2)
-    );
-    assert!(matches!(
-        run.scene.primitive(remap.input_target()),
-        Err(SceneLookupError::GenerationMismatch { .. })
-    ));
-}
-
-#[test]
-fn smooth_and_flat_seeds_really_generate_normals() {
-    for (seed, corners, domain, normal_rows) in [
-        (
-            include_bytes!("../corpus/edit_lifecycle/normals_smooth.bin").as_slice(),
-            6,
-            AttributeDomain::Vertex,
-            4,
-        ),
-        (
-            include_bytes!("../corpus/edit_lifecycle/normals_flat.bin").as_slice(),
-            3,
-            AttributeDomain::Face,
-            1,
-        ),
-    ] {
-        let run = run(seed).unwrap();
-        let report = changed(&run.normals);
-        assert!(run.triangulation.is_none());
-        assert!(run.conversion.is_none());
-        let PostProcessOperation::GenerateNormals { target } = report.operation() else {
-            panic!("the seed must directly generate normals");
-        };
-        let effects = geometry(report);
-        assert_eq!(effects.remaps().len(), 0);
-        assert_eq!(
-            effects.field_effects(),
-            GeometryFieldEffects {
-                normal_writes: 1,
-                ..GeometryFieldEffects::default()
-            }
-        );
-        let primitive = effects.resolve_primitive(&run.scene, target).unwrap();
-        assert_eq!(primitive.corner_count(), corners);
-        let generated = primitive.normals(domain).unwrap();
-        let generated = run.scene.attribute(generated.id()).unwrap();
-        assert_eq!(generated.domain(), domain);
-        assert_eq!(generated.len(), normal_rows);
-        for normal in dense_f32(generated).chunks_exact(3) {
-            assert_eq!(normal, &[0.0, 0.0, 1.0]);
-        }
-    }
-}
-
-#[test]
-fn replacement_seed_changes_authored_normals() {
-    let run = run(include_bytes!(
-        "../corpus/edit_lifecycle/normals_replace.bin"
-    ))
-    .unwrap();
-    let report = changed(&run.normals);
-    let PostProcessOperation::GenerateNormals { target } = report.operation() else {
-        panic!("the seed must directly replace normals");
+    assert!(edited(&run_smooth.normals).is_empty());
+    let primitive = &run_smooth.scene.meshes[0].primitives[0];
+    assert_eq!(primitive.positions.len(), 4);
+    assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2, 0, 2, 3][..]));
+    assert_eq!(primitive.smoothing_groups.as_deref(), Some(&[1, 1][..]));
+    assert_positive_z(primitive, AttributeDomain::Corner, 6);
+    let uv = &primitive.texcoords[0];
+    assert_eq!(uv.domain, AttributeDomain::Corner);
+    let TexcoordValues::Vec2(values) = &uv.values else {
+        panic!("expected two-dimensional UVs");
     };
-    let effects = geometry(report);
-    assert_eq!(effects.remaps().len(), 0);
-    assert_eq!(
-        effects.field_effects(),
-        GeometryFieldEffects {
-            normal_writes: 1,
-            normal_replacements: 1,
-            ..GeometryFieldEffects::default()
-        }
+    assert_eq!((values[0], values[3]), ([0., 0.], [0.25, 0.25]));
+
+    let run_flat = run(include_bytes!("../corpus/edit_lifecycle/normals_flat.bin")).unwrap();
+    assert!(edited(&run_flat.normals).is_empty());
+    assert_positive_z(
+        &run_flat.scene.meshes[0].primitives[0],
+        AttributeDomain::Face,
+        1,
     );
-    let primitive = effects.resolve_primitive(&run.scene, target).unwrap();
-    assert_eq!(primitive.corner_count(), 3);
-    assert_eq!(primitive.indices(), Some(&[0, 1, 2][..]));
-    let generated = primitive.normals(AttributeDomain::Face).unwrap();
-    let generated = run.scene.attribute(generated.id()).unwrap();
-    assert_eq!(generated.domain(), AttributeDomain::Face);
-    assert_eq!(generated.len(), 1);
-    for normal in dense_f32(generated).chunks_exact(3) {
-        assert_eq!(normal, &[0.0, 0.0, 1.0]);
-    }
 }
 
 #[test]
-fn coordinate_seed_really_changes_numeric_positions() {
+fn replacement_overwrites_authored_normals() {
+    let seed = include_bytes!("../corpus/edit_lifecycle/normals_replace.bin");
+    let source = source_scene(seed);
+    let original = &source.meshes[0].primitives[0];
+    assert_eq!(
+        original.normals.as_ref().unwrap().values,
+        [[1.0, 0.0, 0.0]; 3]
+    );
+    let run = run(seed).unwrap();
+    assert!(edited(&run.normals).is_empty());
+    let primitive = &run.scene.meshes[0].primitives[0];
+    assert_eq!(primitive.indices, original.indices);
+    assert_positive_z(primitive, AttributeDomain::Corner, 3);
+}
+
+#[test]
+fn conversion_reflects_winding_and_scales_positions_to_centimeters() {
     let run = run(include_bytes!(
         "../corpus/edit_lifecycle/space_centimeters.bin"
     ))
     .unwrap();
-    let report = changed(&run.conversion);
-    assert!(matches!(
-        report.outcome(),
-        PostProcessOutcome::SpaceConversion(_)
-    ));
-    assert_eq!(run.scene.space().handedness, Handedness::Left);
-    assert_eq!(run.scene.space().unit_scale_to_meters, Some(0.01));
-    let primitive = run
-        .scene
-        .meshes()
-        .next()
-        .unwrap()
-        .primitives()
-        .next()
-        .unwrap();
+    assert!(edited(&run.conversion).is_empty());
+    assert_eq!(run.scene.space.handedness, Some(Handedness::LeftHanded));
+    assert_eq!(run.scene.space.unit_scale_to_meters, Some(0.01));
+    let primitive = &run.scene.meshes[0].primitives[0];
+    assert_eq!(primitive.indices.as_deref(), Some(&[0, 2, 1][..]));
     assert_eq!(
-        dense_f32(primitive.positions().unwrap()),
-        &[
-            -100.0, 200.0, 300.0, -200.0, 200.0, 300.0, -100.0, 400.0, 300.0
+        primitive.positions.as_f32().unwrap(),
+        [
+            [-100., 200., 300.],
+            [-200., 200., 300.],
+            [-100., 400., 300.]
         ]
     );
 }
 
 #[test]
-fn selected_preparation_publishes_both_meshes_once() {
-    let run = run(include_bytes!(
-        "../corpus/edit_lifecycle/prepare_two_meshes.bin"
-    ))
-    .unwrap();
-    let report = changed(&run.preparation);
-    assert_eq!(report.input_generation(), run.input_generation);
-    assert_eq!(report.output_generation(), run.scene.generation());
-    assert!(run.triangulation.is_none());
-    assert!(run.normals.is_none());
-    let effects = geometry(report);
-    assert_eq!(effects.reconstructed_primitive_count(), 2);
-    assert_eq!(effects.selected_target_count(), 2);
-    assert_eq!(
-        effects.field_effects(),
-        GeometryFieldEffects {
-            normal_writes: 2,
-            ..GeometryFieldEffects::default()
-        }
-    );
-    let remaps = effects.remaps();
-    assert_eq!(remaps.len(), 2);
-    assert_eq!(run.scene.primitive_count(), remaps.len());
-    for (published, remap) in run
-        .scene
-        .meshes()
-        .flat_map(|mesh| mesh.primitives())
-        .zip(remaps)
-    {
-        let primitive = effects
-            .resolve_primitive(&run.scene, remap.input_target())
-            .unwrap();
-        assert_eq!(primitive.id(), published.id());
-        assert_eq!(primitive.id(), remap.output_target());
-        assert_eq!(primitive.topology(), TopologyKind::TriangleList);
-        assert_eq!(primitive.corner_count(), 6);
-        assert_eq!(primitive.face_count(), 2);
-        assert!(primitive.normals(AttributeDomain::Corner).is_none());
-        let generated = primitive.normals(AttributeDomain::Vertex).unwrap();
-        assert_eq!(generated.len(), 4);
-        let normals = dense_f32(run.scene.attribute(generated.id()).unwrap());
-        for normal in normals.chunks_exact(3) {
-            assert_eq!(normal, [0.0, 0.0, 1.0]);
-        }
-    }
-}
-
-#[test]
-fn selected_preparation_cancellation_returns_all_original_geometry() {
-    let mut seed = include_bytes!("../corpus/edit_lifecycle/prepare_two_meshes.bin").to_vec();
-    seed[3] = 1;
-    let run = run(&seed).unwrap();
-    assert_original(&run);
-    assert_token_cancellation(run.preparation.as_ref().unwrap().as_ref().unwrap_err());
-}
-
-#[test]
-fn complete_workflows_reacquire_ids_across_all_three_publications() {
-    for (seed, selected) in [
-        (
-            include_bytes!("../corpus/edit_lifecycle/workflow_two_meshes.bin").as_slice(),
-            1,
-        ),
-        (
-            include_bytes!("../corpus/edit_lifecycle/workflow_quad_ply.bin").as_slice(),
-            0,
-        ),
-    ] {
-        let run = run(seed).unwrap();
-        let triangulation = changed(&run.triangulation);
-        let normals = changed(&run.normals);
-        let conversion = changed(&run.conversion);
-        assert_eq!(
-            triangulation.output_generation(),
-            normals.input_generation()
-        );
-        assert_eq!(normals.output_generation(), conversion.input_generation());
-        assert_eq!(conversion.output_generation(), run.scene.generation());
-        let PostProcessOperation::GenerateNormals { target } = normals.operation() else {
-            panic!("the workflow must directly generate normals");
-        };
-        assert_eq!(
-            geometry(triangulation)
-                .remaps()
-                .next()
+fn combined_pipeline_triangulates_and_generates_normals_on_both_meshes() {
+    let seed = include_bytes!("../corpus/edit_lifecycle/prepare_two_meshes.bin");
+    let run_success = run(seed).unwrap();
+    assert!(edited(&run_success.preparation).is_empty());
+    assert!(run_success.triangulation.is_none());
+    assert!(run_success.normals.is_none());
+    assert_eq!(run_success.scene.meshes.len(), 2);
+    for (mesh, height) in run_success.scene.meshes.iter().zip([0.0, 1.0]) {
+        let primitive = &mesh.primitives[0];
+        assert_eq!(primitive.topology, TopologyKind::Triangles);
+        assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2, 0, 2, 3][..]));
+        assert!(
+            primitive
+                .positions
+                .as_f32()
                 .unwrap()
-                .output_target(),
-            target
+                .iter()
+                .all(|p| p[2] == height)
         );
-        assert!(matches!(
-            geometry(normals).resolve_primitive(&run.scene, target),
-            Err(SceneLookupError::GenerationMismatch { .. })
-        ));
-        let primitive = run
-            .scene
-            .meshes()
-            .flat_map(|mesh| mesh.primitives())
-            .nth(selected)
-            .unwrap();
-        assert_eq!(primitive.id().generation(), run.scene.generation());
-        assert_eq!(
-            (
-                primitive.vertex_count(),
-                primitive.corner_count(),
-                primitive.face_count()
-            ),
-            (4, 6, 2)
-        );
-        assert!(primitive.normals(AttributeDomain::Corner).is_none());
-        assert_eq!(primitive.normals(AttributeDomain::Vertex).unwrap().len(), 4);
-        read_digest(&run.scene);
+        assert_positive_z(primitive, AttributeDomain::Corner, 6);
     }
+
+    let mut cancelled = seed.to_vec();
+    cancelled[3] = 1;
+    let run_cancelled = run(&cancelled).unwrap();
+    assert_cancelled(&run_cancelled.preparation);
+    assert_eq!(run_cancelled.scene, source_scene(seed));
 }
 
 #[test]
-fn rejected_polygon_preserves_generation_digest_and_borrowed_readability() {
-    // Repeat the exact seed to establish a deterministic geometric rejection, without a deadline.
-    for _ in 0..2 {
-        let run = run(include_bytes!(
-            "../corpus/edit_lifecycle/rejected_polygon.bin"
-        ))
-        .unwrap();
-        let error = run.triangulation.as_ref().unwrap().as_ref().unwrap_err();
-        let PostProcessRunError::Rejected {
-            operation: PostProcessOperation::Triangulate { target },
-            cause: PostProcessCause::Polygon { .. },
-            ..
-        } = error
-        else {
-            panic!("the seed must reach triangulation rejection: {error:?}");
-        };
-        assert_original(&run);
-        let primitive = run
-            .scene
-            .meshes()
-            .next()
-            .unwrap()
-            .primitives()
-            .next()
-            .unwrap();
-        assert_eq!(*target, primitive.id());
-        assert_eq!(primitive.topology(), TopologyKind::Polygons);
-        assert_eq!(primitive.indices(), Some([0, 1, 2, 3].as_slice()));
-    }
+fn individual_edits_stay_on_the_selected_primitive_before_scene_conversion() {
+    let seed = include_bytes!("../corpus/edit_lifecycle/workflow_two_meshes.bin");
+    let mut before_conversion = *seed;
+    before_conversion[1] &= !4;
+    let source = source_scene(seed);
+    let prepared = run(&before_conversion).unwrap();
+    assert!(edited(&prepared.triangulation).is_empty());
+    assert!(edited(&prepared.normals).is_empty());
+    assert_eq!(prepared.scene.meshes[0], source.meshes[0]);
+    let panel = &prepared.scene.meshes[1].primitives[0];
+    assert_eq!(panel.topology, TopologyKind::Triangles);
+    assert_eq!(panel.face_count(), 2);
+    assert_positive_z(panel, AttributeDomain::Corner, 6);
+
+    let complete = run(seed).unwrap();
+    assert!(edited(&complete.conversion).is_empty());
+    assert_eq!(
+        complete.scene.meshes[0].primitives[0].positions.get_f32(1),
+        [-100., 0., 0.]
+    );
+    let panel = &complete.scene.meshes[1].primitives[0];
+    assert_eq!(panel.positions.get_f32(0), [-100., 100., 100.]);
+    assert_eq!(panel.indices.as_deref(), Some(&[0, 2, 1, 0, 3, 2][..]));
+    assert_positive_z(panel, AttributeDomain::Corner, 6);
 }
 
 #[test]
-fn missing_source_conventions_reject_without_changing_the_input() {
+fn ply_workflow_triangulates_generates_normals_and_declares_units() {
     let run = run(include_bytes!(
-        "../corpus/edit_lifecycle/rejected_space.bin"
+        "../corpus/edit_lifecycle/workflow_quad_ply.bin"
     ))
     .unwrap();
-    let error = run.conversion.as_ref().unwrap().as_ref().unwrap_err();
-    assert!(
-        matches!(
-            error,
-            PostProcessRunError::Rejected {
-                operation: PostProcessOperation::ConvertSpace { input_generation },
-                cause: PostProcessCause::SourceSpace(SourceSpaceError::MissingSourceConvention {
-                    field: SceneSpaceField::Handedness
-                }),
-                ..
-            } if *input_generation == run.input_generation
-        ),
-        "the seed must reach source convention rejection: {error:?}"
+    assert!(edited(&run.triangulation).is_empty());
+    assert!(edited(&run.normals).is_empty());
+    assert!(edited(&run.conversion).is_empty());
+    assert_eq!(run.scene.space.handedness, Some(Handedness::RightHanded));
+    assert_eq!(run.scene.space.unit_scale_to_meters, Some(1.0));
+    let primitive = &run.scene.meshes[0].primitives[0];
+    assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2, 0, 2, 3][..]));
+    assert_eq!(
+        primitive.positions.as_f32().unwrap(),
+        [[0., 0., 0.], [2., 0., 0.], [2., 3., 0.], [0., 3., 0.]]
     );
-    assert_original(&run);
+    assert_positive_z(primitive, AttributeDomain::Corner, 6);
 }
 
 #[test]
-fn pre_execution_token_cancellation_preserves_each_original_scene() {
+fn crossing_polygon_produces_a_warning_and_no_triangles() {
+    let seed = include_bytes!("../corpus/edit_lifecycle/rejected_polygon.bin");
+    let source = source_scene(seed);
+    let run = run(seed).unwrap();
+    let [warning] = edited(&run.triangulation) else {
+        panic!("expected one triangulation diagnostic");
+    };
+    assert_eq!(warning.pass, "triangulate");
+    assert!(warning.message.contains("skipped 1 polygons"));
+    let primitive = &run.scene.meshes[0].primitives[0];
+    assert_eq!(primitive.topology, TopologyKind::Triangles);
+    assert_eq!(primitive.indices.as_deref(), Some(&[][..]));
+    assert_eq!(primitive.face_count(), 0);
+    assert_eq!(
+        primitive.positions,
+        source.meshes[0].primitives[0].positions
+    );
+}
+
+#[test]
+fn missing_source_conventions_inherit_the_target_without_moving_vertices() {
+    let seed = include_bytes!("../corpus/edit_lifecycle/rejected_space.bin");
+    let source = source_scene(seed);
+    assert_eq!(source.space.handedness, None);
+    let mut reflected = *seed;
+    reflected[2] |= 4;
+    for (input, handedness, scale) in [
+        (seed.as_slice(), Handedness::RightHanded, 1.0),
+        (reflected.as_slice(), Handedness::LeftHanded, 0.01),
+    ] {
+        let run = run(input).unwrap();
+        assert!(edited(&run.conversion).is_empty());
+        assert_eq!(run.scene.space.handedness, Some(handedness));
+        assert_eq!(run.scene.space.unit_scale_to_meters, Some(scale));
+        assert_eq!(run.scene.meshes, source.meshes);
+    }
+}
+
+#[test]
+fn pre_execution_cancellation_preserves_each_original_scene() {
     for seed in [
         include_bytes!("../corpus/edit_lifecycle/cancel_triangulate.bin").as_slice(),
         include_bytes!("../corpus/edit_lifecycle/cancel_normals.bin").as_slice(),
         include_bytes!("../corpus/edit_lifecycle/cancel_space.bin").as_slice(),
     ] {
         let run = run(seed).unwrap();
-        let result = run
-            .triangulation
-            .as_ref()
-            .or(run.normals.as_ref())
-            .or(run.conversion.as_ref())
-            .unwrap();
-        assert_token_cancellation(result.as_ref().unwrap_err());
-        assert_original(&run);
+        let result = run.triangulation.or(run.normals).or(run.conversion);
+        assert_cancelled(&result);
+        assert_eq!(run.scene, source_scene(seed));
     }
 }
 
 #[test]
-fn cancellation_after_publication_returns_the_latest_generation_and_work_can_continue() {
-    let run = run(include_bytes!(
-        "../corpus/edit_lifecycle/workflow_cancel_normals.bin"
-    ))
-    .unwrap();
-    let triangulation = changed(&run.triangulation);
-    assert_token_cancellation(run.normals.as_ref().unwrap().as_ref().unwrap_err());
-    let conversion = changed(&run.conversion);
-    // The shared workflow compares the intermediate digest and reads before continuing the edit.
-    assert_eq!(
-        triangulation.output_generation(),
-        conversion.input_generation()
+fn cancellation_keeps_triangulation_and_allows_conversion_to_continue() {
+    let seed = include_bytes!("../corpus/edit_lifecycle/workflow_cancel_normals.bin");
+    let run_cancelled = run(seed).unwrap();
+    assert!(edited(&run_cancelled.triangulation).is_empty());
+    assert_cancelled(&run_cancelled.normals);
+    assert!(edited(&run_cancelled.conversion).is_empty());
+    let primitive = &run_cancelled.scene.meshes[0].primitives[0];
+    assert_eq!(primitive.indices.as_deref(), Some(&[0, 2, 1, 0, 3, 2][..]));
+    assert_eq!(primitive.positions.get_f32(2), [-200., 300., 0.]);
+    assert!(primitive.normals.is_none());
+}
+
+#[test]
+fn rejected_conversion_discards_partially_edited_geometry() {
+    let seed = b"\x00\x04\x04\x00v 1 0 0\nv 3e38 0 0\nv 0 1 0\nf 1 2 3\n";
+    let run = run(seed).unwrap();
+    let error = run.conversion.unwrap().unwrap_err();
+    assert!(
+        matches!(error.kind(), PostProcessErrorKind::Invalid(message) if message.contains("exceeds f32 range"))
     );
-    assert_eq!(conversion.output_generation(), run.scene.generation());
+    assert_eq!(run.scene, source_scene(seed));
 }
 
 #[test]
@@ -394,5 +293,11 @@ fn malformed_and_oversize_inputs_stop_before_edits() {
     assert!(run(&[]).is_none());
     assert!(run(&[0, 7, 0]).is_none());
     assert!(run(&[0, 7, 0, 0, 0xff]).is_none());
-    assert!(run(&vec![0; 4 + 8 * 1024 + 1]).is_none());
+    assert!(run(&[0; 4 + 8 * 1024 + 1]).is_none());
+
+    let mut faces = b"\x00\x08\x00\x00v 0 0 0\nv 1 0 0\nv 0 1 0\n".to_vec();
+    faces.extend_from_slice(&b"f 1 2 3\n".repeat(64));
+    assert!(run(&faces).is_some());
+    faces.extend_from_slice(b"f 1 2 3\n");
+    assert!(run(&faces).is_none());
 }

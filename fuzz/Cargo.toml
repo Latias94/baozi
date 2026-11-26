@@ -10,13 +10,7 @@ license = "MIT OR Apache-2.0"
 cargo-fuzz = true
 
 [dependencies]
-baozi = { path = "../crates/baozi", default-features = false, features = ["postprocess"] }
-baozi-format-gltf = { path = "../crates/baozi-format-gltf" }
-baozi-format-obj = { path = "../crates/baozi-format-obj" }
-baozi-format-ply = { path = "../crates/baozi-format-ply" }
-baozi-format-stl = { path = "../crates/baozi-format-stl" }
-baozi-import = { path = "../crates/baozi-import" }
-baozi-io = { path = "../crates/baozi-io" }
+baozi = { path = "../crates/baozi", default-features = false, features = ["all-formats", "postprocess"] }
 libfuzzer-sys = "0.4"
 
 [[bin]]

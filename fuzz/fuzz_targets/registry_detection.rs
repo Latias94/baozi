@@ -1,480 +1,175 @@
 #![no_main]
 
-use baozi_import::authoring::{
-    AnimationAuthoringBatch, AppearanceAuthoringBatch, DeformationAuthoringBatch, FormatId,
-    GeometryAuthoringBatch, NodeAuthoringBatch, Presence, ProfileAuthoringBatch,
-    SceneAuthoringBatch, SceneSpace, SpatialAuthoringBatch,
+use baozi::{
+    ImportError, ImportLimits, Importer, Scene,
+    import::{
+        FormatImporter, FormatInfo, FormatRegistry, ImportContext, ImportErrorKind, MatchConfidence,
+    },
 };
-use baozi_import::{
-    CapabilityStatus, CompiledOptions, DetectionEvidence, DetectionInconclusive, DetectionOptions,
-    DetectionOutcome, DetectionResult, DetectionScope, Format, FormatCapability, FormatDescriptor,
-    FormatEncoding, FormatSelection, ImportConfigOverlay, ImportOperationControl, ImportPlan,
-    ImportRequest, ImportRequestLayer, ImportResult, NoFormatOptions, OptionCompileError,
-    OptionCompileLimits, ParseContext, ParseResult, Probe, ReadConfidence, ReadHint,
-    RegistryBuildLimits, RegistryBuildScope, RegistryBuilder, ResourceLimits,
-    ResourceLimitsOverlay,
-};
-use baozi_io::AssetPath;
 use libfuzzer_sys::fuzz_target;
 
-const DETECTOR_COUNT: usize = 4;
-const MAX_PROBE_BYTES: u64 = 64;
-const MAX_PRIMARY_BYTES: usize = 4_096;
+const PROBE_BYTES: usize = 4_096;
+const MAX_PRIMARY_BYTES: usize = PROBE_BYTES + 1;
 const CONTROL_BYTES: usize = 10;
-const MAX_INPUT_BYTES: usize = CONTROL_BYTES + MAX_PRIMARY_BYTES;
-
-const DETECTORS: [(&str, &str); DETECTOR_COUNT] = [
-    ("org.baozi.fuzz.detector0", "d0"),
-    ("org.baozi.fuzz.detector1", "d1"),
-    ("org.baozi.fuzz.detector2", "shared"),
-    ("org.baozi.fuzz.detector3", "shared"),
+const DETECTORS: [(&str, &[&str]); 4] = [
+    ("org.baozi.fuzz.detector0", &["d0"]),
+    ("org.baozi.fuzz.detector1", &["d1"]),
+    ("org.baozi.fuzz.detector2", &["shared"]),
+    ("org.baozi.fuzz.detector3", &["shared"]),
 ];
-
 const SOURCES: [(&str, &str); 4] = [
     ("fuzz.bin", "bin"),
-    ("fuzz.d0", "d0"),
+    ("fuzz.D0", "d0"),
     ("fuzz.d1", "d1"),
-    ("fuzz.shared", "shared"),
+    ("fuzz.SHARED", "shared"),
 ];
 
 fuzz_target!(|data: &[u8]| {
-    let case = FuzzCase::decode(data);
-    let forward = run_case(&case, RegistrationOrder::Forward);
-    assert_expected_observation(&case, &forward);
-    let reverse = run_case(&case, RegistrationOrder::Reverse);
-    assert_expected_observation(&case, &reverse);
-
-    assert_eq!(
-        forward, reverse,
-        "registry detection must not depend on registration order"
-    );
+    let byte = |index: usize| data.get(index).copied().unwrap_or_default();
+    let (source, extension) = SOURCES[usize::from(byte(3)) % SOURCES.len()];
+    let primary = &data[data.len().min(CONTROL_BYTES)..];
+    let primary = &primary[..primary.len().min(MAX_PRIMARY_BYTES)];
+    let probe = &primary[..primary.len().min(PROBE_BYTES)];
+    let plans = [
+        DetectorPlan::decode(byte(4), byte(5), byte(6), byte(0)),
+        DetectorPlan::decode(byte(7), byte(8), byte(9), byte(1)),
+        DetectorPlan::decode(byte(2), byte(5), byte(9), byte(6)),
+        DetectorPlan::decode(byte(0), byte(6), byte(8), byte(7)),
+    ];
+    let expected = expected_route(&plans, probe, extension);
+    for order in [[0, 1, 2, 3], [3, 2, 1, 0]] {
+        let mut importer = Importer::new(FormatRegistry::new()).with_limits(ImportLimits {
+            max_file_bytes: MAX_PRIMARY_BYTES as u64,
+            max_total_bytes: MAX_PRIMARY_BYTES as u64,
+            max_files: 1,
+            max_vertices: 0,
+            max_indices: 0,
+            max_meshes: 0,
+            max_nodes: 0,
+            max_depth: 0,
+            max_image_bytes: 0,
+            max_diagnostics: 0,
+        });
+        for index in order {
+            let (id, extensions) = DETECTORS[index];
+            importer
+                .register(SyntheticImporter {
+                    info: FormatInfo {
+                        id,
+                        extensions,
+                        name: "Fuzz detector",
+                    },
+                    plan: plans[index],
+                })
+                .expect("register distinct synthetic formats");
+        }
+        for _ in 0..2 {
+            assert_eq!(observe(&importer, source, primary), expected);
+        }
+    }
 });
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 enum DetectorPlan {
-    NoMatch,
-    Match(ReadConfidence),
-    ProbeByte { offset: u8, expected: u8 },
-    Inconclusive,
-    Fault,
+    Fixed(MatchConfidence),
+    Extension,
+    ProbeByte { offset: usize, expected: u8 },
 }
 
 impl DetectorPlan {
-    fn decode(opcode: u8, offset: u8, expected: u8) -> Self {
-        match opcode % 7 {
-            0 => Self::NoMatch,
-            1 => Self::Match(ReadConfidence::Maybe),
-            2 => Self::Match(ReadConfidence::Likely),
-            3 => Self::Match(ReadConfidence::Certain),
-            4 => Self::ProbeByte { offset, expected },
-            5 => Self::Inconclusive,
-            _ => Self::Fault,
+    fn decode(opcode: u8, low: u8, expected: u8, high: u8) -> Self {
+        use MatchConfidence::{High, Low, Medium, None};
+        match opcode % 6 {
+            0 => Self::Fixed(None),
+            1 => Self::Fixed(Low),
+            2 => Self::Fixed(Medium),
+            3 => Self::Fixed(High),
+            4 => Self::ProbeByte {
+                offset: usize::from(u16::from_le_bytes([low, high])) % MAX_PRIMARY_BYTES,
+                expected,
+            },
+            _ => Self::Extension,
         }
     }
 
-    fn detect(self, probe: &Probe<'_>) -> DetectionOutcome {
+    fn score(self, probe: &[u8], extension_matches: bool) -> MatchConfidence {
         match self {
-            Self::NoMatch => DetectionOutcome::NoMatch,
-            Self::Match(confidence) => DetectionOutcome::Match(confidence),
-            Self::ProbeByte { offset, expected } => {
-                let offset = usize::from(offset);
-                match probe.bytes().get(offset) {
-                    Some(actual) if *actual == expected => {
-                        DetectionOutcome::Match(ReadConfidence::Certain)
-                    }
-                    Some(_) => DetectionOutcome::NoMatch,
-                    None if u64::from(offset as u32) < probe.source_len() => {
-                        DetectionOutcome::Inconclusive(DetectionInconclusive::ProbeExhausted)
-                    }
-                    None => DetectionOutcome::NoMatch,
-                }
+            Self::Fixed(score) => score,
+            Self::Extension if extension_matches => MatchConfidence::ExtensionOnly,
+            Self::ProbeByte { offset, expected } if probe.get(offset) == Some(&expected) => {
+                MatchConfidence::High
             }
-            Self::Inconclusive => {
-                DetectionOutcome::Inconclusive(DetectionInconclusive::ProbeExhausted)
-            }
-            Self::Fault => DetectionOutcome::fault("synthetic detector fault"),
-        }
-    }
-
-    fn expected(self, primary: &[u8], max_probe_bytes: u64) -> DetectionOutcome {
-        let probe_len = (max_probe_bytes as usize).min(primary.len());
-        let probe_bytes = &primary[..probe_len];
-        match self {
-            Self::NoMatch => DetectionOutcome::NoMatch,
-            Self::Match(confidence) => DetectionOutcome::Match(confidence),
-            Self::ProbeByte { offset, expected } => {
-                let offset = usize::from(offset);
-                match probe_bytes.get(offset) {
-                    Some(actual) if *actual == expected => {
-                        DetectionOutcome::Match(ReadConfidence::Certain)
-                    }
-                    Some(_) => DetectionOutcome::NoMatch,
-                    None if offset < primary.len() => {
-                        DetectionOutcome::Inconclusive(DetectionInconclusive::ProbeExhausted)
-                    }
-                    None => DetectionOutcome::NoMatch,
-                }
-            }
-            Self::Inconclusive => {
-                DetectionOutcome::Inconclusive(DetectionInconclusive::ProbeExhausted)
-            }
-            Self::Fault => DetectionOutcome::fault("synthetic detector fault"),
+            _ => MatchConfidence::None,
         }
     }
 }
 
-struct FuzzCase<'a> {
-    plans: [DetectorPlan; DETECTOR_COUNT],
-    probe_bytes: u64,
-    selection: Selection,
-    source: &'static str,
-    extension: &'static str,
-    primary: &'a [u8],
-}
-
-impl<'a> FuzzCase<'a> {
-    fn decode(data: &'a [u8]) -> Self {
-        let bounded = &data[..data.len().min(MAX_INPUT_BYTES)];
-        let byte = |index| bounded.get(index).copied().unwrap_or(0);
-        let selection = match byte(1) % 3 {
-            0 => Selection::Automatic,
-            1 => Selection::Preferred(usize::from(byte(2)) % DETECTOR_COUNT),
-            _ => Selection::Forced(usize::from(byte(2)) % DETECTOR_COUNT),
-        };
-        let primary_offset = bounded.len().min(CONTROL_BYTES);
-        let (source, extension) = SOURCES[usize::from(byte(3)) % SOURCES.len()];
-
-        Self {
-            plans: [
-                DetectorPlan::decode(byte(4), byte(5), byte(6)),
-                DetectorPlan::decode(byte(7), byte(8), byte(9)),
-                DetectorPlan::Inconclusive,
-                DetectorPlan::Fault,
-            ],
-            probe_bytes: u64::from(byte(0)) % (MAX_PROBE_BYTES + 1),
-            selection,
-            source,
-            extension,
-            primary: &bounded[primary_offset..],
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Selection {
-    Automatic,
-    Preferred(usize),
-    Forced(usize),
-}
-
-impl Selection {
-    fn materialize(self) -> FormatSelection {
-        match self {
-            Self::Automatic => FormatSelection::Automatic,
-            Self::Preferred(index) => FormatSelection::Preferred(format_id(index)),
-            Self::Forced(index) => FormatSelection::Forced(format_id(index)),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum RegistrationOrder {
-    Forward,
-    Reverse,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Observation {
-    succeeded: bool,
-    selected: Option<FormatId>,
-    detection: Vec<DetectionEvidence>,
-}
-
-#[derive(Clone)]
 struct SyntheticImporter {
-    descriptor: FormatDescriptor,
+    info: FormatInfo,
     plan: DetectorPlan,
 }
 
-impl SyntheticImporter {
-    fn new(index: usize, plan: DetectorPlan) -> Self {
-        let (id, extension) = DETECTORS[index];
-        let descriptor = FormatDescriptor::builder(
-            FormatId::new(id).expect("synthetic format IDs are valid"),
-            "Fuzz Detector",
-        )
-        .extensions([extension])
-        .encoding(FormatEncoding::Binary)
-        .capabilities([(FormatCapability::Geometry, CapabilityStatus::Supported)])
-        .build()
-        .expect("synthetic descriptors are valid");
-        Self { descriptor, plan }
+impl FormatImporter for SyntheticImporter {
+    fn info(&self) -> FormatInfo {
+        self.info
+    }
+
+    fn can_read(&self, header: &[u8], extension_hint: Option<&str>) -> MatchConfidence {
+        assert!(header.len() <= PROBE_BYTES);
+        let extension_matches =
+            extension_hint.is_some_and(|ext| self.info.extensions.contains(&ext));
+        self.plan.score(header, extension_matches)
+    }
+
+    fn import(&self, _ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+        Ok(Scene::default())
     }
 }
 
-impl Format for SyntheticImporter {
-    type Options = NoFormatOptions;
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    Selected(&'static str),
+    Unknown,
+    Ambiguous(Vec<&'static str>),
+}
 
-    fn compile_defaults(
-        &self,
-        scope: &mut RegistryBuildScope<'_>,
-    ) -> std::result::Result<CompiledOptions<Self::Options>, OptionCompileError> {
-        NoFormatOptions::compile_defaults(scope)
-    }
-
-    fn descriptor(&self) -> FormatDescriptor {
-        self.descriptor.clone()
-    }
-
-    fn detect(
-        &self,
-        probe: &Probe<'_>,
-        _hint: &ReadHint,
-        scope: &mut DetectionScope<'_, '_>,
-    ) -> DetectionResult<DetectionOutcome> {
-        let measured = matches!(
-            self.plan,
-            DetectorPlan::ProbeByte { offset, .. }
-                if probe.bytes().get(usize::from(offset)).is_some()
-        );
-        if measured {
-            scope.with_work(1, || Ok(self.plan.detect(probe)))
-        } else {
-            Ok(self.plan.detect(probe))
+fn observe(importer: &Importer, source: &str, primary: &[u8]) -> Route {
+    match importer.read_bytes(source, primary) {
+        Ok(report) => {
+            assert_eq!(report.loaded_assets.len(), 1);
+            assert_eq!(report.loaded_assets[0].as_str(), source);
+            Route::Selected(report.format.id)
         }
-    }
-
-    fn parse(&self, _options: &Self::Options, scope: &mut ParseContext<'_, '_>) -> ParseResult<()> {
-        let roots = [];
-        let nodes = [];
-        let scene_space = SceneSpace::UNKNOWN;
-
-        scope.submit(SceneAuthoringBatch::new(
-            SpatialAuthoringBatch::new(&scene_space, &[], &[]),
-            NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-            AppearanceAuthoringBatch::empty(),
-            GeometryAuthoringBatch::empty(),
-            DeformationAuthoringBatch::empty(),
-            AnimationAuthoringBatch::empty(),
-            ProfileAuthoringBatch::empty(),
-        ))
-    }
-}
-
-fn run_case(case: &FuzzCase<'_>, order: RegistrationOrder) -> Observation {
-    let request = import_plan(case, order);
-    let first = import_observation(&request, case);
-    let second = import_observation(&request, case);
-    assert_eq!(
-        first, second,
-        "detector-owned fault evidence must not poison later sessions"
-    );
-    first
-}
-
-fn import_observation(request: &ImportPlan, case: &FuzzCase<'_>) -> Observation {
-    let source = AssetPath::new(case.source).expect("synthetic source paths are valid");
-    observe(request.read_bytes(source, case.primary, ImportOperationControl::default()))
-}
-
-fn import_plan(case: &FuzzCase<'_>, order: RegistrationOrder) -> ImportPlan {
-    let mut registry = RegistryBuilder::new();
-    match order {
-        RegistrationOrder::Forward => {
-            for index in 0..DETECTOR_COUNT {
-                registry
-                    .register(SyntheticImporter::new(index, case.plans[index]))
-                    .expect("synthetic importer registration succeeds");
+        Err(error) => match error.kind() {
+            ImportErrorKind::UnknownFormat(path) => {
+                assert_eq!(path.as_str(), source);
+                Route::Unknown
             }
-        }
-        RegistrationOrder::Reverse => {
-            for index in (0..DETECTOR_COUNT).rev() {
-                registry
-                    .register(SyntheticImporter::new(index, case.plans[index]))
-                    .expect("synthetic importer registration succeeds");
+            ImportErrorKind::AmbiguousFormat(ids) => {
+                let mut ids = ids.clone();
+                ids.sort_unstable();
+                Route::Ambiguous(ids)
             }
-        }
-    }
-
-    let snapshot = registry
-        .freeze(RegistryBuildLimits::default())
-        .expect("synthetic registry freezes");
-    let detection = DetectionOptions::new(case.probe_bytes).expect("bounded probe limit is valid");
-    snapshot
-        .plan(
-            &ImportRequest::from_layers(
-                ImportRequestLayer::default(),
-                ImportRequestLayer::new(
-                    ImportConfigOverlay::default()
-                        .with_resource_limits(ResourceLimitsOverlay::from_limits(resource_limits()))
-                        .with_detection_options(detection)
-                        .with_format_selection(case.selection.materialize()),
-                ),
-            ),
-            OptionCompileLimits::default(),
-        )
-        .expect("selected synthetic format is registered")
-}
-
-fn resource_limits() -> ResourceLimits {
-    let mut limits = ResourceLimits::default();
-    limits.max_primary_asset_bytes = MAX_PRIMARY_BYTES as u64;
-    limits.max_total_asset_bytes = MAX_PRIMARY_BYTES as u64;
-    limits.max_open_assets = 1;
-    limits.max_dependency_references = 0;
-    limits.max_live_bytes = 2 * 1024 * 1024;
-    limits.max_work_units = 65_536;
-    limits.max_canonical_payload_bytes = 1024 * 1024;
-    limits
-}
-
-fn observe(result: ImportResult<baozi_import::ImportReport>) -> Observation {
-    let (succeeded, selected, detection) = match result {
-        Ok(report) => (
-            true,
-            Some(report.format().id().clone()),
-            clone_evidence(std::slice::from_ref(report.selected_detection())),
-        ),
-        Err(error) => match error.operation_failure() {
-            Some(failure) => (
-                false,
-                failure.selected_format().cloned(),
-                clone_evidence(failure.detection_evidence()),
-            ),
-            None => (false, None, Vec::new()),
+            other => panic!("unexpected synthetic import error: {other:?}"),
         },
-    };
-    Observation {
-        succeeded,
-        selected,
-        detection,
     }
 }
 
-fn clone_evidence(evidence: &[DetectionEvidence]) -> Vec<DetectionEvidence> {
-    let mut detection = Vec::new();
-    detection
-        .try_reserve_exact(evidence.len())
-        .expect("bounded detection evidence allocation succeeds");
-    detection.extend(evidence.iter().cloned());
-    detection
-}
-
-fn assert_expected_observation(case: &FuzzCase<'_>, observation: &Observation) {
-    let outcomes = case
-        .plans
-        .map(|plan| plan.expected(case.primary, case.probe_bytes));
-
-    let (expected, consulted) = expected_route(case, &outcomes);
-    if let Some(index) = expected {
-        assert_eq!(observation.detection.len(), 1);
-        assert_evidence(&observation.detection[0], index, &outcomes[index]);
-    } else {
-        assert_eq!(observation.detection.len(), consulted.len());
-        for (evidence, index) in observation.detection.iter().zip(consulted) {
-            assert_evidence(evidence, index, &outcomes[index]);
-        }
+fn expected_route(plans: &[DetectorPlan; 4], probe: &[u8], extension: &str) -> Route {
+    let scores = std::array::from_fn::<_, 4, _>(|index| {
+        plans[index].score(probe, DETECTORS[index].1.contains(&extension))
+    });
+    let best = scores.into_iter().max().expect("four detector scores");
+    if best == MatchConfidence::None {
+        return Route::Unknown;
     }
-
-    assert_eq!(observation.succeeded, expected.is_some());
-    assert_eq!(
-        observation.selected.as_ref().map(FormatId::as_str),
-        expected.map(|index| DETECTORS[index].0)
-    );
-}
-
-fn assert_evidence(evidence: &DetectionEvidence, index: usize, expected: &DetectionOutcome) {
-    assert_eq!(evidence.format().as_str(), DETECTORS[index].0);
-    assert_eq!(evidence.outcome(), expected);
-}
-
-fn expected_route(
-    case: &FuzzCase<'_>,
-    outcomes: &[DetectionOutcome; DETECTOR_COUNT],
-) -> (Option<usize>, Vec<usize>) {
-    if let Selection::Forced(index) = case.selection {
-        let selected = match &outcomes[index] {
-            DetectionOutcome::Match(_) | DetectionOutcome::Inconclusive(_) => Some(index),
-            DetectionOutcome::NoMatch | DetectionOutcome::Fault(_) => None,
-        };
-        return (selected, vec![index]);
-    }
-    let preferred = match case.selection {
-        Selection::Preferred(index) => Some(index),
-        Selection::Automatic => None,
-        Selection::Forced(_) => unreachable!(),
-    };
-    let mut consulted = Vec::new();
-    if let Some(index) = preferred {
-        consulted.push(index);
-        if matches!(
-            outcomes[index],
-            DetectionOutcome::Match(ReadConfidence::Likely | ReadConfidence::Certain)
-        ) {
-            return (Some(index), consulted);
-        }
-    }
-    let extension_start = consulted.len();
-    for (index, (_, extension)) in DETECTORS.iter().enumerate() {
-        if Some(index) != preferred && extension.eq_ignore_ascii_case(case.extension) {
-            consulted.push(index);
-        }
-    }
-    let strongest_extension = consulted[extension_start..]
+    let winners: Vec<_> = DETECTORS
         .iter()
-        .filter_map(|&index| match outcomes[index] {
-            DetectionOutcome::Match(confidence) if confidence >= ReadConfidence::Likely => {
-                Some(confidence)
-            }
-            _ => None,
-        })
-        .max();
-    if let Some(strongest) = strongest_extension {
-        let matches: Vec<_> = consulted[extension_start..]
-            .iter()
-            .copied()
-            .filter(|&index| outcomes[index] == DetectionOutcome::Match(strongest))
-            .collect();
-        return ((matches.len() == 1).then(|| matches[0]), consulted);
-    }
-    for (index, (_, extension)) in DETECTORS.iter().enumerate() {
-        if Some(index) != preferred && !extension.eq_ignore_ascii_case(case.extension) {
-            consulted.push(index);
-        }
-    }
-    let strongest = outcomes
-        .iter()
-        .filter_map(|outcome| match outcome {
-            DetectionOutcome::Match(confidence) => Some(*confidence),
-            _ => None,
-        })
-        .max();
-    let Some(strongest) = strongest else {
-        return (None, consulted);
-    };
-    let candidates: Vec<_> = outcomes
-        .iter()
-        .enumerate()
-        .filter_map(|(index, outcome)| {
-            (*outcome == DetectionOutcome::Match(strongest)).then_some(index)
-        })
+        .zip(scores)
+        .filter_map(|(&(id, _), score)| (score == best).then_some(id))
         .collect();
-    if strongest >= ReadConfidence::Likely && candidates.len() == 1 {
-        return (Some(candidates[0]), consulted);
+    match winners.as_slice() {
+        [winner] => Route::Selected(winner),
+        _ => Route::Ambiguous(winners),
     }
-    if let Some(index) = preferred
-        && candidates.contains(&index)
-    {
-        return (Some(index), consulted);
-    }
-    let extensions: Vec<_> = candidates
-        .iter()
-        .copied()
-        .filter(|&index| DETECTORS[index].1.eq_ignore_ascii_case(case.extension))
-        .collect();
-    ((extensions.len() == 1).then(|| extensions[0]), consulted)
-}
-
-fn format_id(index: usize) -> FormatId {
-    FormatId::new(DETECTORS[index].0).expect("synthetic format IDs are valid")
 }

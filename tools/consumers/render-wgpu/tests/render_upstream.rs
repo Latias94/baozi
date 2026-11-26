@@ -1,219 +1,234 @@
 mod common;
 
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
-use baozi::{AssetPath, CameraProjection, Importer, LightKindCategory, LocalAxes, MemoryAssetIo};
-use baozi_asset_consumer::{
-    ApplicationAsset, EvaluationLimits, EvaluationRequest, FramePolicy, Result, SampleTime,
-    evaluate,
-};
-use baozi_render_wgpu::{
-    Control,
-    deformation::evaluated_frames,
-    device::{DeviceLimits, DevicePlan},
-    renderer::{RenderSettings, RenderedFrame},
-    spatial::{CameraInput, IDENTITY, LightFrame},
-};
+use baozi::Scene;
+use baozi::scene::{AttributeDomain, Axis, LocalAxes, SceneSpace, TextureRole, TopologyKind};
+use baozi_asset_consumer::{evaluate, load_for_render};
+use baozi_render_wgpu::{CameraInput, RenderSettings, RenderedFrame};
 
-fn detached(name: &str) -> Result<ApplicationAsset> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+const CASES: [(&str, &[u32], bool); 8] = [
+    ("BoxTextured", &[36], true),
+    ("BoxInterleaved", &[36], false),
+    ("SimpleMeshes", &[3, 3], false),
+    ("SimpleSkin", &[24], false),
+    ("RiggedSimple", &[564], false),
+    ("AnimatedMorphCube", &[36], false),
+    ("MorphPrimitivesTest", &[72, 24], true),
+    ("CesiumMan", &[14_016], true),
+];
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../assets/fixtures/upstream/Models")
         .join(name)
-        .join("glTF");
-    let document = std::fs::read(root.join(format!("{name}.gltf")))?;
-    let source: serde_json::Value = serde_json::from_slice(&document)?;
-    let io = MemoryAssetIo::new();
-    io.try_insert(AssetPath::new("model.gltf")?, Arc::from(document))?;
-    for buffer in source["buffers"]
-        .as_array()
-        .ok_or("missing source buffers")?
-    {
-        let uri = buffer["uri"].as_str().ok_or("missing source buffer URI")?;
-        io.try_insert(
-            AssetPath::new(uri)?,
-            Arc::from(std::fs::read(root.join(uri))?),
-        )?;
-    }
-    let importer = Importer::new()?;
-    let report = importer.read_asset(&io, AssetPath::new("model.gltf")?)?;
-    assert!(report.loss_evidence().is_empty());
-    let (scene, evidence) = report.into_parts();
-    let asset = ApplicationAsset::from_scene(&scene)?;
-    drop((scene, evidence, importer, io, source));
-    Ok(asset)
-}
-
-fn near(actual: [f64; 3], expected: [f64; 3]) {
-    for (actual, expected) in actual.into_iter().zip(expected) {
-        assert!(
-            (actual - expected).abs() < 1.0e-10,
-            "{actual} != {expected}"
-        );
-    }
-}
-
-fn common_covered_change(first: &RenderedFrame, second: &RenderedFrame) -> (usize, f32) {
-    let mut covered = 0;
-    let mut difference = 0.0_f32;
-    for (left, right) in first.linear_rgba.iter().zip(&second.linear_rgba) {
-        // Both backgrounds are transparent. Require two actual opaque surface samples;
-        // a moving silhouette alone cannot satisfy this lighting-change observation.
-        if left[3] > 0.99 && right[3] > 0.99 {
-            covered += 1;
-            for lane in 0..3 {
-                difference = difference.max((left[lane] - right[lane]).abs());
-            }
-        }
-    }
-    (covered, difference)
+        .join("glTF")
+        .join(format!("{name}.gltf"))
 }
 
 #[test]
-#[ignore = "requires explicit named adapter; missing adapter is a failure"]
-fn unchanged_animated_samples_have_source_anchors_and_lit_readback_after_owner_drop() -> Result<()>
-{
+fn all_eight_khronos_base_poses_draw_visible_indexed_primitives() {
     let renderer = common::renderer();
-    let light = LightFrame {
-        position: [0.0; 3],
-        outgoing: [0.0, 0.0, -1.0],
-        kind: LightKindCategory::Directional,
-        tint: [1.0; 3],
-        intensity: 2.0,
-        range: None,
-        cos_inner: 1.0,
-        cos_outer: 1.0,
-        meters_per_unit: 1.0,
+    let settings = RenderSettings {
+        width: 197,
+        height: 151,
+        ..Default::default()
     };
-    // These vectors were independently decoded from the pinned original little-endian
-    // accessors, sampled in source time and evaluated with the canonical skin equation.
-    // They are also checked by the CPU-only evaluator suite, independently of this renderer.
-    for (name, corner, camera_xy, magnification, samples) in [
+    for (name, counts, textured) in CASES {
+        let path = fixture(name);
+        let frame = renderer
+            .render_file(&path, None, 0.0, settings)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let scene = load_for_render(path).unwrap();
+        assert_eq!(scene.space, SceneSpace::WGPU, "{name}");
+        assert_eq!(
+            frame.linear_rgba.len(),
+            (settings.width * settings.height) as usize,
+            "{name}"
+        );
+        assert_eq!(frame.draw_ids.len(), frame.linear_rgba.len(), "{name}");
+        assert_eq!(
+            frame
+                .draws
+                .iter()
+                .map(|draw| draw.index_count)
+                .collect::<Vec<_>>(),
+            counts,
+            "{name}"
+        );
+        for draw in &frame.draws {
+            let instance = &scene[draw.instance];
+            let primitive = &scene[instance.mesh].primitives[draw.primitive];
+            assert_eq!(primitive.topology, TopologyKind::Triangles, "{name}");
+            assert!(primitive.indices.is_some(), "{name}");
+            assert!(
+                primitive
+                    .normals
+                    .iter()
+                    .all(|normal| normal.domain == AttributeDomain::Vertex),
+                "{name}"
+            );
+            assert!(
+                primitive
+                    .tangents
+                    .iter()
+                    .all(|tangent| tangent.domain == AttributeDomain::Vertex),
+                "{name}"
+            );
+            assert!(
+                primitive
+                    .texcoords
+                    .iter()
+                    .all(|uv| uv.domain == AttributeDomain::Vertex),
+                "{name}"
+            );
+            assert!(draw.visible_pixels > 32, "{name}: {draw:?}");
+        }
+        assert!(frame.draw_ids.contains(&0), "{name}: missing clear pixels");
+        assert!(
+            frame
+                .draw_ids
+                .iter()
+                .zip(&frame.linear_rgba)
+                .all(|(&id, pixel)| {
+                    if id == 0 {
+                        *pixel == [0.0; 4]
+                    } else {
+                        pixel[3] == 1.0
+                    }
+                }),
+            "{name}"
+        );
+        if textured {
+            let mut flat = scene.clone();
+            for material in &mut flat.materials {
+                material
+                    .bindings
+                    .retain(|binding| binding.role != TextureRole::BaseColor);
+            }
+            let flat = renderer.render(&flat, None, 0.0, settings).unwrap();
+            assert_eq!(
+                flat.draw_ids, frame.draw_ids,
+                "{name}: opaque coverage changed with texture"
+            );
+            let (covered, change) = common_covered_change(&frame, &flat);
+            assert!(
+                covered > 32 && change > 0.1,
+                "{name}: texture changed no visible texels ({covered}, {change})"
+            );
+        }
+        eprintln!("{name}: {}", frame.report());
+    }
+}
+
+#[test]
+fn base_pose_evaluates_shared_nodes_skin_and_nonzero_default_morph() {
+    let scene = load_for_render(fixture("SimpleMeshes")).unwrap();
+    let evaluated = evaluate(&scene, None, 0.0).unwrap();
+    let [first, second] = evaluated.draws.as_slice() else {
+        panic!("SimpleMeshes has two instances");
+    };
+    assert_eq!(scene[first.instance].mesh, scene[second.instance].mesh);
+    for (&a, &b) in first.positions.iter().zip(&second.positions) {
+        common::near(b, [a[0] - 1.0, a[1], a[2]], 0.00001);
+    }
+
+    let mut scene = load_for_render(fixture("MorphPrimitivesTest")).unwrap();
+    let morphed = evaluate(&scene, None, 0.0).unwrap();
+    assert_eq!(scene.meshes[0].default_morph_weights, [0.5]);
+    scene.meshes[0].default_morph_weights[0] = 0.0;
+    let rest = evaluate(&scene, None, 0.0).unwrap();
+    assert_eq!(morphed.draws.len(), 2);
+    for (morph, rest) in morphed.draws.iter().zip(&rest.draws) {
+        assert_ne!(morph.positions, rest.positions);
+    }
+
+    let scene = load_for_render(fixture("SimpleSkin")).unwrap();
+    let rest = evaluate(&scene, None, 0.0).unwrap();
+    let bent = evaluate(&scene, Some(0), 1.0).unwrap();
+    assert!(scene[rest.draws[0].instance].skin.is_some());
+    assert_ne!(rest.draws[0].positions, bent.draws[0].positions);
+}
+
+#[test]
+fn upstream_animation_anchors_reach_lit_gpu_pixels() {
+    let renderer = common::renderer();
+    for (name, corner, eye, half_extent, time, expected_position, expected_normal) in [
         (
             "RiggedSimple",
             427,
-            [1.5, 2.0],
+            [-1.5, 2.0, -10.0],
             4.0,
-            [
-                (
-                    1.0833330154418945,
-                    [2.348135485919336, 3.947126532032868, 0.4158198015543262],
-                    [
-                        0.5446350752436382,
-                        0.8386731394377408,
-                        2.3421896532356733e-8,
-                    ],
-                ),
-                (
-                    1.0625,
-                    [2.3946026263363884, 3.919394367212576, 0.4158198032957121],
-                    [
-                        0.5545216156306101,
-                        0.8321693203900379,
-                        2.3783078037406967e-8,
-                    ],
-                ),
-            ],
+            1.083_333_015_441_894_5,
+            [-2.348_135_5, 3.947_126_6, -0.415_819_8],
+            [-0.544_635_06, 0.838_673_1, 0.0],
         ),
         (
             "AnimatedMorphCube",
             18,
-            [0.0, 0.0],
+            [0.0, 0.0, -10.0],
             1.5,
-            [
-                (
-                    2.09999942779541,
-                    [-1.0000002817201947, 0.9999998198406057, -0.9197691214789313],
-                    [0.0, 0.20757639232310912, 0.9782188105685368],
-                ),
-                (
-                    2.116666078567505,
-                    [-1.0000002817201947, 0.999999819661411, -0.9211028238497173],
-                    [0.0, 0.21845065776748473, 0.9758479953973126],
-                ),
-            ],
+            2.099_999_427_795_41,
+            [1.0, 0.999_999_8, 0.919_769_1],
+            [0.0, 0.207_576_4, -0.978_218_8],
         ),
     ] {
-        let mut frames = Vec::new();
-        for (sample, (time, position, normal)) in samples.into_iter().enumerate() {
-            let uploaded = {
-                let asset = detached(name)?;
-                let source_vertex = usize::try_from(asset.draws()[0].indices[corner])?;
-                let evaluation = evaluate(
-                    &asset,
-                    Some(0),
-                    SampleTime::Declared(time),
-                    EvaluationRequest {
-                        frames: FramePolicy::FrozenWeightNormalsOnly,
-                        limits: EvaluationLimits::default(),
-                        cancellation: None,
-                    },
-                )?;
-                near(evaluation.draws[0].world_positions[source_vertex], position);
-                near(
-                    evaluation.draws[0].world_normals.as_ref().unwrap()[source_vertex],
-                    normal,
-                );
-                assert!(evaluation.draws[0].world_tangents.is_none());
-                let normals = evaluated_frames(&evaluation)?;
-                let plan = DevicePlan::prepare(
-                    &asset,
-                    &evaluation,
-                    &normals,
-                    DeviceLimits::default(),
-                    Control::default(),
-                )?;
-                let mut world = IDENTITY;
-                world[3] = [camera_xy[0], camera_xy[1], 10.0, 1.0];
-                renderer.upload(
-                    &plan,
-                    CameraInput::Explicit {
-                        projection: CameraProjection::orthographic(
-                            LocalAxes::STANDARD,
-                            magnification,
-                            magnification,
-                            1.0,
-                            20.0,
-                        )?,
-                        world,
-                    },
-                    RenderSettings {
-                        width: 128,
-                        height: 128,
-                        clear: [0.0; 4],
-                        ..RenderSettings::default()
-                    },
-                    &[light],
-                    Control::default(),
-                )?
-            }; // Asset, evaluation, source buffers and all import authority have been dropped.
-            let mut frame = renderer.render(&uploaded, Control::default())?;
-            assert!(frame.diagnostics.iter().all(|&code| code == 0));
-            assert!(
-                frame
-                    .linear_rgba
-                    .iter()
-                    .flatten()
-                    .all(|value| value.is_finite())
-            );
-            frame.report["fixture"] = serde_json::json!(name);
-            frame.report["source_sample_assets_revision"] =
-                serde_json::json!("8f492390ddc7a2ae221a1369ef560589cf8c70fb");
-            frame.report["declared_time"] = serde_json::json!(time);
-            frame.report["source_anchor_corner"] = serde_json::json!(corner);
-            frame.report["expected_world_position"] = serde_json::json!(position);
-            frame.report["expected_world_normal"] = serde_json::json!(normal);
-            let evidence = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../target/review/renderer/upstream");
-            std::fs::create_dir_all(&evidence)?;
-            frame.save(&evidence.join(format!("{name}-{sample}")))?;
-            frames.push(frame);
-        }
-        let (covered, difference) = common_covered_change(&frames[0], &frames[1]);
-        assert!(covered > 32, "{name}: only {covered} common opaque samples");
+        let mut scene = load_for_render(fixture(name)).unwrap();
+        let pose = evaluate(&scene, Some(0), time).unwrap();
+        // Original accessor anchors, rotated 180 degrees around Y by ConvertSpace.
+        let draw = &pose.draws[0];
+        let primitive = &scene[scene[draw.instance].mesh].primitives[draw.primitive];
+        let vertex = primitive.vertex_index(corner);
+        common::near(draw.positions[vertex], expected_position, 0.0002);
+        common::near(
+            draw.normals.as_ref().unwrap()[vertex],
+            expected_normal,
+            0.0002,
+        );
+        let settings = fixed_camera(&mut scene, eye, half_extent);
+        let rest = renderer.render(&scene, None, 0.0, settings).unwrap();
+        let animated = renderer.render(&scene, Some(0), time, settings).unwrap();
+        let (covered, change) = common_covered_change(&rest, &animated);
         assert!(
-            difference > 0.0001,
-            "{name}: no interior lit change: {difference}"
+            covered > 32 && change > 0.002,
+            "{name}: animation changed no common lit pixels ({covered}, {change})"
         );
     }
-    Ok(())
+}
+
+fn fixed_camera(scene: &mut Scene, eye: [f32; 3], half_extent: f32) -> RenderSettings {
+    let node = common::camera(
+        scene,
+        eye,
+        LocalAxes {
+            right: Axis::NegX,
+            up: Axis::PosY,
+            forward: Axis::PosZ,
+        },
+        half_extent,
+    );
+    RenderSettings {
+        width: 128,
+        height: 128,
+        camera: CameraInput::Node(node),
+    }
+}
+
+fn common_covered_change(a: &RenderedFrame, b: &RenderedFrame) -> (usize, f32) {
+    let mut count = 0;
+    let mut error = 0.0_f32;
+    for ((&left_id, &right_id), (&left, &right)) in a
+        .draw_ids
+        .iter()
+        .zip(&b.draw_ids)
+        .zip(a.linear_rgba.iter().zip(&b.linear_rgba))
+    {
+        if left_id != 0 && left_id == right_id {
+            count += 1;
+            for lane in 0..3 {
+                error = error.max((left[lane] - right[lane]).abs());
+            }
+        }
+    }
+    (count, error)
 }

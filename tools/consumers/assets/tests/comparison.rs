@@ -83,7 +83,13 @@ fn run(root: &Path, stage: &str, io: &str, asset: &str, fields: &str, normals: &
     serde_json::from_slice(&output.stdout).expect("one JSON observation")
 }
 
-fn write_width_fixture(root: &Path, asset: &str, position: &str, normal: Option<&str>, uv: &str) {
+fn write_width_fixture(
+    root: &Path,
+    asset: &str,
+    position: &str,
+    normal: Option<&str>,
+    uv: Option<&str>,
+) {
     let mut source = format!(
         "ply\nformat ascii 1.0\nelement vertex 3\nproperty {position} x\nproperty {position} y\nproperty {position} z\n"
     );
@@ -92,66 +98,51 @@ fn write_width_fixture(root: &Path, asset: &str, position: &str, normal: Option<
             source.push_str(&format!("property {normal} {component}\n"));
         }
     }
-    source.push_str(&format!(
-        "property {uv} s\nproperty {uv} t\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n"
-    ));
-    for (position, uv) in [("0 0 0", "0 0"), ("1 0 0", "1 0"), ("0 1 0", "0 1")] {
+    if let Some(uv) = uv {
+        source.push_str(&format!("property {uv} s\nproperty {uv} t\n"));
+    }
+    source.push_str("element face 1\nproperty list uchar int vertex_indices\nend_header\n");
+    for (position, uv_tuple) in [("0 0 0", "0 0"), ("1 0 0", "1 0"), ("0 1 0", "0 1")] {
         source.push_str(position);
         if normal.is_some() {
             source.push_str(" 0 0 1");
         }
-        source.push_str(&format!(" {uv}\n"));
+        if uv.is_some() {
+            source.push(' ');
+            source.push_str(uv_tuple);
+        }
+        source.push('\n');
     }
     source.push_str("3 0 1 2\n");
     std::fs::write(root.join(asset), source).unwrap();
 }
 
 #[test]
-fn mixed_authored_selected_fields_are_ineligible_at_every_public_endpoint() {
+fn mixed_retained_selected_fields_are_ineligible_at_every_public_endpoint() {
     let corpus = Corpus::empty();
     for (asset, normal, uv, mixed_fields) in [
-        (
-            "mixed-normal.ply",
-            Some("double"),
-            "float",
-            "position-normal",
-        ),
-        (
-            "mixed-uv.ply",
-            Some("float"),
-            "double",
-            "position-normal-uv0",
-        ),
-        (
-            "missing-normal-wide-uv.ply",
-            None,
-            "double",
-            "position-normal-uv0",
-        ),
+        ("mixed-normal.ply", Some("float"), None, "position-normal"),
+        ("mixed-uv.ply", None, Some("double"), "position-normal-uv0"),
     ] {
-        write_width_fixture(&corpus.0, asset, "float", normal, uv);
-        let normals = if normal.is_some() {
-            "preserve"
-        } else {
-            "missing"
-        };
+        // The public scene retains both normals and UVs as F32, even for double PLY properties.
+        write_width_fixture(&corpus.0, asset, "double", normal, uv);
         for stage in ["import", "prepare", "extract", "pipeline"] {
-            let position = run(&corpus.0, stage, "memory", asset, "position", normals);
+            let position = run(&corpus.0, stage, "memory", asset, "position", "missing");
             assert_eq!(position["status"], "success");
-            assert_eq!(position["scalar_bytes"], 4);
-            if mixed_fields == "position-normal-uv0" {
+            assert_eq!(position["scalar_bytes"], 8);
+            if normal.is_none() {
                 let without_uv = run(
                     &corpus.0,
                     stage,
                     "memory",
                     asset,
                     "position-normal",
-                    normals,
+                    "missing",
                 );
                 assert_eq!(without_uv["status"], "success");
-                assert_eq!(without_uv["scalar_bytes"], 4);
+                assert_eq!(without_uv["scalar_bytes"], 8);
             }
-            let output = probe(&corpus.0, stage, "memory", asset, mixed_fields, normals);
+            let output = probe(&corpus.0, stage, "memory", asset, mixed_fields, "missing");
             assert!(
                 !output.status.success(),
                 "{asset}/{stage} must be ineligible"
@@ -160,7 +151,7 @@ fn mixed_authored_selected_fields_are_ineligible_at_every_public_endpoint() {
             assert_eq!(rejected["schema"], "baozi-assimp-observation/v1");
             assert_eq!(rejected["stage"], stage);
             assert_eq!(rejected["fields"], mixed_fields);
-            assert_eq!(rejected["normal_policy"], normals);
+            assert_eq!(rejected["normal_policy"], "missing");
             assert_eq!(rejected["status"], "unsupported");
             assert_eq!(rejected["failure_stage"], "observe");
             assert!(
@@ -178,45 +169,40 @@ fn mixed_authored_selected_fields_are_ineligible_at_every_public_endpoint() {
 }
 
 #[test]
-fn uniform_authored_width_survives_missing_normal_generation_at_every_public_endpoint() {
+fn uniform_retained_width_survives_missing_normal_generation_at_every_public_endpoint() {
     let corpus = Corpus::empty();
-    for (scalar, scalar_bytes) in [("float", 4), ("double", 8)] {
-        for authored_normal in [false, true] {
-            let asset = format!("{scalar}-{authored_normal}.ply");
-            write_width_fixture(
-                &corpus.0,
-                &asset,
-                scalar,
-                authored_normal.then_some(scalar),
-                scalar,
+    for (position, normal, uv, scalar_bytes) in [
+        ("float", None, Some("float"), 4),
+        ("float", Some("double"), Some("double"), 4),
+        ("double", None, None, 8),
+    ] {
+        let asset = format!("{position}-{}.ply", normal.is_some());
+        write_width_fixture(&corpus.0, &asset, position, normal, uv);
+        let fields = if uv.is_some() {
+            "position-normal-uv0"
+        } else {
+            "position-normal"
+        };
+        for stage in ["import", "prepare", "extract", "pipeline"] {
+            let result = run(&corpus.0, stage, "file", &asset, fields, "missing");
+            assert_eq!(result["status"], "success");
+            assert_eq!(result["scalar_bytes"], scalar_bytes);
+            assert_eq!(result["output_scalar_bytes"], 8);
+            assert_eq!(result["observation_scalar_bytes"], 8);
+            assert!(result["computation_scalar_bytes"].is_null());
+            assert_eq!(
+                result["observation"]["normal_bounds"].is_null(),
+                stage == "import" && normal.is_none()
             );
-            for stage in ["import", "prepare", "extract", "pipeline"] {
-                let result = run(
-                    &corpus.0,
-                    stage,
-                    "file",
-                    &asset,
-                    "position-normal-uv0",
-                    "missing",
-                );
-                assert_eq!(result["status"], "success");
-                assert_eq!(result["scalar_bytes"], scalar_bytes);
-                assert_eq!(result["output_scalar_bytes"], 8);
-                assert_eq!(result["observation_scalar_bytes"], 8);
-                assert!(result["computation_scalar_bytes"].is_null());
-                assert_eq!(
-                    result["observation"]["normal_bounds"].is_null(),
-                    stage == "import" && !authored_normal,
-                );
-                assert_eq!(
-                    result["observation"]["uv0_bounds"],
-                    serde_json::json!([[0.0, 0.0], [1.0, 1.0]]),
-                );
-                assert_eq!(
-                    result["output"].is_null(),
-                    matches!(stage, "import" | "prepare")
-                );
-            }
+            assert_eq!(
+                result["observation"]["uv0_bounds"],
+                uv.map(|_| serde_json::json!([[0.0, 0.0], [1.0, 1.0]]))
+                    .unwrap_or(Value::Null)
+            );
+            assert_eq!(
+                result["output"].is_null(),
+                matches!(stage, "import" | "prepare")
+            );
         }
     }
 }
@@ -238,6 +224,9 @@ fn every_endpoint_has_its_own_output_lifetime_and_no_hidden_conversion() {
             assert_eq!(result["stage"], stage);
             assert_eq!(result["io_mode"], io);
             assert_eq!(result["status"], "success");
+            assert_eq!(result["uv_convention"], "source");
+            assert!(result["import_work"].is_null());
+            assert_eq!(result["import_budget_enforced"], false);
             assert_eq!(
                 result["observation"]["bounds"],
                 serde_json::json!([[0.0, 0.0, 0.0], [2.0, 2.0, 0.0]])
@@ -277,6 +266,72 @@ fn import_does_not_generate_unrequested_missing_normals() {
         prepared["observation"]["normal_bounds"],
         serde_json::json!([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]])
     );
+}
+
+#[test]
+fn preparation_triangulates_before_generating_requested_normals() {
+    let corpus = Corpus::empty();
+    let asset = "quad.obj";
+    std::fs::write(
+        corpus.0.join(asset),
+        "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n",
+    )
+    .unwrap();
+    let imported = probe(&corpus.0, "import", "memory", asset, "position", "preserve");
+    assert!(!imported.status.success());
+    let rejected: Value = serde_json::from_slice(&imported.stdout).unwrap();
+    assert_eq!(rejected["status"], "unsupported");
+    assert_eq!(rejected["failure_stage"], "observe");
+
+    let result = run(
+        &corpus.0,
+        "prepare",
+        "memory",
+        asset,
+        "position-normal",
+        "missing",
+    );
+    let observation = &result["observation"];
+    assert_eq!(observation["tuples"], 6);
+    assert_eq!(observation["area"], 1.0);
+    assert_eq!(
+        observation["normal_bounds"],
+        serde_json::json!([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]])
+    );
+    assert!(result["output"].is_null());
+}
+
+#[test]
+fn file_import_resolves_a_relative_sidecar_from_its_scoped_root() {
+    let corpus = Corpus::empty();
+    let asset = "nested/triangle.gltf";
+    std::fs::create_dir(corpus.0.join("nested")).unwrap();
+    let bytes: Vec<u8> = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    std::fs::write(corpus.0.join("nested/positions.bin"), bytes).unwrap();
+    let document = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"uri": "positions.bin", "byteLength": 36}],
+        "bufferViews": [{"buffer": 0, "byteLength": 36}],
+        "accessors": [{
+            "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+            "min": [0, 0, 0], "max": [1, 1, 0]
+        }],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "nodes": [{"mesh": 0}], "scenes": [{"nodes": [0]}], "scene": 0
+    });
+    std::fs::write(corpus.0.join(asset), document.to_string()).unwrap();
+
+    let file = run(&corpus.0, "import", "file", asset, "position", "preserve");
+    assert_eq!(file["observation"]["area"], 0.5);
+
+    let memory = probe(&corpus.0, "import", "memory", asset, "position", "preserve");
+    assert!(!memory.status.success());
+    let rejected: Value = serde_json::from_slice(&memory.stdout).unwrap();
+    assert_eq!(rejected["status"], "policy_rejected");
+    assert_eq!(rejected["failure_stage"], "import");
 }
 
 #[test]
@@ -482,18 +537,15 @@ fn wide_geometry_observation_keeps_large_finite_area() {
 
 #[test]
 fn rejection_keeps_the_actual_failing_phase_instead_of_requested_endpoint() {
-    let corpus = Corpus::new();
-    let output = Command::new(env!("CARGO_BIN_EXE_baozi-asset-consumer"))
-        .arg(&corpus.0)
-        .args([
-            "obj-repeated-1.obj",
-            "--comparison",
-            "pipeline",
-            "--max-work-units",
-            "0",
-        ])
-        .output()
-        .unwrap();
+    let corpus = Corpus::empty();
+    std::fs::write(
+        corpus.0.join("bad.obj"),
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 99\n",
+    )
+    .unwrap();
+    let output = probe(
+        &corpus.0, "pipeline", "memory", "bad.obj", "position", "preserve",
+    );
     assert!(!output.status.success());
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["stage"], "pipeline");
@@ -610,7 +662,7 @@ fn nonuniform_mesh_draw_ranges_keep_instance_order_after_native_teardown() {
         output
             .placements
             .iter()
-            .zip([(2, 3.0), (0, 1.0), (1, 1.0), (2, -4.0)])
+            .zip([(0, 3.0), (1, 1.0), (2, 1.0), (0, -4.0)])
     {
         assert_eq!(placement.draw, draw);
         assert_eq!(
@@ -627,7 +679,7 @@ fn nonuniform_mesh_draw_ranges_keep_instance_order_after_native_teardown() {
 
 #[test]
 fn shared_ancestor_placements_ignore_an_unrepresentable_branch_at_every_stage() {
-    use baozi::{Importer, SpatialQueryError, SpatialQueryLimits};
+    use baozi::Importer;
     use baozi_asset_consumer::comparison::{Options, Stage, measure_file};
     use serde_json::json;
 
@@ -666,25 +718,19 @@ fn shared_ancestor_placements_ignore_an_unrepresentable_branch_at_every_stage() 
         node
     }));
 
-    let translations = [14.0, 2.0].map(|x| x + 2.0_f64.powi(-29));
+    let translations = [2.0, 14.0].map(|x| x + 2.0_f64.powi(-29));
     for extra_root in [false, true] {
-        // The two placement paths have 20 nodes in total. Adding an unplaced root used
-        // to move this fixture across the comparison's whole-forest fallback threshold.
         if extra_root {
             document["nodes"].as_array_mut().unwrap().push(json!({}));
             document["scenes"][0]["nodes"] = json!([2, 11, 20]);
         }
         let source = serde_json::to_vec(&document).unwrap();
-        let (scene, _) = Importer::new()
-            .unwrap()
+        let scene = Importer::default()
             .read_bytes(asset, &source)
             .unwrap()
-            .into_parts();
-        assert_eq!(scene.node_count(), 20 + usize::from(extra_root));
-        assert!(matches!(
-            scene.base_pose_world_transforms(SpatialQueryLimits::new(100, 4096), None),
-            Err(SpatialQueryError::TransformNumeric { .. })
-        ));
+            .scene;
+        assert_eq!(scene.nodes.len(), 20 + usize::from(extra_root));
+        assert!(!scene.compute_world_transforms()[19].is_finite());
         std::fs::write(corpus.0.join(asset), source).unwrap();
 
         for stage in [
@@ -740,23 +786,22 @@ fn shared_ancestor_placements_ignore_an_unrepresentable_branch_at_every_stage() 
 
 #[test]
 fn invalid_cli_policy_still_returns_one_failure_object() {
-    let output = Command::new(env!("CARGO_BIN_EXE_baozi-asset-consumer"))
-        .args([
-            ".",
-            "unused.obj",
-            "--comparison",
-            "extract",
-            "--io-mode",
-            "invalid",
-        ])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["schema"], "baozi-assimp-observation/v1");
-    assert_eq!(value["stage"], "extract");
-    assert_eq!(value["failure_stage"], "setup");
-    assert!(value["observation"].is_null());
+    for (flag, argument, expected) in [
+        ("--io-mode", "invalid", "unknown comparison IO mode"),
+        ("--max-work-units", "0", "max-work-units must be positive"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_baozi-asset-consumer"))
+            .args([".", "unused.obj", "--comparison", "extract", flag, argument])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["schema"], "baozi-assimp-observation/v1");
+        assert_eq!(value["stage"], "extract");
+        assert_eq!(value["failure_stage"], "setup");
+        assert!(value["diagnostic"].as_str().unwrap().contains(expected));
+        assert!(value["observation"].is_null());
+    }
 }
 
 #[test]
@@ -811,7 +856,7 @@ fn stl_ply_and_points_have_full_analytic_detached_payloads() {
         assert_eq!(result.summary["scalar_bytes"], 4);
         let output = result.output.unwrap();
         assert_eq!(output.draws.len(), 1);
-        assert_eq!(output.draws[0].topology, baozi::TopologyKind::Points);
+        assert_eq!(output.draws[0].topology, baozi::scene::TopologyKind::Points);
         assert_eq!(output.draws[0].positions, expected);
         assert!(output.draws[0].normals.is_none());
         assert!(output.draws[0].uv0.is_none());

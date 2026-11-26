@@ -1,6 +1,6 @@
-use std::{path::PathBuf, process::ExitCode};
+use std::{path::PathBuf, process::ExitCode, time::Instant};
 
-use baozi_asset_consumer::{NormalIntent, Options, Result, process_file};
+use baozi_asset_consumer::{Result, prepare_for_profile};
 use serde_json::json;
 
 fn compare(args: &[std::ffi::OsString]) -> Result<()> {
@@ -66,181 +66,78 @@ fn run() -> Result<()> {
     if args.iter().any(|arg| arg == "--comparison") {
         return compare(&args);
     }
-    let mut args = std::env::args_os().skip(1);
-    let root = args.next().map(PathBuf::from).ok_or("usage: baozi-asset-consumer ROOT RELATIVE_ASSET [--normal-intent preserve|source-format|render|flat|smooth] [--assume-standard-space] [--max-work-units N] [--postprocess-actions N] [--postprocess-bytes N]")?;
+    let mut args = args.into_iter();
+    let root = args
+        .next()
+        .map(PathBuf::from)
+        .ok_or("usage: baozi-asset-consumer ROOT RELATIVE_ASSET")?;
     let source = args
         .next()
         .ok_or("missing relative asset path")?
         .into_string()
         .map_err(|_| "asset path must be UTF-8")?;
-    let mut options = Options::default();
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
+    let mut normal = String::from("preserve");
+    let mut assume_standard = false;
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
             Some("--normal-intent") => {
-                use baozi::postprocess::{NormalMode, NormalOptions, TangentPolicy};
-                let value = args.next().ok_or("missing normal intent")?;
-                options.normal_intent = match value.to_str() {
-                    Some("preserve") => NormalIntent::Preserve,
-                    Some("source-format") => NormalIntent::SourceFormat,
-                    Some("render") => NormalIntent::Render,
-                    Some("flat") | Some("smooth") => NormalIntent::GeometryEdit {
-                        normals: NormalOptions {
-                            mode: if value == "flat" {
-                                NormalMode::Flat
-                            } else {
-                                NormalMode::Smooth
-                            },
-                            ..NormalOptions::default()
-                        },
-                        tangents: TangentPolicy::Preserve,
-                    },
-                    _ => return Err("unknown normal intent".into()),
-                };
-            }
-            Some("--assume-standard-space") => {
-                options.source_assumptions = Some(baozi::TargetSpace::STANDARD)
-            }
-            Some("--max-work-units") => {
-                options.max_work_units = args
+                normal = args
                     .next()
-                    .ok_or("missing work limit")?
-                    .to_str()
-                    .ok_or("work limit must be UTF-8")?
-                    .parse()?
+                    .and_then(|arg| arg.into_string().ok())
+                    .ok_or("missing normal intent")?
             }
-            Some("--postprocess-actions") | Some("--postprocess-bytes") => {
-                let value: u64 = args
-                    .next()
-                    .ok_or("missing postprocess limit")?
-                    .to_str()
-                    .ok_or("postprocess limit must be UTF-8")?
-                    .parse()?;
-                if arg == "--postprocess-actions" {
-                    options.postprocess_budgets.max_work_actions = value;
-                } else {
-                    options.postprocess_budgets.storage_bytes = value;
-                }
-            }
-            _ => return Err(format!("unknown argument: {}", arg.to_string_lossy()).into()),
+            Some("--assume-standard-space") => assume_standard = true,
+            _ => return Err(format!("unknown option: {}", flag.to_string_lossy()).into()),
         }
     }
+    let path = root.join(&source);
+    let load = || -> Result<_> {
+        let start = Instant::now();
+        let mut report = baozi::load_file(&path)?;
+        let import_micros = start.elapsed().as_micros();
+        let start = Instant::now();
+        prepare_for_profile(&mut report.scene, &normal, assume_standard)?;
+        let postprocess_micros = start.elapsed().as_micros();
+        Ok((report, import_micros, postprocess_micros))
+    };
     #[cfg(feature = "allocation-metrics")]
-    let (output, allocations) = {
-        let mut result = None;
+    let ((report, import_micros, postprocess_micros), allocations) = {
+        let mut output = None;
         let measured = allocation_counter::measure(|| {
-            result = Some(process_file(&root, &source, options));
+            output = Some(load());
         });
         (
-            processing_result(result.expect("measurement executed the consumer"), options)?,
+            output.expect("allocation measurement runs the loader")?,
             json!({
-                "requested_peak_bytes": measured.bytes_max,
-                "requested_total_bytes": measured.bytes_total,
-                "allocation_requests": measured.count_total,
-                "requested_retained_bytes_after_scene_drop": measured.bytes_current,
-                "scope": "calling-thread allocator requests during root open, import, edits, and buffer extraction; output plus detached import evidence retained"
+                "requested_peak_bytes":measured.bytes_max, "requested_total_bytes":measured.bytes_total,
+                "allocation_requests":measured.count_total, "requested_retained_bytes":measured.bytes_current,
             }),
         )
     };
     #[cfg(not(feature = "allocation-metrics"))]
-    let (output, allocations) = (
-        processing_result(process_file(&root, &source, options), options)?,
-        serde_json::Value::Null,
-    );
-    let asset = &output.asset;
-    let metrics = &output.metrics;
+    let ((report, import_micros, postprocess_micros), allocations) =
+        (load()?, serde_json::Value::Null);
+    let scene = &report.scene;
+    let mut primitives = scene.meshes.iter().flat_map(|mesh| &mesh.primitives);
+    let bounds = scene.compute_bounds().map(<[[f32; 3]; 2]>::from);
     println!(
         "{}",
         json!({
-            "source": output.import_evidence.source().as_str(),
-            "format": output.import_evidence.format().id().as_str(),
-            "nodes": asset.nodes.len(), "meshes": asset.mesh_count(), "primitives": asset.draws().len(),
-            "instances": asset.instances.len(), "skins": asset.skins.len(), "animations": asset.animations().len(),
-            "materials": asset.materials.len(), "images": asset.images.len(), "draw_vertices": asset.vertex_count(),
-            "source_json_metadata_entries": asset.source_json_metadata.len(),
-            "source_json_metadata_payload_bytes": asset.source_json_metadata.iter().map(|m| m.payload.len()).sum::<usize>(),
-            "mesh_local_bounds": asset.bounds(), "loss_records": output.import_evidence.loss_evidence().len(),
-            "import_micros": metrics.import_micros, "postprocess_micros": metrics.postprocess_micros,
-            "buffers_micros": metrics.buffers_micros, "import_work": metrics.import_work,
-            "postprocess_work_actions": metrics.postprocess_work_actions,
-            "postprocess_work_action_contract": metrics.postprocess_work_action_contract,
-            "import_peak_live_bytes": metrics.import_peak_live_bytes,
-            "max_postprocess_peak_live_bytes": metrics.max_postprocess_peak_live_bytes,
-            "changed_operations": metrics.changed_operations,
-        "allocations": allocations,
-            "target": "left-handed Y-up centimeters; counter-clockwise fronts",
-            "memory_note": "library counters are operation-local; application buffers and process RSS are separate"
+            "source":source, "format":report.format.id, "nodes":scene.nodes.len(), "meshes":scene.meshes.len(),
+            "primitives":primitives.clone().count(), "draw_vertices":primitives.by_ref().map(|p|p.positions.len()).sum::<usize>(),
+            "instances":scene.mesh_instances.len(), "skins":scene.skins.len(), "animations":scene.animations.len(),
+            "materials":scene.materials.len(), "images":scene.images.len(), "diagnostics":report.diagnostics.len(),
+            "import_micros":import_micros, "postprocess_micros":postprocess_micros, "scene_bounds":bounds, "allocations":allocations,
         })
     );
     Ok(())
-}
-
-fn processing_result<T>(result: Result<T>, options: Options) -> Result<T> {
-    use baozi::postprocess::{
-        LedgerCause, PostProcessCause, PostProcessDimension, PostProcessRunError,
-    };
-    if let Err(error) = &result
-        && let Some(error) = error.downcast_ref::<PostProcessRunError>()
-    {
-        let mut budget_denied = matches!(
-            error,
-            PostProcessRunError::Rejected {
-                cause: PostProcessCause::Limit {
-                    resource: "preparation work" | "preparation selection",
-                    ..
-                },
-                ..
-            }
-        );
-        let mut source = std::error::Error::source(error);
-        while !budget_denied && let Some(cause) = source {
-            budget_denied = matches!(
-                cause.downcast_ref::<baozi::LedgerEvidenceError>(),
-                Some(baozi::LedgerEvidenceError::LimitExceeded { .. })
-            ) || matches!(
-                cause.downcast_ref::<LedgerCause<PostProcessDimension>>(),
-                Some(LedgerCause::LimitExceeded { .. })
-            );
-            source = cause.source();
-        }
-        if budget_denied {
-            eprintln!(
-                "postprocess budgets: {} work actions, {} bytes; configure --postprocess-actions or --postprocess-bytes for this operation",
-                options.postprocess_budgets.max_work_actions,
-                options.postprocess_budgets.storage_bytes,
-            );
-        }
-    }
-    result
-}
-
-fn write_failure(error: &(dyn std::error::Error + 'static), output: &mut impl std::io::Write) {
-    let mut messages = Vec::new();
-    let mut source = Some(error);
-    while let Some(cause) = source {
-        let message = cause.to_string();
-        if !messages
-            .iter()
-            .any(|previous: &String| previous.contains(&message))
-        {
-            messages.push(message);
-        }
-        source = cause.source();
-    }
-    for (index, message) in messages.iter().enumerate() {
-        let prefix = if index == 0 {
-            "asset processing failed"
-        } else {
-            "caused by"
-        };
-        let _ = writeln!(output, "{prefix}: {message}");
-    }
 }
 
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            write_failure(error.as_ref(), &mut std::io::stderr().lock());
+            eprintln!("{error}");
             ExitCode::FAILURE
         }
     }

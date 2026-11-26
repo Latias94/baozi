@@ -2,66 +2,41 @@ mod common;
 
 use std::sync::Arc;
 
-use baozi::{AssetPath, Importer, LightKindCategory, MemoryAssetIo, MorphDeltaSemantic};
-use baozi_asset_consumer::{
-    ApplicationAsset, EvaluationLimits, EvaluationRequest, FramePolicy, Result, SampleTime,
-    evaluate,
-};
-use baozi_render_wgpu::{
-    Control,
-    deformation::evaluated_frames,
-    device::{DeviceLimits, DevicePlan, SOURCE_NORMAL, SOURCE_TANGENT, WORLD_TANGENT},
-    material::BASE,
-    renderer::{GpuAsset, RenderSettings, RenderedFrame, Renderer},
-    spatial::LightFrame,
-};
+use baozi::scene::{Axis, Light, LightId, LocalAxes, Node, NodeId};
+use baozi::{AssetPath, Importer, MemoryAssetIo, Scene};
+use baozi_asset_consumer::{Result, evaluate, prepare_for_render};
+use baozi_render_wgpu::{CameraInput, RenderSettings, RenderedFrame};
+use image::ImageEncoder;
 use serde_json::{Value, json};
 
-// Independently rounded 63/127 and 126/127; the importer must retain nonunit frames.
-const SN63: f32 = f32::from_bits(0x3efd_fbf8);
-const SN126: f32 = f32::from_bits(0x3f7d_fbf8);
-const PHYSICAL: [[f64; 3]; 3] = [[-0.75, -0.75, 0.0], [0.75, -0.75, 0.0], [0.0, 0.75, 0.0]];
+const PHYSICAL: [[f32; 3]; 3] = [[-0.75, -0.75, 0.0], [0.75, -0.75, 0.0], [0.0, 0.75, 0.0]];
 
 struct Witness {
     time: f64,
-    shift: [f64; 3],
-    normal: [f64; 3],
-    tangent: [f64; 4],
+    shift: [f32; 3],
+    normal: [f32; 3],
     rgba: [f32; 4],
 }
 
-// Literal controls, independent of the importer, evaluator and production BRDF helpers.
+// Source-space physical controls and independent lit sRGB texture anchors.
 const SAMPLES: [Witness; 3] = [
     Witness {
         time: 0.0,
         shift: [0.0; 3],
         normal: [0.0, 0.0, 1.0],
-        tangent: [1.0, 0.0, 0.0, -1.0],
-        rgba: [0.06914521, 0.01884989, 0.16425762, 1.0],
+        rgba: [0.069_145_21, 0.018_849_89, 0.164_257_62, 1.0],
     },
     Witness {
         time: 1.0,
         shift: [0.125, 0.0625, 0.125],
-        normal: [0.0, -0.24253562503633297, 0.9701425001453319],
-        tangent: [
-            0.9718253158075499,
-            0.22866478019001177,
-            0.05716619504750294,
-            -1.0,
-        ],
-        rgba: [0.06717575, 0.01838212, 0.15944833, 1.0],
+        normal: [0.0, -0.242_535_62, 0.970_142_5],
+        rgba: [0.067_175_75, 0.018_382_12, 0.159_448_33, 1.0],
     },
     Witness {
         time: 2.0,
         shift: [0.25, 0.125, 0.25],
-        normal: [0.0, -0.4472135954999579, 0.8944271909999159],
-        tangent: [
-            0.9128709291752768,
-            0.3651483716701107,
-            0.18257418583505536,
-            -1.0,
-        ],
-        rgba: [0.062_181_4, 0.017_195_9, 0.14725253, 1.0],
+        normal: [0.0, -0.447_213_6, 0.894_427_2],
+        rgba: [0.062_181_4, 0.017_195_9, 0.147_252_53, 1.0],
     },
 ];
 
@@ -86,7 +61,7 @@ fn float_bytes(values: &[f32]) -> Vec<u8> {
         .collect()
 }
 
-fn detached(quantized: bool, skinned: bool) -> Result<ApplicationAsset> {
+fn scene(quantized: bool, skinned: bool) -> Result<Scene> {
     let mut binary = Vec::new();
     let mut views = Vec::new();
     let mut vertices = Vec::new();
@@ -262,235 +237,88 @@ fn detached(quantized: bool, skinned: bool) -> Result<ApplicationAsset> {
     document["buffers"] = json!([{"uri": "mesh.bin", "byteLength": binary.len()}]);
     document["bufferViews"] = json!(views);
     document["accessors"] = json!(accessors);
-    let io = MemoryAssetIo::new();
-    io.try_insert(
-        AssetPath::new("scene.gltf")?,
-        Arc::from(serde_json::to_vec(&document)?),
+    let mut io = MemoryAssetIo::new();
+    let path = AssetPath::new("scene.gltf")?;
+    io.insert(path.clone(), Arc::from(serde_json::to_vec(&document)?));
+    io.insert(AssetPath::new("mesh.bin")?, Arc::from(binary));
+    // UV0 or an omitted transform selects red. Exactly one transform selects purple.
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png).write_image(
+        &[
+            255, 0, 0, 255, 128, 64, 192, 255, 0, 255, 0, 255, 0, 0, 255, 255,
+        ],
+        2,
+        2,
+        image::ExtendedColorType::Rgba8,
     )?;
-    io.try_insert(AssetPath::new("mesh.bin")?, Arc::from(binary))?;
-    // Omitted UV decode selects red; one decode selects the purple texel; two select green.
-    io.try_insert(
-        AssetPath::new("quadrants.png")?,
-        Arc::from(common::png(
-            2,
-            2,
-            &[
-                255, 0, 0, 255, 128, 64, 192, 255, 0, 255, 0, 255, 0, 0, 255, 255,
-            ],
-        )),
-    )?;
-    let importer = Importer::new()?;
-    let report = importer.read_asset(&io, AssetPath::new("scene.gltf")?)?;
-    assert!(report.loss_evidence().is_empty());
-    let asset = ApplicationAsset::from_scene(report.scene())?;
-    drop((report, importer, io, document));
-    Ok(asset)
+    io.insert(AssetPath::new("quadrants.png")?, Arc::from(png));
+    let mut scene = Importer::default().read_asset(&io, &path)?.scene;
+    prepare_for_render(&mut scene)?;
+    Ok(scene)
 }
 
-fn near<const N: usize>(actual: [f64; N], expected: [f64; N], tolerance: f64) {
-    for (lane, (actual, expected)) in actual.into_iter().zip(expected).enumerate() {
-        assert!(
-            actual.is_finite() && (actual - expected).abs() <= tolerance,
-            "lane {lane}: {actual} != {expected} (tolerance {tolerance})"
-        );
-    }
-}
-
-fn packed<const N: usize>(bytes: &[u8], offset: usize) -> [f64; N] {
-    std::array::from_fn(|lane| {
-        let start = offset + lane * 4;
-        f64::from(f32::from_le_bytes(
-            bytes[start..start + 4].try_into().unwrap(),
-        ))
-    })
-}
-
-fn upload_sample(
-    renderer: &Renderer,
-    quantized: bool,
-    skinned: bool,
-    sample: &Witness,
-) -> Result<GpuAsset> {
-    let asset = detached(quantized, skinned)?;
-    assert_eq!((asset.draws().len(), asset.instances.len()), (1, 1));
-    assert_eq!(asset.instances[0].skin.is_some(), skinned);
-    let source = &asset.draws()[0];
-    assert_eq!(source.vertices.len(), 3);
-    let source_uv = if quantized { [-3.0, 5.0] } else { [0.75, 0.25] };
-    assert_eq!(source.uv_streams.len(), 2);
-    assert_eq!(source.uv_streams[0].set, 0);
-    assert_eq!(source.uv_streams[0].values, [[0.0; 2]; 3]);
-    assert_eq!(source.uv_streams[1].set, 1);
-    assert_eq!(source.uv_streams[1].values, [source_uv; 3]);
-    for (vertex, position) in source.vertices.iter().zip(if quantized {
-        [[10.0, -6.0, 4.0], [34.0, -6.0, 4.0], [22.0, 18.0, 4.0]]
-    } else {
-        PHYSICAL
-    }) {
-        near(vertex.position, position, 0.0);
-        let magnitude = if quantized { f64::from(SN126) } else { 1.0 };
-        near(vertex.normal.unwrap(), [0.0, 0.0, magnitude], 0.0);
-        near(vertex.tangent.unwrap(), [magnitude, 0.0, 0.0, -1.0], 0.0);
-    }
-    assert_eq!(source.morphs.len(), if skinned { 3 } else { 0 });
-    for morph in &source.morphs {
-        let expected = match morph.semantic {
-            MorphDeltaSemantic::Position if quantized => [2.0, -2.0, 4.0],
-            MorphDeltaSemantic::Position => [0.125, -0.125, 0.25],
-            MorphDeltaSemantic::Normal => [0.0, if quantized { -SN63 } else { -0.5 }, 0.0],
-            MorphDeltaSemantic::Tangent => [0.0, if quantized { SN63 } else { 0.5 }, 0.0],
-        };
-        assert_eq!(morph.target, 0);
-        assert_eq!(morph.payload.explicit_values(), [expected; 3]);
-    }
-    let evaluation = evaluate(
-        &asset,
-        skinned.then_some(0),
-        SampleTime::Declared(sample.time),
-        EvaluationRequest {
-            frames: FramePolicy::FrozenWeight,
-            limits: EvaluationLimits::default(),
-            cancellation: None,
-        },
-    )?;
-    if skinned {
-        assert_eq!(evaluation.morph_weights[0], [sample.time * 0.5]);
-    }
-    let draw = &evaluation.draws[0];
-    let frames = evaluated_frames(&evaluation)?;
-    let plan = DevicePlan::prepare(
-        &asset,
-        &evaluation,
-        &frames,
-        DeviceLimits::default(),
-        Control::default(),
-    )?;
-    assert_eq!(plan.chunks().len(), 1);
-    let chunk = &plan.chunks()[0];
-    assert_eq!(chunk.vertex_sources, [0, 1, 2]);
-    assert_eq!(chunk.indices, [0, 1, 2]);
-    assert_eq!(
-        chunk.field_flags,
-        SOURCE_NORMAL | SOURCE_TANGENT | WORLD_TANGENT
-    );
-    assert_eq!(chunk.orientation, 1);
-    assert_eq!(chunk.vertices.len(), 3 * 64);
-    assert_eq!(chunk.uv_bytes.len(), 3 * 16);
-    assert_eq!(plan.materials()[0].active_uv_sets, [1]);
-    let slot = plan.materials()[0].slots[BASE].unwrap();
-    assert_eq!(
-        slot.coordinate(source_uv.map(|value| value as f32)),
-        [0.75, 0.25]
-    );
-    assert_eq!(
-        slot.affine,
-        if quantized {
-            [[0.125, 0.0, 1.125], [0.0, 0.125, -0.375]]
-        } else {
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
-        }
-    );
+fn render(quantized: bool, skinned: bool, sample: &Witness) -> Result<RenderedFrame> {
+    let mut scene = scene(quantized, skinned)?;
+    assert_eq!(scene.mesh_instances.len(), 1);
+    assert_eq!(scene.mesh_instances[0].skin.is_some(), skinned);
+    let clip = skinned.then_some(0);
+    let pose = evaluate(&scene, clip, sample.time)?;
+    let [draw] = pose.draws.as_slice() else {
+        panic!("expected one draw");
+    };
+    let primitive = &scene[scene[draw.instance].mesh].primitives[draw.primitive];
+    assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2][..]));
     for (vertex, base) in PHYSICAL.into_iter().enumerate() {
         let world = std::array::from_fn(|lane| base[lane] + sample.shift[lane]);
-        near(draw.world_positions[vertex], world, 1.0e-12);
-        if skinned {
-            near(
-                draw.positions[vertex],
-                [
-                    (world[0] - 0.25) * 0.5,
-                    world[1] + 0.125,
-                    (world[2] - 0.5) * 2.0,
-                ],
-                1.0e-12,
-            );
-        } else {
-            near(
-                draw.positions[vertex],
-                source.vertices[vertex].position,
-                0.0,
-            );
-        }
-        near(
-            draw.world_normals.as_ref().unwrap()[vertex],
-            sample.normal,
-            1.0e-12,
+        common::near(draw.positions[vertex], wgpu_space(world), 0.00001);
+        common::near(
+            draw.normals.as_ref().unwrap()[vertex],
+            wgpu_space(sample.normal),
+            0.00001,
         );
-        near(
-            draw.world_tangents.as_ref().unwrap()[vertex],
-            sample.tangent,
-            1.0e-12,
-        );
-        assert_eq!(draw.world_orientations.as_ref().unwrap()[vertex], 1);
-        near(packed(&chunk.vertices, vertex * 64), world, 0.0);
-        near(
-            packed(&chunk.vertices, vertex * 64 + 16),
-            sample.normal,
-            6.0e-8,
-        );
-        near(
-            packed(&chunk.vertices, vertex * 64 + 32),
-            sample.tangent,
-            6.0e-8,
-        );
-        near(packed(&chunk.uv_bytes, vertex * 16), [0.0; 2], 0.0);
-        near(packed(&chunk.uv_bytes, vertex * 16 + 8), source_uv, 0.0);
     }
-    let light = LightFrame {
-        position: [0.0; 3],
-        outgoing: [0.0, 0.0, -1.0],
-        kind: LightKindCategory::Directional,
-        tint: [1.0; 3],
-        intensity: 1.0,
-        range: None,
-        cos_inner: 1.0,
-        cos_outer: 1.0,
-        meters_per_unit: 1.0,
+    let axes = LocalAxes {
+        right: Axis::NegX,
+        up: Axis::PosY,
+        forward: Axis::PosZ,
     };
-    // All importer/Scene/IO owners have already gone; returning drops asset/evaluation/plan.
-    Ok(renderer.upload(
-        &plan,
-        common::camera(),
+    let camera = common::camera(&mut scene, [0.0, 0.0, -2.0], axes, 1.0);
+    let light = NodeId(scene.nodes.len().try_into()?);
+    scene.nodes.push(Node {
+        lights: vec![LightId(0)],
+        ..Default::default()
+    });
+    scene.roots.push(light);
+    scene.lights.push(Light {
+        local_axes: axes,
+        color: [1.0; 3],
+        intensity: 1.0,
+        ..Default::default()
+    });
+    let frame = common::renderer().render(
+        &scene,
+        clip,
+        sample.time,
         RenderSettings {
             width: 64,
             height: 64,
-            clear: [0.0; 4],
-            ..RenderSettings::default()
+            camera: CameraInput::Node(camera),
         },
-        &[light],
-        Control::default(),
-    )?)
+    )?;
+    Ok(frame)
+}
+
+fn wgpu_space([x, y, z]: [f32; 3]) -> [f32; 3] {
+    [-x, y, -z]
 }
 
 fn compare_frames(quantized: &RenderedFrame, float: &RenderedFrame, sample: &Witness) {
     for frame in [quantized, float] {
-        assert_eq!(
-            (frame.width, frame.height, frame.linear_rgba.len()),
-            (64, 64, 4096)
-        );
-        assert_eq!(frame.diagnostics.len(), 4096);
-        assert!(frame.diagnostics.iter().all(|&code| code == 0));
-        assert!(
-            frame
-                .linear_rgba
-                .iter()
-                .flatten()
-                .all(|value| value.is_finite())
-        );
-        assert!(
-            frame
-                .linear_rgba
-                .iter()
-                .filter(|pixel| pixel[3] > 0.99)
-                .count()
-                > 500
-        );
+        assert!(frame.draws[0].visible_pixels > 500);
+        assert_eq!(frame.draws[0].index_count, 3);
         for y in 29..33 {
             for x in 29..33 {
-                near(
-                    frame.pixel(x, y).unwrap().map(f64::from),
-                    sample.rgba.map(f64::from),
-                    0.001,
-                );
+                common::near(frame.pixel(x, y).unwrap(), sample.rgba, 0.001);
             }
         }
         assert_eq!(frame.pixel(2, 2).unwrap(), [0.0; 4]);
@@ -499,56 +327,31 @@ fn compare_frames(quantized: &RenderedFrame, float: &RenderedFrame, sample: &Wit
         } else {
             [0.0; 4]
         };
-        near(
-            frame.pixel(12, 50).unwrap().map(f64::from),
-            edge.map(f64::from),
-            0.001,
-        );
+        common::near(frame.pixel(12, 50).unwrap(), edge, 0.001);
     }
-    for (pixel, (left, right)) in quantized
-        .linear_rgba
-        .iter()
-        .zip(&float.linear_rgba)
-        .enumerate()
-    {
-        for lane in 0..4 {
-            assert!(
-                (left[lane] - right[lane]).abs() <= 0.0005,
-                "t={}: pixel {pixel}, lane {lane}: {} != {}",
-                sample.time,
-                left[lane],
-                right[lane]
-            );
-        }
+    assert_eq!(quantized.draw_ids, float.draw_ids);
+    for (&left, &right) in quantized.linear_rgba.iter().zip(&float.linear_rgba) {
+        common::near(left, right, 0.0005);
     }
 }
 
 #[test]
-#[ignore = "requires explicit named adapter; missing adapter fails"]
-fn quantized_static_textured_lighting_matches_physical_float_after_owner_drop() -> Result<()> {
-    let renderer = common::renderer();
-    let quantized = upload_sample(&renderer, true, false, &SAMPLES[0])?;
-    let float = upload_sample(&renderer, false, false, &SAMPLES[0])?;
+fn quantized_static_uv_and_lighting_match_physical_float() -> Result<()> {
+    let sample = &SAMPLES[0];
     compare_frames(
-        &renderer.render(&quantized, Control::default())?,
-        &renderer.render(&float, Control::default())?,
-        &SAMPLES[0],
+        &render(true, false, sample)?,
+        &render(false, false, sample)?,
+        sample,
     );
     Ok(())
 }
 
 #[test]
-#[ignore = "requires explicit named adapter; missing adapter fails"]
-fn quantized_bound_skin_and_pnt_morph_match_float_at_keys_and_midpoint_after_owner_drop()
--> Result<()> {
-    let renderer = common::renderer();
+fn quantized_skin_and_morph_match_float_at_keys_and_midpoint() -> Result<()> {
     let mut blue = Vec::new();
     for sample in &SAMPLES {
-        let quantized = upload_sample(&renderer, true, true, sample)?;
-        let float = upload_sample(&renderer, false, true, sample)?;
-        let quantized = renderer.render(&quantized, Control::default())?;
-        let float = renderer.render(&float, Control::default())?;
-        compare_frames(&quantized, &float, sample);
+        let quantized = render(true, true, sample)?;
+        compare_frames(&quantized, &render(false, true, sample)?, sample);
         blue.push(quantized.pixel(31, 31).unwrap()[2]);
     }
     assert!(blue.windows(2).all(|pair| pair[0] - pair[1] > 0.003));

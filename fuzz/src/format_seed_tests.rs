@@ -1,0 +1,181 @@
+use baozi::{
+    ImportError, ImportMode, ImportReport,
+    formats::{obj::ObjImporter, ply::PlyImporter, stl::StlImporter},
+    import::{ImportErrorKind, IoError},
+    scene::{AttributeDomain, ImageData, Primitive, TextureRole, TopologyKind},
+};
+
+use crate::support::{
+    PARSER_LIMITS, assert_loaded_assets, importer, only_primitive, read_obj, read_ply, read_stl,
+    read_with_sidecar,
+};
+
+const TRIANGLE: [[f32; 3]; 3] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+
+fn assert_triangle<'a>(report: &'a ImportReport, indices: Option<&[u32]>) -> &'a Primitive {
+    let primitive = only_primitive(&report.scene);
+    assert_eq!(primitive.topology, TopologyKind::Triangles);
+    assert_eq!(primitive.positions.as_f32().unwrap(), TRIANGLE);
+    assert_eq!(primitive.indices.as_deref(), indices);
+    primitive
+}
+
+fn assert_invalid(error: ImportError, detail: &str) {
+    assert!(
+        matches!(error.kind(), ImportErrorKind::InvalidData { message, .. } if message.contains(detail)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn obj_seeds_preserve_negative_indices_and_polygons() {
+    let triangle = read_obj(include_bytes!("../corpus/obj_import/triangle.obj")).unwrap();
+    let negative = read_obj(include_bytes!("../corpus/obj_import/negative_indices.obj")).unwrap();
+    assert_triangle(&triangle, Some(&[0, 1, 2]));
+    assert_eq!(triangle.scene, negative.scene);
+    assert!(triangle.diagnostics.is_empty() && negative.diagnostics.is_empty());
+
+    let quad = read_obj(include_bytes!("../corpus/obj_import/quad.obj")).unwrap();
+    assert_eq!(quad.format.id, "obj");
+    let primitive = only_primitive(&quad.scene);
+    assert_eq!(primitive.topology, TopologyKind::Polygons);
+    assert_eq!(primitive.polygon_face_sizes.as_deref(), Some(&[4][..]));
+    assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2, 3][..]));
+    assert_eq!(
+        primitive.positions.as_f32().unwrap(),
+        [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]]
+    );
+    assert_invalid(
+        read_obj(include_bytes!("../corpus/obj_import/malformed_face.obj")).unwrap_err(),
+        "too few vertices",
+    );
+}
+
+#[test]
+fn obj_material_seeds_keep_geometry_and_report_missing_dependencies() {
+    let missing_mtl = include_bytes!("../corpus/obj_import/mtllib_missing.obj");
+    let missing_texture = include_bytes!("../corpus/obj_import/mtllib_with_sidecar.bin");
+
+    let report = read_obj(missing_mtl).unwrap();
+    let primitive = assert_triangle(&report, Some(&[0, 1, 2]));
+    let material = report.scene.material(primitive.material.unwrap()).unwrap();
+    assert_eq!(material.name.as_deref(), Some("default"));
+    assert!(material.bindings.is_empty());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|warning| warning.code == "obj.mtl_unavailable")
+    );
+    assert_loaded_assets(&report, &["fuzz.obj"]);
+
+    let report = read_obj(missing_texture).unwrap();
+    let primitive = assert_triangle(&report, Some(&[0, 1, 2]));
+    let material = report.scene.material(primitive.material.unwrap()).unwrap();
+    assert_eq!(material.name.as_deref(), Some("red"));
+    assert_eq!(material.legacy.unwrap().diffuse, [1., 0., 0.]);
+    let [binding] = material.bindings.as_slice() else {
+        panic!("expected one material texture binding");
+    };
+    assert_eq!(binding.role, TextureRole::Diffuse);
+    let image = &report.scene[report.scene[binding.texture].image];
+    assert!(matches!(&image.data, ImageData::External { uri, .. } if uri == "textures/red.png"));
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|warning| warning.code == "obj.mtl_missing_image")
+    );
+    assert_loaded_assets(&report, &["fuzz.obj", "fuzz.mtl"]);
+
+    let strict = importer(ObjImporter, PARSER_LIMITS).with_mode(ImportMode::Strict);
+    for (seed, missing) in [
+        (missing_mtl.as_slice(), "missing.mtl"),
+        (missing_texture.as_slice(), "textures/red.png"),
+    ] {
+        let error = read_with_sidecar(&strict, "fuzz.obj", "fuzz.mtl", seed).unwrap_err();
+        assert!(
+            matches!(error.kind(), ImportErrorKind::Asset { path, source: IoError::Io(error) }
+            if path.as_str() == missing && error.kind() == std::io::ErrorKind::NotFound),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn ascii_and_binary_ply_triangle_seeds_agree_on_geometry() {
+    let ascii = read_ply(include_bytes!("../corpus/ply_import/ascii_triangle.ply")).unwrap();
+    let binary = read_ply(include_bytes!(
+        "../corpus/ply_import/binary_little_triangle.ply"
+    ))
+    .unwrap();
+    assert_eq!(binary.format.id, "ply");
+    assert_triangle(&ascii, Some(&[0, 1, 2]));
+    assert_eq!(ascii.scene, binary.scene);
+    assert!(ascii.diagnostics.is_empty() && binary.diagnostics.is_empty());
+}
+
+#[test]
+fn ply_accepts_bounded_text_records_and_rejects_unbounded_binary_records() {
+    let seed = include_bytes!("../corpus/ply_import/ascii_zero_width_records.ply");
+    let report = read_ply(seed).unwrap();
+    let primitive = only_primitive(&report.scene);
+    assert_eq!(primitive.topology, TopologyKind::Points);
+    assert_eq!(primitive.positions.as_f32().unwrap(), [[1., 2., 3.]]);
+    let [warning] = report.diagnostics.as_slice() else {
+        panic!("expected ignored PLY element warning");
+    };
+    assert_eq!(warning.code, "ply.element_ignored");
+    let strict = importer(PlyImporter, PARSER_LIMITS).with_mode(ImportMode::Strict);
+    assert_invalid(
+        strict.read_bytes("fuzz.ply", seed).unwrap_err(),
+        "skipping unsupported PLY element",
+    );
+
+    let binary = include_bytes!("../corpus/ply_import/binary_zero_width_records.ply");
+    assert_invalid(read_ply(binary).unwrap_err(), "missing PLY vertex element");
+    let mut with_vertex = binary.strip_suffix(b"end_header\n").unwrap().to_vec();
+    with_vertex.extend_from_slice(
+        b"element vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n",
+    );
+    with_vertex.extend([0; 12]);
+    assert_invalid(
+        read_ply(&with_vertex).unwrap_err(),
+        "positive-count binary PLY element has no properties",
+    );
+
+    let malformed = include_bytes!("../corpus/ply_import/malformed_header.ply");
+    assert_invalid(
+        read_ply(malformed).unwrap_err(),
+        "invalid PLY element count",
+    );
+}
+
+#[test]
+fn stl_keeps_authored_facet_normals_and_requires_actual_facets() {
+    let seed = include_bytes!("../corpus/stl_import/ascii_triangle.stl");
+    let report = read_stl(seed).unwrap();
+    assert_eq!(report.format.id, "stl");
+    let primitive = assert_triangle(&report, None);
+    let normals = primitive.normals.as_ref().unwrap();
+    assert_eq!(normals.domain, AttributeDomain::Face);
+    assert_eq!(normals.values, [[0., 0., 1.]]);
+    assert!(report.diagnostics.is_empty());
+
+    let unterminated = seed.strip_suffix(b"endsolid seed\n").unwrap();
+    let report = read_stl(unterminated).unwrap();
+    assert_triangle(&report, None);
+    let [warning] = report.diagnostics.as_slice() else {
+        panic!("expected missing endsolid warning");
+    };
+    assert_eq!(warning.code, "stl-missing-endsolid");
+    let strict = importer(StlImporter, PARSER_LIMITS).with_mode(ImportMode::Strict);
+    assert_invalid(
+        strict.read_bytes("fuzz.stl", unterminated).unwrap_err(),
+        "missing endsolid",
+    );
+    assert_invalid(
+        read_stl(include_bytes!("../corpus/stl_import/malformed_short.stl")).unwrap_err(),
+        "contains no facets",
+    );
+}

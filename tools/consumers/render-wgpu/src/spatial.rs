@@ -1,301 +1,275 @@
-//! Camera and punctual-light placement from the evaluator's single world table.
+use std::f32::consts::FRAC_PI_2;
 
-use crate::deformation::{determinant, dot};
-use crate::material::uniform_scalar;
-use crate::{Error, Result, cap, f32_at, vec_with_capacity};
-use baozi::{CameraProjection, LightKindCategory};
-use baozi_asset_consumer::{ApplicationAsset, EvaluatedAsset, EvaluationMatrix};
+use baozi::Scene;
+use baozi::scene::{Axis, CameraProjection, LightKind, NodeId};
+use baozi_asset_consumer::EvaluatedScene;
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
 
-pub const IDENTITY: EvaluationMatrix = [
-    [1.0, 0.0, 0.0, 0.0],
-    [0.0, 1.0, 0.0, 0.0],
-    [0.0, 0.0, 1.0, 0.0],
-    [0.0, 0.0, 0.0, 1.0],
-];
+use crate::{Error, Result};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy, Default)]
 pub enum CameraInput {
-    /// Node placement, not the possibly shared definition's index.
-    Node(usize),
-    Explicit {
-        projection: CameraProjection,
-        world: EvaluationMatrix,
-    },
+    #[default]
+    Fit,
+    Node(NodeId),
+    /// Right-handed perspective camera looking along -Z with +Y up.
+    Eye([f32; 3]),
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct CameraFrame {
-    pub view_projection: EvaluationMatrix,
-    pub position: [f64; 3],
-    pub reflected: bool,
+pub(crate) struct CameraFrame {
+    pub view_projection: Mat4,
+    pub eye: Vec3,
+    pub forward: Vec3,
     pub orthographic: bool,
-    /// Direction from every surface toward an orthographic viewer, with no position dependence.
-    pub view_direction: [f64; 3],
+    pub reflected: bool,
 }
 
-pub fn multiply(a: EvaluationMatrix, b: EvaluationMatrix) -> EvaluationMatrix {
-    std::array::from_fn(|c| std::array::from_fn(|r| (0..4).map(|k| a[k][r] * b[c][k]).sum()))
-}
-pub fn project(m: EvaluationMatrix, p: [f64; 4]) -> [f64; 4] {
-    std::array::from_fn(|r| (0..4).map(|c| m[c][r] * p[c]).sum())
-}
-
-fn rigid(
-    world: EvaluationMatrix,
-    basis: baozi::Mat4,
-    node: Option<usize>,
-    entity: &'static str,
-) -> Result<EvaluationMatrix> {
-    let frame = multiply(world, basis.cols.map(|c| c.map(f64::from)));
-    let fail = || Error::NonRigidSpatialPose { node, entity };
-    if frame.iter().flatten().any(|v| !v.is_finite())
-        || frame[0][3] != 0.0
-        || frame[1][3] != 0.0
-        || frame[2][3] != 0.0
-        || frame[3][3] != 1.0
-    {
-        return Err(fail());
-    }
-    for i in 0..3 {
-        for j in 0..3 {
-            let a = [frame[i][0], frame[i][1], frame[i][2]];
-            let b = [frame[j][0], frame[j][1], frame[j][2]];
-            if (dot(a, b) - if i == j { 1.0 } else { 0.0 }).abs() > 1e-6 {
-                return Err(fail());
+impl CameraFrame {
+    pub fn new(
+        scene: &Scene,
+        evaluated: &EvaluatedScene,
+        input: CameraInput,
+        aspect: f32,
+    ) -> Result<Self> {
+        let frame = match input {
+            CameraInput::Fit => Self::fit(scene, evaluated, aspect)?,
+            CameraInput::Eye(eye) => {
+                let eye = Vec3::from_array(eye);
+                Self {
+                    view_projection: Mat4::perspective_infinite_rh(FRAC_PI_2, aspect, 0.01)
+                        * Mat4::from_translation(-eye),
+                    eye,
+                    forward: Vec3::NEG_Z,
+                    orthographic: false,
+                    reflected: false,
+                }
             }
-        }
-    }
-    if (determinant(frame).abs() - 1.0).abs() > 1e-6 {
-        return Err(fail());
-    }
-    Ok(frame)
-}
-
-pub fn camera(
-    asset: &ApplicationAsset,
-    evaluation: &EvaluatedAsset,
-    input: CameraInput,
-    width: u32,
-    height: u32,
-) -> Result<CameraFrame> {
-    if width == 0 || height == 0 {
-        return Err(Error::InvalidLimit("empty viewport"));
-    }
-    let (projection, world, node) = match input {
-        CameraInput::Node(node) => {
-            let definition = asset
-                .nodes
-                .get(node)
-                .and_then(|n| n.camera)
-                .and_then(|i| asset.cameras.get(i))
-                .ok_or(Error::InvalidAsset("camera placement node"))?;
-            (
-                definition.projection,
-                *evaluation
-                    .world_transforms
-                    .get(node)
-                    .ok_or(Error::InvalidAsset("camera world transform"))?,
-                Some(node),
-            )
-        }
-        CameraInput::Explicit { projection, world } => (projection, world, None),
-    };
-    let placement = rigid(world, projection.axes().basis_matrix(), node, "camera")?;
-    let mut view = IDENTITY;
-    for c in 0..3 {
-        for r in 0..3 {
-            view[c][r] = placement[r][c];
-        }
-    }
-    let position = [placement[3][0], placement[3][1], placement[3][2]];
-    let translation: [f64; 3] =
-        std::array::from_fn(|r| -(0..3).map(|c| view[c][r] * position[c]).sum::<f64>());
-    view[3][..3].copy_from_slice(&translation);
-    let mut p = [[0.0; 4]; 4];
-    match projection {
-        CameraProjection::Perspective(v) => {
-            let near = v.near();
-            let f = 1.0 / (v.vertical_fov_radians() * 0.5).tan();
-            let aspect = v
-                .aspect_ratio()
-                .unwrap_or(f64::from(width) / f64::from(height));
-            p[0][0] = f / aspect;
-            if p[0][0] == 0.0 {
-                return Err(Error::InvalidAsset(
-                    "perspective horizontal scale underflow",
-                ));
-            }
-            p[1][1] = f;
-            p[2][3] = -1.0;
-            if let Some(far) = v.far() {
-                let depth_scale = far / (near - far);
-                p[2][2] = depth_scale;
-                p[3][2] = near * depth_scale;
-            } else {
-                p[2][2] = -1.0;
-                p[3][2] = -near;
-            }
-        }
-        CameraProjection::Orthographic(v) => {
-            let near = v.near();
-            let depth_span = near - v.far();
-            p[0][0] = 1.0 / v.horizontal_magnification();
-            p[1][1] = 1.0 / v.vertical_magnification();
-            p[2][2] = 1.0 / depth_span;
-            p[3][2] = near / depth_span;
-            if near > 0.0 && p[3][2] == 0.0 {
-                return Err(Error::InvalidAsset("orthographic depth offset underflow"));
-            }
-            p[3][3] = 1.0;
-        }
-    }
-    let view_projection = multiply(p, view);
-    if view_projection.iter().flatten().any(|v| !v.is_finite()) {
-        return Err(Error::InvalidAsset("nonfinite camera projection"));
-    }
-    Ok(CameraFrame {
-        view_projection,
-        position,
-        reflected: determinant(placement) < 0.0,
-        orthographic: matches!(projection, CameraProjection::Orthographic(_)),
-        view_direction: [placement[2][0], placement[2][1], placement[2][2]],
-    })
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct LightFrame {
-    pub position: [f64; 3],
-    /// World direction from the emitter toward surfaces; local reference -Z.
-    pub outgoing: [f64; 3],
-    pub kind: LightKindCategory,
-    pub tint: [f64; 3],
-    pub intensity: f64,
-    pub range: Option<f64>,
-    pub cos_inner: f64,
-    pub cos_outer: f64,
-    pub meters_per_unit: f64,
-}
-
-impl LightFrame {
-    pub fn bytes(self) -> Result<[u8; 64]> {
-        if self.tint.iter().any(|v| !v.is_finite() || *v < 0.0)
-            || !self.intensity.is_finite()
-            || self.intensity < 0.0
-            || self.outgoing.iter().any(|v| !v.is_finite())
-            || (dot(self.outgoing, self.outgoing) - 1.0).abs() > 1e-6
-            || self.range.is_some_and(|v| !v.is_finite() || v <= 0.0)
-            || !self.meters_per_unit.is_finite()
-            || self.meters_per_unit <= 0.0
-            || !(-1.0..=1.0).contains(&self.cos_inner)
-            || !(-1.0..=1.0).contains(&self.cos_outer)
-            || self.cos_inner < self.cos_outer
-        {
-            return Err(Error::InvalidAsset("invalid explicit punctual light"));
-        }
-        let mut out = [0; 64];
-        let kind = match self.kind {
-            LightKindCategory::Directional => 0.0,
-            LightKindCategory::Point => 1.0,
-            LightKindCategory::Spot => 2.0,
+            CameraInput::Node(node) => Self::authored(scene, evaluated, node, aspect)?,
         };
-        for (i, v) in [
-            self.position[0],
-            self.position[1],
-            self.position[2],
-            self.range.unwrap_or(0.0),
-            self.outgoing[0],
-            self.outgoing[1],
-            self.outgoing[2],
-            kind,
-            self.tint[0],
-            self.tint[1],
-            self.tint[2],
-            self.intensity,
-            self.cos_inner,
-            self.cos_outer,
-            f64::from(u32::from(self.range.is_some())),
-            self.meters_per_unit,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            f32_at(&mut out, i * 4, uniform_scalar(v, i)?);
+        if !frame.view_projection.is_finite() {
+            return Err(Error::Scene("camera projection is not finite".into()));
         }
-        Ok(out)
+        Ok(frame)
+    }
+
+    fn fit(scene: &Scene, evaluated: &EvaluatedScene, aspect: f32) -> Result<Self> {
+        let up = axis(scene.space.up_axis.unwrap_or(Axis::PosY));
+        let front = axis(scene.space.front_axis.unwrap_or(Axis::PosZ));
+        let right = up.cross(front);
+        let forward = -(front + 0.42 * right + 0.28 * up).normalize();
+        let rotation = Mat4::look_to_rh(Vec3::ZERO, forward, up);
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for &position in evaluated.draws.iter().flat_map(|draw| &draw.positions) {
+            let p = rotation.transform_point3(Vec3::from_array(position));
+            min = min.min(p);
+            max = max.max(p);
+        }
+        if !min.is_finite() || !max.is_finite() {
+            return Err(Error::Scene(
+                "cannot frame empty or non-finite geometry".into(),
+            ));
+        }
+        let half = (max - min) * 0.5;
+        let center = min + half;
+        let half_height = 1.12 * (half.y.max(half.x / aspect)).max(1e-6);
+        let half_width = half_height * aspect;
+        let padding = half_height.max(half.z);
+        let eye =
+            rotation
+                .transpose()
+                .transform_point3(Vec3::new(center.x, center.y, max.z + padding));
+        let view = Mat4::look_to_rh(eye, forward, up);
+        let projection = Mat4::orthographic_rh(
+            -half_width,
+            half_width,
+            -half_height,
+            half_height,
+            padding * 0.5,
+            2.0 * (half.z + padding),
+        );
+        Ok(Self {
+            view_projection: projection * view,
+            eye,
+            forward,
+            orthographic: true,
+            reflected: false,
+        })
+    }
+
+    fn authored(
+        scene: &Scene,
+        evaluated: &EvaluatedScene,
+        id: NodeId,
+        aspect: f32,
+    ) -> Result<Self> {
+        let Some(camera) = scene
+            .node(id)
+            .and_then(|node| node.cameras.first())
+            .and_then(|&camera| scene.camera(camera))
+        else {
+            return Err(Error::Scene(format!("node {} has no camera", id.index())));
+        };
+        let world = world(evaluated, id.index())?;
+        let eye = world.w_axis.truncate();
+        let forward = direction(world, camera.local_axes.forward)?;
+        let authored_right = direction(world, camera.local_axes.right)?;
+        let up = direction(world, camera.local_axes.up)?;
+        let view_right = forward.cross(up).try_normalize().ok_or_else(|| {
+            Error::Scene(format!("node {} has a collapsed camera frame", id.index()))
+        })?;
+        let reflected = view_right.dot(authored_right) < 0.0;
+        let (projection, orthographic) = match camera.projection {
+            CameraProjection::Perspective {
+                yfov,
+                aspect_ratio,
+                znear,
+                zfar,
+            } => {
+                let aspect = aspect_ratio.unwrap_or(aspect);
+                let projection = match zfar {
+                    Some(zfar) => Mat4::perspective_rh(yfov, aspect, znear, zfar),
+                    None => Mat4::perspective_infinite_rh(yfov, aspect, znear),
+                };
+                (projection, false)
+            }
+            CameraProjection::Orthographic {
+                xmag,
+                ymag,
+                znear,
+                zfar,
+            } => (
+                Mat4::orthographic_rh(-xmag, xmag, -ymag, ymag, znear, zfar),
+                true,
+            ),
+        };
+        let flip_x = if reflected { -1.0 } else { 1.0 };
+        Ok(Self {
+            view_projection: projection
+                * Mat4::from_scale(Vec3::new(flip_x, 1.0, 1.0))
+                * Mat4::look_to_rh(eye, forward, up),
+            eye,
+            forward,
+            orthographic,
+            reflected,
+        })
     }
 }
 
-pub fn lights(
-    asset: &ApplicationAsset,
-    evaluation: &EvaluatedAsset,
-    max_lights: u32,
-) -> Result<Vec<LightFrame>> {
-    let mut out = vec_with_capacity(
-        asset
-            .nodes
-            .iter()
-            .filter(|n| n.light.is_some())
-            .count()
-            .min(max_lights as usize),
-    )?;
-    for (node, n) in asset.nodes.iter().enumerate() {
-        let Some(index) = n.light else {
-            continue;
-        };
-        cap(
-            "active light placements",
-            out.len() as u64 + 1,
-            u64::from(max_lights),
-        )?;
-        let light = asset
-            .lights
-            .get(index)
-            .ok_or(Error::InvalidAsset("light index"))?
-            .definition;
-        let world = *evaluation
-            .world_transforms
-            .get(node)
-            .ok_or(Error::InvalidAsset("light world matrix"))?;
-        let placement = rigid(world, light.axes().basis_matrix(), Some(node), "light")?;
-        let kind = light.kind();
-        let tint = light.tint();
-        let meters = if kind.category() == LightKindCategory::Directional {
-            1.0
+const MAX_LIGHTS: usize = 8;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct FrameUniform {
+    view_projection: [[f32; 4]; 4],
+    camera: [f32; 4],
+    ambient: [f32; 4],
+    light_count: [u32; 4],
+    lights: [PunctualLight; MAX_LIGHTS],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PunctualLight {
+    position_range: [f32; 4],
+    outgoing_kind: [f32; 4],
+    irradiance: [f32; 4],
+    cone_units: [f32; 4],
+}
+
+impl FrameUniform {
+    pub fn new(scene: &Scene, evaluated: &EvaluatedScene, camera: &CameraFrame) -> Result<Self> {
+        let (eye, orthographic) = if camera.orthographic {
+            (-camera.forward, 1.0)
         } else {
-            asset
-                .space
-                .unit_scale_to_meters
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .ok_or(Error::UnknownSceneUnitScale)?
+            (camera.eye, 0.0)
         };
-        out.push(LightFrame {
-            position: [placement[3][0], placement[3][1], placement[3][2]],
-            outgoing: [-placement[2][0], -placement[2][1], -placement[2][2]],
-            kind: kind.category(),
-            tint: [f64::from(tint.x), f64::from(tint.y), f64::from(tint.z)],
-            intensity: f64::from(light.intensity()),
-            range: kind.range().map(f64::from),
-            cos_inner: kind
-                .inner_cone_radians()
-                .map_or(1.0, |v| f64::from(v).cos()),
-            cos_outer: kind
-                .outer_cone_radians()
-                .map_or(1.0, |v| f64::from(v).cos()),
-            meters_per_unit: meters,
-        });
+        let mut frame = Self {
+            view_projection: camera.view_projection.to_cols_array_2d(),
+            camera: eye.extend(orthographic).to_array(),
+            ..Self::zeroed()
+        };
+        let mut ambient = Vec3::ZERO;
+        let mut count = 0;
+        let mut authored = false;
+        for (index, node) in scene.nodes.iter().enumerate() {
+            for &id in &node.lights {
+                let light = &scene[id];
+                let irradiance = Vec3::from_array(light.color) * light.intensity;
+                let (kind, range, cone) = match light.kind {
+                    LightKind::Directional => (0.0, None, [0.0; 2]),
+                    LightKind::Point { range } => (1.0, range, [0.0; 2]),
+                    LightKind::Spot {
+                        range,
+                        inner_cone_angle,
+                        outer_cone_angle,
+                    } => (2.0, range, [inner_cone_angle.cos(), outer_cone_angle.cos()]),
+                    LightKind::Ambient => {
+                        ambient += irradiance;
+                        authored = true;
+                        continue;
+                    }
+                    LightKind::Area { .. } => continue,
+                };
+                if count == MAX_LIGHTS {
+                    return Err(Error::Scene(format!(
+                        "renderer supports up to {MAX_LIGHTS} punctual lights"
+                    )));
+                }
+                let world = world(evaluated, index)?;
+                let outgoing = if kind == 1.0 {
+                    Vec3::ZERO
+                } else {
+                    direction(world, light.local_axes.forward)?
+                };
+                let units = scene.space.unit_scale_to_meters.unwrap_or(1.0) as f32;
+                frame.lights[count] = PunctualLight {
+                    position_range: world
+                        .w_axis
+                        .truncate()
+                        .extend(range.unwrap_or(0.0))
+                        .to_array(),
+                    outgoing_kind: outgoing.extend(kind).to_array(),
+                    irradiance: irradiance.extend(0.0).to_array(),
+                    cone_units: [cone[0], cone[1], units, 0.0],
+                };
+                count += 1;
+                authored = true;
+            }
+        }
+        if !authored {
+            let up = axis(scene.space.up_axis.unwrap_or(Axis::PosY));
+            let key = (camera.forward - 0.45 * up).normalize();
+            frame.lights[0] = PunctualLight {
+                outgoing_kind: key.extend(0.0).to_array(),
+                irradiance: [2.0, 2.0, 2.0, 0.0],
+                ..PunctualLight::zeroed()
+            };
+            ambient = Vec3::splat(0.22);
+            count = 1;
+        }
+        frame.ambient = ambient.extend(0.0).to_array();
+        frame.light_count[0] = count as u32;
+        Ok(frame)
     }
-    Ok(out)
 }
 
-pub fn range_attenuation(distance: f64, range: Option<f64>) -> f64 {
-    range.map_or(1.0, |range| {
-        (1.0 - (distance / range).powi(4)).clamp(0.0, 1.0).powi(2)
-    })
+pub(crate) fn world(evaluated: &EvaluatedScene, index: usize) -> Result<Mat4> {
+    evaluated
+        .worlds
+        .get(index)
+        .map(|matrix| Mat4::from_cols_array_2d(&matrix.to_cols_array_2d()))
+        .ok_or_else(|| Error::Scene(format!("missing evaluated transform for node {index}")))
 }
-pub fn spot_attenuation(cosine: f64, inner: f64, outer: f64) -> f64 {
-    if inner == outer {
-        if cosine >= outer { 1.0 } else { 0.0 }
-    } else {
-        ((cosine - outer) / (inner - outer)).clamp(0.0, 1.0).powi(2)
-    }
+
+fn axis(axis: Axis) -> Vec3 {
+    Vec3::from_array(axis.as_vec3().to_array())
+}
+
+fn direction(world: Mat4, local: Axis) -> Result<Vec3> {
+    world
+        .transform_vector3(axis(local))
+        .try_normalize()
+        .ok_or_else(|| Error::Scene("camera or light axis is not normalizable".into()))
 }

@@ -1,18 +1,17 @@
 #![forbid(unsafe_code)]
 
-//! Shared workflow for the edit-lifecycle fuzz entry and deterministic seed regressions.
+//! Public API drivers shared by the fuzz targets and their corpus regressions.
 
 pub mod edit_lifecycle;
 
-#[allow(
-    dead_code,
-    reason = "the shared support also serves parser-only targets"
-)]
 #[path = "../fuzz_targets/support.rs"]
-mod support;
+pub mod support;
 
 #[cfg(test)]
 mod edit_lifecycle_tests;
+
+#[cfg(test)]
+mod format_seed_tests;
 
 #[cfg(test)]
 mod gltf_seed_tests;
