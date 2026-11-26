@@ -35,6 +35,47 @@ fn math_uses_column_major_transforms_and_preserves_array_components() {
 }
 
 #[test]
+fn inverse_rejects_linearly_dependent_rows() {
+    for columns in [
+        [
+            [-2.0, -1.0, -5.0, 0.0],
+            [-2.0, -2.0, -8.0, 0.0],
+            [-2.0, 2.0, 4.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        [
+            [96_156.0, 389_799.0, -219_848.0, 1_705_249.0],
+            [268_579.0, 51_227.0, -175_814.0, 773_888.0],
+            [-376_708.0, 109_354.0, 216_765.0, -482_176.0],
+            [-457_603.0, -305_908.0, -332_665.0, -709_997.0],
+        ],
+    ] {
+        let inverse = Mat4::from_cols_array_2d(columns).inverse();
+        assert!(inverse.is_none(), "computed inverse: {inverse:?}");
+    }
+}
+
+#[test]
+fn inverse_accepts_widely_scaled_axes_and_large_affine_translation() {
+    let small = 2.0_f32.powi(-90);
+    let large = 2.0_f32.powi(90);
+    let translation = 2.0_f32.powi(110);
+    let matrix = Mat4::from_cols_array_2d([
+        [large, large, 0.0, 0.0],
+        [small, -small, 0.0, 0.0],
+        [0.0, 0.0, 2.0, 0.0],
+        [translation, translation, 0.0, 1.0],
+    ]);
+    let expected = Mat4::from_cols_array_2d([
+        [0.5 / large, 0.5 / small, 0.0, 0.0],
+        [0.5 / large, -0.5 / small, 0.0, 0.0],
+        [0.0, 0.0, 0.5, 0.0],
+        [-translation / large, 0.0, 0.0, 1.0],
+    ]);
+    assert_eq!(matrix.inverse(), Some(expected));
+}
+
+#[test]
 fn world_transforms_and_base_bounds_include_instanced_deformed_meshes() {
     let mut scene = Scene::default();
     for index in 0..1024u32 {
@@ -101,6 +142,40 @@ fn world_transforms_and_base_bounds_include_instanced_deformed_meshes() {
     let bounds = scene.compute_bounds().unwrap();
     assert_eq!(bounds.min, [1024.0, 0.0, 0.0].into());
     assert_eq!(bounds.max, [1026.0, 1.0, 0.0].into());
+}
+
+#[test]
+fn bounds_reject_transformed_f64_overflow_in_validated_scene() {
+    let scene = Scene {
+        roots: vec![NodeId(0)],
+        nodes: vec![Node {
+            transform: AuthoredTransform::Trs {
+                translation: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+                scale: [2.0, 1.0, 1.0].into(),
+            },
+            mesh_instances: vec![MeshInstanceId(0)],
+            ..Default::default()
+        }],
+        mesh_instances: vec![MeshInstance {
+            node: NodeId(0),
+            mesh: MeshId(0),
+            skin: None,
+            morph_weights: None,
+            metadata: MetadataMap::new(),
+        }],
+        meshes: vec![LogicalMesh {
+            primitives: vec![Primitive::new(
+                TopologyKind::Points,
+                Positions::F64(vec![[1.0, 2.0, 3.0], [f64::MAX, 0.0, 0.0]]),
+            )],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+    .into_validated()
+    .unwrap();
+    assert_eq!(scene.compute_bounds(), None);
 }
 
 #[test]

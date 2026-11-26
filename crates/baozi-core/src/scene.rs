@@ -86,13 +86,13 @@ impl Scene {
 
     /// Computes the bounds of authored positions in their base-pose placements.
     /// A scene without instances uses mesh-local positions. Skinning and morph evaluation are
-    /// independent of this query. Returns `None` for empty geometry or bounds outside the
-    /// finite `f32` range.
+    /// independent of this query. Returns `None` for empty geometry, any non-finite transformed
+    /// position, or bounds outside the finite `f32` range.
     pub fn compute_bounds(&self) -> Option<Aabb> {
         let mut extrema = None;
         if self.mesh_instances.is_empty() {
             for primitive in self.meshes.iter().flat_map(|mesh| &mesh.primitives) {
-                extend_bounds(&mut extrema, primitive, Mat4::IDENTITY);
+                extend_bounds(&mut extrema, primitive, Mat4::IDENTITY)?;
             }
         } else {
             let worlds = self.compute_world_transforms();
@@ -101,7 +101,7 @@ impl Scene {
                     (self.mesh(instance.mesh), worlds.get(instance.node.index()))
                 {
                     for primitive in &mesh.primitives {
-                        extend_bounds(&mut extrema, primitive, world);
+                        extend_bounds(&mut extrema, primitive, world)?;
                     }
                 }
             }
@@ -115,11 +115,15 @@ impl Scene {
     }
 }
 
-fn extend_bounds(extrema: &mut Option<([f64; 3], [f64; 3])>, primitive: &Primitive, world: Mat4) {
+fn extend_bounds(
+    extrema: &mut Option<([f64; 3], [f64; 3])>,
+    primitive: &Primitive,
+    world: Mat4,
+) -> Option<()> {
     for vertex in 0..primitive.positions.len() {
         let point = world.transform_point3_f64(primitive.positions.get_f64(vertex));
         if !point.iter().all(|value| value.is_finite()) {
-            continue;
+            return None;
         }
         let (min, max) = extrema.get_or_insert((point, point));
         for lane in 0..3 {
@@ -127,6 +131,7 @@ fn extend_bounds(extrema: &mut Option<([f64; 3], [f64; 3])>, primitive: &Primiti
             max[lane] = max[lane].max(point[lane]);
         }
     }
+    Some(())
 }
 
 /// Read-only proof that the contained scene passed structural validation.

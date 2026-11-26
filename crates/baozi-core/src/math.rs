@@ -341,13 +341,35 @@ impl Mat4 {
         }))
     }
 
-    /// Inverts the matrix, returning `None` for a singular matrix or a non-finite input or result.
+    /// Inverts the matrix, returning `None` for numerical singularity or a non-finite input or
+    /// result. Pivot magnitudes are tested against column-scaled row norms, excluding translation
+    /// from the norms of affine matrices.
     pub fn inverse(self) -> Option<Self> {
+        const MIN_RELATIVE_PIVOT: f64 = 1e-12;
         if !self.is_finite() {
             return None;
         }
 
-        // Gauss-Jordan elimination with partial pivoting on [M | I].
+        let mut norm_columns = self.columns;
+        if self.is_affine() {
+            norm_columns[3] = Self::IDENTITY.columns[3];
+        }
+        let column_norms = norm_columns
+            .map(|column| f64::from(column.into_iter().map(f32::abs).fold(0.0, f32::max)));
+        if column_norms.contains(&0.0) {
+            return None;
+        }
+        let mut row_norms: [f64; 4] = std::array::from_fn(|row| {
+            norm_columns
+                .iter()
+                .zip(column_norms)
+                .map(|(column, norm)| f64::from(column[row]).abs() / norm)
+                .fold(0.0, f64::max)
+        });
+        if row_norms.contains(&0.0) {
+            return None;
+        }
+
         let mut rows: [[f64; 8]; 4] = std::array::from_fn(|row| {
             let mut values = [0.0; 8];
             for (value, column) in values.iter_mut().zip(self.columns) {
@@ -357,14 +379,20 @@ impl Mat4 {
             values
         });
         for column in 0..4 {
-            let pivot = (column..4)
-                .max_by(|&a, &b| rows[a][column].abs().total_cmp(&rows[b][column].abs()))?;
-            rows.swap(column, pivot);
-            let pivot_row = rows[column];
-            let divisor = pivot_row[column];
-            if divisor == 0.0 || !divisor.is_finite() {
+            let (pivot, magnitude) = (column..4)
+                .map(|row| {
+                    let magnitude =
+                        rows[row][column].abs() / (row_norms[row] * column_norms[column]);
+                    (row, magnitude)
+                })
+                .max_by(|(_, left), (_, right)| left.total_cmp(right))?;
+            if !magnitude.is_finite() || magnitude <= MIN_RELATIVE_PIVOT {
                 return None;
             }
+            rows.swap(column, pivot);
+            row_norms.swap(column, pivot);
+            let pivot_row = rows[column];
+            let divisor = pivot_row[column];
             rows[column] = pivot_row.map(|value| value / divisor);
             for (index, row) in rows.iter_mut().enumerate() {
                 let coefficient = row[column];
