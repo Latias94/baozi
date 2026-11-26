@@ -1,15 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/baozi-core"]
+members = ["crates/baozi-core", "crates/baozi-import"]
 exclude = [
-    "candidates/baozi-native-io",
     "crates/baozi",
     "crates/baozi-format-gltf",
     "crates/baozi-format-obj",
     "crates/baozi-format-ply",
     "crates/baozi-format-stl",
-    "crates/baozi-import",
-    "crates/baozi-io",
     "crates/baozi-postprocess",
     "fuzz",
     "tools/consumers/assets",
@@ -26,11 +23,15 @@ repository = "https://github.com/Latias94/baozi"
 authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
 
 [workspace.dependencies]
+baozi-core = { path = "crates/baozi-core", version = "0.1.0" }
 thiserror = "2"
 bytemuck = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 mint = "0.5"
+memchr = "2"
+encoding_rs = "0.8"
+tracing = "0.1"
 glam = "0.30"
 
 [profile.release]

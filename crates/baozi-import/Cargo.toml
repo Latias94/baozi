@@ -7,15 +7,18 @@ license.workspace = true
 repository.workspace = true
 documentation = "https://docs.rs/baozi-import"
 authors.workspace = true
-description = "Experimental importer registration, detection, sessions, and scene authoring for Baozi"
+description = "Format plugins, asset IO, and import orchestration for Baozi"
 readme = "README.md"
 
 [features]
-default = []
+default = ["fs"]
+fs = []
+encoding_rs = ["dep:encoding_rs"]
 tracing = ["dep:tracing"]
 
 [dependencies]
 baozi-core.workspace = true
-baozi-io.workspace = true
-baozi-operation.workspace = true
+thiserror.workspace = true
+memchr.workspace = true
+encoding_rs = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }

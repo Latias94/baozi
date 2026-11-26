@@ -1,250 +1,115 @@
-use crate::descriptor::TextProfile;
+use baozi_core::{ImageData, Scene};
 
-/// Frozen resource bounds for one import session.
-///
-/// These limits cover one import's input, entities, work and simultaneously live owned storage.
-/// Backend hard limits and format descriptor limits may only lower the effective value.
-/// Completed Scenes and evidence do not share a retention quota with later imports or edits.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ResourceLimits {
-    pub max_primary_asset_bytes: u64,
-    pub max_dependency_asset_bytes: u64,
-    pub max_total_asset_bytes: u64,
-    pub max_open_assets: u64,
-    pub max_dependency_references: u64,
-    /// Bounds completed dependency acquisitions, admitting the next completion before IO.
-    /// Attempted acquisitions retain their separate reference/acquisition policy.
-    pub max_dependency_acquisition_work: u64,
-    pub max_data_uri_bytes: u64,
-    /// Maximum simultaneously live import-owned storage admitted during one invocation.
-    pub max_live_bytes: u64,
-    /// Combined work admitted for detection, parser decoding/traversal, resource/cache
-    /// traversal and host-observed IO/Core actions. Semantic quantities have separate limits.
-    /// Backend open contributes one observed call, without pricing its internal resolution.
-    pub max_work_units: u64,
-    pub max_decoded_utf8_bytes: u64,
-    pub max_line_index_bytes: u64,
-    pub max_path_length: usize,
-    pub max_string_bytes: usize,
-    pub max_canonical_string_bytes: usize,
-    pub max_line_bytes: usize,
-    pub max_token_bytes: usize,
-    /// Maximum retained metadata entries, including selected source extras.
-    pub max_metadata_entries: usize,
-    /// Maximum selected light definitions.
-    pub max_lights: usize,
-    pub max_meshes: usize,
-    pub max_primitives: usize,
+use crate::{ImportError, ImportErrorKind};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportLimits {
+    pub max_file_bytes: u64,
+    pub max_total_bytes: u64,
+    pub max_files: usize,
     pub max_vertices: usize,
-    /// Maximum base attribute streams in one primitive as checked by the built-in format readers.
-    /// This includes corner and face streams for formats that retain them.
-    pub max_attribute_streams_per_primitive: usize,
-    pub max_total_vertex_attribute_streams: usize,
-    pub max_total_vertex_attribute_cells: usize,
-    pub max_total_topology_cells: usize,
-    pub max_faces: usize,
-    pub max_influence_cells: usize,
-    pub max_morph_cells: usize,
-    pub max_animation_cells: usize,
-    pub max_canonical_payload_bytes: u64,
-    pub max_solids: usize,
-    pub max_graph_nodes: usize,
-    pub max_graph_edges: usize,
-    pub max_graph_depth: usize,
-    pub max_resource_graph_nodes: usize,
-    pub max_resource_graph_relations: usize,
-    pub max_resource_graph_depth: usize,
-    pub max_diagnostics: u64,
-    pub max_attempted_diagnostics: u64,
-    pub max_diagnostic_bytes: u64,
-    pub max_diagnostic_message_bytes: usize,
-    pub max_attempted_diagnostic_bytes: u64,
-    pub max_loss_evidence: u64,
-    pub max_attempted_recoveries: u64,
-    pub max_loss_evidence_bytes: u64,
-    pub max_attempted_recovery_bytes: u64,
-    pub max_source_scope_records: u64,
-    pub max_source_scope_items: u64,
+    pub max_indices: usize,
+    pub max_meshes: usize,
+    pub max_nodes: usize,
+    pub max_depth: usize,
+    pub max_image_bytes: u64,
+    pub max_diagnostics: usize,
 }
 
-impl Default for ResourceLimits {
+impl Default for ImportLimits {
     fn default() -> Self {
         Self {
-            max_primary_asset_bytes: 512 * 1024 * 1024,
-            max_dependency_asset_bytes: 128 * 1024 * 1024,
-            max_total_asset_bytes: 1024 * 1024 * 1024,
-            max_open_assets: 1024,
-            max_dependency_references: 16_384,
-            max_dependency_acquisition_work: 16_384,
-            max_data_uri_bytes: 64 * 1024 * 1024,
-            max_live_bytes: 1536 * 1024 * 1024,
-            max_work_units: 200_000_000,
-            max_decoded_utf8_bytes: 1024 * 1024 * 1024,
-            max_line_index_bytes: 64 * 1024 * 1024,
-            max_path_length: 4096,
-            max_string_bytes: 16 * 1024 * 1024,
-            max_canonical_string_bytes: 64 * 1024 * 1024,
-            max_line_bytes: 1024 * 1024,
-            max_token_bytes: 1024 * 1024,
-            max_metadata_entries: 100_000_000,
-            max_lights: 100_000_000,
-            max_meshes: 1_000_000,
-            max_primitives: 16_000_000,
-            max_vertices: 50_000_000,
-            max_attribute_streams_per_primitive: 256,
-            max_total_vertex_attribute_streams: 1_000_000,
-            max_total_vertex_attribute_cells: 50_000_000,
-            max_total_topology_cells: 50_000_000,
-            max_faces: 50_000_000,
-            max_influence_cells: 400_000_000,
-            max_morph_cells: 400_000_000,
-            max_animation_cells: 400_000_000,
-            max_canonical_payload_bytes: 1024 * 1024 * 1024,
-            max_solids: 1_000_000,
-            max_graph_nodes: 1_000_000,
-            max_graph_edges: 4_000_000,
-            max_graph_depth: 1_024,
-            max_resource_graph_nodes: 16_384,
-            max_resource_graph_relations: 65_536,
-            max_resource_graph_depth: 64,
-            max_diagnostics: 10_000,
-            max_attempted_diagnostics: 100_000,
-            max_diagnostic_bytes: 4 * 1024 * 1024,
-            max_diagnostic_message_bytes: 16 * 1024,
-            max_attempted_diagnostic_bytes: 16 * 1024 * 1024,
-            max_loss_evidence: 10_000,
-            max_attempted_recoveries: 100_000,
-            max_loss_evidence_bytes: 4 * 1024 * 1024,
-            max_attempted_recovery_bytes: 16 * 1024 * 1024,
-            max_source_scope_records: 1,
-            max_source_scope_items: 4_000_000,
+            max_file_bytes: 512 * 1024 * 1024,
+            max_total_bytes: 1024 * 1024 * 1024,
+            max_files: 4096,
+            max_vertices: 16_000_000,
+            max_indices: 48_000_000,
+            max_meshes: 65_536,
+            max_nodes: 65_536,
+            max_depth: 256,
+            max_image_bytes: 512 * 1024 * 1024,
+            max_diagnostics: 1024,
         }
     }
 }
 
-macro_rules! define_resource_limits_overlay {
-    ($( $field:ident: $type:ty ),+ $(,)?) => {
-        /// Per-field resource-limit overrides.
-        ///
-        /// `None` means that the lower-precedence value is retained. An explicit
-        /// value remains an override even when it equals the built-in default.
-        #[derive(Debug, Clone, Default, PartialEq, Eq)]
-        #[non_exhaustive]
-        pub struct ResourceLimitsOverlay {
-            $(pub $field: Option<$type>,)+
-        }
-
-        impl ResourceLimitsOverlay {
-            pub fn from_limits(limits: ResourceLimits) -> Self {
-                Self {
-                    $($field: Some(limits.$field),)+
-                }
-            }
-
-            pub const fn is_empty(&self) -> bool {
-                $(self.$field.is_none())&&+
-            }
-
-            pub fn apply_to(&self, limits: &mut ResourceLimits) {
-                $(
-                    if let Some(value) = self.$field {
-                        limits.$field = value;
-                    }
-                )+
-            }
-        }
-    };
-}
-
-define_resource_limits_overlay! {
-    max_primary_asset_bytes: u64,
-    max_dependency_asset_bytes: u64,
-    max_total_asset_bytes: u64,
-    max_open_assets: u64,
-    max_dependency_references: u64,
-    max_dependency_acquisition_work: u64,
-    max_data_uri_bytes: u64,
-    max_live_bytes: u64,
-    max_work_units: u64,
-    max_decoded_utf8_bytes: u64,
-    max_line_index_bytes: u64,
-    max_path_length: usize,
-    max_string_bytes: usize,
-    max_canonical_string_bytes: usize,
-    max_line_bytes: usize,
-    max_token_bytes: usize,
-    max_metadata_entries: usize,
-    max_lights: usize,
-    max_meshes: usize,
-    max_primitives: usize,
-    max_vertices: usize,
-    max_attribute_streams_per_primitive: usize,
-    max_total_vertex_attribute_streams: usize,
-    max_total_vertex_attribute_cells: usize,
-    max_total_topology_cells: usize,
-    max_faces: usize,
-    max_influence_cells: usize,
-    max_morph_cells: usize,
-    max_animation_cells: usize,
-    max_canonical_payload_bytes: u64,
-    max_solids: usize,
-    max_graph_nodes: usize,
-    max_graph_edges: usize,
-    max_graph_depth: usize,
-    max_resource_graph_nodes: usize,
-    max_resource_graph_relations: usize,
-    max_resource_graph_depth: usize,
-    max_diagnostics: u64,
-    max_attempted_diagnostics: u64,
-    max_diagnostic_bytes: u64,
-    max_diagnostic_message_bytes: usize,
-    max_attempted_diagnostic_bytes: u64,
-    max_loss_evidence: u64,
-    max_attempted_recoveries: u64,
-    max_loss_evidence_bytes: u64,
-    max_attempted_recovery_bytes: u64,
-    max_source_scope_records: u64,
-    max_source_scope_items: u64,
-}
-
-impl ResourceLimits {
-    pub fn apply_overlay(&mut self, overlay: &ResourceLimitsOverlay) {
-        overlay.apply_to(self);
+impl ImportLimits {
+    /// Checks a format's declared count before allocating or decoding its payload.
+    pub fn check_count(
+        resource: &'static str,
+        actual: usize,
+        maximum: usize,
+    ) -> Result<(), ImportError> {
+        check_limit(resource, actual as u64, maximum as u64)
     }
 
-    pub fn with_overlay(mut self, overlay: &ResourceLimitsOverlay) -> Self {
-        self.apply_overlay(overlay);
-        self
+    pub fn check_image_bytes(&self, bytes: u64) -> Result<(), ImportError> {
+        check_limit("image bytes", bytes, self.max_image_bytes)
     }
 
-    pub(crate) fn effective_for_selected_format(
-        &self,
-        text_profile: Option<&TextProfile>,
-        primary_backend_hard_limit: Option<u64>,
-    ) -> Self {
-        let mut effective = self.clone();
-        if let Some(profile) = text_profile {
-            let hard_caps = profile.hard_caps();
-            effective.max_primary_asset_bytes = effective
-                .max_primary_asset_bytes
-                .min(hard_caps.max_raw_bytes());
-            effective.max_dependency_asset_bytes = effective
-                .max_dependency_asset_bytes
-                .min(hard_caps.max_raw_bytes());
-            effective.max_decoded_utf8_bytes = effective
-                .max_decoded_utf8_bytes
-                .min(hard_caps.max_decoded_utf8_bytes());
-            effective.max_line_index_bytes = effective
-                .max_line_index_bytes
-                .min(hard_caps.max_line_index_bytes());
-            effective.max_canonical_string_bytes = effective
-                .max_canonical_string_bytes
-                .min(usize::try_from(hard_caps.max_canonical_string_bytes()).unwrap_or(usize::MAX));
+    pub(crate) fn check_scene(&self, scene: &Scene) -> Result<(), ImportError> {
+        Self::check_count("nodes", scene.nodes.len(), self.max_nodes)?;
+        Self::check_count("meshes", scene.meshes.len(), self.max_meshes)?;
+        let mut vertices = 0usize;
+        let mut corners = 0usize;
+        for p in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
+            vertices = vertices.saturating_add(p.positions.len());
+            corners = corners.saturating_add(p.corner_count());
         }
-        if let Some(hard_limit) = primary_backend_hard_limit {
-            effective.max_primary_asset_bytes = effective.max_primary_asset_bytes.min(hard_limit);
+        Self::check_count("vertices", vertices, self.max_vertices)?;
+        Self::check_count("indices", corners, self.max_indices)?;
+        for image in &scene.images {
+            if let ImageData::Encoded { bytes, .. } | ImageData::Pixels { bytes, .. } = &image.data
+            {
+                self.check_image_bytes(bytes.len() as u64)?;
+            }
         }
-        effective
+        Ok(())
+    }
+
+    /// Walks a structurally valid scene's hierarchy.
+    pub(crate) fn check_depth(&self, scene: &Scene) -> Result<(), ImportError> {
+        let mut pending: Vec<_> = scene.roots.iter().map(|&id| (id, 1usize)).collect();
+        while let Some((id, depth)) = pending.pop() {
+            Self::check_count("node depth", depth, self.max_depth)?;
+            pending.extend(
+                scene[id]
+                    .children
+                    .iter()
+                    .map(|&id| (id, depth.saturating_add(1))),
+            );
+        }
+        Ok(())
+    }
+}
+
+pub fn try_reserve<T>(
+    values: &mut Vec<T>,
+    additional: usize,
+    resource: &'static str,
+) -> Result<(), ImportError> {
+    values.try_reserve(additional).map_err(|_| {
+        ImportErrorKind::Allocation {
+            resource,
+            additional,
+        }
+        .into()
+    })
+}
+
+pub(crate) fn check_limit(
+    resource: &'static str,
+    actual: u64,
+    maximum: u64,
+) -> Result<(), ImportError> {
+    if actual <= maximum {
+        Ok(())
+    } else {
+        Err(ImportErrorKind::LimitExceeded {
+            resource,
+            actual,
+            maximum,
+        }
+        .into())
     }
 }
