@@ -1,0 +1,719 @@
+use std::collections::{BTreeMap, HashSet};
+
+use baozi_core::{
+    AttributeDomain, ColorChannel, ColorInterpretation, CustomAttribute, CustomAttributeData,
+    InfluenceRows, LogicalMesh, MaterialId, MetadataValue, MorphTargetDeltas, MorphTargetInfo,
+    Positions, Primitive, TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues,
+    TopologyKind, TypedAttribute,
+};
+use baozi_import::{
+    Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode, try_reserve,
+};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+
+use crate::accessor::{AccessorData, Component, Shape};
+use crate::resources::Resources;
+use crate::schema::{Document, Extensions, id, item, metadata};
+
+const VERTEX: AttributeDomain = AttributeDomain::Vertex;
+const FLOAT_ROUNDING: f64 = 4.0 * f32::EPSILON as f64;
+type Attributes = BTreeMap<String, usize>;
+type AttributeSet = Vec<(u32, usize)>;
+
+#[derive(Deserialize)]
+pub(crate) struct RawMesh {
+    pub name: Option<String>,
+    pub weights: Option<Vec<f32>>,
+    pub primitives: Vec<RawPrimitive>,
+    extensions: Option<Extensions>,
+    extras: Option<Box<RawValue>>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RawPrimitive {
+    attributes: Attributes,
+    indices: Option<usize>,
+    material: Option<usize>,
+    mode: Option<u32>,
+    targets: Option<Vec<Attributes>>,
+    extensions: Option<Extensions>,
+    extras: Option<Box<RawValue>>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MeshBudget {
+    vertices: usize,
+    indices: usize,
+}
+
+impl MeshBudget {
+    fn add(
+        &mut self,
+        vertices: usize,
+        indices: usize,
+        limits: &ImportLimits,
+    ) -> Result<(), ImportError> {
+        self.vertices = self
+            .vertices
+            .checked_add(vertices)
+            .ok_or_else(|| ImportError::invalid_data("vertex count overflow"))?;
+        self.indices = self
+            .indices
+            .checked_add(indices)
+            .ok_or_else(|| ImportError::invalid_data("index count overflow"))?;
+        ImportLimits::check_count("vertices", self.vertices, limits.max_vertices)?;
+        ImportLimits::check_count("indices", self.indices, limits.max_indices)
+    }
+}
+
+pub(crate) fn read_mesh(
+    document: &Document,
+    resources: &Resources<'_>,
+    index: usize,
+    ctx: &mut ImportContext<'_>,
+    budget: &mut MeshBudget,
+) -> Result<LogicalMesh, ImportError> {
+    let raw = item(&document.meshes, index, "mesh")?;
+    if raw.primitives.is_empty() {
+        return Err(ImportError::invalid_data("glTF mesh has no primitives"));
+    }
+    let quantized = document
+        .extensions_required
+        .iter()
+        .flatten()
+        .any(|name| name == "KHR_mesh_quantization");
+    if quantized
+        != document
+            .extensions_used
+            .iter()
+            .flatten()
+            .any(|name| name == "KHR_mesh_quantization")
+    {
+        return Err(ImportError::invalid_data(
+            "KHR_mesh_quantization must be declared in both extension lists",
+        ));
+    }
+
+    let mut used = *budget;
+    let mut target_count = 0;
+    for primitive in &raw.primitives {
+        ctx.check_cancelled()?;
+        let vertices = item(
+            &document.accessors,
+            position(primitive)?,
+            "position accessor",
+        )?
+        .count();
+        let corners = match primitive.indices {
+            Some(index) => item(&document.accessors, index, "index accessor")?.count(),
+            None => vertices,
+        };
+        used.add(vertices, corners, ctx.limits())?;
+        if let Some(targets) = &primitive.targets {
+            if targets.is_empty() || (target_count != 0 && targets.len() != target_count) {
+                return Err(ImportError::invalid_data(
+                    "inconsistent glTF morph target counts",
+                ));
+            }
+            target_count = targets.len();
+        }
+    }
+
+    let mut mesh = LogicalMesh {
+        name: raw.name.clone(),
+        metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
+        ..Default::default()
+    };
+    try_reserve(
+        &mut mesh.default_morph_weights,
+        target_count,
+        "mesh morph weights",
+    )?;
+    if let Some(weights) = &raw.weights {
+        if weights.len() != target_count || weights.iter().any(|weight| !weight.is_finite()) {
+            return Err(ImportError::invalid_data("invalid glTF mesh morph weights"));
+        }
+        mesh.default_morph_weights.extend_from_slice(weights);
+    } else {
+        mesh.default_morph_weights.resize(target_count, 0.0);
+    }
+    let target_names = match mesh.metadata.get("extras") {
+        Some(MetadataValue::Map(extras)) => match extras.get("targetNames") {
+            Some(MetadataValue::Array(names)) if names.len() == target_count => names.as_slice(),
+            _ => &[],
+        },
+        _ => &[],
+    };
+    try_reserve(&mut mesh.morph_targets, target_count, "mesh morph targets")?;
+    for target in 0..target_count {
+        let name = match target_names.get(target) {
+            Some(MetadataValue::String(name)) => Some(name.clone()),
+            _ => None,
+        };
+        mesh.morph_targets.push(MorphTargetInfo {
+            name,
+            ..Default::default()
+        });
+    }
+    try_reserve(
+        &mut mesh.primitives,
+        raw.primitives.len(),
+        "mesh primitives",
+    )?;
+    for raw in &raw.primitives {
+        ctx.check_cancelled()?;
+        let position = position(raw)?;
+        let vertices = document.accessors[position].count();
+        let reader = MeshReader {
+            document,
+            resources,
+            vertices,
+            quantized,
+        };
+        mesh.primitives
+            .push(reader.primitive(raw, position, target_count, ctx)?);
+    }
+    *budget = used;
+    Ok(mesh)
+}
+
+fn position(raw: &RawPrimitive) -> Result<usize, ImportError> {
+    raw.attributes
+        .get("POSITION")
+        .copied()
+        .ok_or_else(|| ImportError::invalid_data("glTF primitive has no POSITION"))
+}
+
+#[derive(Clone, Copy)]
+enum Semantic {
+    Position,
+    Normal,
+    Tangent,
+    Texcoord,
+    Color,
+    Joints,
+    Weights,
+    Custom,
+}
+
+impl Semantic {
+    fn accepts(
+        self,
+        (shape, component, normalized): (Shape, Component, bool),
+        quantized: bool,
+        morph: bool,
+    ) -> bool {
+        use Component::*;
+        use Shape::*;
+        let shape_ok = match self {
+            Self::Position | Self::Normal => shape == Vec3,
+            Self::Tangent if morph => shape == Vec3,
+            Self::Tangent | Self::Joints | Self::Weights => shape == Vec4,
+            Self::Texcoord => shape == Vec2,
+            Self::Color => matches!(shape, Vec3 | Vec4),
+            Self::Custom => true,
+        };
+        let float = component == F32 && !normalized;
+        let signed = matches!(component, I8 | I16);
+        let unsigned = matches!(component, U8 | U16);
+        shape_ok
+            && match self {
+                Self::Position => float || (quantized && (signed || (!morph && unsigned))),
+                Self::Normal | Self::Tangent => float || (quantized && signed && normalized),
+                Self::Texcoord => {
+                    float || (unsigned && normalized) || (quantized && (signed || unsigned))
+                }
+                Self::Color | Self::Weights => float || (unsigned && normalized),
+                Self::Joints => unsigned && !normalized,
+                Self::Custom => float || signed || unsigned,
+            }
+    }
+}
+
+fn attribute_sets(attributes: &Attributes) -> Result<[AttributeSet; 4], ImportError> {
+    let mut sets: [AttributeSet; 4] = Default::default();
+    for (name, &accessor) in attributes {
+        if matches!(name.as_str(), "POSITION" | "NORMAL" | "TANGENT") || name.starts_with('_') {
+            continue;
+        }
+        let (semantic, suffix) = name.split_once('_').unwrap_or_default();
+        let family = match semantic {
+            "TEXCOORD" => 0,
+            "COLOR" => 1,
+            "JOINTS" => 2,
+            "WEIGHTS" => 3,
+            _ => {
+                return Err(ImportError::invalid_data(format!(
+                    "unknown glTF vertex attribute {name}"
+                )));
+            }
+        };
+        let set = suffix
+            .parse::<u32>()
+            .ok()
+            .filter(|_| {
+                suffix.bytes().all(|byte| byte.is_ascii_digit())
+                    && (suffix.len() == 1 || !suffix.starts_with('0'))
+            })
+            .ok_or_else(|| {
+                ImportError::invalid_data(format!("invalid glTF attribute set {name}"))
+            })?;
+        try_reserve(&mut sets[family], 1, "vertex attribute sets")?;
+        sets[family].push((set, accessor));
+    }
+    for family in &mut sets {
+        family.sort_unstable_by_key(|&(set, _)| set);
+        if family
+            .iter()
+            .enumerate()
+            .any(|(ordinal, &(set, _))| ordinal != set as usize)
+        {
+            return Err(ImportError::invalid_data(
+                "glTF vertex attribute sets must be contiguous",
+            ));
+        }
+    }
+    if sets[2].len() != sets[3].len() {
+        return Err(ImportError::invalid_data(
+            "glTF JOINTS and WEIGHTS sets must be paired",
+        ));
+    }
+    Ok(sets)
+}
+
+struct MeshReader<'a> {
+    document: &'a Document,
+    resources: &'a Resources<'a>,
+    vertices: usize,
+    quantized: bool,
+}
+
+impl MeshReader<'_> {
+    fn attribute(
+        &self,
+        index: usize,
+        semantic: Semantic,
+        morph: bool,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<AccessorData<'_>, ImportError> {
+        let accessor = item(&self.document.accessors, index, "vertex accessor")?;
+        if accessor.count() != self.vertices
+            || !semantic.accepts(accessor.encoding(), self.quantized, morph)
+        {
+            return Err(ImportError::invalid_data(format!(
+                "vertex accessor {index} has the wrong count or encoding"
+            )));
+        }
+        if matches!(semantic, Semantic::Position) && !accessor.has_bounds() {
+            let message = format!("POSITION accessor {index} is missing min/max");
+            if ctx.mode() == ImportMode::Strict {
+                return Err(ImportError::invalid_data(message));
+            }
+            ctx.warn(Diagnostic::warning("gltf-position-bounds", message));
+        }
+        AccessorData::open(
+            self.document,
+            self.resources,
+            index,
+            self.vertices,
+            true,
+            ctx,
+        )
+    }
+
+    fn primitive(
+        &self,
+        raw: &RawPrimitive,
+        position: usize,
+        target_count: usize,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Primitive, ImportError> {
+        let topology = self.topology(raw)?;
+        let [texcoords, colors, joints, weights] = attribute_sets(&raw.attributes)?;
+        let mut result = Primitive::new(
+            topology,
+            Positions::F32(
+                self.attribute(position, Semantic::Position, false, ctx)?
+                    .floats(ctx)?,
+            ),
+        );
+        if let Some(material) = raw.material {
+            item(&self.document.materials, material, "material")?;
+            result.material = Some(MaterialId(id(material)?));
+        }
+        if let Some(index) = raw.indices {
+            result.indices = Some(self.indices(index, ctx)?);
+        }
+        if let Some(&index) = raw.attributes.get("NORMAL") {
+            result.normals = Some(TypedAttribute {
+                domain: VERTEX,
+                values: self.directions(index, Semantic::Normal, ctx)?,
+            });
+        }
+        if let Some(&index) = raw.attributes.get("TANGENT") {
+            if result.normals.is_none() {
+                let message = "glTF TANGENT has no matching NORMAL attribute";
+                if ctx.mode() == ImportMode::Strict {
+                    return Err(ImportError::invalid_data(message));
+                }
+                ctx.warn(Diagnostic::warning("gltf-tangent-without-normal", message));
+            }
+            result.tangents = Some(TangentAttribute {
+                domain: VERTEX,
+                values: self.directions(index, Semantic::Tangent, ctx)?,
+                basis: TangentBasis::SignInW,
+            });
+        }
+        try_reserve(
+            &mut result.texcoords,
+            texcoords.len(),
+            "texture coordinate sets",
+        )?;
+        for (set, index) in texcoords {
+            result.texcoords.push(TexcoordChannel {
+                name: Some(format!("TEXCOORD_{set}")),
+                domain: VERTEX,
+                values: TexcoordValues::Vec2(
+                    self.attribute(index, Semantic::Texcoord, false, ctx)?
+                        .floats(ctx)?,
+                ),
+            });
+        }
+        try_reserve(&mut result.colors, colors.len(), "color sets")?;
+        for (set, index) in colors {
+            let colors = self.attribute(index, Semantic::Color, false, ctx)?;
+            let mut values = Vec::new();
+            try_reserve(&mut values, self.vertices, "vertex colors")?;
+            colors.for_each(ctx, |_, row| {
+                if row.iter().any(|value| !(0.0..=1.0).contains(value)) {
+                    return Err(ImportError::invalid_data(
+                        "glTF vertex color is outside [0, 1]",
+                    ));
+                }
+                values.push([
+                    row[0] as f32,
+                    row[1] as f32,
+                    row[2] as f32,
+                    row.get(3).copied().unwrap_or(1.0) as f32,
+                ]);
+                Ok(())
+            })?;
+            result.colors.push(ColorChannel {
+                name: Some(format!("COLOR_{set}")),
+                domain: VERTEX,
+                color_space: ColorInterpretation::LinearColor,
+                values,
+            });
+        }
+        for (name, &index) in raw
+            .attributes
+            .iter()
+            .filter(|(name, _)| name.starts_with('_'))
+        {
+            let attribute = self.custom(name, index, ctx)?;
+            try_reserve(&mut result.custom_attributes, 1, "custom vertex attributes")?;
+            result.custom_attributes.push(attribute);
+        }
+        if !joints.is_empty() {
+            result.influences = Some(self.influences(&joints, &weights, ctx)?);
+        }
+        result.morph_deltas = self.morphs(raw, target_count, ctx)?;
+        result.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+        Ok(result)
+    }
+
+    fn topology(&self, raw: &RawPrimitive) -> Result<TopologyKind, ImportError> {
+        use TopologyKind::*;
+        let count = match raw.indices {
+            Some(index) => item(&self.document.accessors, index, "index accessor")?.count(),
+            None => self.vertices,
+        };
+        let (topology, valid) = match raw.mode.unwrap_or(4) {
+            0 => (Points, true),
+            1 => (Lines, count % 2 == 0),
+            2 => (LineLoop, count >= 2),
+            3 => (LineStrip, count >= 2),
+            4 => (Triangles, count % 3 == 0),
+            5 => (TriangleStrip, count >= 3),
+            6 => (TriangleFan, count >= 3),
+            _ => return Err(ImportError::invalid_data("invalid glTF primitive mode")),
+        };
+        if !valid || count == 0 || self.vertices == 0 {
+            return Err(ImportError::invalid_data(
+                "glTF primitive has an invalid vertex or index count for its mode",
+            ));
+        }
+        Ok(topology)
+    }
+
+    fn indices(&self, index: usize, ctx: &mut ImportContext<'_>) -> Result<Vec<u32>, ImportError> {
+        let accessor = item(&self.document.accessors, index, "index accessor")?;
+        let (shape, component, normalized) = accessor.encoding();
+        let Some(restart) = component
+            .unsigned_max()
+            .filter(|_| shape == Shape::Scalar && !normalized)
+        else {
+            return Err(ImportError::invalid_data("invalid glTF index encoding"));
+        };
+        let data = AccessorData::open(
+            self.document,
+            self.resources,
+            index,
+            accessor.count(),
+            false,
+            ctx,
+        )?;
+        let mut indices = Vec::new();
+        try_reserve(&mut indices, accessor.count(), "primitive indices")?;
+        data.for_each(ctx, |_, row| {
+            let index = row[0] as u32;
+            if index == restart || index as usize >= self.vertices {
+                return Err(ImportError::invalid_data(format!(
+                    "glTF vertex index {index} is out of range or a restart value"
+                )));
+            }
+            indices.push(index);
+            Ok(())
+        })?;
+        Ok(indices)
+    }
+
+    fn directions<const N: usize>(
+        &self,
+        index: usize,
+        semantic: Semantic,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Vec<[f32; N]>, ImportError> {
+        let data = self.attribute(index, semantic, false, ctx)?;
+        let component = self.document.accessors[index].encoding().1;
+        let strict = ctx.mode() == ImportMode::Strict;
+        let mut adjusted = false;
+        let mut values = Vec::new();
+        try_reserve(&mut values, self.vertices, "vertex directions")?;
+        data.for_each(ctx, |_, row| {
+            if row.get(3).is_some_and(|&sign| sign != -1.0 && sign != 1.0) {
+                return Err(ImportError::invalid_data(
+                    "glTF tangent sign must be -1 or 1",
+                ));
+            }
+            let length = row[..3]
+                .iter()
+                .map(|value| value * value)
+                .sum::<f64>()
+                .sqrt();
+            let error = (length - 1.0).abs();
+            let mut value = std::array::from_fn(|lane| row[lane] as f32);
+            if length == 0.0 || (component == Component::F32 && error > FLOAT_ROUNDING) {
+                if strict || (length != 0.0 && error > 0.00674) {
+                    return Err(ImportError::invalid_data(format!(
+                        "glTF direction accessor {index} has a non-unit direction"
+                    )));
+                }
+                if length != 0.0 {
+                    for (lane, axis) in value[..3].iter_mut().enumerate() {
+                        *axis = (row[lane] / length) as f32;
+                    }
+                }
+                adjusted = true;
+            }
+            values.push(value);
+            Ok(())
+        })?;
+        if adjusted {
+            ctx.warn(Diagnostic::warning(
+                "gltf-direction-length",
+                format!("glTF direction accessor {index} contains zero or rounded directions"),
+            ));
+        }
+        Ok(values)
+    }
+
+    fn custom(
+        &self,
+        name: &str,
+        index: usize,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<CustomAttribute, ImportError> {
+        let data = self.attribute(index, Semantic::Custom, false, ctx)?;
+        let (shape, component, normalized) = self.document.accessors[index].encoding();
+        let lanes = shape.lanes();
+        let count = self
+            .vertices
+            .checked_mul(lanes)
+            .ok_or_else(|| ImportError::invalid_data("custom attribute size overflow"))?;
+        let data = match (component, normalized) {
+            (Component::F32, _) | (_, true) => {
+                CustomAttributeData::F32(flat_values(&data, count, ctx, |value| value as f32)?)
+            }
+            (Component::I8 | Component::I16, false) => {
+                CustomAttributeData::I32(flat_values(&data, count, ctx, |value| value as i32)?)
+            }
+            _ => CustomAttributeData::U32(flat_values(&data, count, ctx, |value| value as u32)?),
+        };
+        Ok(CustomAttribute {
+            name: format!("gltf:{name}"),
+            domain: VERTEX,
+            data,
+            lanes,
+        })
+    }
+
+    fn morphs(
+        &self,
+        raw: &RawPrimitive,
+        count: usize,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Vec<MorphTargetDeltas>, ImportError> {
+        let mut targets = Vec::new();
+        try_reserve(&mut targets, count, "primitive morph targets")?;
+        for target in raw.targets.iter().flatten() {
+            let mut deltas = MorphTargetDeltas::default();
+            for (name, &index) in target {
+                let (semantic, out) = match name.as_str() {
+                    "POSITION" => (Semantic::Position, &mut deltas.positions),
+                    "NORMAL" => (Semantic::Normal, &mut deltas.normals),
+                    "TANGENT" => (Semantic::Tangent, &mut deltas.tangents),
+                    _ => {
+                        return Err(ImportError::invalid_data(format!(
+                            "unsupported glTF morph semantic {name}"
+                        )));
+                    }
+                };
+                if !raw.attributes.contains_key(name) {
+                    return Err(ImportError::invalid_data(format!(
+                        "glTF morph semantic {name} has no base attribute"
+                    )));
+                }
+                *out = Some(
+                    self.attribute(index, semantic, true, ctx)?
+                        .morph_delta(ctx)?,
+                );
+            }
+            targets.push(deltas);
+        }
+        targets.resize_with(count, MorphTargetDeltas::default);
+        Ok(targets)
+    }
+
+    fn influences(
+        &self,
+        joint_sets: &AttributeSet,
+        weight_sets: &AttributeSet,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<InfluenceRows, ImportError> {
+        let row_width = joint_sets
+            .len()
+            .checked_mul(4)
+            .ok_or_else(|| ImportError::invalid_data("influence row size overflow"))?;
+        let count = self
+            .vertices
+            .checked_mul(row_width)
+            .filter(|&count| u32::try_from(count).is_ok())
+            .ok_or_else(|| ImportError::invalid_data("influence cells exceed CSR capacity"))?;
+        let mut sets = Vec::new();
+        try_reserve(&mut sets, joint_sets.len(), "influence sets")?;
+        let mut lenient_tolerance: f64 = 0.0;
+        for ((_, joint), (_, weight)) in joint_sets.iter().zip(weight_sets) {
+            let joints = self.attribute(*joint, Semantic::Joints, false, ctx)?;
+            let weights = self.attribute(*weight, Semantic::Weights, false, ctx)?;
+            let component = self.document.accessors[*weight].encoding().1;
+            lenient_tolerance =
+                lenient_tolerance.max(1.0 / f64::from(component.unsigned_max().unwrap_or(255)));
+            sets.push((joints, weights));
+        }
+        let mut joints = Vec::new();
+        let mut weights = Vec::new();
+        let mut offsets = Vec::new();
+        try_reserve(&mut joints, count, "skin joints")?;
+        try_reserve(&mut weights, count, "skin weights")?;
+        try_reserve(&mut offsets, self.vertices + 1, "skin row offsets")?;
+        joints.resize(count, 0);
+        weights.resize(count, 0.0);
+        for (set, (joint_data, weight_data)) in sets.iter().enumerate() {
+            let start = set * 4;
+            joint_data.for_each(ctx, |row, lanes| {
+                let cell = row * row_width + start;
+                for (joint, &lane) in joints[cell..cell + 4].iter_mut().zip(lanes) {
+                    *joint = lane as u32;
+                }
+                Ok(())
+            })?;
+            weight_data.for_each(ctx, |row, lanes| {
+                let cell = row * row_width + start;
+                for (weight, &lane) in weights[cell..cell + 4].iter_mut().zip(lanes) {
+                    *weight = lane as f32;
+                }
+                Ok(())
+            })?;
+        }
+        let mut seen = HashSet::new();
+        let unique_capacity = row_width.min(usize::from(u16::MAX) + 1);
+        seen.try_reserve(unique_capacity)
+            .map_err(|_| ImportErrorKind::Allocation {
+                resource: "active skin joints",
+                additional: unique_capacity,
+            })?;
+        let strict = ctx.mode() == ImportMode::Strict;
+        let mut corrected = 0;
+        offsets.push(0);
+        for (row, (joints, weights)) in joints
+            .chunks_exact(row_width)
+            .zip(weights.chunks_exact_mut(row_width))
+            .enumerate()
+        {
+            if row % 4096 == 0 {
+                ctx.check_cancelled()?;
+            }
+            seen.clear();
+            let mut sum = 0.0;
+            for (&joint, &weight) in joints.iter().zip(weights.iter()) {
+                if !(0.0..=1.0).contains(&weight) || (weight > 0.0 && !seen.insert(joint)) {
+                    return Err(ImportError::invalid_data(
+                        "invalid glTF skin weight or duplicate active joint",
+                    ));
+                }
+                sum += f64::from(weight);
+            }
+            let error = (sum - 1.0).abs();
+            if error > FLOAT_ROUNDING {
+                if strict || error > lenient_tolerance + FLOAT_ROUNDING {
+                    return Err(ImportError::invalid_data(format!(
+                        "glTF skin weights at vertex {row} do not sum to one"
+                    )));
+                }
+                for weight in weights {
+                    *weight = (f64::from(*weight) / sum) as f32;
+                }
+                corrected += 1;
+            }
+            offsets.push(((row + 1) * row_width) as u32);
+        }
+        if corrected != 0 {
+            ctx.warn(Diagnostic::warning(
+                "gltf-skin-weight-rounding",
+                format!("normalized rounded glTF skin weights on {corrected} vertices"),
+            ));
+        }
+        Ok(InfluenceRows {
+            offsets,
+            joints,
+            weights,
+        })
+    }
+}
+
+fn flat_values<T>(
+    data: &AccessorData<'_>,
+    count: usize,
+    ctx: &mut ImportContext<'_>,
+    convert: impl Fn(f64) -> T,
+) -> Result<Vec<T>, ImportError> {
+    let mut values = Vec::new();
+    try_reserve(&mut values, count, "custom attribute values")?;
+    data.for_each(ctx, |_, row| {
+        values.extend(row.iter().copied().map(&convert));
+        Ok(())
+    })?;
+    Ok(values)
+}

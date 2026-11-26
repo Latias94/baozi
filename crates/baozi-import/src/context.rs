@@ -130,6 +130,12 @@ impl<'a> ImportContext<'a> {
         self.importer.cancellation.check()
     }
 
+    /// Accounts for a decoded embedded payload that does not pass through the IO backend.
+    pub fn charge_embedded_bytes(&mut self, length: u64) -> Result<(), ImportError> {
+        self.check_cancelled()?;
+        self.charge_bytes(length)
+    }
+
     pub fn report_progress(&self, fraction: Option<f32>, stage: &str) -> Result<(), ImportError> {
         self.check_cancelled()?;
         if let Some(callback) = &self.importer.progress {
@@ -204,6 +210,11 @@ impl<'a> ImportContext<'a> {
                 (length, AssetHandle::Stream(Box::new(stream)))
             }
         };
+        self.charge_bytes(length)?;
+        Ok(handle)
+    }
+
+    fn charge_bytes(&mut self, length: u64) -> Result<(), ImportError> {
         check_limit("file bytes", length, self.limits().max_file_bytes)?;
         let total = self
             .total_bytes
@@ -211,7 +222,7 @@ impl<'a> ImportContext<'a> {
             .ok_or_else(|| ImportError::invalid_data("total asset byte count overflow"))?;
         check_limit("total bytes", total, self.limits().max_total_bytes)?;
         self.total_bytes = total;
-        Ok(handle)
+        Ok(())
     }
 
     fn buffer(&self, path: &AssetPath, handle: AssetHandle) -> Result<SharedBytes, ImportError> {

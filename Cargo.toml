@@ -1,9 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/baozi-core", "crates/baozi-import", "crates/baozi-postprocess"]
+members = [
+    "crates/baozi-core",
+    "crates/baozi-import",
+    "crates/baozi-postprocess",
+    "crates/baozi-format-gltf",
+]
 exclude = [
     "crates/baozi",
-    "crates/baozi-format-gltf",
     "crates/baozi-format-obj",
     "crates/baozi-format-ply",
     "crates/baozi-format-stl",
@@ -23,12 +27,14 @@ authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
 
 [workspace.dependencies]
 baozi-core = { path = "crates/baozi-core", version = "0.1.0" }
+baozi-import = { path = "crates/baozi-import", version = "0.1.0", default-features = false }
 thiserror = "2"
 bytemuck = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 mint = "0.5"
 memchr = "2"
+base64 = "0.22"
 encoding_rs = "0.8"
 tracing = "0.1"
 bitflags = "2"

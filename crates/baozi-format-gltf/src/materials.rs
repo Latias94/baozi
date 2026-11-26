@@ -1,0 +1,552 @@
+use baozi_core::{
+    AlphaMode, AnisotropyFactors, BlendMode, ClearcoatFactors, ColorInterpretation, ImageId,
+    IridescenceFactors, Material, MetadataMap, MetadataValue, MipmapFilter, PbrMetallicRoughness,
+    PbrSpecularGlossiness, Sampler, SamplerId, Scene, ShadingModel, SheenFactors, SpecularFactors,
+    TexelFilter, Texture, TextureAddressMode, TextureBinding, TextureBlendOp, TextureChannel,
+    TextureChannelSwizzle as Swizzle, TextureId, TextureRole, TextureTransform,
+    TransmissionFactors, Vec2, VolumeFactors,
+};
+use baozi_import::{ImportContext, ImportError, try_reserve};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+
+use crate::schema::{Document, Extensions, extension, id, item, metadata};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawMaterial {
+    name: Option<String>,
+    pbr_metallic_roughness: Option<RawMetallicRoughness>,
+    normal_texture: Option<RawTextureInfo>,
+    occlusion_texture: Option<RawTextureInfo>,
+    emissive_texture: Option<RawTextureInfo>,
+    emissive_factor: Option<[f32; 3]>,
+    alpha_mode: Option<RawAlphaMode>,
+    alpha_cutoff: Option<f32>,
+    double_sided: Option<bool>,
+    extras: Option<Box<RawValue>>,
+    extensions: Option<Extensions>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawSampler {
+    name: Option<String>,
+    mag_filter: Option<u32>,
+    min_filter: Option<u32>,
+    wrap_s: Option<u32>,
+    wrap_t: Option<u32>,
+    extras: Option<Box<RawValue>>,
+    extensions: Option<Extensions>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RawTexture {
+    name: Option<String>,
+    sampler: Option<usize>,
+    source: Option<usize>,
+    extras: Option<Box<RawValue>>,
+    extensions: Option<Extensions>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum RawAlphaMode {
+    Opaque,
+    Mask,
+    Blend,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawTextureInfo {
+    index: usize,
+    tex_coord: Option<u32>,
+    scale: Option<f32>,
+    strength: Option<f32>,
+    extras: Option<Box<RawValue>>,
+    extensions: Option<Extensions>,
+}
+
+macro_rules! appearance_properties {
+    ($(struct $name:ident { $($field:ident: $ty:ty,)* })*) => {
+        $(
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct $name {
+                $($field: Option<$ty>,)*
+                extras: Option<Box<RawValue>>,
+                extensions: Option<Extensions>,
+            }
+
+            impl $name {
+                fn metadata(&self) -> Result<MetadataMap, ImportError> {
+                    metadata(self.extras.as_deref(), self.extensions.as_ref())
+                }
+            }
+        )*
+    };
+}
+
+appearance_properties! {
+    struct RawMetallicRoughness {
+        base_color_factor: [f32; 4],
+        metallic_factor: f32,
+        roughness_factor: f32,
+        base_color_texture: RawTextureInfo,
+        metallic_roughness_texture: RawTextureInfo,
+    }
+    struct RawUnlit {}
+    struct RawEmissiveStrength {
+        emissive_strength: f32,
+    }
+    struct RawIor {
+        ior: f32,
+    }
+    struct RawClearcoat {
+        clearcoat_factor: f32,
+        clearcoat_roughness_factor: f32,
+        clearcoat_texture: RawTextureInfo,
+        clearcoat_roughness_texture: RawTextureInfo,
+        clearcoat_normal_texture: RawTextureInfo,
+    }
+    struct RawSheen {
+        sheen_color_factor: [f32; 3],
+        sheen_roughness_factor: f32,
+        sheen_color_texture: RawTextureInfo,
+        sheen_roughness_texture: RawTextureInfo,
+    }
+    struct RawSpecular {
+        specular_factor: f32,
+        specular_color_factor: [f32; 3],
+        specular_texture: RawTextureInfo,
+        specular_color_texture: RawTextureInfo,
+    }
+    struct RawTransmission {
+        transmission_factor: f32,
+        transmission_texture: RawTextureInfo,
+    }
+    struct RawVolume {
+        thickness_factor: f32,
+        attenuation_distance: f32,
+        attenuation_color: [f32; 3],
+        thickness_texture: RawTextureInfo,
+    }
+    struct RawAnisotropy {
+        anisotropy_strength: f32,
+        anisotropy_rotation: f32,
+        anisotropy_texture: RawTextureInfo,
+    }
+    struct RawIridescence {
+        iridescence_factor: f32,
+        iridescence_ior: f32,
+        iridescence_thickness_minimum: f32,
+        iridescence_thickness_maximum: f32,
+        iridescence_texture: RawTextureInfo,
+        iridescence_thickness_texture: RawTextureInfo,
+    }
+    struct RawSpecularGlossiness {
+        diffuse_factor: [f32; 4],
+        specular_factor: [f32; 3],
+        glossiness_factor: f32,
+        diffuse_texture: RawTextureInfo,
+        specular_glossiness_texture: RawTextureInfo,
+    }
+    struct RawTextureTransform {
+        offset: [f32; 2],
+        rotation: f32,
+        scale: [f32; 2],
+        tex_coord: u32,
+    }
+}
+
+pub(crate) fn read_appearance(
+    doc: &Document,
+    scene: &mut Scene,
+    ctx: &mut ImportContext<'_>,
+) -> Result<(), ImportError> {
+    let sampler_start = scene.samplers.len();
+    let texture_start = scene.textures.len();
+    try_reserve(&mut scene.samplers, doc.samplers.len(), "glTF samplers")?;
+    try_reserve(&mut scene.textures, doc.textures.len(), "glTF textures")?;
+    try_reserve(&mut scene.materials, doc.materials.len(), "glTF materials")?;
+
+    for raw in &doc.samplers {
+        ctx.check_cancelled()?;
+        scene.samplers.push(read_sampler(raw)?);
+    }
+    for (index, raw) in doc.textures.iter().enumerate() {
+        ctx.check_cancelled()?;
+        let source = raw.source.ok_or_else(|| {
+            ImportError::invalid_data(format!("texture {index} has no supported image source"))
+        })?;
+        item(&doc.images, source, "image")?;
+        let sampler = raw
+            .sampler
+            .map(|index| {
+                item(&doc.samplers, index, "sampler")?;
+                id(sampler_start + index).map(SamplerId)
+            })
+            .transpose()?;
+        scene.textures.push(Texture {
+            image: ImageId(id(source)?),
+            sampler,
+            name: raw.name.clone(),
+            metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
+        });
+    }
+    let textures = TextureTable {
+        rows: &scene.textures[texture_start..],
+        start: texture_start,
+    };
+    for raw in &doc.materials {
+        ctx.check_cancelled()?;
+        scene.materials.push(read_material(raw, &textures)?);
+    }
+    Ok(())
+}
+
+fn read_sampler(raw: &RawSampler) -> Result<Sampler, ImportError> {
+    use TexelFilter::{Linear, Nearest};
+
+    let magnification = match raw.mag_filter.unwrap_or(9729) {
+        9728 => Nearest,
+        9729 => Linear,
+        value => return Err(invalid_sampler("magFilter", value)),
+    };
+    let (minification, mipmap) = match raw.min_filter.unwrap_or(9987) {
+        9728 => (Nearest, MipmapFilter::None),
+        9729 => (Linear, MipmapFilter::None),
+        9984 => (Nearest, MipmapFilter::Nearest),
+        9985 => (Linear, MipmapFilter::Nearest),
+        9986 => (Nearest, MipmapFilter::Linear),
+        9987 => (Linear, MipmapFilter::Linear),
+        value => return Err(invalid_sampler("minFilter", value)),
+    };
+    Ok(Sampler {
+        name: raw.name.clone(),
+        minification,
+        magnification,
+        mipmap,
+        address_u: read_wrap("wrapS", raw.wrap_s)?,
+        address_v: read_wrap("wrapT", raw.wrap_t)?,
+        address_w: TextureAddressMode::Repeat,
+        metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
+    })
+}
+
+fn read_wrap(field: &str, value: Option<u32>) -> Result<TextureAddressMode, ImportError> {
+    match value.unwrap_or(10497) {
+        10497 => Ok(TextureAddressMode::Repeat),
+        33071 => Ok(TextureAddressMode::ClampToEdge),
+        33648 => Ok(TextureAddressMode::MirroredRepeat),
+        value => Err(invalid_sampler(field, value)),
+    }
+}
+
+fn invalid_sampler(field: &str, value: u32) -> ImportError {
+    ImportError::invalid_data(format!("unsupported glTF sampler {field} value {value}"))
+}
+
+fn read_material(raw: &RawMaterial, textures: &TextureTable<'_>) -> Result<Material, ImportError> {
+    use TextureRole::*;
+
+    let mut material = Material {
+        name: raw.name.clone(),
+        alpha_mode: match raw.alpha_mode {
+            Some(RawAlphaMode::Mask) => AlphaMode::Mask {
+                cutoff: raw.alpha_cutoff.unwrap_or(0.5),
+            },
+            Some(RawAlphaMode::Blend) => AlphaMode::Blend(BlendMode::Alpha),
+            Some(RawAlphaMode::Opaque) | None => AlphaMode::Opaque,
+        },
+        double_sided: raw.double_sided.unwrap_or_default(),
+        emissive: raw.emissive_factor.unwrap_or_default(),
+        pbr_metallic_roughness: Some(PbrMetallicRoughness::default()),
+        metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
+        ..Material::default()
+    };
+    if let Some(pbr) = &raw.pbr_metallic_roughness {
+        material.pbr_metallic_roughness = Some(PbrMetallicRoughness {
+            base_color: pbr.base_color_factor.unwrap_or([1.0; 4]),
+            metallic: pbr.metallic_factor.unwrap_or(1.0),
+            roughness: pbr.roughness_factor.unwrap_or(1.0),
+        });
+        textures.bind(
+            &mut material,
+            Some(("pbrMetallicRoughness", pbr.metadata()?)),
+            &[
+                (BaseColor, pbr.base_color_texture.as_ref()),
+                (MetallicRoughness, pbr.metallic_roughness_texture.as_ref()),
+            ],
+        )?;
+    }
+    textures.bind(
+        &mut material,
+        None,
+        &[
+            (Normal, raw.normal_texture.as_ref()),
+            (Occlusion, raw.occlusion_texture.as_ref()),
+            (Emissive, raw.emissive_texture.as_ref()),
+        ],
+    )?;
+    read_extensions(raw.extensions.as_ref(), &mut material, textures)?;
+    Ok(material)
+}
+
+fn read_extensions(
+    extensions: Option<&Extensions>,
+    material: &mut Material,
+    textures: &TextureTable<'_>,
+) -> Result<(), ImportError> {
+    use TextureRole::*;
+
+    let name = "KHR_materials_emissive_strength";
+    if let Some(raw) = extension::<RawEmissiveStrength>(extensions, name)? {
+        material.emissive_strength = raw.emissive_strength.unwrap_or(1.0);
+        keep_metadata(&mut material.metadata, name, raw.metadata()?);
+    }
+    let name = "KHR_materials_ior";
+    if let Some(raw) = extension::<RawIor>(extensions, name)? {
+        let ior = raw.ior.unwrap_or(1.5);
+        if ior != 0.0 && ior < 1.0 {
+            return Err(ImportError::invalid_data(
+                "glTF ior must be zero or at least one",
+            ));
+        }
+        material.ior = Some(ior);
+        keep_metadata(&mut material.metadata, name, raw.metadata()?);
+    }
+    let name = "KHR_materials_clearcoat";
+    if let Some(raw) = extension::<RawClearcoat>(extensions, name)? {
+        material.clearcoat = Some(ClearcoatFactors {
+            factor: raw.clearcoat_factor.unwrap_or_default(),
+            roughness: raw.clearcoat_roughness_factor.unwrap_or_default(),
+        });
+        textures.bind(
+            material,
+            Some((name, raw.metadata()?)),
+            &[
+                (Clearcoat, raw.clearcoat_texture.as_ref()),
+                (ClearcoatRoughness, raw.clearcoat_roughness_texture.as_ref()),
+                (ClearcoatNormal, raw.clearcoat_normal_texture.as_ref()),
+            ],
+        )?;
+    }
+    let name = "KHR_materials_sheen";
+    if let Some(raw) = extension::<RawSheen>(extensions, name)? {
+        material.sheen = Some(SheenFactors {
+            color: raw.sheen_color_factor.unwrap_or_default(),
+            roughness: raw.sheen_roughness_factor.unwrap_or_default(),
+        });
+        textures.bind(
+            material,
+            Some((name, raw.metadata()?)),
+            &[
+                (SheenColor, raw.sheen_color_texture.as_ref()),
+                (SheenRoughness, raw.sheen_roughness_texture.as_ref()),
+            ],
+        )?;
+    }
+    let name = "KHR_materials_specular";
+    if let Some(raw) = extension::<RawSpecular>(extensions, name)? {
+        material.specular = Some(SpecularFactors {
+            factor: raw.specular_factor.unwrap_or(1.0),
+            color: raw.specular_color_factor.unwrap_or([1.0; 3]),
+        });
+        textures.bind(
+            material,
+            Some((name, raw.metadata()?)),
+            &[
+                (SpecularFactor, raw.specular_texture.as_ref()),
+                (SpecularColor, raw.specular_color_texture.as_ref()),
+            ],
+        )?;
+    }
+    let name = "KHR_materials_transmission";
+    if let Some(raw) = extension::<RawTransmission>(extensions, name)? {
+        material.transmission = Some(TransmissionFactors {
+            factor: raw.transmission_factor.unwrap_or_default(),
+        });
+        textures.bind(
+            material,
+            Some((name, raw.metadata()?)),
+            &[(Transmission, raw.transmission_texture.as_ref())],
+        )?;
+    }
+    let name = "KHR_materials_volume";
+    if let Some(raw) = extension::<RawVolume>(extensions, name)? {
+        material.volume = Some(VolumeFactors {
+            thickness: raw.thickness_factor.unwrap_or_default(),
+            attenuation_distance: raw.attenuation_distance,
+            attenuation_color: raw.attenuation_color.unwrap_or([1.0; 3]),
+        });
+        textures.bind(
+            material,
+            Some((name, raw.metadata()?)),
+            &[(Thickness, raw.thickness_texture.as_ref())],
+        )?;
+    }
+    let name = "KHR_materials_anisotropy";
+    if let Some(raw) = extension::<RawAnisotropy>(extensions, name)? {
+        material.anisotropy = Some(AnisotropyFactors {
+            strength: raw.anisotropy_strength.unwrap_or_default(),
+            rotation: raw.anisotropy_rotation.unwrap_or_default(),
+        });
+        textures.bind(
+            material,
+            Some((name, raw.metadata()?)),
+            &[(Anisotropy, raw.anisotropy_texture.as_ref())],
+        )?;
+    }
+    let name = "KHR_materials_iridescence";
+    if let Some(raw) = extension::<RawIridescence>(extensions, name)? {
+        let defaults = IridescenceFactors::default();
+        material.iridescence = Some(IridescenceFactors {
+            factor: raw.iridescence_factor.unwrap_or(defaults.factor),
+            ior: raw.iridescence_ior.unwrap_or(defaults.ior),
+            thickness_min: raw
+                .iridescence_thickness_minimum
+                .unwrap_or(defaults.thickness_min),
+            thickness_max: raw
+                .iridescence_thickness_maximum
+                .unwrap_or(defaults.thickness_max),
+        });
+        textures.bind(
+            material,
+            Some((name, raw.metadata()?)),
+            &[
+                (Iridescence, raw.iridescence_texture.as_ref()),
+                (
+                    IridescenceThickness,
+                    raw.iridescence_thickness_texture.as_ref(),
+                ),
+            ],
+        )?;
+    }
+    let name = "KHR_materials_pbrSpecularGlossiness";
+    if let Some(raw) = extension::<RawSpecularGlossiness>(extensions, name)? {
+        material.shading_model = ShadingModel::PbrSpecularGlossiness;
+        material.pbr_specular_glossiness = Some(PbrSpecularGlossiness {
+            diffuse: raw.diffuse_factor.unwrap_or([1.0; 4]),
+            specular: raw.specular_factor.unwrap_or([1.0; 3]),
+            glossiness: raw.glossiness_factor.unwrap_or(1.0),
+        });
+        textures.bind(
+            material,
+            Some((name, raw.metadata()?)),
+            &[
+                (Diffuse, raw.diffuse_texture.as_ref()),
+                (SpecularGlossiness, raw.specular_glossiness_texture.as_ref()),
+            ],
+        )?;
+    }
+    let name = "KHR_materials_unlit";
+    if let Some(raw) = extension::<RawUnlit>(extensions, name)? {
+        material.shading_model = ShadingModel::Unlit;
+        keep_metadata(&mut material.metadata, name, raw.metadata()?);
+    }
+    Ok(())
+}
+
+struct TextureTable<'a> {
+    rows: &'a [Texture],
+    start: usize,
+}
+
+impl TextureTable<'_> {
+    fn bind(
+        &self,
+        material: &mut Material,
+        mut group: Option<(&str, MetadataMap)>,
+        slots: &[(TextureRole, Option<&RawTextureInfo>)],
+    ) -> Result<(), ImportError> {
+        let owner = match &mut group {
+            Some((_, metadata)) => metadata,
+            None => &mut material.metadata,
+        };
+        let count = slots.iter().filter(|(_, info)| info.is_some()).count();
+        try_reserve(&mut material.bindings, count, "glTF texture bindings")?;
+        for &(role, info) in slots {
+            let Some(info) = info else { continue };
+            item(self.rows, info.index, "texture")?;
+            let texture = TextureId(id(self.start + info.index)?);
+            let (key, swizzle, color_interpretation) = binding_layout(role)?;
+            let mut details = metadata(info.extras.as_deref(), info.extensions.as_ref())?;
+            let mut uv_set = info.tex_coord.unwrap_or_default();
+            let name = "KHR_texture_transform";
+            let transform = match extension::<RawTextureTransform>(info.extensions.as_ref(), name)?
+            {
+                Some(raw) => {
+                    uv_set = raw.tex_coord.unwrap_or(uv_set);
+                    keep_metadata(&mut details, name, raw.metadata()?);
+                    TextureTransform {
+                        offset: raw.offset.map_or(Vec2::ZERO, Vec2::from),
+                        rotation: raw.rotation.unwrap_or_default(),
+                        scale: raw.scale.map_or(Vec2::ONE, Vec2::from),
+                        pivot: Vec2::ZERO,
+                    }
+                }
+                None => TextureTransform::IDENTITY,
+            };
+            let strength = match role {
+                TextureRole::Normal | TextureRole::ClearcoatNormal => info.scale,
+                TextureRole::Occlusion => info.strength,
+                _ => None,
+            };
+            material.bindings.push(TextureBinding {
+                texture,
+                role,
+                blend_op: TextureBlendOp::Replace,
+                transform,
+                uv_set,
+                swizzle,
+                color_interpretation,
+                strength: strength.unwrap_or(1.0),
+            });
+            keep_metadata(owner, key, details);
+        }
+        if let Some((name, metadata)) = group {
+            keep_metadata(&mut material.metadata, name, metadata);
+        }
+        Ok(())
+    }
+}
+
+fn binding_layout(
+    role: TextureRole,
+) -> Result<(&'static str, Swizzle, ColorInterpretation), ImportError> {
+    use ColorInterpretation::{Data, SrgbColor};
+    use Swizzle::{One, Two};
+    use TextureChannel::{Alpha, Blue, Green};
+    use TextureRole::*;
+
+    Ok(match role {
+        BaseColor => ("baseColorTexture", Swizzle::RGBA, SrgbColor),
+        MetallicRoughness => ("metallicRoughnessTexture", Two([Blue, Green]), Data),
+        Normal => ("normalTexture", Swizzle::RGB, Data),
+        Occlusion => ("occlusionTexture", Swizzle::RED, Data),
+        Emissive => ("emissiveTexture", Swizzle::RGB, SrgbColor),
+        Clearcoat => ("clearcoatTexture", Swizzle::RED, Data),
+        ClearcoatRoughness => ("clearcoatRoughnessTexture", One([Green]), Data),
+        ClearcoatNormal => ("clearcoatNormalTexture", Swizzle::RGB, Data),
+        SheenColor => ("sheenColorTexture", Swizzle::RGB, SrgbColor),
+        SheenRoughness => ("sheenRoughnessTexture", One([Alpha]), Data),
+        SpecularFactor => ("specularTexture", One([Alpha]), Data),
+        SpecularColor => ("specularColorTexture", Swizzle::RGB, SrgbColor),
+        Transmission => ("transmissionTexture", Swizzle::RED, Data),
+        Thickness => ("thicknessTexture", One([Green]), Data),
+        Anisotropy => ("anisotropyTexture", Swizzle::RGB, Data),
+        Iridescence => ("iridescenceTexture", Swizzle::RED, Data),
+        IridescenceThickness => ("iridescenceThicknessTexture", One([Green]), Data),
+        Diffuse => ("diffuseTexture", Swizzle::RGBA, SrgbColor),
+        SpecularGlossiness => ("specularGlossinessTexture", Swizzle::RGBA, SrgbColor),
+        _ => return Err(ImportError::invalid_data("unsupported glTF texture role")),
+    })
+}
+
+fn keep_metadata(target: &mut MetadataMap, key: &str, metadata: MetadataMap) {
+    if !metadata.is_empty() {
+        target.insert(key.to_owned(), MetadataValue::Map(metadata));
+    }
+}

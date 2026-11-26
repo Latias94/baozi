@@ -1,0 +1,409 @@
+mod animation;
+mod attachment;
+
+use std::collections::HashMap;
+
+use baozi_core::{
+    AuthoredTransform, Mat4, MeshId, MeshInstance, MeshInstanceId, MetadataValue, Node, NodeId,
+    Quat, Scene, Skin, SkinId,
+};
+use baozi_import::{
+    Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode, try_reserve,
+};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+
+use crate::GltfSceneSelection;
+use crate::accessor::read_f32;
+use crate::mesh::{MeshBudget, read_mesh};
+use crate::resources::Resources;
+use crate::schema::{Document, Extensions, id, item, metadata};
+
+pub(crate) use animation::RawAnimation;
+use attachment::Attachments;
+pub(crate) use attachment::RawCamera;
+
+#[derive(Deserialize)]
+pub(crate) struct RawScene {
+    name: Option<String>,
+    nodes: Option<Vec<usize>>,
+    extensions: Option<Extensions>,
+    extras: Option<Box<RawValue>>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RawNode {
+    name: Option<String>,
+    children: Option<Vec<usize>>,
+    mesh: Option<usize>,
+    skin: Option<usize>,
+    camera: Option<usize>,
+    weights: Option<Vec<f32>>,
+    matrix: Option<[f32; 16]>,
+    translation: Option<[f32; 3]>,
+    rotation: Option<[f32; 4]>,
+    scale: Option<[f32; 3]>,
+    extensions: Option<Extensions>,
+    extras: Option<Box<RawValue>>,
+}
+
+impl RawNode {
+    fn children(&self) -> &[usize] {
+        self.children.as_deref().unwrap_or_default()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawSkin {
+    name: Option<String>,
+    joints: Vec<usize>,
+    skeleton: Option<usize>,
+    inverse_bind_matrices: Option<usize>,
+    extensions: Option<Extensions>,
+    extras: Option<Box<RawValue>>,
+}
+
+pub(crate) fn read_scene(
+    doc: &Document,
+    resources: &Resources<'_>,
+    selection: GltfSceneSelection,
+    scene: &mut Scene,
+    ctx: &mut ImportContext<'_>,
+) -> Result<(), ImportError> {
+    let parents = validate_graph(doc, ctx)?;
+    let selected = select_scene(doc, selection, ctx)?;
+    let mut inferred_roots = Vec::new();
+    let roots = if let Some(selected) = selected {
+        scene.name.clone_from(&selected.name);
+        let properties = metadata(selected.extras.as_deref(), selected.extensions.as_ref())?;
+        if !properties.is_empty() {
+            scene
+                .metadata
+                .insert("gltf.scene".into(), MetadataValue::Map(properties));
+        }
+        selected.nodes.as_deref().unwrap_or_default()
+    } else {
+        try_reserve(&mut inferred_roots, doc.nodes.len(), "glTF inferred roots")?;
+        inferred_roots.extend(graph_roots(&parents));
+        &inferred_roots
+    };
+
+    let selected = node_scope(doc, roots, ctx)?;
+    let mut nodes = filled(doc.nodes.len(), None, "glTF node IDs")?;
+    let mut next = scene.nodes.len();
+    for (node, selected) in nodes.iter_mut().zip(selected) {
+        if selected {
+            *node = Some(NodeId(id(next)?));
+            next += 1;
+        }
+    }
+    let additional = next - scene.nodes.len();
+    try_reserve(&mut scene.nodes, additional, "glTF nodes")?;
+    try_reserve(&mut scene.roots, roots.len(), "glTF roots")?;
+    scene
+        .roots
+        .extend(roots.iter().filter_map(|&root| nodes[root]));
+
+    let mut attachments = Attachments::default();
+    let mut meshes = HashMap::new();
+    let mut skins = HashMap::new();
+    let mut mesh_budget = MeshBudget::default();
+    for (index, raw) in doc.nodes.iter().enumerate() {
+        let Some(node_id) = nodes[index] else {
+            continue;
+        };
+        ctx.check_cancelled()?;
+        let parent = parents[index].and_then(|parent| nodes[parent]);
+        let mut node = Node {
+            name: raw.name.clone(),
+            parent,
+            children: raw
+                .children()
+                .iter()
+                .filter_map(|&child| nodes[child])
+                .collect(),
+            transform: transform(raw, index, ctx)?,
+            metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
+            ..Default::default()
+        };
+        match raw.mesh {
+            Some(source) => {
+                let skin = raw
+                    .skin
+                    .map(|source| {
+                        read_once(source, &mut skins, &mut scene.skins, SkinId, || {
+                            read_skin(doc, resources, source, &nodes, ctx)
+                        })
+                    })
+                    .transpose()?;
+                let mesh = read_once(source, &mut meshes, &mut scene.meshes, MeshId, || {
+                    read_mesh(doc, resources, source, ctx, &mut mesh_budget)
+                })?;
+                let instance = MeshInstanceId(id(scene.mesh_instances.len())?);
+                try_reserve(&mut scene.mesh_instances, 1, "glTF mesh instances")?;
+                scene.mesh_instances.push(MeshInstance {
+                    node: node_id,
+                    mesh,
+                    skin,
+                    morph_weights: raw.weights.clone(),
+                    metadata: Default::default(),
+                });
+                node.mesh_instances.push(instance);
+            }
+            None if raw.skin.is_some() || raw.weights.is_some() => {
+                return Err(ImportError::invalid_data(format!(
+                    "node {index} has skin or weights without a mesh"
+                )));
+            }
+            None => {}
+        }
+        attachments.read(doc, raw, &mut node, scene)?;
+        scene.nodes.push(node);
+    }
+    animation::read_animations(doc, resources, &nodes, scene, ctx)
+}
+
+fn select_scene<'a>(
+    doc: &'a Document,
+    selection: GltfSceneSelection,
+    ctx: &mut ImportContext<'_>,
+) -> Result<Option<&'a RawScene>, ImportError> {
+    if let Some(index) = doc.scene {
+        item(&doc.scenes, index, "default scene")?;
+    }
+    let index = match (selection, doc.scene, doc.scenes.len()) {
+        (GltfSceneSelection::Index(index), _, _) | (_, Some(index), _) => index,
+        (_, None, 0) => return Ok(None),
+        (_, None, 1) => 0,
+        _ if ctx.mode() == ImportMode::Strict => {
+            return Err(ImportError::invalid_data(
+                "multiple glTF scenes have no default",
+            ));
+        }
+        _ => {
+            ctx.warn(Diagnostic::warning(
+                "gltf-scene-selection",
+                "no default glTF scene was declared; using scene 0",
+            ));
+            0
+        }
+    };
+    item(&doc.scenes, index, "scene").map(Some)
+}
+
+fn graph_roots(parents: &[Option<usize>]) -> impl Iterator<Item = usize> + '_ {
+    parents
+        .iter()
+        .enumerate()
+        .filter_map(|(node, parent)| parent.is_none().then_some(node))
+}
+
+fn validate_graph(
+    doc: &Document,
+    ctx: &ImportContext<'_>,
+) -> Result<Vec<Option<usize>>, ImportError> {
+    let mut parents = filled(doc.nodes.len(), None, "glTF node parents")?;
+    for (parent, node) in doc.nodes.iter().enumerate() {
+        ctx.check_cancelled()?;
+        for &child in node.children() {
+            let entry = parents.get_mut(child).ok_or_else(|| {
+                ImportError::invalid_data(format!("node {parent} references missing child {child}"))
+            })?;
+            if entry.replace(parent).is_some() {
+                return Err(ImportError::invalid_data(format!(
+                    "node {child} has multiple incoming child links"
+                )));
+            }
+        }
+    }
+    let mut pending = Vec::new();
+    try_reserve(&mut pending, doc.nodes.len(), "glTF graph traversal")?;
+    pending.extend(graph_roots(&parents));
+    let mut visited = 0;
+    while let Some(node) = pending.pop() {
+        ctx.check_cancelled()?;
+        visited += 1;
+        pending.extend_from_slice(doc.nodes[node].children());
+    }
+    if visited != doc.nodes.len() {
+        return Err(ImportError::invalid_data(
+            "glTF node hierarchy contains a cycle",
+        ));
+    }
+    let mut last_scene = filled(doc.nodes.len(), usize::MAX, "glTF scene roots")?;
+    for (scene, raw) in doc.scenes.iter().enumerate() {
+        ctx.check_cancelled()?;
+        for &root in raw.nodes.as_deref().unwrap_or_default() {
+            if item(&parents, root, "scene root")?.is_some() || last_scene[root] == scene {
+                return Err(ImportError::invalid_data(format!(
+                    "scene {scene} has invalid or duplicate root {root}"
+                )));
+            }
+            last_scene[root] = scene;
+        }
+    }
+    Ok(parents)
+}
+
+fn node_scope(
+    doc: &Document,
+    roots: &[usize],
+    ctx: &ImportContext<'_>,
+) -> Result<Vec<bool>, ImportError> {
+    let mut scope = filled(doc.nodes.len(), false, "glTF node selection")?;
+    let mut pending = Vec::new();
+    try_reserve(&mut pending, doc.nodes.len(), "glTF scene traversal")?;
+    pending.extend(roots.iter().map(|&root| (root, 1usize)));
+    while let Some((index, depth)) = pending.pop() {
+        ctx.check_cancelled()?;
+        ImportLimits::check_count("node depth", depth, ctx.limits().max_depth)?;
+        scope[index] = true;
+        pending.extend(
+            doc.nodes[index]
+                .children()
+                .iter()
+                .map(|&child| (child, depth + 1)),
+        );
+    }
+    Ok(scope)
+}
+
+fn transform(
+    raw: &RawNode,
+    index: usize,
+    ctx: &mut ImportContext<'_>,
+) -> Result<AuthoredTransform, ImportError> {
+    if let Some(matrix) = raw.matrix {
+        let matrix = Mat4::from(matrix);
+        if raw.translation.is_some() || raw.rotation.is_some() || raw.scale.is_some() {
+            return Err(ImportError::invalid_data(format!(
+                "node {index} has both matrix and TRS"
+            )));
+        }
+        if !matrix.is_finite() || !matrix.is_affine() {
+            return Err(ImportError::invalid_data(format!(
+                "node {index} matrix must be finite and affine"
+            )));
+        }
+        return Ok(AuthoredTransform::Matrix(matrix));
+    }
+    let mut rotation = raw.rotation.map_or(Quat::IDENTITY, Quat::from);
+    let length = quaternion_length(rotation.to_array());
+    if !is_unit(length) {
+        if !length.is_finite() || ctx.mode() == ImportMode::Strict {
+            return Err(ImportError::invalid_data(format!(
+                "node {index} rotation must be a finite unit quaternion"
+            )));
+        }
+        ctx.warn(Diagnostic::warning(
+            "gltf-node-rotation",
+            format!("node {index} has a non-unit rotation quaternion"),
+        ));
+        if length == 0.0 {
+            rotation = Quat::IDENTITY;
+        }
+    }
+    Ok(AuthoredTransform::Trs {
+        translation: raw.translation.unwrap_or([0.0; 3]).into(),
+        rotation,
+        scale: raw.scale.unwrap_or([1.0; 3]).into(),
+    })
+}
+
+fn quaternion_length(quaternion: [f32; 4]) -> f64 {
+    quaternion
+        .into_iter()
+        .map(|value| f64::from(value).powi(2))
+        .sum::<f64>()
+        .sqrt()
+}
+
+fn is_unit(length: f64) -> bool {
+    (length - 1.0).abs() <= 8.0 * f64::from(f32::EPSILON)
+}
+
+fn read_skin(
+    doc: &Document,
+    resources: &Resources<'_>,
+    index: usize,
+    nodes: &[Option<NodeId>],
+    ctx: &mut ImportContext<'_>,
+) -> Result<Skin, ImportError> {
+    let raw = item(&doc.skins, index, "skin")?;
+    let resolve = |source| {
+        item(nodes, source, "skin node")?.ok_or_else(|| {
+            ImportError::invalid_data(format!(
+                "skin {index} references node {source} outside the selected scene"
+            ))
+        })
+    };
+    let count = raw.joints.len();
+    if count == 0 {
+        return Err(ImportError::invalid_data(format!(
+            "skin {index} has no joints"
+        )));
+    }
+    ImportLimits::check_count("skin joints", count, nodes.len())?;
+    let skeleton = raw.skeleton.map(resolve).transpose()?;
+    let mut joints = Vec::new();
+    try_reserve(&mut joints, count, "glTF skin joints")?;
+    for &joint in &raw.joints {
+        joints.push(resolve(joint)?);
+    }
+    let inverse_bind_matrices = if let Some(accessor) = raw.inverse_bind_matrices {
+        let max = ctx.limits().max_total_bytes / std::mem::size_of::<Mat4>() as u64;
+        let matrices = read_f32::<16>(
+            doc,
+            resources,
+            accessor,
+            usize::try_from(max).unwrap_or(usize::MAX),
+            ctx,
+        )?;
+        if matrices.len() < count {
+            return Err(ImportError::invalid_data(format!(
+                "skin {index} has fewer inverse bind matrices than joints"
+            )));
+        }
+        matrices.into_iter().take(count).map(Mat4::from).collect()
+    } else {
+        filled(count, Mat4::IDENTITY, "glTF inverse bind matrices")?
+    };
+    Ok(Skin {
+        name: raw.name.clone(),
+        joints,
+        inverse_bind_matrices,
+        skeleton,
+        metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
+    })
+}
+
+fn filled<T: Clone>(count: usize, value: T, resource: &'static str) -> Result<Vec<T>, ImportError> {
+    let mut values = Vec::new();
+    try_reserve(&mut values, count, resource)?;
+    values.resize(count, value);
+    Ok(values)
+}
+
+fn read_once<T, I: Copy>(
+    source: usize,
+    remap: &mut HashMap<usize, I>,
+    arena: &mut Vec<T>,
+    typed: impl FnOnce(u32) -> I,
+    read: impl FnOnce() -> Result<T, ImportError>,
+) -> Result<I, ImportError> {
+    if let Some(&id) = remap.get(&source) {
+        return Ok(id);
+    }
+    let id = typed(id(arena.len())?);
+    try_reserve(arena, 1, "glTF attachments")?;
+    remap
+        .try_reserve(1)
+        .map_err(|_| ImportErrorKind::Allocation {
+            resource: "glTF attachment IDs",
+            additional: 1,
+        })?;
+    arena.push(read()?);
+    remap.insert(source, id);
+    Ok(id)
+}
