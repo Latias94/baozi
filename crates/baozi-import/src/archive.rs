@@ -75,6 +75,16 @@ impl ZipAssetIo {
             .filter_map(|(path, entry)| matches!(entry, ArchiveEntry::File { .. }).then_some(path))
     }
 
+    /// Returns a file's declared uncompressed size for admission checks.
+    ///
+    /// The actual size and checksum are verified when the file is opened.
+    pub fn entry_size(&self, path: &AssetPath) -> Option<u64> {
+        match self.index.get(path)? {
+            ArchiveEntry::Directory => None,
+            ArchiveEntry::File { wayfinder, .. } => Some(wayfinder.uncompressed_size_hint()),
+        }
+    }
+
     fn from_reader(
         mut stream: Box<dyn AssetStream>,
         limits: &ImportLimits,
@@ -230,7 +240,7 @@ impl AssetIo for ZipAssetIo {
     }
 
     fn exists(&self, path: &AssetPath) -> bool {
-        matches!(self.index.get(path), Some(ArchiveEntry::File { .. }))
+        self.entry_size(path).is_some()
     }
 
     fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {
@@ -412,6 +422,7 @@ mod tests {
         );
 
         let origin = AssetPath::new("models/scene.model").unwrap();
+        assert_eq!(archive.entry_size(&origin), Some(5));
         assert_eq!(open_bytes(&archive, &origin).as_ref(), b"model");
         let path = archive.resolve(&origin, r"..\images\color.bin").unwrap();
         assert_eq!(path.as_str(), "images/color.bin");
@@ -419,6 +430,7 @@ mod tests {
         assert_eq!(bytes.as_ref(), b"texture");
         assert!(Arc::ptr_eq(&bytes, &open_bytes(&archive, &path)));
         assert!(archive.exists(&path));
+        assert_eq!(archive.entry_size(&path), Some(7));
         assert!(!archive.exists(&AssetPath::new("models").unwrap()));
         assert!(open_bytes(&archive, &AssetPath::new("models/empty.bin").unwrap()).is_empty());
         let missing = archive.resolve(&origin, "missing.bin").unwrap();

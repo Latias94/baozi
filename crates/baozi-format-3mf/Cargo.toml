@@ -1,0 +1,25 @@
+[package]
+name = "baozi-format-3mf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-format-3mf"
+authors.workspace = true
+description = "3D Manufacturing Format (3MF) importer for Baozi"
+readme = "README.md"
+keywords = ["3d", "3mf", "mesh", "import"]
+categories = ["parser-implementations", "rendering::data-formats"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+baozi-core.workspace = true
+baozi-import = { workspace = true, features = ["archive"] }
+quick-xml.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+rawzip.workspace = true

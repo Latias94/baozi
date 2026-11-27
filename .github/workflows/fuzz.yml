@@ -35,6 +35,7 @@ jobs:
           - obj_import
           - ply_import
           - gltf_import
+          - threemf_import
           - registry_detection
           - edit_lifecycle
     steps:

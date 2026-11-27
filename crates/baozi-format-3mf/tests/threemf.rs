@@ -1,0 +1,716 @@
+use std::io::Write;
+
+use baozi_core::{
+    AttributeDomain, Axis, FrontFaceWinding, Handedness, MetadataValue, NodeId, TexcoordValues,
+    TextureAddressMode, UvOrigin, Vec3,
+};
+use baozi_format_3mf::ThreeMfImporter;
+use baozi_import::{FormatRegistry, ImportErrorKind, ImportLimits, ImportMode, Importer};
+use rawzip::{CompressionMethod, ZipArchiveWriter};
+
+const CORE: &str = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
+const MATERIAL: &str = "http://schemas.microsoft.com/3dmanufacturing/material/2015/02";
+const PRODUCTION: &str = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06";
+const MODEL_REL: &str = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel";
+const IMAGE_REL: &str = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dtexture";
+const MODEL_PATH: &str = "3D/3dmodel.model";
+const CONTENT_TYPES_PATH: &str = "[Content_Types].xml";
+const CONTENT_TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+</Types>"#;
+
+const VERTICES: &str = r#"<vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>"#;
+const TRIANGLE: &str = r#"<triangle v1="0" v2="1" v3="2"/>"#;
+
+fn importer(mode: ImportMode) -> Importer {
+    let mut registry = FormatRegistry::new();
+    registry.register(ThreeMfImporter).unwrap();
+    Importer::new(registry).with_mode(mode)
+}
+
+fn zip(files: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
+    let manifest = (!files.iter().any(|(name, _)| *name == CONTENT_TYPES_PATH))
+        .then_some((CONTENT_TYPES_PATH, CONTENT_TYPES.as_bytes()));
+    zip_parts(files.iter().copied().chain(manifest), deflate)
+}
+
+fn zip_parts<'data>(
+    files: impl IntoIterator<Item = (&'data str, &'data [u8])>,
+    deflate: bool,
+) -> Vec<u8> {
+    let method = if deflate {
+        CompressionMethod::DEFLATE
+    } else {
+        CompressionMethod::STORE
+    };
+    let mut writer = ZipArchiveWriter::new(Vec::new());
+    for (path, contents) in files {
+        let (mut entry, config) = writer
+            .new_file(path)
+            .compression_method(method)
+            .start()
+            .unwrap();
+        let descriptor = if deflate {
+            let encoder =
+                flate2::write::DeflateEncoder::new(&mut entry, flate2::Compression::fast());
+            let mut data = config.wrap(encoder);
+            data.write_all(contents).unwrap();
+            let (encoder, descriptor) = data.finish().unwrap();
+            encoder.finish().unwrap();
+            descriptor
+        } else {
+            let mut data = config.wrap(&mut entry);
+            data.write_all(contents).unwrap();
+            data.finish().unwrap().1
+        };
+        entry.finish(descriptor).unwrap();
+    }
+    writer.finish().unwrap()
+}
+
+fn relationships(entries: &[(&str, &str)]) -> String {
+    let mut xml = String::from(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+    );
+    for (index, (target, kind)) in entries.iter().enumerate() {
+        xml.push_str(&format!(
+            r#"<Relationship Target="{target}" Type="{kind}" Id="rel{index}"/>"#
+        ));
+    }
+    xml + "</Relationships>"
+}
+
+fn model(unit: &str, metadata: &str, resources: &str, build: &str) -> String {
+    format!(
+        r#"<model xmlns="{CORE}" xmlns:materials="{MATERIAL}" xmlns:prod="{PRODUCTION}" unit="{unit}">
+          {metadata}<resources>{resources}</resources><build>{build}</build>
+        </model>"#
+    )
+}
+
+fn mesh(id: u32, object_properties: &str, triangles: &str) -> String {
+    format!(
+        r#"<object id="{id}" type="surface" {object_properties}><mesh>
+          {VERTICES}<triangles>{triangles}</triangles>
+        </mesh></object>"#
+    )
+}
+
+fn package(xml: &str, other: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
+    let rels = relationships(&[("/3D/3dmodel.model", MODEL_REL)]);
+    let mut inputs = vec![
+        ("_rels/.rels", rels.as_bytes()),
+        (MODEL_PATH, xml.as_bytes()),
+    ];
+    inputs.extend_from_slice(other);
+    zip(&inputs, deflate)
+}
+
+#[test]
+fn preserves_units_axes_metadata_and_non_symmetric_affine_placement() {
+    let importer = importer(ImportMode::Strict);
+    for (unit, expected) in [("millimeter", 0.001), ("inch", 0.0254), ("meter", 1.0)] {
+        let xml = model(
+            unit,
+            r#"<metadata name="Title">One &amp; Two <![CDATA[<3]]></metadata>"#,
+            &mesh(1, r#"name="Surface""#, TRIANGLE),
+            r#"<item objectid="1" transform="0 1 0 -2 0 0 0 0 3 4 5 6"/>"#,
+        );
+        let scene = importer
+            .read_bytes("model.3mf", &package(&xml, &[], false))
+            .unwrap()
+            .scene;
+        assert_eq!(scene.space.unit_scale_to_meters, Some(expected));
+        assert_eq!(scene.space.handedness, Some(Handedness::RightHanded));
+        assert_eq!(scene.space.up_axis, Some(Axis::PosZ));
+        assert_eq!(scene.space.front_axis, Some(Axis::NegY));
+        assert_eq!(
+            scene.space.front_face_winding,
+            Some(FrontFaceWinding::CounterClockwise)
+        );
+        assert_eq!(scene.space.uv_origin, Some(UvOrigin::BottomLeft));
+        assert_eq!(
+            scene.metadata["Title"],
+            MetadataValue::String("One & Two <3".into())
+        );
+        let node = &scene[scene.roots[0]];
+        assert_eq!(node.name.as_deref(), Some("Surface"));
+        assert_eq!(
+            node.transform
+                .to_matrix()
+                .transform_point3(Vec3::new(2.0, 3.0, 4.0)),
+            Vec3::new(-2.0, 7.0, 18.0)
+        );
+    }
+}
+
+#[test]
+fn scopes_external_objects_to_their_parts_and_shares_repeated_geometry() {
+    let assembly = r#"<object id="2" name="Assembly"><components>
+      <component objectid="1" prod:path="/3D/parts/a.model" transform="1 0 0 0 1 0 0 0 1 2 0 0"/>
+      <component objectid="1" prod:path="/3D/parts/b.model"/>
+      <component objectid="1" prod:path="/3D/parts/a.model"/>
+    </components></object>"#;
+    let xml = model(
+        "millimeter",
+        "",
+        assembly,
+        r#"<item objectid="2"/><item objectid="1" prod:path="/3D/parts/a.model"/>"#,
+    );
+    let part_a = model("inch", "", &mesh(1, r#"name="A""#, TRIANGLE), "");
+    let part_b = model("millimeter", "", &mesh(1, r#"name="B""#, TRIANGLE), "");
+    let rels = relationships(&[
+        ("parts/a.model", MODEL_REL),
+        ("/3D/parts/b.model", MODEL_REL),
+    ]);
+    let bytes = package(
+        &xml,
+        &[
+            ("3D/_rels/3dmodel.model.rels", rels.as_bytes()),
+            ("3D/parts/a.model", part_a.as_bytes()),
+            ("3D/parts/b.model", part_b.as_bytes()),
+        ],
+        true,
+    );
+    let scene = importer(ImportMode::Strict)
+        .read_bytes("assembly.3mf", &bytes)
+        .unwrap()
+        .scene;
+    assert_eq!(
+        (
+            scene.roots.len(),
+            scene.meshes.len(),
+            scene.mesh_instances.len()
+        ),
+        (2, 2, 4)
+    );
+    let children = &scene[scene.roots[0]].children;
+    assert_eq!(children.len(), 3);
+    let mesh_id = |node: NodeId| scene.mesh_instances[scene[node].mesh_instances[0].index()].mesh;
+    assert_eq!(mesh_id(children[0]), mesh_id(children[2]));
+    assert_eq!(mesh_id(children[0]), mesh_id(scene.roots[1]));
+    assert_ne!(mesh_id(children[0]), mesh_id(children[1]));
+    let bounds = scene.compute_bounds().unwrap();
+    assert!((bounds.max.x - 27.4).abs() < 1e-5);
+    assert_eq!(scene[children[0]].name.as_deref(), Some("A"));
+    assert_eq!(scene[children[1]].name.as_deref(), Some("B"));
+}
+
+#[test]
+fn partitions_materials_without_losing_corner_values_or_sharing_images_incorrectly() {
+    let resources = r##"
+      <basematerials id="5"><base name="Tint" displaycolor="#80800080"/></basematerials>
+      <materials:colorgroup id="6"><materials:color color="#FF0000"/>
+        <materials:color color="#008000"/><materials:color color="#0000FF"/>
+      </materials:colorgroup>
+      <materials:texture2d id="7" path="/3D/a.png" contenttype="image/png" tilestyleu="mirror"/>
+      <materials:texture2d id="8" path="/3D/a.png" contenttype="image/png" tilestyleu="clamp" tilestylev="none"/>
+      <materials:texture2dgroup id="9" texid="7"><materials:tex2coord u="0" v="0"/>
+        <materials:tex2coord u="1" v="0"/><materials:tex2coord u="0" v="1"/>
+      </materials:texture2dgroup>
+      <materials:texture2dgroup id="10" texid="8"><materials:tex2coord u="0.25" v="1.5"/>
+      </materials:texture2dgroup>"##;
+    let faces = format!(
+        r#"{TRIANGLE}
+          <triangle v1="0" v2="1" v3="2" pid="6" p1="0" p2="1" p3="2"/>
+          <triangle v1="0" v2="1" v3="2" pid="9" p1="2" p2="0" p3="1"/>
+          <triangle v1="0" v2="1" v3="2" pid="10" p1="0"/>"#
+    );
+    let xml = model(
+        "millimeter",
+        "",
+        &(resources.to_owned() + &mesh(1, r#"pid="5" pindex="0""#, &faces)),
+        r#"<item objectid="1"/>"#,
+    );
+    let rels = relationships(&[("a.png", IMAGE_REL)]);
+    let image = b"\x89PNG\r\n\x1a\n";
+    let bytes = package(
+        &xml,
+        &[
+            ("3D/_rels/3dmodel.model.rels", rels.as_bytes()),
+            ("3D/a.png", image),
+        ],
+        true,
+    );
+    let limits = ImportLimits {
+        max_image_bytes: image.len() as u64,
+        ..Default::default()
+    };
+    let scene = importer(ImportMode::Strict)
+        .with_limits(limits)
+        .read_bytes("materials.3mf", &bytes)
+        .unwrap()
+        .scene;
+    let [base, colors, texture, second_texture] = scene.meshes[0].primitives.as_slice() else {
+        panic!("expected four property styles");
+    };
+    let factors = scene.materials[base.material.unwrap().index()]
+        .pbr_metallic_roughness
+        .unwrap();
+    assert!((factors.base_color[0] - 0.215_860_5).abs() < 1e-6);
+    assert_eq!(factors.base_color[3], 128.0 / 255.0);
+    assert_eq!(colors.colors[0].domain, AttributeDomain::Corner);
+    assert_eq!(colors.colors[0].values[0], [1.0, 0.0, 0.0, 1.0]);
+    assert!((colors.colors[0].values[1][1] - 0.215_860_5).abs() < 1e-6);
+    assert_eq!(texture.texcoords[0].domain, AttributeDomain::Corner);
+    assert_eq!(
+        texture.texcoords[0].values,
+        TexcoordValues::Vec2(vec![[0., 1.], [0., 0.], [1., 0.]])
+    );
+    assert_eq!(
+        second_texture.texcoords[0].values,
+        TexcoordValues::Vec2(vec![[0.25, 1.5]; 3])
+    );
+    assert_eq!(scene.images.len(), 1);
+    assert_eq!(scene.textures.len(), 2);
+    assert_eq!(scene.textures[0].image, scene.textures[1].image);
+    assert_eq!(
+        scene.samplers[0].address_u,
+        TextureAddressMode::MirroredRepeat
+    );
+    assert_eq!(scene.samplers[1].address_u, TextureAddressMode::ClampToEdge);
+    assert_eq!(scene.samplers[1].address_v, TextureAddressMode::ClampToEdge);
+    let error = importer(ImportMode::Strict)
+        .with_limits(ImportLimits {
+            max_vertices: 3,
+            ..Default::default()
+        })
+        .read_bytes("partitioned.3mf", &bytes)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "vertices",
+            actual: 4,
+            maximum: 3
+        }
+    ));
+    let error = importer(ImportMode::Strict)
+        .with_limits(ImportLimits {
+            max_image_bytes: image.len() as u64 - 1,
+            ..Default::default()
+        })
+        .read_bytes("materials.3mf", &bytes)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "image bytes",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn separates_3mf_from_other_zips_and_only_recovers_missing_start_parts_in_lenient_mode() {
+    let xml = model(
+        "meter",
+        "",
+        &mesh(1, "", TRIANGLE),
+        r#"<item objectid="1"/>"#,
+    );
+    let custom = relationships(&[("payload/custom.model", MODEL_REL)]);
+    let bytes = zip(
+        &[
+            ("_rels/.rels", custom.as_bytes()),
+            ("payload/custom.model", xml.as_bytes()),
+        ],
+        false,
+    );
+    assert_eq!(
+        importer(ImportMode::Strict)
+            .read_bytes("untitled.zip", &bytes)
+            .unwrap()
+            .format
+            .id,
+        "3mf"
+    );
+    let unrelated = zip(
+        &[
+            ("_rels/.rels", relationships(&[]).as_bytes()),
+            ("note.txt", b"hello"),
+        ],
+        false,
+    );
+    assert!(matches!(
+        importer(ImportMode::Strict)
+            .read_bytes("ordinary.zip", &unrelated)
+            .unwrap_err()
+            .kind(),
+        ImportErrorKind::UnknownFormat(_)
+    ));
+    let missing = zip(&[(MODEL_PATH, xml.as_bytes())], false);
+    let recovered = importer(ImportMode::Lenient)
+        .read_bytes("compat.3mf", &missing)
+        .unwrap();
+    assert!(
+        recovered
+            .diagnostics
+            .iter()
+            .any(|item| item.code == "3mf.missing_start_part")
+    );
+    assert!(
+        importer(ImportMode::Strict)
+            .read_bytes("compat.3mf", &missing)
+            .is_err()
+    );
+    let escape = relationships(&[("/%2e%2e/outside.model", MODEL_REL)]);
+    let bytes = zip(
+        &[
+            ("_rels/.rels", escape.as_bytes()),
+            (MODEL_PATH, xml.as_bytes()),
+        ],
+        false,
+    );
+    assert!(
+        importer(ImportMode::Lenient)
+            .read_bytes("escape.3mf", &bytes)
+            .is_err()
+    );
+}
+
+#[test]
+fn resolves_ascii_case_and_percent_encoded_opc_names_without_ambiguous_parts() {
+    let xml = model(
+        "meter",
+        "",
+        &mesh(1, "", TRIANGLE),
+        r#"<item objectid="1"/>"#,
+    );
+    let rels = relationships(&[("/3d/hello%20world.model", MODEL_REL)]);
+    let importer = importer(ImportMode::Strict);
+    let mut parts = vec![
+        ("_RELS/.RELS", rels.as_bytes()),
+        ("3D/Hello%20World.MODEL", xml.as_bytes()),
+    ];
+    let report = importer
+        .read_bytes("upper.zip", &zip(&parts, false))
+        .unwrap();
+    assert_eq!(report.scene.meshes.len(), 1);
+    parts.push(("3D/HELLO%20WORLD.MODEL", xml.as_bytes()));
+    let error = importer
+        .read_bytes("alias.3mf", &zip(&parts, false))
+        .unwrap_err();
+    assert!(error.to_string().contains("equivalent OPC part"), "{error}");
+}
+
+#[test]
+fn repeated_instances_cannot_amplify_large_authored_names_past_the_byte_limit() {
+    let resources = mesh(1, &format!(r#"name="{}""#, "x".repeat(4096)), TRIANGLE);
+    let build = r#"<item objectid="1"/>"#.repeat(16);
+    let model = model("meter", "", &resources, &build);
+    let bytes = package(&model, &[], true);
+    let Err(error) = importer(ImportMode::Lenient)
+        .with_limits(ImportLimits {
+            max_total_bytes: 12 * 1024,
+            ..Default::default()
+        })
+        .read_bytes("names.3mf", &bytes)
+    else {
+        panic!("expanded instance names exceeded the byte limit");
+    };
+    assert!(
+        matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded {
+                resource: "total bytes",
+                ..
+            }
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn rejects_cycles_and_checks_expanded_nodes_and_depth_before_projection() {
+    let cycle = r#"<object id="1"><components><component objectid="2"/></components></object>
+                   <object id="2"><components><component objectid="1"/></components></object>"#;
+    let xml = model("millimeter", "", cycle, r#"<item objectid="1"/>"#);
+    let error = importer(ImportMode::Strict)
+        .read_bytes("cycle.3mf", &package(&xml, &[], false))
+        .unwrap_err();
+    assert!(error.to_string().contains("cycle"), "{error}");
+    let parts = mesh(1, "", TRIANGLE)
+        + r#"<object id="2"><components>
+      <component objectid="1"/><component objectid="1"/>
+    </components></object>"#;
+    let xml = model(
+        "millimeter",
+        "",
+        &parts,
+        r#"<item objectid="2"/><item objectid="2"/>"#,
+    );
+    let bytes = package(&xml, &[], false);
+    for (limits, expected) in [
+        (
+            ImportLimits {
+                max_nodes: 5,
+                ..Default::default()
+            },
+            "nodes",
+        ),
+        (
+            ImportLimits {
+                max_depth: 1,
+                ..Default::default()
+            },
+            "node depth",
+        ),
+        (
+            ImportLimits {
+                max_vertices: 2,
+                ..Default::default()
+            },
+            "vertices",
+        ),
+        (
+            ImportLimits {
+                max_indices: 2,
+                ..Default::default()
+            },
+            "indices",
+        ),
+    ] {
+        let error = importer(ImportMode::Strict)
+            .with_limits(limits)
+            .read_bytes("limits.3mf", &bytes)
+            .unwrap_err();
+        assert!(
+            matches!(error.kind(), ImportErrorKind::LimitExceeded { resource, .. } if *resource == expected),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn production_only_opens_models_reached_from_build_items() {
+    let resources = mesh(1, "", TRIANGLE)
+        + r#"<object id="2"><components>
+        <component objectid="1" prod:path="/3D/unused.model"/>
+    </components></object>"#;
+    let xml = model("meter", "", &resources, r#"<item objectid="1"/>"#);
+    let unused = model("meter", "", &mesh(1, "", TRIANGLE), "");
+    let rels = relationships(&[("unused.model", MODEL_REL)]);
+    let bytes = package(
+        &xml,
+        &[
+            ("3D/_rels/3dmodel.model.rels", rels.as_bytes()),
+            ("3D/unused.model", unused.as_bytes()),
+        ],
+        true,
+    );
+    let report = importer(ImportMode::Strict)
+        .with_limits(ImportLimits {
+            max_vertices: 3,
+            max_meshes: 1,
+            ..Default::default()
+        })
+        .read_bytes("selected.3mf", &bytes)
+        .unwrap();
+    assert_eq!(report.scene.meshes.len(), 1);
+}
+
+#[test]
+fn rejects_dangling_supported_relationships() {
+    let xml = model(
+        "meter",
+        "",
+        &mesh(1, "", TRIANGLE),
+        r#"<item objectid="1"/>"#,
+    );
+    let rels = relationships(&[("does-not-exist.model", MODEL_REL)]);
+    let bytes = package(
+        &xml,
+        &[("3D/_rels/3dmodel.model.rels", rels.as_bytes())],
+        false,
+    );
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let error = importer(mode)
+            .read_bytes("dangling.3mf", &bytes)
+            .unwrap_err();
+        assert!(
+            matches!(error.kind(), ImportErrorKind::Asset { path, .. } if path.as_str() == "3D/does-not-exist.model"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn strict_checks_package_content_types_and_lenient_diagnoses_compatibility() {
+    let xml = model(
+        "meter",
+        "",
+        &mesh(1, "", TRIANGLE),
+        r#"<item objectid="1"/>"#,
+    );
+    let rels = relationships(&[("/3D/3dmodel.model", MODEL_REL)]);
+    let parts = [
+        ("_rels/.rels", rels.as_bytes()),
+        (MODEL_PATH, xml.as_bytes()),
+    ];
+    let strict = importer(ImportMode::Strict);
+    let lenient = importer(ImportMode::Lenient);
+
+    let missing = zip_parts(parts, false);
+    let Err(error) = strict.read_bytes("missing.3mf", &missing) else {
+        panic!("missing type manifest")
+    };
+    assert!(error.to_string().contains(CONTENT_TYPES_PATH), "{error}");
+    let report = lenient.read_bytes("missing.3mf", &missing).unwrap();
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|item| item.code == "3mf.missing_content_types")
+    );
+
+    let override_type = |type_name| {
+        CONTENT_TYPES.replace(
+            "</Types>",
+            &format!(
+                r#"<Override PartName="/3d/3DMODEL.model" ContentType="{type_name}"/></Types>"#
+            ),
+        )
+    };
+    let mismatch = override_type("text/plain");
+    let bytes = zip_parts(
+        parts
+            .into_iter()
+            .chain([(CONTENT_TYPES_PATH, mismatch.as_bytes())]),
+        false,
+    );
+    let error = strict.read_bytes("mismatch.3mf", &bytes).unwrap_err();
+    assert!(error.to_string().contains("content type"), "{error}");
+    let report = lenient.read_bytes("mismatch.3mf", &bytes).unwrap();
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|item| item.code == "3mf.content_type_mismatch")
+    );
+
+    let correct = override_type("application/vnd.ms-package.3dmanufacturing-3dmodel+xml");
+    let bytes = zip_parts(
+        parts
+            .into_iter()
+            .chain([(CONTENT_TYPES_PATH, correct.as_bytes())]),
+        false,
+    );
+    assert_eq!(
+        strict
+            .read_bytes("override.3mf", &bytes)
+            .unwrap()
+            .scene
+            .meshes
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn rejects_invalid_xml_and_bounds_decompression_before_parsing() {
+    let valid = model(
+        "millimeter",
+        "",
+        &mesh(1, "", TRIANGLE),
+        r#"<item objectid="1"/>"#,
+    );
+    for broken in [
+        format!("<!DOCTYPE model [<!ENTITY x SYSTEM 'file:///not-read'>]>{valid}"),
+        valid.replace("</vertices>", "</triangles>"),
+        format!("{valid}<another-root/>"),
+        valid.replace("v3=\"2\"", "v3=\"3\""),
+        valid.replace("<resources>", "<resources vendor=broken>"),
+        valid.replace(
+            "</model>",
+            "<ignored><tag vendor=broken /></ignored></model>",
+        ),
+        valid.replace("<resources>", "<resources undeclared:vendor=\"value\">"),
+    ] {
+        assert!(
+            importer(ImportMode::Lenient)
+                .read_bytes("invalid.3mf", &package(&broken, &[], true))
+                .is_err()
+        );
+    }
+    let xml = valid.replace(
+        "</model>",
+        &format!("<!--{}--></model>", "x".repeat(16_384)),
+    );
+    let bytes = package(&xml, &[], true);
+    assert!(bytes.len() < 2_048);
+    let error = importer(ImportMode::Strict)
+        .with_limits(ImportLimits {
+            max_file_bytes: 2_048,
+            ..Default::default()
+        })
+        .read_bytes("oversize.3mf", &bytes)
+        .unwrap_err();
+    assert!(error.to_string().contains("byte limit"), "{error}");
+
+    let mut forged = bytes;
+    let directory_entry = forged
+        .windows(4)
+        .enumerate()
+        .find_map(|(offset, signature)| {
+            (signature == b"PK\x01\x02"
+                && forged
+                    .get(offset + 46..)?
+                    .starts_with(MODEL_PATH.as_bytes()))
+            .then_some(offset)
+        })
+        .expect("model central directory entry");
+    forged[directory_entry + 24..directory_entry + 28].copy_from_slice(&64u32.to_le_bytes());
+    let error = importer(ImportMode::Strict)
+        .read_bytes("forged.3mf", &forged)
+        .unwrap_err();
+    assert!(error.to_string().contains("expected 64, got 65"), "{error}");
+}
+
+#[test]
+#[ignore = "requires the local Assimp reference fixtures"]
+fn assimp_reference_fixtures() {
+    let directory = std::env::var_os("BAOZI_ASSIMP_3MF_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../repo-ref/assimp/test/models/3MF")
+        });
+    let load = |name| {
+        std::fs::read(directory.join(name))
+            .expect("set BAOZI_ASSIMP_3MF_DIR to Assimp's 3MF fixtures")
+    };
+    let importer = importer(ImportMode::Strict);
+    let name = "box.3mf";
+    let report = importer.read_bytes(name, &load(name)).unwrap();
+    let cube = &report.scene.meshes[0].primitives[0];
+    assert_eq!((cube.positions.len(), cube.face_count()), (8, 12));
+    let bounds = report.scene.compute_bounds().unwrap();
+    assert_eq!(bounds.min, Vec3::ZERO);
+    assert_eq!(bounds.max, Vec3::new(10.0, 20.0, 30.0));
+
+    for (name, meshes, roots, instances) in [
+        ("production_components.3mf", 2, 1, 2),
+        ("cube_gears_prod_req.3mf", 17, 17, 17),
+    ] {
+        let scene = importer.read_bytes(name, &load(name)).unwrap().scene;
+        assert_eq!(
+            (
+                scene.meshes.len(),
+                scene.roots.len(),
+                scene.mesh_instances.len()
+            ),
+            (meshes, roots, instances)
+        );
+    }
+    let name = "malformed_property_index_oob.3mf";
+    let error = importer.read_bytes(name, &load(name)).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("property index is out of bounds"),
+        "{error}"
+    );
+}

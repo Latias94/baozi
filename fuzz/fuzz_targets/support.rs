@@ -2,7 +2,10 @@ use std::sync::OnceLock;
 
 use baozi::{
     AssetPath, ImportError, ImportLimits, ImportMode, ImportReport, Importer, MemoryAssetIo, Scene,
-    formats::{gltf::GltfImporter, obj::ObjImporter, ply::PlyImporter, stl::StlImporter},
+    formats::{
+        gltf::GltfImporter, obj::ObjImporter, ply::PlyImporter, stl::StlImporter,
+        threemf::ThreeMfImporter,
+    },
     import::{FormatImporter, FormatRegistry},
 };
 
@@ -68,6 +71,19 @@ pub fn read_gltf(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportEr
     } else {
         read_with_sidecar(importer, "fuzz.gltf", "buffer.bin", data)
     }
+}
+
+pub fn read_3mf(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
+    static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
+    let importers = IMPORTERS.get_or_init(|| {
+        let limits = ImportLimits {
+            max_files: 5,
+            ..PARSER_LIMITS
+        };
+        [ImportMode::Lenient, ImportMode::Strict]
+            .map(|mode| importer(ThreeMfImporter, limits).with_mode(mode))
+    });
+    importers[usize::from(mode == ImportMode::Strict)].read_bytes("fuzz.3mf", data)
 }
 
 /// Runs both parser modes and checks that Lenient accepts every Strict success.

@@ -10,11 +10,12 @@ license = "MIT OR Apache-2.0"
 cargo-fuzz = true
 
 [features]
-fuzzing = ["dep:libfuzzer-sys"]
+fuzzing = ["dep:libfuzzer-sys", "dep:rawzip"]
 
 [dependencies]
 baozi = { path = "../crates/baozi", version = "0.1.0", default-features = false, features = ["all-formats", "postprocess"] }
 libfuzzer-sys = { version = "0.4", optional = true }
+rawzip = { version = "0.5.3", optional = true }
 
 [[bin]]
 name = "stl_import"
@@ -43,6 +44,14 @@ bench = false
 [[bin]]
 name = "ply_import"
 path = "fuzz_targets/ply_import.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "threemf_import"
+path = "fuzz_targets/threemf_import.rs"
 required-features = ["fuzzing"]
 test = false
 doc = false

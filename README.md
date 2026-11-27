@@ -30,6 +30,7 @@ loads self-contained assets. Implement `baozi::import::AssetIo` for application 
 | Format | Cargo feature | Data retained |
 | --- | --- | --- |
 | glTF 2.0 / GLB | `format-gltf` | Meshes, material extensions, textures, animation, skins, morphs, cameras, lights |
+| 3MF | `format-3mf` | Build assemblies, shared meshes, units, base materials, corner colors and textured UVs |
 | Wavefront OBJ / MTL | `format-obj` | Polygons, corner attributes, smoothing groups, materials, sidecar textures |
 | PLY | `format-ply` | ASCII and binary geometry, F64 positions, colors, corner UVs, custom scalar properties |
 | STL | `format-stl` | ASCII and binary triangles with face normals |
@@ -37,6 +38,7 @@ loads self-contained assets. Implement `baozi::import::AssetIo` for application 
 Default features enable `fs`, `all-formats`, and `postprocess`. With `default-features = false`,
 choose only the formats and operations you use. On WebAssembly, use bytes or application IO.
 The optional `archive` feature adds `baozi::import::ZipAssetIo` for assets stored inside a ZIP.
+`format-3mf` uses the same ZIP layer with no native filesystem or compression dependency.
 The optional `mint`, `glam`, `bytemuck`, and `serde` features connect the scene model to common Rust libraries.
 [Format details](docs/formats/support-matrix.md) · [CI and portability](docs/contributing/ci.md)
 

@@ -1,5 +1,7 @@
 //! The built-in format plugins enabled by Cargo features.
 
+#[cfg(feature = "format-3mf")]
+pub use baozi_format_3mf as threemf;
 #[cfg(feature = "format-gltf")]
 pub use baozi_format_gltf as gltf;
 #[cfg(feature = "format-obj")]
@@ -26,5 +28,9 @@ pub(crate) fn register(registry: &mut baozi_import::FormatRegistry) {
     #[cfg(feature = "format-gltf")]
     registry
         .register(gltf::GltfImporter)
+        .expect("unique built-in format ID");
+    #[cfg(feature = "format-3mf")]
+    registry
+        .register(threemf::ThreeMfImporter)
         .expect("unique built-in format ID");
 }

@@ -16,6 +16,8 @@ fn default_importer_lists_only_enabled_formats() {
         "ply",
         #[cfg(feature = "format-gltf")]
         "gltf",
+        #[cfg(feature = "format-3mf")]
+        "3mf",
     ];
     let importer = Importer::default().with_mode(ImportMode::Lenient);
     let ids: Vec<_> = importer

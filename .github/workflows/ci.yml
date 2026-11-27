@@ -45,7 +45,7 @@ jobs:
       - run: cargo deny --locked --all-features check
       - run: cargo deny --locked --all-features --manifest-path fuzz/Cargo.toml check
       - run: cargo check --locked -p baozi --no-default-features --features all-formats,postprocess,archive --target wasm32-unknown-unknown
-      - run: cargo package --locked --all-features -p baozi-core -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi
+      - run: cargo package --locked --all-features -p baozi-core -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.88.0
@@ -71,7 +71,7 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo check --locked --workspace --all-targets --all-features
-      - run: cargo nextest run --locked --all-features -p baozi-core -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi
+      - run: cargo nextest run --locked --all-features -p baozi-core -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi
 
   isolated-feature:
     name: Facade feature ${{ matrix.feature }}
@@ -80,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        feature: [format-stl, format-obj, format-ply, format-gltf, archive, fs, postprocess]
+        feature: [format-stl, format-obj, format-ply, format-gltf, format-3mf, archive, fs, postprocess]
     env:
       BAOZI_FEATURE: ${{ matrix.feature }}
     steps:
@@ -101,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [stl_import, obj_import, ply_import, gltf_import, registry_detection, edit_lifecycle]
+        target: [stl_import, obj_import, ply_import, gltf_import, threemf_import, registry_detection, edit_lifecycle]
     env:
       FUZZ_TARGET: ${{ matrix.target }}
     steps:

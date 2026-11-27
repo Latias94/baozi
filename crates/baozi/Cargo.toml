@@ -19,11 +19,12 @@ all-features = true
 default = ["fs", "all-formats", "postprocess"]
 fs = ["baozi-import/fs"]
 archive = ["baozi-import/archive"]
-all-formats = ["format-stl", "format-obj", "format-ply", "format-gltf"]
+all-formats = ["format-stl", "format-obj", "format-ply", "format-gltf", "format-3mf"]
 format-stl = ["baozi-import/encoding_rs"]
 format-obj = ["baozi-import/encoding_rs"]
 format-ply = []
 format-gltf = ["dep:baozi-format-gltf"]
+format-3mf = ["dep:baozi-format-3mf"]
 postprocess = ["dep:baozi-postprocess"]
 tracing = ["baozi-import/tracing", "baozi-postprocess?/tracing"]
 mint = ["baozi-core/mint"]
@@ -36,6 +37,7 @@ baozi-core.workspace = true
 baozi-import.workspace = true
 baozi-postprocess = { workspace = true, optional = true }
 baozi-format-gltf = { workspace = true, optional = true }
+baozi-format-3mf = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true

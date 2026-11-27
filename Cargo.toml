@@ -5,6 +5,7 @@ members = [
     "crates/baozi-import",
     "crates/baozi-postprocess",
     "crates/baozi-format-gltf",
+    "crates/baozi-format-3mf",
     "crates/baozi",
     "tools/consumers/gltf-conformance",
     "tools/consumers/assets",
@@ -24,6 +25,7 @@ authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
 baozi = { path = "crates/baozi", version = "0.1.0", default-features = false }
 baozi-postprocess = { path = "crates/baozi-postprocess", version = "0.1.0" }
 baozi-format-gltf = { path = "crates/baozi-format-gltf", version = "0.1.0" }
+baozi-format-3mf = { path = "crates/baozi-format-3mf", version = "0.1.0" }
 criterion = { version = "0.8", default-features = false }
 baozi-core = { path = "crates/baozi-core", version = "0.1.0" }
 baozi-import = { path = "crates/baozi-import", version = "0.1.0", default-features = false }
@@ -37,6 +39,7 @@ base64 = "0.22"
 encoding_rs = "0.8"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 rawzip = "0.5.3"
+quick-xml = "0.42"
 tracing = "0.1"
 bitflags = "2"
 earcut = "0.4"

@@ -1,7 +1,7 @@
 # Baozi
 
 Baozi loads 3D models into an owned Rust scene. The default features include native filesystem
-loading, glTF/GLB, OBJ/MTL, STL, PLY, and the post-processing pipeline.
+loading, glTF/GLB, 3MF, OBJ/MTL, STL, PLY, and the post-processing pipeline.
 
 ```rust
 let report = baozi::load_file("model.gltf")?;

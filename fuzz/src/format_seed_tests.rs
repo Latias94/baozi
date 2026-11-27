@@ -7,11 +7,33 @@ use baozi::{
 };
 
 use crate::support::{
-    PARSER_LIMITS, assert_loaded_assets, importer, only_primitive, read_obj, read_ply, read_stl,
-    read_with_sidecar,
+    PARSER_LIMITS, assert_loaded_assets, importer, only_primitive, read_3mf, read_obj, read_ply,
+    read_stl, read_with_sidecar,
 };
 
 const TRIANGLE: [[f32; 3]; 3] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+
+#[test]
+fn threemf_seeds_preserve_cube_and_instances_and_reject_damaged_parts() {
+    let cube = include_bytes!("../corpus/threemf_import/cube.3mf");
+    let assembly = include_bytes!("../corpus/threemf_import/components.3mf");
+    let malformed = include_bytes!("../corpus/threemf_import/malformed_xml.3mf");
+    let oversized = include_bytes!("../corpus/threemf_import/oversized_part.3mf");
+    for mode in [ImportMode::Lenient, ImportMode::Strict] {
+        let report = read_3mf(cube, mode).unwrap();
+        let primitive = only_primitive(&report.scene);
+        assert_eq!(primitive.positions.len(), 8);
+        assert_eq!(primitive.face_count(), 12);
+        assert_loaded_assets(&report, &["fuzz.3mf"]);
+        let scene = read_3mf(assembly, mode).unwrap().scene;
+        assert_eq!(scene.meshes.len(), 1);
+        assert_eq!(scene.mesh_instances.len(), 2);
+        let error = read_3mf(malformed, mode).unwrap_err();
+        assert!(error.to_string().contains("invalid XML"), "{error}");
+        let error = read_3mf(oversized, mode).unwrap_err();
+        assert!(error.to_string().contains("byte limit"), "{error}");
+    }
+}
 
 fn assert_triangle<'a>(report: &'a ImportReport, indices: Option<&[u32]>) -> &'a Primitive {
     let primitive = only_primitive(&report.scene);
