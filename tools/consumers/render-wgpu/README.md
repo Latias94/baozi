@@ -90,6 +90,8 @@ cargo nextest run --locked -p baozi-render-wgpu
 ```
 
 The readback tests require a native adapter and fail if none can be initialized.
+The pinned Khronos corpus also exercises exported GLB after a Strict re-import, comparing
+submitted draws, foreground coverage and linear color against the source render.
 Set `BAOZI_GPU_BACKEND=metal`, `vulkan`, or `dx12` to verify a specific backend.
 `BAOZI_GPU_FALLBACK=1` forces a software adapter. Set `BAOZI_GPU_ADAPTER`,
 `BAOZI_GPU_VENDOR`, and `BAOZI_GPU_DEVICE` together to pin an adapter in tests.

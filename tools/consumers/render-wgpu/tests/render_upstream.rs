@@ -1,12 +1,17 @@
 mod common;
+#[path = "../../assets/tests/support/gltf_corpus.rs"]
+mod gltf_corpus;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use baozi::Scene;
+use baozi::export::ExportMode;
 use baozi::scene::{AttributeDomain, Axis, LocalAxes, SceneSpace, TextureRole, TopologyKind};
-use baozi_asset_consumer::{evaluate, load_for_render};
+use baozi_asset_consumer::{evaluate, load_for_render, prepare_for_render};
 use baozi_render_wgpu::{CameraInput, RenderSettings, RenderedFrame};
+
+use gltf_corpus::{import_khronos, khronos_fixture as fixture, roundtrip};
 
 const CASES: [(&str, &[u32], bool, usize); 10] = [
     ("BoxTextured", &[36], true, 32),
@@ -35,14 +40,6 @@ const CASES: [(&str, &[u32], bool, usize); 10] = [
         32,
     ),
 ];
-
-fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../assets/fixtures/upstream/Models")
-        .join(name)
-        .join("glTF")
-        .join(format!("{name}.gltf"))
-}
 
 #[test]
 fn rooted_cli_rejects_escaping_paths_before_gpu_setup() {
@@ -189,6 +186,66 @@ fn khronos_base_poses_draw_visible_indexed_primitives() {
             );
         }
         eprintln!("{name}: {}", frame.report());
+    }
+}
+
+#[test]
+fn khronos_glb_roundtrip_preserves_gpu_draws_and_readback() {
+    let renderer = common::renderer();
+    let settings = RenderSettings {
+        width: 128,
+        height: 96,
+        ..Default::default()
+    };
+    let cases = CASES
+        .into_iter()
+        .map(|(name, _, _, _)| name)
+        .chain(["SimpleInstancing"]);
+    for name in cases {
+        let mut source = import_khronos(name);
+        let mut output = roundtrip(&source, ExportMode::Strict, name);
+        prepare_for_render(&mut source).unwrap();
+        prepare_for_render(&mut output).unwrap();
+        let animated = source
+            .animations
+            .first()
+            .map(|clip| (Some(0), clip.duration * 0.63));
+        for (clip, time) in [(None, 0.0)].into_iter().chain(animated) {
+            let a = renderer.render(&source, clip, time, settings).unwrap();
+            let b = renderer.render(&output, clip, time, settings).unwrap();
+            if name == "SimpleInstancing" {
+                assert_eq!(
+                    (a.draws.len(), b.draws.len()),
+                    (125, 125),
+                    "{name}: expected one indexed submission per placement in both frames"
+                );
+            }
+            assert_eq!(a.draws.len(), b.draws.len(), "{name}: {clip:?}");
+            for (a, b) in a.draws.iter().zip(&b.draws) {
+                assert_eq!(
+                    (a.instance, a.primitive, a.index_count),
+                    (b.instance, b.primitive, b.index_count),
+                    "{name}: {clip:?}"
+                );
+            }
+            let foreground = a.draw_ids.iter().filter(|&&id| id != 0).count();
+            assert!(foreground > 32, "{name}: {clip:?} did not draw geometry");
+            let changed = a
+                .draw_ids
+                .iter()
+                .zip(&b.draw_ids)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(
+                changed <= foreground / 500,
+                "{name}: {clip:?} changed {changed} draw IDs among {foreground} covered pixels"
+            );
+            let (covered, difference) = common_covered_change(&a, &b);
+            assert!(
+                covered > 32 && difference <= 0.006,
+                "{name}: {clip:?} has {covered} common pixels and color error {difference}"
+            );
+        }
     }
 }
 

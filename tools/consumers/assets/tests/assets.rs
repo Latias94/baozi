@@ -1,3 +1,6 @@
+#[path = "assets/export_corpus.rs"]
+mod export_corpus;
+
 use std::{
     fs,
     path::{Path, PathBuf},

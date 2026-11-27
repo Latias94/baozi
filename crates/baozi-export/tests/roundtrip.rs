@@ -258,6 +258,17 @@ fn native_export_keeps_previous_primary_when_a_companion_conflicts() {
     assert_eq!(fs::read(&primary).unwrap(), previous);
     assert!(!folder.join("staged.bin").exists());
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+
+    let directory_target = folder.join("directory.gltf");
+    fs::create_dir(&directory_target).unwrap();
+    let failure = exporter
+        .export_to_file(&directory_target, &scene)
+        .unwrap_err();
+    assert!(directory_target.is_dir());
+    assert!(!folder.join("directory.bin").exists());
+    assert!(
+        matches!(failure.kind(), ExportErrorKind::Asset { name, source } if name == "directory.gltf" && source.kind() == std::io::ErrorKind::IsADirectory)
+    );
     fs::remove_dir_all(folder).unwrap();
     assert!(
         matches!(error.kind(), ExportErrorKind::Asset { name, source } if name == "bundle.bin" && source.kind() == std::io::ErrorKind::AlreadyExists)

@@ -150,30 +150,52 @@ fn png_header(bytes: &[u8]) -> Option<()> {
 }
 
 fn jpeg_header(bytes: &[u8]) -> Option<()> {
+    // Some exporters include up to three alignment bytes after the JPEG end marker.
+    let padding = bytes
+        .iter()
+        .rev()
+        .take(3)
+        .take_while(|&&byte| byte == 0)
+        .count();
+    let bytes = &bytes[..bytes.len() - padding];
     let mut segments = bytes.strip_prefix(b"\xff\xd8")?.strip_suffix(b"\xff\xd9")?;
     // Core glTF JPEG is JFIF with an APP0 marker immediately after SOI.
     if segments.get(..2)? != b"\xff\xe0" || segments.get(4..9)? != b"JFIF\0" {
         return None;
     }
+    let mut frame_components = None;
     while let Some(marker) = segments.strip_prefix(b"\xff") {
         let marker = &marker[marker.iter().position(|&byte| byte != 0xff)?..];
         let (&kind, data) = marker.split_first()?;
         let length = usize::from(u16::from_be_bytes(data.get(..2)?.try_into().ok()?));
-        if length < 2 || kind == 0xda {
-            return None;
-        }
-        let segment = data.get(..length)?;
-        if matches!(kind, 0xc0..=0xc2) {
-            let [8, h0, h1, w0, w1, components, ..] = *segment.get(2..)? else {
-                return None;
-            };
-            return (matches!(components, 1 | 3)
-                && [h0, h1] != [0; 2]
-                && [w0, w1] != [0; 2]
-                && length == 8 + usize::from(components) * 3)
-                .then_some(());
-        }
+        let segment = data.get(2..length)?;
         segments = &data[length..];
+        match kind {
+            0xc0..=0xc2 => {
+                let [8, h0, h1, w0, w1, components, ..] = *segment else {
+                    return None;
+                };
+                if !matches!(components, 1 | 3)
+                    || [h0, h1] == [0; 2]
+                    || [w0, w1] == [0; 2]
+                    || length != 8 + usize::from(components) * 3
+                {
+                    return None;
+                }
+                frame_components = Some(components);
+            }
+            0xda => {
+                let frame_components = frame_components?;
+                let &components = segment.first()?;
+                // The first scan begins with an entropy byte, with 0xff byte-stuffed.
+                return (components > 0
+                    && components <= frame_components
+                    && length == 6 + usize::from(components) * 2
+                    && matches!(segments, [0x00..=0xfe, ..] | [0xff, 0x00, ..]))
+                .then_some(());
+            }
+            _ => {}
+        }
     }
     None
 }

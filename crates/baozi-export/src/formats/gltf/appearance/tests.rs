@@ -361,3 +361,78 @@ fn volume_and_obj_illum_zero_are_written_with_valid_extension_combinations() {
     assert_eq!(pbr["metallicFactor"], 0.0);
     assert_eq!(pbr["metallicRoughnessTexture"]["index"], 0);
 }
+
+#[test]
+fn strict_gltf_checks_jfif_scan_and_preserves_alignment_padding() {
+    // A 1x1 grayscale JFIF generated with cjpeg -grayscale -optimize.
+    let jpeg = STANDARD
+        .decode(concat!(
+            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8U",
+            "HRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA",
+            "/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z",
+        ))
+        .unwrap();
+    let body = jpeg.strip_suffix(b"\xff\xd9").unwrap();
+    let sos = body
+        .windows(2)
+        .position(|marker| marker == b"\xff\xda")
+        .unwrap();
+    let scan_header = &body[..body.len() - 1]; // This fixture has one scan data byte.
+    let mut wrong_sos_length = body.to_vec();
+    wrong_sos_length[sos + 3] -= 1;
+    let marker_fill_only = [scan_header, b"\xff"].concat();
+    let cases: &[(&str, &[u8], &[u8], bool)] = &[
+        ("no padding", body, b"", true),
+        ("one zero", body, b"\0", true),
+        ("two zeros", body, b"\0\0", true),
+        ("three zeros", body, b"\0\0\0", true),
+        ("four zeros", body, b"\0\0\0\0", false),
+        ("nonzero tail", body, b"\0\x01\0", false),
+        ("missing SOS", &body[..sos], b"", false),
+        (
+            "truncated SOS",
+            &scan_header[..scan_header.len() - 1],
+            b"",
+            false,
+        ),
+        ("wrong SOS length", &wrong_sos_length, b"", false),
+        ("empty scan", scan_header, b"", false),
+        ("only marker fill after SOS", &marker_fill_only, b"", false),
+    ];
+
+    let mut scene = texture_scene();
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    for &(case, body, tail, accepted) in cases {
+        let input = [body, b"\xff\xd9", tail].concat();
+        scene.images[0].data = ImageData::Encoded {
+            bytes: input.as_slice().into(),
+            media_type: Some("image/jpeg".into()),
+            uri: None,
+        };
+        let result = exporter.export_to_bytes("appearance.gltf", &scene);
+        if accepted {
+            let (bytes, report) = result.unwrap_or_else(|error| panic!("{case}: {error}"));
+            let doc: Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(report.diagnostics.is_empty(), "{case}");
+            assert_eq!(doc["images"][0]["mimeType"], "image/jpeg", "{case}");
+            assert_eq!(doc["images"][0]["bufferView"], 0, "{case}");
+            assert_eq!(doc["bufferViews"][0]["byteOffset"], 0, "{case}");
+            assert_eq!(doc["bufferViews"][0]["byteLength"], input.len(), "{case}");
+            let uri = doc["buffers"][0]["uri"].as_str().unwrap();
+            let exported = STANDARD.decode(uri.split_once(',').unwrap().1).unwrap();
+            assert_eq!(exported, input, "{case}");
+        } else {
+            let error = result.expect_err(case);
+            assert!(
+                matches!(
+                    error.kind(),
+                    ExportErrorKind::UnsupportedFeature {
+                        code: "gltf.image",
+                        ..
+                    }
+                ),
+                "{case}: {error}"
+            );
+        }
+    }
+}

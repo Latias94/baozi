@@ -380,6 +380,12 @@ impl Exporter {
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let (format, mut context) = self.prepare(name, scene, true)?;
+        if path
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir())
+        {
+            return Err(asset_error(name, io::ErrorKind::IsADirectory.into()));
+        }
         let file = tempfile::NamedTempFile::new_in(directory)
             .map_err(|source| asset_error(name, source))?;
         let mut primary = BufWriter::new(file);

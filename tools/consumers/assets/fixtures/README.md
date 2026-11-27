@@ -2,13 +2,14 @@
 
 The fixtures come from the official Khronos glTF-Sample-Assets repository, pinned to
 [`8f492390ddc7a2ae221a1369ef560589cf8c70fb`](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/8f492390ddc7a2ae221a1369ef560589cf8c70fb).
-Each primary file uses the upstream `glTF/` variant with its original external resources.
+The original ten models use the upstream `glTF/` variant with its external resources.
+SimpleInstancing uses the upstream `glTF-Binary/` variant.
 
 ## Indexed Rendering
 
-The default Lenient import followed by the consumer's `Pipeline` prepares all eight scenes for
-headless wgpu drawing. GPU tests check submitted indices and visible draw IDs. CPU tests also
-check that sampling the skin and morph clips changes world-space geometry.
+The consumer's pipeline prepares the scenes for indexed wgpu rendering. Tests compare GPU color
+and draw IDs before and after Strict GLB round trips, using a Lenient source import for SimpleSkin.
+CPU tests also check how skin and morph sampling affect world-space positions.
 
 | Model | Coverage |
 | --- | --- |
@@ -20,6 +21,7 @@ check that sampling the skin and morph clips changes world-space geometry.
 | [AnimatedMorphCube](upstream/Models/AnimatedMorphCube/glTF/AnimatedMorphCube.gltf) | Two morph targets with position, normal and tangent deltas and LINEAR weight animation |
 | [MorphPrimitivesTest](upstream/Models/MorphPrimitivesTest/glTF/MorphPrimitivesTest.gltf) | Two textured primitives, a shared morph slot, default weight 0.5 and asset extras |
 | [CesiumMan](upstream/Models/CesiumMan/glTF/CesiumMan.gltf) | 19-joint skin, 57 LINEAR TRS channels, external buffer and JPEG |
+| [SimpleInstancing](upstream/Models/SimpleInstancing/glTF-Binary/SimpleInstancing.glb) | One shared mesh and 125 GPU instance transforms |
 
 SimpleSkin's source has no NORMAL or TANGENT. `baozi::load_file` retains that source data and the
 render pipeline generates normals before deformation. The original Validator result and source
@@ -41,6 +43,11 @@ shading features are documented in the [renderer profile](../../render-wgpu/READ
 ```sh
 cargo nextest run --locked -p baozi-asset-consumer -p baozi-render-wgpu
 ```
+
+The CPU export corpus also checks Assimp's OBJ, PLY, STL and 3MF assets, plus the workspace's
+meshopt regression fixture. Optional reference checkouts extend the same checks to larger
+Meshopt and variants assets and five official VRM models.
+[Reference roots and licenses](references/README.md)
 
 ## Source Facts and Generated Workloads
 
@@ -71,7 +78,7 @@ preserves the pinned line endings.
 
 - BoxTextured, BoxInterleaved, and RiggedSimple are by Cesium under CC-BY-4.0. BoxTextured includes the Cesium logo notice.
 - CesiumMan is by Cesium (2017) under CC-BY-4.0 and includes the original Cesium logo notice (2015).
-- SimpleMeshes and SimpleSkin are by Marco Hutter under CC0-1.0.
+- SimpleMeshes, SimpleSkin and SimpleInstancing are by Marco Hutter under CC0-1.0.
 - AnimatedMorphCube is by Microsoft under CC0-1.0.
 - MorphPrimitivesTest is by ft-lab under CC-BY-4.0. Its original notices preserve Frank Galligan's upstream Draco credit.
 - AttenuationTest and SpecularTest are by Ed Mackey and Analytical Graphics, Inc. (2021) under CC-BY-4.0.

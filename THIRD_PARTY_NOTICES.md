@@ -13,7 +13,10 @@ Add notices here when Baozi includes:
 
 ## Assimp
 
-Baozi currently uses `repo-ref/assimp` as local reference material only. Do not add Assimp-derived source or copied Assimp test assets without preserving the applicable notice and license text here.
+Baozi uses Assimp as a local reference and vendors selected test assets from Assimp's
+`test/models/` directory at commit `6bf4b3a4f0d1750c4a4cdc5a3dd0fef4ec0a666d`.
+The fixtures retain their BSD-3-Clause terms and original Assimp copyright notice.
+[Fixture inventory](tools/consumers/assets/fixtures/references/README.md) · [Assimp license](tools/consumers/assets/fixtures/references/assimp/LICENSE)
 
 ## gltf-rs
 
