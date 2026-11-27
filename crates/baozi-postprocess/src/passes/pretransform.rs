@@ -2,17 +2,19 @@ use std::collections::{HashMap, hash_map::Entry};
 
 use baozi_core::{
     Aabb, AnimationTarget, Mat4, MeshId, MeshInstanceId, Node, NodeId, Primitive, Scene,
+    TangentBasis,
 };
 
 use super::normals::{cross, dot, to_f32, unit};
+use super::scene_references::vrm_ids;
 use super::space::{map_positions, reverse_winding};
 use super::vertex_map::{filled, reserved};
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
 /// Bakes static mesh placements into world-space geometry.
 /// Baked instances keep their IDs and move to an identity root. The authored hierarchy
-/// still supplies placement for cameras, lights, skins, and animated, morphed, or explicitly
-/// instanced meshes.
+/// still supplies placement for cameras, lights, skins, VRM node subtrees, and animated,
+/// morphed, or explicitly instanced meshes.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PreTransformVertices;
 
@@ -174,10 +176,15 @@ fn protected_nodes(
         pending.extend(skin.joints.iter().copied());
         pending.extend(skin.skeleton);
     }
+    pending.extend(
+        vrm_ids(&scene.metadata, "nodes")
+            .map(NodeId)
+            .filter(|id| id.index() < scene.nodes.len()),
+    );
     while let Some(id) = pending.pop() {
         ctx.check_cancelled()?;
         let node = scene.node(id).ok_or_else(|| {
-            PostProcessError::invalid("animation or skin references an invalid node ID")
+            PostProcessError::invalid("protected subtree references an invalid node ID")
         })?;
         if !std::mem::replace(&mut protected[id.index()], true) {
             pending.extend_from_slice(&node.children);
@@ -240,9 +247,10 @@ impl BakeTransform {
             }
         }
         if let Some(tangents) = &mut primitive.tangents {
+            let reverse_sign = self.reflected && tangents.basis != TangentBasis::Unknown;
             for [x, y, z, w] in &mut tangents.values {
                 [*x, *y, *z] = unit_direction(self.linear, [*x, *y, *z]);
-                if self.reflected {
+                if reverse_sign {
                     *w = -*w;
                 }
             }
@@ -262,4 +270,97 @@ impl BakeTransform {
 fn unit_direction([a, b, c]: [[f64; 3]; 3], direction: [f32; 3]) -> [f32; 3] {
     let [x, y, z] = direction.map(f64::from);
     unit(std::array::from_fn(|i| a[i] * x + b[i] * y + c[i] * z)).map_or([0.0; 3], to_f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use baozi_core::{
+        AttributeDomain, AuthoredTransform, LogicalMesh, MeshInstance, MetadataMap, MetadataValue,
+        Quat, TangentAttribute, TopologyKind, Vec3,
+    };
+
+    use super::*;
+
+    #[test]
+    fn preserves_vrm_placements_and_unknown_tangent_w() {
+        let reflected = AuthoredTransform::Trs {
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::new(-1.0, 1.0, 1.0),
+        };
+        let mut scene = Scene {
+            roots: vec![NodeId(0), NodeId(2)],
+            nodes: vec![
+                Node {
+                    children: vec![NodeId(1)],
+                    transform: reflected,
+                    mesh_instances: vec![MeshInstanceId(0)],
+                    ..Default::default()
+                },
+                Node {
+                    parent: Some(NodeId(0)),
+                    mesh_instances: vec![MeshInstanceId(1)],
+                    ..Default::default()
+                },
+                Node {
+                    transform: reflected,
+                    mesh_instances: vec![MeshInstanceId(2)],
+                    ..Default::default()
+                },
+            ],
+            mesh_instances: (0..3)
+                .map(|id| MeshInstance {
+                    node: NodeId(id),
+                    mesh: MeshId(0),
+                    skin: None,
+                    morph_weights: None,
+                    instance_transforms: None,
+                    metadata: MetadataMap::new(),
+                })
+                .collect(),
+            meshes: vec![LogicalMesh {
+                primitives: vec![Primitive {
+                    tangents: Some(TangentAttribute {
+                        domain: AttributeDomain::Vertex,
+                        values: vec![[1.0, 0.0, 0.0, 0.25]; 3],
+                        basis: TangentBasis::Unknown,
+                    }),
+                    ..Primitive::new(
+                        TopologyKind::Triangles,
+                        vec![[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+                    )
+                }],
+                ..Default::default()
+            }],
+            metadata: MetadataMap::from([(
+                "vrm".into(),
+                MetadataValue::Map(MetadataMap::from([(
+                    "projection".into(),
+                    MetadataValue::Map(MetadataMap::from([(
+                        "nodes".into(),
+                        MetadataValue::Map(MetadataMap::from([(
+                            "42".into(),
+                            MetadataValue::Uint(0),
+                        )])),
+                    )])),
+                )])),
+            )]),
+            ..Default::default()
+        };
+
+        let original = scene.clone();
+        PreTransformVertices
+            .run(&mut scene, &mut PassContext::default())
+            .unwrap();
+
+        scene.validate().unwrap();
+        assert_eq!(scene.metadata, original.metadata);
+        assert_eq!(scene.mesh_instances[..2], original.mesh_instances[..2]);
+        assert_eq!(scene[MeshId(0)], original[MeshId(0)]);
+        let baked = &scene[MeshInstanceId(2)];
+        assert_eq!(baked.node, NodeId(3));
+        let tangents = scene[baked.mesh].primitives[0].tangents.as_ref().unwrap();
+        assert_eq!(tangents.basis, TangentBasis::Unknown);
+        assert_eq!(tangents.values, [[-1.0, 0.0, 0.0, 0.25]; 3]);
+    }
 }

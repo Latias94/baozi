@@ -5,7 +5,7 @@ use std::{
 
 use baozi_core::{
     AnimationChannel, AnimationTarget, InfluenceRows, LogicalMesh, Material, MeshId, MeshInstance,
-    MeshInstanceId, Primitive, Scene, Skin, SkinId, TopologyKind,
+    MeshInstanceId, Primitive, Scene, Skin, SkinId, TopologyKind, ValidationError,
 };
 
 use super::{
@@ -435,6 +435,9 @@ fn triangle_fragment(
     context: &PassContext<'_>,
 ) -> Result<Primitive, PostProcessError> {
     if source.indices.is_none() && faces.len() == source.face_count() {
+        if let Some(rows) = &source.influences {
+            validate_influence_rows(rows, source.positions.len(), context)?;
+        }
         return Ok(source.clone());
     }
     let order = match order {
@@ -462,6 +465,31 @@ fn triangle_fragment(
     primitive.bounds = None;
     order.truncate(0);
     Ok(primitive)
+}
+
+fn validate_influence_rows(
+    rows: &InfluenceRows,
+    vertices: usize,
+    context: &PassContext<'_>,
+) -> Result<(), PostProcessError> {
+    if rows.offsets.len() != vertices.saturating_add(1)
+        || rows.offsets.first() != Some(&0)
+        || rows.offsets.last().map(|&end| end as usize) != Some(rows.joints.len())
+        || rows.joints.len() != rows.weights.len()
+    {
+        return Err(ValidationError::InvalidInfluences.into());
+    }
+    for vertex in 0..vertices {
+        checkpoint(Some(context), vertex)?;
+        let (_, weights) = rows.row(vertex).ok_or(ValidationError::InvalidInfluences)?;
+        if weights
+            .iter()
+            .any(|&weight| !weight.is_finite() || weight < 0.0)
+        {
+            return Err(ValidationError::InvalidInfluences.into());
+        }
+    }
+    Ok(())
 }
 
 fn remap_influences(
@@ -524,9 +552,10 @@ fn expand_instance_references(
     total: usize,
     context: &PassContext<'_>,
 ) -> Result<Vec<MeshInstanceId>, PostProcessError> {
+    let source_count = scene.mesh_instances.len();
     let mut order = filled(total, MeshInstanceId(0))?;
     let mut next = 0;
-    for index in 0..scene.mesh_instances.len() {
+    for index in 0..source_count {
         let id = MeshInstanceId(arena_index(index)?);
         for original in std::iter::once(&id).chain(extra.get(&id).into_iter().flatten()) {
             order[original.index()] = MeshInstanceId(arena_index(next)?);
@@ -534,16 +563,28 @@ fn expand_instance_references(
         }
     }
     let mapped = |id: MeshInstanceId| order[id.index()];
+    // Validate authored references against the original arena before introducing new IDs.
+    let validate_id = |id: MeshInstanceId| {
+        if id.index() < source_count {
+            Ok(())
+        } else {
+            Err(ValidationError::InvalidId {
+                arena: "mesh instance",
+                id: id.0,
+            })
+        }
+    };
     let mut node_links = Vec::new();
     for (index, node) in scene.nodes.iter().enumerate() {
         checkpoint(Some(context), index)?;
-        let added: usize = node
-            .mesh_instances
-            .iter()
-            .filter_map(|id| extra.get(id))
-            .map(Vec::len)
-            .sum();
-        if added == 0 && node.mesh_instances.iter().all(|&id| id == mapped(id)) {
+        let mut added = 0;
+        let mut moved = false;
+        for &id in &node.mesh_instances {
+            validate_id(id)?;
+            added += extra.get(&id).map_or(0, Vec::len);
+            moved |= id != mapped(id);
+        }
+        if added == 0 && !moved {
             continue;
         }
         let mut links = reserved(node.mesh_instances.len() + added)?;
@@ -571,6 +612,7 @@ fn expand_instance_references(
                 } => (instance, Some(target_index)),
                 _ => continue,
             };
+            validate_id(id)?;
             if let Some(ids) = extra.get(&id) {
                 additions.try_reserve(ids.len())?;
                 additions.extend(ids.iter().copied().map(mapped).map(|instance| {

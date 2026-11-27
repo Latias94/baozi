@@ -138,12 +138,15 @@ fn bake_primitive(
     let mut uvs = UvEdits::new(&primitive.texcoords)?;
     let mut changed = Vec::new();
     let authored_frame = primitive.tangents.is_some() || primitive.bitangents.is_some();
-    let shared_tangent_uv = primitive.tangents.as_ref().and_then(|tangents| {
-        let uv_set = match tangents.basis {
-            TangentBasis::MikkTSpace => 0,
-            TangentBasis::MikkTSpaceUv(set) => set,
-            _ => return None,
-        };
+    let tangent_uv = primitive
+        .tangents
+        .as_ref()
+        .and_then(|tangents| match tangents.basis {
+            TangentBasis::MikkTSpace => Some(0),
+            TangentBasis::MikkTSpaceUv(set) => Some(set),
+            _ => None,
+        });
+    let shared_tangent_uv = tangent_uv.and_then(|uv_set| {
         let mut first = None;
         for id in &ids {
             for binding in &materials.get(id.index())?.bindings {
@@ -158,16 +161,32 @@ fn bake_primitive(
         }
         None
     });
+    // A material without an anisotropy texture can rely on the default UV set for its frame.
+    let untextured_anisotropy =
+        ids.iter()
+            .filter_map(|id| materials.get(id.index()))
+            .any(|material| {
+                material
+                    .anisotropy
+                    .is_some_and(|factors| factors.strength > 0.0)
+                    && !material
+                        .bindings
+                        .iter()
+                        .any(|binding| binding.role == TextureRole::Anisotropy)
+            });
     for id in ids {
         let material = materials.get(id.index()).ok_or_else(invalid_material)?;
         let mut bindings = Vec::new();
         for (index, binding) in material.bindings.iter().enumerate() {
             checkpoint(Some(context), index)?;
+            let tangent_source = tangent_uv == Some(binding.uv_set)
+                || (untextured_anisotropy && binding.uv_set == 0);
             if let Some(edit) = uvs.request(
                 binding,
                 animated[id.index()],
                 authored_frame,
                 shared_tangent_uv == Some(binding.uv_set),
+                tangent_source,
                 context,
             )? {
                 bindings.try_reserve(1)?;
@@ -263,6 +282,7 @@ impl<'a> UvEdits<'a> {
         animated: bool,
         authored_frame: bool,
         shared_tangent_uv: bool,
+        tangent_source: bool,
         context: &mut PassContext<'_>,
     ) -> Result<Option<usize>, PostProcessError> {
         let source = binding.uv_set as usize;
@@ -283,6 +303,7 @@ impl<'a> UvEdits<'a> {
             return Ok(None);
         };
         let affine = UvAffine::from_transform(binding.transform);
+        let changes_tangent_axes = affine.changes_tangent_axes();
         let preserve = if animated {
             Some("retained an animated material's texture transform")
         } else if binding.role == TextureRole::Matcap {
@@ -292,7 +313,7 @@ impl<'a> UvEdits<'a> {
             TextureRole::Normal | TextureRole::ClearcoatNormal | TextureRole::Anisotropy
         ) && (binding.transform.scale.x == 0.0
             || binding.transform.scale.y == 0.0
-            || (authored_frame && (affine.changes_tangent_axes() || shared_tangent_uv)))
+            || (authored_frame && (changes_tangent_axes || shared_tangent_uv)))
         {
             Some("retained a texture transform to preserve tangent-space sampling")
         } else {
@@ -302,6 +323,9 @@ impl<'a> UvEdits<'a> {
             self.keep_source[source] = true;
             context.warn(NAME, message);
             return Ok(None);
+        }
+        if tangent_source && changes_tangent_axes {
+            self.keep_source[source] = true;
         }
 
         let key = (source, affine.key());
@@ -520,4 +544,129 @@ impl MaterialEdits {
 
 fn invalid_material() -> PostProcessError {
     PostProcessError::invalid("invalid material ID for texture transform baking")
+}
+
+#[cfg(test)]
+mod tests {
+    use baozi_core::{
+        AnisotropyFactors, AttributeDomain, ColorInterpretation, Image, ImageData, ImageId,
+        LogicalMesh, MaterialVariant, MaterialVariantId, TangentAttribute, Texture, TextureBlendOp,
+        TextureChannelSwizzle, TextureId, TopologyKind, Vec2,
+    };
+
+    use super::*;
+
+    #[test]
+    fn axis_changing_color_bakes_preserve_tangent_source_uvs() {
+        let rotated = TextureTransform {
+            rotation: std::f32::consts::FRAC_PI_2,
+            ..Default::default()
+        };
+        let collapsed = TextureTransform {
+            scale: Vec2::new(0.0, 1.0),
+            ..Default::default()
+        };
+        let reflected = TextureTransform {
+            scale: Vec2::new(-1.0, 1.0),
+            ..Default::default()
+        };
+        for (basis, uv_set, strength, transform, expected_u, expected_v) in [
+            (Some(TangentBasis::MikkTSpace), 0, 0.0, rotated, 0.0, 1.0),
+            (
+                Some(TangentBasis::MikkTSpaceUv(1)),
+                1,
+                0.0,
+                collapsed,
+                0.0,
+                0.0,
+            ),
+            (None, 0, 0.5, reflected, -1.0, 0.0),
+        ] {
+            let source = vec![
+                TexcoordChannel {
+                    name: None,
+                    domain: AttributeDomain::Vertex,
+                    values: TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+                };
+                uv_set as usize + 1
+            ];
+            let tangents = basis.map(|basis| TangentAttribute {
+                domain: AttributeDomain::Vertex,
+                basis,
+                values: vec![[1.0, 0.0, 0.0, 1.0]; 3],
+            });
+            let mut scene = Scene {
+                meshes: vec![LogicalMesh {
+                    primitives: vec![Primitive {
+                        texcoords: source.clone(),
+                        tangents: tangents.clone(),
+                        material: Some(MaterialId(0)),
+                        material_variants: vec![(MaterialVariantId(0), MaterialId(1))],
+                        ..Primitive::new(
+                            TopologyKind::Triangles,
+                            vec![[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+                        )
+                    }],
+                    ..Default::default()
+                }],
+                materials: vec![
+                    Material {
+                        bindings: vec![TextureBinding {
+                            texture: TextureId(0),
+                            role: TextureRole::BaseColor,
+                            blend_op: TextureBlendOp::Replace,
+                            strength: 1.0,
+                            uv_set,
+                            transform,
+                            swizzle: TextureChannelSwizzle::RGB,
+                            color_interpretation: ColorInterpretation::SrgbColor,
+                        }],
+                        ..Default::default()
+                    },
+                    Material {
+                        anisotropy: Some(AnisotropyFactors {
+                            strength,
+                            rotation: 0.0,
+                        }),
+                        ..Default::default()
+                    },
+                ],
+                material_variants: vec![MaterialVariant::default()],
+                images: vec![Image {
+                    name: None,
+                    data: ImageData::External {
+                        uri: "color.png".into(),
+                        media_type: None,
+                    },
+                    metadata: Default::default(),
+                }],
+                textures: vec![Texture {
+                    image: ImageId(0),
+                    sampler: None,
+                    name: None,
+                    metadata: Default::default(),
+                }],
+                ..Default::default()
+            };
+
+            BakeTextureTransforms
+                .run(&mut scene, &mut PassContext::default())
+                .unwrap();
+
+            scene.validate().unwrap();
+            let primitive = &scene.meshes[0].primitives[0];
+            assert_eq!(primitive.texcoords.len(), source.len() + 1);
+            assert_eq!(&primitive.texcoords[..source.len()], source.as_slice());
+            assert_eq!(primitive.tangents, tangents);
+            let binding = &scene[primitive.material.unwrap()].bindings[0];
+            assert_eq!(binding.transform, TextureTransform::IDENTITY);
+            assert_eq!(binding.uv_set as usize, source.len());
+            let TexcoordValues::Vec2(values) = &primitive.texcoords[binding.uv_set as usize].values
+            else {
+                panic!("expected 2D texture coordinates");
+            };
+            assert!((values[1][0] - expected_u).abs() < 1e-6);
+            assert!((values[1][1] - expected_v).abs() < 1e-6);
+        }
+    }
 }

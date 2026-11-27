@@ -708,6 +708,85 @@ fn rejects_invalid_options_and_a_triangle_that_cannot_fit() {
 }
 
 #[test]
+fn rejects_invalid_instance_links_before_committing_splits() {
+    let mut original = two_triangles();
+    let mesh = &mut original.meshes[0];
+    mesh.morph_targets.push(MorphTargetInfo::default());
+    mesh.default_morph_weights.push(0.0);
+    let primitive = &mut mesh.primitives[0];
+    primitive.morph_deltas.push(MorphTargetDeltas::default());
+    primitive.influences.as_mut().unwrap().joints[3..].fill(1);
+    original.validate().unwrap();
+    let pipeline = Pipeline::new().with(SplitByBoneCount { max_bones: 1 });
+
+    for id in [MeshInstanceId(1), MeshInstanceId(u32::MAX)] {
+        for animation in [
+            None,
+            Some((
+                AnimationTarget::MeshInstanceMorphWeights(id),
+                AnimationValues::MorphWeights {
+                    target_count: 1,
+                    values: vec![0.0],
+                },
+            )),
+            Some((
+                AnimationTarget::SparseMorphWeight {
+                    instance: id,
+                    target_index: 0,
+                },
+                AnimationValues::Scalar(vec![0.0]),
+            )),
+        ] {
+            let mut scene = original.clone();
+            if let Some((target, values)) = animation {
+                scene.animations.push(AnimationClip {
+                    channels: vec![AnimationChannel {
+                        target,
+                        interpolation: AnimationInterpolation::Step,
+                        extrapolation: AnimationExtrapolation::Clamp,
+                        timestamps: vec![0.0],
+                        values,
+                    }],
+                    ..Default::default()
+                });
+            } else {
+                scene.nodes[0].mesh_instances.push(id);
+            }
+
+            let before = scene.clone();
+            let error = pipeline.run(&mut scene).unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                PostProcessErrorKind::Validation(ValidationError::InvalidId {
+                    arena: "mesh instance", id: rejected,
+                }) if *rejected == id.0
+            ));
+            assert_eq!(scene, before);
+        }
+    }
+}
+
+#[test]
+fn rejects_malformed_influences_in_a_whole_unindexed_draw() {
+    let mut scene = two_triangles();
+    let rows = scene.meshes[0].primitives[0].influences.as_mut().unwrap();
+    rows.joints.fill(0);
+    rows.offsets.push(u32::MAX);
+    let before = scene.clone();
+
+    let error = Pipeline::new()
+        .with(SplitByBoneCount { max_bones: 1 })
+        .run(&mut scene)
+        .unwrap_err();
+
+    assert!(matches!(
+        error.kind(),
+        PostProcessErrorKind::Validation(ValidationError::InvalidInfluences)
+    ));
+    assert_eq!(scene, before);
+}
+
+#[test]
 fn skips_required_splits_when_an_opaque_target_may_reference_the_arenas() {
     let mut scene = two_triangles();
     scene.animations.push(AnimationClip {
