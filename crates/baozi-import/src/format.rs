@@ -25,6 +25,17 @@ pub enum ImportMode {
     Strict,
 }
 
+/// Discovery metadata for a scene in a source asset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneSummary {
+    /// The zero-based source index of the scene.
+    pub index: usize,
+    /// The authored scene name, if present.
+    pub name: Option<String>,
+    /// Whether the source or format designates this scene as the default.
+    pub is_default: bool,
+}
+
 pub trait FormatImporter: Send + Sync + 'static {
     fn info(&self) -> FormatInfo;
 
@@ -44,4 +55,16 @@ pub trait FormatImporter: Send + Sync + 'static {
     }
 
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError>;
+
+    /// Lists source scenes without importing them.
+    ///
+    /// Formats that do not expose a scene catalog default to a single unnamed
+    /// scene at index zero.
+    fn list_scenes(&self, _ctx: &mut ImportContext<'_>) -> Result<Vec<SceneSummary>, ImportError> {
+        Ok(vec![SceneSummary {
+            index: 0,
+            name: None,
+            is_default: true,
+        }])
+    }
 }

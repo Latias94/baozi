@@ -972,6 +972,7 @@ fn static_pretransform_preserves_placed_geometry_bounds() {
         mesh: MeshId(0),
         skin: None,
         morph_weights: None,
+        instance_transforms: None,
         metadata: MetadataMap::new(),
     });
     let bounds = scene.compute_bounds();
@@ -989,6 +990,61 @@ fn static_pretransform_preserves_placed_geometry_bounds() {
     let baked = &scene[instance.mesh].primitives[0];
     assert_eq!(baked.positions.get_f32(1), [5., 7., 9.]);
     assert_eq!(baked.bounds, bounds);
+}
+
+#[test]
+fn space_conversion_preserves_instanced_placements() {
+    let mut scene = scene_with(Primitive::new(
+        TopologyKind::Points,
+        Positions::F32(vec![[1.0, 2.0, 3.0]]),
+    ));
+    scene.roots.push(NodeId(0));
+    scene.nodes.push(Node {
+        transform: AuthoredTransform::Trs {
+            translation: [3.0, 2.0, 7.0].into(),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        },
+        mesh_instances: vec![MeshInstanceId(0)],
+        ..Default::default()
+    });
+    scene.mesh_instances.push(MeshInstance {
+        node: NodeId(0),
+        mesh: MeshId(0),
+        skin: None,
+        morph_weights: None,
+        instance_transforms: Some(vec![
+            AuthoredTransform::Trs {
+                translation: [2.0, 4.0, 6.0].into(),
+                rotation: Quat::IDENTITY,
+                scale: [2.0, 3.0, 4.0].into(),
+            },
+            AuthoredTransform::Matrix(Mat4::from_trs(
+                [5.0, 7.0, 11.0].into(),
+                Quat::IDENTITY,
+                Vec3::ONE,
+            )),
+        ]),
+        metadata: MetadataMap::new(),
+    });
+    assert_eq!(
+        scene.compute_bounds(),
+        Aabb::try_from_f64_extrema([7.0, 11.0, 21.0], [9.0, 12.0, 25.0])
+    );
+    Pipeline::new()
+        .with(ConvertSpace::unreal())
+        .run(&mut scene)
+        .unwrap();
+    assert_eq!(
+        scene.compute_bounds(),
+        Aabb::try_from_f64_extrema([2100.0, -900.0, 1100.0], [2500.0, -700.0, 1200.0])
+    );
+    let converted = scene.clone();
+    Pipeline::new()
+        .with(PreTransformVertices)
+        .run(&mut scene)
+        .unwrap();
+    assert_eq!(scene, converted);
 }
 
 #[test]
@@ -1015,6 +1071,7 @@ fn static_pretransform_omits_unrepresentable_bounds_without_losing_f64_positions
         mesh: MeshId(0),
         skin: None,
         morph_weights: None,
+        instance_transforms: None,
         metadata: MetadataMap::new(),
     });
 

@@ -165,6 +165,7 @@ pub(crate) fn read_scene(
                     mesh,
                     skin,
                     morph_weights,
+                    instance_transforms: None,
                     metadata: Default::default(),
                 });
                 node.mesh_instances.push(instance);

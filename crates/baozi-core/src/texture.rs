@@ -155,7 +155,8 @@ pub struct Texture {
 /// The role determines how many output lanes the swizzle must supply:
 ///
 /// - `BaseColor` and `Diffuse` use RGB or RGBA.
-/// - `Ambient`, `Specular`, `SpecularColor`, `Emissive`, `SheenColor`, and `ToonShade` use RGB.
+/// - `Ambient`, `Specular`, `SpecularColor`, `Emissive`, `SheenColor`, `ShadeColor`, `Matcap`,
+///   and `Rim` use RGB.
 /// - `SpecularGlossiness` uses RGB for color and a fourth lane for linear glossiness.
 /// - `Normal` and `ClearcoatNormal` use two or three data lanes. `MetallicRoughness` uses two
 ///   data lanes in metallic, roughness order, and `Anisotropy` uses three data lanes.
@@ -174,8 +175,8 @@ pub struct TextureBinding {
     pub uv_set: u32,
     pub swizzle: TextureChannelSwizzle,
     pub color_interpretation: ColorInterpretation,
-    /// Finite role-specific multiplier. Only `Normal`, `ClearcoatNormal`, `Height`, and
-    /// `Displacement` may have negative strengths. Occlusion strength is in `[0, 1]`.
+    /// Finite role-specific multiplier. Only `Normal`, `ClearcoatNormal`, `Height`, `Displacement`,
+    /// and `ShadingShift` may have negative strengths. Occlusion strength is in `[0, 1]`.
     pub strength: f32,
 }
 
@@ -192,6 +193,7 @@ impl TextureBinding {
                     | TextureRole::ClearcoatNormal
                     | TextureRole::Height
                     | TextureRole::Displacement
+                    | TextureRole::ShadingShift
             )
         {
             return false;
@@ -206,7 +208,9 @@ impl TextureBinding {
             | TextureRole::SpecularColor
             | TextureRole::Emissive
             | TextureRole::SheenColor
-            | TextureRole::ToonShade => color && lanes == 3,
+            | TextureRole::ShadeColor
+            | TextureRole::Matcap
+            | TextureRole::Rim => color && lanes == 3,
             TextureRole::SpecularGlossiness => color && lanes == 4,
             TextureRole::MetallicRoughness => !color && lanes == 2,
             TextureRole::Normal | TextureRole::ClearcoatNormal => {
@@ -228,7 +232,9 @@ impl TextureBinding {
             | TextureRole::SheenRoughness
             | TextureRole::Height
             | TextureRole::Iridescence
-            | TextureRole::IridescenceThickness => !color && lanes == 1,
+            | TextureRole::IridescenceThickness
+            | TextureRole::ShadingShift
+            | TextureRole::OutlineWidth => !color && lanes == 1,
         }
     }
 }
@@ -269,7 +275,17 @@ pub enum TextureRole {
     Anisotropy,
     Iridescence,
     IridescenceThickness,
-    ToonShade,
+    /// Color of the shaded band.
+    #[cfg_attr(feature = "serde", serde(alias = "ToonShade"))]
+    ShadeColor,
+    /// Scalar shift of the boundary between lit and shaded bands.
+    ShadingShift,
+    /// View-space material capture color.
+    Matcap,
+    /// Rim lighting color.
+    Rim,
+    /// Scalar outline width multiplier.
+    OutlineWidth,
 }
 
 /// How a binding combines its sample with the preceding value for the same role.

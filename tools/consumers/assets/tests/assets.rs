@@ -8,8 +8,10 @@ use std::{
 use baozi::{
     AssetPath, FsAssetIo, Importer,
     scene::{
-        AnimationClip, AnimationInterpolation, AttributeDomain, ColorInterpretation, ImageData,
-        MetadataValue, Primitive, Scene, SceneSpace, Skin, TangentBasis, TextureRole, TopologyKind,
+        AnimationClip, AnimationInterpolation, AttributeDomain, AuthoredTransform,
+        ColorInterpretation, ImageData, LogicalMesh, MeshId, MeshInstance, MeshInstanceId,
+        MetadataValue, Node, NodeId, Primitive, Quat, Scene, SceneSpace, Skin, TangentBasis,
+        TextureRole, TopologyKind, Vec3,
     },
 };
 use baozi_asset_consumer::{evaluate, load_for_render, prepare_for_render};
@@ -326,6 +328,59 @@ fn all_khronos_samples_load_and_prepare_with_default_import_settings() {
             }
         }
     }
+}
+
+#[test]
+fn evaluates_one_draw_per_node_local_placement() {
+    let translated = |x| AuthoredTransform::Trs {
+        translation: [x, 0.0, 0.0].into(),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+    let mut scene = Scene {
+        roots: vec![NodeId(0)],
+        nodes: vec![Node {
+            transform: AuthoredTransform::Trs {
+                translation: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+                scale: [2.0, 1.0, 1.0].into(),
+            },
+            mesh_instances: vec![MeshInstanceId(0)],
+            ..Default::default()
+        }],
+        meshes: vec![LogicalMesh {
+            primitives: vec![Primitive::new(
+                TopologyKind::Points,
+                vec![[1.0f32, 0.0, 0.0]].into(),
+            )],
+            ..Default::default()
+        }],
+        mesh_instances: vec![MeshInstance {
+            node: NodeId(0),
+            mesh: MeshId(0),
+            skin: None,
+            morph_weights: None,
+            instance_transforms: Some(vec![translated(2.0), translated(-3.0)]),
+            metadata: Default::default(),
+        }],
+        ..Default::default()
+    };
+    let evaluate_positions = |scene: &Scene| {
+        evaluate(scene, None, 0.0)
+            .unwrap()
+            .draws
+            .into_iter()
+            .map(|draw| draw.positions[0])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        evaluate_positions(&scene),
+        [[6.0, 0.0, 0.0], [-4.0, 0.0, 0.0]]
+    );
+    scene.mesh_instances[0].instance_transforms = Some(Vec::new());
+    assert!(evaluate_positions(&scene).is_empty());
+    scene.mesh_instances[0].instance_transforms = None;
+    assert_eq!(evaluate_positions(&scene), [[2.0, 0.0, 0.0]]);
 }
 
 #[test]

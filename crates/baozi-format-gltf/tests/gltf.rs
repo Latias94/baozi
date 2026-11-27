@@ -217,6 +217,9 @@ fn utf8_bom_and_null_optionals_follow_import_mode() {
 #[path = "gltf/compatibility.rs"]
 mod compatibility;
 
+#[path = "gltf/discovery.rs"]
+mod discovery;
+
 #[path = "gltf/materials.rs"]
 mod materials;
 

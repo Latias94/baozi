@@ -8,6 +8,7 @@ use baozi_import::{FormatImporter, FormatRegistry, ProgressEvent};
 
 use crate::{
     AssetIo, AssetPath, CancellationToken, ImportError, ImportLimits, ImportMode, ImportReport,
+    SceneSummary,
 };
 #[cfg(feature = "postprocess")]
 use crate::{Diagnostic, Pipeline, PostProcessFlags};
@@ -95,8 +96,8 @@ impl Importer {
         self
     }
 
-    /// Observes the import phase. The `complete` event marks import and scene
-    /// validation, before any separately configured postprocessing.
+    /// Observes scene discovery and import. In an import, `complete` marks scene
+    /// validation before any separately configured postprocessing.
     pub fn with_progress(
         mut self,
         callback: impl Fn(ProgressEvent<'_>) + Send + Sync + 'static,
@@ -157,6 +158,53 @@ impl Importer {
         #[cfg(feature = "postprocess")]
         let report = self.prepare(report?);
         report
+    }
+
+    /// Lists scenes in an in-memory asset without importing or postprocessing it.
+    /// The name supplies a format hint.
+    #[cfg_attr(
+        feature = "format-gltf",
+        doc = r##"
+
+```
+let scenes = baozi::Importer::default().list_scenes_bytes(
+    "preview.gltf",
+    br#"{"asset":{"version":"2.0"},"scenes":[{"name":"Preview"}]}"#,
+)?;
+assert_eq!(scenes, [baozi::SceneSummary {
+    index: 0,
+    name: Some("Preview".into()),
+    is_default: false,
+}]);
+# Ok::<(), baozi::ImportError>(())
+```
+"##
+    )]
+    pub fn list_scenes_bytes(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        self.inner.list_scenes_bytes(name, bytes)
+    }
+
+    /// Lists scenes through an asset IO backend without importing or
+    /// postprocessing them.
+    pub fn list_scenes_asset(
+        &self,
+        io: &dyn AssetIo,
+        path: &AssetPath,
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        self.inner.list_scenes_asset(io, path)
+    }
+
+    /// Lists scenes in a native file without importing or postprocessing them.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn list_scenes_file(
+        &self,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        self.inner.list_scenes_file(path)
     }
 
     #[cfg(feature = "postprocess")]

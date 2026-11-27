@@ -10,7 +10,7 @@ use crate::limits::check_limit;
 use crate::{
     AssetHandle, AssetIo, AssetPath, CancellationToken, Diagnostic, FormatImporter, FormatInfo,
     ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode, MatchConfidence,
-    ProgressCallback, ProgressEvent,
+    ProgressCallback, ProgressEvent, SceneSummary,
 };
 
 #[derive(Default)]
@@ -188,10 +188,7 @@ impl Importer {
         io: &dyn AssetIo,
         path: &AssetPath,
     ) -> Result<ImportReport, ImportError> {
-        self.check_start()?;
-        let opened = io.open(path);
-        self.cancellation.check()?;
-        let handle = opened.map_err(|error| ImportError::asset(path, error))?;
+        let handle = self.open_asset(io, path)?;
         self.run(Some(io), path, handle)
     }
 
@@ -201,26 +198,40 @@ impl Importer {
         &self,
         path: impl AsRef<std::path::Path>,
     ) -> Result<ImportReport, ImportError> {
-        let path = path.as_ref();
-        let name = path
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .ok_or_else(|| {
-                ImportError::invalid_data("expected an asset filename represented as UTF-8")
-            })?;
-        let asset_name = AssetPath::new(name)?;
-        if asset_name.as_str() != name {
-            return Err(ImportError::invalid_data(
-                "the asset filename is not a single portable path component",
-            ));
-        }
-        let root = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(std::path::Path::new("."));
-        let root =
-            std::path::absolute(root).map_err(|error| ImportError::asset(&asset_name, error))?;
-        self.read_asset(&crate::FsAssetIo::new(root), &asset_name)
+        let (io, name) = file_asset(path.as_ref())?;
+        self.read_asset(&io, &name)
+    }
+
+    /// Lists scenes in an in-memory asset without importing it. The name supplies
+    /// a format hint.
+    pub fn list_scenes_bytes(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        let path = self.check_memory_input(name, bytes.len())?;
+        self.discover(None, &path, AssetHandle::Bytes(Arc::from(bytes)))
+    }
+
+    /// Lists scenes in an asset opened through the given IO backend without
+    /// importing it.
+    pub fn list_scenes_asset(
+        &self,
+        io: &dyn AssetIo,
+        path: &AssetPath,
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        let handle = self.open_asset(io, path)?;
+        self.discover(Some(io), path, handle)
+    }
+
+    /// Lists scenes in a native file without importing it.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn list_scenes_file(
+        &self,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        let (io, name) = file_asset(path.as_ref())?;
+        self.list_scenes_asset(&io, &name)
     }
 
     fn check_memory_input(&self, name: &str, len: usize) -> Result<AssetPath, ImportError> {
@@ -236,17 +247,48 @@ impl Importer {
         ImportLimits::check_count("files", 1, self.limits.max_files)
     }
 
+    fn open_asset(&self, io: &dyn AssetIo, path: &AssetPath) -> Result<AssetHandle, ImportError> {
+        self.check_start()?;
+        let opened = io.open(path);
+        self.cancellation.check()?;
+        opened.map_err(|error| ImportError::asset(path, error))
+    }
+
+    fn probe<'a>(
+        &'a self,
+        io: Option<&'a dyn AssetIo>,
+        path: &AssetPath,
+        handle: AssetHandle,
+    ) -> Result<(&'a dyn FormatImporter, ImportContext<'a>), ImportError> {
+        let mut context = ImportContext::new(self, io, path, handle)?;
+        context.report_progress(Some(0.0), "probe")?;
+        let mut buffer = [0; PROBE_BYTES];
+        let importer = self.registry.select(path, context.header(&mut buffer)?)?;
+        Ok((importer, context))
+    }
+
+    fn discover(
+        &self,
+        io: Option<&dyn AssetIo>,
+        path: &AssetPath,
+        handle: AssetHandle,
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        let (importer, mut context) = self.probe(io, path, handle)?;
+        context.report_progress(None, "parse")?;
+        let result = importer.list_scenes(&mut context);
+        context.check_cancelled()?;
+        let scenes = result?;
+        context.report_progress(Some(1.0), "complete")?;
+        Ok(scenes)
+    }
+
     fn run(
         &self,
         io: Option<&dyn AssetIo>,
         path: &AssetPath,
         handle: AssetHandle,
     ) -> Result<ImportReport, ImportError> {
-        let mut context = ImportContext::new(self, io, path, handle)?;
-        context.report_progress(Some(0.0), "probe")?;
-        let mut buffer = [0; PROBE_BYTES];
-        let header = context.header(&mut buffer)?;
-        let importer = self.registry.select(path, header)?;
+        let (importer, mut context) = self.probe(io, path, handle)?;
         let format = importer.info();
         #[cfg(feature = "tracing")]
         let _span = tracing::debug_span!("import asset", format = format.id).entered();
@@ -264,6 +306,28 @@ impl Importer {
             loaded_assets,
         })
     }
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+fn file_asset(path: &std::path::Path) -> Result<(crate::FsAssetIo, AssetPath), ImportError> {
+    let name = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(|| {
+            ImportError::invalid_data("expected an asset filename represented as UTF-8")
+        })?;
+    let asset_name = AssetPath::new(name)?;
+    if asset_name.as_str() != name {
+        return Err(ImportError::invalid_data(
+            "the asset filename is not a single portable path component",
+        ));
+    }
+    let root = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let root = std::path::absolute(root).map_err(|error| ImportError::asset(&asset_name, error))?;
+    Ok((crate::FsAssetIo::new(root), asset_name))
 }
 
 #[cfg(test)]

@@ -70,6 +70,7 @@ fn strip_lowering_and_vertex_unification_remap_attributes_by_domain() {
     let face_colors = [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
     let custom_rows = [[7, u32::MAX], [8, 0], [9, 1], [10, 2]];
     let primitive = Primitive {
+        material_variants: vec![(MaterialVariantId(0), MaterialId(0))],
         indices: Some(vec![2, 0, 1, 3]),
         tangents: Some(TangentAttribute {
             domain: Vertex,
@@ -107,6 +108,8 @@ fn strip_lowering_and_vertex_unification_remap_attributes_by_domain() {
         )
     };
     let mut scene = scene_with(vec![primitive.clone()]);
+    scene.material_variants.push(MaterialVariant::default());
+    scene.materials.push(Material::default());
     let triangulate = Pipeline::new().with(Triangulate);
 
     let mut malformed = scene.clone();
@@ -118,6 +121,7 @@ fn strip_lowering_and_vertex_unification_remap_attributes_by_domain() {
     triangulate.run(&mut scene).unwrap();
     let lowered = &scene.meshes[0].primitives[0];
     let corners = [0, 1, 2, 2, 1, 3];
+    assert_eq!(lowered.material_variants, primitive.material_variants);
     assert_eq!(lowered.tangents, primitive.tangents);
     assert_eq!(lowered.colors, primitive.colors);
     assert_eq!(lowered.smoothing_groups, primitive.smoothing_groups);
@@ -137,6 +141,7 @@ fn strip_lowering_and_vertex_unification_remap_attributes_by_domain() {
         .run(&mut scene)
         .unwrap();
     let joined = &scene.meshes[0].primitives[0];
+    assert_eq!(joined.material_variants, primitive.material_variants);
     assert_eq!(
         joined.indices.as_deref(),
         Some([0, 1, 2, 3, 4, 5].as_slice())

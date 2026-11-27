@@ -18,7 +18,7 @@ foundations:
 - **Zero-ceremony caller DX** (`baozi::load_file("model.gltf")?` out of the box with portable
   `Read + Seek` Asset IO and lexical root confinement).
 - **Simple, ecosystem-friendly `FormatImporter` plugin trait** so community and first-party formats
-  can leverage proven pure-Rust, WASM-safe crates (`serde_json`, `quick-xml`, `zip`, `flate2`,
+  can leverage proven pure-Rust, WASM-safe crates (`serde_json`, `quick-xml`, `rawzip`, `flate2`,
   `memchr`, `bytemuck`).
 - **Composable, extensible `baozi-postprocess` pipeline** (`PostProcessPass`, `Pipeline`, presets,
   `UnifyAndJoinVertices`, MikkTSpace tangents, `earcut` triangulation, crease-angle smooth normals,
@@ -34,7 +34,9 @@ foundations:
 The workspace contains five library crates and shared Cargo verification for the consumer tools.
 The default importer covers four formats, with rooted native filesystem loading and configurable
 post-processing. The Khronos fixture suite includes Metal readback for all eight pinned assets.
-[Architecture plan](plans/2026-11-26-fearless-architecture-reset-plan.md) · [Verification](testing/behavior-gates.md)
+Scene discovery can list glTF scenes without decoding geometry. The optional `archive` feature
+provides the bounded ZIP namespace used to build container formats.
+[Architecture plan](plans/2026-11-26-fearless-architecture-reset-plan.md) · [Ecosystem plan](plans/2026-11-27-wave1-wave2-hardening-and-ecosystem-plan.md) · [Verification](testing/behavior-gates.md)
 
 ## Post-Reset Format & Ecosystem Priorities
 
@@ -42,7 +44,7 @@ post-processing. The Khronos fixture suite includes Metal readback for all eight
 | --- | --- | --- |
 | **P0** | glTF 2.0 / GLB, OBJ/MTL, PLY, STL | Core verified built-in baseline delivered through M0–M7 |
 | **P1** | VRM 1.0 | Extension layer over `baozi-format-gltf` + `Toon` material |
-| **P1** | 3MF & Collada | Pure-Rust `zip` + `quick-xml` importers using `AssetStream: Read + Seek` |
+| **P1** | 3MF & Collada | Bounded `ZipAssetIo` for 3MF packages and streaming XML parsers |
 | **P1** | Binary FBX 7.x | Optional format crate (`baozi-format-fbx`) behind `FormatImporter` |
 | **P1** | glTF Draco & Meshopt | Feature-gated compression decoders on `baozi-format-gltf` |
 | **P2** | `baozi-eval` | Optional companion crate for detached animation/skinning/morph evaluation outputting GPU-ready joint matrices & morph weights |

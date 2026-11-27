@@ -63,8 +63,16 @@ pub fn evaluate(scene: &Scene, clip: Option<usize>, time: f64) -> Result<Evaluat
         pending.extend_from_slice(&node.children);
     }
     let mut draws = Vec::new();
+    let identity_instance = [AuthoredTransform::default()];
     for (i, instance) in scene.mesh_instances.iter().enumerate() {
-        let instance_world = worlds[instance.node.index()];
+        let node_world = worlds[instance.node.index()];
+        let locals = instance
+            .instance_transforms
+            .as_deref()
+            .unwrap_or(&identity_instance);
+        if locals.is_empty() {
+            continue;
+        }
         let palette = instance.skin.map(|skin| {
             scene[skin]
                 .joints
@@ -73,23 +81,42 @@ pub fn evaluate(scene: &Scene, clip: Option<usize>, time: f64) -> Result<Evaluat
                 .map(|(node, bind)| worlds[node.index()] * *bind)
                 .collect::<Vec<_>>()
         });
+        let inverse_skin_node = if palette.is_some() && instance.instance_transforms.is_some() {
+            Some(
+                node_world
+                    .inverse()
+                    .ok_or("skinned instance node transform is not invertible")?,
+            )
+        } else {
+            None
+        };
         let mesh = &scene[instance.mesh];
-        draws.try_reserve(mesh.primitives.len())?;
-        for (index, primitive) in mesh.primitives.iter().enumerate() {
-            let (positions, normals, tangents) = deform(
-                primitive,
-                &weights[i],
-                &mesh.morph_targets,
-                instance_world,
-                palette.as_deref(),
-            )?;
-            draws.push(EvaluatedDraw {
-                instance: MeshInstanceId(u32::try_from(i)?),
-                primitive: index,
-                positions,
-                normals,
-                tangents,
-            });
+        let count = locals
+            .len()
+            .checked_mul(mesh.primitives.len())
+            .ok_or("too many instanced draws")?;
+        draws.try_reserve(count)?;
+        let id = MeshInstanceId(u32::try_from(i)?);
+        for local in locals {
+            let instance_world = node_world * local.to_matrix();
+            let skin_placement = inverse_skin_node.map(|inverse| instance_world * inverse);
+            for (index, primitive) in mesh.primitives.iter().enumerate() {
+                let (positions, normals, tangents) = deform(
+                    primitive,
+                    &weights[i],
+                    &mesh.morph_targets,
+                    instance_world,
+                    palette.as_deref(),
+                    skin_placement,
+                )?;
+                draws.push(EvaluatedDraw {
+                    instance: id,
+                    primitive: index,
+                    positions,
+                    normals,
+                    tangents,
+                });
+            }
         }
     }
     Ok(EvaluatedScene { worlds, draws })
@@ -103,6 +130,7 @@ fn deform(
     morphs: &[baozi::scene::MorphTargetInfo],
     world: Mat4,
     palette: Option<&[Mat4]>,
+    skin_placement: Option<Mat4>,
 ) -> Result<DrawFields> {
     if p.normals
         .as_ref()
@@ -152,7 +180,8 @@ fn deform(
             .and_then(|(palette, rows)| {
                 let (joints, weights) = rows.row(vertex)?;
                 blend_palette(palette, joints, weights)
-            });
+            })
+            .map(|matrix| skin_placement.map_or(matrix, |placement| placement * matrix));
         let linear = transform.unwrap_or(world);
         *position = linear.transform_point3((*position).into()).into();
         if !position.iter().all(|value| value.is_finite()) {

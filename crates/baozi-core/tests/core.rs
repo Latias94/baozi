@@ -274,6 +274,7 @@ fn world_transforms_and_base_bounds_include_instanced_deformed_meshes() {
     scene.mesh_instances.push(MeshInstance {
         node: NodeId(1023),
         mesh: MeshId(0),
+        instance_transforms: None,
         skin: Some(SkinId(0)),
         morph_weights: Some(vec![1.0]),
         metadata: MetadataMap::new(),
@@ -334,6 +335,7 @@ fn bounds_reject_transformed_f64_overflow_in_validated_scene() {
         mesh_instances: vec![MeshInstance {
             node: NodeId(0),
             mesh: MeshId(0),
+            instance_transforms: None,
             skin: None,
             morph_weights: None,
             metadata: MetadataMap::new(),

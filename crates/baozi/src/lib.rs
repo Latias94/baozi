@@ -10,7 +10,7 @@ pub use baozi_import as import;
 pub use baozi_import::io;
 pub use baozi_import::{
     AssetIo, AssetPath, CancellationToken, Diagnostic, ImportError, ImportLimits, ImportMode,
-    ImportReport, MemoryAssetIo,
+    ImportReport, MemoryAssetIo, SceneSummary,
 };
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub use baozi_import::{ExternalRefPolicy, FsAssetIo};

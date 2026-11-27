@@ -1,7 +1,7 @@
 use crate::{
-    Aabb, AttributeDomain, ColorChannel, CustomAttribute, InfluenceRows, MaterialId, MeshId,
-    MetadataMap, MorphTargetDeltas, MorphTargetInfo, NodeId, SkinId, TangentAttribute,
-    TexcoordChannel, TypedAttribute,
+    Aabb, AttributeDomain, AuthoredTransform, ColorChannel, CustomAttribute, InfluenceRows,
+    MaterialId, MaterialVariantId, MeshId, MetadataMap, MorphTargetDeltas, MorphTargetInfo, NodeId,
+    SkinId, TangentAttribute, TexcoordChannel, TypedAttribute,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -111,6 +111,9 @@ impl Positions {
 pub struct Primitive {
     pub topology: TopologyKind,
     pub material: Option<MaterialId>,
+    /// Overrides of `material` keyed by scene variant ID, with at most one per variant.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub material_variants: Vec<(MaterialVariantId, MaterialId)>,
     pub indices: Option<Vec<u32>>,
     /// Number of consecutive corners in each polygon face.
     pub polygon_face_sizes: Option<Vec<u32>>,
@@ -196,11 +199,16 @@ pub struct LogicalMesh {
     pub metadata: MetadataMap,
 }
 
+/// A mesh attached to a node with shared deformation and optional repeated placements.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MeshInstance {
     pub node: NodeId,
     pub mesh: MeshId,
+    /// `None` places the mesh once at the node. `Some` places it only at the listed transforms,
+    /// each local to the node, so an empty list places it zero times.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub instance_transforms: Option<Vec<AuthoredTransform>>,
     pub skin: Option<SkinId>,
     pub morph_weights: Option<Vec<f32>>,
     pub metadata: MetadataMap,

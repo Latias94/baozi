@@ -56,7 +56,143 @@ fn material_preserves_nonnegative_ior_and_requires_unit_sheen_color() {
 }
 
 #[test]
-fn texture_strength_is_signed_only_for_direction_and_displacement_roles() {
+fn toon_factors_use_documented_defaults_and_validate_all_parameters() {
+    assert_eq!(
+        ToonFactors::default(),
+        ToonFactors {
+            shade_color: [1.0; 3],
+            shading_shift: 0.0,
+            shading_toony: 0.9,
+            rim_color: [0.0; 3],
+            rim_fresnel_power: 1.0,
+            rim_lift: 0.0,
+            outline_width: 0.0,
+            outline_color: [0.0; 3],
+        }
+    );
+    let valid = ToonFactors {
+        shade_color: [2.0; 3],
+        shading_shift: -1.0,
+        shading_toony: 1.0,
+        rim_color: [2.0; 3],
+        rim_fresnel_power: 0.0,
+        rim_lift: -1.5,
+        outline_width: 0.0,
+        outline_color: [2.0; 3],
+    };
+    let mut scene = Scene {
+        materials: vec![Material {
+            shading_model: ShadingModel::Toon,
+            toon: Some(valid),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(scene.validate(), Ok(()));
+    for invalid in [
+        ToonFactors {
+            shade_color: [f32::NAN, 0.0, 0.0],
+            ..valid
+        },
+        ToonFactors {
+            shading_shift: 1.0_f32.next_up(),
+            ..valid
+        },
+        ToonFactors {
+            shading_toony: -0.1,
+            ..valid
+        },
+        ToonFactors {
+            rim_color: [0.0, -0.1, 0.0],
+            ..valid
+        },
+        ToonFactors {
+            rim_fresnel_power: -0.1,
+            ..valid
+        },
+        ToonFactors {
+            rim_lift: f32::INFINITY,
+            ..valid
+        },
+        ToonFactors {
+            outline_width: -0.1,
+            ..valid
+        },
+        ToonFactors {
+            outline_color: [0.0, 0.0, f32::INFINITY],
+            ..valid
+        },
+    ] {
+        scene.materials[0].toon = Some(invalid);
+        assert_eq!(scene.validate(), Err(ValidationError::InvalidMaterial(0)));
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn legacy_toon_data_deserializes_with_defaults_for_new_factors() {
+    let mut material = serde_json::to_value(Material::default()).unwrap();
+    material["toon"] = serde_json::json!({
+        "shade_color": [0.25, 0.5, 1.0], "shading_shift": -0.5, "shading_toony": 0.75
+    });
+    let decoded: Material = serde_json::from_value(material).unwrap();
+    assert_eq!(
+        decoded.toon,
+        Some(ToonFactors {
+            shade_color: [0.25, 0.5, 1.0],
+            shading_shift: -0.5,
+            shading_toony: 0.75,
+            ..ToonFactors::default()
+        })
+    );
+    let old_role: TextureRole = serde_json::from_value(serde_json::json!("ToonShade")).unwrap();
+    assert_eq!(old_role, TextureRole::ShadeColor);
+    assert_eq!(
+        serde_json::to_value(old_role).unwrap(),
+        serde_json::json!("ShadeColor")
+    );
+}
+
+#[test]
+fn material_variant_mappings_check_both_ids_and_are_unique_per_primitive() {
+    let mut primitive = triangle();
+    primitive.material_variants = vec![
+        (MaterialVariantId(0), MaterialId(0)),
+        (MaterialVariantId(1), MaterialId(0)),
+    ];
+    let mut scene = scene_with_primitive(primitive.clone());
+    scene.meshes[0].primitives.push(primitive);
+    scene.materials = vec![Material::default(); 2];
+    scene.material_variants = vec![MaterialVariant::default(); 2];
+    assert_eq!(scene.validate(), Ok(()));
+
+    for (mapping, error) in [
+        (
+            (MaterialVariantId(2), MaterialId(0)),
+            ValidationError::InvalidId {
+                arena: "material variant",
+                id: 2,
+            },
+        ),
+        (
+            (MaterialVariantId(1), MaterialId(2)),
+            ValidationError::InvalidId {
+                arena: "material",
+                id: 2,
+            },
+        ),
+        (
+            (MaterialVariantId(0), MaterialId(1)),
+            ValidationError::DuplicateMaterialVariantMapping(MaterialVariantId(0)),
+        ),
+    ] {
+        scene.meshes[0].primitives[0].material_variants[1] = mapping;
+        assert_eq!(scene.validate(), Err(error));
+    }
+}
+
+#[test]
+fn texture_strength_checks_role_specific_ranges() {
     use ColorInterpretation::{Data, SrgbColor};
     use TextureChannelSwizzle as Swizzle;
     use TextureRole::*;
@@ -66,12 +202,17 @@ fn texture_strength_is_signed_only_for_direction_and_displacement_roles() {
         (ClearcoatNormal, Swizzle::RGB, Data, true),
         (Height, Swizzle::RED, Data, true),
         (Displacement, Swizzle::RED, Data, true),
+        (ShadingShift, Swizzle::RED, Data, true),
         (BaseColor, Swizzle::RGBA, SrgbColor, false),
         (Metallic, Swizzle::RED, Data, false),
         (Emissive, Swizzle::RGB, SrgbColor, false),
         (SheenColor, Swizzle::RGB, SrgbColor, false),
         (SpecularGlossiness, Swizzle::RGBA, SrgbColor, false),
         (Anisotropy, Swizzle::RGB, Data, false),
+        (ShadeColor, Swizzle::RGB, SrgbColor, false),
+        (Matcap, Swizzle::RGB, SrgbColor, false),
+        (Rim, Swizzle::RGB, SrgbColor, false),
+        (OutlineWidth, Swizzle::RED, Data, false),
     ] {
         let mut material = Material {
             bindings: vec![texture_binding(role, swizzle, color)],
@@ -127,6 +268,18 @@ fn texture_bindings_validate_output_lanes_and_color_interpretation() {
         (Normal, Swizzle::RGBA, Data, false),
         (Opacity, Swizzle::ALPHA, Data, true),
         (Opacity, Swizzle::ALPHA, SrgbColor, false),
+        (ShadeColor, Swizzle::RGB, SrgbColor, true),
+        (ShadeColor, Swizzle::RGB, Data, false),
+        (Matcap, Swizzle::RGB, LinearColor, true),
+        (Matcap, Swizzle::RGBA, LinearColor, false),
+        (Rim, Swizzle::RGB, SrgbColor, true),
+        (Rim, Swizzle::RED, SrgbColor, false),
+        (ShadingShift, Swizzle::RED, Data, true),
+        (ShadingShift, Swizzle::RGB, Data, false),
+        (ShadingShift, Swizzle::RED, SrgbColor, false),
+        (OutlineWidth, Swizzle::RED, Data, true),
+        (OutlineWidth, Swizzle::RGB, Data, false),
+        (OutlineWidth, Swizzle::RED, LinearColor, false),
     ] {
         assert_eq!(
             texture_binding(role, swizzle, color).is_valid(),
@@ -269,6 +422,7 @@ fn skinned_scene(rows: InfluenceRows) -> Scene {
     scene.mesh_instances.push(MeshInstance {
         node: NodeId(0),
         mesh: MeshId(0),
+        instance_transforms: None,
         skin: Some(SkinId(0)),
         morph_weights: None,
         metadata: MetadataMap::new(),

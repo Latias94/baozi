@@ -36,6 +36,7 @@ loads self-contained assets. Implement `baozi::import::AssetIo` for application 
 
 Default features enable `fs`, `all-formats`, and `postprocess`. With `default-features = false`,
 choose only the formats and operations you use. On WebAssembly, use bytes or application IO.
+The optional `archive` feature adds `baozi::import::ZipAssetIo` for assets stored inside a ZIP.
 The optional `mint`, `glam`, `bytemuck`, and `serde` features connect the scene model to common Rust libraries.
 [Format details](docs/formats/support-matrix.md) · [CI and portability](docs/contributing/ci.md)
 

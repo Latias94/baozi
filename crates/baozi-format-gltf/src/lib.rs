@@ -4,6 +4,7 @@
 mod accessor;
 mod appearance;
 mod budget;
+mod discovery;
 mod glb;
 mod integer;
 mod materials;
@@ -20,7 +21,7 @@ use std::collections::HashSet;
 use baozi_core::{MetadataValue, Scene, SceneSpace};
 use baozi_import::{
     Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError, ImportLimits, ImportMode,
-    MatchConfidence, SourceLocation, util::text::UTF8_BOM,
+    MatchConfidence, SceneSummary, SourceLocation, util::text::UTF8_BOM,
 };
 
 use crate::schema::{Document, ExtensionInspection, supports_extension};
@@ -38,7 +39,7 @@ impl FormatImporter for GltfImporter {
     }
 
     fn can_read(&self, header: &[u8], extension_hint: Option<&str>) -> MatchConfidence {
-        if header.starts_with(b"glTF") {
+        if header.starts_with(glb::MAGIC) {
             return MatchConfidence::High;
         }
         let json = header
@@ -56,45 +57,23 @@ impl FormatImporter for GltfImporter {
         }
     }
 
+    /// Lists declared scenes without loading their dependencies or decoding geometry.
+    /// Only an explicit glTF `scene` index marks a scene as the default.
+    /// The importer's scene selection option does not change the list.
+    fn list_scenes(&self, ctx: &mut ImportContext<'_>) -> Result<Vec<SceneSummary>, ImportError> {
+        discovery::list_scenes(ctx)
+    }
+
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
         let bytes = ctx.read_primary()?;
         let (json, bin) = glb::split(&bytes, ctx)?;
-        let json = if let Some(json) = json.strip_prefix(UTF8_BOM) {
-            if ctx.mode() == ImportMode::Strict {
-                return Err(ImportError::invalid_data("unexpected UTF-8 BOM in glTF"));
-            }
-            ctx.warn(Diagnostic::warning("gltf-bom", "ignored UTF-8 BOM"));
-            json
-        } else {
-            json
-        };
-        let json_error = |error: serde_json::Error| {
-            ImportError::invalid_at(
-                error.to_string(),
-                SourceLocation {
-                    path: Some(ctx.source_path().clone()),
-                    line: Some(error.line()),
-                    column: Some(error.column()),
-                    ..Default::default()
-                },
-            )
-        };
+        let json = json_payload(json, ctx)?;
         let extension_inspection =
             schema::inspect_json(json, ctx.mode(), ctx.limits().max_diagnostics)
-                .map_err(json_error)?;
-        let doc: Document = serde_json::from_slice(json).map_err(json_error)?;
+                .map_err(|error| json_error(ctx, error))?;
+        let doc: Document = serde_json::from_slice(json).map_err(|error| json_error(ctx, error))?;
         ctx.check_cancelled()?;
-        if doc.asset.version != "2.0"
-            || doc
-                .asset
-                .min_version
-                .as_deref()
-                .is_some_and(|version| version != "2.0")
-        {
-            return Err(ImportError::invalid_data(
-                "the document requires an unsupported glTF version",
-            ));
-        }
+        check_version(&doc.asset.version, doc.asset.min_version.as_deref())?;
         ImportLimits::check_count("nodes", doc.nodes.len(), ctx.limits().max_nodes)?;
         ImportLimits::check_count("meshes", doc.meshes.len(), ctx.limits().max_meshes)?;
         let mut scene = Scene {
@@ -131,6 +110,39 @@ impl FormatImporter for GltfImporter {
         resources.read_images(&mut scene, ctx)?;
         Ok(scene)
     }
+}
+
+fn json_payload<'a>(bytes: &'a [u8], ctx: &mut ImportContext<'_>) -> Result<&'a [u8], ImportError> {
+    if let Some(json) = bytes.strip_prefix(UTF8_BOM) {
+        if ctx.mode() == ImportMode::Strict {
+            return Err(ImportError::invalid_data("unexpected UTF-8 BOM in glTF"));
+        }
+        ctx.warn(Diagnostic::warning("gltf-bom", "ignored UTF-8 BOM"));
+        Ok(json)
+    } else {
+        Ok(bytes)
+    }
+}
+
+fn json_error(ctx: &ImportContext<'_>, error: serde_json::Error) -> ImportError {
+    ImportError::invalid_at(
+        error.to_string(),
+        SourceLocation {
+            path: Some(ctx.source_path().clone()),
+            line: Some(error.line()),
+            column: Some(error.column()),
+            ..Default::default()
+        },
+    )
+}
+
+fn check_version(version: &str, min_version: Option<&str>) -> Result<(), ImportError> {
+    if version != "2.0" || min_version.is_some_and(|version| version != "2.0") {
+        return Err(ImportError::invalid_data(
+            "the document requires an unsupported glTF version",
+        ));
+    }
+    Ok(())
 }
 
 fn check_extensions(

@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, AttributeDomain,
-    AuthoredTransform, CameraId, CustomAttributeData, LightId, MorphDelta, NodeId, Positions,
-    Primitive, Quat, Scene, TangentBasis, TexcoordValues, TopologyKind, TypedAttribute,
+    AuthoredTransform, CameraId, CustomAttributeData, LightId, MaterialVariantId, MorphDelta,
+    NodeId, Positions, Primitive, Quat, Scene, TangentBasis, TexcoordValues, TopologyKind,
+    TypedAttribute,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -19,6 +20,8 @@ pub enum ValidationError {
     InvalidTransform(NodeId),
     #[error("mesh instance {0} must belong to exactly one node")]
     InvalidInstance(usize),
+    #[error("invalid local transform at placement {transform} of mesh instance {instance}")]
+    InvalidInstanceTransform { instance: usize, transform: usize },
     #[error("node {node:?} attaches camera {camera:?} more than once")]
     DuplicateCameraAttachment { node: NodeId, camera: CameraId },
     #[error("node {node:?} attaches light {light:?} more than once")]
@@ -50,6 +53,8 @@ pub enum ValidationError {
     InvalidAnimation(usize),
     #[error("invalid material {0}")]
     InvalidMaterial(usize),
+    #[error("primitive maps material variant {0:?} more than once")]
+    DuplicateMaterialVariantMapping(MaterialVariantId),
     #[error("invalid image {0}")]
     InvalidImage(usize),
     #[error("invalid camera {0}")]
@@ -204,8 +209,18 @@ impl Scene {
             }
         }
         let mut max_joints = HashMap::new();
-        for instance in &self.mesh_instances {
+        for (index, instance) in self.mesh_instances.iter().enumerate() {
             check_id("mesh", instance.mesh.0, self.meshes.len())?;
+            if let Some(transforms) = &instance.instance_transforms
+                && let Some(transform) = transforms
+                    .iter()
+                    .position(|transform| !transform.is_valid())
+            {
+                return Err(ValidationError::InvalidInstanceTransform {
+                    instance: index,
+                    transform,
+                });
+            }
             let mesh = &self[instance.mesh];
             if instance
                 .morph_weights
@@ -262,6 +277,14 @@ impl Scene {
         }
         if let Some(material) = primitive.material {
             check_id("material", material.0, self.materials.len())?;
+        }
+        let mut variants = (primitive.material_variants.len() > 1).then(HashSet::new);
+        for &(variant, material) in &primitive.material_variants {
+            check_id("material variant", variant.0, self.material_variants.len())?;
+            check_id("material", material.0, self.materials.len())?;
+            if variants.as_mut().is_some_and(|seen| !seen.insert(variant)) {
+                return Err(ValidationError::DuplicateMaterialVariantMapping(variant));
+            }
         }
         if let Some(indices) = &primitive.indices
             && let Some(&index) = indices.iter().find(|&&index| index as usize >= vertices)

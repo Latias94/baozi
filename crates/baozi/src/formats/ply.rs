@@ -519,6 +519,7 @@ impl<'a> Header<'a> {
                 mesh: MeshId(0),
                 skin: None,
                 morph_weights: None,
+                instance_transforms: None,
                 metadata: Default::default(),
             }],
             ..Default::default()

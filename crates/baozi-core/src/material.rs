@@ -1,5 +1,13 @@
 use crate::{MetadataMap, TextureBinding};
 
+/// A scene-level choice for switching primitive materials together.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MaterialVariant {
+    pub name: Option<String>,
+    pub metadata: MetadataMap,
+}
+
 /// An owned surface definition with independent factor groups and ordered texture bindings.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -22,7 +30,7 @@ pub struct Material {
     pub sheen: Option<SheenFactors>,
     pub anisotropy: Option<AnisotropyFactors>,
     pub iridescence: Option<IridescenceFactors>,
-    pub toon: Option<ToonMaterial>,
+    pub toon: Option<ToonFactors>,
     /// Application order for texture layers, including repeated roles.
     pub bindings: Vec<TextureBinding>,
     pub metadata: MetadataMap,
@@ -89,11 +97,7 @@ impl Material {
                     && factors.thickness_max.is_finite()
                     && factors.thickness_max >= factors.thickness_min
             })
-            && self.toon.is_none_or(|factors| {
-                factors.shade_color.into_iter().all(nonnegative_finite)
-                    && (-1.0..=1.0).contains(&factors.shading_shift)
-                    && unit(factors.shading_toony)
-            })
+            && self.toon.is_none_or(ToonFactors::is_valid)
             && self.bindings.iter().all(TextureBinding::is_valid)
     }
 }
@@ -329,23 +333,52 @@ impl Default for IridescenceFactors {
     }
 }
 
-/// Linear shade color and controls for the transition between lit and shaded bands.
+/// Toon shading controls for the shade band, rim lighting, and outline.
+/// Colors are finite, nonnegative linear RGB.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct ToonMaterial {
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct ToonFactors {
     pub shade_color: [f32; 3],
     /// Shift of the band boundary in `[-1, 1]`.
     pub shading_shift: f32,
     /// Band sharpness in `[0, 1]`.
     pub shading_toony: f32,
+    pub rim_color: [f32; 3],
+    /// Finite, nonnegative exponent of the rim effect.
+    pub rim_fresnel_power: f32,
+    /// Finite, signed offset to the rim effect.
+    pub rim_lift: f32,
+    /// Finite, nonnegative outline width.
+    pub outline_width: f32,
+    pub outline_color: [f32; 3],
 }
 
-impl Default for ToonMaterial {
+impl ToonFactors {
+    fn is_valid(self) -> bool {
+        [self.shade_color, self.rim_color, self.outline_color]
+            .into_iter()
+            .flatten()
+            .all(nonnegative_finite)
+            && (-1.0..=1.0).contains(&self.shading_shift)
+            && unit(self.shading_toony)
+            && nonnegative_finite(self.rim_fresnel_power)
+            && self.rim_lift.is_finite()
+            && nonnegative_finite(self.outline_width)
+    }
+}
+
+impl Default for ToonFactors {
     fn default() -> Self {
         Self {
             shade_color: [1.0; 3],
             shading_shift: 0.0,
             shading_toony: 0.9,
+            rim_color: [0.0; 3],
+            rim_fresnel_power: 1.0,
+            rim_lift: 0.0,
+            outline_width: 0.0,
+            outline_color: [0.0; 3],
         }
     }
 }

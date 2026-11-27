@@ -167,6 +167,7 @@ fn populated_scene() -> Scene {
         mesh_instances: vec![MeshInstance {
             node: NodeId(0),
             mesh: MeshId(0),
+            instance_transforms: None,
             skin: Some(SkinId(0)),
             morph_weights: None,
             metadata: MetadataMap::new(),
@@ -184,6 +185,7 @@ fn populated_scene() -> Scene {
             }],
             ..Default::default()
         }],
+        material_variants: Vec::new(),
         images: [
             ImageData::Encoded {
                 bytes: [0x89, 0x50, 0x4e, 0x47].into(),
@@ -256,6 +258,7 @@ fn populated_scene() -> Scene {
 #[test]
 fn all_arena_mut_getters_edit_existing_assets_and_reject_missing_ids() {
     let mut scene = populated_scene();
+    scene.material_variants.push(MaterialVariant::default());
     macro_rules! check {
         ($get_mut:ident, $id:ident) => {
             let id = $id(0);
@@ -272,6 +275,11 @@ fn all_arena_mut_getters_edit_existing_assets_and_reject_missing_ids() {
     check!(mesh_mut, MeshId);
     check!(mesh_instance_mut, MeshInstanceId);
     check!(material_mut, MaterialId);
+    check!(material_variant_mut, MaterialVariantId);
+    assert_eq!(
+        scene.material_variant(MaterialVariantId(0)),
+        Some(&scene[MaterialVariantId(0)])
+    );
     check!(image_mut, ImageId);
     check!(sampler_mut, SamplerId);
     check!(texture_mut, TextureId);
@@ -301,7 +309,21 @@ fn validated_scene_conversion_checks_integrity_and_returns_owned_scene() {
 #[cfg(feature = "serde")]
 #[test]
 fn populated_scene_round_trips_with_all_image_representations_and_nested_metadata() {
-    let scene = populated_scene();
+    let mut scene = populated_scene();
+    scene.mesh_instances[0].instance_transforms = Some(vec![
+        translation([1.0, 2.0, 3.0]),
+        AuthoredTransform::Matrix(Mat4::IDENTITY),
+    ]);
+    scene.material_variants.push(MaterialVariant {
+        name: Some("Highlight".into()),
+        metadata: MetadataMap::from([("authored".into(), MetadataValue::Bool(true))]),
+    });
+    scene.meshes[0].primitives[0].material_variants = vec![(MaterialVariantId(0), MaterialId(0))];
+    scene.materials[0].shading_model = ShadingModel::Toon;
+    scene.materials[0].toon = Some(ToonFactors {
+        outline_width: 0.25,
+        ..ToonFactors::default()
+    });
     let validated = Validated::try_from(scene.clone()).unwrap();
     let json = serde_json::to_string(&validated).unwrap();
     assert_eq!(json, serde_json::to_string(&scene).unwrap());
@@ -309,6 +331,128 @@ fn populated_scene_round_trips_with_all_image_representations_and_nested_metadat
     let decoded: Scene = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, scene);
     assert_eq!(Validated::try_from(decoded).unwrap(), validated);
+}
+
+#[test]
+fn instance_placements_compose_with_the_node_world_transform() {
+    let mut scene = Scene {
+        roots: vec![NodeId(0)],
+        nodes: vec![
+            Node {
+                children: vec![NodeId(1)],
+                transform: AuthoredTransform::Trs {
+                    translation: [10.0, -8.0, 1.0].into(),
+                    rotation: Quat::IDENTITY,
+                    scale: [2.0, 3.0, 1.0].into(),
+                },
+                ..Default::default()
+            },
+            Node {
+                parent: Some(NodeId(0)),
+                transform: translation([3.0, 2.0, -1.0]),
+                mesh_instances: vec![MeshInstanceId(0)],
+                ..Default::default()
+            },
+        ],
+        meshes: vec![LogicalMesh {
+            primitives: vec![super::triangle()],
+            ..Default::default()
+        }],
+        mesh_instances: vec![MeshInstance {
+            node: NodeId(1),
+            mesh: MeshId(0),
+            instance_transforms: None,
+            skin: None,
+            morph_weights: None,
+            metadata: MetadataMap::new(),
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        scene.compute_bounds(),
+        Some(Aabb::new([16.0, -2.0, 0.0].into(), [20.0, 1.0, 0.0].into()))
+    );
+
+    scene.mesh_instances[0].instance_transforms = Some(vec![
+        translation([5.0, 1.0, 2.0]),
+        AuthoredTransform::Matrix(Mat4::from_trs(
+            [8.0, -2.0, 4.0].into(),
+            Quat::IDENTITY,
+            [-1.0, 1.0, 1.0].into(),
+        )),
+    ]);
+    scene.validate().unwrap();
+    assert_eq!(
+        scene.compute_bounds(),
+        Some(Aabb::new([26.0, -8.0, 2.0].into(), [32.0, 4.0, 4.0].into()))
+    );
+
+    scene.mesh_instances[0].instance_transforms = Some(Vec::new());
+    scene.validate().unwrap();
+    assert_eq!(scene.compute_bounds(), None);
+
+    scene.nodes[1].mesh_instances.clear();
+    scene.mesh_instances.clear();
+    assert_eq!(
+        scene.compute_bounds(),
+        Some(Aabb::new(Vec3::ZERO, [2.0, 1.0, 0.0].into()))
+    );
+}
+
+#[test]
+fn invalid_or_unrepresentable_later_placements_prevent_bounds() {
+    let mut scene = populated_scene();
+    assert!(scene.compute_bounds().is_some());
+    scene.mesh_instances[0].instance_transforms = Some(vec![
+        AuthoredTransform::IDENTITY,
+        AuthoredTransform::Trs {
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: [f32::MAX, 1.0, 1.0].into(),
+        },
+    ]);
+    scene.validate().unwrap();
+    assert_eq!(scene.compute_bounds(), None);
+
+    let instance = &mut scene.mesh_instances[0];
+    let transforms = instance.instance_transforms.as_mut().unwrap();
+    transforms[1] = translation([f32::INFINITY, 0.0, 0.0]);
+    assert_eq!(
+        scene.validate(),
+        Err(ValidationError::InvalidInstanceTransform {
+            instance: 0,
+            transform: 1,
+        })
+    );
+    assert_eq!(scene.compute_bounds(), None);
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn scene_serde_distinguishes_missing_and_empty_instance_transforms() {
+    let scene = populated_scene();
+    let mut legacy = serde_json::to_value(&scene).unwrap();
+    legacy.as_object_mut().unwrap().remove("material_variants");
+    legacy["meshes"][0]["primitives"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("material_variants");
+    legacy["mesh_instances"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("instance_transforms");
+    let decoded: Scene = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(decoded, scene);
+    assert!(decoded.compute_bounds().is_some());
+
+    legacy["mesh_instances"][0]["instance_transforms"] = serde_json::json!([]);
+    let decoded: Scene = serde_json::from_value(legacy).unwrap();
+    decoded.validate().unwrap();
+    assert_eq!(decoded.compute_bounds(), None);
+    assert_eq!(
+        serde_json::to_value(decoded).unwrap()["mesh_instances"][0]["instance_transforms"],
+        serde_json::json!([])
+    );
 }
 
 #[test]
@@ -375,6 +519,7 @@ fn all_arena_ids_have_the_pod_representation_of_u32() {
     check(MeshId);
     check(MeshInstanceId);
     check(MaterialId);
+    check(MaterialVariantId);
     check(ImageId);
     check(SamplerId);
     check(TextureId);

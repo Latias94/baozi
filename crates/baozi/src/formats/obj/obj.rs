@@ -578,6 +578,7 @@ impl<'a> Parser<'a> {
             mesh: MeshId::new(scene.meshes.len() as u32),
             skin: None,
             morph_weights: None,
+            instance_transforms: None,
             metadata: Default::default(),
         });
         scene.meshes.push(mesh);

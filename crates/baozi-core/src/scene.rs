@@ -2,9 +2,9 @@ use std::ops::{Deref, Index, IndexMut};
 
 use crate::{
     Aabb, AnimationClip, AnimationClipId, Camera, CameraId, Image, ImageId, Light, LightId,
-    LogicalMesh, Mat4, Material, MaterialId, MeshId, MeshInstance, MeshInstanceId, MetadataMap,
-    Node, NodeId, Primitive, Sampler, SamplerId, SceneSpace, Skin, SkinId, Texture, TextureId,
-    ValidationError,
+    LogicalMesh, Mat4, Material, MaterialId, MaterialVariant, MaterialVariantId, MeshId,
+    MeshInstance, MeshInstanceId, MetadataMap, Node, NodeId, Sampler, SamplerId, SceneSpace, Skin,
+    SkinId, Texture, TextureId, ValidationError,
 };
 
 /// Editable scene arenas. IDs are indices into their corresponding arenas.
@@ -18,6 +18,9 @@ pub struct Scene {
     pub meshes: Vec<LogicalMesh>,
     pub mesh_instances: Vec<MeshInstance>,
     pub materials: Vec<Material>,
+    /// Scene-wide choices referenced by primitive material overrides.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub material_variants: Vec<MaterialVariant>,
     pub images: Vec<Image>,
     pub samplers: Vec<Sampler>,
     pub textures: Vec<Texture>,
@@ -66,6 +69,13 @@ arena!(
     MeshInstance
 );
 arena!(material, material_mut, materials, MaterialId, Material);
+arena!(
+    material_variant,
+    material_variant_mut,
+    material_variants,
+    MaterialVariantId,
+    MaterialVariant
+);
 arena!(image, image_mut, images, ImageId, Image);
 arena!(sampler, sampler_mut, samplers, SamplerId, Sampler);
 arena!(texture, texture_mut, textures, TextureId, Texture);
@@ -109,14 +119,15 @@ impl Scene {
     }
 
     /// Computes the bounds of authored positions in their base-pose placements.
-    /// A scene without instances uses mesh-local positions. Skinning and morph evaluation are
-    /// independent of this query. Returns `None` for empty geometry, any non-finite transformed
-    /// position, or bounds outside the finite `f32` range.
+    /// A scene without mesh instance records uses mesh-local positions. Explicitly empty placement
+    /// lists contribute no geometry. Skinning and morph evaluation are independent of this query.
+    /// Returns `None` for empty geometry, any non-finite transformed position, or bounds outside
+    /// the finite `f32` range.
     pub fn compute_bounds(&self) -> Option<Aabb> {
         let mut extrema = None;
         if self.mesh_instances.is_empty() {
-            for primitive in self.meshes.iter().flat_map(|mesh| &mesh.primitives) {
-                extend_bounds(&mut extrema, primitive, Mat4::IDENTITY)?;
+            for mesh in &self.meshes {
+                extend_bounds(&mut extrema, mesh, Mat4::IDENTITY)?;
             }
         } else {
             let worlds = self.compute_world_transforms();
@@ -124,8 +135,14 @@ impl Scene {
                 if let (Some(mesh), Some(&world)) =
                     (self.mesh(instance.mesh), worlds.get(instance.node.index()))
                 {
-                    for primitive in &mesh.primitives {
-                        extend_bounds(&mut extrema, primitive, world)?;
+                    match &instance.instance_transforms {
+                        None => extend_bounds(&mut extrema, mesh, world)?,
+                        Some(transforms) => {
+                            for transform in transforms {
+                                let placement = world.mul_mat4(transform.to_matrix());
+                                extend_bounds(&mut extrema, mesh, placement)?;
+                            }
+                        }
                     }
                 }
             }
@@ -141,18 +158,20 @@ impl Scene {
 
 fn extend_bounds(
     extrema: &mut Option<([f64; 3], [f64; 3])>,
-    primitive: &Primitive,
+    mesh: &LogicalMesh,
     world: Mat4,
 ) -> Option<()> {
-    for vertex in 0..primitive.positions.len() {
-        let point = world.transform_point3_f64(primitive.positions.get_f64(vertex));
-        if !point.iter().all(|value| value.is_finite()) {
-            return None;
-        }
-        let (min, max) = extrema.get_or_insert((point, point));
-        for lane in 0..3 {
-            min[lane] = min[lane].min(point[lane]);
-            max[lane] = max[lane].max(point[lane]);
+    for primitive in &mesh.primitives {
+        for vertex in 0..primitive.positions.len() {
+            let point = world.transform_point3_f64(primitive.positions.get_f64(vertex));
+            if !point.iter().all(|value| value.is_finite()) {
+                return None;
+            }
+            let (min, max) = extrema.get_or_insert((point, point));
+            for lane in 0..3 {
+                min[lane] = min[lane].min(point[lane]);
+                max[lane] = max[lane].max(point[lane]);
+            }
         }
     }
     Some(())

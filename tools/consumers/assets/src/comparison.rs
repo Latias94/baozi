@@ -524,8 +524,14 @@ fn extract(scene: &Scene, fields: Fields) -> Result<Output> {
         .mesh_instances
         .iter()
         .try_fold(0_usize, |count, instance| {
+            let instances = instance.instance_transforms.as_ref().map_or(1, Vec::len);
+            let draw_count = scene[instance.mesh].primitives.len();
             count
-                .checked_add(scene[instance.mesh].primitives.len())
+                .checked_add(
+                    instances
+                        .checked_mul(draw_count)
+                        .ok_or("too many detached placements")?,
+                )
                 .ok_or("too many detached placements")
         })?;
     let mut placements = reserved(placement_count)?;
@@ -549,7 +555,12 @@ fn visit_placements(scene: &Scene, mut visit: impl FnMut(Range<usize>, [[f64; 4]
     for instance in &scene.mesh_instances {
         let mesh = instance.mesh.index();
         let draws = offsets[mesh]..offsets[mesh + 1];
-        if draws.is_empty() {
+        if draws.is_empty()
+            || instance
+                .instance_transforms
+                .as_ref()
+                .is_some_and(Vec::is_empty)
+        {
             continue;
         }
         // Only placement ancestors are needed. Cache shared paths and compose in F64.
@@ -573,7 +584,18 @@ fn visit_placements(scene: &Scene, mut visit: impl FnMut(Range<usize>, [[f64; 4]
             worlds[id.index()] = Some(composed);
             world = Some(composed);
         }
-        visit(draws, world.expect("placement has a node"));
+        let world = world.expect("placement has a node");
+        if let Some(locals) = &instance.instance_transforms {
+            for local in locals {
+                let local = local
+                    .to_matrix()
+                    .columns
+                    .map(|column| column.map(f64::from));
+                visit(draws.clone(), multiply(world, local));
+            }
+        } else {
+            visit(draws, world);
+        }
     }
 }
 

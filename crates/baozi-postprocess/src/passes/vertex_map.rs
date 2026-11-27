@@ -93,9 +93,12 @@ impl<'a> VertexMap<'a> {
             (Self::Separate { .. }, AttributeDomain::Face) => faces,
         };
         let vertices = rows(AttributeDomain::Vertex);
+        let mut material_variants = reserved(source.material_variants.len())?;
+        material_variants.extend_from_slice(&source.material_variants);
         let mut result = Primitive {
             topology: source.topology,
             material: source.material,
+            material_variants,
             indices,
             polygon_face_sizes: source
                 .polygon_face_sizes

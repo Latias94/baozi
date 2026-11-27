@@ -506,6 +506,7 @@ fn append_mesh(scene: &mut Scene, name: &str, facets: Facets) -> Result<(), Impo
         mesh: MeshId(index),
         skin: None,
         morph_weights: None,
+        instance_transforms: None,
         metadata: Default::default(),
     });
     Ok(())

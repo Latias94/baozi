@@ -166,6 +166,7 @@ fn quad() -> Scene {
             mesh: MeshId(0),
             skin: None,
             morph_weights: None,
+            instance_transforms: None,
             metadata: Default::default(),
         }],
         materials: vec![material],

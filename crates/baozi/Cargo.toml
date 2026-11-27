@@ -18,6 +18,7 @@ all-features = true
 [features]
 default = ["fs", "all-formats", "postprocess"]
 fs = ["baozi-import/fs"]
+archive = ["baozi-import/archive"]
 all-formats = ["format-stl", "format-obj", "format-ply", "format-gltf"]
 format-stl = ["baozi-import/encoding_rs"]
 format-obj = ["baozi-import/encoding_rs"]

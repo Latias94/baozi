@@ -11,7 +11,8 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 
 /// Bakes static mesh placements into world-space geometry.
 /// Baked instances keep their IDs and move to an identity root. The authored hierarchy
-/// still supplies placement for cameras, lights, skins, and animated or morphed meshes.
+/// still supplies placement for cameras, lights, skins, and animated, morphed, or explicitly
+/// instanced meshes.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PreTransformVertices;
 
@@ -67,6 +68,7 @@ impl PostProcessPass for PreTransformVertices {
                 || protected[instance.node.index()]
                 || instance.skin.is_some()
                 || instance.morph_weights.is_some()
+                || instance.instance_transforms.is_some()
                 || deformable[original]
             {
                 retained[original] = true;

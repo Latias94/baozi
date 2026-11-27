@@ -141,7 +141,9 @@ version = "0.1.0"
 dependencies = [
  "baozi-core",
  "encoding_rs",
+ "flate2",
  "memchr",
+ "rawzip",
  "thiserror",
  "tracing",
 ]
@@ -1036,6 +1038,12 @@ dependencies = [
  "objc2-foundation",
  "objc2-quartz-core",
 ]
+
+[[package]]
+name = "rawzip"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebe3170012078772481d436f07d89252ed3334a1173de1ea99247459a2931313"
 
 [[package]]
 name = "redox_syscall"

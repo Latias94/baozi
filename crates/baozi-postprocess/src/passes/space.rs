@@ -75,6 +75,15 @@ impl PostProcessPass for ConvertSpace {
                 ctx.check_cancelled()?;
                 node.transform = map.transform(node.transform)?;
             }
+            for transform in scene
+                .mesh_instances
+                .iter_mut()
+                .filter_map(|instance| instance.instance_transforms.as_mut())
+                .flatten()
+            {
+                ctx.check_cancelled()?;
+                *transform = map.transform(*transform)?;
+            }
             for skin in &mut scene.skins {
                 ctx.check_cancelled()?;
                 for matrix in &mut skin.inverse_bind_matrices {
