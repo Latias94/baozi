@@ -47,7 +47,7 @@ PROBE ROOT RELATIVE_ASSET --comparison STAGE --io-mode MODE --fields FIELDS --no
 - `STAGE`: `import`, `prepare`, `extract`, `pipeline`.
 - `MODE`: `file` or `memory`. Memory mode preloads one complete single-file input before any stage clock; no sidecar fallback is allowed.
 - `FIELDS`: `position`, `position-normal`, `position-normal-uv0`. No unrequested material/image/animation extraction occurs.
-- `POLICY`: `preserve` or `missing`. The latter generates missing smooth normals during preparation; already authored normals are retained. Initial equivalence cases are planar.
+- `POLICY`: `preserve` or `missing`. The latter generates missing smooth normals with a 175° crease angle in both workers. Already authored normals are retained. The timed equivalence cases are planar.
 - Geometry remains in the source coordinate space. No unit/basis conversion, welding, influence limiting, cache optimization or instance baking is enabled.
 - The comparison API is private to these tools. It is not another public Scene or GPU ABI.
 
@@ -59,6 +59,7 @@ task establishes its own shared semantics without suppressing either library's r
 For glTF UV0, Assimp's native V convention is retained in import observations and restored to source convention as explicit preparation work for subsequent endpoints.
 The initial corpus contains only triangle lists and points; point cases have no preparation endpoint.
 Both workers reject unsupported topology or missing requested fields rather than fabricate values.
+They also reject scenes that require image, skin, morph or animation work outside the fixed task.
 The memory/file modes use the same bytes; their backend and security-policy differences are named in reports.
 
 Original source labels, including their extensions, remain part of both public calls. Assimp 6.0.6
@@ -73,13 +74,14 @@ use normal format detection. Wrong-extension recovery is covered outside this co
 | Endpoint | Before clock | Timed work | State at stop |
 | --- | --- | --- | --- |
 | Import | Input/IO, importer and request/properties exist | One public native-scene import | Scene and import report alive, before preparation |
-| Prepare | Fresh import complete | Target collection and explicit normals/topology/UV work | Prepared Scene and import report alive |
+| Prepare | Fresh import complete | Target collection and explicit normals/topology/UV work, including Baozi's final pipeline validation | Prepared Scene and import report alive |
 | Extract | Fresh import and preparation complete | Construct only selected owned fields and draw placements | Scene and output alive together |
 | Pipeline | Arguments and optional single-file preload complete | IO/importer/request setup, import, preparation, extraction and destruction of native objects | Detached output and preloaded input remain |
 | Parent wall | Before child launch | Complete child lifetime | Includes startup, semantic checks and JSON serialization |
 
 Use monotonic nanosecond clocks.
-Stage workers validate outside their timer; the pipeline validates its detached output after native cleanup.
+Semantic comparison checks run outside the stage timer. The Pipeline endpoint checks detached
+output after native cleanup. Baozi's structural scene validation is part of timed preparation.
 Do not sum stage clocks to invent complete-pipeline time.
 Stage-specific peak RSS is not available: even an extraction worker's process peak includes setup, prior import/preparation and final checking.
 The full asset consumer's source-tracing and snapshot work are absent from this comparison path.
@@ -248,3 +250,38 @@ faulting fewer. These counts describe one trace per worker and workload. The ord
 campaign above supplies the latency results. Raw timing and RSS reports are under
 `target/assimp-v2-final-timing/` and `target/assimp-v2-final-memory/`. The trace directory is
 recorded in `target/baozi-v2-final-trace-location.txt`.
+
+## Aligned Wave 1 Results
+
+On November 27, 2026, Baozi `d63a0de6` (Rust 1.100.0) and Assimp 6.0.6
+(`a79ff6bbce54d3e01186a918dc6374ed55317426`) ran the fixed corpus on an Apple M4 Pro
+with macOS 27.2.1. All 5,060 ordinary observations passed semantic checks, including warm-ups.
+The 110 case/stage/IO combinations retained 2,200 matched pairs. The separate Darwin RSS
+campaign retained five pairs for each of 14 memory-mode Pipeline cases.
+
+| Memory-mode workload | Metric | Baozi | Assimp |
+| --- | --- | ---: | ---: |
+| STL, 1 triangle, Import | Median | 14.31 µs | 22.21 µs |
+| OBJ, 1 triangle, Prepare | Median | 8.02 µs | 5.50 µs |
+| OBJ, 16,384 repeated faces, Prepare | Median | 0.359 ms | 0.539 ms |
+| OBJ, 16,384 repeated faces, Pipeline | Median | 1.468 ms | 3.566 ms |
+| OBJ, 16,384 repeated faces, Pipeline | Median peak RSS | 6.97 MiB | 25.66 MiB |
+| OBJ, 128 × 128 grid, Prepare | Median | 100.35 µs | 31.56 µs |
+| OBJ, 128 × 128 grid, Pipeline | Median | 6.906 ms | 9.258 ms |
+| OBJ, 128 × 128 grid, Pipeline | Median peak RSS | 15.89 MiB | 36.39 MiB |
+| GLB, 32 primitives and 64 placements, Pipeline | Median | 119.52 µs | 208.83 µs |
+| GLB, 32 primitives and 64 placements, Pipeline | Median peak RSS | 2.98 MiB | 2.88 MiB |
+
+Baozi's timed Prepare work now includes `Scene::validate()` inside `Pipeline`. Both workers use
+175° for missing normals, and geometry outside the fixed profile is rejected rather than silently
+reducing the task. In this run Assimp was faster on the Prepare endpoint for the single OBJ
+triangle and the grid. Baozi was faster on the complete Pipeline for the two listed OBJ workloads.
+These medians report one campaign on one host. The changed preparation contract and the different
+Baozi executable path prevent attributing differences from the historical reset run to an isolated
+code change. The RSS campaign measures whole-process peaks, not heap usage or stage speed.
+
+The collector retained the corpus digest and all three binary hashes. The two Assimp executables
+match the previous campaign's hashes. No separate build manifests were supplied. The only
+untracked path at measurement time was the local planning document, which was not a build input.
+Raw observations are in `target/assimp-wave1-20261127/timing/report.json` and
+`target/assimp-wave1-20261127/memory/report.json`.
