@@ -1,0 +1,23 @@
+[package]
+name = "baozi-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Inspect, validate, and convert 3D assets with Baozi"
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "baozi"
+path = "src/main.rs"
+
+[dependencies]
+baozi = { workspace = true, features = ["fs", "all-formats", "postprocess", "export", "serde"] }
+clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -8,6 +8,7 @@ members = [
     "crates/baozi-format-3mf",
     "crates/baozi-export",
     "crates/baozi",
+    "crates/baozi-cli",
     "tools/consumers/gltf-conformance",
     "tools/consumers/assets",
     "tools/consumers/render-wgpu",

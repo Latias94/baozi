@@ -77,6 +77,12 @@ impl Pipeline {
         }
     }
 
+    /// Enables additional flagged passes while retaining the pipeline's configuration.
+    pub fn with_flags(mut self, flags: PostProcessFlags) -> Self {
+        self.flags.insert(flags);
+        self
+    }
+
     pub fn with(mut self, pass: impl PostProcessPass + 'static) -> Self {
         self.passes.push(Box::new(pass));
         self

@@ -1,0 +1,104 @@
+use std::io::{self, Write};
+
+use baozi::import::Severity;
+use baozi::scene::TopologyKind;
+use baozi::{AssetPath, Diagnostic, ImportReport, Scene};
+use serde_json::{Value, json};
+
+pub fn write_json(report: &ImportReport, out: &mut impl Write) -> io::Result<()> {
+    let scene = &report.scene;
+    let bounds = scene
+        .compute_bounds()
+        .map(|bounds| json!({"min": bounds.min.to_array(), "max": bounds.max.to_array()}));
+    let diagnostics = report.diagnostics.iter().map(diagnostic_json).collect();
+    let summary = Value::from_iter([
+        ("format", json!(report.format.id)),
+        ("name", json!(scene.name)),
+        ("scene_space", json!(scene.space)),
+        ("bounds", bounds.unwrap_or(Value::Null)),
+        ("counts", Value::from_iter(counts(scene))),
+        ("diagnostics", Value::Array(diagnostics)),
+    ]);
+    serde_json::to_writer_pretty(&mut *out, &summary)?;
+    writeln!(out)
+}
+
+pub fn write_text(report: &ImportReport, out: &mut impl Write) -> io::Result<()> {
+    let scene = &report.scene;
+    writeln!(out, "Format: {} ({})", report.format.name, report.format.id)?;
+    writeln!(
+        out,
+        "Name: {}",
+        scene.name.as_deref().unwrap_or("(unnamed)")
+    )?;
+    writeln!(out, "Scene space: {:?}", scene.space)?;
+    if let Some(bounds) = scene.compute_bounds() {
+        writeln!(
+            out,
+            "Bounds: {:?} to {:?}",
+            bounds.min.to_array(),
+            bounds.max.to_array()
+        )?;
+    } else {
+        writeln!(out, "Bounds: unavailable")?;
+    }
+    writeln!(out, "Counts:")?;
+    for (name, count) in counts(scene) {
+        writeln!(out, "  {name}: {count}")?;
+    }
+    Ok(())
+}
+
+fn counts(scene: &Scene) -> [(&'static str, usize); 10] {
+    let (mut primitives, mut vertices, mut triangles) = (0, 0, 0);
+    for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
+        primitives += 1;
+        vertices += primitive.positions.len();
+        triangles += match primitive.topology {
+            TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
+                primitive.face_count()
+            }
+            TopologyKind::Polygons => primitive
+                .polygon_face_sizes
+                .iter()
+                .flatten()
+                .map(|&corners| (corners as usize).saturating_sub(2))
+                .sum(),
+            _ => 0,
+        };
+    }
+    [
+        ("nodes", scene.nodes.len()),
+        ("meshes", scene.meshes.len()),
+        ("primitives", primitives),
+        ("vertices", vertices),
+        ("triangles", triangles),
+        ("materials", scene.materials.len()),
+        ("images", scene.images.len()),
+        ("skins", scene.skins.len()),
+        ("animations", scene.animations.len()),
+        ("variants", scene.material_variants.len()),
+    ]
+}
+
+fn diagnostic_json(diagnostic: &Diagnostic) -> Value {
+    let severity = match diagnostic.severity {
+        Severity::Info => "info",
+        Severity::Warning => "warning",
+        Severity::Error => "error",
+    };
+    let location = diagnostic.location.as_ref().map(|location| {
+        json!({
+            "path": location.path.as_ref().map(AssetPath::as_str),
+            "line": location.line,
+            "column": location.column,
+            "byte_span": location.byte_span,
+        })
+    });
+    json!({
+        "severity": severity,
+        "code": diagnostic.code,
+        "message": diagnostic.message,
+        "location": location,
+    })
+}

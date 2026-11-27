@@ -72,7 +72,7 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo check --locked --workspace --all-targets --all-features
-      - run: cargo nextest run --locked --all-features -p baozi-core -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi-export -p baozi
+      - run: cargo nextest run --locked --all-features -p baozi-core -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi-export -p baozi -p baozi-cli
 
   isolated-feature:
     name: Facade feature ${{ matrix.feature }}
