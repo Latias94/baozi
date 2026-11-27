@@ -102,6 +102,50 @@ fn quaternion_slerp_takes_the_short_arc_and_stays_normalized() {
 }
 
 #[test]
+fn quaternion_slerp_extrapolates_tiny_arcs_at_constant_angular_speed() {
+    for (start, end, magnitude) in [
+        (
+            Quat::IDENTITY,
+            Quat::from_xyzw(0.0, 0.0, 2.0_f32.powi(-80), 1.0),
+            2.0_f32.powi(80),
+        ),
+        (
+            Quat::from_xyzw(0.0, 0.0, 20_000.0, 20_001.0),
+            Quat::from_xyzw(0.0, 0.0, 20_001.0, 20_002.0),
+            1e9,
+        ),
+    ] {
+        let [_, _, start_z, start_w] = start.to_array().map(f64::from);
+        let [_, _, end_z, end_w] = end.to_array().map(f64::from);
+        let start_angle = start_z.atan2(start_w);
+        let arc = (start_w * end_z - start_z * end_w).atan2(start_z * end_z + start_w * end_w);
+        for factor in [-magnitude, magnitude] {
+            let (sin, cos) = (start_angle + f64::from(factor) * arc).sin_cos();
+            let expected = [0.0, 0.0, sin, cos];
+            let actual = start.slerp(end, factor).to_array().map(f64::from);
+            assert!(
+                actual
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(actual, expected)| (actual - expected).abs() < 1e-6),
+                "factor {factor}: got {actual:?}, expected {expected:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn quaternion_slerp_returns_normalized_endpoints_without_flipping_their_signs() {
+    let start = Quat::from_xyzw(0.0, 0.0, 3.0, 4.0);
+    let end = Quat::from_xyzw(0.0, 0.0, -5.0, -12.0);
+    assert_eq!(start.slerp(end, 0.0), [0.0, 0.0, 0.6, 0.8].into());
+    assert_eq!(
+        start.slerp(end, 1.0),
+        [0.0, 0.0, -5.0 / 13.0, -12.0 / 13.0].into()
+    );
+}
+
+#[test]
 fn aabb_operations_enclose_finite_points_and_round_outward() {
     let first = Vec3::new(4.0, 5.0, 6.0);
     let second = Vec3::new(-2.0, 1.0, -3.0);
@@ -242,6 +286,36 @@ fn world_transforms_and_base_bounds_include_instanced_deformed_meshes() {
     let bounds = scene.compute_bounds().unwrap();
     assert_eq!(bounds.min, [1024.0, 0.0, 0.0].into());
     assert_eq!(bounds.max, [1026.0, 1.0, 0.0].into());
+}
+
+#[test]
+fn world_transforms_follow_the_first_listed_path_to_a_shared_node() {
+    let node = |offset, parent, children| Node {
+        parent,
+        children,
+        transform: AuthoredTransform::Trs {
+            translation: Vec3::new(offset, 0.0, 0.0),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        },
+        ..Default::default()
+    };
+    let scene = Scene {
+        roots: vec![NodeId(1), NodeId(0)],
+        nodes: vec![
+            node(100.0, None, vec![NodeId(4)]),
+            node(10.0, None, vec![NodeId(3), NodeId(2)]),
+            node(200.0, Some(NodeId(1)), vec![NodeId(4)]),
+            node(20.0, Some(NodeId(1)), vec![NodeId(4)]),
+            node(3.0, Some(NodeId(0)), vec![]),
+        ],
+        ..Default::default()
+    };
+    let worlds = scene.compute_world_transforms();
+    assert_eq!(
+        worlds[4].transform_point3(Vec3::ZERO),
+        Vec3::new(33.0, 0.0, 0.0)
+    );
 }
 
 #[test]

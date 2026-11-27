@@ -92,9 +92,7 @@ impl PostProcessPass for GenerateTangents {
                 values: geometry.tangents,
                 basis: TangentBasis::MikkTSpace,
             });
-            if self.overwrite {
-                primitive.bitangents = None;
-            }
+            primitive.bitangents = None;
             if fallbacks > 0 || zero_normals > 0 {
                 ctx.warn(self.name(), format!("used {fallbacks} fallback tangents and substituted {zero_normals} zero-length normals during MikkTSpace generation"));
             }

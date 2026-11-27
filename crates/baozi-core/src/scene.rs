@@ -82,13 +82,14 @@ arena!(
 
 impl Scene {
     /// Computes local-to-world transforms in node arena order without recursing on the hierarchy.
-    /// Follows `roots` and `children`, using the parent transform along the first path visited.
+    /// Visits `roots` and `children` depth-first in their listed order, using the first path
+    /// to each node.
     /// Unreachable nodes in an invalid scene keep their identity entries.
     pub fn compute_world_transforms(&self) -> Vec<Mat4> {
         let mut worlds = vec![Mat4::IDENTITY; self.nodes.len()];
         let mut visited = vec![false; self.nodes.len()];
         let mut pending: Vec<(NodeId, Option<Mat4>)> =
-            self.roots.iter().map(|&id| (id, None)).collect();
+            self.roots.iter().rev().map(|&id| (id, None)).collect();
         while let Some((id, parent)) = pending.pop() {
             let Some(node) = self.node(id) else { continue };
             if std::mem::replace(&mut visited[id.index()], true) {
@@ -97,7 +98,12 @@ impl Scene {
             let local = node.transform.to_matrix();
             let world = parent.map_or(local, |parent| parent.mul_mat4(local));
             worlds[id.index()] = world;
-            pending.extend(node.children.iter().map(|&child| (child, Some(world))));
+            pending.extend(
+                node.children
+                    .iter()
+                    .rev()
+                    .map(|&child| (child, Some(world))),
+            );
         }
         worlds
     }
@@ -156,6 +162,7 @@ fn extend_bounds(
 /// Deserialize a [`Scene`] and validate it again to obtain a new proof.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
 pub struct Validated<T>(T);
 
 impl<T> Validated<T> {

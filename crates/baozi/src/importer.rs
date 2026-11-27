@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::fmt;
 use std::sync::Arc;
 
 #[cfg(feature = "postprocess")]
@@ -16,6 +17,16 @@ pub struct Importer {
     inner: baozi_import::Importer,
     #[cfg(feature = "postprocess")]
     pipeline: Option<Pipeline>,
+}
+
+impl fmt::Debug for Importer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = formatter.debug_struct("Importer");
+        debug.field("inner", &self.inner);
+        #[cfg(feature = "postprocess")]
+        debug.field("has_pipeline", &self.pipeline.is_some());
+        debug.finish()
+    }
 }
 
 impl Default for Importer {

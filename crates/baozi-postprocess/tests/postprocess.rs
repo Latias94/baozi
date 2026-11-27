@@ -545,26 +545,59 @@ fn zero_bone_weight_limit_is_invalid_even_for_empty_scenes() {
 }
 
 #[test]
-fn explicit_uv_flip_does_not_undo_a_space_conversion_flip() {
-    for target in [SceneSpace::WGPU, SceneSpace::UNITY] {
-        let mut primitive = Primitive::new(
-            TopologyKind::Triangles,
-            vec![[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
-        );
+fn explicit_target_uv_origin_takes_precedence_over_flip_uvs() {
+    let flags = PostProcessFlags::CONVERT_SPACE | PostProcessFlags::FLIP_UVS;
+    for (source, v) in [(SceneSpace::OPENGL, 0.75), (SceneSpace::GLTF, 0.25)] {
+        let mut primitive = Primitive::new(TopologyKind::Points, vec![[0.0_f32; 3]].into());
         primitive.texcoords.push(TexcoordChannel {
             domain: AttributeDomain::Vertex,
-            values: TexcoordValues::Vec2(vec![[0.125, 0.25]; 3]),
+            values: TexcoordValues::Vec2(vec![[0.125, v]]),
             name: None,
         });
-        let mut scene = scene_with(primitive);
-        Pipeline::from_flags(PostProcessFlags::CONVERT_SPACE | PostProcessFlags::FLIP_UVS)
-            .with_target_space(target)
-            .run(&mut scene)
-            .unwrap();
+        for (pipeline, target_origin, target_v) in [
+            (
+                Pipeline::from_flags(flags).for_unity(),
+                UvOrigin::BottomLeft,
+                0.75,
+            ),
+            (Pipeline::from_flags(flags), UvOrigin::TopLeft, 0.25),
+        ] {
+            let mut scene = scene_with(primitive.clone());
+            scene.space = source;
+            let warnings = pipeline.run(&mut scene).unwrap();
+            assert_eq!(scene.space.uv_origin, Some(target_origin));
+            assert_eq!(
+                scene.meshes[0].primitives[0].texcoords[0].values,
+                TexcoordValues::Vec2(vec![[0.125, target_v]]),
+            );
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].pass, "flip_uvs");
+        }
+    }
+}
+
+#[test]
+fn flip_uvs_remains_independent_without_an_explicit_target_uv_origin() {
+    let flags = PostProcessFlags::FLIP_UVS;
+    let mut primitive = Primitive::new(TopologyKind::Points, vec![[0.0_f32; 3]].into());
+    primitive.texcoords.push(TexcoordChannel {
+        domain: AttributeDomain::Vertex,
+        values: TexcoordValues::Vec2(vec![[0.125, 0.25]]),
+        name: None,
+    });
+    for pipeline in [
+        Pipeline::from_flags(flags),
+        Pipeline::from_flags(flags).with_target_space(SceneSpace {
+            uv_origin: None,
+            ..SceneSpace::UNITY
+        }),
+    ] {
+        let mut scene = scene_with(primitive.clone());
+        assert!(pipeline.run(&mut scene).unwrap().is_empty());
         assert_eq!(scene.space.uv_origin, Some(UvOrigin::BottomLeft));
         assert_eq!(
             scene.meshes[0].primitives[0].texcoords[0].values,
-            TexcoordValues::Vec2(vec![[0.125, 0.75]; 3])
+            TexcoordValues::Vec2(vec![[0.125, 0.75]]),
         );
     }
 }
@@ -618,17 +651,24 @@ fn tuned_presets_prepare_geometry_in_canonical_order() {
     let mut primitive = polygon(vec![
         [0.0, 0.0, 0.0],
         [1.0, 0.0, 0.0],
-        [1.0, 1.0, 0.0],
         [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
     ]);
+    primitive.indices = Some(vec![0, 1, 2, 0, 3, 1]);
+    primitive.polygon_face_sizes = Some(vec![3, 3]);
+    primitive.influences = Some(InfluenceRows {
+        offsets: vec![0, 3, 6, 9, 12],
+        joints: [0, 1, 2].repeat(4),
+        weights: [0.2, 0.5, 0.3].repeat(4),
+    });
     primitive.texcoords.push(TexcoordChannel {
         name: None,
         domain: AttributeDomain::Vertex,
-        values: TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+        values: TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, -1.0]]),
     });
-    for (pipeline, tangent_and_bounds, parts) in [
-        (Pipeline::realtime_fast().for_directx(), false, 1),
-        (Pipeline::realtime_quality().for_unity(), true, 1),
+    for (pipeline, tangent_and_bounds, parts, smooth_crease) in [
+        (Pipeline::realtime_fast().for_directx(), false, 1, false),
+        (Pipeline::realtime_quality().for_unity(), true, 1, false),
         (
             Pipeline::max_quality()
                 .for_unreal()
@@ -637,24 +677,68 @@ fn tuned_presets_prepare_geometry_in_canonical_order() {
                 .with_max_mesh_vertices(3),
             true,
             2,
+            true,
         ),
     ] {
         let mut scene = scene_with(primitive.clone());
         pipeline.run(&mut scene).unwrap();
         assert_eq!(scene.meshes[0].primitives.len(), parts);
+        let mut crease_normals = Vec::new();
         for result in &scene.meshes[0].primitives {
             assert_eq!(result.topology, TopologyKind::Triangles);
-            assert!(result.normals.is_some());
             assert_eq!(result.tangents.is_some(), tangent_and_bounds);
             assert_eq!(result.bounds.is_some(), tangent_and_bounds);
+            let normals = result.normals.as_ref().unwrap();
+            assert_eq!(normals.domain, AttributeDomain::Vertex);
+            for corner in 0..result.corner_count() {
+                let vertex = result.vertex_index(corner);
+                if result.positions.get_f32(vertex) == [0.0; 3] {
+                    crease_normals.push(Vec3::from(normals.values[vertex]));
+                }
+                let (joints, weights) = result.influences.as_ref().unwrap().row(vertex).unwrap();
+                if smooth_crease {
+                    assert_eq!(joints, [1, 2]);
+                    assert_eq!(weights, [0.625, 0.375]);
+                } else {
+                    assert_eq!(joints, [0, 1, 2]);
+                }
+            }
         }
+        assert_eq!(crease_normals.len(), 2);
+        let dot = crease_normals[0].dot(crease_normals[1]);
+        assert!((dot - if smooth_crease { 1.0 } else { 0.0 }).abs() < 1e-6);
     }
-    for invalid in [
-        Pipeline::new().with_normal_angle(f32::NAN),
-        Pipeline::new().with_max_bone_weights(0),
-        Pipeline::new().with_max_mesh_vertices(0),
+}
+
+#[test]
+fn invalid_pipeline_options_are_rejected_before_any_edits() {
+    let scene = scene_with(polygon(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]));
+    for (pipeline, expected) in [
+        (
+            Pipeline::realtime_fast()
+                .for_unity()
+                .with_normal_angle(f32::NAN),
+            "normal smoothing angle",
+        ),
+        (
+            Pipeline::realtime_fast()
+                .for_unity()
+                .with_max_bone_weights(0),
+            "bone weight limit",
+        ),
+        (
+            Pipeline::realtime_fast()
+                .for_unity()
+                .with_max_mesh_vertices(0),
+            "mesh split limits",
+        ),
     ] {
-        assert!(invalid.run(&mut Scene::default()).is_err());
+        let mut actual = scene.clone();
+        let error = pipeline.run(&mut actual).unwrap_err();
+        assert!(
+            matches!(error.kind(), PostProcessErrorKind::Invalid(message) if message.contains(expected))
+        );
+        assert_eq!(actual, scene, "{expected}");
     }
 }
 

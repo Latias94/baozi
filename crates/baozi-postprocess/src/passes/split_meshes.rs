@@ -35,11 +35,7 @@ impl PostProcessPass for SplitLargeMeshes {
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         context.check_cancelled()?;
-        if self.max_vertices == 0 || self.max_triangles == 0 {
-            return Err(PostProcessError::invalid(
-                "mesh split limits must be positive",
-            ));
-        }
+        self.validate_options()?;
         for mesh in &mut scene.meshes {
             let mut replacements = reserved(mesh.primitives.len())?;
             let mut count = mesh.primitives.len();
@@ -73,6 +69,15 @@ impl PostProcessPass for SplitLargeMeshes {
 }
 
 impl SplitLargeMeshes {
+    pub(crate) fn validate_options(&self) -> Result<(), PostProcessError> {
+        if self.max_vertices == 0 || self.max_triangles == 0 {
+            return Err(PostProcessError::invalid(
+                "mesh split limits must be positive",
+            ));
+        }
+        Ok(())
+    }
+
     fn split(
         &self,
         primitive: &Primitive,

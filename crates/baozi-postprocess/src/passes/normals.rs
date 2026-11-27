@@ -32,6 +32,17 @@ impl GenerateNormals {
         }
     }
 
+    pub(crate) fn validate_options(&self) -> Result<(), PostProcessError> {
+        if let NormalMode::Smooth { max_angle_radians } = self.mode
+            && !(0.0..=std::f32::consts::PI).contains(&max_angle_radians)
+        {
+            return Err(PostProcessError::invalid(
+                "normal smoothing angle must be in [0, pi]",
+            ));
+        }
+        Ok(())
+    }
+
     fn needs_normals(
         &self,
         primitive: &Primitive,
@@ -251,14 +262,10 @@ impl PostProcessPass for GenerateNormals {
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
+        self.validate_options()?;
         let min_dot = match self.mode {
             NormalMode::Flat => None,
             NormalMode::Smooth { max_angle_radians } => {
-                if !(0.0..=std::f32::consts::PI).contains(&max_angle_radians) {
-                    return Err(PostProcessError::invalid(
-                        "normal smoothing angle must be in [0, pi]",
-                    ));
-                }
                 let angle = f64::from(max_angle_radians).min(std::f64::consts::PI);
                 Some(angle.cos() - 4.0 * f64::EPSILON)
             }

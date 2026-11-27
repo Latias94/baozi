@@ -1,6 +1,11 @@
 use baozi::{ImportMode, Importer};
 
 #[test]
+fn facade_importer_is_debuggable() {
+    assert!(format!("{:?}", Importer::default()).starts_with("Importer"));
+}
+
+#[test]
 fn default_importer_lists_only_enabled_formats() {
     let expected: &[&str] = &[
         #[cfg(feature = "format-stl")]

@@ -30,7 +30,7 @@ bitflags::bitflags! {
         const SPLIT_LARGE_MESHES = 1 << 10;
         const OPTIMIZE_VERTEX_CACHE = 1 << 11;
         const GENERATE_BOUNDS = 1 << 12;
-        /// Reflects V unless the requested space conversion already did so.
+        /// Reflects V unless space conversion specifies a target UV origin.
         const FLIP_UVS = 1 << 13;
     }
 }
@@ -143,6 +143,8 @@ impl Pipeline {
     }
 
     /// Runs the pipeline on structurally valid geometry and returns any diagnostics.
+    ///
+    /// Invalid normal, bone-weight, or mesh-split options are rejected before editing the scene.
     pub fn run(&self, scene: &mut Scene) -> Result<Vec<PostProcessDiagnostic>, PostProcessError> {
         let mut context = PassContext::default();
         self.run_with(scene, &mut context)?;
@@ -156,10 +158,21 @@ impl Pipeline {
     ) -> Result<(), PostProcessError> {
         type Flags = PostProcessFlags;
         context.check_cancelled()?;
-        let conversion = self
+        if self.flags.contains(Flags::GENERATE_NORMALS) {
+            self.normals.validate_options()?;
+        }
+        if self.flags.contains(Flags::LIMIT_BONE_WEIGHTS) {
+            self.bone_weights.validate_options()?;
+        }
+        if self.flags.contains(Flags::SPLIT_LARGE_MESHES) {
+            self.split_meshes.validate_options()?;
+        }
+
+        let target = self
             .flags
             .contains(Flags::CONVERT_SPACE)
-            .then(|| ConvertSpace::new(self.target_space.unwrap_or(SceneSpace::WGPU)));
+            .then(|| self.target_space.unwrap_or(SceneSpace::WGPU));
+        let conversion = target.map(ConvertSpace::new);
         let triangulate_before_conversion = self.flags.contains(Flags::TRIANGULATE)
             && conversion
                 .as_ref()
@@ -167,15 +180,18 @@ impl Pipeline {
         if triangulate_before_conversion {
             apply(&Triangulate, scene, context)?;
         }
-        let input_uv_origin = scene.space.uv_origin;
         if let Some(pass) = conversion {
             apply(&pass, scene, context)?;
         }
-        let uv_already_flipped = input_uv_origin
-            .zip(scene.space.uv_origin)
-            .is_some_and(|(before, after)| before != after);
-        if self.flags.contains(Flags::FLIP_UVS) && !uv_already_flipped {
-            apply(&FlipUVs, scene, context)?;
+        if self.flags.contains(Flags::FLIP_UVS) {
+            if target.is_some_and(|space| space.uv_origin.is_some()) {
+                context.warn(
+                    FlipUVs.name(),
+                    "skipped UV flip in favor of the target UV origin",
+                );
+            } else {
+                apply(&FlipUVs, scene, context)?;
+            }
         }
         if self.flags.contains(Flags::PRE_TRANSFORM_VERTICES) {
             apply(&PreTransformVertices, scene, context)?;

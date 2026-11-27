@@ -177,13 +177,22 @@ impl Quat {
 
     /// Returns a unit quaternion, or `None` for a zero or non-finite input.
     pub fn normalize(self) -> Option<Self> {
-        let length = self.dot_f64(self).sqrt();
-        (length > 0.0 && length.is_finite()).then(|| {
-            Self::from_array(
-                self.to_array()
-                    .map(|part| (f64::from(part) / length) as f32),
-            )
-        })
+        self.normalize_f64()
+            .map(|parts| Self::from_array(parts.map(|part| part as f32)))
+    }
+
+    fn normalize_f64(self) -> Option<[f64; 4]> {
+        let parts = self.to_array().map(f64::from);
+        let length = Self::norm_f64(parts);
+        (length > 0.0 && length.is_finite()).then(|| parts.map(|part| part / length))
+    }
+
+    fn norm_f64(parts: [f64; 4]) -> f64 {
+        parts
+            .into_iter()
+            .map(|part| part * part)
+            .sum::<f64>()
+            .sqrt()
     }
 
     /// Normalizes the quaternion, substituting the identity for an invalid input.
@@ -224,36 +233,47 @@ impl Quat {
     /// Interpolates normalized rotations along their shortest arc.
     ///
     /// Zero or non-finite endpoints are treated as the identity. Factors outside
-    /// `0..=1` extrapolate, and a non-finite factor returns the normalized start.
+    /// `0..=1` extrapolate. Factors of exactly zero or one return the corresponding
+    /// normalized endpoint without changing its sign. A non-finite factor returns
+    /// the normalized start.
     pub fn slerp(self, other: Self, factor: f32) -> Self {
-        let start = self.normalize_or_identity();
-        if !factor.is_finite() {
-            return start;
+        let identity = Self::IDENTITY.to_array().map(f64::from);
+        let narrow = |parts: [f64; 4]| Self::from_array(parts.map(|part| part as f32));
+        let start = self.normalize_f64().unwrap_or(identity);
+        if factor == 0.0 || !factor.is_finite() {
+            return narrow(start);
         }
-        let mut end = other.normalize_or_identity();
-        let mut cosine = start.dot_f64(end);
-        if cosine < 0.0 {
-            end = -end;
-            cosine = -cosine;
+        let mut end = other.normalize_f64().unwrap_or(identity);
+        if factor == 1.0 {
+            return narrow(end);
+        }
+        if start
+            .into_iter()
+            .zip(end)
+            .map(|(left, right)| left * right)
+            .sum::<f64>()
+            < 0.0
+        {
+            end = end.map(|part| -part);
         }
         let factor = f64::from(factor);
-        let start = start.to_array().map(f64::from);
-        let end = end.to_array().map(f64::from);
-        let blended = if cosine > 0.9995 {
-            std::array::from_fn(|lane| start[lane] + (end[lane] - start[lane]) * factor)
+        let delta = std::array::from_fn(|lane| end[lane] - start[lane]);
+        let sum = std::array::from_fn(|lane| end[lane] + start[lane]);
+        let chord = Self::norm_f64(delta);
+        let angle = 2.0 * chord.atan2(Self::norm_f64(sum));
+        let phase = factor * angle;
+        let blended = if angle <= 1e-7 && phase.abs() <= 1e-4 {
+            std::array::from_fn(|lane| start[lane] + delta[lane] * factor)
         } else {
-            let angle = cosine.acos();
-            let (sin, cos) = (factor * angle).sin_cos();
-            let right = sin / angle.sin();
-            let left = cos - cosine * right;
-            std::array::from_fn(|lane| start[lane] * left + end[lane] * right)
+            let (sin, cos) = phase.sin_cos();
+            let sine_ratio = sin / angle.sin();
+            let one_minus_cosine = 0.5 * chord * chord;
+            std::array::from_fn(|lane| {
+                start[lane] * cos + (delta[lane] + start[lane] * one_minus_cosine) * sine_ratio
+            })
         };
-        let length = blended
-            .iter()
-            .map(|value| value * value)
-            .sum::<f64>()
-            .sqrt();
-        Self::from_array(blended.map(|part| (part / length) as f32))
+        let length = Self::norm_f64(blended);
+        narrow(blended.map(|part| part / length))
     }
 
     /// Any finite, nonzero quaternion can represent a rotation.

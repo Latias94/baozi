@@ -21,8 +21,9 @@ pub enum PathError {
 /// A UTF-8 asset location. Local paths use `/` separators, are normalized
 /// lexically, and treat `~` as a literal. URI references are stored verbatim.
 /// A single ASCII letter followed by a colon is interpreted as a Windows drive prefix.
-/// Pass ordinary UNC and device roots with leading backslashes even though
-/// their stored representation uses forward slashes.
+/// UNC (`//server/share`), device (`//./device`), and verbatim (`//?/...`)
+/// roots are recognized after converting backslashes to `/`. Three or more
+/// leading separators collapse to a single `/`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AssetPath(String);
 
@@ -167,30 +168,12 @@ fn local_prefix(path: &str) -> (&str, &str, usize) {
 }
 
 fn normalize_local(path: &str) -> Result<String, PathError> {
-    let windows_root = path.starts_with(r"\\") || path.starts_with("//?/");
     let path = if path.contains('\\') {
         Cow::Owned(path.replace('\\', "/"))
     } else {
         Cow::Borrowed(path)
     };
-    if !windows_root && let Some(tail) = path.strip_prefix("//") {
-        if !tail.starts_with('/')
-            && !tail.starts_with("./")
-            && tail != "."
-            && tail
-                .split('/')
-                .filter(|part| !matches!(*part, "" | "." | ".."))
-                .nth(1)
-                .is_none()
-        {
-            return Err(PathError::IncompleteRoot);
-        }
-        return normalize_components("/", tail, 0);
-    }
     let (prefix, tail, root_depth) = local_prefix(&path);
-    if windows_root && root_depth == 0 {
-        return Err(PathError::IncompleteRoot);
-    }
     normalize_components(prefix, tail, root_depth)
 }
 
@@ -237,82 +220,94 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unc_parent_resolution_stays_within_the_share() {
-        let origin = AssetPath::new(r"\\?\\UNC\server\share\models\model.gltf").unwrap();
-        assert_eq!(origin.as_str(), "//?/UNC/server/share/models/model.gltf");
-        assert_eq!(
-            origin.resolve_from_file("../texture.png").unwrap().as_str(),
-            "//?/UNC/server/share/texture.png"
-        );
-        assert_eq!(
-            origin.resolve_from_file("../../texture.png"),
-            Err(PathError::Escape)
-        );
-        assert_eq!(
-            AssetPath::new(r"\\?\\UNC\server\share\..\texture.png"),
-            Err(PathError::Escape)
-        );
+    fn windows_roots_normalize_independently_of_separator_spelling() {
+        for (raw, expected) in [
+            (
+                r"\\server\share\models\mesh.gltf",
+                "//server/share/models/mesh.gltf",
+            ),
+            (
+                r"/\server/share\models\mesh.gltf",
+                "//server/share/models/mesh.gltf",
+            ),
+            (
+                r"//.\fixture.device\mesh.gltf",
+                "//./fixture.device/mesh.gltf",
+            ),
+            (r"/\?\C:\models\mesh.gltf", "//?/C:/models/mesh.gltf"),
+            (
+                r"\\?\\UNC\server\share\models\mesh.gltf",
+                "//?/UNC/server/share/models/mesh.gltf",
+            ),
+        ] {
+            let path = AssetPath::new(raw).unwrap();
+            assert_eq!(path.as_str(), expected, "{raw:?}");
+            assert_eq!(AssetPath::new(path.as_str()).unwrap(), path);
+        }
     }
 
     #[test]
-    fn unix_double_slash_keeps_the_filename_outside_the_root() {
-        for raw in ["//models/mesh.gltf", "//./models/mesh.gltf"] {
+    fn three_or_more_leading_separators_collapse_to_one() {
+        for raw in [
+            "///models/mesh.gltf",
+            "////models//./mesh.gltf",
+            r"\\\models\mesh.gltf",
+        ] {
             let path = AssetPath::new(raw).unwrap();
-            assert_eq!(path.as_str(), "/models/mesh.gltf");
+            assert_eq!(path.as_str(), "/models/mesh.gltf", "{raw:?}");
+            assert_eq!(AssetPath::new(path.as_str()).unwrap(), path);
             assert_eq!(path.extension(), Some("gltf"));
             assert_eq!(
                 path.resolve_from_file("../preview.bin").unwrap().as_str(),
                 "/preview.bin"
             );
         }
-        assert_eq!(
-            AssetPath::new("//./mesh.gltf").unwrap().as_str(),
-            "/mesh.gltf"
-        );
     }
 
     #[test]
-    fn windows_roots_keep_their_namespace_when_resolving() {
-        let share = AssetPath::new(r"\\fixture.test\asset.share").unwrap();
-        assert_eq!(share.as_str(), "//fixture.test/asset.share");
-        assert_eq!(share.extension(), None);
-        let mesh = share.resolve_from_file(r"models\mesh.gltf").unwrap();
-        assert_eq!(mesh.as_str(), "//fixture.test/asset.share/models/mesh.gltf");
-        assert_eq!(mesh.extension(), Some("gltf"));
-        assert_eq!(
-            mesh.resolve_from_file("../preview.bin").unwrap().as_str(),
-            "//fixture.test/asset.share/preview.bin"
-        );
-        assert_eq!(
-            mesh.resolve_from_file("../../preview.bin"),
-            Err(PathError::Escape)
-        );
-
-        for (raw, normalized) in [
-            (
-                r"\\.\fixture.device\mesh.gltf",
-                "//./fixture.device/mesh.gltf",
-            ),
-            (r"\\?\C:\models\mesh.gltf", "//?/C:/models/mesh.gltf"),
+    fn canonical_windows_roots_keep_their_depth_when_resolving() {
+        for root in [
+            "//models/mesh.gltf",
+            "//./fixture.device",
+            "//?/C:",
+            "//?/unc/server/share",
         ] {
-            let path = AssetPath::new(raw).unwrap();
-            assert_eq!(path.as_str(), normalized);
-            assert_eq!(path.extension(), Some("gltf"));
+            let path = AssetPath::new(root).unwrap();
+            assert_eq!(path.as_str(), root);
+            assert_eq!(path.extension(), None);
+            let mesh = path.resolve_from_file(r"models\mesh.gltf").unwrap();
+            assert_eq!(mesh.as_str(), format!("{root}/models/mesh.gltf"));
+            assert_eq!(mesh.extension(), Some("gltf"));
+            assert_eq!(
+                mesh.resolve_from_file("../preview.bin").unwrap().as_str(),
+                format!("{root}/preview.bin")
+            );
+            assert_eq!(
+                mesh.resolve_from_file("../../preview.bin"),
+                Err(PathError::Escape),
+                "{root}"
+            );
+            assert_eq!(
+                AssetPath::new(format!("{root}/../preview.bin")),
+                Err(PathError::Escape),
+                "{root}"
+            );
         }
     }
 
     #[test]
-    fn incomplete_namespace_roots_are_rejected() {
+    fn malformed_namespace_roots_are_rejected() {
         for raw in [
             "//",
             "//server",
+            "//server/.",
+            "//./",
             "//?/",
             "//?/UNC/server",
             "//?/UNC/server/.",
             r"\\",
             r"\\server",
             r"\\server\.",
-            r"\\\fixture.test\asset.share",
             r"\\?\",
             r"\\?\UNC\server",
             r"\\.\",
@@ -323,6 +318,7 @@ mod tests {
                 "{raw:?}"
             );
         }
+        assert_eq!(AssetPath::new("//../passwd"), Err(PathError::Escape));
     }
 
     #[test]

@@ -70,9 +70,9 @@ impl<'a> Iterator for TextScanner<'a> {
 
 /// Decodes UTF-8, preserving its BOM for format-specific validation.
 /// The boolean is `true` when lenient decoding replaces or transcodes bytes.
-/// Lenient decoding uses UTF-8 replacement unless `encoding_rs` selects
-/// BOM-marked UTF-16 or Windows-1252. A UTF-8 BOM or predominantly valid
-/// UTF-8 with multibyte characters prevents the Windows-1252 fallback.
+/// Lenient decoding uses UTF-8 replacement by default. With `encoding_rs`
+/// enabled, a UTF-16 BOM selects transcoding. Without a BOM, malformed UTF-8
+/// falls back to Windows-1252 unless valid non-ASCII bytes outnumber invalid bytes.
 pub fn decode_text(bytes: &[u8], mode: ImportMode) -> Result<(Cow<'_, str>, bool), ImportError> {
     match std::str::from_utf8(bytes) {
         Ok(text) => Ok((Cow::Borrowed(text), false)),
@@ -95,14 +95,18 @@ pub fn decode_text(bytes: &[u8], mode: ImportMode) -> Result<(Cow<'_, str>, bool
 
 #[cfg(feature = "encoding_rs")]
 fn is_mostly_utf8(bytes: &[u8]) -> bool {
-    let mut valid_bytes = 0;
-    let mut has_multibyte = false;
+    let mut valid_non_ascii_bytes = 0;
+    let mut invalid_bytes = 0;
     for chunk in bytes.utf8_chunks() {
-        let valid = chunk.valid();
-        valid_bytes += valid.len();
-        has_multibyte = has_multibyte || !valid.is_ascii();
+        valid_non_ascii_bytes += chunk
+            .valid()
+            .as_bytes()
+            .iter()
+            .filter(|byte| !byte.is_ascii())
+            .count();
+        invalid_bytes += chunk.invalid().len();
     }
-    has_multibyte && valid_bytes > bytes.len() / 2
+    valid_non_ascii_bytes > invalid_bytes
 }
 
 #[cfg(test)]
@@ -135,7 +139,7 @@ mod tests {
     #[test]
     fn lenient_utf8_keeps_multibyte_names_after_local_damage() {
         let (text, recovered) = decode_text(
-            b"o fixture-\xff\nmtllib \xe6\x9d\x90\xe8\xb4\xa8.mtl\n",
+            b"o fixture-\xe2\x82\nmtllib \xe6\x9d\x90\xe8\xb4\xa8.mtl\n",
             ImportMode::Lenient,
         )
         .unwrap();
@@ -177,5 +181,28 @@ mod tests {
             (text.as_ref(), recovered),
             ("\u{e9}\u{e9}\u{e9}\u{c3}\u{a9}", true)
         );
+    }
+
+    #[cfg(feature = "encoding_rs")]
+    #[test]
+    fn lenient_obj_and_mtl_use_windows_1252_despite_a_long_ascii_header() {
+        let header = "# Exported geometry and material names\n".repeat(128);
+        for (body, expected) in [
+            (
+                &b"mtllib caf\xe9-\xc3\xa9.mtl\no pi\xe8ce\nv 0 0 0\n"[..],
+                "mtllib caf\u{e9}-\u{c3}\u{a9}.mtl\no pi\u{e8}ce\nv 0 0 0\n",
+            ),
+            (
+                &b"newmtl paint-\xc3\xa9\nmap_Kd tile-\xf0\x9f\x92.png\n"[..],
+                "newmtl paint-\u{c3}\u{a9}\nmap_Kd tile-\u{f0}\u{178}\u{2019}.png\n",
+            ),
+        ] {
+            let bytes = [header.as_bytes(), body].concat();
+            let (text, recovered) = decode_text(&bytes, ImportMode::Lenient).unwrap();
+            assert_eq!(
+                (text.strip_prefix(header.as_str()), recovered),
+                (Some(expected), true)
+            );
+        }
     }
 }

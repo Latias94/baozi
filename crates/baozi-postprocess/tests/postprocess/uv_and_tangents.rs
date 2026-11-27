@@ -48,7 +48,7 @@ fn mikk_tangents_inherit_signed_frames_across_degenerate_uv_edges() {
 }
 
 #[test]
-fn tangent_overwrite_discards_bitangents_only_when_a_new_frame_is_written() {
+fn generating_tangents_discards_bitangents_only_when_a_new_frame_is_written() {
     let primitive = Primitive {
         normals: Some(TypedAttribute {
             domain: AttributeDomain::Vertex,
@@ -75,14 +75,20 @@ fn tangent_overwrite_discards_bitangents_only_when_a_new_frame_is_written() {
     };
     let mut without_uvs = primitive.clone();
     without_uvs.texcoords.clear();
+    let mut bitangents_only = primitive.clone();
+    bitangents_only.tangents = None;
     let mut scene = scene_with(primitive.clone());
     scene.meshes[0].primitives.push(without_uvs.clone());
+    scene.meshes[0].primitives.push(bitangents_only);
     let mut ctx = PassContext::default();
 
     GenerateTangents::default()
         .run(&mut scene, &mut ctx)
         .unwrap();
     assert_eq!(scene.meshes[0].primitives[0], primitive);
+    let result = &scene.meshes[0].primitives[2];
+    assert!(result.tangents.is_some());
+    assert!(result.bitangents.is_none());
 
     GenerateTangents {
         overwrite: true,
