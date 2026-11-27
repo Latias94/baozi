@@ -20,10 +20,13 @@ promotion_requires:
 
 ## Status and Authority
 
-This ADR is a proposal. Baozi has no exporter implementation, published exporter crate, or
-transaction sink. The types and behavior below are not current API promises. Promotion requires an
-exporter tracer that exercises preflight, loss policy, staging, commit, failure, and recovery through
-the public facade.
+This ADR remains proposed. The current exporter validates the scene, applies the selected loss
+policy, and supports writers, sinks, and native files. Native file export stages the primary
+asset and commits sibling resources before replacing it. See the current API and output behavior
+in the [exporter guide](../../crates/baozi-export/README.md).
+
+Promotion of the transaction contract below requires a tracer that exercises preflight, loss
+policy, staging, commit, failure, and recovery through the public facade.
 
 ## Context
 
