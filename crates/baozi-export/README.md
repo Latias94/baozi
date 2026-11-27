@@ -27,6 +27,8 @@ Native file export writes sibling resources before the primary asset. It can
 reuse an existing sibling with identical contents and reports a conflict if the
 contents differ. If a sibling write or primary replacement fails, the exporter
 attempts to remove only the siblings it created during that call.
+File publication and rollback are serialized within a process. Coordinate separate
+processes that write assets into a shared directory.
 
 GLB and glTF preserve Baozi mesh instance metadata in the placing node's
 `extras.baoziInstanceMetadata`. Read that field from the node after importing

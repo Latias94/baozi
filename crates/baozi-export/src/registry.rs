@@ -354,7 +354,8 @@ impl Exporter {
 
     /// Writes the primary asset and any sibling resources to a native directory.
     /// Existing sidecars are reused when their contents are identical.
-    /// If publication fails, the exporter attempts to remove sidecars created by this call.
+    /// File publication and rollback are serialized within the process. If publication fails,
+    /// the exporter attempts to remove sidecars created by this call.
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     pub fn export_to_file(
         &self,
@@ -405,27 +406,16 @@ impl Exporter {
         let primary = primary
             .into_inner()
             .map_err(|error| asset_error(name, error.into_error()))?;
-        let sidecars = context.sidecars.as_deref().unwrap_or_default();
-        let mut created = Vec::with_capacity(sidecars.len());
-        let commit = (|| {
-            for (name, bytes) in sidecars {
-                let was_created = write_sibling(directory, name, bytes)
-                    .map_err(|source| asset_error(name, source))?;
-                if was_created {
-                    created.push(name);
-                }
-            }
-            primary
-                .persist(path)
-                .map_err(|error| asset_error(name, error.error))?;
-            Ok::<_, ExportError>(())
-        })();
-        if let Err(error) = commit {
-            for name in created.into_iter().rev() {
-                let _ = std::fs::remove_file(directory.join(name));
-            }
-            return Err(error);
-        }
+        publish_files(
+            directory,
+            context.sidecars.as_deref().unwrap_or_default(),
+            || {
+                primary
+                    .persist(path)
+                    .map(|_| ())
+                    .map_err(|error| asset_error(name, error.error))
+            },
+        )?;
         Ok(report(format.info(), context))
     }
 
@@ -533,6 +523,34 @@ fn sidecar_stem(name: &str) -> String {
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+fn publish_files(
+    directory: &std::path::Path,
+    sidecars: &[(String, Vec<u8>)],
+    publish_primary: impl FnOnce() -> Result<(), ExportError>,
+) -> Result<(), ExportError> {
+    use std::sync::{Mutex, PoisonError};
+
+    static PUBLICATION: Mutex<()> = Mutex::new(());
+    let mut created = Vec::with_capacity(sidecars.len());
+    // A competing export must wait until these sidecars are safe to reuse.
+    let _publication = PUBLICATION.lock().unwrap_or_else(PoisonError::into_inner);
+    let commit = (|| {
+        for (name, bytes) in sidecars {
+            if write_sibling(directory, name, bytes).map_err(|source| asset_error(name, source))? {
+                created.push(name);
+            }
+        }
+        publish_primary()
+    })();
+    if commit.is_err() {
+        for name in created.into_iter().rev() {
+            let _ = std::fs::remove_file(directory.join(name));
+        }
+    }
+    commit
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
 fn write_sibling(directory: &std::path::Path, name: &str, bytes: &[u8]) -> io::Result<bool> {
     use std::io::Read as _;
 
@@ -565,5 +583,56 @@ fn write_sibling(directory: &std::path::Path, name: &str, bytes: &[u8]) -> io::R
             }
         }
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(all(test, feature = "fs", not(target_family = "wasm")))]
+mod tests {
+    use std::{fs, io, sync::mpsc, thread, time::Duration};
+
+    use super::publish_files;
+
+    #[test]
+    fn rollback_preserves_sidecar_for_a_competing_export() {
+        let folder = tempfile::tempdir().unwrap();
+        let directory = folder.path();
+        let sidecars = &[("shared.bin".into(), b"geometry".to_vec())];
+        thread::scope(|scope| {
+            let (published, primary_waiting) = mpsc::channel();
+            let (release, allowed_to_fail) = mpsc::channel();
+            let failing = scope.spawn(move || {
+                publish_files(directory, sidecars, || {
+                    published.send(()).unwrap();
+                    allowed_to_fail.recv().unwrap();
+                    Err(io::Error::other("injected primary commit failure").into())
+                })
+            });
+            primary_waiting.recv().unwrap();
+
+            let (starting, contender_ready) = mpsc::channel();
+            let (completed, contender_done) = mpsc::channel();
+            let successful = scope.spawn(move || {
+                starting.send(()).unwrap();
+                let result = publish_files(directory, sidecars, || {
+                    fs::write(directory.join("second.gltf"), b"shared.bin")?;
+                    Ok(())
+                });
+                completed.send(()).unwrap();
+                result
+            });
+            contender_ready.recv().unwrap();
+            let completed_during_first_commit = contender_done
+                .recv_timeout(Duration::from_millis(200))
+                .is_ok();
+            release.send(()).unwrap();
+            assert!(failing.join().unwrap().is_err());
+            successful.join().unwrap().unwrap();
+            assert!(!completed_during_first_commit);
+            assert_eq!(
+                fs::read(directory.join("second.gltf")).unwrap(),
+                b"shared.bin"
+            );
+            assert_eq!(fs::read(directory.join("shared.bin")).unwrap(), b"geometry");
+        });
     }
 }

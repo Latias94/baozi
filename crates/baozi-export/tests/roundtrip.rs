@@ -11,7 +11,7 @@ use baozi_core::{
     MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node, NodeId, Primitive, Quat, Scene,
     SceneSpace, ShadingModel, Skin, SkinId, TexcoordChannel, TexcoordValues, Texture,
     TextureBinding, TextureChannelSwizzle, TextureId, TextureRole, ToonFactors, TopologyKind,
-    TypedAttribute, Vec3,
+    TypedAttribute, UvOrigin, Vec3,
 };
 use baozi_export::formats::gltf::GltfBuffer;
 use baozi_export::{
@@ -412,24 +412,32 @@ fn gltf_triangulates_only_polygons_and_reports_winding_lowering() {
 #[test]
 fn gltf_reports_space_assumptions_and_unit_conversion() {
     let mut scene = triangle_scene(primitive());
-    scene.space = SceneSpace::UNKNOWN;
-    let error = exporter().export_to_bytes("space.glb", &scene).unwrap_err();
-    assert!(matches!(
-        error.kind(),
-        ExportErrorKind::UnsupportedFeature {
-            code: "gltf.unknown_space",
-            ..
-        }
-    ));
-    let (glb, report) = Exporter::default()
-        .export_to_bytes("space.glb", &scene)
-        .unwrap();
-    assert_eq!(report.diagnostics[0].code, "gltf.unknown_space");
-    let copy = importer().read_bytes("space.glb", &glb).unwrap().scene;
-    assert_eq!(
-        copy.meshes[0].primitives[0].positions,
-        primitive().positions
-    );
+    for space in [
+        SceneSpace::UNKNOWN,
+        SceneSpace {
+            uv_origin: Some(UvOrigin::BottomLeft),
+            ..SceneSpace::UNKNOWN
+        },
+    ] {
+        scene.space = space;
+        let error = exporter().export_to_bytes("space.glb", &scene).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ExportErrorKind::UnsupportedFeature {
+                code: "gltf.unknown_space",
+                ..
+            }
+        ));
+        let (glb, report) = Exporter::default()
+            .export_to_bytes("space.glb", &scene)
+            .unwrap();
+        assert_eq!(report.diagnostics[0].code, "gltf.unknown_space");
+        let copy = importer().read_bytes("space.glb", &glb).unwrap().scene;
+        assert_eq!(
+            copy.meshes[0].primitives[0].positions,
+            primitive().positions
+        );
+    }
 
     scene.space = SceneSpace {
         unit_scale_to_meters: Some(0.01),

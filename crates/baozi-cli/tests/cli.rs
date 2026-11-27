@@ -199,11 +199,29 @@ fn convert_rejects_conflicting_gltf_space_and_preserves_vertices() {
         let path = dir.path().join(output);
         assert!(!path.exists());
 
+        let strict = run(
+            dir.path(),
+            &[
+                "convert",
+                input,
+                output,
+                "--space",
+                "gltf",
+                "--loss-policy",
+                "strict",
+            ],
+        );
+        let stderr = failed(&strict, "export");
+        assert!(stderr.contains("gltf.unknown_space"), "{stderr}");
+        assert!(!path.exists());
+
         for options in [&[][..], &["--space", "gltf"]] {
             let mut args = vec!["convert", input, output];
             args.extend_from_slice(options);
             let converted = run(dir.path(), &args);
             assert!(converted.status.success(), "{converted:?}");
+            let stderr = String::from_utf8_lossy(&converted.stderr);
+            assert!(stderr.contains("gltf.unknown_space"), "{stderr}");
             let scene = Importer::default()
                 .with_mode(ImportMode::Strict)
                 .read_file(&path)

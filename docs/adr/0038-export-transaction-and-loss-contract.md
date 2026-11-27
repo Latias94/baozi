@@ -23,7 +23,8 @@ promotion_requires:
 This ADR remains proposed. The current exporter validates the scene, applies the selected loss
 policy, and supports writers, sinks, and native files. Native file export stages the primary
 asset and commits sibling resources before replacing it. A failed sidecar or primary commit
-triggers best-effort cleanup of the sidecars created by that call. See the current API and output behavior
+triggers best-effort cleanup of the sidecars created by that call. Publication and rollback are
+serialized within a process. See the current API and output behavior
 in the [exporter guide](../../crates/baozi-export/README.md).
 
 Promotion of the transaction contract below requires a tracer that exercises preflight, loss
@@ -242,7 +243,7 @@ Proposed disposition: choose after promotion gates pass.
 | Existing multi-file destination becomes inconsistent | Critical | Medium | Native export preserves existing sidecars, reuses identical files, and attempts to remove newly published sidecars after failure. Multi-file visibility remains ordered. Proposed tree commits would add an atomic create mode. |
 | Loss analysis diverges from encoder | Critical | Medium | Strict checks and Lenient diagnostics cover space assumptions and topology adaptation. The round-trip fuzz target checks GLB and embedded glTF readback. Field-complete loss coverage and a frozen export plan remain promotion requirements. |
 | Windows and POSIX replace semantics differ | High | High | platform adapters and outcome-unknown state; no lowest-common-denominator fiction |
-| Cleanup removes caller data | Critical | Low | Rollback tracks only outputs created by the current call. Capability-bound file identities and replacement-race tests remain promotion requirements. |
+| Cleanup removes caller data | Critical | Low | Rollback tracks outputs created by the current call and serializes publication within the process. Coordination across independent processes remains the caller's responsibility. Capability-bound file identities and replacement-race tests remain promotion requirements. |
 | Proposal is mistaken for a shipped transaction guarantee | High | Medium | The exporter guide documents the shipped writer, sink, and native-file behavior. Promotion requires an executable tracer. |
 
 ## Promotion Checklist

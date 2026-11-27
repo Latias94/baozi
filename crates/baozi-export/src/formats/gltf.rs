@@ -88,10 +88,27 @@ fn adapt_scene<'a>(
             "glTF requires polygon faces to be triangulated",
         )?;
     }
-    if scene.space == SceneSpace::UNKNOWN {
+    let missing_conventions = [
+        (scene.space.handedness.is_none(), "handedness"),
+        (scene.space.up_axis.is_none(), "up axis"),
+        (scene.space.front_axis.is_none(), "front axis"),
+        (scene.space.unit_scale_to_meters.is_none(), "unit scale"),
+        (
+            scene.space.front_face_winding.is_none(),
+            "front-face winding",
+        ),
+        (scene.space.uv_origin.is_none(), "UV origin"),
+    ]
+    .into_iter()
+    .filter_map(|(missing, convention)| missing.then_some(convention))
+    .collect::<Vec<_>>();
+    if !missing_conventions.is_empty() {
         ctx.warn_loss(
             "gltf.unknown_space",
-            "assumed glTF conventions for a scene with unknown space",
+            format!(
+                "assumed glTF conventions for unspecified {}",
+                missing_conventions.join(", ")
+            ),
         )?;
     }
     if scene
