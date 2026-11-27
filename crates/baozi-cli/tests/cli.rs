@@ -155,14 +155,7 @@ fn convert_stl_and_obj_then_inspect_glb() {
             "triangle mesh.obj",
             OBJ,
             "from obj.glb",
-            &[
-                "--space",
-                "unity",
-                "--preset",
-                "max",
-                "--flip-uvs",
-                "--optimize",
-            ],
+            &["--preset", "max", "--flip-uvs", "--optimize"],
         ),
     ] {
         fs::write(dir.path().join(input), data).unwrap();
@@ -175,20 +168,54 @@ fn convert_stl_and_obj_then_inspect_glb() {
                 .unwrap()
                 .starts_with(b"glTF")
         );
-        if input.ends_with(".obj") {
-            let stderr = String::from_utf8_lossy(&converted.stderr);
-            assert!(
-                stderr.contains("postprocess: warning[flip_uvs]"),
-                "{stderr}"
-            );
-        }
-
         let report = inspect(dir.path(), output);
         assert_eq!(report["format"], "gltf");
         assert_eq!(report["scene_space"]["handedness"], "RightHanded");
         assert_eq!(report["scene_space"]["uv_origin"], "TopLeft");
         assert_eq!(report["counts"]["triangles"], 1);
         assert_eq!(report["counts"]["vertices"], 3);
+    }
+}
+
+#[test]
+fn convert_rejects_conflicting_gltf_space_and_preserves_vertices() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = "mesh.obj";
+    fs::write(
+        dir.path().join(input),
+        "v 1 2 3\nv 4 2 3\nv 2 6 8\nf 1 2 3\n",
+    )
+    .unwrap();
+
+    for output in ["mesh.GLB", "mesh.gltf"] {
+        let rejected = run(dir.path(), &["convert", input, output, "--space", "unity"]);
+        assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+        assert!(rejected.stdout.is_empty(), "{rejected:?}");
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            stderr.contains("Omit --space or use --space gltf"),
+            "{stderr}"
+        );
+        let path = dir.path().join(output);
+        assert!(!path.exists());
+
+        for options in [&[][..], &["--space", "gltf"]] {
+            let mut args = vec!["convert", input, output];
+            args.extend_from_slice(options);
+            let converted = run(dir.path(), &args);
+            assert!(converted.status.success(), "{converted:?}");
+            let scene = Importer::default()
+                .with_mode(ImportMode::Strict)
+                .read_file(&path)
+                .unwrap()
+                .scene;
+            let mut positions = scene.meshes[0].primitives[0].positions.to_f32_vec();
+            positions.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            assert_eq!(
+                positions,
+                [[1.0, 2.0, 3.0], [2.0, 6.0, 8.0], [4.0, 2.0, 3.0]]
+            );
+        }
     }
 }
 
@@ -208,7 +235,14 @@ fn convert_optimize_prunes_unused_nodes_without_selecting_a_preset() {
 
     let baseline = run(
         dir.path(),
-        &["convert", "nodes.gltf", "baseline.glb", "--strict"],
+        &[
+            "convert",
+            "nodes.gltf",
+            "baseline.glb",
+            "--strict",
+            "--loss-policy",
+            "strict",
+        ],
     );
     assert!(baseline.status.success(), "{baseline:?}");
     let optimized = run(
@@ -309,7 +343,7 @@ fn convert_writes_self_contained_gltf_for_similar_output_names() {
 fn convert_reports_export_loss_and_rejects_it_in_strict_mode() {
     let dir = tempfile::tempdir().unwrap();
     let input = "triangle mesh.obj";
-    fs::write(dir.path().join(input), OBJ).unwrap();
+    fs::write(dir.path().join(input), PARTIAL_OBJ).unwrap();
 
     let converted = run(dir.path(), &["convert", input, "lenient.ply"]);
     assert!(converted.status.success(), "{converted:?}");
@@ -317,10 +351,61 @@ fn convert_reports_export_loss_and_rejects_it_in_strict_mode() {
     assert!(stderr.contains("export: warning[ply.space]"), "{stderr}");
     assert!(dir.path().join("lenient.ply").is_file());
 
-    let rejected = run(dir.path(), &["convert", input, "strict.ply", "--strict"]);
+    let rejected = run(
+        dir.path(),
+        &["convert", input, "strict.ply", "--loss-policy", "strict"],
+    );
     let stderr = failed(&rejected, "export");
-    assert!(stderr.contains("ply.space"), "{stderr}");
+    assert!(
+        stderr.contains("import: warning[obj.partial_texcoord_channel]"),
+        "{stderr}"
+    );
     assert!(!dir.path().join("strict.ply").exists());
+}
+
+#[test]
+fn convert_selects_export_policy_independently_of_strict_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = "precise.ply";
+    fs::write(
+        dir.path().join(input),
+        "ply\nformat ascii 1.0\nelement vertex 1\nproperty double x\nproperty double y\n\
+         property double z\nend_header\n16777217 2 3\n",
+    )
+    .unwrap();
+
+    for (output, options) in [
+        ("default.glb", &[][..]),
+        ("lenient.glb", &["--loss-policy", "lenient"]),
+    ] {
+        let mut args = vec!["convert", input, output, "--strict"];
+        args.extend_from_slice(options);
+        let converted = run(dir.path(), &args);
+        assert!(converted.status.success(), "{converted:?}");
+        let stderr = String::from_utf8_lossy(&converted.stderr);
+        assert!(
+            stderr.contains("export: warning[gltf.position_precision]"),
+            "{stderr}"
+        );
+        assert_eq!(inspect(dir.path(), output)["counts"]["vertices"], 1);
+    }
+
+    let rejected = run(
+        dir.path(),
+        &[
+            "convert",
+            input,
+            "strict.glb",
+            "--strict",
+            "--loss-policy",
+            "strict",
+            "--space",
+            "gltf",
+        ],
+    );
+    let stderr = failed(&rejected, "export");
+    assert!(stderr.contains("gltf.unknown_space"), "{stderr}");
+    assert!(!dir.path().join("strict.glb").exists());
 }
 
 #[test]

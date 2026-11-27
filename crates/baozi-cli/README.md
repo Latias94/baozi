@@ -34,13 +34,16 @@ A diagnostic's `location` is `null` when unavailable. Otherwise it is an object 
 
 ## Convert
 
-`convert IN OUT` selects the exporter from the output extension. Supported outputs are `.glb`, `.gltf`, `.obj`, `.stl`, and `.ply`. The CLI embeds the buffer in `.gltf` output. OBJ can write companion MTL and texture files. It reuses a companion filename when the existing bytes match and reports an error on a conflict. A failed multi-file write can leave companions on disk.
+`convert IN OUT` selects the exporter from the output extension. Supported outputs are `.glb`, `.gltf`, `.obj`, `.stl`, and `.ply`. The CLI embeds the buffer in `.gltf` output. OBJ can write companion MTL and texture files. It reuses a companion filename when the existing bytes match and reports an error on a conflict. On failure it attempts to remove companions created by that export.
 
-- `--space wgpu|directx|unity|unreal|gltf|blender` selects the coordinate, unit, winding, and UV conventions for the scene before export.
+- `--space wgpu|directx|unity|unreal|gltf|blender` selects the coordinate, unit, winding, and UV conventions for the scene before export. GLB and glTF accept only `--space gltf`, which is equivalent to omitting `--space` for those formats.
 - `--preset none|fast|quality|max` selects a postprocessing preset. `none` is the default, and the other values use `Pipeline::realtime_fast`, `Pipeline::realtime_quality`, and `Pipeline::max_quality`, respectively.
 - `--optimize` enables redundant material removal, scene graph optimization, mesh optimization, and vertex cache optimization. For glTF or GLB, it triangulates polygons before optimization. Each enabled pass runs once in the pipeline's dependency order.
 - `--flip-uvs` reflects V and updates the scene's declared UV origin when it is known. An explicit target UV origin takes precedence and the pipeline reports that it skipped the requested flip. All six `--space` values specify a UV origin.
-- `--strict` enables strict import and strict export. Strict exporters reject representation losses that would otherwise be reported as warnings.
+- `--strict` enables strict import.
+- `--loss-policy lenient|strict` controls export. `lenient` is the default and reports representation losses. `strict` rejects them.
+
+`baozi convert model.3mf model.glb --strict --loss-policy lenient` validates the input in Strict mode and reports any export losses as warnings.
 
 The glTF and GLB exporters always normalize to glTF coordinates and top-left UVs. When the source UV origin is known, export normalization can yield the same file-space UVs with or without `--flip-uvs`. Other outputs follow their encoders' conventions. OBJ writes bottom-left UVs and counterclockwise winding, STL writes facets without UVs, and PLY writes supported numeric UV data without a UV-origin declaration.
 

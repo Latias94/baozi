@@ -13,7 +13,7 @@ use baozi::postprocess::PassContext;
 use baozi::{
     Diagnostic, ImportMode, ImportReport, Importer, Pipeline, PostProcessFlags, SceneSpace,
 };
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 
 #[derive(Parser)]
 #[command(name = "baozi", version, about)]
@@ -51,21 +51,26 @@ struct Convert {
     input: PathBuf,
     #[arg(value_name = "OUT")]
     output: PathBuf,
-    /// Target scene conventions before export.
+    /// Target scene conventions before export. glTF and GLB accept only `gltf`.
+    ///
+    /// For glTF and GLB, `gltf` is equivalent to omitting this option.
     #[arg(long, value_enum)]
     space: Option<Space>,
     /// Geometry processing preset.
     #[arg(long, value_enum, default_value_t = Preset::None)]
     preset: Preset,
-    /// Reflect V when the target space does not specify a UV origin.
+    /// Reflect V when postprocessing does not set a target UV origin.
     #[arg(long)]
     flip_uvs: bool,
     /// Optimize materials, the scene graph, meshes, and vertex cache locality.
     #[arg(long)]
     optimize: bool,
-    /// Use strict import and export modes.
+    /// Import using Baozi's strict mode.
     #[arg(long)]
     strict: bool,
+    /// Warn about export representation losses (lenient) or reject them (strict).
+    #[arg(long, value_enum, default_value_t = LossPolicy::Lenient)]
+    loss_policy: LossPolicy,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -92,6 +97,21 @@ impl From<Space> for SceneSpace {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum LossPolicy {
+    Lenient,
+    Strict,
+}
+
+impl From<LossPolicy> for ExportMode {
+    fn from(policy: LossPolicy) -> Self {
+        match policy {
+            LossPolicy::Lenient => Self::Lenient,
+            LossPolicy::Strict => Self::Strict,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum Preset {
     None,
     Fast,
@@ -100,9 +120,22 @@ enum Preset {
 }
 
 impl Convert {
+    fn is_gltf_output(&self) -> bool {
+        self.output
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.rsplit_once('.'))
+            .is_some_and(|(_, ext)| {
+                ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("gltf")
+            })
+    }
+
     fn pipeline(&self) -> Option<Pipeline> {
         use PostProcessFlags as Flags;
 
+        let gltf_output = self.is_gltf_output();
+        // Leave source declarations intact for the glTF exporter's normalization and loss checks.
+        let target_space = self.space.filter(|_| !gltf_output);
         let mut flags = Flags::empty();
         flags.set(Flags::FLIP_UVS, self.flip_uvs);
         if self.optimize {
@@ -113,19 +146,11 @@ impl Convert {
                     | Flags::OPTIMIZE_VERTEX_CACHE,
             );
             // glTF writes polygons as triangles, so optimize the eventual triangle order.
-            let gltf_output = self
-                .output
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.rsplit_once('.'))
-                .is_some_and(|(_, ext)| {
-                    ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("gltf")
-                });
             flags.set(Flags::TRIANGULATE, gltf_output);
         }
 
         let preset = match self.preset {
-            Preset::None if flags.is_empty() && self.space.is_none() => return None,
+            Preset::None if flags.is_empty() && target_space.is_none() => return None,
             Preset::None => Pipeline::new(),
             Preset::Fast => Pipeline::realtime_fast(),
             Preset::Quality => Pipeline::realtime_quality(),
@@ -133,7 +158,7 @@ impl Convert {
         }
         .with_flags(flags);
 
-        Some(match self.space {
+        Some(match target_space {
             Some(space) => preset.with_target_space(space.into()),
             None => preset,
         })
@@ -142,6 +167,17 @@ impl Convert {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Command::Convert(args) = &cli.command
+        && args.is_gltf_output()
+        && !matches!(args.space, None | Some(Space::Gltf))
+    {
+        Cli::command()
+            .error(
+                ErrorKind::ArgumentConflict,
+                "glTF and GLB outputs use glTF conventions. Omit --space or use --space gltf.",
+            )
+            .exit();
+    }
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
     let result = run(cli.command, &mut stdout, &mut stderr)
@@ -226,13 +262,8 @@ fn convert(
         result.map_err(|error| format!("postprocess {}: {error}", args.input.display()))?;
     }
 
-    let mode = if args.strict {
-        ExportMode::Strict
-    } else {
-        ExportMode::Lenient
-    };
     let exported = Exporter::default()
-        .with_mode(mode)
+        .with_mode(args.loss_policy.into())
         .with_option(GltfBuffer::Embedded)
         .export_to_file(&args.output, &imported.scene)
         .map_err(|error| format!("export {}: {error}", args.output.display()))?;
