@@ -55,7 +55,7 @@ fn material<'a>(report: &'a ImportReport, name: &str) -> &'a Material {
 
 #[test]
 fn color_shorthand_preserves_legacy_factors_and_last_valid_opacity() {
-    let mtl = b"\xef\xbb\xbfnewmtl paint\r\nKa 0.125 0.5\rKd 0.25 0.5\nKs 0.75\nKe 0.125\nNs 16\nNi 1.4\nillum 2\nd 0.5\nTr 0\n";
+    let mtl = b"\xef\xbb\xbfnewmtl paint\r\nKa 0.125 0.5\rKd 0.25 0.5\nKs 0.75\nKe 0.125\nTf 0.25 0.5 0.75\nNs 16\nNi 1.4\nillum 2\nd 0.5\nTr 0\n";
     let report = import_mtl(Importer::default().with_mode(ImportMode::Strict), mtl, &[]).unwrap();
     assert!(report.diagnostics.is_empty());
     let paint = material(&report, "paint");
@@ -75,6 +75,69 @@ fn color_shorthand_preserves_legacy_factors_and_last_valid_opacity() {
         paint.metadata.get("obj:illum"),
         Some(&MetadataValue::Int(2))
     );
+    assert_eq!(
+        paint.metadata.get("obj:transmission_filter"),
+        Some(&MetadataValue::Vec3([0.25, 0.5, 0.75]))
+    );
+}
+
+#[test]
+fn halo_dissolve_preserves_opacity_until_replaced() {
+    let importer = || Importer::default().with_mode(ImportMode::Strict);
+    let report = import_mtl(importer(), b"newmtl paint\nd -halo 0.375\n", &[]).unwrap();
+    let paint = material(&report, "paint");
+    assert_eq!(paint.legacy.unwrap().opacity, 0.375);
+    assert_eq!(paint.alpha_mode, AlphaMode::Blend(BlendMode::Alpha));
+    assert_eq!(
+        paint.metadata.get("obj:dissolve_halo"),
+        Some(&MetadataValue::Bool(true))
+    );
+
+    for replacement in ["d 1", "Tr 0"] {
+        let mtl = format!("newmtl paint\nd -halo 0.375\n{replacement}\n");
+        let report = import_mtl(importer(), mtl.as_bytes(), &[]).unwrap();
+        let paint = material(&report, "paint");
+        assert_eq!(paint.legacy.unwrap().opacity, 1.0);
+        assert_eq!(paint.alpha_mode, AlphaMode::Opaque);
+        assert!(!paint.metadata.contains_key("obj:dissolve_halo"));
+    }
+}
+
+#[test]
+fn pbr_fields_preserve_sheen_rgb_clearcoat_and_anisotropy() {
+    let mtl = b"newmtl paint\nPs 0.125 0.25 0.5\nPc 0.75\nPcr 0.25\naniso 0.625\nanisor 0.25\n";
+    let report = import_mtl(Importer::default().with_mode(ImportMode::Strict), mtl, &[]).unwrap();
+    let paint = material(&report, "paint");
+    assert_eq!(paint.shading_model, ShadingModel::PbrMetallicRoughness);
+    assert_eq!(paint.sheen.unwrap().color, [0.125, 0.25, 0.5]);
+    let clearcoat = paint.clearcoat.unwrap();
+    assert_eq!(clearcoat.factor, 0.75);
+    assert_eq!(clearcoat.roughness, 0.25);
+    let anisotropy = paint.anisotropy.unwrap();
+    assert_eq!(anisotropy.strength, 0.625);
+    assert_eq!(anisotropy.rotation, std::f32::consts::FRAC_PI_2);
+}
+
+#[test]
+fn lenient_clearcoat_preserves_thickness_above_the_supported_factor() {
+    let mtl = b"newmtl paint\nPc 2\nPcr 0.25\n";
+    let report = import_mtl(Importer::default(), mtl, &[]).unwrap();
+    let paint = material(&report, "paint");
+    let clearcoat = paint.clearcoat.unwrap();
+    assert_eq!(clearcoat.factor, 1.0);
+    assert_eq!(clearcoat.roughness, 0.25);
+    assert_eq!(
+        paint.metadata.get("obj:clearcoat_thickness"),
+        Some(&MetadataValue::Float(2.0))
+    );
+    assert_eq!(report.diagnostics[0].code, "obj.mtl_clearcoat_clamped");
+
+    let error =
+        import_mtl(Importer::default().with_mode(ImportMode::Strict), mtl, &[]).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::InvalidData { location: Some(location), .. } if location.line == Some(2)
+    ));
 }
 
 #[test]
@@ -214,11 +277,150 @@ disp ../textures/tile.png
 }
 
 #[test]
+fn maps_accept_numeric_prefixes_in_unquoted_filenames() {
+    let mtl = b"newmtl paint\nmap_Kd 1001 diffuse.png\nmap_Ka 01 wood.png\n";
+    let report = import_mtl(
+        Importer::default().with_mode(ImportMode::Strict),
+        mtl,
+        &[
+            ("models/materials/1001 diffuse.png", TILE),
+            ("models/materials/01 wood.png", TILE),
+        ],
+    )
+    .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let scene = &report.scene;
+    let paint = material(&report, "paint");
+    for (binding, (role, name)) in paint.bindings.iter().zip([
+        (TextureRole::Diffuse, "models/materials/1001 diffuse.png"),
+        (TextureRole::Ambient, "models/materials/01 wood.png"),
+    ]) {
+        assert_eq!(binding.role, role);
+        assert_eq!(
+            scene[scene[binding.texture].image].name.as_deref(),
+            Some(name)
+        );
+    }
+    assert_eq!(paint.bindings.len(), 2);
+}
+
+#[test]
+fn mixed_case_map_directives_bind_sheen_clearcoat_opacity_and_displacement() {
+    use ColorInterpretation::{Data, SrgbColor};
+    use TextureChannelSwizzle as Swizzle;
+    use TextureRole::{
+        BaseColor, Clearcoat, ClearcoatRoughness, Displacement, Opacity, SheenColor,
+    };
+
+    let mtl = b"newmtl paint\n\
+        MaP_Kd tile.png\n\
+        map_Ps tile.png\n\
+        mAP_pc tile.png\n\
+        MaP_PcR tile.png\n\
+        map_d superseded.png\n\
+        mAp_Tr -imfchan g tile.png\n\
+        MAP_DISP tile.png\n";
+    let report = import_mtl(
+        Importer::default().with_mode(ImportMode::Strict),
+        mtl,
+        &[("models/materials/tile.png", TILE)],
+    )
+    .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let paint = material(&report, "paint");
+    assert_eq!(paint.shading_model, ShadingModel::PbrMetallicRoughness);
+    assert_eq!(paint.alpha_mode, AlphaMode::Blend(BlendMode::Alpha));
+    assert_eq!(paint.sheen.unwrap().color, [1.; 3]);
+    assert_eq!(paint.clearcoat.unwrap().factor, 1.);
+    let roles = paint
+        .bindings
+        .iter()
+        .map(|binding| (binding.role, binding.color_interpretation, binding.swizzle));
+    assert!(roles.eq([
+        (BaseColor, SrgbColor, Swizzle::RGBA),
+        (SheenColor, SrgbColor, Swizzle::RGB),
+        (Clearcoat, Data, Swizzle::RED),
+        (ClearcoatRoughness, Data, Swizzle::RED),
+        (Opacity, Data, Swizzle::GREEN),
+        (Displacement, Data, Swizzle::RED),
+    ]));
+    assert_eq!(report.scene.textures.len(), 1);
+}
+
+#[test]
+fn reflection_maps_preserve_projection_and_reference_without_uv_binding() {
+    let mtl = br#"newmtl paint
+refl -type cube_top replaced.hdr
+MaP_ReFl -type CuBe_ToP "bright top.hdr"
+refl -type cube_bottom lower.hdr
+refl -type sphere spherical.hdr
+"#;
+    let report = import_mtl(Importer::default().with_mode(ImportMode::Strict), mtl, &[]).unwrap();
+    let paint = material(&report, "paint");
+    for (key, reference) in [
+        ("obj:reflection_cube_top", "bright top.hdr"),
+        ("obj:reflection_cube_bottom", "lower.hdr"),
+        ("obj:reflection_sphere", "spherical.hdr"),
+    ] {
+        assert_eq!(paint.metadata[key], MetadataValue::String(reference.into()));
+    }
+    assert!(paint.bindings.is_empty());
+    assert!(report.scene.images.is_empty());
+    assert_eq!(report.loaded_assets.len(), 2);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|warning| warning.code == "obj.mtl_reflection_unbound")
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .map(|warning| warning.location.as_ref().unwrap().line)
+            .eq([Some(3), Some(4), Some(5)])
+    );
+}
+
+#[test]
+fn lenient_maps_skip_full_mm_and_t_tuples_before_resolving_the_filename() {
+    let mtl = b"newmtl paint\nmap_Kd -mm -0.125 1.5 -t -1 0.25 -0.5 -clamp on 01 wood.png\n";
+    let sidecars = [("models/materials/01 wood.png", TILE)];
+    let report = import_mtl(Importer::default(), mtl, &sidecars).unwrap();
+    let scene = &report.scene;
+    let binding = &material(&report, "paint").bindings[0];
+    let texture = &scene[binding.texture];
+    assert_eq!(
+        scene[texture.image].name.as_deref(),
+        Some("models/materials/01 wood.png")
+    );
+    assert_eq!(
+        scene[texture.sampler.unwrap()].address_u,
+        TextureAddressMode::Decal
+    );
+    assert_eq!(report.loaded_assets.len(), 3);
+    assert!(report.diagnostics.iter().map(|warning| warning.code).eq([
+        "obj.mtl_unsupported_texture_option",
+        "obj.mtl_unsupported_texture_option",
+    ]));
+
+    let error = import_mtl(
+        Importer::default().with_mode(ImportMode::Strict),
+        mtl,
+        &sidecars,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::InvalidData { location: Some(location), .. } if location.line == Some(2)
+    ));
+}
+
+#[test]
 fn libraries_share_resolved_resources_and_keep_the_first_definition() {
     let obj = b"mtllib materials/paint.mtl\nmtllib alternatives/second.mtl\nusemtl paint\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\nusemtl trim\nf 1 3 2\n";
-    let mtl =
-        b"newmtl paint\nmap_d discarded.png\nnewmtl paint\nKd 0.25\nmap_Kd ../textures/tile.png\n";
-    let other = b"newmtl paint\nmap_Ks shadowed.png\nnewmtl trim\nmap_Pm ../textures/tile.png\n";
+    let mtl = b"newmtl paint\nmap_d discarded.png\nnewmtl paint\nKd 0.25\nmap_Kd ../textures/tile.png\nmap_Ks -clamp on ../textures/tile.png\nnewmtl unused\nmap_Kd ../textures/orphan.png\n";
+    let other = b"newmtl paint\nmap_Ks shadowed.png\nnewmtl trim\nmap_Pm ../textures/./tile.png\nmap_Ns -clamp on ../textures/tile.png\n";
     let report = import_obj(
         Importer::default(),
         obj,
@@ -226,6 +428,7 @@ fn libraries_share_resolved_resources_and_keep_the_first_definition() {
         &[
             ("models/alternatives/second.mtl", other),
             ("models/textures/tile.png", TILE),
+            ("models/textures/orphan.png", TILE),
         ],
     )
     .unwrap();
@@ -233,16 +436,47 @@ fn libraries_share_resolved_resources_and_keep_the_first_definition() {
     let trim = material(&report, "trim");
     assert_eq!(paint.legacy.unwrap().diffuse, [0.25; 3]);
     assert_eq!(paint.alpha_mode, AlphaMode::Opaque);
-    assert_eq!(paint.bindings.len(), 1);
+    assert_eq!(paint.bindings.len(), 2);
     assert_eq!(paint.bindings[0].role, TextureRole::Diffuse);
     assert_eq!(trim.bindings[0].texture, paint.bindings[0].texture);
+    assert_eq!(trim.bindings[1].texture, paint.bindings[1].texture);
+    assert_ne!(paint.bindings[0].texture, paint.bindings[1].texture);
     assert_eq!(trim.pbr_metallic_roughness.unwrap().metallic, 1.0);
     assert_eq!(
-        (report.scene.images.len(), report.scene.samplers.len()),
-        (1, 1)
+        (
+            report.scene.images.len(),
+            report.scene.samplers.len(),
+            report.scene.textures.len()
+        ),
+        (1, 2, 2)
     );
+    assert_eq!(report.loaded_assets.len(), 4);
     assert_eq!(report.diagnostics.len(), 1);
     assert_eq!(report.diagnostics[0].code, "obj.mtl_duplicate_material");
+}
+
+#[test]
+fn unused_mtl_maps_do_not_fail_import_or_consume_sidecar_budget() {
+    let mtl = b"newmtl unused\nmap_Kd unreachable.png\nnewmtl paint\nKd 0.25\n";
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let importer = Importer::default()
+            .with_mode(mode)
+            .with_limits(ImportLimits {
+                max_files: 2,
+                ..Default::default()
+            });
+        let report = import_mtl(importer, mtl, &[]).unwrap();
+        assert_eq!(report.loaded_assets.len(), 2);
+        assert!(report.diagnostics.is_empty());
+        assert_eq!(report.scene.materials.len(), 1);
+        assert_eq!(
+            material(&report, "paint").legacy.unwrap().diffuse,
+            [0.25; 3]
+        );
+        assert!(report.scene.images.is_empty());
+        assert!(report.scene.samplers.is_empty());
+        assert!(report.scene.textures.is_empty());
+    }
 }
 
 #[test]

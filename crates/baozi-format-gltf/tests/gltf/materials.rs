@@ -3,6 +3,7 @@ use baozi_core::{
     PbrMetallicRoughness, SamplerId, ShadingModel, TexelFilter, TextureAddressMode, TextureChannel,
     TextureChannelSwizzle as Swizzle, TextureId, TextureRole, Vec2,
 };
+use baozi_import::ImportMode;
 use serde_json::{Value, json};
 
 use super::{importer, point_document, read};
@@ -116,6 +117,7 @@ fn material_extensions_emit_factors_and_role_specific_samples() {
     );
     assert_eq!(spec_gloss.alpha_mode, AlphaMode::Blend(BlendMode::Alpha));
     assert_eq!(spec_gloss.pbr_specular_glossiness.unwrap().glossiness, 0.5);
+    assert!(spec_gloss.pbr_metallic_roughness.is_none());
     assert_eq!(unlit.shading_model, ShadingModel::Unlit);
     assert_eq!(unlit.alpha_mode, AlphaMode::Mask { cutoff: 0.5 });
     assert_eq!(
@@ -170,6 +172,57 @@ fn material_extensions_emit_factors_and_role_specific_samples() {
     }
 }
 
+#[test]
+fn specular_glossiness_keeps_an_authored_metallic_roughness_fallback() {
+    let mut doc = point_document();
+    doc["scene"] = json!(0);
+    doc["meshes"][0]["primitives"][0]["material"] = json!(0);
+    doc["extensionsUsed"] = json!(["KHR_materials_pbrSpecularGlossiness"]);
+    doc["materials"] = json!([{
+        "pbrMetallicRoughness":{"metallicFactor":0.25},
+        "extensions":{"KHR_materials_pbrSpecularGlossiness":{}}
+    }]);
+    let report = read(&importer().with_mode(ImportMode::Strict), &doc).unwrap();
+    let material = &report.scene.materials[0];
+    assert_eq!(material.shading_model, ShadingModel::PbrSpecularGlossiness);
+    assert_eq!(material.pbr_metallic_roughness.unwrap().metallic, 0.25);
+}
+
+#[test]
+fn emissive_and_sheen_color_factors_enforce_the_strict_upper_bound() {
+    let mut doc = point_document();
+    doc["scene"] = json!(0);
+    doc["meshes"][0]["primitives"][0]["material"] = json!(0);
+    doc["extensionsUsed"] = json!(["KHR_materials_sheen"]);
+    let strict = importer().with_mode(ImportMode::Strict);
+    doc["materials"] = json!([{"emissiveFactor":[1,0.25,0],
+        "extensions":{"KHR_materials_sheen":{"sheenColorFactor":[1,0.25,0]}}
+    }]);
+    assert!(read(&strict, &doc).is_ok());
+    doc["materials"][0]["emissiveFactor"][0] = json!(1.25);
+    let error = read(&strict, &doc).unwrap_err();
+    assert!(error.to_string().contains("emissiveFactor"), "{error}");
+    let report = read(&importer(), &doc).unwrap();
+    assert_eq!(report.scene.materials[0].emissive, [1.25, 0.25, 0.0]);
+
+    doc["materials"][0]["emissiveFactor"][0] = json!(1.0);
+    let color = &mut doc["materials"][0]["extensions"]["KHR_materials_sheen"]["sheenColorFactor"];
+    color[0] = json!(1.00000001);
+    let error = read(&strict, &doc).unwrap_err();
+    assert!(error.to_string().contains("sheenColorFactor"), "{error}");
+    doc["materials"][0]["extensions"]["KHR_materials_sheen"]["sheenColorFactor"][0] = json!(1.25);
+    let report = read(&importer(), &doc).unwrap();
+    assert_eq!(
+        report.scene.materials[0].sheen.unwrap().color,
+        [1.0, 0.25, 0.0]
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == "gltf-sheen-color-range")
+    );
+}
 #[test]
 fn optional_texture_extension_uses_fallback_and_retains_raw_metadata() {
     let mut doc = point_document();

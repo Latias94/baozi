@@ -22,7 +22,25 @@ pub(crate) struct Resources<'a> {
 }
 
 impl<'a> Resources<'a> {
-    pub(crate) fn new(doc: &'a Document, bin: Option<&'a [u8]>) -> Result<Self, ImportError> {
+    pub(crate) fn new(
+        doc: &'a Document,
+        bin: Option<&'a [u8]>,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Self, ImportError> {
+        if let Some((bin, buffer)) = bin.zip(doc.buffers.first().filter(|row| row.uri.is_none())) {
+            if bin.len() < buffer.byte_length {
+                return Err(ImportError::invalid_data(
+                    "GLB BIN chunk is shorter than the declared buffer length",
+                ));
+            }
+            if bin.len() - buffer.byte_length > 3 {
+                let message = "GLB BIN chunk has more than three padding bytes";
+                if ctx.mode() == ImportMode::Strict {
+                    return Err(ImportError::invalid_data(message));
+                }
+                ctx.warn(Diagnostic::warning("gltf-bin-padding", message));
+            }
+        }
         let mut external = Vec::new();
         try_reserve(&mut external, doc.buffers.len(), "glTF buffers")?;
         external.resize_with(doc.buffers.len(), OnceCell::new);
@@ -46,7 +64,7 @@ impl<'a> Resources<'a> {
         let bytes = if let Some(uri) = &buffer.uri {
             let cached = &self.external[view.buffer];
             if cached.get().is_none() {
-                let (bytes, _) = read_uri(uri, ctx, ctx.limits().max_file_bytes)?;
+                let (bytes, _) = read_uri(uri, ctx, UriKind::Buffer)?;
                 if bytes.len() < buffer.byte_length {
                     return Err(ImportError::invalid_data(
                         "external buffer is shorter than declared",
@@ -59,15 +77,9 @@ impl<'a> Resources<'a> {
                 .expect("external buffer was initialized")
                 .as_ref()
         } else {
-            let bin = self.bin.filter(|_| view.buffer == 0).ok_or_else(|| {
+            self.bin.filter(|_| view.buffer == 0).ok_or_else(|| {
                 ImportError::invalid_data("buffer has neither a URI nor a GLB BIN chunk")
-            })?;
-            if bin.len() < buffer.byte_length || bin.len() - buffer.byte_length > 3 {
-                return Err(ImportError::invalid_data(
-                    "GLB BIN chunk disagrees with buffer length",
-                ));
-            }
-            bin
+            })?
         };
         bytes
             .get(start..end)
@@ -93,7 +105,6 @@ impl<'a> Resources<'a> {
                 continue;
             }
             ctx.check_cancelled()?;
-            let max = ctx.limits().max_image_bytes;
             let data = match (&image.uri, image.buffer_view) {
                 (None, Some(index)) => {
                     let view = item(&self.doc.buffer_views, index, "image buffer view")?;
@@ -136,12 +147,12 @@ impl<'a> Resources<'a> {
                         if let Some(entry) = inline.get(uri.as_str()) {
                             Ok(entry.clone())
                         } else {
-                            read_uri(uri, ctx, max).inspect(|entry| {
+                            read_uri(uri, ctx, UriKind::Image).inspect(|entry| {
                                 inline.insert(uri, entry.clone());
                             })
                         }
                     } else {
-                        read_uri(uri, ctx, max)
+                        read_uri(uri, ctx, UriKind::Image)
                     };
                     match read {
                         Ok((bytes, media_type)) => ImageData::Encoded {
@@ -202,13 +213,38 @@ fn is_data_uri(uri: &str) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
 }
 
+enum UriKind {
+    Buffer,
+    Image,
+}
+
 fn read_uri(
     reference: &str,
     ctx: &mut ImportContext<'_>,
-    maximum: u64,
+    kind: UriKind,
 ) -> Result<UriData, ImportError> {
+    let maximum = match kind {
+        UriKind::Buffer => ctx.limits().max_file_bytes,
+        UriKind::Image => ctx.limits().max_image_bytes,
+    };
     let (bytes, media_type): UriData = if is_data_uri(reference) {
         let data = uri::split_data_uri(reference)?;
+        if matches!(kind, UriKind::Image) {
+            let unescaped_maximum = if data.is_base64 {
+                maximum.div_ceil(3).saturating_mul(4)
+            } else {
+                maximum
+            };
+            let encoded_maximum = unescaped_maximum.saturating_mul(3);
+            if data.payload.len() as u64 > encoded_maximum {
+                return Err(ImportErrorKind::LimitExceeded {
+                    resource: "glTF encoded image data URI bytes",
+                    maximum: encoded_maximum,
+                    actual: data.payload.len() as u64,
+                }
+                .into());
+            }
+        }
         let payload = uri::percent_decode(data.payload)?;
         let bytes = if data.is_base64 {
             let trimmed = payload

@@ -173,9 +173,9 @@ impl Accessor {
         }
     }
 
-    fn check_bounds(&self) -> Result<(), ImportError> {
-        let bounds = [&self.min, &self.max].into_iter().flatten();
-        if bounds.into_iter().any(|bound| {
+    fn check_bounds(&self, index: usize) -> Result<(), ImportError> {
+        let bounds = [&self.min, &self.max];
+        if bounds.into_iter().flatten().any(|bound| {
             bound.len() != self.shape.lanes()
                 || bound
                     .iter()
@@ -190,6 +190,16 @@ impl Accessor {
                 .any(|(&min, &max)| self.bound(min) > self.bound(max))
         {
             return Err(invalid("accessor min exceeds max"));
+        }
+        if self.buffer_view.is_none()
+            && self.sparse.is_none()
+            && bounds
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|&value| self.bound(value) != 0.0)
+        {
+            return Err(bounds_mismatch(index));
         }
         Ok(())
     }
@@ -311,7 +321,6 @@ impl Span {
                     || !(4..=252).contains(&stride)
                     || !stride.is_multiple_of(4)
                     || stride < layout.stride
-                    || stride > desc.byte_length
             })
         {
             return Err(invalid("invalid accessor alignment or byte stride"));
@@ -413,7 +422,7 @@ impl<'a> AccessorData<'a> {
         } else {
             None
         };
-        accessor.check_bounds()?;
+        accessor.check_bounds(index)?;
         let layout = Layout::new(shape, component);
         let base = accessor
             .buffer_view
@@ -586,10 +595,7 @@ impl<'a> AccessorData<'a> {
                     || ctx.mode() == ImportMode::Strict
                     || (bound - actual).abs() > tolerance
                 {
-                    return Err(invalid(format!(
-                        "accessor {} min/max disagrees with its data",
-                        self.index
-                    )));
+                    return Err(bounds_mismatch(self.index));
                 }
                 rounded = true;
             }
@@ -685,6 +691,10 @@ impl<'a> AccessorData<'a> {
             Ok(MorphDelta::Dense(self.floats(ctx, budget)?))
         }
     }
+}
+
+fn bounds_mismatch(index: usize) -> ImportError {
+    invalid(format!("accessor {index} min/max disagrees with its data"))
 }
 
 fn invalid(message: impl Into<String>) -> ImportError {

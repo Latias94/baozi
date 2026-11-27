@@ -1,10 +1,10 @@
 use baozi::formats::obj::{ObjImporter, ObjOptions};
-use baozi::import::{FormatImporter, ImportErrorKind, MatchConfidence};
+use baozi::import::{AssetHandle, FormatImporter, ImportErrorKind, IoError, MatchConfidence};
 use baozi::scene::{
     AttributeDomain, Axis, CustomAttributeData, MaterialId, MeshId, MetadataValue, NodeId,
     TexcoordValues, TopologyKind, UvOrigin,
 };
-use baozi::{AssetPath, ImportLimits, ImportMode, Importer, MemoryAssetIo, SceneSpace};
+use baozi::{AssetIo, AssetPath, ImportLimits, ImportMode, Importer, MemoryAssetIo, SceneSpace};
 
 const POSITIONS: &str = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
 
@@ -205,6 +205,139 @@ fn obj_rejects_malformed_references_and_checks_expanded_lines() {
             maximum: 3
         }
     ));
+}
+
+#[test]
+fn obj_lenient_smoothing_aliases_and_bare_directive_set_face_groups() {
+    let input = format!(
+        "{POSITIONS}s 7\nf 1 2 3\ns OFF\nf 1 2 3\ns on\nf 1 2 3\ns Off\nf 1 2 3\ns ON\nf 1 2 3\ns # reset\nf 1 2 3\n"
+    );
+    let report = baozi::load_bytes("smoothing.obj", input.as_bytes()).unwrap();
+    let primitive = &report.scene.meshes[0].primitives[0];
+    assert_eq!(
+        primitive.smoothing_groups.as_deref(),
+        Some(&[7, 0, 1, 0, 1, 0][..])
+    );
+
+    for alias in ["OFF", "Off", "on", "ON", ""] {
+        let input = format!("{POSITIONS}s {alias}\nf 1 2 3\n");
+        let error = Importer::default()
+            .with_mode(ImportMode::Strict)
+            .read_bytes("smoothing.obj", input.as_bytes())
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::InvalidData { location: Some(location), .. } if location.line == Some(4)
+        ));
+    }
+}
+
+#[test]
+fn obj_material_library_prefers_the_full_unquoted_path() {
+    let input =
+        format!("mtllib  red.mtl blue.mtl  # whole filename\n{POSITIONS}usemtl paint\nf 1 2 3\n");
+    let source = AssetPath::new("models/model.obj").unwrap();
+    let library = AssetPath::new("models/red.mtl blue.mtl").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(source.clone(), input.as_bytes());
+    io.insert(library.clone(), &b"newmtl paint\nKd 0 1 0\n"[..]);
+    for name in ["models/red.mtl", "models/blue.mtl"] {
+        io.insert(
+            AssetPath::new(name).unwrap(),
+            &b"newmtl paint\nKd 1 0 0\n"[..],
+        );
+    }
+    let report = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_asset(&io, &source)
+        .unwrap();
+    assert_eq!(report.loaded_assets, [source, library]);
+    assert_eq!(
+        report.scene.materials[0].legacy.unwrap().diffuse,
+        [0., 1., 0.]
+    );
+}
+
+#[test]
+fn obj_material_library_quotes_protect_spaces_and_comment_markers() {
+    let input = format!(
+        "mtllib \"My \\\nModel #1.mtl\" # trailing comment\n{POSITIONS}usemtl paint\nf 1 2 3\n"
+    );
+    let source = AssetPath::new("models/model.obj").unwrap();
+    let library = AssetPath::new("models/My Model #1.mtl").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(source.clone(), input.as_bytes());
+    io.insert(library.clone(), &b"newmtl paint\n"[..]);
+    let importer = Importer::default().with_mode(ImportMode::Strict);
+    let report = importer.read_asset(&io, &source).unwrap();
+    assert_eq!(report.loaded_assets, [source.clone(), library.clone()]);
+    io.remove(&library).unwrap();
+    let error = importer.read_asset(&io, &source).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::Asset { path, source: IoError::Io(io) }
+            if *path == library && io.kind() == std::io::ErrorKind::NotFound
+    ));
+}
+
+#[test]
+fn obj_material_library_falls_back_only_on_unquoted_not_found() {
+    struct CombinedPathError<'a> {
+        io: &'a MemoryAssetIo,
+        error: fn() -> IoError,
+    }
+
+    impl AssetIo for CombinedPathError<'_> {
+        fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+            if path.as_str() == "models/red.mtl blue.mtl" {
+                return Err((self.error)());
+            }
+            self.io.open(path)
+        }
+    }
+
+    let input =
+        format!("mtllib red.mtl blue.mtl\n{POSITIONS}usemtl red\nf 1 2 3\nusemtl blue\nf 1 3 2\n");
+    let source = AssetPath::new("models/model.obj").unwrap();
+    let red = AssetPath::new("models/red.mtl").unwrap();
+    let blue = AssetPath::new("models/blue.mtl").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(source.clone(), input.as_bytes());
+    io.insert(red.clone(), &b"newmtl red\nKd 1 0 0\n"[..]);
+    io.insert(blue.clone(), &b"newmtl blue\nKd 0 0 1\n"[..]);
+
+    let report = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_asset(&io, &source)
+        .unwrap();
+    assert_eq!(report.loaded_assets, [source.clone(), red, blue]);
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(
+        report.scene.materials[1].legacy.unwrap().diffuse,
+        [0., 0., 1.]
+    );
+
+    let lenient = Importer::default();
+    let denied = CombinedPathError {
+        io: &io,
+        error: || IoError::ExternalDenied,
+    };
+    let error = lenient.read_asset(&denied, &source).unwrap_err();
+    assert!(matches!(error.io_error(), Some(IoError::ExternalDenied)));
+    let no_backend = CombinedPathError {
+        io: &io,
+        error: || IoError::NoBackend,
+    };
+    let report = lenient.read_asset(&no_backend, &source).unwrap();
+    assert_eq!(report.loaded_assets, [source]);
+    assert_eq!(
+        report
+            .diagnostics
+            .iter()
+            .filter(|item| item.code == "obj.mtl_unavailable")
+            .count(),
+        1
+    );
 }
 
 #[test]

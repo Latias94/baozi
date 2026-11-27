@@ -128,6 +128,53 @@ fn ascii_compatibility_diagnostics_are_mode_specific() {
 }
 
 #[test]
+fn legacy_solid_names_are_decoded_as_text_not_truncated_binary() {
+    let name = b"caf\xe9";
+    let bytes = [
+        b"solid ",
+        name.as_slice(),
+        b"\n",
+        FACET.as_bytes(),
+        b"endsolid ",
+        name,
+        b"\n",
+    ]
+    .concat();
+    assert!(bytes.len() > 84);
+    let report = baozi::load_bytes("legacy.data", &bytes).unwrap();
+    assert_eq!(report.scene.meshes[0].name.as_deref(), Some("café"));
+    assert_eq!(report.scene.meshes[0].primitives[0].face_count(), 1);
+    let [warning] = report.diagnostics.as_slice() else {
+        panic!("expected a single encoding warning");
+    };
+    assert_eq!(warning.code, "stl-encoding");
+    assert_eq!(warning.location.as_ref().unwrap().byte_span, Some(9..10));
+
+    let error = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("legacy.data", &bytes)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::InvalidData { message, location: Some(location) }
+            if message.contains("invalid UTF-8") && location.byte_span == Some(9..10)
+    ));
+}
+
+#[test]
+fn empty_stl_requires_an_explicit_empty_solid_or_binary_count() {
+    let strict = Importer::default().with_mode(ImportMode::Strict);
+    for bytes in [b"solid empty\nendsolid empty\n".as_slice(), &binary(0)] {
+        let report = baozi::load_bytes("empty.stl", bytes).unwrap();
+        assert!(report.scene.meshes.is_empty());
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "stl-empty-solid");
+        assert!(strict.read_bytes("empty.stl", bytes).is_err());
+    }
+    assert!(baozi::load_bytes("incomplete.stl", b"solid empty\n").is_err());
+}
+
+#[test]
 fn strict_crlf_solids_keep_independent_meshes_and_share_limits() {
     let document =
         format!("{}{}", solid("first part"), solid("second\tpart")).replace('\n', "\r\n");

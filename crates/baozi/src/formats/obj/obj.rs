@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::io::ErrorKind;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use baozi_core::{
     AttributeDomain, ColorChannel, ColorInterpretation, CustomAttribute, CustomAttributeData,
@@ -14,7 +14,7 @@ use baozi_import::{
     util::text::{TextLine, TextScanner},
 };
 
-use super::mtl;
+use super::{mtl, not_found, path_operand, uncomment_quoted};
 
 const MAX_RECORD_BYTES: usize = 1024 * 1024;
 const MAX_NAME_BYTES: usize = 64 * 1024;
@@ -66,6 +66,7 @@ pub(super) fn read(
     };
     let mut joined = String::new();
     let mut pending = None;
+    let mut library_quotes = None;
     let mut next_poll = SCAN_CHUNK;
     for line in TextScanner::new(text) {
         let end = line.byte_offset.saturating_add(line.text.len());
@@ -74,7 +75,15 @@ pub(super) fn read(
             next_poll = end.saturating_add(SCAN_CHUNK);
         }
         ImportLimits::check_count("OBJ line bytes", line.text.len(), MAX_RECORD_BYTES)?;
-        let piece = uncomment(line.text).trim_ascii_end();
+        if pending.is_none() {
+            library_quotes =
+                (line.text.split_ascii_whitespace().next() == Some("mtllib")).then_some(false);
+        }
+        let piece = match &mut library_quotes {
+            Some(quoted) => uncomment_quoted(line.text, quoted),
+            None => uncomment(line.text),
+        }
+        .trim_ascii_end();
         let location = Location::new(origin, line);
         let continuation = piece.strip_suffix('\\');
         if let Some(start) = pending.or_else(|| continuation.map(|_| location)) {
@@ -312,9 +321,14 @@ fn vertex(args: &str) -> Option<([f32; 3], Option<VertexColor>)> {
     }
 }
 
-fn smoothing(args: &str) -> Option<u32> {
-    if args == "off" {
+fn smoothing(args: &str, mode: ImportMode) -> Option<u32> {
+    if args == "off"
+        || (mode == ImportMode::Lenient && (args.is_empty() || args.eq_ignore_ascii_case("off")))
+    {
         return Some(0);
+    }
+    if mode == ImportMode::Lenient && args.eq_ignore_ascii_case("on") {
+        return Some(1);
     }
     if args.len() <= MAX_NUMBER_BYTES && args.bytes().all(|byte| byte.is_ascii_digit()) {
         return args.parse().ok();
@@ -406,12 +420,12 @@ impl<'a> Parser<'a> {
                 }
             }
             "s" => {
-                self.smoothing =
-                    Some(smoothing(args).ok_or_else(|| at.error("invalid OBJ smoothing group"))?)
+                self.smoothing = Some(
+                    smoothing(args, ctx.mode())
+                        .ok_or_else(|| at.error("invalid OBJ smoothing group"))?,
+                );
             }
-            "mtllib" => self
-                .materials
-                .read_libraries(args, at, &mut self.scene, ctx)?,
+            "mtllib" => self.materials.read_libraries(args, at, ctx)?,
             "usemtl" => self.materials.select(args, at)?,
             _ => {
                 if let Some(kind) = ElementKind::from_keyword(keyword) {
@@ -924,7 +938,7 @@ fn extend_defaults<T: Copy>(
 #[derive(Default)]
 struct Materials<'a> {
     libraries: HashSet<AssetPath>,
-    handles: HashMap<String, MaterialId>,
+    definitions: mtl::Definitions,
     used: HashMap<String, MaterialId>,
     order: Vec<(String, Location<'a>)>,
     pending: Option<Location<'a>>,
@@ -937,35 +951,61 @@ impl<'a> Materials<'a> {
         &mut self,
         args: &str,
         at: Location<'_>,
-        scene: &mut Scene,
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
-        for reference in args.split_ascii_whitespace() {
+        if args.is_empty() {
+            return Ok(());
+        }
+        let reference = path_operand(args)
+            .ok_or_else(|| at.error("invalid quoted OBJ material library path"))?;
+        let read = |reference: &str, ctx: &mut ImportContext<'_>| {
             ImportLimits::check_count("OBJ library path bytes", reference.len(), MAX_NAME_BYTES)?;
-            let acquired = ctx.read_relative(at.origin, reference);
-            ctx.check_cancelled()?;
-            match acquired {
-                Ok((origin, bytes)) => {
-                    if !self.libraries.contains(&origin) {
-                        self.libraries
-                            .try_reserve(1)
-                            .map_err(|_| ImportErrorKind::Allocation {
-                                resource: "OBJ material libraries",
-                                additional: 1,
-                            })?;
-                        mtl::read_mtl(&bytes, &origin, ctx, scene, &mut self.handles)?;
-                        self.libraries.insert(origin);
-                    }
-                }
-                Err(error) if ctx.mode() == ImportMode::Lenient && library_unavailable(&error) => {
-                    at.warn(
-                        ctx,
-                        "obj.mtl_unavailable",
-                        format!("could not read OBJ material library '{reference}': {error}"),
-                    );
-                }
-                Err(error) => return Err(error),
+            ctx.read_relative(at.origin, reference)
+        };
+        let acquired = read(reference, ctx);
+        if !args.starts_with('"')
+            && acquired.as_ref().is_err_and(not_found)
+            && reference.split_ascii_whitespace().nth(1).is_some()
+        {
+            for reference in reference.split_ascii_whitespace() {
+                let acquired = read(reference, ctx);
+                self.accept_library(reference, acquired, at, ctx)?;
             }
+            Ok(())
+        } else {
+            self.accept_library(reference, acquired, at, ctx)
+        }
+    }
+
+    fn accept_library(
+        &mut self,
+        reference: &str,
+        acquired: Result<(AssetPath, Arc<[u8]>), ImportError>,
+        at: Location<'_>,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        ctx.check_cancelled()?;
+        match acquired {
+            Ok((origin, bytes)) => {
+                if !self.libraries.contains(&origin) {
+                    self.libraries
+                        .try_reserve(1)
+                        .map_err(|_| ImportErrorKind::Allocation {
+                            resource: "OBJ material libraries",
+                            additional: 1,
+                        })?;
+                    mtl::read_mtl(&bytes, &origin, ctx, &mut self.definitions)?;
+                    self.libraries.insert(origin);
+                }
+            }
+            Err(error) if ctx.mode() == ImportMode::Lenient && library_unavailable(&error) => {
+                at.warn(
+                    ctx,
+                    "obj.mtl_unavailable",
+                    format!("could not read OBJ material library '{reference}': {error}"),
+                );
+            }
+            Err(error) => return Err(error),
         }
         Ok(())
     }
@@ -1003,15 +1043,15 @@ impl<'a> Materials<'a> {
         Ok(self.active)
     }
 
-    fn finish(self, scene: &mut Scene, ctx: &mut ImportContext<'_>) -> Result<(), ImportError> {
-        let mut definitions = std::mem::take(&mut scene.materials);
+    fn finish(mut self, scene: &mut Scene, ctx: &mut ImportContext<'_>) -> Result<(), ImportError> {
+        let mut textures = mtl::TextureCache::default();
         try_reserve(&mut scene.materials, self.order.len(), "OBJ materials")?;
         for (index, (name, location)) in self.order.into_iter().enumerate() {
             if index.is_multiple_of(GEOMETRY_CHUNK) {
                 ctx.check_cancelled()?;
             }
-            let material = if let Some(id) = self.handles.get(&name) {
-                std::mem::take(&mut definitions[id.index()])
+            let material = if let Some((origin, definition)) = self.definitions.remove(&name) {
+                definition.finish(name, &origin, ctx, scene, &mut textures)?
             } else {
                 let message = format!("undefined OBJ material '{name}'");
                 if ctx.mode() == ImportMode::Strict {
@@ -1032,9 +1072,5 @@ impl<'a> Materials<'a> {
 }
 
 fn library_unavailable(error: &ImportError) -> bool {
-    match error.io_error() {
-        Some(IoError::NoBackend) => true,
-        Some(IoError::Io(error)) => error.kind() == ErrorKind::NotFound,
-        _ => false,
-    }
+    matches!(error.io_error(), Some(IoError::NoBackend)) || not_found(error)
 }

@@ -1,12 +1,14 @@
 //! Wavefront OBJ geometry and MTL material libraries.
 
+use std::io::ErrorKind;
+
 #[path = "obj.rs"]
 mod geometry;
 mod mtl;
 
 use baozi_core::{Scene, SceneSpace, UvOrigin};
 use baozi_import::{
-    Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError, MatchConfidence,
+    Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError, IoError, MatchConfidence,
     SourceLocation, util::text::decode_text,
 };
 
@@ -63,4 +65,30 @@ impl FormatImporter for ObjImporter {
         space.uv_origin.get_or_insert(UvOrigin::BottomLeft);
         geometry::read(&text, &origin, space, ctx)
     }
+}
+
+fn uncomment_quoted<'a>(text: &'a str, quoted: &mut bool) -> &'a str {
+    for (index, token) in text.match_indices(['"', '#']) {
+        if token == "\"" {
+            *quoted = !*quoted;
+        } else if !*quoted {
+            return &text[..index];
+        }
+    }
+    text
+}
+
+fn path_operand(text: &str) -> Option<&str> {
+    let path = if let Some(quoted) = text.strip_prefix('"') {
+        quoted
+            .strip_suffix('"')
+            .filter(|path| !path.contains('"'))?
+    } else {
+        text
+    };
+    (!path.is_empty()).then_some(path)
+}
+
+fn not_found(error: &ImportError) -> bool {
+    matches!(error.io_error(), Some(IoError::Io(error)) if error.kind() == ErrorKind::NotFound)
 }

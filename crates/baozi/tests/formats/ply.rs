@@ -1,9 +1,103 @@
 use baozi::import::ImportErrorKind;
 use baozi::scene::{
-    AttributeDomain, ColorInterpretation, CustomAttributeData, Positions, TexcoordValues,
-    TopologyKind,
+    AttributeDomain, ColorInterpretation, CustomAttributeData, MetadataValue, Positions,
+    TexcoordValues, TopologyKind,
 };
 use baozi::{CancellationToken, ImportLimits, ImportMode, Importer};
+
+const POINT_DECLARATION: &str =
+    "element vertex 1\nproperty uchar x\nproperty uchar y\nproperty uchar z\n";
+
+#[test]
+fn header_metadata_preserves_utf8_without_loosening_ascii_syntax() {
+    let comment = format!(" {}资产", "x".repeat(4094));
+    let input = format!(
+        "ply\nformat ascii 1.0\ncomment {comment}\nobj_info\t模型 🫖\n\
+         {POINT_DECLARATION}end_header\n1 2 3\n"
+    );
+    let mut invalid_utf8 = input.as_bytes().to_vec();
+    invalid_utf8[input.find("资产").unwrap()] = 0xff;
+    let unicode_property = input.replacen("uchar x", "uchar 坐标", 1);
+    let unicode_body = input.replacen("1 2 3", "1 2 三", 1);
+
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let importer = Importer::default().with_mode(mode);
+        let report = importer.read_bytes("point.ply", input.as_bytes()).unwrap();
+        let metadata = &report.scene.meshes[0].metadata;
+        assert_eq!(
+            metadata["ply:comments"],
+            MetadataValue::Array(vec![MetadataValue::String(comment.clone())])
+        );
+        assert_eq!(
+            metadata["ply:obj_info"],
+            MetadataValue::Array(vec![MetadataValue::String("模型 🫖".into())])
+        );
+        assert!(report.diagnostics.is_empty());
+        for invalid in [
+            invalid_utf8.as_slice(),
+            unicode_property.as_bytes(),
+            unicode_body.as_bytes(),
+        ] {
+            let error = importer.read_bytes("point.ply", invalid).unwrap_err();
+            assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+        }
+    }
+}
+
+#[test]
+fn lenient_recovers_bom_and_bare_cr_with_source_locations() {
+    let bom = format!("\u{feff}ply\nformat ascii 1.0\n{POINT_DECLARATION}end_header\n1 2 3\n");
+    let mixed = format!("ply\rformat ascii 1.0\r\n{POINT_DECLARATION}end_header\n1 2 3\r");
+    let body_cr = format!("ply\nformat ascii 1.0\n{POINT_DECLARATION}end_header\n1 2 3\r");
+    let strict = Importer::default().with_mode(ImportMode::Strict);
+    for (input, code, span, line) in [
+        (&bom, "ply.bom", 0..3, 1),
+        (&mixed, "ply.bare_cr", 3..4, 1),
+        (&body_cr, "ply.bare_cr", body_cr.len() - 1..body_cr.len(), 8),
+    ] {
+        let error = strict.read_bytes("point", input.as_bytes()).unwrap_err();
+        let ImportErrorKind::InvalidData {
+            location: Some(location),
+            ..
+        } = error.kind()
+        else {
+            panic!("expected a located PLY error, got {error}");
+        };
+        assert_eq!(location.byte_span.as_ref().unwrap(), &span);
+        assert_eq!(location.line, Some(line));
+        let report = baozi::load_bytes("point", input.as_bytes()).unwrap();
+        assert_eq!(
+            report.scene.meshes[0].primitives[0].positions.get_f32(0),
+            [1.0, 2.0, 3.0]
+        );
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, code);
+        let location = report.diagnostics[0].location.as_ref().unwrap();
+        assert_eq!(location.byte_span.as_ref().unwrap(), &span);
+        assert_eq!(location.line, Some(line));
+    }
+
+    let binary_header =
+        format!("\u{feff}ply\nformat binary_big_endian 1.0\n{POINT_DECLARATION}end_header\n")
+            .replace('\n', "\r")
+            .into_bytes();
+    for &first in b"\r\n" {
+        let binary = [binary_header.as_slice(), &[first, 2, 3]].concat();
+        let report = baozi::load_bytes("point", &binary).unwrap();
+        assert_eq!(
+            report.scene.meshes[0].primitives[0].positions.get_f32(0),
+            [f32::from(first), 2.0, 3.0]
+        );
+        assert_eq!(
+            report
+                .diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.code)
+                .collect::<Vec<_>>(),
+            ["ply.bom", "ply.bare_cr"]
+        );
+    }
+}
 
 #[test]
 fn binary_header_keeps_body_bytes_and_scalar_widths() {
@@ -38,6 +132,69 @@ fn binary_header_keeps_body_bytes_and_scalar_widths() {
             }
         }
     }
+}
+
+#[test]
+fn trailing_data_is_rejected_or_reported_after_declared_records() {
+    let ascii =
+        format!("ply\nformat ascii 1.0\n{POINT_DECLARATION}end_header\n1 2 3\n").into_bytes();
+    let mut binary =
+        format!("ply\nformat binary_little_endian 1.0\n{POINT_DECLARATION}end_header\n")
+            .into_bytes();
+    binary.extend_from_slice(&[1, 2, 3]);
+    let strict = Importer::default().with_mode(ImportMode::Strict);
+    for (prefix, trailing, line) in [
+        (ascii.as_slice(), &b"4 5 6\n"[..], Some(9)),
+        (ascii.as_slice(), &b" \t\n"[..], Some(9)),
+        (binary.as_slice(), &b"\0\n"[..], None),
+    ] {
+        assert!(strict.read_bytes("point.ply", prefix).is_ok());
+        let input = [prefix, trailing].concat();
+        let error = strict.read_bytes("point.ply", &input).unwrap_err();
+        let ImportErrorKind::InvalidData {
+            location: Some(location),
+            ..
+        } = error.kind()
+        else {
+            panic!("expected a located PLY error, got {error}");
+        };
+        let span = prefix.len()..input.len();
+        assert_eq!(location.byte_span.as_ref().unwrap(), &span);
+        assert_eq!(location.line, line);
+        let report = baozi::load_bytes("point.ply", &input).unwrap();
+        assert_eq!(
+            report.scene.meshes[0].primitives[0].positions.get_f32(0),
+            [1.0, 2.0, 3.0]
+        );
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "ply.trailing_data");
+        let location = report.diagnostics[0].location.as_ref().unwrap();
+        assert_eq!(location.byte_span.as_ref().unwrap(), &span);
+        assert_eq!(location.line, line);
+    }
+}
+
+#[test]
+fn lenient_skips_blank_ascii_lines_without_counting_them_as_data() {
+    let declaration = POINT_DECLARATION.replace("vertex 1", "vertex 2");
+    let prefix = format!("ply\nformat ascii 1.0\n{declaration}end_header\n \t\n1 2 3\n\n");
+    let input = format!("{prefix}4 5 6");
+    let strict = Importer::default().with_mode(ImportMode::Strict);
+    assert!(strict.read_bytes("point.ply", input.as_bytes()).is_err());
+    let report = baozi::load_bytes("point.ply", input.as_bytes()).unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(
+        report.scene.meshes[0].primitives[0].positions.as_f32(),
+        Some(&[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]][..])
+    );
+    assert!(baozi::load_bytes("point.ply", prefix.as_bytes()).is_err());
+
+    let empty_records = format!(
+        "ply\nformat ascii 1.0\nelement metadata 2\n{POINT_DECLARATION}end_header\n\n\n1 2 3\n"
+    );
+    let report = baozi::load_bytes("point.ply", empty_records.as_bytes()).unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "ply.element_ignored");
 }
 
 #[test]
@@ -100,6 +257,203 @@ fn polygon_retains_vertex_and_corner_uvs_and_face_scalars() {
         .read_bytes("seams.ply", mismatch.as_bytes())
         .unwrap_err();
     assert!(error.to_string().contains("face.texcoord"));
+}
+
+#[test]
+fn lenient_drops_two_vertex_faces_without_spending_the_kept_face_index_budget() {
+    let header = "ply\nformat ascii 1.0\nelement vertex 3\nproperty uchar x\n\
+                  property uchar y\nproperty uchar z\nelement face 2\nproperty int id\n";
+    let index_list = "property list uchar uchar vertex_indices\n";
+    let uv_list = "property list uchar float texcoord\n";
+    let vertices = "end_header\n0 0 0\n1 0 0\n0 1 0\n";
+    let strict = Importer::default().with_mode(ImportMode::Strict);
+    let lenient = Importer::default().with_limits(ImportLimits {
+        max_indices: 3,
+        ..Default::default()
+    });
+    for (first, second, dropped, retained) in [
+        (
+            index_list,
+            uv_list,
+            "99 2 0 1 4 0 0 1 0",
+            "7 3 0 1 2 6 0 0 1 0 0 1",
+        ),
+        (
+            uv_list,
+            index_list,
+            "99 4 0 0 1 0 2 0 1",
+            "7 6 0 0 1 0 0 1 3 0 1 2",
+        ),
+    ] {
+        let input = format!("{header}{first}{second}{vertices}{dropped}\n{retained}\n");
+        assert!(strict.read_bytes("faces.ply", input.as_bytes()).is_err());
+        let report = lenient.read_bytes("faces.ply", input.as_bytes()).unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "ply.degenerate_face");
+        assert_eq!(
+            report.diagnostics[0].location.as_ref().unwrap().line,
+            Some(15)
+        );
+        let primitive = &report.scene.meshes[0].primitives[0];
+        assert_eq!(primitive.topology, TopologyKind::Triangles);
+        assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2][..]));
+        assert_eq!(
+            primitive.texcoords[0].values,
+            TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+        );
+        assert_eq!(
+            primitive.custom_attributes[0].data,
+            CustomAttributeData::I32(vec![7])
+        );
+        report.scene.validate().unwrap();
+    }
+}
+
+#[test]
+fn two_vertex_binary_faces_are_skipped_but_bad_indices_still_fail() {
+    let header = b"ply\nformat binary_little_endian 1.0\nelement vertex 2\n\
+                   property uchar x\nproperty uchar y\nproperty uchar z\nelement face 1\n\
+                   property list uchar uchar vertex_indices\nend_header\n";
+    let mut input = header.to_vec();
+    input.extend_from_slice(&[0, 0, 0, 1, 0, 0, 2, 0, 1]);
+    let report = baozi::load_bytes("edge.ply", &input).unwrap();
+    assert_eq!(
+        report.scene.meshes[0].primitives[0].topology,
+        TopologyKind::Points
+    );
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "ply.degenerate_face");
+    assert_eq!(
+        report.diagnostics[0].location.as_ref().unwrap().byte_span,
+        Some(header.len() + 6..header.len() + 7)
+    );
+    assert!(baozi::load_bytes("edge.ply", &input[..input.len() - 1]).is_err());
+    let last = input.last_mut().unwrap();
+    *last = 2;
+    assert!(baozi::load_bytes("edge.ply", &input).is_err());
+}
+
+#[test]
+fn only_multiple_components_trigger_partial_channel_diagnostics() {
+    for property in ["t", "r", "a", "u", "v"] {
+        let input = format!(
+            "ply\nformat ascii 1.0\n{POINT_DECLARATION}property uchar {property}\n\
+             end_header\n1 2 3 42\n"
+        );
+        for mode in [ImportMode::Strict, ImportMode::Lenient] {
+            let report = Importer::default()
+                .with_mode(mode)
+                .read_bytes("point.ply", input.as_bytes())
+                .unwrap();
+            let primitive = &report.scene.meshes[0].primitives[0];
+            assert!(report.diagnostics.is_empty(), "{mode:?}: {property}");
+            assert!(primitive.texcoords.is_empty());
+            assert!(primitive.colors.is_empty());
+            assert_eq!(primitive.custom_attributes.len(), 1);
+            assert_eq!(primitive.custom_attributes[0].name, property);
+            assert_eq!(
+                primitive.custom_attributes[0].data,
+                CustomAttributeData::U32(vec![42])
+            );
+        }
+    }
+
+    let input = format!(
+        "ply\nformat ascii 1.0\n{POINT_DECLARATION}property float nx\nproperty float nz\n\
+         property uchar r\nproperty uchar a\nend_header\n1 2 3 0 1 9 42\n"
+    );
+    let error = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("point.ply", input.as_bytes())
+        .unwrap_err();
+    assert!(error.to_string().contains("incomplete PLY normals"));
+    let report = baozi::load_bytes("point.ply", input.as_bytes()).unwrap();
+    let primitive = &report.scene.meshes[0].primitives[0];
+    assert!(primitive.normals.is_none());
+    assert!(primitive.colors.is_empty());
+    assert_eq!(
+        primitive
+            .custom_attributes
+            .iter()
+            .map(|attribute| attribute.name.as_str())
+            .collect::<Vec<_>>(),
+        ["nx", "nz", "r", "a"]
+    );
+    assert_eq!(report.diagnostics.len(), 2);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code == "ply.partial_channel")
+    );
+}
+
+#[test]
+fn diffuse_color_aliases_produce_rgba_channels_in_both_modes() {
+    let input = format!(
+        "ply\nformat ascii 1.0\n{POINT_DECLARATION}property uchar diffuse_red\n\
+         property uchar diffuse_green\nproperty uchar diffuse_blue\nproperty uchar diffuse_alpha\n\
+         end_header\n1 2 3 255 64 0 128\n"
+    );
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let report = Importer::default()
+            .with_mode(mode)
+            .read_bytes("colors.ply", input.as_bytes())
+            .unwrap();
+        let primitive = &report.scene.meshes[0].primitives[0];
+        assert!(report.diagnostics.is_empty());
+        assert!(primitive.custom_attributes.is_empty());
+        assert_eq!(primitive.colors.len(), 1);
+        assert_eq!(primitive.colors[0].domain, AttributeDomain::Vertex);
+        assert_eq!(
+            primitive.colors[0].color_space,
+            ColorInterpretation::SrgbColor
+        );
+        assert_eq!(
+            primitive.colors[0].values,
+            [[1.0, 64.0 / 255.0, 0.0, 128.0 / 255.0]]
+        );
+    }
+}
+
+#[test]
+fn lenient_normalizes_signed_color_components_by_their_declared_width() {
+    let input = format!(
+        "ply\nformat ascii 1.0\n{POINT_DECLARATION}property char red\nproperty short green\n\
+         property int blue\nproperty char alpha\nend_header\n1 2 3 -128 32767 0 0\n"
+    );
+    let strict = Importer::default().with_mode(ImportMode::Strict);
+    assert!(strict.read_bytes("colors.ply", input.as_bytes()).is_err());
+    let report = baozi::load_bytes("colors.ply", input.as_bytes()).unwrap();
+    let color = &report.scene.meshes[0].primitives[0].colors[0];
+    assert_eq!(color.color_space, ColorInterpretation::SrgbColor);
+    assert_eq!(color.values, [[0.0, 1.0, 0.5, 128.0 / 255.0]]);
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "ply.signed_color");
+}
+
+#[test]
+fn lenient_clamps_finite_float_colors_but_rejects_non_finite_values() {
+    let declaration = POINT_DECLARATION.replace("vertex 1", "vertex 2");
+    let header = format!(
+        "ply\nformat ascii 1.0\n{declaration}property float red\nproperty double green\n\
+         property float blue\nproperty float alpha\nend_header\n"
+    );
+    let input = format!("{header}1 2 3 -0.125 1.25 0.25 1\n4 5 6 1.25 -0.125 0.75 -0.5\n");
+    let strict = Importer::default().with_mode(ImportMode::Strict);
+    assert!(strict.read_bytes("colors.ply", input.as_bytes()).is_err());
+    let in_range = format!("{header}1 2 3 0 1 0.25 1\n4 5 6 1 0 0.75 0\n");
+    assert!(strict.read_bytes("colors.ply", in_range.as_bytes()).is_ok());
+    let report = baozi::load_bytes("colors.ply", input.as_bytes()).unwrap();
+    let color = &report.scene.meshes[0].primitives[0].colors[0];
+    assert_eq!(color.color_space, ColorInterpretation::LinearColor);
+    assert_eq!(color.values, [[0.0, 1.0, 0.25, 1.0], [1.0, 0.0, 0.75, 0.0]]);
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "ply.color_clamped");
+    for token in ["NaN", "inf", "-inf"] {
+        let malformed = input.replacen("-0.125", token, 1);
+        assert!(baozi::load_bytes("colors.ply", malformed.as_bytes()).is_err());
+    }
 }
 
 #[test]

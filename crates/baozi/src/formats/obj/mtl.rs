@@ -1,25 +1,31 @@
-use std::{collections::HashMap, hash::Hash, io::ErrorKind};
+use std::{collections::HashMap, hash::Hash, sync::Arc};
 
 use baozi_core::{
-    AlphaMode, BlendMode, ColorInterpretation, Image, ImageData, ImageId, LegacyMaterial, Material,
-    MaterialId, MetadataValue, PbrMetallicRoughness, Sampler, SamplerId, Scene, ShadingModel,
-    SheenFactors, Texture, TextureAddressMode, TextureBinding, TextureChannel,
-    TextureChannelSwizzle as Swizzle, TextureId, TextureRole, TextureTransform, Vec2,
+    AlphaMode, AnisotropyFactors, BlendMode, ClearcoatFactors, ColorInterpretation, Image,
+    ImageData, ImageId, LegacyMaterial, Material, MetadataMap, MetadataValue, PbrMetallicRoughness,
+    Sampler, SamplerId, Scene, ShadingModel, SheenFactors, Texture, TextureAddressMode,
+    TextureBinding, TextureChannel, TextureChannelSwizzle as Swizzle, TextureId, TextureRole,
+    TextureTransform, Vec2,
 };
 use baozi_import::{
     AssetPath, Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode,
-    IoError, SourceLocation, try_reserve,
+    SourceLocation, try_reserve,
     util::text::{TextScanner, decode_text},
 };
 
-type TextureCache = HashMap<(AssetPath, bool), TextureId>;
+use super::{not_found, path_operand, uncomment_quoted};
+
+const DISSOLVE_HALO: &str = "obj:dissolve_halo";
+const CLEARCOAT_THICKNESS: &str = "obj:clearcoat_thickness";
+const SPHERE_REFLECTION: &str = "obj:reflection_sphere";
+
+pub(super) type Definitions = HashMap<String, (Arc<AssetPath>, Definition)>;
 
 pub(super) fn read_mtl(
     bytes: &[u8],
     origin: &AssetPath,
     ctx: &mut ImportContext<'_>,
-    scene: &mut Scene,
-    handles: &mut HashMap<String, MaterialId>,
+    definitions: &mut Definitions,
 ) -> Result<(), ImportError> {
     ctx.check_cancelled()?;
     let (text, recovered) = decode_text(bytes, ctx.mode()).map_err(|error| {
@@ -34,9 +40,8 @@ pub(super) fn read_mtl(
 
     let mut lines = TextScanner::new(&text);
     let mut continued = String::new();
-    let mut definitions = Vec::<Definition>::new();
-    let mut names = HashMap::<String, usize>::new();
-    let mut current: Option<usize> = None;
+    let mut parsed = HashMap::new();
+    let mut current: Option<(String, Definition)> = None;
     while let Some(line) = lines.next() {
         ctx.check_cancelled()?;
         let source = Statement {
@@ -44,7 +49,7 @@ pub(super) fn read_mtl(
             line: line.number,
         };
         let mut quoted = false;
-        let mut text = uncomment(line.text, &mut quoted);
+        let mut text = uncomment_quoted(line.text, &mut quoted).trim_ascii();
         continued.clear();
         while let Some(prefix) = text.strip_suffix('\\') {
             ctx.check_cancelled()?;
@@ -58,7 +63,7 @@ pub(super) fn read_mtl(
                 break;
             };
             append_line(&mut continued, prefix)?;
-            text = uncomment(next.text, &mut quoted);
+            text = uncomment_quoted(next.text, &mut quoted).trim_ascii();
         }
         if !continued.is_empty() {
             append_line(&mut continued, text)?;
@@ -69,73 +74,60 @@ pub(super) fn read_mtl(
             continue;
         }
         if keyword != "newmtl" {
-            if let Some(index) = current {
-                definitions[index].read(keyword, value, source, ctx)?;
+            if let Some((_, definition)) = &mut current {
+                definition.read(keyword, value, source, ctx)?;
             } else {
                 source.issue(ctx, "obj.mtl_missing_name", "MTL property precedes newmtl")?;
             }
             continue;
         }
+        if let Some((name, definition)) = current.take() {
+            parsed.insert(name, definition);
+        }
         if value.is_empty() || value.contains('\0') {
             source.issue(ctx, "obj.mtl_bad_name", "invalid MTL material name")?;
-            current = None;
             continue;
         }
-        let index = if let Some(&index) = names.get(value) {
+        if parsed.contains_key(value) {
             source.issue(
                 ctx,
                 "obj.mtl_duplicate_material",
                 format!("redefined MTL material {value:?}"),
             )?;
-            definitions[index] = Definition::new(value);
-            index
         } else {
-            try_reserve(&mut definitions, 1, "MTL definitions")?;
-            reserve_map(&mut names, "MTL material names")?;
-            let index = definitions.len();
-            definitions.push(Definition::new(value));
-            names.insert(value.to_owned(), index);
-            index
-        };
-        current = Some(index);
+            reserve_map(&mut parsed, "MTL definitions")?;
+        }
+        current = Some((value.to_owned(), Definition::default()));
+    }
+    if let Some((name, definition)) = current {
+        parsed.insert(name, definition);
     }
 
-    let mut textures = HashMap::new();
-    for definition in definitions {
+    let origin = Arc::new(origin.clone());
+    for (name, definition) in parsed {
         ctx.check_cancelled()?;
-        // Libraries are searched in OBJ declaration order. Only effective maps acquire images.
-        if handles.contains_key(&definition.name) {
-            continue;
+        if !definitions.contains_key(&name) {
+            reserve_map(definitions, "OBJ material definitions")?;
+            definitions.insert(name, (Arc::clone(&origin), definition));
         }
-        let id = MaterialId(arena_index(scene.materials.len(), "MTL materials")?);
-        try_reserve(&mut scene.materials, 1, "MTL materials")?;
-        reserve_map(handles, "OBJ material handles")?;
-        let (name, material) = definition.finish(origin, ctx, scene, &mut textures)?;
-        scene.materials.push(material);
-        handles.insert(name, id);
     }
     Ok(())
 }
 
 #[derive(Default)]
-struct Definition {
-    name: String,
+pub(super) struct Definition {
     legacy: LegacyMaterial,
     roughness: Option<f32>,
     metallic: Option<f32>,
-    sheen: Option<f32>,
-    illum: Option<i64>,
+    sheen: Option<[f32; 3]>,
+    clearcoat: Option<f32>,
+    clearcoat_roughness: Option<f32>,
+    anisotropy: Option<AnisotropyFactors>,
+    metadata: MetadataMap,
     maps: Vec<Map>,
 }
 
 impl Definition {
-    fn new(name: &str) -> Self {
-        Self {
-            name: name.to_owned(),
-            ..Self::default()
-        }
-    }
-
     fn read(
         &mut self,
         keyword: &str,
@@ -144,22 +136,44 @@ impl Definition {
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
         match keyword {
-            "Ka" | "Kd" | "Ks" | "Ke" => match rgb(value) {
-                Ok(color) => match keyword {
+            "Ka" | "Kd" | "Ks" | "Ke" | "Tf" | "Ps" => {
+                let color = rgb(value).and_then(|color| {
+                    (keyword != "Ps" || color.iter().all(|&component| component <= 1.))
+                        .then_some(color)
+                        .ok_or("obj.mtl_bad_float")
+                });
+                let color = match color {
+                    Ok(color) => color,
+                    Err(code) => {
+                        return source.issue(ctx, code, format!("invalid MTL {keyword} color"));
+                    }
+                };
+                match keyword {
                     "Ka" => self.legacy.ambient = color,
                     "Kd" => self.legacy.diffuse = color,
                     "Ks" => self.legacy.specular = color,
-                    _ => self.legacy.emissive = color,
-                },
-                Err(code) => {
-                    return source.issue(ctx, code, format!("invalid MTL {keyword} color"));
+                    "Ke" => self.legacy.emissive = color,
+                    "Tf" => {
+                        self.metadata.insert(
+                            "obj:transmission_filter".to_owned(),
+                            MetadataValue::Vec3(color),
+                        );
+                    }
+                    _ => self.sheen = Some(color),
                 }
-            },
-            "Ns" | "d" | "Tr" | "Ni" | "Pr" | "Pm" | "Ps" => {
-                let number = finite(value).filter(|&number| match keyword {
-                    "Ns" => number >= 0.,
-                    "Ni" => number > 0.,
-                    _ => (0. ..=1.).contains(&number),
+            }
+            "Ns" | "d" | "Tr" | "Ni" | "Pr" | "Pm" | "Pc" | "Pcr" | "aniso" | "anisor" => {
+                let (first, rest) = word(value);
+                let halo = keyword == "d" && first == "-halo";
+                let value = if halo { rest } else { value };
+                let number = finite(value).and_then(|number| match keyword {
+                    "Ns" | "Pc" => (number >= 0.).then_some(number),
+                    "Ni" => (number > 0.).then_some(number),
+                    "anisor" => {
+                        let radians = number * std::f32::consts::TAU;
+                        radians.is_finite().then_some(radians)
+                    }
+                    _ => (0. ..=1.).contains(&number).then_some(number),
                 });
                 let Some(number) = number else {
                     return source.issue(
@@ -170,12 +184,37 @@ impl Definition {
                 };
                 match keyword {
                     "Ns" => self.legacy.shininess = number,
-                    "d" => self.legacy.opacity = number,
-                    "Tr" => self.legacy.opacity = 1. - number,
+                    "d" | "Tr" => {
+                        self.legacy.opacity = if keyword == "Tr" { 1. - number } else { number };
+                        if halo {
+                            self.metadata
+                                .insert(DISSOLVE_HALO.to_owned(), MetadataValue::Bool(true));
+                        } else {
+                            self.metadata.remove(DISSOLVE_HALO);
+                        }
+                    }
                     "Ni" => self.legacy.optical_density = Some(number),
                     "Pr" => self.roughness = Some(number),
                     "Pm" => self.metallic = Some(number),
-                    _ => self.sheen = Some(number),
+                    "Pc" => {
+                        if number > 1. {
+                            source.issue(
+                                ctx,
+                                "obj.mtl_clearcoat_clamped",
+                                "MTL clearcoat thickness exceeds the supported unit factor",
+                            )?;
+                            self.metadata.insert(
+                                CLEARCOAT_THICKNESS.to_owned(),
+                                MetadataValue::Float(f64::from(number)),
+                            );
+                        } else {
+                            self.metadata.remove(CLEARCOAT_THICKNESS);
+                        }
+                        self.clearcoat = Some(number.min(1.));
+                    }
+                    "Pcr" => self.clearcoat_roughness = Some(number),
+                    "aniso" => self.anisotropy.get_or_insert_default().strength = number,
+                    _ => self.anisotropy.get_or_insert_default().rotation = number,
                 }
             }
             "illum" => {
@@ -186,19 +225,19 @@ impl Definition {
                         "invalid MTL illumination model",
                     );
                 };
-                self.illum = Some(model);
+                self.metadata
+                    .insert("obj:illum".to_owned(), MetadataValue::Int(model));
             }
             _ => {
-                let Some(role) = map_role(keyword) else {
+                let Some(target) = map_target(keyword) else {
                     return source.issue(
                         ctx,
                         "obj.mtl_unknown_statement",
                         format!("unsupported MTL statement {keyword:?}"),
                     );
                 };
-                if let Some(map) = Map::parse(role, value, source, ctx)? {
-                    // Replacing a role moves its effective declaration to the end.
-                    self.maps.retain(|prior| prior.role != role);
+                if let Some(map) = Map::parse(target, value, source, ctx)? {
+                    self.maps.retain(|prior| prior.target != map.target);
                     try_reserve(&mut self.maps, 1, "MTL maps")?;
                     self.maps.push(map);
                 }
@@ -207,37 +246,57 @@ impl Definition {
         Ok(())
     }
 
-    fn finish(
+    pub(super) fn finish(
         self,
+        name: String,
         origin: &AssetPath,
         ctx: &mut ImportContext<'_>,
         scene: &mut Scene,
         textures: &mut TextureCache,
-    ) -> Result<(String, Material), ImportError> {
-        let has_map = |role| self.maps.iter().any(|map| map.role == role);
+    ) -> Result<Material, ImportError> {
+        let has_map = |role| {
+            self.maps
+                .iter()
+                .any(|map| map.target == MapTarget::Uv(role))
+        };
         let metallic_map = has_map(TextureRole::Metallic);
+        let sheen = self
+            .sheen
+            .or_else(|| has_map(TextureRole::SheenColor).then_some([1.; 3]))
+            .map(|color| SheenFactors {
+                color,
+                ..SheenFactors::default()
+            });
+        let coat_factor = self
+            .clearcoat
+            .or_else(|| has_map(TextureRole::Clearcoat).then_some(1.));
+        let coat_roughness = self
+            .clearcoat_roughness
+            .or_else(|| has_map(TextureRole::ClearcoatRoughness).then_some(1.));
+        let clearcoat =
+            (coat_factor.is_some() || coat_roughness.is_some()).then(|| ClearcoatFactors {
+                factor: coat_factor.unwrap_or_default(),
+                roughness: coat_roughness.unwrap_or_default(),
+            });
         let pbr = self.roughness.is_some()
             || self.metallic.is_some()
-            || self.sheen.is_some()
+            || sheen.is_some()
+            || clearcoat.is_some()
+            || self.anisotropy.is_some()
             || metallic_map
             || has_map(TextureRole::Roughness);
         let mut material = Material {
-            name: Some(self.name.clone()),
+            name: Some(name),
             legacy: Some(self.legacy),
             emissive: self.legacy.emissive,
             ior: self.legacy.optical_density,
-            sheen: self.sheen.map(|value| SheenFactors {
-                color: [value; 3],
-                ..Default::default()
-            }),
+            sheen,
+            clearcoat,
+            anisotropy: self.anisotropy,
             shading_model: ShadingModel::LegacyPhong,
+            metadata: self.metadata,
             ..Material::default()
         };
-        if let Some(model) = self.illum {
-            material
-                .metadata
-                .insert("obj:illum".to_owned(), MetadataValue::Int(model));
-        }
         if pbr {
             let [r, g, b] = self.legacy.diffuse.map(|component| component.min(1.));
             material.shading_model = ShadingModel::PbrMetallicRoughness;
@@ -250,39 +309,79 @@ impl Definition {
         let mut blend = self.legacy.opacity < 1.;
         try_reserve(&mut material.bindings, self.maps.len(), "MTL bindings")?;
         for map in self.maps {
+            let role = match map.target {
+                MapTarget::Uv(role) => role,
+                MapTarget::Reflection(key) => {
+                    ctx.warn(
+                        Diagnostic::warning(
+                            "obj.mtl_reflection_unbound",
+                            "MTL reflection map was preserved without a texture binding",
+                        )
+                        .at(source_location(origin, Some(map.line))),
+                    );
+                    material
+                        .metadata
+                        .insert(key.to_owned(), MetadataValue::String(map.path));
+                    continue;
+                }
+            };
             let source = Statement {
                 origin,
                 line: map.line,
             };
-            if let Some(texture) = read_texture(&map, source, ctx, scene, textures)? {
-                let mut binding = map.binding(texture);
-                if pbr && binding.role == TextureRole::Diffuse {
-                    binding.role = TextureRole::BaseColor;
-                }
-                blend |= map.role == TextureRole::Opacity;
-                material.bindings.push(binding);
+            if let Some(texture) = textures.read(&map, source, ctx, scene)? {
+                let role = if pbr && role == TextureRole::Diffuse {
+                    TextureRole::BaseColor
+                } else {
+                    role
+                };
+                blend |= role == TextureRole::Opacity;
+                material.bindings.push(map.binding(role, texture));
             }
         }
         if blend {
             material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
         }
-        Ok((self.name, material))
+        Ok(material)
     }
 }
 
-fn map_role(keyword: &str) -> Option<TextureRole> {
-    Some(match keyword {
-        "map_Ka" => TextureRole::Ambient,
-        "map_Kd" => TextureRole::Diffuse,
-        "map_Ks" => TextureRole::Specular,
-        "map_Ke" => TextureRole::Emissive,
-        "map_d" => TextureRole::Opacity,
-        "map_bump" | "map_Bump" | "bump" => TextureRole::Height,
-        "norm" | "map_Kn" => TextureRole::Normal,
-        "map_Ns" => TextureRole::Shininess,
-        "map_Pr" => TextureRole::Roughness,
-        "map_Pm" => TextureRole::Metallic,
-        "disp" => TextureRole::Displacement,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MapTarget {
+    Uv(TextureRole),
+    Reflection(&'static str),
+}
+
+fn map_target(keyword: &str) -> Option<MapTarget> {
+    Some(MapTarget::Uv(match keyword.to_ascii_lowercase().as_str() {
+        "map_ka" => TextureRole::Ambient,
+        "map_kd" => TextureRole::Diffuse,
+        "map_ks" => TextureRole::Specular,
+        "map_ke" => TextureRole::Emissive,
+        "map_d" | "map_tr" => TextureRole::Opacity,
+        "map_bump" | "bump" => TextureRole::Height,
+        "norm" | "map_kn" => TextureRole::Normal,
+        "map_ns" => TextureRole::Shininess,
+        "map_pr" => TextureRole::Roughness,
+        "map_pm" => TextureRole::Metallic,
+        "map_ps" => TextureRole::SheenColor,
+        "map_pc" => TextureRole::Clearcoat,
+        "map_pcr" => TextureRole::ClearcoatRoughness,
+        "disp" | "map_disp" => TextureRole::Displacement,
+        "refl" | "map_refl" => return Some(MapTarget::Reflection(SPHERE_REFLECTION)),
+        _ => return None,
+    }))
+}
+
+fn reflection_key(projection: &str) -> Option<&'static str> {
+    Some(match projection.to_ascii_lowercase().as_str() {
+        "sphere" => SPHERE_REFLECTION,
+        "cube_top" => "obj:reflection_cube_top",
+        "cube_bottom" => "obj:reflection_cube_bottom",
+        "cube_front" => "obj:reflection_cube_front",
+        "cube_back" => "obj:reflection_cube_back",
+        "cube_left" => "obj:reflection_cube_left",
+        "cube_right" => "obj:reflection_cube_right",
         _ => return None,
     })
 }
@@ -290,7 +389,7 @@ fn map_role(keyword: &str) -> Option<TextureRole> {
 struct Map {
     path: String,
     line: usize,
-    role: TextureRole,
+    target: MapTarget,
     transform: TextureTransform,
     clamp: bool,
     strength: f32,
@@ -299,7 +398,7 @@ struct Map {
 
 impl Map {
     fn parse(
-        role: TextureRole,
+        mut target: MapTarget,
         mut value: &str,
         source: Statement<'_>,
         ctx: &mut ImportContext<'_>,
@@ -352,59 +451,73 @@ impl Map {
                     });
                     value = after;
                 }
+                "-type" if matches!(target, MapTarget::Reflection(_)) => {
+                    let Some(key) = reflection_key(argument) else {
+                        return source.bad_map(ctx, "invalid MTL reflection projection");
+                    };
+                    target = MapTarget::Reflection(key);
+                    value = after;
+                }
                 _ => {
                     source.issue(
                         ctx,
                         "obj.mtl_unsupported_texture_option",
                         format!("unsupported MTL texture option {option:?}"),
                     )?;
-                    if !after.is_empty() && !argument.starts_with('-') && !argument.starts_with('"')
-                    {
-                        value = after;
+                    match option {
+                        "-mm" | "-t" => {
+                            let count = if option == "-mm" { 2 } else { 3 };
+                            for _ in 0..count {
+                                let (component, rest) = word(value);
+                                if finite(component).is_none() {
+                                    return source.bad_map(ctx, "invalid MTL texture option tuple");
+                                }
+                                value = rest;
+                            }
+                        }
+                        _ if !after.is_empty()
+                            && !argument.starts_with('-')
+                            && !argument.starts_with('"') =>
+                        {
+                            value = after;
+                        }
+                        _ => {}
                     }
                 }
             }
         }
-        let path = if let Some(quoted) = value.strip_prefix('"') {
-            quoted
-                .strip_suffix('"')
-                .filter(|path| !path.contains('"'))
-                .unwrap_or_default()
-        } else if word(value).0.parse::<f32>().is_ok() {
-            return source.bad_map(ctx, "unexpected numeric MTL texture operand");
-        } else {
-            value
+        let Some(path) = path_operand(value) else {
+            return source.bad_map(ctx, "missing or invalid MTL texture path");
         };
-        if path.is_empty() {
-            return source.bad_map(ctx, "missing MTL texture path");
-        }
-        if offset[2] != 0. || scale[2] != 1. {
-            source.issue(
-                ctx,
-                "obj.mtl_texture_w_omitted",
-                "MTL texture W transform cannot be used with 2D UVs",
-            )?;
-        }
-        if strength.is_some() && !matches!(role, TextureRole::Height | TextureRole::Normal) {
-            source.issue(
-                ctx,
-                "obj.mtl_texture_strength_omitted",
-                "MTL -bm requires a bump or normal map",
-            )?;
-            strength = None;
-        }
-        if channel == Some(None) || (channel.is_some() && role == TextureRole::Normal) {
-            source.issue(
-                ctx,
-                "obj.mtl_texture_channel_omitted",
-                "MTL -imfchan requires a representable channel and map role",
-            )?;
-            channel = None;
+        if let MapTarget::Uv(role) = target {
+            if offset[2] != 0. || scale[2] != 1. {
+                source.issue(
+                    ctx,
+                    "obj.mtl_texture_w_omitted",
+                    "MTL texture W transform cannot be used with 2D UVs",
+                )?;
+            }
+            if strength.is_some() && !matches!(role, TextureRole::Height | TextureRole::Normal) {
+                source.issue(
+                    ctx,
+                    "obj.mtl_texture_strength_omitted",
+                    "MTL -bm requires a bump or normal map",
+                )?;
+                strength = None;
+            }
+            if channel == Some(None) || (channel.is_some() && role == TextureRole::Normal) {
+                source.issue(
+                    ctx,
+                    "obj.mtl_texture_channel_omitted",
+                    "MTL -imfchan requires a representable channel and map role",
+                )?;
+                channel = None;
+            }
         }
         Ok(Some(Self {
             path: path.to_owned(),
             line: source.line,
-            role,
+            target,
             transform: TextureTransform {
                 offset: Vec2::new(offset[0], offset[1]),
                 scale: Vec2::new(scale[0], scale[1]),
@@ -416,15 +529,18 @@ impl Map {
         }))
     }
 
-    fn binding(&self, texture: TextureId) -> TextureBinding {
-        let (color_interpretation, swizzle) = match self.role {
+    fn binding(&self, role: TextureRole, texture: TextureId) -> TextureBinding {
+        let (color_interpretation, swizzle) = match role {
             TextureRole::BaseColor | TextureRole::Diffuse => (
                 ColorInterpretation::SrgbColor,
                 self.channel.map_or(Swizzle::RGBA, |channel| {
                     Swizzle::Four([channel, channel, channel, TextureChannel::Alpha])
                 }),
             ),
-            TextureRole::Ambient | TextureRole::Specular | TextureRole::Emissive => (
+            TextureRole::Ambient
+            | TextureRole::Specular
+            | TextureRole::Emissive
+            | TextureRole::SheenColor => (
                 ColorInterpretation::SrgbColor,
                 self.channel
                     .map_or(Swizzle::RGB, |channel| Swizzle::Three([channel; 3])),
@@ -437,7 +553,7 @@ impl Map {
         };
         TextureBinding {
             texture,
-            role: self.role,
+            role,
             blend_op: Default::default(),
             transform: self.transform,
             uv_set: 0,
@@ -448,32 +564,73 @@ impl Map {
     }
 }
 
-fn read_texture(
+#[derive(Default)]
+pub(super) struct TextureCache {
+    images: HashMap<AssetPath, ImageId>,
+    textures: HashMap<(ImageId, bool), TextureId>,
+    samplers: [Option<SamplerId>; 2],
+}
+
+impl TextureCache {
+    fn read(
+        &mut self,
+        map: &Map,
+        source: Statement<'_>,
+        ctx: &mut ImportContext<'_>,
+        scene: &mut Scene,
+    ) -> Result<Option<TextureId>, ImportError> {
+        let Some(image) = read_image(map, source, ctx, &mut scene.images, &mut self.images)? else {
+            return Ok(None);
+        };
+        let key = (image, map.clamp);
+        if let Some(&texture) = self.textures.get(&key) {
+            return Ok(Some(texture));
+        }
+        let texture = TextureId(arena_index(scene.textures.len(), "MTL textures")?);
+        try_reserve(&mut scene.textures, 1, "MTL textures")?;
+        reserve_map(&mut self.textures, "MTL texture handles")?;
+        let sampler_slot = &mut self.samplers[usize::from(map.clamp)];
+        let sampler = if let Some(id) = *sampler_slot {
+            id
+        } else {
+            let id = SamplerId(arena_index(scene.samplers.len(), "MTL samplers")?);
+            try_reserve(&mut scene.samplers, 1, "MTL samplers")?;
+            let address = if map.clamp {
+                TextureAddressMode::Decal
+            } else {
+                TextureAddressMode::Repeat
+            };
+            scene.samplers.push(Sampler {
+                address_u: address,
+                address_v: address,
+                ..Sampler::default()
+            });
+            *sampler_slot = Some(id);
+            id
+        };
+        scene.textures.push(Texture {
+            image,
+            sampler: Some(sampler),
+            name: None,
+            metadata: Default::default(),
+        });
+        self.textures.insert(key, texture);
+        Ok(Some(texture))
+    }
+}
+
+fn read_image(
     map: &Map,
     source: Statement<'_>,
     ctx: &mut ImportContext<'_>,
-    scene: &mut Scene,
-    textures: &mut TextureCache,
-) -> Result<Option<TextureId>, ImportError> {
+    images: &mut Vec<Image>,
+    handles: &mut HashMap<AssetPath, ImageId>,
+) -> Result<Option<ImageId>, ImportError> {
     let read = ctx.read_relative(source.origin, &map.path);
     ctx.check_cancelled()?;
     let (path, bytes) = match read {
-        Ok((path, bytes)) => {
-            ctx.limits().check_image_bytes(bytes.len() as u64)?;
-            if bytes.is_empty() {
-                source.issue(
-                    ctx,
-                    "obj.mtl_empty_image",
-                    format!("empty MTL texture image {path}"),
-                )?;
-                return Ok(None);
-            }
-            (path, Some(bytes))
-        }
-        Err(error)
-            if ctx.mode() == ImportMode::Lenient
-                && matches!(error.io_error(), Some(IoError::Io(io)) if io.kind() == ErrorKind::NotFound) =>
-        {
+        Ok((path, bytes)) => (path, Some(bytes)),
+        Err(error) if ctx.mode() == ImportMode::Lenient && not_found(&error) => {
             let path = match error.kind() {
                 ImportErrorKind::Asset { path, .. } => path.clone(),
                 _ => source.origin.resolve_from_file(&map.path)?,
@@ -482,67 +639,46 @@ fn read_texture(
         }
         Err(error) => return Err(error),
     };
-    let key = (path, map.clamp);
-    if let Some(&texture) = textures.get(&key) {
-        return Ok(Some(texture));
+    if let Some(&image) = handles.get(&path) {
+        return Ok(Some(image));
     }
-    reserve_map(textures, "MTL texture handles")?;
-    let resolved = key.0.as_str();
-    // The image name is the resolved identity. Encoded data keeps the authored URI.
-    let image_index = scene
-        .images
-        .iter()
-        .position(|image| image.name.as_deref() == Some(resolved));
-    let image = ImageId(arena_index(
-        image_index.unwrap_or(scene.images.len()),
-        "MTL images",
-    )?);
-    if image_index.is_none() {
-        try_reserve(&mut scene.images, 1, "MTL images")?;
-        let media_type = image_media_type(&key.0);
-        let data = if let Some(bytes) = bytes {
-            ImageData::Encoded {
-                bytes,
-                media_type,
-                uri: Some(map.path.clone()),
-            }
-        } else {
+    let media_type = image_media_type(&path);
+    let data = if let Some(bytes) = bytes {
+        ctx.limits().check_image_bytes(bytes.len() as u64)?;
+        if bytes.is_empty() {
             source.issue(
                 ctx,
-                "obj.mtl_missing_image",
-                format!("MTL texture image {resolved} is missing"),
+                "obj.mtl_empty_image",
+                format!("empty MTL texture image {path}"),
             )?;
-            ImageData::External {
-                uri: resolved.to_owned(),
-                media_type,
-            }
-        };
-        scene.images.push(Image {
-            name: Some(resolved.to_owned()),
-            data,
-            metadata: Default::default(),
-        });
-    }
-    let address = if map.clamp {
-        TextureAddressMode::Decal
+            return Ok(None);
+        }
+        ImageData::Encoded {
+            bytes,
+            media_type,
+            uri: Some(map.path.clone()),
+        }
     } else {
-        TextureAddressMode::Repeat
+        source.issue(
+            ctx,
+            "obj.mtl_missing_image",
+            format!("MTL texture image {path} is missing"),
+        )?;
+        ImageData::External {
+            uri: path.as_str().to_owned(),
+            media_type,
+        }
     };
-    let sampler = Sampler {
-        address_u: address,
-        address_v: address,
-        ..Sampler::default()
-    };
-    let sampler = SamplerId(intern(&mut scene.samplers, sampler, "MTL samplers")?);
-    let texture = Texture {
-        image,
-        sampler: Some(sampler),
-        name: None,
+    let image = ImageId(arena_index(images.len(), "MTL images")?);
+    try_reserve(images, 1, "MTL images")?;
+    reserve_map(handles, "MTL image handles")?;
+    images.push(Image {
+        name: Some(path.as_str().to_owned()),
+        data,
         metadata: Default::default(),
-    };
-    let texture = TextureId(intern(&mut scene.textures, texture, "MTL textures")?);
-    textures.insert(key, texture);
-    Ok(Some(texture))
+    });
+    handles.insert(path, image);
+    Ok(Some(image))
 }
 
 fn image_media_type(path: &AssetPath) -> Option<String> {
@@ -607,17 +743,6 @@ fn append_line(target: &mut String, text: &str) -> Result<(), ImportError> {
     Ok(())
 }
 
-fn uncomment<'a>(text: &'a str, quoted: &mut bool) -> &'a str {
-    for (index, token) in text.match_indices(['"', '#']) {
-        if token == "\"" {
-            *quoted = !*quoted;
-        } else if !*quoted {
-            return text[..index].trim_ascii();
-        }
-    }
-    text.trim_ascii()
-}
-
 fn word(text: &str) -> (&str, &str) {
     text.split_once(|ch: char| ch.is_ascii_whitespace())
         .map_or((text, ""), |(word, rest)| (word, rest.trim_ascii_start()))
@@ -664,20 +789,6 @@ fn uv_tuple(value: &mut &str, default: f32) -> Option<[f32; 3]> {
 fn arena_index(index: usize, resource: &'static str) -> Result<u32, ImportError> {
     ImportLimits::check_count(resource, index, u32::MAX as usize)?;
     Ok(index as u32)
-}
-
-fn intern<T: PartialEq>(
-    arena: &mut Vec<T>,
-    value: T,
-    resource: &'static str,
-) -> Result<u32, ImportError> {
-    if let Some(index) = arena.iter().position(|existing| *existing == value) {
-        return arena_index(index, resource);
-    }
-    let index = arena_index(arena.len(), resource)?;
-    try_reserve(arena, 1, resource)?;
-    arena.push(value);
-    Ok(index)
 }
 
 fn reserve_map<K: Eq + Hash, V>(

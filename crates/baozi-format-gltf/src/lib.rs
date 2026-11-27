@@ -15,6 +15,8 @@ mod schema;
 
 pub use options::{GltfOptions, GltfSceneSelection};
 
+use std::collections::HashSet;
+
 use baozi_core::{MetadataValue, Scene, SceneSpace};
 use baozi_import::{
     Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError, ImportLimits, ImportMode,
@@ -45,7 +47,9 @@ impl FormatImporter for GltfImporter {
             .trim_ascii_start();
         if json.first() == Some(&b'{') && schema::has_gltf_asset(json) {
             MatchConfidence::High
-        } else if matches!(extension_hint, Some("gltf" | "glb")) {
+        } else if extension_hint.is_some_and(|hint| {
+            hint.eq_ignore_ascii_case("gltf") || hint.eq_ignore_ascii_case("glb")
+        }) {
             MatchConfidence::ExtensionOnly
         } else {
             MatchConfidence::None
@@ -54,7 +58,7 @@ impl FormatImporter for GltfImporter {
 
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
         let bytes = ctx.read_primary()?;
-        let (json, bin) = glb::split(&bytes)?;
+        let (json, bin) = glb::split(&bytes, ctx)?;
         let json = if let Some(json) = json.strip_prefix(UTF8_BOM) {
             if ctx.mode() == ImportMode::Strict {
                 return Err(ImportError::invalid_data("unexpected UTF-8 BOM in glTF"));
@@ -64,15 +68,7 @@ impl FormatImporter for GltfImporter {
         } else {
             json
         };
-        if ctx.mode() == ImportMode::Strict && json.windows(4).any(|window| window == b"null") {
-            let value = serde_json::from_slice(json).map_err(schema::json_error)?;
-            if schema::has_null_field(&value) {
-                return Err(ImportError::invalid_data(
-                    "glTF fields must be omitted instead of null",
-                ));
-            }
-        }
-        let doc: Document = serde_json::from_slice(json).map_err(|error| {
+        let json_error = |error: serde_json::Error| {
             ImportError::invalid_at(
                 error.to_string(),
                 SourceLocation {
@@ -82,7 +78,9 @@ impl FormatImporter for GltfImporter {
                     ..Default::default()
                 },
             )
-        })?;
+        };
+        let extensions = schema::inspect_json(json, ctx.mode()).map_err(json_error)?;
+        let doc: Document = serde_json::from_slice(json).map_err(json_error)?;
         ctx.check_cancelled()?;
         if doc.asset.version != "2.0"
             || doc
@@ -102,36 +100,7 @@ impl FormatImporter for GltfImporter {
             metadata: schema::metadata(doc.extras.as_deref(), doc.extensions.as_ref())?,
             ..Default::default()
         };
-        for extension in doc.extensions_required.iter().flatten() {
-            if !SUPPORTED_EXTENSIONS.contains(&extension.as_str()) {
-                return Err(ImportError::invalid_data(format!(
-                    "unsupported required glTF extension {extension}"
-                )));
-            }
-        }
-        for extension in doc
-            .extensions_used
-            .iter()
-            .flatten()
-            .chain(doc.extensions.iter().flat_map(|map| map.keys()))
-            .chain(doc.asset.extensions.iter().flat_map(|map| map.keys()))
-        {
-            if !SUPPORTED_EXTENSIONS.contains(&extension.as_str()) {
-                if ctx.mode() == ImportMode::Strict {
-                    return Err(ImportError::invalid_data(format!(
-                        "unrecognized glTF extension {extension}"
-                    )));
-                }
-                scene
-                    .metadata
-                    .entry(extension.clone())
-                    .or_insert(MetadataValue::Null);
-                ctx.warn(Diagnostic::warning(
-                    "gltf-extension",
-                    format!("preserved unrecognized optional extension {extension}"),
-                ));
-            }
-        }
+        check_extensions(&doc, extensions, &mut scene, ctx)?;
         if let Some(generator) = &doc.asset.generator {
             scene.metadata.insert(
                 "asset.generator".into(),
@@ -149,7 +118,7 @@ impl FormatImporter for GltfImporter {
         {
             scene.metadata.insert(format!("asset.{key}"), value);
         }
-        let resources = resources::Resources::new(&doc, bin)?;
+        let resources = resources::Resources::new(&doc, bin, ctx)?;
         let selection = ctx
             .option::<GltfOptions>()
             .copied()
@@ -160,4 +129,58 @@ impl FormatImporter for GltfImporter {
         resources.read_images(&mut scene, ctx)?;
         Ok(scene)
     }
+}
+
+fn check_extensions(
+    doc: &Document,
+    mut unknown: HashSet<String>,
+    scene: &mut Scene,
+    ctx: &mut ImportContext<'_>,
+) -> Result<(), ImportError> {
+    let strict = ctx.mode() == ImportMode::Strict;
+    let used = doc.extensions_used.iter().flatten();
+    let required = doc.extensions_required.iter().flatten();
+    let used_names: HashSet<&str> = if strict && doc.extensions_required.is_some() {
+        used.clone().map(String::as_str).collect()
+    } else {
+        HashSet::new()
+    };
+    for name in required {
+        if !SUPPORTED_EXTENSIONS.contains(&name.as_str()) {
+            return Err(ImportError::invalid_data(format!(
+                "unsupported required glTF extension {name}"
+            )));
+        }
+        if strict && !used_names.contains(name.as_str()) {
+            return Err(ImportError::invalid_data(format!(
+                "required glTF extension {name} is missing from extensionsUsed"
+            )));
+        }
+    }
+    for name in used {
+        if !SUPPORTED_EXTENSIONS.contains(&name.as_str()) && !unknown.contains(name) {
+            unknown.insert(name.clone());
+            scene
+                .metadata
+                .entry(name.clone())
+                .or_insert(MetadataValue::Null);
+        }
+    }
+    let mut unknown: Vec<_> = unknown.into_iter().collect();
+    unknown.sort_unstable();
+    if strict {
+        if let Some(name) = unknown.first() {
+            return Err(ImportError::invalid_data(format!(
+                "unrecognized glTF extension {name}"
+            )));
+        }
+    } else {
+        for name in unknown {
+            ctx.warn(Diagnostic::warning(
+                "gltf-extension",
+                format!("ignored unrecognized optional glTF extension {name}"),
+            ));
+        }
+    }
+    Ok(())
 }

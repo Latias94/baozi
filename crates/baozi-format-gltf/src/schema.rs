@@ -1,8 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use baozi_core::{MetadataMap, MetadataValue};
-use baozi_import::ImportError;
-use serde::{Deserialize, Deserializer, de};
+use baozi_import::{ImportError, ImportMode};
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, DeserializeSeed},
+};
 use serde_json::value::RawValue;
 
 use crate::{
@@ -151,14 +154,127 @@ pub(crate) const SUPPORTED_EXTENSIONS: &[&str] = &[
     "KHR_materials_pbrSpecularGlossiness",
 ];
 
-pub(crate) fn has_null_field(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Null => true,
-        serde_json::Value::Array(values) => values.iter().any(has_null_field),
-        serde_json::Value::Object(values) => values
-            .iter()
-            .any(|(key, value)| key != "extras" && has_null_field(value)),
-        _ => false,
+pub(crate) fn inspect_json(
+    json: &[u8],
+    mode: ImportMode,
+) -> Result<HashSet<String>, serde_json::Error> {
+    const EXTENSIONS_KEY: &[u8] = b"\"extensions\"";
+    let reject_nulls = mode == ImportMode::Strict;
+    let mut unknown_extensions = HashSet::new();
+    if !json.contains(&b'\\')
+        && !json
+            .windows(EXTENSIONS_KEY.len())
+            .any(|key| key == EXTENSIONS_KEY)
+        && !(reject_nulls && json.windows(4).any(|token| token == b"null"))
+    {
+        return Ok(unknown_extensions);
+    }
+    let mut input = serde_json::Deserializer::from_slice(json);
+    JsonCheck {
+        reject_nulls,
+        unknown_extensions: &mut unknown_extensions,
+        extension_map: false,
+    }
+    .deserialize(&mut input)?;
+    input.end()?;
+    Ok(unknown_extensions)
+}
+
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "lowercase")]
+enum Property {
+    Extras,
+    Extensions,
+    #[serde(other)]
+    Other,
+}
+
+struct JsonCheck<'a> {
+    reject_nulls: bool,
+    unknown_extensions: &'a mut HashSet<String>,
+    extension_map: bool,
+}
+
+impl JsonCheck<'_> {
+    fn child(&mut self, extension_map: bool) -> JsonCheck<'_> {
+        JsonCheck {
+            reject_nulls: self.reject_nulls,
+            unknown_extensions: self.unknown_extensions,
+            extension_map,
+        }
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for JsonCheck<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, input: D) -> Result<(), D::Error> {
+        input.deserialize_any(self)
+    }
+}
+
+impl<'de> de::Visitor<'de> for JsonCheck<'_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+        if self.reject_nulls {
+            Err(E::custom("glTF fields must be omitted instead of null"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_seq<S: de::SeqAccess<'de>>(mut self, mut items: S) -> Result<(), S::Error> {
+        while items.next_element_seed(self.child(false))?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<M: de::MapAccess<'de>>(mut self, mut entries: M) -> Result<(), M::Error> {
+        if self.extension_map {
+            while let Some(name) = entries.next_key::<String>()? {
+                if SUPPORTED_EXTENSIONS.contains(&name.as_str()) {
+                    entries.next_value_seed(self.child(false))?;
+                } else {
+                    self.unknown_extensions.insert(name);
+                    entries.next_value::<de::IgnoredAny>()?;
+                }
+            }
+        } else {
+            while let Some(property) = entries.next_key::<Property>()? {
+                match property {
+                    Property::Extras => {
+                        entries.next_value::<de::IgnoredAny>()?;
+                    }
+                    Property::Extensions => entries.next_value_seed(self.child(true))?,
+                    Property::Other => entries.next_value_seed(self.child(false))?,
+                }
+            }
+        }
+        Ok(())
     }
 }
 

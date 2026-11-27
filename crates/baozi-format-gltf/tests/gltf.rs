@@ -165,16 +165,7 @@ fn glb_and_interleaved_sparse_accessors_emit_all_primitive_modes() {
     bin[96] = 1;
     bin[100..104].copy_from_slice(&1.0f32.to_le_bytes());
     bin[104..108].copy_from_slice(&42.0f32.to_le_bytes());
-    let mut json = serde_json::to_vec(&doc).unwrap();
-    json.resize(json.len().next_multiple_of(4), b' ');
-    let mut glb = b"glTF\x02\x00\x00\x00".to_vec();
-    glb.extend(((28 + json.len() + bin.len()) as u32).to_le_bytes());
-    glb.extend((json.len() as u32).to_le_bytes());
-    glb.extend(b"JSON");
-    glb.extend(json);
-    glb.extend((bin.len() as u32).to_le_bytes());
-    glb.extend(b"BIN\0");
-    glb.extend(bin);
+    let glb = glb(&doc, &[(b"BIN\0", &bin)]);
     let report = importer().read_bytes("synthetic.glb", &glb).unwrap();
     let primitives = &report.scene.meshes[0].primitives;
     assert_eq!(primitives.len(), modes.len());
@@ -183,6 +174,21 @@ fn glb_and_interleaved_sparse_accessors_emit_all_primitive_modes() {
         assert_eq!(p.positions.get_f32(1), [1.0, 42.0, 0.0]);
         assert_eq!(p.positions.get_f32(5), [5.0, 0.0, 0.0]);
     }
+}
+
+fn glb(document: &Value, chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let mut json = serde_json::to_vec(document).unwrap();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let mut glb = b"glTF\x02\x00\x00\x00\x00\x00\x00\x00".to_vec();
+    for (kind, bytes) in std::iter::once((b"JSON", json.as_slice())).chain(chunks.iter().copied()) {
+        assert!(bytes.len().is_multiple_of(4));
+        glb.extend(u32::try_from(bytes.len()).unwrap().to_le_bytes());
+        glb.extend(kind);
+        glb.extend(bytes);
+    }
+    let length = u32::try_from(glb.len()).unwrap();
+    glb[8..12].copy_from_slice(&length.to_le_bytes());
+    glb
 }
 
 #[test]
@@ -208,8 +214,14 @@ fn utf8_bom_and_null_optionals_follow_import_mode() {
     );
 }
 
+#[path = "gltf/compatibility.rs"]
+mod compatibility;
+
 #[path = "gltf/materials.rs"]
 mod materials;
+
+#[path = "gltf/mesh.rs"]
+mod mesh;
 
 #[path = "gltf/scene.rs"]
 mod scene;

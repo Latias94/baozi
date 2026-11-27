@@ -8,7 +8,7 @@ use baozi_core::{
     TopologyKind, TypedAttribute,
 };
 use baozi_import::{
-    Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportMode, try_reserve,
+    Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode, try_reserve,
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -21,6 +21,7 @@ use crate::schema::{Document, Extensions, id, item, metadata};
 
 const VERTEX: AttributeDomain = AttributeDomain::Vertex;
 const FLOAT_ROUNDING: f64 = 4.0 * f32::EPSILON as f64;
+const MAX_MISSING_TEXCOORD_SETS: usize = 256;
 type Attributes = BTreeMap<String, Integer<usize>>;
 type AttributeSet = Vec<(u32, usize)>;
 
@@ -237,6 +238,8 @@ fn attribute_sets(attributes: &Attributes) -> Result<[AttributeSet; 4], ImportEr
     }
     for family in &mut sets {
         family.sort_unstable_by_key(|&(set, _)| set);
+    }
+    for family in &sets[2..] {
         if family
             .iter()
             .enumerate()
@@ -339,44 +342,8 @@ impl<'a> MeshReader<'a, '_> {
                 basis: TangentBasis::SignInW,
             });
         }
-        result.texcoords = self
-            .budget
-            .array(texcoords.len(), "texture coordinate sets")?;
-        for (set, index) in texcoords {
-            result.texcoords.push(TexcoordChannel {
-                name: Some(format!("TEXCOORD_{set}")),
-                domain: VERTEX,
-                values: TexcoordValues::Vec2(
-                    self.attribute(index, Semantic::Texcoord, false, ctx)?
-                        .floats(ctx, self.budget)?,
-                ),
-            });
-        }
-        result.colors = self.budget.array(colors.len(), "color sets")?;
-        for (set, index) in colors {
-            let colors = self.attribute(index, Semantic::Color, false, ctx)?;
-            let mut values = self.budget.array(self.vertices, "vertex colors")?;
-            colors.for_each(ctx, |_, row| {
-                if row.iter().any(|value| !(0.0..=1.0).contains(value)) {
-                    return Err(ImportError::invalid_data(
-                        "glTF vertex color is outside [0, 1]",
-                    ));
-                }
-                values.push([
-                    row[0] as f32,
-                    row[1] as f32,
-                    row[2] as f32,
-                    row.get(3).copied().unwrap_or(1.0) as f32,
-                ]);
-                Ok(())
-            })?;
-            result.colors.push(ColorChannel {
-                name: Some(format!("COLOR_{set}")),
-                domain: VERTEX,
-                color_space: ColorInterpretation::LinearColor,
-                values,
-            });
-        }
+        result.texcoords = self.texcoords(texcoords, ctx)?;
+        result.colors = self.colors(colors, ctx)?;
         let custom = raw
             .attributes
             .iter()
@@ -395,6 +362,102 @@ impl<'a> MeshReader<'a, '_> {
         result.morph_deltas = self.morphs(raw, target_count, ctx)?;
         result.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
         Ok(result)
+    }
+
+    fn texcoords(
+        &mut self,
+        sets: AttributeSet,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Vec<TexcoordChannel>, ImportError> {
+        let Some(&(highest, _)) = sets.last() else {
+            return Ok(Vec::new());
+        };
+        let slots = (highest as usize)
+            .checked_add(1)
+            .ok_or_else(|| ImportError::invalid_data("glTF texture coordinate set overflow"))?;
+        let missing = slots - sets.len();
+        ImportLimits::check_count(
+            "glTF missing texture coordinate sets",
+            missing,
+            MAX_MISSING_TEXCOORD_SETS,
+        )?;
+        let missing_values = missing.checked_mul(self.vertices).ok_or_else(|| {
+            ImportError::invalid_data("glTF missing texture coordinate data size overflow")
+        })?;
+        self.budget.charge_arrays(&[
+            (slots, size_of::<TexcoordChannel>()),
+            (missing_values, size_of::<[f32; 2]>()),
+        ])?;
+        let mut channels = decoded_array(slots, "texture coordinate sets")?;
+        for (set, index) in sets {
+            while channels.len() < set as usize {
+                ctx.check_cancelled()?;
+                let mut values = decoded_array(self.vertices, "missing texture coordinates")?;
+                values.resize(self.vertices, [0.0; 2]);
+                channels.push(TexcoordChannel {
+                    name: None,
+                    domain: VERTEX,
+                    values: TexcoordValues::Vec2(values),
+                });
+            }
+            channels.push(TexcoordChannel {
+                name: Some(format!("TEXCOORD_{set}")),
+                domain: VERTEX,
+                values: TexcoordValues::Vec2(
+                    self.attribute(index, Semantic::Texcoord, false, ctx)?
+                        .floats(ctx, self.budget)?,
+                ),
+            });
+        }
+        Ok(channels)
+    }
+
+    fn colors(
+        &mut self,
+        sets: AttributeSet,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Vec<ColorChannel>, ImportError> {
+        let mut channels = self.budget.array(sets.len(), "color sets")?;
+        for (set, index) in sets {
+            let colors = self.attribute(index, Semantic::Color, false, ctx)?;
+            let allow_noise = ctx.mode() == ImportMode::Lenient
+                && self.document.accessors[index].encoding().1 == Component::F32;
+            let mut values = self.budget.array(self.vertices, "vertex colors")?;
+            let mut adjusted = false;
+            colors.for_each(ctx, |_, row| {
+                let mut color = [
+                    row[0] as f32,
+                    row[1] as f32,
+                    row[2] as f32,
+                    row.get(3).copied().unwrap_or(1.0) as f32,
+                ];
+                if row.iter().any(|value| !(0.0..=1.0).contains(value)) {
+                    let allowed = -FLOAT_ROUNDING..=1.0 + FLOAT_ROUNDING;
+                    if !allow_noise || row.iter().any(|value| !allowed.contains(value)) {
+                        return Err(ImportError::invalid_data(
+                            "glTF vertex color is outside [0, 1]",
+                        ));
+                    }
+                    color = color.map(|value| value.clamp(0.0, 1.0));
+                    adjusted = true;
+                }
+                values.push(color);
+                Ok(())
+            })?;
+            if adjusted {
+                ctx.warn(Diagnostic::warning(
+                    "gltf-color-range",
+                    format!("clamped rounded glTF COLOR_{set} values to [0, 1]"),
+                ));
+            }
+            channels.push(ColorChannel {
+                name: Some(format!("COLOR_{set}")),
+                domain: VERTEX,
+                color_space: ColorInterpretation::LinearColor,
+                values,
+            });
+        }
+        Ok(channels)
     }
 
     fn topology(&self, raw: &RawPrimitive) -> Result<TopologyKind, ImportError> {
@@ -464,6 +527,10 @@ impl<'a> MeshReader<'a, '_> {
     ) -> Result<Vec<[f32; N]>, ImportError> {
         let data = self.attribute(index, semantic, false, ctx)?;
         let component = self.document.accessors[index].encoding().1;
+        let tolerance = FLOAT_ROUNDING
+            + component
+                .normalization_divisor()
+                .map_or(0.0, |divisor| 3.0_f64.sqrt() / (2.0 * divisor));
         let strict = ctx.mode() == ImportMode::Strict;
         let mut adjusted = false;
         let mut values = self.budget.array(self.vertices, "vertex directions")?;
@@ -480,18 +547,18 @@ impl<'a> MeshReader<'a, '_> {
                 .sqrt();
             let error = (length - 1.0).abs();
             let mut value = std::array::from_fn(|lane| row[lane] as f32);
-            if length == 0.0 || (component == Component::F32 && error > FLOAT_ROUNDING) {
-                if strict || (length != 0.0 && error > 0.00674) {
+            if length == 0.0 || error > tolerance {
+                if strict {
                     return Err(ImportError::invalid_data(format!(
                         "glTF direction accessor {index} has a non-unit direction"
                     )));
                 }
-                if length != 0.0 {
-                    for (lane, axis) in value[..3].iter_mut().enumerate() {
-                        *axis = (row[lane] / length) as f32;
+                adjusted = true;
+                if length > 0.0 {
+                    for (axis, lane) in value[..3].iter_mut().zip(row) {
+                        *axis = (lane / length) as f32;
                     }
                 }
-                adjusted = true;
             }
             values.push(value);
             Ok(())
@@ -499,7 +566,7 @@ impl<'a> MeshReader<'a, '_> {
         if adjusted {
             ctx.warn(Diagnostic::warning(
                 "gltf-direction-length",
-                format!("glTF direction accessor {index} contains zero or rounded directions"),
+                format!("glTF direction accessor {index} contains zero or non-unit directions"),
             ));
         }
         Ok(values)
@@ -555,6 +622,13 @@ impl<'a> MeshReader<'a, '_> {
                     "POSITION" => (Semantic::Position, &mut deltas.positions),
                     "NORMAL" => (Semantic::Normal, &mut deltas.normals),
                     "TANGENT" => (Semantic::Tangent, &mut deltas.tangents),
+                    _ if name.starts_with('_') && ctx.mode() == ImportMode::Lenient => {
+                        ctx.warn(Diagnostic::warning(
+                            "gltf-morph-custom",
+                            format!("ignored custom glTF morph semantic {name}"),
+                        ));
+                        continue;
+                    }
                     _ => {
                         return Err(ImportError::invalid_data(format!(
                             "unsupported glTF morph semantic {name}"
@@ -594,13 +668,14 @@ impl<'a> MeshReader<'a, '_> {
             .ok_or_else(|| ImportError::invalid_data("influence cells exceed CSR capacity"))?;
         let mut sets = Vec::new();
         try_reserve(&mut sets, joint_sets.len(), "influence sets")?;
-        let mut lenient_tolerance: f64 = 0.0;
+        let mut tolerance = FLOAT_ROUNDING;
         for ((_, joint), (_, weight)) in joint_sets.iter().zip(weight_sets) {
             let joints = self.attribute(*joint, Semantic::Joints, false, ctx)?;
             let weights = self.attribute(*weight, Semantic::Weights, false, ctx)?;
             let component = self.document.accessors[*weight].encoding().1;
-            lenient_tolerance =
-                lenient_tolerance.max(1.0 / f64::from(component.unsigned_max().unwrap_or(255)));
+            tolerance += component
+                .normalization_divisor()
+                .map_or(0.0, |divisor| 2.0 / divisor);
             sets.push((joints, weights));
         }
         let offset_count = self
@@ -645,7 +720,7 @@ impl<'a> MeshReader<'a, '_> {
         let mut corrected = 0;
         offsets.push(0);
         for (row, (joints, weights)) in joints
-            .chunks_exact(row_width)
+            .chunks_exact_mut(row_width)
             .zip(weights.chunks_exact_mut(row_width))
             .enumerate()
         {
@@ -654,21 +729,24 @@ impl<'a> MeshReader<'a, '_> {
             }
             seen.clear();
             let mut sum = 0.0;
-            for (&joint, &weight) in joints.iter().zip(weights.iter()) {
-                if !(0.0..=1.0).contains(&weight) || (weight > 0.0 && !seen.insert(joint)) {
+            for (joint, &weight) in joints.iter_mut().zip(weights.iter()) {
+                if !(0.0..=1.0).contains(&weight) || (weight > 0.0 && !seen.insert(*joint)) {
                     return Err(ImportError::invalid_data(
                         "invalid glTF skin weight or duplicate active joint",
                     ));
                 }
+                if weight == 0.0 {
+                    *joint = 0;
+                }
                 sum += f64::from(weight);
             }
             let error = (sum - 1.0).abs();
+            if sum == 0.0 || (strict && error > tolerance) {
+                return Err(ImportError::invalid_data(format!(
+                    "glTF skin weights at vertex {row} do not sum to one"
+                )));
+            }
             if error > FLOAT_ROUNDING {
-                if strict || error > lenient_tolerance + FLOAT_ROUNDING {
-                    return Err(ImportError::invalid_data(format!(
-                        "glTF skin weights at vertex {row} do not sum to one"
-                    )));
-                }
                 for weight in weights {
                     *weight = (f64::from(*weight) / sum) as f32;
                 }
@@ -679,7 +757,7 @@ impl<'a> MeshReader<'a, '_> {
         if corrected != 0 {
             ctx.warn(Diagnostic::warning(
                 "gltf-skin-weight-rounding",
-                format!("normalized rounded glTF skin weights on {corrected} vertices"),
+                format!("normalized glTF skin weights on {corrected} vertices"),
             ));
         }
         Ok(InfluenceRows {

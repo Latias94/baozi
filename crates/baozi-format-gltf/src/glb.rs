@@ -1,8 +1,13 @@
-use baozi_import::{ImportError, util::binary::BinaryReader};
+use baozi_import::{
+    Diagnostic, ImportContext, ImportError, ImportMode, util::binary::BinaryReader,
+};
 
 type Chunks<'a> = (&'a [u8], Option<&'a [u8]>);
 
-pub(crate) fn split(bytes: &[u8]) -> Result<Chunks<'_>, ImportError> {
+pub(crate) fn split<'a>(
+    bytes: &'a [u8],
+    ctx: &mut ImportContext<'_>,
+) -> Result<Chunks<'a>, ImportError> {
     if !bytes.starts_with(b"glTF") {
         return Ok((bytes, None));
     }
@@ -20,13 +25,24 @@ pub(crate) fn split(bytes: &[u8]) -> Result<Chunks<'_>, ImportError> {
         ));
     }
     let mut bin = None;
+    let mut second = true;
     while reader.remaining() != 0 {
         let (kind, data) = chunk(&mut reader)?;
         match kind {
-            b"BIN\0" if bin.is_none() => bin = Some(data),
+            b"BIN\0" if bin.is_none() => {
+                if !second {
+                    let message = "GLB BIN must be the second chunk";
+                    if ctx.mode() == ImportMode::Strict {
+                        return Err(ImportError::invalid_data(message));
+                    }
+                    ctx.warn(Diagnostic::warning("gltf-bin-order", message));
+                }
+                bin = Some(data);
+            }
             b"BIN\0" | b"JSON" => return Err(ImportError::invalid_data("duplicate GLB chunk")),
             _ => {}
         }
+        second = false;
     }
     Ok((json, bin))
 }

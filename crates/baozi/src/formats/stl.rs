@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 use std::str::SplitAsciiWhitespace;
 
@@ -6,7 +7,7 @@ use baozi_core::{
     Primitive, Scene, TopologyKind, TypedAttribute,
 };
 use baozi_import::util::binary::BinaryReader;
-use baozi_import::util::text::{TextLine, TextScanner, UTF8_BOM};
+use baozi_import::util::text::{TextLine, TextScanner, UTF8_BOM, decode_text};
 use baozi_import::{
     Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError, ImportErrorKind,
     ImportLimits, ImportMode, MatchConfidence, SourceLocation, try_reserve,
@@ -96,9 +97,6 @@ fn binary_layout(bytes: &[u8]) -> Option<(u32, u64)> {
 fn has_binary_bytes(bytes: &[u8]) -> bool {
     let prefix = &bytes[..bytes.len().min(PREAMBLE_BYTES + FACET_BYTES)];
     prefix.iter().copied().any(invalid_text_byte)
-        || std::str::from_utf8(prefix)
-            .err()
-            .is_some_and(|error| error.error_len().is_some())
 }
 
 fn invalid_text_byte(byte: u8) -> bool {
@@ -127,7 +125,14 @@ fn read_binary(
         )?;
     }
     if count == 0 {
-        return Err(ImportError::invalid_data("STL contains no facets"));
+        recover(
+            ctx,
+            "stl-empty-solid",
+            "STL contains no facets",
+            byte_location(ctx, HEADER_BYTES..PREAMBLE_BYTES),
+        )?;
+        ctx.check_cancelled()?;
+        return Ok(Scene::default());
     }
     let count = usize::try_from(count)
         .map_err(|_| ImportError::invalid_data("STL facet count exceeds the platform range"))?;
@@ -168,20 +173,43 @@ fn read_binary(
 }
 
 fn read_ascii(ctx: &mut ImportContext<'_>, bytes: &[u8]) -> Result<Scene, ImportError> {
-    let mut lines = AsciiLines::new(ctx, bytes)?;
+    if bytes.starts_with(UTF8_BOM) {
+        recover(
+            ctx,
+            "stl-bom",
+            "UTF-8 BOM in ASCII STL",
+            byte_location(ctx, 0..UTF8_BOM.len()),
+        )?;
+    }
+    let (text, recovered_encoding) = match std::str::from_utf8(bytes) {
+        Ok(text) => (Cow::Borrowed(text), false),
+        Err(error) => {
+            let offset = error.valid_up_to();
+            recover(
+                ctx,
+                "stl-encoding",
+                "invalid UTF-8 in ASCII STL",
+                byte_location(ctx, offset..offset + 1),
+            )?;
+            decode_text(bytes, ImportMode::Lenient)?
+        }
+    };
+    ctx.check_cancelled()?;
+    let mut lines = AsciiLines::new(&text, !recovered_encoding);
     let mut scene = Scene::default();
     let mut total_vertices = 0usize;
+    let mut has_complete_solid = false;
     while let Some(opening) = lines.next(ctx)? {
         let (keyword, name) = statement(opening);
         if !keyword.eq_ignore_ascii_case("solid") {
-            return Err(line_error(ctx, opening, "expected solid"));
+            return Err(lines.line_error(ctx, opening, "expected solid"));
         }
-        if !name.is_ascii() {
+        if !recovered_encoding && !name.is_ascii() {
             recover(
                 ctx,
                 "stl-utf8-name",
                 "non-ASCII solid name in STL",
-                line_location(ctx, opening),
+                lines.line_location(ctx, opening),
             )?;
         }
         let mut facets = Facets::default();
@@ -202,13 +230,14 @@ fn read_ascii(ctx: &mut ImportContext<'_>, bytes: &[u8]) -> Result<Scene, Import
                         ctx,
                         "stl-endsolid-name",
                         "endsolid name does not match the opening solid name",
-                        line_location(ctx, line),
+                        lines.line_location(ctx, line),
                     )?;
                 }
+                has_complete_solid = true;
                 break;
             }
             if !keyword.eq_ignore_ascii_case("facet") {
-                return Err(line_error(ctx, line, "expected facet or endsolid"));
+                return Err(lines.line_error(ctx, line, "expected facet or endsolid"));
             }
             if facets.normals.is_empty() {
                 check_placement(ctx, scene.meshes.len() + 1)?;
@@ -222,13 +251,13 @@ fn read_ascii(ctx: &mut ImportContext<'_>, bytes: &[u8]) -> Result<Scene, Import
         if facets.normals.is_empty() {
             ctx.warn(
                 Diagnostic::warning("stl-empty-solid", "ignored a solid without facets")
-                    .at(line_location(ctx, opening)),
+                    .at(lines.line_location(ctx, opening)),
             );
         } else {
             append_mesh(&mut scene, name, facets)?;
         }
     }
-    if scene.meshes.is_empty() {
+    if scene.meshes.is_empty() && (!has_complete_solid || ctx.mode() == ImportMode::Strict) {
         return Err(ImportError::invalid_data("STL contains no facets"));
     }
     ctx.check_cancelled()?;
@@ -238,34 +267,20 @@ fn read_ascii(ctx: &mut ImportContext<'_>, bytes: &[u8]) -> Result<Scene, Import
 struct AsciiLines<'a> {
     scanner: TextScanner<'a>,
     bytes: &'a [u8],
+    source_offsets: bool,
     next_checkpoint: usize,
     warned_bare_cr: bool,
 }
 
 impl<'a> AsciiLines<'a> {
-    fn new(ctx: &mut ImportContext<'_>, bytes: &'a [u8]) -> Result<Self, ImportError> {
-        if bytes.starts_with(UTF8_BOM) {
-            recover(
-                ctx,
-                "stl-bom",
-                "UTF-8 BOM in ASCII STL",
-                byte_location(ctx, 0..UTF8_BOM.len()),
-            )?;
-        }
-        let text = std::str::from_utf8(bytes).map_err(|error| {
-            let offset = error.valid_up_to();
-            ImportError::invalid_at(
-                "invalid UTF-8 in ASCII STL",
-                byte_location(ctx, offset..offset + 1),
-            )
-        })?;
-        ctx.check_cancelled()?;
-        Ok(Self {
+    fn new(text: &'a str, source_offsets: bool) -> Self {
+        Self {
             scanner: TextScanner::new(text),
-            bytes,
+            bytes: text.as_bytes(),
+            source_offsets,
             next_checkpoint: 0,
             warned_bare_cr: false,
-        })
+        }
     }
 
     fn next(&mut self, ctx: &mut ImportContext<'_>) -> Result<Option<TextLine<'a>>, ImportError> {
@@ -279,20 +294,26 @@ impl<'a> AsciiLines<'a> {
                 let offset = line.byte_offset + index;
                 return Err(ImportError::invalid_at(
                     "invalid control byte in ASCII STL",
-                    byte_location(ctx, offset..offset + 1),
+                    source_line(
+                        ctx,
+                        line.number,
+                        self.source_offsets.then_some(offset..offset + 1),
+                    ),
                 ));
             }
             if let [b'\r', tail @ ..] = &self.bytes[end..]
                 && !self.warned_bare_cr
                 && !tail.starts_with(b"\n")
             {
-                let mut location = byte_location(ctx, end..end + 1);
-                location.line = Some(line.number);
                 recover(
                     ctx,
                     "stl-bare-cr",
                     "bare CR line ending in ASCII STL",
-                    location,
+                    source_line(
+                        ctx,
+                        line.number,
+                        self.source_offsets.then_some(end..end + 1),
+                    ),
                 )?;
                 self.warned_bare_cr = true;
             }
@@ -301,6 +322,24 @@ impl<'a> AsciiLines<'a> {
             }
         }
         Ok(None)
+    }
+
+    fn line_location(&self, ctx: &ImportContext<'_>, line: TextLine<'_>) -> SourceLocation {
+        source_line(
+            ctx,
+            line.number,
+            self.source_offsets
+                .then_some(line.byte_offset..line.byte_offset + line.text.len()),
+        )
+    }
+
+    fn line_error(
+        &self,
+        ctx: &ImportContext<'_>,
+        line: TextLine<'_>,
+        message: impl Into<String>,
+    ) -> ImportError {
+        ImportError::invalid_at(message, self.line_location(ctx, line))
     }
 
     fn expect(&mut self, ctx: &mut ImportContext<'_>) -> Result<TextLine<'a>, ImportError> {
@@ -318,7 +357,7 @@ impl<'a> AsciiLines<'a> {
         if take_words(&mut words, expected) && words.next().is_none() {
             Ok(())
         } else {
-            Err(line_error(ctx, line, format!("expected {expected}")))
+            Err(self.line_error(ctx, line, format!("expected {expected}")))
         }
     }
 }
@@ -345,12 +384,12 @@ fn read_ascii_facet(
     line: TextLine<'_>,
     facets: &mut Facets,
 ) -> Result<(), ImportError> {
-    let normal = read_ascii_vector(ctx, line, "facet normal")?;
+    let normal = read_ascii_vector(ctx, lines, line, "facet normal")?;
     lines.expect_words(ctx, "outer loop")?;
     let mut vertices = [[0.0; 3]; 3];
     for vertex in &mut vertices {
         let line = lines.expect(ctx)?;
-        *vertex = read_ascii_vector(ctx, line, "vertex")?;
+        *vertex = read_ascii_vector(ctx, lines, line, "vertex")?;
     }
     lines.expect_words(ctx, "endloop")?;
     lines.expect_words(ctx, "endfacet")?;
@@ -361,12 +400,13 @@ fn read_ascii_facet(
 
 fn read_ascii_vector(
     ctx: &ImportContext<'_>,
+    lines: &AsciiLines<'_>,
     line: TextLine<'_>,
     expected: &str,
 ) -> Result<[f32; 3], ImportError> {
     let mut words = line.text.split_ascii_whitespace();
     let invalid = || {
-        line_error(
+        lines.line_error(
             ctx,
             line,
             format!("expected {expected} with three finite components"),
@@ -479,19 +519,17 @@ fn byte_location(ctx: &ImportContext<'_>, byte_span: Range<usize>) -> SourceLoca
     }
 }
 
-fn line_location(ctx: &ImportContext<'_>, line: TextLine<'_>) -> SourceLocation {
-    SourceLocation {
-        line: Some(line.number),
-        ..byte_location(ctx, line.byte_offset..line.byte_offset + line.text.len())
-    }
-}
-
-fn line_error(
+fn source_line(
     ctx: &ImportContext<'_>,
-    line: TextLine<'_>,
-    message: impl Into<String>,
-) -> ImportError {
-    ImportError::invalid_at(message, line_location(ctx, line))
+    line: usize,
+    byte_span: Option<Range<usize>>,
+) -> SourceLocation {
+    SourceLocation {
+        path: Some(ctx.source_path().clone()),
+        byte_span,
+        line: Some(line),
+        ..Default::default()
+    }
 }
 
 fn recover(

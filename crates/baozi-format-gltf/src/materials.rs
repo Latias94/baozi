@@ -6,7 +6,7 @@ use baozi_core::{
     TextureChannelSwizzle as Swizzle, TextureId, TextureRole, TextureTransform,
     TransmissionFactors, Vec2, VolumeFactors,
 };
-use baozi_import::{ImportContext, ImportError, try_reserve};
+use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode, try_reserve};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -22,7 +22,7 @@ pub(crate) struct RawMaterial {
     normal_texture: Option<RawTextureInfo>,
     occlusion_texture: Option<RawTextureInfo>,
     emissive_texture: Option<RawTextureInfo>,
-    emissive_factor: Option<[f32; 3]>,
+    emissive_factor: Option<[f64; 3]>,
     alpha_mode: Option<RawAlphaMode>,
     alpha_cutoff: Option<f32>,
     double_sided: Option<bool>,
@@ -121,7 +121,7 @@ appearance_properties! {
         clearcoat_normal_texture: RawTextureInfo,
     }
     struct RawSheen {
-        sheen_color_factor: [f32; 3],
+        sheen_color_factor: [f64; 3],
         sheen_roughness_factor: f32,
         sheen_color_texture: RawTextureInfo,
         sheen_roughness_texture: RawTextureInfo,
@@ -198,7 +198,9 @@ pub(crate) fn read_appearance(
             continue;
         }
         ctx.check_cancelled()?;
-        scene.materials.push(read_material(raw, &texture_table)?);
+        scene
+            .materials
+            .push(read_material(raw, &texture_table, ctx)?);
     }
     let textures = selected(
         doc.textures.len(),
@@ -303,9 +305,15 @@ fn invalid_sampler(field: &str, value: u32) -> ImportError {
     ImportError::invalid_data(format!("unsupported glTF sampler {field} value {value}"))
 }
 
-fn read_material(raw: &RawMaterial, textures: &TextureTable<'_>) -> Result<Material, ImportError> {
+fn read_material(
+    raw: &RawMaterial,
+    textures: &TextureTable<'_>,
+    ctx: &mut ImportContext<'_>,
+) -> Result<Material, ImportError> {
     use TextureRole::*;
 
+    let emissive = raw.emissive_factor.unwrap_or_default();
+    check_color_factor(&emissive, "emissiveFactor", ctx.mode())?;
     let mut material = Material {
         name: raw.name.clone(),
         alpha_mode: match raw.alpha_mode {
@@ -316,8 +324,7 @@ fn read_material(raw: &RawMaterial, textures: &TextureTable<'_>) -> Result<Mater
             Some(RawAlphaMode::Opaque) | None => AlphaMode::Opaque,
         },
         double_sided: raw.double_sided.unwrap_or_default(),
-        emissive: raw.emissive_factor.unwrap_or_default(),
-        pbr_metallic_roughness: Some(PbrMetallicRoughness::default()),
+        emissive: emissive.map(|channel| channel as f32),
         metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
         ..Material::default()
     };
@@ -345,14 +352,27 @@ fn read_material(raw: &RawMaterial, textures: &TextureTable<'_>) -> Result<Mater
             (Emissive, raw.emissive_texture.as_ref()),
         ],
     )?;
-    read_extensions(raw.extensions.as_ref(), &mut material, textures)?;
+    read_extensions(raw.extensions.as_ref(), &mut material, textures, ctx)?;
+    if material.pbr_metallic_roughness.is_none() && material.pbr_specular_glossiness.is_none() {
+        material.pbr_metallic_roughness = Some(PbrMetallicRoughness::default());
+    }
     Ok(material)
+}
+
+fn check_color_factor(color: &[f64; 3], field: &str, mode: ImportMode) -> Result<(), ImportError> {
+    if mode == ImportMode::Strict && color.iter().any(|channel| !(0.0..=1.0).contains(channel)) {
+        return Err(ImportError::invalid_data(format!(
+            "glTF {field} components must be in [0, 1]"
+        )));
+    }
+    Ok(())
 }
 
 fn read_extensions(
     extensions: Option<&Extensions>,
     material: &mut Material,
     textures: &TextureTable<'_>,
+    ctx: &mut ImportContext<'_>,
 ) -> Result<(), ImportError> {
     use TextureRole::*;
 
@@ -390,8 +410,17 @@ fn read_extensions(
     }
     let name = "KHR_materials_sheen";
     if let Some(raw) = extension::<RawSheen>(extensions, name)? {
+        let mut color = raw.sheen_color_factor.unwrap_or_default();
+        check_color_factor(&color, "sheenColorFactor", ctx.mode())?;
+        if color.iter().any(|&channel| channel > 1.0) {
+            color = color.map(|channel| channel.min(1.0));
+            ctx.warn(Diagnostic::warning(
+                "gltf-sheen-color-range",
+                "clamped glTF sheenColorFactor components above one",
+            ));
+        }
         material.sheen = Some(SheenFactors {
-            color: raw.sheen_color_factor.unwrap_or_default(),
+            color: color.map(|channel| channel as f32),
             roughness: raw.sheen_roughness_factor.unwrap_or_default(),
         });
         textures.bind(

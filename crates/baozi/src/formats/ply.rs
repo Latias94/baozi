@@ -6,6 +6,7 @@ use baozi_core::{
     Positions, Primitive, Scene, TexcoordChannel, TexcoordValues, TopologyKind, TypedAttribute,
 };
 use baozi_import::util::binary::BinaryReader;
+use baozi_import::util::text::UTF8_BOM;
 use baozi_import::{
     Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError, ImportErrorKind,
     ImportLimits, ImportMode, MatchConfidence, SourceLocation, try_reserve,
@@ -27,7 +28,8 @@ impl FormatImporter for PlyImporter {
     }
 
     fn can_read(&self, header: &[u8], hint: Option<&str>) -> MatchConfidence {
-        if header.starts_with(b"ply\n") || header.starts_with(b"ply\r\n") {
+        let header = header.strip_prefix(UTF8_BOM).unwrap_or(header);
+        if header.starts_with(b"ply\n") || header.starts_with(b"ply\r") {
             MatchConfidence::High
         } else if hint.is_some_and(|hint| hint.eq_ignore_ascii_case("ply")) {
             MatchConfidence::ExtensionOnly
@@ -52,11 +54,16 @@ struct Mark {
 
 impl Mark {
     fn location(self, ctx: &ImportContext<'_>) -> SourceLocation {
+        self.location_at(ctx, 0, self.len)
+    }
+
+    fn location_at(self, ctx: &ImportContext<'_>, offset: usize, len: usize) -> SourceLocation {
+        let start = self.start + offset;
         SourceLocation {
             path: Some(ctx.source_path().clone()),
-            byte_span: Some(self.start..self.start + self.len),
+            byte_span: Some(start..start + len),
             line: self.line,
-            column: self.line.map(|_| 1),
+            column: self.line.map(|_| offset + 1),
         }
     }
 
@@ -78,20 +85,30 @@ impl Mark {
         self,
         ctx: &mut ImportContext<'_>,
         code: &'static str,
-        message: String,
+        message: impl Into<String>,
     ) -> Result<(), ImportError> {
-        if ctx.mode() == ImportMode::Strict {
-            return Err(self.error(ctx, message));
-        }
-        ctx.warn(Diagnostic::warning(code, message).at(self.location(ctx)));
-        Ok(())
+        recover(ctx, code, message, self.location(ctx))
     }
+}
+
+fn recover(
+    ctx: &mut ImportContext<'_>,
+    code: &'static str,
+    message: impl Into<String>,
+    location: SourceLocation,
+) -> Result<(), ImportError> {
+    if ctx.mode() == ImportMode::Strict {
+        return Err(ImportError::invalid_at(message, location));
+    }
+    ctx.warn(Diagnostic::warning(code, message).at(location));
+    Ok(())
 }
 
 struct Text<'a> {
     remaining: &'a [u8],
     offset: usize,
     line: usize,
+    warned_bare_cr: bool,
 }
 
 impl<'a> Text<'a> {
@@ -103,7 +120,11 @@ impl<'a> Text<'a> {
         }
     }
 
-    fn next(&mut self, ctx: &ImportContext<'_>) -> Result<(&'a str, Mark), ImportError> {
+    fn next(
+        &mut self,
+        ctx: &mut ImportContext<'_>,
+        allow_utf8: bool,
+    ) -> Result<(&'a str, Mark), ImportError> {
         if self.remaining.is_empty() {
             return Err(self.mark(0).error(ctx, "unexpected end of PLY text"));
         }
@@ -111,19 +132,30 @@ impl<'a> Text<'a> {
         let mut terminator = 0;
         for chunk in self.remaining.chunks(TEXT_CHUNK) {
             ctx.check_cancelled()?;
-            if let Some(index) = chunk
-                .iter()
-                .position(|&byte| !matches!(byte, b'\t' | b' '..=b'~'))
-            {
+            if let Some(index) = chunk.iter().position(|&byte| {
+                !(matches!(byte, b'\t' | b' '..=b'~') || allow_utf8 && !byte.is_ascii())
+            }) {
                 end += index;
                 terminator = match &self.remaining[end..] {
                     [b'\n', ..] => 1,
                     [b'\r', b'\n', ..] => 2,
+                    [b'\r', ..] => {
+                        if !self.warned_bare_cr {
+                            recover(
+                                ctx,
+                                "ply.bare_cr",
+                                "bare CR line ending in PLY text",
+                                self.mark(0).location_at(ctx, end, 1),
+                            )?;
+                            self.warned_bare_cr = true;
+                        }
+                        1
+                    }
                     _ => {
-                        let mut location = self.mark(0).location(ctx);
-                        location.byte_span = Some(self.offset + end..self.offset + end + 1);
-                        location.column = Some(end + 1);
-                        return Err(ImportError::invalid_at("invalid PLY text byte", location));
+                        return Err(ImportError::invalid_at(
+                            "invalid PLY text byte",
+                            self.mark(0).location_at(ctx, end, 1),
+                        ));
                     }
                 };
                 break;
@@ -131,8 +163,14 @@ impl<'a> Text<'a> {
             end += chunk.len();
         }
         let mark = self.mark(end);
-        let line = std::str::from_utf8(&self.remaining[..end])
-            .map_err(|_| mark.error(ctx, "invalid PLY text"))?;
+        let line = std::str::from_utf8(&self.remaining[..end]).map_err(|error| {
+            let offset = error.valid_up_to();
+            let len = error.error_len().unwrap_or(end - offset);
+            ImportError::invalid_at(
+                "invalid UTF-8 in PLY text",
+                mark.location_at(ctx, offset, len),
+            )
+        })?;
         self.remaining = &self.remaining[end + terminator..];
         self.offset += end + terminator;
         self.line += 1;
@@ -186,13 +224,19 @@ impl Scalar {
         matches!(self, Self::F32 | Self::F64)
     }
 
-    fn color(self, value: f64) -> Result<f32, ImportError> {
+    fn is_signed_integer(self) -> bool {
+        matches!(self, Self::I8 | Self::I16 | Self::I32)
+    }
+
+    fn color_value(self, value: f64) -> f64 {
         match self {
-            Self::U8 => Ok((value / f64::from(u8::MAX)) as f32),
-            Self::U16 => Ok((value / f64::from(u16::MAX)) as f32),
-            Self::U32 => Ok((value / f64::from(u32::MAX)) as f32),
-            Self::F32 | Self::F64 if (0.0..=1.0).contains(&value) => Ok(value as f32),
-            _ => Err(ImportError::invalid_data("invalid PLY color component")),
+            Self::I8 => (value - f64::from(i8::MIN)) / f64::from(u8::MAX),
+            Self::U8 => value / f64::from(u8::MAX),
+            Self::I16 => (value - f64::from(i16::MIN)) / f64::from(u16::MAX),
+            Self::U16 => value / f64::from(u16::MAX),
+            Self::I32 => (value - f64::from(i32::MIN)) / f64::from(u32::MAX),
+            Self::U32 => value / f64::from(u32::MAX),
+            Self::F32 | Self::F64 => value,
         }
     }
 }
@@ -234,23 +278,35 @@ struct Header<'a> {
 }
 
 impl<'a> Header<'a> {
-    fn read(ctx: &ImportContext<'_>, bytes: &'a [u8]) -> Result<(Self, Text<'a>), ImportError> {
+    fn read(ctx: &mut ImportContext<'_>, bytes: &'a [u8]) -> Result<(Self, Text<'a>), ImportError> {
         let mut text = Text {
             remaining: bytes,
             offset: 0,
             line: 1,
+            warned_bare_cr: false,
         };
-        let (magic, mark) = text.next(ctx)?;
+        if let Some(remaining) = bytes.strip_prefix(UTF8_BOM) {
+            text.mark(UTF8_BOM.len())
+                .unsupported(ctx, "ply.bom", "UTF-8 BOM in PLY header")?;
+            text.remaining = remaining;
+            text.offset = UTF8_BOM.len();
+        }
+        let (magic, mark) = text.next(ctx, false)?;
         if magic != "ply" {
             return Err(mark.error(ctx, "missing PLY magic"));
         }
+        let mut only_bare_cr = &bytes[mark.start + mark.len..text.offset] == b"\r";
         let mut encoding = None;
         let mut elements: Vec<Element<'_>> = Vec::new();
         let mut element_names = HashMap::new();
         let mut comments = Vec::new();
         let mut obj_info = Vec::new();
         loop {
-            let (mut line, mark) = text.next(ctx)?;
+            let (source, mark) = text.next(ctx, true)?;
+            let ending = &bytes[mark.start + mark.len..text.offset];
+            let prior_bare_cr = only_bare_cr;
+            only_bare_cr &= ending == b"\r";
+            let mut line = source;
             let Some(keyword) = token(&mut line, ctx).map_err(|error| mark.attach(ctx, error))?
             else {
                 continue;
@@ -267,6 +323,16 @@ impl<'a> Header<'a> {
                     "PLY header metadata",
                 )?;
                 continue;
+            }
+            for (chunk_index, chunk) in source.as_bytes().chunks(TEXT_CHUNK).enumerate() {
+                ctx.check_cancelled()?;
+                if let Some(index) = chunk.iter().position(|byte| !byte.is_ascii()) {
+                    let offset = chunk_index * TEXT_CHUNK + index;
+                    return Err(ImportError::invalid_at(
+                        "non-ASCII byte in PLY header syntax",
+                        mark.location_at(ctx, offset, 1),
+                    ));
+                }
             }
             let mut args = [""; 5];
             for arg in &mut args {
@@ -335,7 +401,16 @@ impl<'a> Header<'a> {
                         "PLY properties",
                     )?;
                 }
-                ("end_header", ["", ..]) if text.offset > mark.start + mark.len => break,
+                ("end_header", ["", ..]) if !ending.is_empty() => {
+                    if prior_bare_cr
+                        && ending == b"\r\n"
+                        && encoding.is_some_and(|value| !matches!(value, Encoding::Ascii))
+                    {
+                        text.offset -= 1;
+                        text.remaining = &bytes[text.offset..];
+                    }
+                    break;
+                }
                 _ => return Err(mark.error(ctx, "invalid PLY header declaration")),
             }
         }
@@ -418,6 +493,7 @@ impl<'a> Header<'a> {
             }
         }
         ctx.check_cancelled()?;
+        body.finish(ctx)?;
         if surfaces.len() == 2 {
             ImportLimits::check_count("vertices", vertices.saturating_mul(2), limits.max_vertices)?;
             merge(&mut surfaces[1], duplicate_vertex(ctx, &vertex)?)?;
@@ -504,22 +580,49 @@ struct BinaryBody<'a> {
     fixed_remaining: usize,
 }
 
+impl BinaryBody<'_> {
+    fn mark(&self, len: usize) -> Mark {
+        Mark {
+            start: self.offset + self.reader.position(),
+            len,
+            line: None,
+        }
+    }
+}
+
 impl<'a> Body<'a> {
-    fn row(&mut self, ctx: &ImportContext<'_>) -> Result<(Row<'a, '_>, Mark), ImportError> {
+    fn row(
+        &mut self,
+        ctx: &mut ImportContext<'_>,
+        skip_blanks: bool,
+    ) -> Result<(Row<'a, '_>, Mark), ImportError> {
         match self {
-            Self::Ascii(text) => {
-                let (line, mark) = text.next(ctx)?;
-                Ok((Row::Ascii(line), mark))
-            }
+            Self::Ascii(text) => loop {
+                let (line, mark) = text.next(ctx, false)?;
+                if !skip_blanks || !line.trim_ascii_start().is_empty() {
+                    return Ok((Row::Ascii(line), mark));
+                }
+            },
             Self::Binary(body) => {
-                let mark = Mark {
-                    start: body.offset + body.reader.position(),
-                    len: body.reader.remaining().min(1),
-                    line: None,
-                };
+                let mark = body.mark(body.reader.remaining().min(1));
                 Ok((Row::Binary(body), mark))
             }
         }
+    }
+
+    fn finish(self, ctx: &mut ImportContext<'_>) -> Result<(), ImportError> {
+        let trailing = match self {
+            Self::Ascii(text) => text.mark(text.remaining.len()),
+            Self::Binary(body) => body.mark(body.reader.remaining()),
+        };
+        if trailing.len != 0 {
+            trailing.unsupported(
+                ctx,
+                "ply.trailing_data",
+                "trailing data after declared PLY elements",
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -531,7 +634,7 @@ enum Row<'a, 'r> {
 fn token<'a>(text: &mut &'a str, ctx: &ImportContext<'_>) -> Result<Option<&'a str>, ImportError> {
     while !text.is_empty() && matches!(text.as_bytes()[0], b' ' | b'\t') {
         let scan = text.len().min(TEXT_CHUNK);
-        let trimmed = text[..scan].trim_ascii_start();
+        let trimmed = text.as_bytes()[..scan].trim_ascii_start();
         *text = &text[scan - trimmed.len()..];
         if !trimmed.is_empty() {
             break;
@@ -541,8 +644,11 @@ fn token<'a>(text: &mut &'a str, ctx: &ImportContext<'_>) -> Result<Option<&'a s
     if text.is_empty() {
         return Ok(None);
     }
-    let prefix = &text[..text.len().min(TEXT_CHUNK + 1)];
-    let end = prefix.find([' ', '\t']).unwrap_or(prefix.len());
+    let prefix = &text.as_bytes()[..text.len().min(TEXT_CHUNK + 1)];
+    let end = prefix
+        .iter()
+        .position(|&byte| matches!(byte, b' ' | b'\t'))
+        .unwrap_or(prefix.len());
     if end > TEXT_CHUNK {
         return Err(ImportError::invalid_data("oversized PLY token"));
     }
@@ -736,17 +842,35 @@ impl Element<'_> {
             });
         }
         let rgba = self.aliases(
-            &[["red", "green", "blue", "alpha"], ["r", "g", "b", "a"]],
+            &[
+                ["red", "green", "blue", "alpha"],
+                ["r", "g", "b", "a"],
+                [
+                    "diffuse_red",
+                    "diffuse_green",
+                    "diffuse_blue",
+                    "diffuse_alpha",
+                ],
+            ],
             3,
         );
         if complete(ctx, self.mark, &rgba, 3, "colors")? {
+            if let Some(&index) = rgba
+                .iter()
+                .flatten()
+                .find(|&&index| self.properties[index].shape.fixed().is_signed_integer())
+            {
+                self.properties[index].mark.unsupported(
+                    ctx,
+                    "ply.signed_color",
+                    "normalizing signed integer PLY color components",
+                )?;
+            }
             self.bind(rgba, Field::Color);
-            let integer_rgb = rgba[..3].iter().flatten().all(|&index| {
-                matches!(
-                    self.properties[index].shape,
-                    Shape::Scalar(Scalar::U8 | Scalar::U16 | Scalar::U32)
-                )
-            });
+            let integer_rgb = rgba[..3]
+                .iter()
+                .flatten()
+                .all(|&index| !self.properties[index].shape.fixed().is_float());
             output.colors.push(ColorChannel {
                 name: None,
                 domain,
@@ -829,11 +953,16 @@ impl Element<'_> {
         has_vertex_normals: bool,
         indices: &mut Indices,
     ) -> Result<Primitive, ImportError> {
-        if kind == Kind::Face {
+        let strict = ctx.mode() == ImportMode::Strict;
+        if kind == Kind::Face && strict {
             indices.check(self.count.saturating_mul(3))?;
         }
-        let capacity = if matches!(body, Body::Binary(_)) && kind != Kind::Strip {
-            self.count
+        let capacity = if matches!(body, Body::Binary(_)) {
+            match kind {
+                Kind::Face => self.count.min((indices.limit - indices.used) / 3),
+                Kind::Strip => 0,
+                _ => self.count,
+            }
         } else {
             0
         };
@@ -843,6 +972,7 @@ impl Element<'_> {
             normal: [0.0; 3],
             uv: [0.0; 2],
             rgba: [0.0, 0.0, 0.0, 1.0],
+            color_clamped: false,
             custom: reserved(output.custom_attributes.len(), "PLY scalar record")?,
         };
         record.custom.resize(output.custom_attributes.len(), 0.0);
@@ -866,16 +996,31 @@ impl Element<'_> {
         };
         let strip_attribute_limit =
             usize::try_from(ctx.limits().max_total_bytes).unwrap_or(usize::MAX);
+        let skip_blanks = !strict && !self.properties.is_empty();
+        let mut warned_color_clamp = false;
+        let mut skipped_faces = None;
         let mut polygon = false;
         for index in 0..self.count {
             poll(ctx, index)?;
-            let (mut row, mark) = body.row(ctx)?;
+            let (mut row, mark) = body.row(ctx, skip_blanks)?;
             let (corners, repetitions) = record
                 .read(ctx, &mut row, &self.properties, &mut output, kind, indices)
                 .map_err(|error| mark.attach(ctx, error))?;
             if kind == Kind::Face {
+                if corners == 2 {
+                    skipped_faces.get_or_insert((mark, 0_usize)).1 += 1;
+                    continue;
+                }
                 polygon |= corners != 3;
                 push(&mut sizes, corners as u32, "PLY face sizes")?;
+            }
+            if record.color_clamped && !warned_color_clamp {
+                mark.unsupported(
+                    ctx,
+                    "ply.color_clamped",
+                    "clamping PLY floating-point color components to [0, 1]",
+                )?;
+                warned_color_clamp = true;
             }
             if kind != Kind::Ignored && repetitions != 0 {
                 if strip_attribute_width != 0 {
@@ -893,6 +1038,13 @@ impl Element<'_> {
                 }
                 record.emit(ctx, &mut output, kind, repetitions)?;
             }
+        }
+        if let Some((mark, count)) = skipped_faces {
+            mark.unsupported(
+                ctx,
+                "ply.degenerate_face",
+                format!("skipped {count} two-vertex PLY face records"),
+            )?;
         }
         if polygon {
             output.topology = TopologyKind::Polygons;
@@ -920,7 +1072,7 @@ fn complete(
     if slots[..required].iter().all(Option::is_some) {
         Ok(true)
     } else {
-        if slots.iter().any(Option::is_some) {
+        if slots.iter().flatten().count() >= 2 {
             mark.unsupported(
                 ctx,
                 "ply.partial_channel",
@@ -936,6 +1088,7 @@ struct Record {
     normal: [f32; 3],
     uv: [f32; 2],
     rgba: [f32; 4],
+    color_clamped: bool,
     custom: Vec<f64>,
 }
 
@@ -980,6 +1133,12 @@ impl Record {
         let mut face = None;
         let mut uv = None;
         let mut repetitions = 1;
+        let min_face_corners = if ctx.mode() == ImportMode::Strict {
+            3
+        } else {
+            2
+        };
+        self.color_clamped = false;
         for (index, property) in properties.iter().enumerate() {
             poll(ctx, index)?;
             match property.shape {
@@ -989,7 +1148,21 @@ impl Record {
                         Field::Xyz(lane) => self.xyz[lane] = value,
                         Field::Normal(lane) => self.normal[lane] = finite_f32(value)?,
                         Field::Uv(lane) => self.uv[lane] = finite_f32(value)?,
-                        Field::Color(lane) => self.rgba[lane] = ty.color(value)?,
+                        Field::Color(lane) => {
+                            let value = ty.color_value(value);
+                            let value = if (0.0..=1.0).contains(&value) {
+                                value
+                            } else {
+                                if ctx.mode() == ImportMode::Strict {
+                                    return Err(ImportError::invalid_data(
+                                        "invalid PLY color component",
+                                    ));
+                                }
+                                self.color_clamped = true;
+                                value.clamp(0.0, 1.0)
+                            };
+                            self.rgba[lane] = value as f32;
+                        }
                         Field::Custom(slot) => self.custom[slot] = value,
                         _ => {}
                     }
@@ -1002,40 +1175,52 @@ impl Record {
                             if kind == Kind::Strip {
                                 repetitions = strip(ctx, row, item, count, indices, budget)?;
                             } else {
-                                if count < 3 {
+                                if count < min_face_corners {
                                     return Err(ImportError::invalid_data(
                                         "PLY face needs at least three indices",
                                     ));
                                 }
                                 check_uv(Some(count), uv)?;
-                                budget.take(count)?;
-                                try_reserve(indices, count, "PLY face indices")?;
+                                let keep = count >= 3;
+                                if keep {
+                                    budget.take(count)?;
+                                    try_reserve(indices, count, "PLY face indices")?;
+                                }
                                 for index in 0..count {
                                     poll(ctx, index)?;
-                                    indices.push(budget.vertex(row.scalar(ctx, item)?)?);
+                                    let vertex = budget.vertex(row.scalar(ctx, item)?)?;
+                                    if keep {
+                                        indices.push(vertex);
+                                    }
                                 }
                                 face = Some(count);
                             }
                         }
                         Field::CornerUv => {
                             let pairs = count / 2;
-                            if !count.is_multiple_of(2) || pairs < 3 {
+                            if !count.is_multiple_of(2) || pairs < min_face_corners {
                                 return Err(ImportError::invalid_data(
                                     "PLY face.texcoord needs two values per corner",
                                 ));
                             }
                             check_uv(face, Some(pairs))?;
-                            if face.is_none() {
-                                budget.check(pairs)?;
-                            }
+                            let keep = pairs >= 3;
                             let values = channel_values(&mut output.texcoords[0]);
-                            try_reserve(values, pairs, "PLY corner UVs")?;
+                            if keep {
+                                if face.is_none() {
+                                    budget.check(pairs)?;
+                                }
+                                try_reserve(values, pairs, "PLY corner UVs")?;
+                            }
                             for index in 0..pairs {
                                 poll(ctx, index)?;
-                                values.push([
+                                let pair = [
                                     finite_f32(row.scalar(ctx, item)?)?,
                                     finite_f32(row.scalar(ctx, item)?)?,
-                                ]);
+                                ];
+                                if keep {
+                                    values.push(pair);
+                                }
                             }
                             uv = Some(pairs);
                         }
@@ -1309,9 +1494,15 @@ fn copy_text(ctx: &ImportContext<'_>, text: &str) -> Result<String, ImportError>
             resource: "PLY text",
             additional: text.len(),
         })?;
-    for start in (0..text.len()).step_by(TEXT_CHUNK) {
+    let mut start = 0;
+    while start < text.len() {
         ctx.check_cancelled()?;
-        copy.push_str(&text[start..(start + TEXT_CHUNK).min(text.len())]);
+        let mut end = (start + TEXT_CHUNK).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        copy.push_str(&text[start..end]);
+        start = end;
     }
     Ok(copy)
 }

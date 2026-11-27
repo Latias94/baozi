@@ -1,13 +1,14 @@
 mod common;
 
 use baozi::scene::{Axis, Light, LightId, LocalAxes, Node, NodeId};
-use baozi::{AssetPath, Importer, MemoryAssetIo, Scene};
+use baozi::{AssetPath, ImportMode, Importer, MemoryAssetIo, Scene};
 use baozi_asset_consumer::{Result, evaluate, prepare_for_render};
 use baozi_render_wgpu::{CameraInput, RenderSettings, RenderedFrame};
 use image::ImageEncoder;
 use serde_json::{Value, json};
 
 const PHYSICAL: [[f32; 3]; 3] = [[-0.75, -0.75, 0.0], [0.75, -0.75, 0.0], [0.0, 0.75, 0.0]];
+const MORPH_DIRECTION_OFFSET: f32 = 63.0 / 127.0;
 
 struct Witness {
     time: f64,
@@ -27,13 +28,13 @@ const SAMPLES: [Witness; 3] = [
     Witness {
         time: 1.0,
         shift: [0.125, 0.0625, 0.125],
-        normal: [0.0, -0.242_535_62, 0.970_142_5],
+        normal: [0.0, -0.240_736_99, 0.970_590_4],
         rgba: [0.067_175_75, 0.018_382_12, 0.159_448_33, 1.0],
     },
     Witness {
         time: 2.0,
         shift: [0.25, 0.125, 0.25],
-        normal: [0.0, -0.447_213_6, 0.894_427_2],
+        normal: [0.0, -0.444_389_85, 0.895_833_5],
         rgba: [0.062_181_4, 0.017_195_9, 0.147_252_53, 1.0],
     },
 ];
@@ -67,7 +68,7 @@ fn scene(quantized: bool, skinned: bool) -> Result<Scene> {
         for position in [[10_i16, -6, 4], [34, -6, 4], [22, 18, 4]] {
             vertices.extend(position.into_iter().flat_map(i16::to_le_bytes));
             // Interleaved I16 position, padded I8 normal, I8 tangent and signed I16 UV1.
-            vertices.extend_from_slice(&[0xa5, 0xa5, 0, 0, 126, 0xa5, 126, 0, 0, 128]);
+            vertices.extend_from_slice(&[0xa5, 0xa5, 0, 0, 127, 0xa5, 127, 0, 0, 128]);
             vertices.extend_from_slice(&(-3_i16).to_le_bytes());
             vertices.extend_from_slice(&5_i16.to_le_bytes());
         }
@@ -169,7 +170,15 @@ fn scene(quantized: bool, skinned: bool) -> Result<Scene> {
                 ]);
             } else {
                 deltas.extend(float_bytes(&[
-                    0.125, -0.125, 0.25, 0.0, -0.5, 0.0, 0.0, 0.5, 0.0,
+                    0.125,
+                    -0.125,
+                    0.25,
+                    0.0,
+                    -MORPH_DIRECTION_OFFSET,
+                    0.0,
+                    0.0,
+                    MORPH_DIRECTION_OFFSET,
+                    0.0,
                 ]));
             }
         }
@@ -250,7 +259,10 @@ fn scene(quantized: bool, skinned: bool) -> Result<Scene> {
         image::ExtendedColorType::Rgba8,
     )?;
     io.insert(AssetPath::new("quadrants.png")?, png);
-    let mut scene = Importer::default().read_asset(&io, &path)?.scene;
+    let mut scene = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_asset(&io, &path)?
+        .scene;
     prepare_for_render(&mut scene)?;
     Ok(scene)
 }
