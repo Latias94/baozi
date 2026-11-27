@@ -1,0 +1,876 @@
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
+
+use baozi_core::{
+    AttributeDomain, ColorInterpretation, CustomAttribute, CustomAttributeData, InfluenceRows,
+    LogicalMesh, MorphDelta, MorphMode, Positions, Primitive, Scene, TangentBasis, TexcoordValues,
+    TopologyKind,
+};
+use baozi_postprocess::{PassContext, PostProcessPass, UnifyAndJoinVertices};
+use serde_json::{Map, Value, json};
+
+use super::{
+    Builder, INDEX_BUFFER, VERTEX_BUFFER, bounds, extension, invalid, object, object_extras, unit,
+};
+use crate::ExportError;
+
+const VARIANTS: &str = "KHR_materials_variants";
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct MeshVariants {
+    pub rigid: Option<usize>,
+    pub skinned: Option<usize>,
+    pub placed: bool,
+}
+
+pub(super) fn write(
+    builder: &mut Builder<'_, '_>,
+    scene: &Scene,
+) -> Result<Vec<MeshVariants>, ExportError> {
+    if !scene.material_variants.is_empty() {
+        let variants: Vec<_> = scene
+            .material_variants
+            .iter()
+            .enumerate()
+            .map(|(index, variant)| {
+                let fallback = format!("Variant {}", index + 1);
+                object(
+                    Some(variant.name.as_deref().unwrap_or(&fallback)),
+                    &variant.metadata,
+                )
+            })
+            .collect();
+        builder.root_extension(VARIANTS, json!({"variants": variants}));
+    }
+    let mut usage = vec![(false, false); scene.meshes.len()];
+    for instance in &scene.mesh_instances {
+        let (rigid, skinned) = &mut usage[instance.mesh.index()];
+        if instance.skin.is_some() {
+            *skinned = true;
+        } else {
+            *rigid = true;
+        }
+    }
+    let mut meshes = Vec::new();
+    let mut materials = MaterialUses::default();
+    let mut ids = Vec::with_capacity(scene.meshes.len());
+    for (mesh, (rigid, skinned)) in scene.meshes.iter().zip(usage) {
+        let mut mapping = MeshVariants {
+            placed: rigid || skinned,
+            ..MeshVariants::default()
+        };
+        if rigid || !skinned {
+            mapping.rigid = write_mesh(builder, &mut meshes, &mut materials, mesh, false, skinned)?;
+        }
+        if skinned {
+            mapping.skinned = write_mesh(builder, &mut meshes, &mut materials, mesh, true, true)?;
+        }
+        ids.push(mapping);
+    }
+    builder.array("meshes", meshes);
+    Ok(ids)
+}
+
+fn write_mesh(
+    builder: &mut Builder<'_, '_>,
+    meshes: &mut Vec<Value>,
+    materials: &mut MaterialUses,
+    mesh: &LogicalMesh,
+    skinned: bool,
+    has_skin: bool,
+) -> Result<Option<usize>, ExportError> {
+    let mut primitives = Vec::with_capacity(mesh.primitives.len());
+    for primitive in &mesh.primitives {
+        if primitive.corner_count() == 0 {
+            builder.ctx.warn_loss(
+                "gltf.empty_primitive",
+                "glTF does not represent empty primitives",
+            )?;
+            continue;
+        }
+        let projected = vertex_domains(primitive)?;
+        primitives.push(write_primitive(
+            builder, &projected, mesh, materials, skinned, has_skin,
+        )?);
+    }
+    if primitives.is_empty() {
+        builder
+            .ctx
+            .warn_loss("gltf.empty_mesh", "glTF does not represent empty meshes")?;
+        return Ok(None);
+    }
+    let mut output = object(mesh.name.as_deref(), &mesh.metadata);
+    output.insert("primitives".into(), Value::Array(primitives));
+    if !mesh.morph_targets.is_empty() {
+        output.insert("weights".into(), json!(mesh.default_morph_weights));
+        if mesh
+            .morph_targets
+            .iter()
+            .any(|target| target.name.is_some())
+        {
+            let names: Vec<_> = mesh
+                .morph_targets
+                .iter()
+                .map(|target| &target.name)
+                .collect();
+            object_extras(&mut output).insert("targetNames".into(), json!(names));
+        }
+        if mesh
+            .morph_targets
+            .iter()
+            .any(|target| !target.metadata.is_empty())
+        {
+            let metadata: Vec<_> = mesh
+                .morph_targets
+                .iter()
+                .map(|target| object(None, &target.metadata))
+                .collect();
+            object_extras(&mut output).insert("baoziMorphTargetMetadata".into(), json!(metadata));
+        }
+    }
+    let id = meshes.len();
+    meshes.push(Value::Object(output));
+    Ok(Some(id))
+}
+
+fn vertex_domains(primitive: &Primitive) -> Result<Cow<'_, Primitive>, ExportError> {
+    let domains = primitive
+        .normals
+        .iter()
+        .map(|a| a.domain)
+        .chain(primitive.tangents.iter().map(|a| a.domain))
+        .chain(primitive.bitangents.iter().map(|a| a.domain))
+        .chain(primitive.texcoords.iter().map(|a| a.domain))
+        .chain(primitive.colors.iter().map(|a| a.domain))
+        .chain(primitive.custom_attributes.iter().map(|a| a.domain));
+    if !domains
+        .into_iter()
+        .any(|domain| domain != AttributeDomain::Vertex)
+    {
+        return Ok(Cow::Borrowed(primitive));
+    }
+    let mut scratch = Scene {
+        meshes: vec![LogicalMesh {
+            primitives: vec![primitive.clone()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    UnifyAndJoinVertices
+        .run(&mut scratch, &mut PassContext::default())
+        .map_err(|error| invalid(error.to_string()))?;
+    Ok(Cow::Owned(scratch.meshes.remove(0).primitives.remove(0)))
+}
+
+fn write_primitive(
+    builder: &mut Builder<'_, '_>,
+    primitive: &Primitive,
+    mesh: &LogicalMesh,
+    materials: &mut MaterialUses,
+    skinned: bool,
+    has_skin: bool,
+) -> Result<Value, ExportError> {
+    if primitive.smoothing_groups.is_some() {
+        builder.ctx.warn_loss(
+            "gltf.smoothing_groups",
+            "glTF has no smoothing groups; authored normals are preserved",
+        )?;
+    }
+    let mut attributes = Map::new();
+    let positions = positions(builder, &primitive.positions)?;
+    let mut accessor = builder.f32_rows(&positions, "VEC3", Some(VERTEX_BUFFER))?;
+    bounds(&mut accessor, &positions, false);
+    attributes.insert("POSITION".into(), json!(builder.accessor(accessor)));
+
+    let mut normals = None;
+    if let Some(attribute) = &primitive.normals {
+        let values = directions(builder, &attribute.values, "gltf.normal", [0.0, 0.0, 1.0])?;
+        let accessor = builder.f32_rows(&values, "VEC3", Some(VERTEX_BUFFER))?;
+        attributes.insert("NORMAL".into(), json!(builder.accessor(accessor)));
+        normals = Some(values);
+    }
+    let mut tangents = None;
+    if primitive.tangents.is_some() {
+        if let Some(normals) = &normals {
+            let values = tangents_for(builder, primitive, normals)?;
+            let accessor = builder.f32_rows(&values, "VEC4", Some(VERTEX_BUFFER))?;
+            attributes.insert("TANGENT".into(), json!(builder.accessor(accessor)));
+            tangents = Some(values);
+        } else {
+            builder
+                .ctx
+                .warn_loss("gltf.tangent", "glTF requires a normal for each tangent")?;
+        }
+    }
+    if primitive.bitangents.is_some()
+        && primitive
+            .tangents
+            .as_ref()
+            .is_none_or(|a| a.basis != TangentBasis::Unknown)
+    {
+        builder.ctx.warn_loss(
+            "gltf.bitangent",
+            "glTF derives bitangents from the stored normal and signed tangent",
+        )?;
+    }
+    write_uvs(builder, primitive, &mut attributes)?;
+    write_colors(builder, primitive, &mut attributes)?;
+    for attribute in &primitive.custom_attributes {
+        let name = custom_name(&attribute.name);
+        if attributes.contains_key(&name) {
+            builder.ctx.warn_loss(
+                "gltf.custom_name",
+                format!(
+                    "custom attribute name {:?} collides with {name}",
+                    attribute.name
+                ),
+            )?;
+            continue;
+        }
+        if let Some(accessor) = custom(builder, attribute)? {
+            attributes.insert(name, json!(builder.accessor(accessor)));
+        }
+    }
+    if skinned {
+        write_weights(builder, primitive, &mut attributes)?;
+    } else if !has_skin && primitive.influences.is_some() {
+        builder.ctx.warn_loss(
+            "gltf.unbound_influences",
+            "glTF joint attributes require a skin on the mesh node",
+        )?;
+    }
+
+    let mut output = object(None, &primitive.metadata);
+    output.insert("attributes".into(), Value::Object(attributes));
+    let mode = match primitive.topology {
+        TopologyKind::Points => 0,
+        TopologyKind::Lines => 1,
+        TopologyKind::LineLoop => 2,
+        TopologyKind::LineStrip => 3,
+        TopologyKind::Triangles => 4,
+        TopologyKind::TriangleStrip => 5,
+        TopologyKind::TriangleFan => 6,
+        TopologyKind::Polygons => return Err(invalid("polygon was not triangulated")),
+    };
+    if mode != 4 {
+        output.insert("mode".into(), json!(mode));
+    }
+    if let Some(indices) = &primitive.indices {
+        let max = indices.iter().copied().max().unwrap_or_default();
+        let accessor = match max {
+            0..=254 => builder.rows(indices, 1, "SCALAR", 5121, Some(INDEX_BUFFER), |index| {
+                (index as u8).to_le_bytes()
+            })?,
+            255..=65_534 => {
+                builder.rows(indices, 1, "SCALAR", 5123, Some(INDEX_BUFFER), |index| {
+                    (index as u16).to_le_bytes()
+                })?
+            }
+            u32::MAX => {
+                return Err(invalid(
+                    "glTF reserves the maximum component value for primitive restart",
+                ));
+            }
+            _ => builder.rows(
+                indices,
+                1,
+                "SCALAR",
+                5125,
+                Some(INDEX_BUFFER),
+                u32::to_le_bytes,
+            )?,
+        };
+        output.insert("indices".into(), json!(builder.accessor(accessor)));
+    }
+    if let Some(material) = primitive.material {
+        let material = materials.resolve(builder, material.index(), primitive.texcoords.len())?;
+        output.insert("material".into(), json!(material));
+    }
+    if !primitive.material_variants.is_empty() {
+        let mut groups: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+        for &(variant, material) in &primitive.material_variants {
+            let material =
+                materials.resolve(builder, material.index(), primitive.texcoords.len())?;
+            groups.entry(material).or_default().push(variant.0);
+        }
+        let mappings: Vec<_> = groups
+            .into_iter()
+            .map(|(material, variants)| json!({"material": material, "variants": variants}))
+            .collect();
+        extension(&mut output, VARIANTS, json!({"mappings": mappings}));
+    }
+    let mut targets = Vec::new();
+    for (target, info) in primitive.morph_deltas.iter().zip(&mesh.morph_targets) {
+        let mut attributes = Map::new();
+        for (name, delta) in [
+            ("POSITION", &target.positions),
+            ("NORMAL", &target.normals),
+            ("TANGENT", &target.tangents),
+        ] {
+            let Some(delta) = delta else { continue };
+            if (name == "NORMAL" && normals.is_none()) || (name == "TANGENT" && tangents.is_none())
+            {
+                continue;
+            }
+            let base = |index: usize| match name {
+                "POSITION" => positions[index],
+                "NORMAL" => normals.as_ref().expect("normal base")[index],
+                _ => tangents.as_ref().expect("tangent base")[index][..3]
+                    .try_into()
+                    .expect("three tangent lanes"),
+            };
+            let index = write_morph(
+                builder,
+                delta,
+                positions.len(),
+                info.mode,
+                base,
+                name == "POSITION",
+            )?;
+            attributes.insert(name.into(), json!(index));
+        }
+        if attributes.is_empty() {
+            // A glTF morph target object must specify at least one attribute.
+            let zeros = MorphDelta::Sparse {
+                indices: Vec::new(),
+                values: Vec::new(),
+            };
+            let index = write_morph(
+                builder,
+                &zeros,
+                positions.len(),
+                MorphMode::Relative,
+                |_| [0.0; 3],
+                true,
+            )?;
+            attributes.insert("POSITION".into(), json!(index));
+        }
+        targets.push(Value::Object(attributes));
+    }
+    if !targets.is_empty() {
+        output.insert("targets".into(), Value::Array(targets));
+    }
+    Ok(Value::Object(output))
+}
+
+#[derive(Default)]
+struct MaterialUses(HashMap<(usize, usize), usize>);
+
+impl MaterialUses {
+    fn resolve(
+        &mut self,
+        builder: &mut Builder<'_, '_>,
+        material: usize,
+        uv_sets: usize,
+    ) -> Result<usize, ExportError> {
+        let entry = match self.0.entry((material, uv_sets)) {
+            std::collections::hash_map::Entry::Occupied(entry) => return Ok(*entry.get()),
+            std::collections::hash_map::Entry::Vacant(entry) => entry,
+        };
+        let materials = builder
+            .root
+            .get_mut("materials")
+            .and_then(Value::as_array_mut)
+            .expect("wrote referenced materials");
+        let original = materials[material].as_object().expect("material object");
+        let id = if has_unbound_textures(original, uv_sets) {
+            builder.ctx.warn_loss("gltf.material_uv", format!("material {material} references unavailable texture coordinates; omitted affected textures"))?;
+            let mut mapped = original.clone();
+            omit_unbound_textures(&mut mapped, uv_sets);
+            let index = materials.len();
+            materials.push(Value::Object(mapped));
+            index
+        } else {
+            material
+        };
+        entry.insert(id);
+        Ok(id)
+    }
+}
+
+fn has_unbound_textures(fields: &Map<String, Value>, sets: usize) -> bool {
+    fields.iter().any(|(field, entry)| {
+        field != "extras"
+            && (uses_unavailable_uv(field, entry, sets)
+                || entry
+                    .as_object()
+                    .is_some_and(|nested| has_unbound_textures(nested, sets)))
+    })
+}
+
+fn omit_unbound_textures(fields: &mut Map<String, Value>, sets: usize) {
+    fields.retain(|field, entry| {
+        if uses_unavailable_uv(field, entry, sets) {
+            return false;
+        }
+        if field != "extras"
+            && let Some(nested) = entry.as_object_mut()
+        {
+            omit_unbound_textures(nested, sets);
+        }
+        true
+    });
+}
+
+fn uses_unavailable_uv(field: &str, entry: &Value, sets: usize) -> bool {
+    field.ends_with("Texture")
+        && field != "matcapTexture"
+        && entry.get("index").is_some()
+        && entry
+            .pointer("/extensions/KHR_texture_transform/texCoord")
+            .or_else(|| entry.get("texCoord"))
+            .and_then(Value::as_u64)
+            .unwrap_or_default()
+            >= sets as u64
+}
+
+fn positions<'a>(
+    builder: &mut Builder<'_, '_>,
+    positions: &'a Positions,
+) -> Result<Cow<'a, [[f32; 3]]>, ExportError> {
+    match positions {
+        Positions::F32(values) => Ok(Cow::Borrowed(values)),
+        Positions::F64(values) => {
+            builder.ctx.warn_loss(
+                "gltf.position_precision",
+                "converted double-precision coordinates to the glTF 32-bit float range",
+            )?;
+            Ok(Cow::Owned(
+                values
+                    .iter()
+                    .map(|row| {
+                        row.map(|source| {
+                            source.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32
+                        })
+                    })
+                    .collect(),
+            ))
+        }
+    }
+}
+
+fn directions<'a>(
+    builder: &mut Builder<'_, '_>,
+    values: &'a [[f32; 3]],
+    code: &'static str,
+    fallback: [f32; 3],
+) -> Result<Cow<'a, [[f32; 3]]>, ExportError> {
+    if values.iter().all(|&value| unit(value)) {
+        return Ok(Cow::Borrowed(values));
+    }
+    builder.ctx.warn_loss(
+        code,
+        "glTF directions must have unit length; non-unit directions were normalized or replaced",
+    )?;
+    Ok(Cow::Owned(
+        values
+            .iter()
+            .map(|&value| normalized(value, fallback))
+            .collect(),
+    ))
+}
+
+fn normalized(value: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
+    let length = value
+        .iter()
+        .map(|&lane| f64::from(lane).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    if length == 0.0 {
+        fallback
+    } else {
+        value.map(|lane| (f64::from(lane) / length) as f32)
+    }
+}
+
+fn tangents_for(
+    builder: &mut Builder<'_, '_>,
+    primitive: &Primitive,
+    normals: &[[f32; 3]],
+) -> Result<Vec<[f32; 4]>, ExportError> {
+    let attribute = primitive.tangents.as_ref().expect("tangent attribute");
+    let bitangents = primitive.bitangents.as_ref();
+    let mut repaired = false;
+    let results = attribute
+        .values
+        .iter()
+        .enumerate()
+        .map(|(row, &[x, y, z, w])| {
+            let vector = [x, y, z];
+            let normal = baozi_core::Vec3::from(normals[row]);
+            let axis = if normal.x.abs() < 0.9 {
+                baozi_core::Vec3::new(1.0, 0.0, 0.0)
+            } else {
+                baozi_core::Vec3::new(0.0, 1.0, 0.0)
+            };
+            let xyz = if unit(vector) {
+                vector
+            } else {
+                repaired = true;
+                normalized(vector, normal.cross(axis).normalize_or_zero().into())
+            };
+            let mut sign = w;
+            if attribute.basis == TangentBasis::Unknown {
+                sign = if let Some(bitangents) = bitangents {
+                    let implied = normal.cross(xyz.into());
+                    let explicit: baozi_core::Vec3 = bitangents.values[row].into();
+                    let direction = implied.dot(explicit);
+                    repaired |=
+                        !unit(bitangents.values[row]) || (direction.abs() - 1.0).abs() > 2.0e-6;
+                    if direction < 0.0 { -1.0 } else { 1.0 }
+                } else {
+                    repaired = true;
+                    if w < 0.0 { -1.0 } else { 1.0 }
+                };
+            }
+            [xyz[0], xyz[1], xyz[2], sign]
+        })
+        .collect();
+    if repaired {
+        builder.ctx.warn_loss(
+            "gltf.tangent_basis",
+            "glTF requires unit tangents with a signed bitangent basis",
+        )?;
+    }
+    Ok(results)
+}
+
+fn write_uvs(
+    builder: &mut Builder<'_, '_>,
+    primitive: &Primitive,
+    attributes: &mut Map<String, Value>,
+) -> Result<(), ExportError> {
+    for (set, channel) in primitive.texcoords.iter().enumerate() {
+        let values = match &channel.values {
+            TexcoordValues::Vec2(values) => Cow::Borrowed(values.as_slice()),
+            TexcoordValues::Vec3(values) => {
+                if values.iter().any(|value| value[2] != 0.0) {
+                    builder.ctx.warn_loss(
+                        "gltf.texcoord_lanes",
+                        "glTF texture coordinates omit the third component",
+                    )?;
+                }
+                Cow::Owned(values.iter().map(|&[u, v, _]| [u, v]).collect())
+            }
+        };
+        let accessor = builder.f32_rows(&values, "VEC2", Some(VERTEX_BUFFER))?;
+        attributes.insert(format!("TEXCOORD_{set}"), json!(builder.accessor(accessor)));
+    }
+    Ok(())
+}
+
+fn write_colors(
+    builder: &mut Builder<'_, '_>,
+    primitive: &Primitive,
+    attributes: &mut Map<String, Value>,
+) -> Result<(), ExportError> {
+    for (set, channel) in primitive.colors.iter().enumerate() {
+        if channel.color_space == ColorInterpretation::Data
+            || channel
+                .values
+                .iter()
+                .flatten()
+                .any(|value| !(0.0..=1.0).contains(value))
+        {
+            builder
+                .ctx
+                .warn_loss("gltf.color", "glTF vertex colors are linear RGBA in [0, 1]")?;
+        }
+        let values: Vec<_> = channel
+            .values
+            .iter()
+            .map(|sample| {
+                std::array::from_fn(|lane| {
+                    let value = sample[lane].clamp(0.0, 1.0);
+                    if lane < 3 && channel.color_space == ColorInterpretation::SrgbColor {
+                        if value <= 0.04045 {
+                            value / 12.92
+                        } else {
+                            ((value + 0.055) / 1.055).powf(2.4)
+                        }
+                    } else {
+                        value
+                    }
+                })
+            })
+            .collect::<Vec<[f32; 4]>>();
+        let accessor = builder.f32_rows(&values, "VEC4", Some(VERTEX_BUFFER))?;
+        attributes.insert(format!("COLOR_{set}"), json!(builder.accessor(accessor)));
+    }
+    Ok(())
+}
+
+fn custom_name(name: &str) -> String {
+    if let Some(imported) = name
+        .strip_prefix("gltf:")
+        .filter(|name| name.starts_with('_'))
+    {
+        return imported.to_owned();
+    }
+    format!("_{name}")
+}
+
+fn custom(
+    builder: &mut Builder<'_, '_>,
+    attribute: &CustomAttribute,
+) -> Result<Option<Value>, ExportError> {
+    let kind = match attribute.lanes {
+        1 => "SCALAR",
+        2 => "VEC2",
+        3 => "VEC3",
+        4 => "VEC4",
+        9 => "MAT3",
+        16 => "MAT4",
+        _ => {
+            builder.ctx.warn_loss(
+                "gltf.custom_shape",
+                format!(
+                    "glTF cannot encode custom attribute {:?} with {} lanes",
+                    attribute.name, attribute.lanes
+                ),
+            )?;
+            return Ok(None);
+        }
+    };
+    let lanes = attribute.lanes;
+    let vertex = Some(VERTEX_BUFFER);
+    let mut rounded = false;
+    let mut floats = |values: &mut dyn Iterator<Item = f64>| {
+        values
+            .map(|source| {
+                let value = source.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
+                rounded |= f64::from(value) != source;
+                value
+            })
+            .collect::<Vec<_>>()
+    };
+    let accessor = match &attribute.data {
+        CustomAttributeData::F32(values) => {
+            builder.rows(values, lanes, kind, 5126, vertex, f32::to_le_bytes)?
+        }
+        CustomAttributeData::I32(values)
+            if lanes <= 4 && values.iter().all(|&x| i16::try_from(x).is_ok()) =>
+        {
+            builder.rows(values, lanes, kind, 5122, vertex, |value| {
+                (value as i16).to_le_bytes()
+            })?
+        }
+        CustomAttributeData::U32(values)
+            if lanes <= 4 && values.iter().all(|&x| u16::try_from(x).is_ok()) =>
+        {
+            builder.rows(values, lanes, kind, 5123, vertex, |value| {
+                (value as u16).to_le_bytes()
+            })?
+        }
+        data => {
+            let values = match data {
+                CustomAttributeData::F64(values) => floats(&mut values.iter().copied()),
+                CustomAttributeData::I32(values) => {
+                    floats(&mut values.iter().copied().map(f64::from))
+                }
+                CustomAttributeData::U32(values) => {
+                    floats(&mut values.iter().copied().map(f64::from))
+                }
+                CustomAttributeData::F32(_) => unreachable!(),
+            };
+            if rounded || !matches!(data, CustomAttributeData::F64(_)) {
+                builder.ctx.warn_loss(
+                    "gltf.custom_precision",
+                    format!(
+                        "glTF encodes custom attribute {:?} as 32-bit floats",
+                        attribute.name
+                    ),
+                )?;
+            }
+            builder.rows(&values, lanes, kind, 5126, vertex, f32::to_le_bytes)?
+        }
+    };
+    Ok(Some(accessor))
+}
+
+fn write_weights(
+    builder: &mut Builder<'_, '_>,
+    primitive: &Primitive,
+    attributes: &mut Map<String, Value>,
+) -> Result<(), ExportError> {
+    let rows = primitive.influences.as_ref();
+    if rows.is_none() {
+        builder.ctx.warn_loss("gltf.missing_skin_weights", "glTF requires skin weights on every primitive of a skinned mesh; assigned missing weights to joint zero")?;
+    }
+    let vertices = primitive.positions.len();
+    let mut offsets = Vec::with_capacity(vertices + 1);
+    let mut influences = Vec::new();
+    let mut combined = Vec::<(u16, f64)>::new();
+    let mut max_count = 0;
+    let mut repair = false;
+    let mut seen = HashMap::new();
+    offsets.push(0);
+    for vertex in 0..vertices {
+        let (joints, weights) = rows
+            .and_then(|rows: &InfluenceRows| rows.row(vertex))
+            .unwrap_or_default();
+        combined.clear();
+        seen.clear();
+        for (&joint, &weight) in joints
+            .iter()
+            .zip(weights)
+            .filter(|&(_, &weight)| weight > 0.0)
+        {
+            let Ok(joint) = u16::try_from(joint) else {
+                builder.ctx.warn_loss("gltf.skin_joint_range", "glTF joint attributes are limited to 16-bit indices; omitted larger influences")?;
+                continue;
+            };
+            if let Some(&index) = seen.get(&joint) {
+                let value: &mut (u16, f64) = &mut combined[index];
+                value.1 += f64::from(weight);
+            } else {
+                seen.insert(joint, combined.len());
+                combined.push((joint, f64::from(weight)));
+            }
+        }
+        if combined.is_empty() {
+            repair |= rows.is_some();
+            combined.push((0, 1.0));
+        }
+        let sum: f64 = combined.iter().map(|&(_, weight)| weight).sum();
+        if (sum - 1.0).abs() > 4.0 * f64::from(f32::EPSILON) {
+            builder.ctx.warn_loss(
+                "gltf.skin_weight_sum",
+                "glTF skin weights must sum to one; normalized the affected rows",
+            )?;
+        }
+        influences.extend(combined.iter().map(|&(joint, weight)| {
+            let normalized = (weight / sum) as f32;
+            (if normalized != 0.0 { joint } else { 0 }, normalized)
+        }));
+        max_count = max_count.max(combined.len());
+        offsets.push(influences.len());
+    }
+    if repair {
+        builder.ctx.warn_loss(
+            "gltf.empty_skin_weights",
+            "glTF needs a nonzero weight sum; assigned unweighted vertices to joint zero",
+        )?;
+    }
+    let sets = max_count.div_ceil(4);
+    let byte_count = vertices
+        .checked_mul(24)
+        .and_then(|size| size.checked_mul(sets));
+    if byte_count
+        .and_then(|size| size.checked_add(builder.bin.len()))
+        .is_none_or(|size| u32::try_from(size).is_err())
+    {
+        return Err(invalid(
+            "glTF skin attributes exceed the 32-bit buffer range",
+        ));
+    }
+    for set in 0..sets {
+        let rows = offsets.windows(2).flat_map(|offset| {
+            let row = &influences[offset[0]..offset[1]];
+            (set * 4..set * 4 + 4).map(|lane| row.get(lane).copied().unwrap_or_default())
+        });
+        let joints = builder.write_view(vertices * 8, Some(VERTEX_BUFFER), None, |bin| {
+            for (joint, _) in rows.clone() {
+                bin.extend_from_slice(&joint.to_le_bytes());
+            }
+        })?;
+        let weights = builder.write_view(vertices * 16, Some(VERTEX_BUFFER), None, |bin| {
+            for (_, weight) in rows {
+                bin.extend_from_slice(&weight.to_le_bytes());
+            }
+        })?;
+        for (semantic, view, component) in [("JOINTS", joints, 5123), ("WEIGHTS", weights, 5126)] {
+            let accessor = builder.accessor(json!({"bufferView": view, "componentType": component, "count": vertices, "type": "VEC4"}));
+            attributes.insert(format!("{semantic}_{set}"), json!(accessor));
+        }
+    }
+    Ok(())
+}
+
+fn write_morph(
+    builder: &mut Builder<'_, '_>,
+    delta: &MorphDelta,
+    vertices: usize,
+    mode: MorphMode,
+    base: impl Fn(usize) -> [f32; 3],
+    with_bounds: bool,
+) -> Result<usize, ExportError> {
+    let mut rounded = false;
+    let mut relative = |index: usize, row: [f32; 3]| {
+        if mode != MorphMode::Absolute {
+            return row;
+        }
+        let base = base(index);
+        std::array::from_fn(|lane| {
+            let value = row[lane] - base[lane];
+            rounded |= f64::from(value) + f64::from(base[lane]) != f64::from(row[lane]);
+            value.clamp(-f32::MAX, f32::MAX)
+        })
+    };
+    let mut accessor = match delta {
+        MorphDelta::Dense(values) => {
+            let values = if mode == MorphMode::Relative {
+                Cow::Borrowed(values.as_slice())
+            } else {
+                Cow::Owned(
+                    values
+                        .iter()
+                        .enumerate()
+                        .map(|(index, &value)| relative(index, value))
+                        .collect(),
+                )
+            };
+            let mut accessor = builder.f32_rows(&values, "VEC3", Some(VERTEX_BUFFER))?;
+            if with_bounds {
+                bounds(&mut accessor, &values, false);
+            }
+            accessor
+        }
+        MorphDelta::Sparse { indices, values } => {
+            let mut accessor = json!({"componentType": 5126, "count": vertices, "type": "VEC3"});
+            let values = if mode == MorphMode::Relative {
+                Cow::Borrowed(values.as_slice())
+            } else {
+                Cow::Owned(
+                    indices
+                        .iter()
+                        .zip(values)
+                        .map(|(&index, &value)| relative(index as usize, value))
+                        .collect(),
+                )
+            };
+            if !indices.is_empty() {
+                let index_bytes = builder.write_view(
+                    indices
+                        .len()
+                        .checked_mul(4)
+                        .ok_or_else(|| invalid("glTF sparse indices exceed addressable memory"))?,
+                    None,
+                    None,
+                    |output| {
+                        for index in indices {
+                            output.extend_from_slice(&index.to_le_bytes());
+                        }
+                    },
+                )?;
+                let value_accessor = builder.f32_rows(&values, "VEC3", None)?;
+                accessor["sparse"] = json!({"count": indices.len(), "indices": {"bufferView": index_bytes, "componentType": 5125}, "values": {"bufferView": value_accessor["bufferView"]}});
+            }
+            if with_bounds {
+                bounds(&mut accessor, &values, indices.len() < vertices);
+            }
+            accessor
+        }
+    };
+    if rounded {
+        builder.ctx.warn_loss(
+            "gltf.morph_precision",
+            "an absolute morph target was rounded to a relative 32-bit offset",
+        )?;
+    }
+    // An all-zero target uses the implicit zero initialization of an accessor.
+    if with_bounds && accessor.get("min").is_none() {
+        bounds::<3>(&mut accessor, &[], true);
+    }
+    Ok(builder.accessor(accessor))
+}

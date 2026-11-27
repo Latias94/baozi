@@ -14,7 +14,7 @@ use crate::{
     budget::DecodeBudget,
     schema::{Document, item},
 };
-use baozi_core::{MaterialId, MetadataMap, MetadataValue, NodeId, Scene};
+use baozi_core::{ImageId, MaterialId, MetadataMap, MetadataValue, NodeId, Scene};
 use baozi_import::{ImportContext, ImportError, ImportMode};
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -26,12 +26,12 @@ const SPRING_EXTENSION: &str = "VRMC_springBone";
 /// `Scene::metadata["vrm"]` stores the source VRMC_vrm and VRMC_springBone payloads
 /// under `avatar` and `springBone`. Numeric references in those fields
 /// are source indices, not indices into the imported scene's arenas. Use
-/// [`Self::node_id`] and [`Self::material_id`] to resolve them. Built-in post-processing
+/// [`Self::node_id`], [`Self::material_id`], and [`Self::image_id`] to resolve them. Built-in post-processing
 /// passes maintain these maps when they compact the corresponding arenas. Custom scene
 /// editors that change arena IDs must update the maps to keep the resolutions current.
 /// Unknown properties, extras, and nested extensions remain in the metadata map.
 /// The importer-owned `projection` entry holds source-to-scene ID maps for the
-/// referenced nodes and materials that survived selection.
+/// referenced nodes, materials, and thumbnail images that survived selection.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VrmMetadata {
@@ -97,6 +97,11 @@ impl VrmMetadata {
             .map(MaterialId)
     }
 
+    /// Resolves the source thumbnail reference when its image was retained.
+    pub fn image_id(&self, source: VrmSourceImageIndex) -> Option<ImageId> {
+        self.projection.images.get(&source.0).copied().map(ImageId)
+    }
+
     /// Looks up a humanoid bone by its VRM name, such as `"hips"` or `"leftHand"`.
     pub fn human_bone(&self, name: &str) -> Option<NodeId> {
         let bone = self
@@ -155,6 +160,8 @@ impl VrmAvatar {
 struct Projection {
     nodes: BTreeMap<u32, u32>,
     materials: BTreeMap<u32, u32>,
+    #[serde(default)]
+    images: BTreeMap<u32, u32>,
 }
 
 pub(crate) fn read_metadata(
@@ -164,15 +171,16 @@ pub(crate) fn read_metadata(
     scene: &mut Scene,
     budget: &DecodeBudget,
     ctx: &ImportContext<'_>,
-) -> Result<(), ImportError> {
+) -> Result<Option<usize>, ImportError> {
     let extensions = doc.extensions.as_ref();
     let avatar = read_payload::<VrmAvatar>(extensions, AVATAR_EXTENSION, budget, ctx)?;
     let spring_bone = read_payload::<VrmSpringBone>(extensions, SPRING_EXTENSION, budget, ctx)?;
     let constraints = constraints::Constraints::read(doc, node_map, budget, ctx)?;
     if avatar.is_none() && spring_bone.is_none() && constraints.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     ctx.check_cancelled()?;
+    let mut thumbnail = None;
     if let Some((avatar, _)) = &avatar {
         check_spec_version(AVATAR_EXTENSION, &avatar.spec_version)?;
         if ctx.mode() == ImportMode::Strict && (avatar.meta.is_none() || avatar.humanoid.is_none())
@@ -183,7 +191,9 @@ pub(crate) fn read_metadata(
         }
         check_expression_binds(doc, avatar, ctx)?;
         if let Some(image) = avatar.meta.as_ref().and_then(|meta| meta.thumbnail_image) {
-            item(&doc.images, image.0 as usize, "VRM thumbnail image")?;
+            let index = image.0 as usize;
+            item(&doc.images, index, "VRM thumbnail image")?;
+            thumbnail = Some(index);
         }
     }
     if let Some((spring_bone, _)) = &spring_bone {
@@ -255,6 +265,33 @@ pub(crate) fn read_metadata(
     scene
         .metadata
         .insert("vrm".into(), MetadataValue::Map(metadata));
+    Ok(thumbnail)
+}
+
+pub(crate) fn project_thumbnail_image(
+    scene: &mut Scene,
+    source: usize,
+    index: usize,
+    budget: &DecodeBudget,
+) -> Result<(), ImportError> {
+    let Some(MetadataValue::Map(vrm)) = scene.metadata.get_mut("vrm") else {
+        return Ok(());
+    };
+    let Some(MetadataValue::Map(projection)) = vrm.get_mut("projection") else {
+        return Ok(());
+    };
+    let key = source.to_string();
+    budget.charge_arrays(&[
+        ("images".len() + key.len(), 1),
+        (2, size_of::<(String, MetadataValue)>()),
+    ])?;
+    projection.insert(
+        "images".into(),
+        MetadataValue::Map(MetadataMap::from([(
+            key,
+            MetadataValue::Uint(index as u64),
+        )])),
+    );
     Ok(())
 }
 

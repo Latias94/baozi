@@ -124,6 +124,7 @@ impl ResourceEdits {
         let mut textures = filled(scene.textures.len(), false)?;
         let mut samplers = filled(scene.samplers.len(), false)?;
         let mut images = filled(scene.images.len(), false)?;
+        vrm_referenced(&scene.metadata, "images", &mut images);
         for (material, &keep) in scene.materials.iter().zip(materials) {
             context.check_cancelled()?;
             if keep {
@@ -171,6 +172,7 @@ impl ResourceEdits {
             &mut scene.samplers,
             self.samplers.into_iter().map(|id| id.is_some()),
         );
+        remap_vrm_projection(&mut scene.metadata, "images", &self.images);
         retain(
             &mut scene.images,
             self.images.into_iter().map(|id| id.is_some()),

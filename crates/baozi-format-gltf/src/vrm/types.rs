@@ -33,7 +33,8 @@ pub struct VrmMeta {
     #[serde(default)]
     pub references: Vec<String>,
     pub third_party_licenses: Option<String>,
-    /// Source-only reference. The thumbnail does not cause an image to be loaded.
+    /// Source image reference. Embedded thumbnails are retained in the scene image arena.
+    /// An external URI is loaded only when a selected texture already references that image.
     pub thumbnail_image: Option<VrmSourceImageIndex>,
     pub license_url: Option<String>,
     pub avatar_permission: Option<String>,

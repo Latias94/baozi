@@ -6,6 +6,8 @@ mod importer;
 
 pub use baozi_core as scene;
 pub use baozi_core::{Aabb, Mat4, Quat, Scene, SceneSpace, Validated, Vec2, Vec3, Vec4};
+#[cfg(feature = "export")]
+pub use baozi_export as export;
 pub use baozi_import as import;
 pub use baozi_import::io;
 pub use baozi_import::{

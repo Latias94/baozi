@@ -17,7 +17,7 @@ all-features = true
 
 [features]
 default = ["fs", "all-formats", "postprocess"]
-fs = ["baozi-import/fs"]
+fs = ["baozi-import/fs", "baozi-export?/fs"]
 archive = ["baozi-import/archive"]
 all-formats = ["format-stl", "format-obj", "format-ply", "format-gltf", "format-3mf", "format-vrm"]
 format-stl = ["baozi-import/encoding_rs"]
@@ -27,6 +27,7 @@ format-gltf = ["dep:baozi-format-gltf"]
 format-3mf = ["dep:baozi-format-3mf"]
 format-vrm = ["format-gltf", "baozi-format-gltf/vrm"]
 postprocess = ["dep:baozi-postprocess"]
+export = ["dep:baozi-export"]
 tracing = ["baozi-import/tracing", "baozi-postprocess?/tracing"]
 mint = ["baozi-core/mint"]
 glam = ["baozi-core/glam"]
@@ -37,11 +38,13 @@ serde = ["baozi-core/serde"]
 baozi-core.workspace = true
 baozi-import.workspace = true
 baozi-postprocess = { workspace = true, optional = true }
+baozi-export = { workspace = true, optional = true }
 baozi-format-gltf = { workspace = true, optional = true }
 baozi-format-3mf = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true
+rawzip.workspace = true
 
 [[example]]
 name = "load_file"

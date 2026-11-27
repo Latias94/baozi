@@ -140,12 +140,22 @@ impl<'a> Resources<'a> {
     pub(crate) fn read_images(
         &self,
         scene: &mut Scene,
+        thumbnail: Option<usize>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
         let mut ranges = HashMap::<ImageView, Bytes>::new();
         let mut inline = HashMap::<&str, UriData>::new();
         let mut budget = ImageBudget::default();
-        let selected = crate::appearance::image_projection(scene, self.doc.images.len())?;
+        let embedded = thumbnail.filter(|&source| {
+            let image = &self.doc.images[source];
+            image.buffer_view.is_some() || image.uri.as_deref().is_some_and(is_data_uri)
+        });
+        let selected = crate::appearance::image_projection(scene, self.doc.images.len(), embedded)?;
+        #[cfg(feature = "vrm")]
+        if let Some(source) = thumbnail.filter(|&source| selected[source]) {
+            let id = selected[..source].iter().filter(|&&keep| keep).count();
+            crate::vrm::project_thumbnail_image(scene, source, id, &self.budget)?;
+        }
         try_reserve(
             &mut scene.images,
             selected.iter().filter(|&&keep| keep).count(),

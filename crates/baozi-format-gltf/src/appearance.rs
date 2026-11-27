@@ -41,10 +41,18 @@ pub(crate) fn update_ids(
     Ok(())
 }
 
-pub(crate) fn image_projection(scene: &mut Scene, images: usize) -> Result<Vec<bool>, ImportError> {
+pub(crate) fn image_projection(
+    scene: &mut Scene,
+    images: usize,
+    thumbnail: Option<usize>,
+) -> Result<Vec<bool>, ImportError> {
     let selected = selected(
         images,
-        scene.textures.iter().map(|texture| texture.image.index()),
+        scene
+            .textures
+            .iter()
+            .map(|texture| texture.image.index())
+            .chain(thumbnail),
         "image",
     )?;
     let remap = compact_id_map(&selected)?;

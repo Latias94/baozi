@@ -1,0 +1,37 @@
+[package]
+name = "baozi-export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-export"
+authors.workspace = true
+description = "glTF, GLB, STL, OBJ and PLY export for Baozi scenes"
+readme = "README.md"
+keywords = ["3d", "mesh", "gltf", "geometry", "export"]
+categories = ["graphics", "rendering::data-formats", "game-development"]
+publish = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["fs"]
+fs = ["dep:tempfile"]
+
+[dependencies]
+baozi-core.workspace = true
+baozi-postprocess.workspace = true
+base64.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tempfile = { version = "3", optional = true }
+
+[dev-dependencies]
+baozi-format-gltf = { workspace = true, features = ["vrm"] }
+baozi-import.workspace = true

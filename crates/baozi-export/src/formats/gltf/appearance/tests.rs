@@ -1,0 +1,363 @@
+use baozi_core::{
+    AlphaMode, BlendMode, ColorInterpretation, Image, ImageData, ImageId, LegacyMaterial, Material,
+    MetadataMap, MetadataValue, PbrMetallicRoughness, Scene, SceneSpace, ShadingModel, Texture,
+    TextureBinding, TextureChannelSwizzle as Swizzle, TextureId, TextureRole, TextureTransform,
+    ToonFactors, Vec2, VolumeFactors,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+
+use crate::{ExportErrorKind, ExportMode, ExportReport, Exporter};
+
+const PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=";
+const MTOON: &str = "VRMC_materials_mtoon";
+const TRANSFORM: &str = "KHR_texture_transform";
+
+fn texture_scene() -> Scene {
+    Scene {
+        space: SceneSpace::GLTF,
+        images: vec![Image {
+            data: ImageData::Encoded {
+                bytes: STANDARD.decode(PNG).unwrap().into(),
+                media_type: None,
+                uri: None,
+            },
+            name: Some("pixel".into()),
+            metadata: MetadataMap::new(),
+        }],
+        textures: vec![Texture {
+            image: ImageId(0),
+            sampler: None,
+            name: None,
+            metadata: MetadataMap::new(),
+        }],
+        ..Default::default()
+    }
+}
+
+fn base_color() -> TextureBinding {
+    TextureBinding {
+        texture: TextureId(0),
+        role: TextureRole::BaseColor,
+        blend_op: Default::default(),
+        transform: TextureTransform::IDENTITY,
+        uv_set: 0,
+        swizzle: Swizzle::RGBA,
+        color_interpretation: ColorInterpretation::SrgbColor,
+        strength: 1.0,
+    }
+}
+
+fn export(scene: &Scene, mode: ExportMode) -> (Value, ExportReport) {
+    let (bytes, report) = Exporter::default()
+        .with_mode(mode)
+        .export_to_bytes("appearance.gltf", scene)
+        .unwrap();
+    (serde_json::from_slice(&bytes).unwrap(), report)
+}
+
+#[test]
+fn unsupported_image_does_not_shift_material_or_leave_a_dangling_binding() {
+    let mut scene = texture_scene();
+    scene.images.insert(
+        0,
+        Image {
+            data: ImageData::External {
+                uri: "missing.png".into(),
+                media_type: None,
+            },
+            name: None,
+            metadata: MetadataMap::new(),
+        },
+    );
+    let mut texture = scene.textures[0].clone();
+    texture.image = ImageId(1);
+    scene.textures.push(texture);
+    scene.materials = vec![
+        Material::default(),
+        Material {
+            bindings: vec![
+                TextureBinding {
+                    texture: TextureId(1),
+                    swizzle: Swizzle::RGB,
+                    ..base_color()
+                },
+                TextureBinding {
+                    role: TextureRole::Occlusion,
+                    swizzle: Swizzle::RED,
+                    color_interpretation: ColorInterpretation::Data,
+                    ..base_color()
+                },
+            ],
+            ..Default::default()
+        },
+    ];
+    let (doc, report) = export(&scene, ExportMode::Lenient);
+    assert_eq!(
+        doc["images"],
+        json!([{"name":"pixel", "mimeType":"image/png", "bufferView":0}])
+    );
+    assert_eq!(doc["textures"], json!([{"source":0}]));
+    assert_eq!(doc["materials"][0], json!({}));
+    assert_eq!(
+        doc["materials"][1]["pbrMetallicRoughness"]["baseColorTexture"],
+        json!({"index":0})
+    );
+    assert!(doc["materials"][1].get("occlusionTexture").is_none());
+    let buffer = doc["buffers"][0]["uri"].as_str().unwrap();
+    assert_eq!(buffer.split_once(',').unwrap().1, PNG);
+    assert_eq!(
+        doc["bufferViews"][0],
+        json!({"buffer":0, "byteLength": STANDARD.decode(PNG).unwrap().len(), "byteOffset":0})
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|warning| warning.code == "gltf.image")
+    );
+    let error = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .export_to_bytes("appearance.glb", &scene)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "gltf.image",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn pivot_and_texture_extras_round_trip_in_their_gltf_slots() {
+    let mut scene = texture_scene();
+    scene.materials.push(Material {
+        bindings: vec![TextureBinding {
+            transform: TextureTransform {
+                pivot: Vec2::new(0.25, 0.5),
+                scale: Vec2::new(2.0, 0.5),
+                ..TextureTransform::IDENTITY
+            },
+            uv_set: 2,
+            ..base_color()
+        }],
+        metadata: MetadataMap::from([(
+            "pbrMetallicRoughness".into(),
+            MetadataValue::Map(MetadataMap::from([
+                ("extras".into(), MetadataValue::String("pbr".into())),
+                (
+                    "baseColorTexture".into(),
+                    MetadataValue::Map(MetadataMap::from([
+                        ("extras".into(), MetadataValue::Int(17)),
+                        (
+                            TRANSFORM.into(),
+                            MetadataValue::Map(MetadataMap::from([(
+                                "extras".into(),
+                                MetadataValue::Bool(true),
+                            )])),
+                        ),
+                    ])),
+                ),
+            ])),
+        )]),
+        ..Default::default()
+    });
+    let (doc, report) = export(&scene, ExportMode::Strict);
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(doc["extensionsUsed"], json!([TRANSFORM]));
+    let pbr = &doc["materials"][0]["pbrMetallicRoughness"];
+    assert_eq!(pbr["extras"], "pbr");
+    assert_eq!(
+        pbr["baseColorTexture"],
+        json!({
+            "index": 0, "texCoord": 2, "extras": 17,
+            "extensions": {(TRANSFORM): {"offset": [-0.25, 0.25], "scale": [2.0, 0.5], "extras": true}}
+        })
+    );
+
+    let binding = &mut scene.materials[0].bindings[0];
+    binding.transform.pivot.x = f32::MAX;
+    binding.transform.scale.x = f32::MAX;
+    let (doc, report) = export(&scene, ExportMode::Lenient);
+    assert!(doc.get("extensionsUsed").is_none());
+    assert!(
+        doc["materials"][0]["pbrMetallicRoughness"]
+            .get("baseColorTexture")
+            .is_none()
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|warning| warning.code == "gltf.texture_transform")
+    );
+}
+
+#[test]
+fn mtoon_uses_typed_textures_and_only_restores_safe_source_properties() {
+    let mut scene = texture_scene();
+    scene.materials.push(Material {
+        shading_model: ShadingModel::Toon,
+        alpha_mode: AlphaMode::Blend(BlendMode::Alpha),
+        toon: Some(ToonFactors {
+            outline_width: 0.125,
+            ..ToonFactors::default()
+        }),
+        bindings: vec![TextureBinding {
+            role: TextureRole::ShadeColor,
+            swizzle: Swizzle::RGB,
+            ..base_color()
+        }],
+        metadata: MetadataMap::from([(
+            MTOON.into(),
+            MetadataValue::Map(MetadataMap::from([
+                (
+                    "outlineWidthMode".into(),
+                    MetadataValue::String("screenCoordinates".into()),
+                ),
+                (
+                    "uvAnimationScrollXSpeedFactor".into(),
+                    MetadataValue::Float(0.375),
+                ),
+                ("renderQueueOffsetNumber".into(), MetadataValue::Int(-2)),
+                (
+                    "shadeMultiplyTexture".into(),
+                    MetadataValue::Map(MetadataMap::from([
+                        ("index".into(), MetadataValue::Uint(913)),
+                        ("extras".into(), MetadataValue::Bool(false)),
+                    ])),
+                ),
+                (
+                    "futureTexture".into(),
+                    MetadataValue::Map(MetadataMap::from([(
+                        "index".into(),
+                        MetadataValue::Uint(913),
+                    )])),
+                ),
+            ])),
+        )]),
+        ..Default::default()
+    });
+    let (doc, report) = export(&scene, ExportMode::Lenient);
+    assert_eq!(doc["extensionsUsed"], json!([MTOON]));
+    let toon = &doc["materials"][0]["extensions"][MTOON];
+    assert_eq!(toon["specVersion"], "1.0");
+    assert_eq!(toon["outlineWidthMode"], "screenCoordinates");
+    assert_eq!(toon["outlineWidthFactor"], 0.125);
+    assert_eq!(toon["uvAnimationScrollXSpeedFactor"], 0.375);
+    assert_eq!(toon["renderQueueOffsetNumber"], -2);
+    assert_eq!(
+        toon["shadeMultiplyTexture"],
+        json!({"index":0,"extras":false})
+    );
+    assert!(toon.get("futureTexture").is_none());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|warning| warning.code == "gltf.mtoon_property")
+    );
+}
+
+#[test]
+fn duplicate_swizzle_and_unknown_extension_losses_keep_valid_texture_slots() {
+    let mut scene = texture_scene();
+    scene.textures[0].metadata.insert(
+        "VENDOR_alternate".into(),
+        MetadataValue::String(r#"{"source":42}"#.into()),
+    );
+    scene.materials.push(Material {
+        bindings: vec![
+            base_color(),
+            TextureBinding {
+                uv_set: 1,
+                ..base_color()
+            },
+            TextureBinding {
+                role: TextureRole::Occlusion,
+                swizzle: Swizzle::ALPHA,
+                color_interpretation: ColorInterpretation::Data,
+                ..base_color()
+            },
+        ],
+        ..Default::default()
+    });
+    let (doc, report) = export(&scene, ExportMode::Lenient);
+    assert_eq!(doc["textures"][0], json!({"source":0}));
+    assert_eq!(
+        doc["materials"][0],
+        json!({"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}})
+    );
+    assert_eq!(
+        report
+            .diagnostics
+            .into_iter()
+            .map(|diag| diag.code)
+            .collect::<Vec<_>>(),
+        [
+            "gltf.appearance_extension",
+            "gltf.texture_duplicate",
+            "gltf.texture_binding"
+        ]
+    );
+}
+
+#[test]
+fn volume_and_obj_illum_zero_are_written_with_valid_extension_combinations() {
+    let mut scene = texture_scene();
+    scene.materials = vec![
+        Material {
+            volume: Some(VolumeFactors {
+                thickness: 0.25,
+                ..VolumeFactors::default()
+            }),
+            ..Default::default()
+        },
+        Material {
+            shading_model: ShadingModel::LegacyPhong,
+            legacy: Some(LegacyMaterial {
+                diffuse: [0.25, 0.5, 0.75],
+                ..LegacyMaterial::default()
+            }),
+            metadata: MetadataMap::from([("obj:illum".into(), MetadataValue::Int(0))]),
+            bindings: vec![TextureBinding {
+                role: TextureRole::Diffuse,
+                ..base_color()
+            }],
+            ..Default::default()
+        },
+        Material {
+            pbr_metallic_roughness: Some(PbrMetallicRoughness {
+                metallic: 0.0,
+                ..PbrMetallicRoughness::default()
+            }),
+            bindings: vec![TextureBinding {
+                role: TextureRole::Roughness,
+                swizzle: Swizzle::GREEN,
+                color_interpretation: ColorInterpretation::Data,
+                ..base_color()
+            }],
+            ..Default::default()
+        },
+    ];
+    let (doc, report) = export(&scene, ExportMode::Strict);
+    assert!(report.diagnostics.is_empty());
+    let volume = &doc["materials"][0]["extensions"];
+    assert_eq!(volume["KHR_materials_volume"]["thicknessFactor"], 0.25);
+    assert_eq!(volume["KHR_materials_transmission"], json!({}));
+    let unlit = &doc["materials"][1];
+    assert_eq!(unlit["extensions"], json!({"KHR_materials_unlit":{}}));
+    assert_eq!(
+        unlit["pbrMetallicRoughness"]["baseColorFactor"],
+        json!([0.25, 0.5, 0.75, 1.0])
+    );
+    assert_eq!(
+        unlit["pbrMetallicRoughness"]["baseColorTexture"]["index"],
+        0
+    );
+    let pbr = &doc["materials"][2]["pbrMetallicRoughness"];
+    assert_eq!(pbr["metallicFactor"], 0.0);
+    assert_eq!(pbr["metallicRoughnessTexture"]["index"], 0);
+}

@@ -1,0 +1,446 @@
+use std::borrow::Cow;
+use std::io::Write;
+
+use baozi_core::{
+    AttributeDomain, FrontFaceWinding, Handedness, LogicalMesh, Mat4, Positions, Primitive, Scene,
+    TopologyKind,
+};
+
+use crate::{ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, FormatExporter};
+
+const BINARY_HEADER: &[u8] = b"Baozi STL";
+const HEADER_BYTES: usize = 80;
+const FACET_BYTES: usize = 50;
+
+/// Selects the STL representation. Both encodings store single-precision facets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StlEncoding {
+    #[default]
+    Binary,
+    Ascii,
+}
+
+/// Writes world-space STL facets, with one solid per nonempty placement in ASCII.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StlExporter;
+
+impl FormatExporter for StlExporter {
+    fn info(&self) -> ExportFormatInfo {
+        ExportFormatInfo {
+            id: "stl",
+            name: "STL",
+            extensions: &["stl"],
+        }
+    }
+
+    fn export(
+        &self,
+        scene: &Scene,
+        ctx: &mut ExportContext<'_>,
+        writer: &mut dyn Write,
+    ) -> Result<(), ExportError> {
+        super::warn_flattened_scene(scene, ctx)?;
+        let encoding = ctx.option::<StlEncoding>().copied().unwrap_or_default();
+        let reverse_winding = (scene.space.handedness == Some(Handedness::LeftHanded))
+            ^ (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise));
+        let mut solids = Vec::new();
+        let mut binary_count = 0u32;
+        let mut losses = Losses {
+            names: scene.name.as_ref().is_some_and(|name| !name.is_empty()),
+            ..Losses::default()
+        };
+
+        for placement in super::placements(scene) {
+            let count = losses.inspect(placement.mesh);
+            if count == 0 {
+                continue;
+            }
+            if encoding == StlEncoding::Binary {
+                binary_count = u32::try_from(count)
+                    .ok()
+                    .and_then(|count| binary_count.checked_add(count))
+                    .ok_or_else(|| invalid("binary STL facet count exceeds u32"))?;
+            }
+            let mesh_name = placement
+                .mesh
+                .name
+                .as_deref()
+                .filter(|name| !name.is_empty());
+            let name = placement.name.filter(|name| !name.is_empty()).or(mesh_name);
+            losses.names |= mesh_name.zip(name).is_some_and(|(mesh, name)| mesh != name);
+            solids.push(Solid {
+                mesh: placement.mesh,
+                name: solid_name(name.unwrap_or_default(), encoding, &mut losses.names),
+                transform: FacetTransform::new(placement.transform, reverse_winding)?,
+            });
+        }
+
+        // Validate facets before writing while keeping memory proportional to placements.
+        for solid in &solids {
+            solid.for_each_facet(|facet| {
+                losses.normals |= facet.normal_lost;
+                losses.precision |= facet.position_rounded;
+                Ok(())
+            })?;
+        }
+        losses.report(scene, encoding, ctx)?;
+        if solids.is_empty() {
+            ctx.warn_loss("stl.empty", "STL contains no triangle facets")?;
+        }
+
+        match encoding {
+            StlEncoding::Binary => write_binary(writer, &solids, binary_count),
+            StlEncoding::Ascii => write_ascii(writer, &solids),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Losses {
+    polygons: bool,
+    topology: bool,
+    attributes: bool,
+    normals: bool,
+    precision: bool,
+    names: bool,
+}
+
+impl Losses {
+    fn inspect(&mut self, mesh: &LogicalMesh) -> usize {
+        let mut facets = 0;
+        for primitive in &mesh.primitives {
+            self.attributes |= primitive.tangents.is_some()
+                || primitive.bitangents.is_some()
+                || !primitive.texcoords.is_empty()
+                || !primitive.colors.is_empty()
+                || primitive.smoothing_groups.is_some()
+                || !primitive.custom_attributes.is_empty()
+                || primitive.bounds.is_some();
+            if primitive.corner_count() == 0 {
+                continue;
+            }
+            let count = match primitive.topology {
+                TopologyKind::Triangles
+                | TopologyKind::TriangleStrip
+                | TopologyKind::TriangleFan => primitive.face_count(),
+                TopologyKind::Polygons => {
+                    self.polygons = true;
+                    primitive.corner_count() - 2 * primitive.face_count()
+                }
+                TopologyKind::Points
+                | TopologyKind::Lines
+                | TopologyKind::LineLoop
+                | TopologyKind::LineStrip => {
+                    self.topology = true;
+                    continue;
+                }
+            };
+            self.precision |= matches!(primitive.positions, Positions::F64(_));
+            facets += count;
+        }
+        facets
+    }
+
+    fn report(
+        self,
+        scene: &Scene,
+        encoding: StlEncoding,
+        ctx: &mut ExportContext<'_>,
+    ) -> Result<(), ExportError> {
+        let materials = !scene.materials.is_empty()
+            || !scene.textures.is_empty()
+            || !scene.samplers.is_empty()
+            || !scene.images.is_empty();
+        let space = scene.space.up_axis.is_some()
+            || scene.space.front_axis.is_some()
+            || scene.space.unit_scale_to_meters.is_some()
+            || scene.space.uv_origin.is_some();
+        let name_message = match encoding {
+            StlEncoding::Binary => "binary STL omits scene, node, and mesh names",
+            StlEncoding::Ascii => "ASCII STL keeps one ASCII solid name per placement",
+        };
+        for (lost, code, message) in [
+            (
+                self.polygons,
+                "stl.triangulation",
+                "STL fan-triangulates polygon faces",
+            ),
+            (self.topology, "stl.topology", "STL omits points and lines"),
+            (
+                self.precision,
+                "stl.precision",
+                "STL uses F32 positions and may round input or transformed coordinates",
+            ),
+            (
+                materials,
+                "stl.materials",
+                "STL omits materials, textures, images, and samplers",
+            ),
+            (
+                self.attributes,
+                "stl.attributes",
+                "STL omits tangents, bitangents, texture coordinates, colors, smoothing groups, custom attributes, and bounds",
+            ),
+            (
+                self.normals,
+                "stl.normals",
+                "STL substitutes geometric normals where authored normals cannot be represented as one normal per facet",
+            ),
+            (
+                space,
+                "stl.space",
+                "STL omits declared axes, units, and UV origin",
+            ),
+            (self.names, "stl.names", name_message),
+        ] {
+            if lost {
+                ctx.warn_loss(code, message)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn solid_name<'a>(name: &'a str, encoding: StlEncoding, lost: &mut bool) -> Cow<'a, str> {
+    if encoding == StlEncoding::Binary {
+        // The importer reconstructs this synthetic label from any binary STL.
+        *lost |= !matches!(name, "" | "<STL_BINARY>");
+        return Cow::Borrowed("");
+    }
+    let trimmed = name.trim_ascii();
+    *lost |= trimmed != name;
+    let portable = |ch| matches!(ch, '\t' | ' '..='~');
+    if trimmed.chars().all(portable) {
+        Cow::Borrowed(trimmed)
+    } else {
+        *lost = true;
+        Cow::Owned(
+            trimmed
+                .chars()
+                .map(|ch| if portable(ch) { ch } else { '_' })
+                .collect(),
+        )
+    }
+}
+
+struct Solid<'a> {
+    mesh: &'a LogicalMesh,
+    name: Cow<'a, str>,
+    transform: FacetTransform,
+}
+
+impl Solid<'_> {
+    fn for_each_facet(
+        &self,
+        mut visit: impl FnMut(Facet) -> Result<(), ExportError>,
+    ) -> Result<(), ExportError> {
+        for primitive in &self.mesh.primitives {
+            for_each_triangle(primitive, |face, mut corners| {
+                if self.transform.reverse_winding {
+                    corners.swap(1, 2);
+                }
+                let indices = corners.map(|corner| primitive.vertex_index(corner));
+                let [a, b, c] = indices
+                    .map(|index| self.transform.position(primitive.positions.get_f64(index)));
+                let [(a, rounded_a), (b, rounded_b), (c, rounded_c)] = [a?, b?, c?];
+                let vertices = [a, b, c];
+                let authored = primitive.normals.as_ref().and_then(|normals| {
+                    let normal = match normals.domain {
+                        AttributeDomain::Face => normals.values[face],
+                        AttributeDomain::Vertex | AttributeDomain::Corner => {
+                            let slots = if normals.domain == AttributeDomain::Vertex {
+                                indices
+                            } else {
+                                corners
+                            };
+                            let [a, b, c] = slots.map(|slot| normals.values[slot]);
+                            if a != b || a != c {
+                                return None;
+                            }
+                            a
+                        }
+                    };
+                    self.transform.normal(normal)
+                });
+                visit(Facet {
+                    vertices,
+                    normal: authored.unwrap_or_else(|| geometric_normal(vertices)),
+                    normal_lost: primitive.normals.is_some() && authored.is_none(),
+                    position_rounded: rounded_a || rounded_b || rounded_c,
+                })
+            })?;
+        }
+        Ok(())
+    }
+}
+
+struct Facet {
+    vertices: [[f32; 3]; 3],
+    normal: [f32; 3],
+    normal_lost: bool,
+    position_rounded: bool,
+}
+
+fn for_each_triangle(
+    primitive: &Primitive,
+    mut visit: impl FnMut(usize, [usize; 3]) -> Result<(), ExportError>,
+) -> Result<(), ExportError> {
+    match primitive.topology {
+        TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
+            for face in 0..primitive.face_count() {
+                visit(face, super::triangle_corners(primitive.topology, face))?;
+            }
+        }
+        TopologyKind::Polygons => {
+            let sizes = primitive
+                .polygon_face_sizes
+                .as_deref()
+                .expect("validated polygon sizes");
+            let mut start = 0;
+            for (face, &size) in sizes.iter().enumerate() {
+                let end = start + size as usize;
+                for corner in start + 1..end - 1 {
+                    visit(face, [start, corner, corner + 1])?;
+                }
+                start = end;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+struct FacetTransform {
+    matrix: Mat4,
+    normal_columns: [[f64; 3]; 3],
+    linear_is_identity: bool,
+    reverse_winding: bool,
+}
+
+impl FacetTransform {
+    fn new(matrix: Mat4, reverse_winding: bool) -> Result<Self, ExportError> {
+        if !matrix.is_finite() || !matrix.is_affine() {
+            return Err(invalid("STL placement is not a finite affine transform"));
+        }
+        let [a, b, c, _] = matrix.columns.map(|[x, y, z, _]| [x, y, z].map(f64::from));
+        let mut normal_columns = [cross(b, c), cross(c, a), cross(a, b)];
+        let reflected = dot(a, normal_columns[0]) < 0.0;
+        // Normalization cancels the magnitude of the inverse determinant. The cofactors
+        // also map area normals through singular transforms when the direction survives.
+        if reflected {
+            normal_columns = normal_columns.map(|column| column.map(|value| -value));
+        }
+        Ok(Self {
+            matrix,
+            normal_columns,
+            linear_is_identity: matrix.columns[..3] == Mat4::IDENTITY.columns[..3],
+            reverse_winding: reverse_winding ^ reflected,
+        })
+    }
+
+    fn position(&self, position: [f64; 3]) -> Result<([f32; 3], bool), ExportError> {
+        const LIMIT: f64 = f32::MAX as f64;
+        let world = if self.matrix == Mat4::IDENTITY {
+            position
+        } else {
+            self.matrix.transform_point3_f64(position)
+        };
+        if !world
+            .into_iter()
+            .all(|value| (-LIMIT..=LIMIT).contains(&value))
+        {
+            return Err(invalid(
+                "STL world-space position exceeds the finite F32 range",
+            ));
+        }
+        let narrowed = world.map(|value| value as f32);
+        Ok((narrowed, narrowed.map(f64::from) != world))
+    }
+
+    fn normal(&self, normal: [f32; 3]) -> Option<[f32; 3]> {
+        if self.linear_is_identity || normal == [0.0; 3] {
+            return Some(normal);
+        }
+        let [x, y, z] = normal.map(f64::from);
+        let [a, b, c] = self.normal_columns;
+        unit(std::array::from_fn(|i| a[i] * x + b[i] * y + c[i] * z))
+    }
+}
+
+fn cross([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]) -> [f64; 3] {
+    [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
+}
+
+fn dot([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]) -> f64 {
+    ax * bx + ay * by + az * bz
+}
+
+fn unit(vector: [f64; 3]) -> Option<[f32; 3]> {
+    let length = dot(vector, vector).sqrt();
+    (length > 0.0).then(|| vector.map(|value| (value / length) as f32))
+}
+
+fn geometric_normal(vertices: [[f32; 3]; 3]) -> [f32; 3] {
+    let [a, b, c] = vertices.map(|vertex| vertex.map(f64::from));
+    let edge = |end: [f64; 3]| std::array::from_fn(|i| end[i] - a[i]);
+    unit(cross(edge(b), edge(c))).unwrap_or([0.0; 3])
+}
+
+fn write_binary(
+    writer: &mut dyn Write,
+    solids: &[Solid<'_>],
+    count: u32,
+) -> Result<(), ExportError> {
+    let mut preamble = [0; HEADER_BYTES + 4];
+    preamble[..BINARY_HEADER.len()].copy_from_slice(BINARY_HEADER);
+    preamble[HEADER_BYTES..].copy_from_slice(&count.to_le_bytes());
+    writer.write_all(&preamble)?;
+    for solid in solids {
+        solid.for_each_facet(|facet| {
+            let mut record = [0; FACET_BYTES];
+            let (components, _) = record.as_chunks_mut::<4>();
+            let [a, b, c] = facet.vertices;
+            for (value, bytes) in [facet.normal, a, b, c]
+                .into_iter()
+                .flatten()
+                .zip(components)
+            {
+                *bytes = value.to_le_bytes();
+            }
+            writer.write_all(&record)?;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+fn write_ascii(writer: &mut dyn Write, solids: &[Solid<'_>]) -> Result<(), ExportError> {
+    if solids.is_empty() {
+        writer.write_all(b"solid\nendsolid\n")?;
+    }
+    for solid in solids {
+        let boundary = |writer: &mut dyn Write, keyword| {
+            if solid.name.is_empty() {
+                writeln!(writer, "{keyword}")
+            } else {
+                writeln!(writer, "{keyword} {}", solid.name)
+            }
+        };
+        boundary(writer, "solid")?;
+        solid.for_each_facet(|facet| {
+            let [x, y, z] = facet.normal;
+            writeln!(writer, "  facet normal {x} {y} {z}\n    outer loop")?;
+            for [x, y, z] in facet.vertices {
+                writeln!(writer, "      vertex {x} {y} {z}")?;
+            }
+            writer.write_all(b"    endloop\n  endfacet\n")?;
+            Ok(())
+        })?;
+        boundary(writer, "endsolid")?;
+    }
+    Ok(())
+}
+
+fn invalid(message: &str) -> ExportError {
+    ExportErrorKind::InvalidData(message.into()).into()
+}

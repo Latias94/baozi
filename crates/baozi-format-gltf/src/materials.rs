@@ -556,7 +556,14 @@ fn read_extensions(
     let name = "KHR_materials_unlit";
     if let Some(raw) = extension::<RawUnlit>(extensions, name)? {
         material.shading_model = ShadingModel::Unlit;
-        keep_metadata(&mut material.metadata, name, raw.metadata()?);
+        let details = raw.metadata()?;
+        if extensions.is_some_and(|extensions| extensions.contains_key("VRMC_materials_mtoon")) {
+            material
+                .metadata
+                .insert(name.into(), MetadataValue::Map(details));
+        } else {
+            keep_metadata(&mut material.metadata, name, details);
+        }
     }
     #[cfg(feature = "vrm")]
     read_mtoon(extensions, material, textures, ctx)?;

@@ -126,7 +126,7 @@ impl FormatImporter for GltfImporter {
         let _nodes = scene::read_scene(&doc, &resources, selection, &mut scene, ctx)?;
         let _materials = materials::read_appearance(&doc, &mut scene, resources.budget(), ctx)?;
         #[cfg(feature = "vrm")]
-        vrm::read_metadata(
+        let thumbnail = vrm::read_metadata(
             &doc,
             &_nodes,
             &_materials,
@@ -134,7 +134,9 @@ impl FormatImporter for GltfImporter {
             resources.budget(),
             ctx,
         )?;
-        resources.read_images(&mut scene, ctx)?;
+        #[cfg(not(feature = "vrm"))]
+        let thumbnail = None;
+        resources.read_images(&mut scene, thumbnail, ctx)?;
         Ok(scene)
     }
 }

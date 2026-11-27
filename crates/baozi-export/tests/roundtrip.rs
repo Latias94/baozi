@@ -1,0 +1,944 @@
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::sync::Arc;
+
+use baozi_core::{
+    AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
+    AnimationTarget, AnimationValues, AttributeDomain, AuthoredTransform, Camera, CustomAttribute,
+    CustomAttributeData, Image, ImageData, ImageId, InfluenceRows, Light, LightId, LightKind,
+    LogicalMesh, Mat4, Material, MaterialId, MaterialVariant, MaterialVariantId, MeshId,
+    MeshInstance, MeshInstanceId, MetadataMap, MetadataValue, MorphDelta, MorphTargetDeltas,
+    MorphTargetInfo, Node, NodeId, Primitive, Quat, Scene, SceneSpace, Skin, SkinId,
+    TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureChannelSwizzle, TextureId,
+    TextureRole, TypedAttribute, Vec3,
+};
+use baozi_export::formats::gltf::GltfBuffer;
+use baozi_export::{
+    ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, ExportMode, ExportRegistry,
+    Exporter, FormatExporter,
+};
+use baozi_format_gltf::{GltfImporter, GltfOptions, GltfSceneSelection, VrmMetadata};
+use baozi_import::{AssetPath, FormatRegistry, ImportMode, Importer, MemoryAssetIo};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+
+fn importer() -> Importer {
+    let mut formats = FormatRegistry::new();
+    formats.register(GltfImporter).unwrap();
+    Importer::new(formats).with_mode(ImportMode::Strict)
+}
+
+fn exporter() -> Exporter {
+    Exporter::default().with_mode(ExportMode::Strict)
+}
+
+fn primitive() -> Primitive {
+    Primitive {
+        positions: vec![[-1.0_f32, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 3.0, 0.0]].into(),
+        indices: Some(vec![0, 1, 2]),
+        ..Primitive::default()
+    }
+}
+
+fn triangle_scene(primitive: Primitive) -> Scene {
+    Scene {
+        name: Some("Export scene".into()),
+        space: SceneSpace::GLTF,
+        roots: vec![NodeId(0)],
+        nodes: vec![Node {
+            mesh_instances: vec![MeshInstanceId(0)],
+            ..Node::default()
+        }],
+        meshes: vec![LogicalMesh {
+            primitives: vec![primitive],
+            ..LogicalMesh::default()
+        }],
+        mesh_instances: vec![MeshInstance {
+            node: NodeId(0),
+            mesh: MeshId(0),
+            instance_transforms: None,
+            skin: None,
+            morph_weights: None,
+            metadata: MetadataMap::new(),
+        }],
+        ..Scene::default()
+    }
+}
+
+#[test]
+fn validation_options_and_error_chain_are_shared_by_export_entry_points() {
+    struct Custom;
+    impl FormatExporter for Custom {
+        fn info(&self) -> ExportFormatInfo {
+            ExportFormatInfo {
+                id: "test",
+                name: "Test",
+                extensions: &["test"],
+            }
+        }
+
+        fn export(
+            &self,
+            _scene: &Scene,
+            context: &mut ExportContext<'_>,
+            writer: &mut dyn Write,
+        ) -> Result<(), ExportError> {
+            context.warn_loss("test.loss", "unsupported test field")?;
+            writer.write_all(context.option::<&'static str>().unwrap().as_bytes())?;
+            Ok(())
+        }
+    }
+
+    let mut registry = ExportRegistry::new();
+    registry.register(Custom).unwrap();
+    assert!(matches!(
+        registry.register(Custom).unwrap_err().kind(),
+        ExportErrorKind::DuplicateFormat("test")
+    ));
+    let exporter = Exporter::new(registry).with_option("configured");
+    let mut scene = triangle_scene(primitive());
+    scene.meshes[0].primitives[0].indices = Some(vec![0, 1, 3]);
+    let mut written = Vec::new();
+    let error = exporter
+        .export_to_writer("model.TEST", &scene, &mut written)
+        .unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::Validation(_)));
+    assert!(written.is_empty());
+    let error = exporter
+        .export_to_sink("model.test", &scene, |_: &str, _: &[u8]| {
+            panic!("invalid scenes must not reach the sink")
+        })
+        .unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::Validation(_)));
+    scene.meshes[0].primitives[0] = primitive();
+    let (bytes, report) = exporter.export_to_bytes("model.TEST", &scene).unwrap();
+    assert_eq!(bytes, b"configured");
+    assert_eq!(report.diagnostics[0].code, "test.loss");
+    let error = exporter
+        .with_mode(ExportMode::Strict)
+        .export_to_bytes("model.test", &scene)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "test.loss",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn glb_layout_and_json_sidecar_encodings_round_trip() {
+    let scene = triangle_scene(primitive());
+    let exporter = exporter();
+    let (glb, _) = exporter.export_to_bytes("mesh.GLB", &scene).unwrap();
+    let document = assert_glb(&glb);
+    let position = document["meshes"][0]["primitives"][0]["attributes"]["POSITION"]
+        .as_u64()
+        .unwrap() as usize;
+    assert_eq!(
+        document["accessors"][position]["min"],
+        json!([-1.0, 0.0, 0.0])
+    );
+    assert_eq!(
+        document["accessors"][position]["max"],
+        json!([2.0, 3.0, 0.0])
+    );
+    assert_eq!(document["buffers"][0]["byteLength"], 39);
+    assert_eq!(glb.last(), Some(&0));
+    khronos("triangle.glb", &glb);
+    let read = importer();
+    assert_eq!(
+        read.read_bytes("mesh.glb", &glb).unwrap().scene.meshes,
+        scene.meshes
+    );
+
+    let (gltf, report) = exporter.export_to_bytes("mesh.gltf", &scene).unwrap();
+    assert!(report.written_sidecars.is_empty());
+    let json: Value = serde_json::from_slice(&gltf).unwrap();
+    assert!(
+        json["buffers"][0]["uri"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:application/octet-stream;base64,")
+    );
+    khronos("triangle.gltf", &gltf);
+    assert_eq!(
+        read.read_bytes("mesh.gltf", &gltf).unwrap().scene.meshes,
+        scene.meshes
+    );
+
+    let mut outputs = BTreeMap::new();
+    let mut order = Vec::new();
+    let report = exporter
+        .export_to_sink("floor plan.gltf", &scene, |name: &str, bytes: &[u8]| {
+            order.push(name.to_owned());
+            outputs.insert(name.to_owned(), bytes.to_vec());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report.written_sidecars, ["floor_plan.bin"]);
+    assert_eq!(order, ["floor_plan.bin", "floor plan.gltf"]);
+    let mut assets = MemoryAssetIo::new();
+    for (name, bytes) in outputs {
+        assets.insert(AssetPath::new(name).unwrap(), Arc::<[u8]>::from(bytes));
+    }
+    let imported = read
+        .read_asset(&assets, &AssetPath::new("floor plan.gltf").unwrap())
+        .unwrap();
+    assert_eq!(imported.scene.meshes, scene.meshes);
+
+    let error = exporter
+        .with_option(GltfBuffer::Separate)
+        .export_to_bytes("model.gltf", &scene)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "export.sidecars",
+            ..
+        }
+    ));
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[test]
+fn native_export_keeps_previous_primary_when_a_companion_conflicts() {
+    use std::fs;
+
+    let tick = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let folder = std::env::temp_dir().join(format!("baozi-export-{}-{tick}", std::process::id()));
+    fs::create_dir(&folder).unwrap();
+    let primary = folder.join("bundle.gltf");
+    let companion = folder.join("bundle.bin");
+    let scene = triangle_scene(primitive());
+    let exporter = exporter();
+    let first = exporter.export_to_file(&primary, &scene).unwrap();
+    assert_eq!(first.written_sidecars, ["bundle.bin"]);
+    let previous = fs::read(&primary).unwrap();
+    let previous_buffer = fs::read(&companion).unwrap();
+    exporter.export_to_file(&primary, &scene).unwrap();
+    let changed = triangle_scene(Primitive {
+        positions: vec![[0.0_f32; 3]; 3].into(),
+        ..primitive()
+    });
+    let error = exporter.export_to_file(&primary, &changed).unwrap_err();
+    let unchanged_primary = fs::read(&primary).unwrap();
+    let unchanged_buffer = fs::read(&companion).unwrap();
+    struct Failing;
+    impl FormatExporter for Failing {
+        fn info(&self) -> ExportFormatInfo {
+            ExportFormatInfo {
+                id: "failing",
+                name: "Failing",
+                extensions: &["gltf"],
+            }
+        }
+
+        fn export(
+            &self,
+            _scene: &Scene,
+            context: &mut ExportContext<'_>,
+            writer: &mut dyn Write,
+        ) -> Result<(), ExportError> {
+            context.write_sidecar("staged.bin", b"new sidecar")?;
+            writer.write_all(&[0_u8; 16_384])?;
+            Err(std::io::Error::other("encoding failed after writing").into())
+        }
+    }
+    let mut registry = ExportRegistry::new();
+    registry.register(Failing).unwrap();
+    let failure = Exporter::new(registry)
+        .export_to_file(&primary, &scene)
+        .unwrap_err();
+    assert!(matches!(failure.kind(), ExportErrorKind::Io(_)));
+    assert_eq!(fs::read(&primary).unwrap(), previous);
+    assert!(!folder.join("staged.bin").exists());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    fs::remove_dir_all(folder).unwrap();
+    assert!(
+        matches!(error.kind(), ExportErrorKind::Asset { name, source } if name == "bundle.bin" && source.kind() == std::io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(unchanged_primary, previous);
+    assert_eq!(unchanged_buffer, previous_buffer);
+}
+
+#[test]
+fn gltf_emits_zero_scale_as_trs_and_diagnoses_shear() {
+    let mut scene = triangle_scene(primitive());
+    scene.nodes[0].transform = AuthoredTransform::Matrix(Mat4::from_cols_array_2d([
+        [0.0, 0.0, 0.0, 0.0],
+        [-2.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 3.0, 0.0],
+        [1.0, 2.0, 3.0, 1.0],
+    ]));
+    let (glb, report) = exporter()
+        .export_to_bytes("zero-scale.glb", &scene)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let doc = assert_glb(&glb);
+    assert_eq!(doc["nodes"][0]["scale"], json!([0.0, 2.0, 3.0]));
+    assert!(doc["nodes"][0]["matrix"].is_null());
+    khronos("zero-scale.glb", &glb);
+    let copy = importer().read_bytes("zero-scale.glb", &glb).unwrap().scene;
+    assert_eq!(copy.compute_bounds(), scene.compute_bounds());
+
+    scene.nodes[0].transform = AuthoredTransform::Matrix(Mat4::from_cols_array_2d([
+        [1.0e8, 0.0, 0.0, 0.0],
+        [32.0, 1.0e8, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]));
+    let error = exporter().export_to_bytes("shear.glb", &scene).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "gltf.node_shear",
+            ..
+        }
+    ));
+    let (glb, report) = Exporter::default()
+        .export_to_bytes("shear.glb", &scene)
+        .unwrap();
+    assert_eq!(report.diagnostics[0].code, "gltf.node_shear");
+    khronos("shear.glb", &glb);
+    assert!(importer().read_bytes("shear.glb", &glb).is_ok());
+}
+
+#[test]
+fn gltf_reports_non_unit_animation_samples_before_normalizing_them() {
+    let mut scene = triangle_scene(primitive());
+    scene.animations.push(AnimationClip {
+        duration: 1.0,
+        channels: vec![AnimationChannel {
+            target: AnimationTarget::NodeRotation(NodeId(0)),
+            interpolation: AnimationInterpolation::Step,
+            extrapolation: AnimationExtrapolation::Clamp,
+            timestamps: vec![1.0],
+            values: AnimationValues::Quat(vec![[0.0, 0.0, 0.0, 2.0]]),
+        }],
+        ..AnimationClip::default()
+    });
+    let error = exporter()
+        .export_to_bytes("rotation.glb", &scene)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "gltf.animation_rotation",
+            ..
+        }
+    ));
+    let (glb, report) = Exporter::default()
+        .export_to_bytes("rotation.glb", &scene)
+        .unwrap();
+    assert_eq!(report.diagnostics[0].code, "gltf.animation_rotation");
+    let copy = importer().read_bytes("rotation.glb", &glb).unwrap().scene;
+    assert_eq!(
+        copy.animations[0].channels[0].values,
+        AnimationValues::Quat(vec![Quat::IDENTITY.to_array()])
+    );
+}
+
+#[test]
+fn gltf_instance_metadata_never_overwrites_authored_node_extras() {
+    let mut scene = triangle_scene(primitive());
+    scene.mesh_instances[0]
+        .metadata
+        .insert("purpose".into(), MetadataValue::String("instance".into()));
+    let (glb, _) = exporter().export_to_bytes("metadata.glb", &scene).unwrap();
+    assert_eq!(
+        assert_glb(&glb).pointer("/nodes/0/extras/baoziInstanceMetadata/purpose"),
+        Some(&json!("instance"))
+    );
+
+    scene.nodes[0].metadata.insert(
+        "extras".into(),
+        MetadataValue::Map(MetadataMap::from([(
+            "baoziInstanceMetadata".into(),
+            MetadataValue::String("authored".into()),
+        )])),
+    );
+    let error = exporter()
+        .export_to_bytes("metadata.glb", &scene)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "gltf.instance_metadata",
+            ..
+        }
+    ));
+    let (glb, report) = Exporter::default()
+        .export_to_bytes("metadata.glb", &scene)
+        .unwrap();
+    assert_eq!(report.diagnostics[0].code, "gltf.instance_metadata");
+    assert_eq!(
+        assert_glb(&glb).pointer("/nodes/0/extras/baoziInstanceMetadata"),
+        Some(&json!("authored"))
+    );
+}
+
+#[test]
+fn flattening_a_large_translation_promotes_ply_and_reports_stl_rounding() {
+    let mut scene = triangle_scene(Primitive {
+        positions: vec![[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+        ..Primitive::default()
+    });
+    scene.name = None;
+    scene.space = SceneSpace::UNKNOWN;
+    scene.nodes[0].transform = AuthoredTransform::Trs {
+        translation: Vec3::new(16_777_216.0, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+    let (ply, report) = exporter()
+        .with_option(baozi_export::formats::ply::PlyEncoding::Ascii)
+        .export_to_bytes("translated.ply", &scene)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let ply = std::str::from_utf8(&ply).unwrap();
+    assert!(ply.contains("property double x\n"));
+    assert!(ply.contains("16777217 0 0\n"));
+    let error = exporter()
+        .export_to_bytes("translated.stl", &scene)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "stl.precision",
+            ..
+        }
+    ));
+    let (_, report) = Exporter::default()
+        .export_to_bytes("translated.stl", &scene)
+        .unwrap();
+    assert_eq!(report.diagnostics[0].code, "stl.precision");
+}
+
+#[test]
+fn obj_reports_when_the_default_smoothing_state_cannot_be_restored() {
+    let mut scene = triangle_scene(Primitive {
+        smoothing_groups: Some(vec![2]),
+        ..primitive()
+    });
+    scene.name = None;
+    scene.space = SceneSpace::UNKNOWN;
+    scene.meshes[0].primitives.push(primitive());
+    let error = exporter()
+        .export_to_bytes("smoothing.obj", &scene)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "obj.smoothing_default",
+            ..
+        }
+    ));
+    let (obj, report) = Exporter::default()
+        .export_to_bytes("smoothing.obj", &scene)
+        .unwrap();
+    assert_eq!(report.diagnostics[0].code, "obj.smoothing_default");
+    assert!(std::str::from_utf8(&obj).unwrap().contains("s off\n"));
+}
+
+#[test]
+fn gpu_instances_share_mesh_and_keep_material_variants_and_optics() {
+    let mut scene = triangle_scene(Primitive {
+        material: Some(MaterialId(0)),
+        material_variants: vec![(MaterialVariantId(0), MaterialId(1))],
+        custom_attributes: vec![CustomAttribute {
+            name: "gltf:_IDS".into(),
+            domain: AttributeDomain::Vertex,
+            data: CustomAttributeData::I32(vec![1, 2, 3, 4, 5, 6, 7, 8, 9]),
+            lanes: 3,
+        }],
+        ..primitive()
+    });
+    scene.materials = vec![
+        Material::default(),
+        Material {
+            name: Some("Cloth".into()),
+            ..Material::default()
+        },
+    ];
+    scene.material_variants = vec![MaterialVariant {
+        name: Some("Blue".into()),
+        ..MaterialVariant::default()
+    }];
+    let local = |x| AuthoredTransform::Trs {
+        translation: Vec3::new(x, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+    scene.mesh_instances[0].instance_transforms = Some(vec![local(2.0), local(4.0)]);
+    scene.nodes[0].transform = AuthoredTransform::Matrix(Mat4::IDENTITY);
+    scene.nodes[0].cameras = vec![baozi_core::CameraId(0)];
+    scene.nodes[0].lights = vec![LightId(0)];
+    scene.cameras = vec![Camera::default()];
+    scene.lights = vec![Light {
+        kind: LightKind::Spot {
+            range: Some(7.0),
+            inner_cone_angle: 0.125,
+            outer_cone_angle: std::f32::consts::FRAC_PI_2,
+        },
+        color: [0.125, 0.5, 0.75],
+        intensity: 14.0,
+        ..Light::default()
+    }];
+    scene.metadata.insert(
+        "extras".into(),
+        MetadataValue::Map(MetadataMap::from([(
+            "workshop".into(),
+            MetadataValue::Bool(true),
+        )])),
+    );
+    let (glb, report) = exporter().export_to_bytes("instanced.glb", &scene).unwrap();
+    assert!(report.diagnostics.is_empty());
+    let document = assert_glb(&glb);
+    assert_eq!(
+        document["extensionsRequired"],
+        json!(["EXT_mesh_gpu_instancing"])
+    );
+    let primitive = &document["meshes"][0]["primitives"][0];
+    let custom = primitive["attributes"]["_IDS"].as_u64().unwrap() as usize;
+    let custom_view = document["accessors"][custom]["bufferView"]
+        .as_u64()
+        .unwrap() as usize;
+    assert_eq!(document["bufferViews"][custom_view]["byteStride"], 8);
+    assert_eq!(
+        document["extensions"]["KHR_lights_punctual"]["lights"][0]["color"],
+        json!([0.125, 0.5, 0.75])
+    );
+    assert_eq!(
+        document["extensions"]["KHR_lights_punctual"]["lights"][0]["intensity"],
+        14.0
+    );
+    assert_eq!(
+        document["extensions"]["KHR_lights_punctual"]["lights"][0]["spot"]["outerConeAngle"],
+        std::f64::consts::FRAC_PI_2
+    );
+    khronos("instanced.glb", &glb);
+    let copy = importer().read_bytes("instanced.glb", &glb).unwrap().scene;
+    assert_eq!(copy.nodes, scene.nodes);
+    assert_eq!(copy.mesh_instances, scene.mesh_instances);
+    assert_eq!(copy.compute_bounds(), scene.compute_bounds());
+    assert_eq!(copy.cameras, scene.cameras);
+    assert_eq!(copy.lights, scene.lights);
+    assert_eq!(copy.material_variants, scene.material_variants);
+    assert_eq!(copy.meshes[0].primitives[0], scene.meshes[0].primitives[0]);
+    assert_eq!(copy.metadata["extras"], scene.metadata["extras"]);
+}
+
+#[test]
+fn sparse_morph_with_cubic_animation_and_two_joint_sets_round_trips() {
+    let mut data = primitive();
+    data.normals = Some(TypedAttribute {
+        domain: AttributeDomain::Vertex,
+        values: vec![[0.0, 0.0, 1.0]; 3],
+    });
+    data.influences = Some(InfluenceRows {
+        offsets: vec![0, 5, 6, 7],
+        joints: vec![0, 1, 2, 3, 4, 0, 4],
+        weights: vec![0.5, 0.125, 0.125, 0.125, 0.125, 1.0, 1.0],
+    });
+    data.morph_deltas = vec![MorphTargetDeltas {
+        positions: Some(MorphDelta::Sparse {
+            indices: vec![1],
+            values: vec![[0.0, 0.0, 0.5]],
+        }),
+        ..MorphTargetDeltas::default()
+    }];
+    let mut scene = triangle_scene(data);
+    scene.roots.push(NodeId(1));
+    scene.nodes.extend((1..=5).map(|node| Node {
+        parent: (node > 1).then_some(NodeId(1)),
+        children: if node == 1 {
+            (2..=5).map(NodeId).collect()
+        } else {
+            Vec::new()
+        },
+        ..Node::default()
+    }));
+    scene.mesh_instances[0].skin = Some(SkinId(0));
+    scene.mesh_instances[0].morph_weights = Some(vec![0.5]);
+    scene.skins = vec![Skin {
+        joints: (1..=5).map(NodeId).collect(),
+        inverse_bind_matrices: vec![Mat4::IDENTITY; 5],
+        skeleton: Some(NodeId(1)),
+        ..Skin::default()
+    }];
+    scene.meshes[0].morph_targets = vec![MorphTargetInfo {
+        name: Some("Lift".into()),
+        ..MorphTargetInfo::default()
+    }];
+    scene.meshes[0].default_morph_weights = vec![0.25];
+    scene.animations = vec![AnimationClip {
+        duration: 2.0,
+        channels: vec![
+            AnimationChannel {
+                target: AnimationTarget::MeshInstanceMorphWeights(MeshInstanceId(0)),
+                interpolation: AnimationInterpolation::CubicSpline,
+                extrapolation: AnimationExtrapolation::Clamp,
+                timestamps: vec![0.25, 2.0],
+                values: AnimationValues::MorphWeights {
+                    target_count: 1,
+                    values: vec![0.0, 0.5, 0.25, 0.125, 1.0, 0.0],
+                },
+            },
+            AnimationChannel {
+                target: AnimationTarget::NodeTranslation(NodeId(1)),
+                interpolation: AnimationInterpolation::Step,
+                extrapolation: AnimationExtrapolation::Clamp,
+                timestamps: vec![0.5, 1.5],
+                values: AnimationValues::Vec3(vec![[0.0; 3], [1.0, 0.0, 0.0]]),
+            },
+        ],
+        ..AnimationClip::default()
+    }];
+    let (glb, _) = exporter().export_to_bytes("deformed.glb", &scene).unwrap();
+    let document = assert_glb(&glb);
+    let primitive = &document["meshes"][0]["primitives"][0];
+    assert!(primitive["attributes"]["JOINTS_1"].is_number());
+    let morph = primitive["targets"][0]["POSITION"].as_u64().unwrap() as usize;
+    assert_eq!(document["accessors"][morph]["sparse"]["count"], 1);
+    assert_eq!(document["accessors"][morph]["min"], json!([0.0, 0.0, 0.0]));
+    assert_eq!(document["accessors"][morph]["max"], json!([0.0, 0.0, 0.5]));
+    for (index, (interpolation, min, max)) in [("CUBICSPLINE", 0.25, 2.0), ("STEP", 0.5, 1.5)]
+        .into_iter()
+        .enumerate()
+    {
+        let sampler = &document["animations"][0]["samplers"][index];
+        assert_eq!(sampler["interpolation"], interpolation);
+        let input = &document["accessors"][sampler["input"].as_u64().unwrap() as usize];
+        assert_eq!(input["min"], json!([min]));
+        assert_eq!(input["max"], json!([max]));
+    }
+    assert_eq!(document["meshes"][0]["weights"], json!([0.25]));
+    khronos("deformed.glb", &glb);
+    let copy = importer().read_bytes("deformed.glb", &glb).unwrap().scene;
+    assert_eq!(
+        copy.meshes[0].primitives[0].morph_deltas,
+        scene.meshes[0].primitives[0].morph_deltas
+    );
+    let rows = copy.meshes[0].primitives[0].influences.as_ref().unwrap();
+    assert_eq!(rows.row(0).unwrap().0[..5], [0, 1, 2, 3, 4]);
+    assert_eq!(
+        rows.row(0).unwrap().1[..5],
+        [0.5, 0.125, 0.125, 0.125, 0.125]
+    );
+    assert_eq!(copy.meshes[0].morph_targets, scene.meshes[0].morph_targets);
+    assert_eq!(copy.meshes[0].default_morph_weights, [0.25]);
+    assert_eq!(copy.skins, scene.skins);
+    assert_eq!(copy.mesh_instances, scene.mesh_instances);
+    assert_eq!(copy.animations, scene.animations);
+
+    scene.meshes[0].primitives[0]
+        .influences
+        .as_mut()
+        .unwrap()
+        .weights[0] = 1.0;
+    let error = exporter()
+        .export_to_bytes("weights.glb", &scene)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "gltf.skin_weight_sum",
+            ..
+        }
+    ));
+    let (glb, report) = Exporter::default()
+        .export_to_bytes("weights.glb", &scene)
+        .unwrap();
+    assert_eq!(report.diagnostics[0].code, "gltf.skin_weight_sum");
+    assert!(importer().read_bytes("weights.glb", &glb).is_ok());
+}
+
+#[test]
+fn gltf_embeds_encoded_images_and_emits_texture_transforms_and_pbr_extensions() {
+    let mut scene = triangle_scene(Primitive {
+        material: Some(MaterialId(0)),
+        texcoords: vec![TexcoordChannel {
+            name: None,
+            domain: AttributeDomain::Vertex,
+            values: TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+        }],
+        ..primitive()
+    });
+    let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP43+AAAARBAcAM0e2RAAAAAElFTkSuQmCC").unwrap();
+    scene.images = vec![Image {
+        name: Some("Albedo".into()),
+        data: ImageData::Encoded {
+            bytes: Arc::from(png.clone()),
+            media_type: Some("image/png".into()),
+            uri: None,
+        },
+        metadata: MetadataMap::new(),
+    }];
+    scene.textures = vec![Texture {
+        image: ImageId(0),
+        sampler: None,
+        name: None,
+        metadata: MetadataMap::new(),
+    }];
+    let material = Material {
+        pbr_metallic_roughness: Some(baozi_core::PbrMetallicRoughness::default()),
+        emissive: [0.25, 0.125, 0.5],
+        emissive_strength: 2.0,
+        ior: Some(1.625),
+        clearcoat: Some(baozi_core::ClearcoatFactors {
+            factor: 0.5,
+            roughness: 0.125,
+        }),
+        sheen: Some(baozi_core::SheenFactors {
+            color: [0.25, 0.5, 0.75],
+            roughness: 0.5,
+        }),
+        specular: Some(baozi_core::SpecularFactors::default()),
+        transmission: Some(baozi_core::TransmissionFactors { factor: 0.25 }),
+        volume: Some(baozi_core::VolumeFactors {
+            thickness: 0.5,
+            ..baozi_core::VolumeFactors::default()
+        }),
+        anisotropy: Some(baozi_core::AnisotropyFactors {
+            strength: 0.5,
+            rotation: 0.25,
+        }),
+        iridescence: Some(baozi_core::IridescenceFactors {
+            factor: 0.5,
+            ..baozi_core::IridescenceFactors::default()
+        }),
+        bindings: vec![TextureBinding {
+            texture: TextureId(0),
+            role: TextureRole::BaseColor,
+            blend_op: baozi_core::TextureBlendOp::Replace,
+            transform: baozi_core::TextureTransform {
+                offset: [0.25, 0.5].into(),
+                ..baozi_core::TextureTransform::default()
+            },
+            uv_set: 0,
+            swizzle: TextureChannelSwizzle::RGBA,
+            color_interpretation: baozi_core::ColorInterpretation::SrgbColor,
+            strength: 1.0,
+        }],
+        ..Material::default()
+    };
+    scene.materials = vec![material];
+    let (glb, _) = exporter().export_to_bytes("material.glb", &scene).unwrap();
+    let document = assert_glb(&glb);
+    assert_eq!(document["images"][0]["mimeType"], "image/png");
+    assert!(document["images"][0]["uri"].is_null());
+    assert_eq!(document["extensionsUsed"].as_array().unwrap().len(), 10);
+    khronos("material.glb", &glb);
+    let copy = importer().read_bytes("material.glb", &glb).unwrap().scene;
+    assert_eq!(copy.materials, scene.materials);
+    let ImageData::Encoded { bytes, .. } = &copy.images[0].data else {
+        panic!("expected encoded PNG");
+    };
+    assert_eq!(bytes.as_ref(), png);
+
+    scene.meshes[0].primitives[0].texcoords.clear();
+    let error = exporter()
+        .export_to_bytes("missing-uv.glb", &scene)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "gltf.material_uv",
+            ..
+        }
+    ));
+    let (glb, report) = Exporter::default()
+        .export_to_bytes("missing-uv.glb", &scene)
+        .unwrap();
+    assert_eq!(report.diagnostics[0].code, "gltf.material_uv");
+    khronos("missing-uv.glb", &glb);
+    let copy = importer().read_bytes("missing-uv.glb", &glb).unwrap().scene;
+    assert!(copy.materials[0].bindings.is_empty());
+}
+
+#[test]
+fn vrm_projection_rebases_original_node_material_and_image_indices() {
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP43+AAAARBAcAM0e2RAAAAAElFTkSuQmCC";
+    let document = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}, {"nodes": [2]}],
+        "nodes": [
+            {"name": "Unselected"}, {"name": "Unused"},
+            {"name": "Hips", "children": [3]},
+            {"name": "Head", "mesh": 0, "extensions": {
+                "VRMC_node_constraint": {"specVersion": "1.0", "constraint": {"rotation": {"source": 2, "weight": 0.5}}}
+            }}
+        ],
+        "meshes": [{"primitives": [{
+            "mode": 0, "attributes": {"POSITION": 0, "TEXCOORD_0": 1},
+            "material": 1, "targets": [{"POSITION": 0}]
+        }]}],
+        "accessors": [
+            {"componentType": 5126, "type": "VEC3", "count": 1, "min": [0, 0, 0], "max": [0, 0, 0]},
+            {"componentType": 5126, "type": "VEC2", "count": 1}
+        ],
+        "images": [{"uri": "unused.png"}, {"uri": png}, {"name": "Thumbnail", "uri": png}],
+        "textures": [{"source": 1}],
+        "materials": [{"name": "Unused"}, {
+            "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},
+            "extensions": {
+                "KHR_materials_unlit": {},
+                "KHR_materials_emissive_strength": {"emissiveStrength": 2.0},
+                "VRMC_materials_mtoon": {"specVersion": "1.0", "shadeColorFactor": [0.125, 0.25, 0.5]}
+            }
+        }],
+        "extensionsUsed": ["KHR_materials_unlit", "KHR_materials_emissive_strength", "VRMC_vrm", "VRMC_node_constraint", "VRMC_materials_mtoon", "VRMC_springBone"],
+        "extensions": {
+            "VRMC_vrm": {
+                "specVersion": "1.0",
+                "meta": {"name": "Avatar", "authors": ["Baozi"], "licenseUrl": "https://vrm.dev/licenses/1.0/", "thumbnailImage": 2},
+                "humanoid": {"humanBones": {"hips": {"node": 2}, "head": {"node": 3}}},
+                "expressions": {"preset": {"happy": {
+                    "morphTargetBinds": [{"node": 3, "index": 0, "weight": 0.5}],
+                    "materialColorBinds": [{"material": 1, "type": "color", "targetValue": [0.25, 0.5, 0.75, 1.0]}]
+                }}}
+            },
+            "VRMC_springBone": {"specVersion": "1.0", "springs": [{"name": "Tip", "center": 2, "joints": [{"node": 3}]}]}
+        }
+    });
+    let mut scene = importer()
+        .with_option(GltfOptions {
+            scene_selection: GltfSceneSelection::Index(1),
+            ..GltfOptions::default()
+        })
+        .read_bytes("avatar.vrm", &serde_json::to_vec(&document).unwrap())
+        .unwrap()
+        .scene;
+    assert_eq!(scene.materials.len(), 1);
+    assert_eq!(scene.images.len(), 2);
+    let (glb, report) = exporter().export_to_bytes("avatar.glb", &scene).unwrap();
+    assert!(report.diagnostics.is_empty());
+    let document = assert_glb(&glb);
+    let avatar = &document["extensions"]["VRMC_vrm"];
+    assert_eq!(
+        document["materials"][0]["extensions"]["KHR_materials_unlit"],
+        json!({})
+    );
+    assert!(
+        document["extensionsUsed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("KHR_materials_unlit"))
+    );
+    assert_eq!(
+        avatar.pointer("/humanoid/humanBones/hips/node"),
+        Some(&json!(0))
+    );
+    assert_eq!(avatar.pointer("/meta/thumbnailImage"), Some(&json!(1)));
+    assert_eq!(
+        avatar.pointer("/expressions/preset/happy/materialColorBinds/0/material"),
+        Some(&json!(0))
+    );
+    assert_eq!(
+        avatar.pointer("/expressions/preset/happy/morphTargetBinds/0/node"),
+        Some(&json!(1))
+    );
+    assert_eq!(
+        document.pointer("/extensions/VRMC_springBone/springs/0/joints/0/node"),
+        Some(&json!(1))
+    );
+    assert_eq!(
+        document.pointer("/nodes/1/extensions/VRMC_node_constraint/constraint/rotation/source"),
+        Some(&json!(0))
+    );
+    khronos("avatar.glb", &glb);
+    let copy = importer().read_bytes("avatar.glb", &glb).unwrap().scene;
+    let vrm = VrmMetadata::from_scene(&copy).unwrap();
+    assert_eq!(vrm.human_bone("head"), Some(NodeId(1)));
+    let thumbnail = vrm
+        .avatar
+        .as_ref()
+        .unwrap()
+        .meta
+        .as_ref()
+        .unwrap()
+        .thumbnail_image
+        .unwrap();
+    assert_eq!(vrm.image_id(thumbnail), Some(ImageId(1)));
+    assert_eq!(copy.materials[0].toon, scene.materials[0].toon);
+    assert_eq!(copy.materials[0].emissive_strength, 2.0);
+    let (ImageData::Encoded { bytes: source, .. }, ImageData::Encoded { bytes: result, .. }) =
+        (&scene.images[1].data, &copy.images[1].data)
+    else {
+        panic!("thumbnail payload should stay encoded");
+    };
+    assert_eq!(result, source);
+
+    scene.textures[0].image = ImageId(1);
+    use baozi_postprocess::{Pipeline, RemoveRedundantMaterials};
+    Pipeline::new()
+        .with_target_space(SceneSpace::WGPU)
+        .with(RemoveRedundantMaterials::default())
+        .run(&mut scene)
+        .unwrap();
+    assert_eq!(scene.images.len(), 1);
+    let (glb, _) = exporter().export_to_bytes("pruned.glb", &scene).unwrap();
+    let copy = importer().read_bytes("pruned.glb", &glb).unwrap().scene;
+    let thumbnail = copy.images.first().unwrap();
+    assert_eq!(thumbnail.name.as_deref(), Some("Thumbnail"));
+    assert_eq!(
+        assert_glb(&glb)["extensions"]["VRMC_vrm"]["meta"]["thumbnailImage"],
+        0
+    );
+}
+
+fn assert_glb(glb: &[u8]) -> Value {
+    assert_eq!(&glb[..8], b"glTF\x02\0\0\0");
+    let u32_at = |offset| u32::from_le_bytes(glb[offset..offset + 4].try_into().unwrap()) as usize;
+    assert_eq!(u32_at(8), glb.len());
+    assert_eq!(&glb[16..20], b"JSON");
+    let json_size = u32_at(12);
+    assert_eq!(json_size % 4, 0);
+    let json_end = 20 + json_size;
+    let json = &glb[20..json_end];
+    let json_unpadded = json.trim_ascii_end();
+    assert!(json[json_unpadded.len()..].iter().all(|&byte| byte == b' '));
+    let document: Value = serde_json::from_slice(json).unwrap();
+    if document["buffers"].is_array() {
+        let len = u32_at(json_end);
+        assert_eq!(&glb[json_end + 4..json_end + 8], b"BIN\0");
+        assert_eq!(len % 4, 0);
+        assert_eq!(len + json_end + 8, glb.len());
+        let declared = document["buffers"][0]["byteLength"].as_u64().unwrap() as usize;
+        assert!(glb[json_end + 8 + declared..].iter().all(|&byte| byte == 0));
+        for view in document["bufferViews"].as_array().unwrap() {
+            let offset = view["byteOffset"].as_u64().unwrap() as usize;
+            assert_eq!(offset % 4, 0);
+            assert!(offset + view["byteLength"].as_u64().unwrap() as usize <= declared);
+        }
+    } else {
+        assert_eq!(json_end, glb.len());
+    }
+    document
+}
+
+fn khronos(name: &str, bytes: &[u8]) {
+    let Some(module) = std::env::var_os("BAOZI_GLTF_VALIDATOR") else {
+        return;
+    };
+    let mut process = std::process::Command::new("node").args(["-e", r#"
+      const fs = require('node:fs');
+      require(process.argv[1]).validateBytes(new Uint8Array(fs.readFileSync(0)), {uri: process.argv[2]})
+        .then(r => process.stdout.write(JSON.stringify(r.issues)))
+        .catch(err => { console.error(err); process.exitCode = 1; });
+    "#]).arg(module).arg(name).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    process.stdin.take().unwrap().write_all(bytes).unwrap();
+    let output = process.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "Khronos Validator failed for {name}"
+    );
+    let issues: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(issues["numErrors"], 0, "{name}: {issues:#}");
+}

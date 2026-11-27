@@ -1,0 +1,618 @@
+use baozi_core::{
+    AuthoredTransform, Camera, CameraProjection, Light, LightKind, LocalAxes, Mat4, MeshInstance,
+    MetadataMap, MetadataValue, Quat, Scene,
+};
+use glam::{DMat3, DQuat, DVec3};
+use serde_json::{Map, Value, json};
+
+use super::{Builder, extension, geometry::MeshVariants, object, object_extras, unit};
+use crate::ExportError;
+
+const LIGHTS: &str = "KHR_lights_punctual";
+const INSTANCING: &str = "EXT_mesh_gpu_instancing";
+
+pub(super) struct Graph {
+    pub nodes: Vec<Map<String, Value>>,
+    pub instance_nodes: Vec<Vec<usize>>,
+    roots: Vec<usize>,
+}
+
+impl Graph {
+    pub fn write(
+        builder: &mut Builder<'_, '_>,
+        scene: &Scene,
+        meshes: &[MeshVariants],
+    ) -> Result<Self, ExportError> {
+        let mut graph = Self {
+            nodes: Vec::with_capacity(scene.nodes.len()),
+            roots: scene.roots.iter().map(|root| root.index()).collect(),
+            instance_nodes: vec![Vec::new(); scene.mesh_instances.len()],
+        };
+        for node in &scene.nodes {
+            let mut output = object(node.name.as_deref(), &node.metadata);
+            transform(builder, &mut output, node.transform)?;
+            if !node.children.is_empty() {
+                output.insert(
+                    "children".into(),
+                    Value::Array(node.children.iter().map(|id| json!(id.0)).collect()),
+                );
+            }
+            graph.nodes.push(output);
+        }
+
+        let mut cameras = Vec::with_capacity(scene.cameras.len());
+        for camera in &scene.cameras {
+            cameras.push(Value::Object(write_camera(camera)));
+        }
+        builder.array("cameras", cameras);
+
+        let mut lights = Vec::with_capacity(scene.lights.len());
+        let mut light_ids = Vec::with_capacity(scene.lights.len());
+        for light in &scene.lights {
+            let payload = write_light(builder, light)?;
+            light_ids.push(payload.as_ref().map(|_| lights.len()));
+            lights.extend(payload.map(Value::Object));
+        }
+        if !lights.is_empty() {
+            builder.root_extension(LIGHTS, json!({"lights": lights}));
+        }
+        let skins = graph.write_skins(builder, scene)?;
+        builder.array("skins", skins);
+
+        for (index, node) in scene.nodes.iter().enumerate() {
+            for &instance in &node.mesh_instances {
+                let source = &scene[instance];
+                let variants = meshes[source.mesh.index()];
+                let mesh = if source.skin.is_some() {
+                    variants.skinned
+                } else {
+                    variants.rigid
+                };
+                if let Some(mesh) = mesh {
+                    graph.instance_nodes[instance.index()] =
+                        graph.place_mesh(builder, index, mesh, source)?;
+                }
+            }
+            for &camera in &node.cameras {
+                let camera_id = camera.index();
+                let local = camera_axes(&scene[camera]);
+                let host = graph.attachment_host(
+                    builder,
+                    index,
+                    local,
+                    graph.nodes[index].contains_key("camera"),
+                )?;
+                graph.nodes[host].insert("camera".into(), json!(camera_id));
+            }
+            for &light in &node.lights {
+                let Some(light_id) = light_ids[light.index()] else {
+                    continue;
+                };
+                let light = &scene[light];
+                let local = if matches!(light.kind, LightKind::Point { .. }) {
+                    LocalAxes::default()
+                } else {
+                    light.local_axes
+                };
+                let already = graph.nodes[index]
+                    .get("extensions")
+                    .is_some_and(|extensions| extensions.get(LIGHTS).is_some());
+                let host = graph.attachment_host(builder, index, local, already)?;
+                extension(&mut graph.nodes[host], LIGHTS, json!({"light": light_id}));
+            }
+        }
+        for (source, mapping) in scene.meshes.iter().zip(meshes) {
+            if !mapping.placed
+                && let Some(mesh) = mapping.rigid
+            {
+                let index = graph.nodes.len();
+                let mut node = object(source.name.as_deref(), &MetadataMap::new());
+                node.insert("mesh".into(), json!(mesh));
+                graph.nodes.push(node);
+                graph.roots.push(index);
+            }
+        }
+        Ok(graph)
+    }
+
+    fn write_skins(
+        &mut self,
+        builder: &mut Builder<'_, '_>,
+        scene: &Scene,
+    ) -> Result<Vec<Value>, ExportError> {
+        if scene.skins.is_empty() {
+            return Ok(Vec::new());
+        }
+        let hierarchy = hierarchy_ranges(scene);
+        let mut skins = Vec::with_capacity(scene.skins.len());
+        let mut common_root_needed = false;
+        for skin in &scene.skins {
+            let mut output = object(skin.name.as_deref(), &skin.metadata);
+            let joints: Vec<_> = skin.joints.iter().map(|joint| joint.0).collect();
+            let root = hierarchy[skin.joints[0].index()].root;
+            common_root_needed |= skin
+                .joints
+                .iter()
+                .any(|joint| hierarchy[joint.index()].root != root);
+            if let Some(skeleton) = skin.skeleton {
+                let subtree = &hierarchy[skeleton.index()].subtree;
+                if skin
+                    .joints
+                    .iter()
+                    .all(|joint| subtree.contains(&hierarchy[joint.index()].subtree.start))
+                {
+                    output.insert("skeleton".into(), json!(skeleton.0));
+                } else {
+                    builder.ctx.warn_loss(
+                        "gltf.skin_skeleton",
+                        "omitted skeleton that is not a common ancestor of the skin's joints",
+                    )?;
+                }
+            }
+            let matrices: Vec<[f32; 16]> = skin
+                .inverse_bind_matrices
+                .iter()
+                .map(|matrix| flatten(*matrix))
+                .collect();
+            let accessor = builder.f32_rows(&matrices, "MAT4", None)?;
+            output.insert("joints".into(), json!(joints));
+            output.insert(
+                "inverseBindMatrices".into(),
+                json!(builder.accessor(accessor)),
+            );
+            skins.push(Value::Object(output));
+        }
+        if common_root_needed {
+            let root = self.nodes.len();
+            self.nodes
+                .push(Map::from_iter([("children".into(), json!(self.roots))]));
+            self.roots = vec![root];
+        }
+        Ok(skins)
+    }
+
+    fn place_mesh(
+        &mut self,
+        builder: &mut Builder<'_, '_>,
+        owner: usize,
+        mesh: usize,
+        instance: &MeshInstance,
+    ) -> Result<Vec<usize>, ExportError> {
+        let placement = |graph: &mut Self,
+                         builder: &mut Builder<'_, '_>,
+                         transform_override: Option<AuthoredTransform>|
+         -> Result<usize, ExportError> {
+            let separate = transform_override.is_some() || graph.nodes[owner].contains_key("mesh");
+            let host = if separate {
+                let mut child = Map::new();
+                if let Some(local) = transform_override {
+                    transform(builder, &mut child, local)?;
+                }
+                graph.child(owner, child)
+            } else {
+                owner
+            };
+            let node = &mut graph.nodes[host];
+            node.insert("mesh".into(), json!(mesh));
+            if let Some(skin) = instance.skin {
+                node.insert("skin".into(), json!(skin.0));
+            }
+            if let Some(weights) = instance
+                .morph_weights
+                .as_ref()
+                .filter(|weights| !weights.is_empty())
+            {
+                node.insert("weights".into(), json!(weights));
+            }
+            if !instance.metadata.is_empty() {
+                let extras = object_extras(node);
+                let value = super::metadata_value(&MetadataValue::Map(instance.metadata.clone()));
+                match extras.entry("baoziInstanceMetadata") {
+                    serde_json::map::Entry::Vacant(entry) => {
+                        entry.insert(value);
+                    }
+                    serde_json::map::Entry::Occupied(entry) if entry.get() != &value => {
+                        builder.ctx.warn_loss("gltf.instance_metadata", "node extras already use the Baozi instance metadata field; preserved the authored extras")?;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(host)
+        };
+        match &instance.instance_transforms {
+            None => Ok(vec![placement(self, builder, None)?]),
+            Some(transforms) if transforms.is_empty() => {
+                builder.ctx.warn_loss("gltf.zero_placements", "glTF has no zero-placement mesh instance; retained the mesh definition without drawing it")?;
+                Ok(Vec::new())
+            }
+            Some(transforms)
+                if transforms
+                    .iter()
+                    .all(|local| matches!(local, AuthoredTransform::Trs { .. })) =>
+            {
+                let host = placement(self, builder, None)?;
+                let mut translations = Vec::with_capacity(transforms.len());
+                let mut rotations = Vec::with_capacity(transforms.len());
+                let mut scales = Vec::with_capacity(transforms.len());
+                for &local in transforms {
+                    let AuthoredTransform::Trs {
+                        translation,
+                        rotation,
+                        scale,
+                    } = local
+                    else {
+                        unreachable!()
+                    };
+                    translations.push(translation.to_array());
+                    rotations.push(rotation_array(rotation));
+                    scales.push(scale.to_array());
+                }
+                // Keep at least one accessor to carry the count of all-identity instances.
+                let translations = builder.f32_rows(&translations, "VEC3", None)?;
+                let rotations = builder.f32_rows(&rotations, "VEC4", None)?;
+                let scales = builder.f32_rows(&scales, "VEC3", None)?;
+                let attributes = json!({
+                    "TRANSLATION": builder.accessor(translations), "ROTATION": builder.accessor(rotations), "SCALE": builder.accessor(scales),
+                });
+                builder.require(INSTANCING);
+                extension(
+                    &mut self.nodes[host],
+                    INSTANCING,
+                    json!({"attributes": attributes}),
+                );
+                Ok(vec![host])
+            }
+            Some(transforms) => {
+                if instance.skin.is_some() {
+                    builder.ctx.warn_loss("gltf.skinned_matrix_instance", "glTF cannot place matrix instances of a skinned mesh; exported the base skin placement")?;
+                    Ok(vec![placement(self, builder, None)?])
+                } else {
+                    transforms
+                        .iter()
+                        .map(|&local| placement(self, builder, Some(local)))
+                        .collect()
+                }
+            }
+        }
+    }
+
+    fn child(&mut self, parent: usize, child: Map<String, Value>) -> usize {
+        let index = self.nodes.len();
+        self.nodes.push(child);
+        let children = self.nodes[parent]
+            .entry("children")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        children
+            .as_array_mut()
+            .expect("node children array")
+            .push(json!(index));
+        index
+    }
+
+    fn attachment_host(
+        &mut self,
+        builder: &mut Builder<'_, '_>,
+        owner: usize,
+        axes: LocalAxes,
+        occupied: bool,
+    ) -> Result<usize, ExportError> {
+        let local = LocalAxes::default();
+        if !occupied && axes == local {
+            return Ok(owner);
+        }
+        let mut child = Map::new();
+        if axes != local {
+            let up = axes.up.as_vec3();
+            let back = -axes.forward.as_vec3();
+            let right = up.cross(back);
+            if right != axes.right.as_vec3() {
+                builder.ctx.warn_loss(
+                    "gltf.optics_basis",
+                    "glTF camera and light axes require a right-handed basis",
+                )?;
+            }
+            let matrix = Mat4::from_cols_array_2d([
+                [right.x, right.y, right.z, 0.0],
+                [up.x, up.y, up.z, 0.0],
+                [back.x, back.y, back.z, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ]);
+            child.insert("matrix".into(), json!(flatten(matrix)));
+        }
+        Ok(self.child(owner, child))
+    }
+
+    pub fn finish(self, builder: &mut Builder<'_, '_>, scene: &Scene) {
+        builder.array("nodes", self.nodes.into_iter().map(Value::Object).collect());
+        let metadata = match scene.metadata.get("gltf.scene") {
+            Some(MetadataValue::Map(metadata)) => metadata,
+            _ => &MetadataMap::new(),
+        };
+        let mut output = object(scene.name.as_deref(), metadata);
+        if !self.roots.is_empty() {
+            output.insert("nodes".into(), json!(self.roots));
+        }
+        builder.array("scenes", vec![Value::Object(output)]);
+        builder.root.insert("scene".into(), json!(0));
+    }
+}
+
+#[derive(Clone, Default)]
+struct HierarchyRange {
+    root: usize,
+    subtree: std::ops::Range<usize>,
+}
+
+fn hierarchy_ranges(scene: &Scene) -> Vec<HierarchyRange> {
+    let mut ranges = vec![HierarchyRange::default(); scene.nodes.len()];
+    let mut stack: Vec<_> = scene
+        .roots
+        .iter()
+        .map(|&root| (root, root, false))
+        .collect();
+    let mut next = 0;
+    while let Some((node, root, exit)) = stack.pop() {
+        let current = &mut ranges[node.index()];
+        if exit {
+            current.subtree.end = next;
+        } else {
+            current.root = root.index();
+            current.subtree.start = next;
+            next += 1;
+            stack.push((node, root, true));
+            stack.extend(
+                scene[node]
+                    .children
+                    .iter()
+                    .map(|&child| (child, root, false)),
+            );
+        }
+    }
+    ranges
+}
+
+fn write_camera(camera: &Camera) -> Map<String, Value> {
+    let mut output = object(camera.name.as_deref(), &camera.metadata);
+    if let Some(optics) = camera.physical_optics {
+        object_extras(&mut output).insert("baoziPhysicalOptics".into(), json!({
+            "focalLengthMm": optics.focal_length_mm, "sensorWidthMm": optics.sensor_width_mm, "sensorHeightMm": optics.sensor_height_mm,
+        }));
+    }
+    match camera.projection {
+        CameraProjection::Perspective {
+            yfov,
+            aspect_ratio,
+            znear,
+            zfar,
+        } => {
+            let mut fields = json!({"yfov": yfov, "znear": znear});
+            if let Some(aspect_ratio) = aspect_ratio {
+                fields["aspectRatio"] = json!(aspect_ratio);
+            }
+            if let Some(zfar) = zfar {
+                fields["zfar"] = json!(zfar);
+            }
+            output.insert("type".into(), json!("perspective"));
+            output.insert("perspective".into(), fields);
+        }
+        CameraProjection::Orthographic {
+            mut xmag,
+            mut ymag,
+            znear,
+            zfar,
+        } => {
+            let axes = camera.local_axes;
+            if camera_axes(camera) != axes {
+                if axes.right == baozi_core::Axis::NegX {
+                    xmag = -xmag;
+                }
+                if axes.up == baozi_core::Axis::NegY {
+                    ymag = -ymag;
+                }
+            }
+            output.insert("type".into(), json!("orthographic"));
+            output.insert(
+                "orthographic".into(),
+                json!({"xmag": xmag, "ymag": ymag, "znear": znear, "zfar": zfar}),
+            );
+        }
+    }
+    output
+}
+
+fn camera_axes(camera: &Camera) -> LocalAxes {
+    use baozi_core::Axis::*;
+    let axes = camera.local_axes;
+    if matches!(camera.projection, CameraProjection::Orthographic { .. })
+        && axes.forward == NegZ
+        && matches!(axes.right, PosX | NegX)
+        && matches!(axes.up, PosY | NegY)
+    {
+        LocalAxes::default()
+    } else {
+        axes
+    }
+}
+
+fn write_light(
+    builder: &mut Builder<'_, '_>,
+    light: &Light,
+) -> Result<Option<Map<String, Value>>, ExportError> {
+    let mut output = object(light.name.as_deref(), &light.metadata);
+    let (kind, range) = match light.kind {
+        LightKind::Directional => ("directional", None),
+        LightKind::Point { range } => ("point", range),
+        LightKind::Spot {
+            range,
+            inner_cone_angle,
+            outer_cone_angle,
+        } => {
+            let maximum = std::f32::consts::FRAC_PI_2;
+            let outer = outer_cone_angle.min(maximum);
+            let inner = if inner_cone_angle < outer {
+                inner_cone_angle
+            } else {
+                outer * 0.9999
+            };
+            if outer != outer_cone_angle || inner != inner_cone_angle {
+                builder.ctx.warn_loss(
+                    "gltf.light_cone",
+                    "glTF requires ordered spot cone angles; adjusted the cone",
+                )?;
+            }
+            let emitted_outer = f64::from(outer).min(std::f64::consts::FRAC_PI_2);
+            output.insert(
+                "spot".into(),
+                json!({"innerConeAngle": inner, "outerConeAngle": emitted_outer}),
+            );
+            ("spot", range)
+        }
+        LightKind::Ambient | LightKind::Area { .. } => {
+            builder.ctx.warn_loss(
+                "gltf.light_type",
+                "glTF punctual lights cannot represent ambient or area lights",
+            )?;
+            return Ok(None);
+        }
+    };
+    if light.attenuation.is_some() {
+        builder.ctx.warn_loss(
+            "gltf.light_attenuation",
+            "glTF uses its own punctual light attenuation model",
+        )?;
+    }
+    if light.color.iter().any(|&value| value > 1.0) {
+        builder.ctx.warn_loss(
+            "gltf.light_color",
+            "glTF requires light color components in [0, 1]; clamped the color",
+        )?;
+    }
+    output.insert("type".into(), json!(kind));
+    output.insert(
+        "color".into(),
+        json!(light.color.map(|value| value.min(1.0))),
+    );
+    output.insert("intensity".into(), json!(light.intensity));
+    if let Some(range) = range {
+        output.insert("range".into(), json!(range));
+    }
+    Ok(Some(output))
+}
+
+fn transform(
+    builder: &mut Builder<'_, '_>,
+    node: &mut Map<String, Value>,
+    local: AuthoredTransform,
+) -> Result<(), ExportError> {
+    match local {
+        AuthoredTransform::Trs {
+            translation,
+            rotation,
+            scale,
+        } => {
+            if translation != baozi_core::Vec3::ZERO {
+                node.insert("translation".into(), json!(translation.to_array()));
+            }
+            if rotation != Quat::IDENTITY {
+                node.insert("rotation".into(), json!(rotation_array(rotation)));
+            }
+            if scale != baozi_core::Vec3::ONE {
+                node.insert("scale".into(), json!(scale.to_array()));
+            }
+        }
+        AuthoredTransform::Matrix(matrix) => {
+            let [x, y, z, translation] = matrix.columns;
+            let columns = [x, y, z].map(|[x, y, z, _]| DVec3::new(x.into(), y.into(), z.into()));
+            let lengths = columns.map(DVec3::length);
+            let direction = columns.map(DVec3::normalize_or_zero);
+            let shear = [(0, 1), (0, 2), (1, 2)].into_iter().any(|(left, right)| {
+                let cosine = direction[left].dot(direction[right]).abs();
+                cosine > 1e-6 || cosine * lengths[left].max(lengths[right]) > 2.5e-5
+            });
+            if shear {
+                builder.ctx.warn_loss(
+                    "gltf.node_shear",
+                    "glTF node transforms cannot represent shear; removed shear",
+                )?;
+            }
+            if shear || lengths.contains(&0.0) {
+                let [x, y, z, _] = translation;
+                return transform(builder, node, decompose(columns, [x, y, z].into())?);
+            }
+            node.insert("matrix".into(), json!(flatten(matrix)));
+        }
+    }
+    Ok(())
+}
+
+fn decompose(
+    columns: [DVec3; 3],
+    translation: baozi_core::Vec3,
+) -> Result<AuthoredTransform, ExportError> {
+    let mut axes = [DVec3::ZERO; 3];
+    let mut lengths = [0.0; 3];
+    for (i, column) in columns.into_iter().enumerate() {
+        let mut orthogonal = column;
+        for &prior in &axes[..i] {
+            orthogonal -= prior * orthogonal.dot(prior);
+        }
+        let length = orthogonal.length();
+        if length > column.length() * (8.0 * f64::EPSILON) {
+            lengths[i] = length;
+            axes[i] = orthogonal / length;
+        }
+    }
+    let rotation = match axes.iter().filter(|&&axis| axis != DVec3::ZERO).count() {
+        0 => Quat::IDENTITY,
+        count => {
+            if count == 1 {
+                let present = axes
+                    .iter()
+                    .position(|&axis| axis != DVec3::ZERO)
+                    .expect("one nonzero axis");
+                let next = (present + 1) % 3;
+                axes[next] = axes[present].any_orthonormal_vector();
+                axes[(present + 2) % 3] = axes[present].cross(axes[next]);
+            } else if count == 2 {
+                let absent = axes
+                    .iter()
+                    .position(|&axis| axis == DVec3::ZERO)
+                    .expect("one zero axis");
+                axes[absent] = axes[(absent + 1) % 3]
+                    .cross(axes[(absent + 2) % 3])
+                    .normalize();
+            } else {
+                let back = axes[0].cross(axes[1]).normalize();
+                lengths[2] = lengths[2].copysign(back.dot(axes[2]));
+                axes[2] = back;
+            }
+            let rotation =
+                DQuat::from_mat3(&DMat3::from_cols(axes[0], axes[1], axes[2])).normalize();
+            Quat::from(rotation.to_array().map(|value| value as f32))
+        }
+    };
+    let scale = lengths.map(|length| length as f32);
+    if scale.iter().any(|length| !length.is_finite()) {
+        return Err(super::invalid(
+            "glTF node matrix has an axis outside the 32-bit scale range",
+        ));
+    }
+    Ok(AuthoredTransform::Trs {
+        translation,
+        rotation,
+        scale: scale.into(),
+    })
+}
+
+pub(super) fn rotation_array(rotation: Quat) -> [f32; 4] {
+    let value = rotation.to_array();
+    if unit(value) {
+        value
+    } else {
+        rotation.normalize_or_identity().to_array()
+    }
+}
+
+fn flatten(matrix: Mat4) -> [f32; 16] {
+    std::array::from_fn(|index| matrix.columns[index / 4][index % 4])
+}

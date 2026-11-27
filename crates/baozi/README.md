@@ -14,4 +14,7 @@ assets and sidecars. The `scene` module contains typed scene entities and the `p
 contains configurable geometry passes. Disable default features for a parser-free host, or
 select only the needed format features. For WebAssembly, use memory or application-supplied IO.
 
+Enable `export` for GLB, glTF, STL, OBJ/MTL, and PLY encoding through `baozi::export`.
+Writer and byte outputs work on WebAssembly. Enable `fs` alongside `export` for native file output.
+
 Licensed under MIT or Apache-2.0.

@@ -45,14 +45,14 @@ jobs:
       - run: cargo test --locked --doc --workspace --all-features
       - run: cargo deny --locked --all-features check
       - run: cargo deny --locked --all-features --manifest-path fuzz/Cargo.toml check
-      - run: cargo check --locked -p baozi --no-default-features --features all-formats,postprocess,archive --target wasm32-unknown-unknown
-      - run: cargo package --locked --all-features -p baozi-core -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi
+      - run: cargo check --locked -p baozi --no-default-features --features all-formats,postprocess,archive,export --target wasm32-unknown-unknown
+      - run: cargo package --locked --all-features -p baozi-core -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi-export -p baozi
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.88.0
           targets: wasm32-unknown-unknown
       - run: cargo +1.88.0 check --locked --workspace --all-targets --all-features
-      - run: cargo +1.88.0 check --locked -p baozi --no-default-features --features all-formats,postprocess,archive --target wasm32-unknown-unknown
+      - run: cargo +1.88.0 check --locked -p baozi --no-default-features --features all-formats,postprocess,archive,export --target wasm32-unknown-unknown
 
   native:
     name: Native checks on ${{ matrix.runner }}
@@ -72,7 +72,7 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo check --locked --workspace --all-targets --all-features
-      - run: cargo nextest run --locked --all-features -p baozi-core -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi
+      - run: cargo nextest run --locked --all-features -p baozi-core -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi-export -p baozi
 
   isolated-feature:
     name: Facade feature ${{ matrix.feature }}
@@ -81,7 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        feature: [format-stl, format-obj, format-ply, format-gltf, format-3mf, format-vrm, archive, fs, postprocess]
+        feature: [format-stl, format-obj, format-ply, format-gltf, format-3mf, format-vrm, archive, fs, postprocess, export]
     env:
       BAOZI_FEATURE: ${{ matrix.feature }}
     steps:
