@@ -53,6 +53,7 @@ pub(super) fn probe(header: &[u8]) -> MatchConfidence {
 
 pub(super) fn read(
     text: &str,
+    has_original_offsets: bool,
     origin: &AssetPath,
     space: SceneSpace,
     ctx: &mut ImportContext<'_>,
@@ -84,7 +85,7 @@ pub(super) fn read(
             None => uncomment(line.text),
         }
         .trim_ascii_end();
-        let location = Location::new(origin, line);
+        let location = Location::new(origin, line, has_original_offsets);
         let continuation = piece.strip_suffix('\\');
         if let Some(start) = pending.or_else(|| continuation.map(|_| location)) {
             let segment = continuation.unwrap_or(piece).trim_ascii();
@@ -129,20 +130,20 @@ struct Location<'a> {
     origin: &'a AssetPath,
     line: usize,
     column: usize,
-    byte_span: [usize; 2],
+    byte_span: Option<[usize; 2]>,
 }
 
 impl<'a> Location<'a> {
-    fn new(origin: &'a AssetPath, line: TextLine<'_>) -> Self {
+    fn new(origin: &'a AssetPath, line: TextLine<'_>, has_original_offsets: bool) -> Self {
         let indentation = line.text.len() - line.text.trim_ascii_start().len();
         Self {
             origin,
             line: line.number,
             column: 1 + indentation,
-            byte_span: [
+            byte_span: has_original_offsets.then_some([
                 line.byte_offset + indentation,
                 line.byte_offset + line.text.len(),
-            ],
+            ]),
         }
     }
 
@@ -151,7 +152,7 @@ impl<'a> Location<'a> {
             path: Some(self.origin.clone()),
             line: Some(self.line),
             column: Some(self.column),
-            byte_span: Some(self.byte_span[0]..self.byte_span[1]),
+            byte_span: self.byte_span.map(|[start, end]| start..end),
         }
     }
 
@@ -1006,7 +1007,7 @@ impl<'a> Materials<'a> {
                     format!("could not read OBJ material library '{reference}': {error}"),
                 );
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.with_location(at.source())),
         }
         Ok(())
     }

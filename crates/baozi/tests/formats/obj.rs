@@ -1,3 +1,5 @@
+use std::error::Error;
+
 use baozi::formats::obj::{ObjImporter, ObjOptions};
 use baozi::import::{AssetHandle, FormatImporter, ImportErrorKind, IoError, MatchConfidence};
 use baozi::scene::{
@@ -80,6 +82,35 @@ fn obj_mixed_geometry_resolves_independent_indices_and_channels() {
     assert_eq!(triangles.smoothing_groups.as_deref(), Some(&[0, 7, 0][..]));
     assert_eq!(polygon.topology, TopologyKind::Polygons);
     assert_eq!(polygon.polygon_face_sizes.as_deref(), Some(&[4][..]));
+}
+
+#[test]
+fn obj_diagnostic_byte_spans_refer_to_the_original_utf8() {
+    let statement = b"vp 0.5";
+    for (prefix, original_utf8) in [
+        (&b"# caf\xc3\xa9\r\n \t"[..], true),
+        (&b"\xef\xbb\xbf# caf\xc3\xa9\r\n \t"[..], true),
+        (&b"# caf\xe9\r\n \t"[..], false),
+        (&b"\xef\xbb\xbf# caf\xe9\r\n \t"[..], false),
+    ] {
+        let bytes = [prefix, statement, b"\r", POSITIONS.as_bytes(), b"f 1 2 3\n"].concat();
+        let report = Importer::default()
+            .with_mode(ImportMode::Lenient)
+            .read_bytes("offsets.obj", &bytes)
+            .unwrap();
+        let diagnostic = report
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code == "obj.unsupported_statement")
+            .unwrap();
+        let location = diagnostic.location.as_ref().unwrap();
+        assert_eq!(location.path.as_ref().unwrap().as_str(), "offsets.obj");
+        assert_eq!((location.line, location.column), (Some(2), Some(3)));
+        assert_eq!(
+            location.byte_span,
+            original_utf8.then_some(prefix.len()..prefix.len() + statement.len())
+        );
+    }
 }
 
 #[test]
@@ -278,6 +309,32 @@ fn obj_material_library_quotes_protect_spaces_and_comment_markers() {
         ImportErrorKind::Asset { path, source: IoError::Io(io) }
             if *path == library && io.kind() == std::io::ErrorKind::NotFound
     ));
+    let io_error = error.source().unwrap().downcast_ref::<IoError>().unwrap();
+    assert!(std::ptr::eq(error.io_error().unwrap(), io_error));
+    let cause = io_error
+        .source()
+        .unwrap()
+        .downcast_ref::<std::io::Error>()
+        .unwrap();
+    assert!(matches!(io_error, IoError::Io(io) if std::ptr::eq(io, cause)));
+
+    let location = error.location().unwrap();
+    assert_eq!(location.path.as_ref(), Some(&source));
+    assert_eq!((location.line, location.column), (Some(1), Some(1)));
+    assert_eq!(location.byte_span, Some(0..input.find('\n').unwrap()));
+    assert_eq!(error.to_string(), format!("{} at {location}", error.kind()));
+
+    let no_backend = importer
+        .read_bytes(source.as_str(), input.as_bytes())
+        .unwrap_err();
+    assert!(matches!(
+        no_backend.kind(),
+        ImportErrorKind::Reference {
+            source: IoError::NoBackend,
+            ..
+        }
+    ));
+    assert_eq!(no_backend.location(), Some(location));
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{error::Error, fmt, sync::Arc};
 
 use crate::{AssetPath, PathError, SourceLocation, diagnostic::LocationSuffix};
 use baozi_core::ValidationError;
@@ -71,15 +71,36 @@ pub enum ImportErrorKind {
 }
 
 /// An owned import failure. Clones share the original details and source error.
-#[derive(Debug, Clone, thiserror::Error)]
-#[error(transparent)]
-pub struct ImportError(Arc<ImportErrorKind>);
+#[derive(Debug, Clone)]
+pub struct ImportError {
+    kind: Arc<ImportErrorKind>,
+    attached_location: Option<Arc<SourceLocation>>,
+}
 
 const _: () = assert!(std::mem::size_of::<ImportError>() <= 24);
 
 impl ImportError {
     pub fn kind(&self) -> &ImportErrorKind {
-        &self.0
+        &self.kind
+    }
+
+    /// Returns the location of the failure, when known.
+    pub fn location(&self) -> Option<&SourceLocation> {
+        match self.kind() {
+            ImportErrorKind::InvalidData {
+                location: Some(location),
+                ..
+            } => Some(location),
+            _ => self.attached_location.as_deref(),
+        }
+    }
+
+    /// Attaches a location to a failure that does not already have one.
+    pub fn with_location(mut self, location: SourceLocation) -> Self {
+        if self.location().is_none() {
+            self.attached_location = Some(Arc::new(location));
+        }
+        self
     }
 
     /// Returns the I/O error from opening, reading, or resolving an asset.
@@ -126,9 +147,28 @@ impl ImportError {
     }
 }
 
+impl fmt::Display for ImportError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.kind(), formatter)?;
+        fmt::Display::fmt(
+            &LocationSuffix(self.attached_location.as_deref()),
+            formatter,
+        )
+    }
+}
+
+impl Error for ImportError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.kind().source()
+    }
+}
+
 impl From<ImportErrorKind> for ImportError {
     fn from(error: ImportErrorKind) -> Self {
-        Self(Arc::new(error))
+        Self {
+            kind: Arc::new(error),
+            attached_location: None,
+        }
     }
 }
 
@@ -238,17 +278,19 @@ mod tests {
             column: Some(4),
             byte_span: Some(26..33),
         };
+        let error = ImportError::invalid_at("invalid vertex", location.clone())
+            .with_location(SourceLocation::default());
+        assert_eq!(error.location(), Some(&location));
         assert_eq!(
-            ImportError::invalid_at("invalid vertex", location).to_string(),
+            error.to_string(),
             "invalid vertex at models/mesh.obj:7:4 (bytes 26..33)"
         );
     }
 
     #[test]
     fn invalid_data_display_without_a_location_keeps_the_original_message() {
-        assert_eq!(
-            ImportError::invalid_data("invalid vertex").to_string(),
-            "invalid vertex"
-        );
+        let error = ImportError::invalid_data("invalid vertex");
+        assert!(error.location().is_none());
+        assert_eq!(error.to_string(), "invalid vertex");
     }
 }

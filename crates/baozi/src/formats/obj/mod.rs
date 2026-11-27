@@ -48,10 +48,10 @@ impl FormatImporter for ObjImporter {
             path: Some(origin.clone()),
             ..SourceLocation::default()
         };
-        let (text, transcoded) = decode_text(&bytes, ctx.mode())
+        let (text, recovered) = decode_text(&bytes, ctx.mode())
             .map_err(|error| ImportError::invalid_at(error.to_string(), source()))?;
         ctx.check_cancelled()?;
-        if transcoded {
+        if recovered {
             ctx.warn(
                 Diagnostic::warning("obj.invalid_utf8_replaced", "decoded non-UTF-8 OBJ text")
                     .at(source()),
@@ -63,7 +63,7 @@ impl FormatImporter for ObjImporter {
             .unwrap_or_default()
             .source_space;
         space.uv_origin.get_or_insert(UvOrigin::BottomLeft);
-        geometry::read(&text, &origin, space, ctx)
+        geometry::read(&text, !recovered, &origin, space, ctx)
     }
 }
 
