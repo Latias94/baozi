@@ -16,3 +16,11 @@ Lenient mode reports unsupported elements such as `camera`, `edge` and `material
 UTF-8 BOM or bare CR line endings, trailing data, and skipped two-vertex faces. It also accepts
 blank lines between ASCII records and normalizes signed colors or clamps out-of-range float
 colors. Strict mode rejects these deviations. Geometry and list bounds apply in both modes.
+
+## Export
+
+PLY defaults to binary little-endian. Set `PlyEncoding::Ascii` for text. The writer preserves
+double coordinates, polygon faces, supported vertex and face colors, normal and UV channels,
+and custom scalar properties. World-space positions are promoted to `double` when baking a
+placement would round them in F32. STL and GLB can require a precision loss for the same scene.
+[Exporter options](../../crates/baozi-export/README.md)

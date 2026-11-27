@@ -9,8 +9,8 @@ The importer selects the document's default scene or one chosen with
 `GltfOptions { scene_selection: GltfSceneSelection::Index(index), ..Default::default() }`.
 With multiple scenes and no declared default, Lenient mode selects scene zero and emits a
 diagnostic. Resource reads follow retained nodes, meshes and animation, and only
-material-referenced images are loaded. Cyclic or shared-child hierarchies and out-of-closure
-skin joints fail validation.
+selected material textures and embedded VRM thumbnails are loaded. Cyclic or shared-child
+hierarchies and out-of-closure skin joints fail validation.
 
 All seven primitive modes remain available in the scene. The importer retains TRS or matrices,
 skins with inverse binds and joint palette influences, morphs, STEP/LINEAR/CUBICSPLINE animation,
@@ -51,10 +51,24 @@ Enable `baozi/format-vrm` (included in `all-formats`) or standalone `baozi-forma
 for VRM 1.0 GLB avatars. MToon materials are represented as toon factors and texture
 bindings. `VrmMetadata::from_scene` exposes the avatar profile, SpringBone payload,
 and authored node constraints. The metadata stores source coordinates and indices.
-Use `node_id` and `material_id` to resolve references in the imported scene. These IDs
-refer to the arenas as imported. Required extensions report an error when the selected
+Use `node_id`, `material_id` and `image_id` to resolve references in the imported scene. Built-in
+optimization passes update these mappings when they compact the arenas. Embedded thumbnails
+can be retained without opening a new external dependency. Required extensions report an error when the selected
 scene omits their node or material references. Runtime constraint and SpringBone evaluation
 belong to the consumer.
+
+## Export
+
+The `export` feature supports GLB and `.gltf`. GLB writes aligned JSON and binary chunks, and
+`.gltf` can embed the binary payload or use a sibling `.bin`. The exporter converts scene space
+to glTF conventions, triangulates polygons, and promotes corner and face streams to vertex
+attributes where needed. Geometry is written as uncompressed accessors.
+
+Supported scene data includes skins with normalized joint sets, dense and sparse morphs, core
+animation interpolation modes, cameras, punctual lights, PBR materials, variants, GPU instances,
+encoded PNG/JPEG images, extras, and supported VRM extensions. Strict reports unsupported
+representation as an error, including F64 position narrowing and animation features without a
+glTF 2.0 mapping. [Exporter options](../../crates/baozi-export/README.md)
 
 ## Validation
 

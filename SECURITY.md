@@ -28,3 +28,6 @@ Include:
   as the origin. It resolves references through the configured `AssetIo`. Lenient mode does not
   bypass explicit denial. See the [parser and Asset IO boundaries](docs/security/parser-threat-model.md#parser-and-asset-io-boundaries).
 - Exercise supported format paths with fuzz targets and malformed regression fixtures.
+- Export validates the owned scene before encoding it. Native file export stages output in
+  the selected directory and validates generated sibling filenames. Applications control
+  destination permissions and can supply their own `ExportSink` for storage policy.

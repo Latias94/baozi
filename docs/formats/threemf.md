@@ -26,3 +26,10 @@ This is a scene importer, not a manufacturing validator. It does not check water
 execute printer instructions, interpret Production UUIDs, or resolve layered and composite
 material properties. Unsupported required extensions are rejected instead of silently dropping
 geometry or materials.
+
+## Conversion to GLB
+
+The glTF exporter retains build placement and shared geometry and converts 3MF lengths to meters.
+It triangulates supported geometry and translates the supported appearance to glTF materials.
+Use Lenient export for F64 positions that GLB must store as F32. The resulting GLB can be read
+with `ImportMode::Strict`. [Exporter options](../../crates/baozi-export/README.md)

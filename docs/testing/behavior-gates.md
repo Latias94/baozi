@@ -7,8 +7,10 @@
 | Geometry pipeline | Polygons and strips, normal groups, tangent handedness, skin and morph remaps, space conversion, cache and split behavior |
 | Format adapters | Structural rejection, supported geometry and materials, strict and lenient modes, feature combinations |
 | Direct glTF differential | Exact normalized U8/U16 values, sparse/interleaved layouts, selected scenes, real fixtures |
-| Downstream use | Eight Khronos asset loads, deformation evaluation, native indexed wgpu draws and visible pixel readback |
-| Fuzzing | The six targets and checked-in seed regressions |
+| Export | Native writer round trips, Strict GLB re-import, optional Khronos Validator checks |
+| Downstream use | Pinned Khronos and Assimp corpus, deformation evaluation, indexed wgpu draw and pixel comparisons across GLB round trips |
+| CLI | JSON inspection with diagnostic locations, validation modes, conversion presets and output failures |
+| Fuzzing | Seven targets, including 3MF and a glTF edit lifecycle with checked-in seed regressions |
 
 Run the full workspace gate from the repository root. The independent fuzz workspace has its own
 lockfile and verification commands. The Assimp comparator uses a separate generated geometry corpus.

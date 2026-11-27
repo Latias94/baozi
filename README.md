@@ -1,7 +1,7 @@
 # Baozi
 
 Baozi loads 3D models into an owned Rust `Scene`. Load files or bytes with the built-in formats,
-register your own format, and compose geometry passes before transferring the buffers to an application.
+compose geometry passes, and export the scene to a file or an application-provided sink.
 
 ```toml
 [dependencies]
@@ -30,6 +30,7 @@ loads self-contained assets. Implement `baozi::import::AssetIo` for application 
 | Format | Cargo feature | Data retained |
 | --- | --- | --- |
 | glTF 2.0 / GLB | `format-gltf` | Meshes, material extensions, textures, animation, skins, morphs, cameras, lights |
+| VRM 1.0 | `format-vrm` | Humanoid and expression bindings, SpringBone, node constraints, and MToon |
 | 3MF | `format-3mf` | Build assemblies, shared meshes, units, base materials, corner colors and textured UVs |
 | Wavefront OBJ / MTL | `format-obj` | Polygons, corner attributes, smoothing groups, materials, sidecar textures |
 | PLY | `format-ply` | ASCII and binary geometry, F64 positions, colors, corner UVs, custom scalar properties |
@@ -47,6 +48,28 @@ Use `Importer::default().with_mode(baozi::ImportMode::Strict)` to reject format 
 apply import limits and validate the assembled scene. `FsAssetIo` resolves sidecars under the model's
 directory by default. Its root checks assume a stable directory tree.
 [Asset IO and parser boundaries](docs/security/parser-threat-model.md)
+
+## Export and convert
+
+Enable the `export` Cargo feature to use `baozi::export::Exporter`. It validates the scene and
+writes GLB, glTF, STL, OBJ/MTL, or PLY. Strict export rejects representation losses. Lenient
+export returns diagnostics for losses such as narrowing F64 positions to F32 in GLB and STL.
+[Exporter options](crates/baozi-export/README.md) · [Format support](docs/formats/support-matrix.md#export)
+
+```rust
+let scene = baozi::load_file("model.gltf")?.scene;
+let (glb, report) = baozi::export::Exporter::default().export_to_bytes("model.glb", &scene)?;
+```
+
+Run the `baozi` CLI from a source checkout to inspect, validate, or convert an asset.
+
+```sh
+cargo run --locked -p baozi-cli -- inspect model.gltf --json
+cargo run --locked -p baozi-cli -- validate model.gltf --strict
+cargo run --locked -p baozi-cli -- convert model.obj model.glb --preset quality
+```
+
+[CLI usage](crates/baozi-cli/README.md)
 
 ## Scene data and extensions
 

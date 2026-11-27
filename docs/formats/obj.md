@@ -16,3 +16,11 @@ texture bindings. Image data is available as encoded bytes or an external refere
 Lenient mode reports absent optional libraries and textures, text recoding and incomplete corner
 channels. Strict mode rejects those deviations. Explicit external reference denial, paths outside
 the configured root, invalid indices, non-finite positions and structural limit violations are errors.
+
+## Export
+
+The OBJ writer flattens mesh placements while preserving polygon sizes, shared position indices,
+independent UV and normal indices, smoothing groups, and object names. File and sink output can
+include a sibling MTL library and compatible encoded texture images. Writer and byte output
+report lost material bindings when the scene needs sidecars. The default written UV origin is
+bottom-left. [Exporter options](../../crates/baozi-export/README.md)

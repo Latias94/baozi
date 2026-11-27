@@ -31,11 +31,14 @@ foundations:
 
 ## v2 Foundation
 
-The workspace contains five library crates and shared Cargo verification for the consumer tools.
-The default importer covers four formats, with rooted native filesystem loading and configurable
-post-processing. The Khronos fixture suite includes Metal readback for all eight pinned assets.
-Scene discovery can list glTF scenes without decoding geometry. The optional `archive` feature
-provides the bounded ZIP namespace used to build container formats.
+The workspace contains seven library crates and a source-installable `baozi` CLI. The default
+importer covers glTF/GLB, VRM 1.0, 3MF, OBJ/MTL, PLY, and STL. The optional `export` feature
+writes GLB/glTF, STL, OBJ/MTL, and PLY. Scene discovery lists glTF scenes without decoding geometry,
+and `archive` exposes the bounded ZIP namespace used by the 3MF importer.
+
+The consumer tests check pinned Khronos and Assimp assets, Strict GLB round trips, and indexed
+GPU readback of the original and exported scenes. Optional reference roots extend the corpus to
+official VRM samples and larger glTF extension assets.
 [Architecture plan](plans/2026-11-26-fearless-architecture-reset-plan.md) · [Ecosystem plan](plans/2026-11-27-wave1-wave2-hardening-and-ecosystem-plan.md) · [Verification](testing/behavior-gates.md)
 
 ## Post-Reset Format & Ecosystem Priorities
@@ -43,10 +46,10 @@ provides the bounded ZIP namespace used to build container formats.
 | Priority | Deliverable | Role |
 | --- | --- | --- |
 | **P0** | glTF 2.0 / GLB, OBJ/MTL, PLY, STL | Core verified built-in baseline delivered through M0–M7 |
-| **P1** | VRM 1.0 | Extension layer over `baozi-format-gltf` + `Toon` material |
-| **P1** | 3MF & Collada | Bounded `ZipAssetIo` for 3MF packages and streaming XML parsers |
+| **P1** | VRM 1.0 and 3MF | Avatar metadata, MToon, and 3MF package and production assemblies are implemented |
+| **P1** | Collada | Streaming XML import through `FormatImporter` |
 | **P1** | Binary FBX 7.x | Optional format crate (`baozi-format-fbx`) behind `FormatImporter` |
-| **P1** | glTF Draco & Meshopt | Feature-gated compression decoders on `baozi-format-gltf` |
+| **P1** | glTF compression | Pure Rust `EXT_meshopt_compression` decoder and configurable Draco decoder hook are implemented |
 | **P2** | `baozi-eval` | Optional companion crate for detached animation/skinning/morph evaluation outputting GPU-ready joint matrices & morph weights |
-| **P2** | GLB Exporter | Initial `baozi-export` trait + GLB sink |
+| **P2** | Exporter and CLI | GLB/glTF and native mesh writers plus inspect, validate, and convert commands are implemented |
 | **P2** | BVH / PMX / USD | Demand-driven motion-capture, avatar, and composed-stage profiles |

@@ -23,3 +23,16 @@ Register a plugin with `Importer::register` or `FormatRegistry::register`. Test 
 asset, malformed and truncated input, an exact limit boundary, and any mode-dependent recovery.
 Add real or differential fixtures when they check behavior beyond a handcrafted example.
 [Custom plugin example](../../crates/baozi/examples/custom_format.rs) · [Fuzzing](fuzzing.md)
+
+## Adding an exporter
+
+Implement `baozi::export::FormatExporter` with a unique format ID and extension set. Add it to
+an `ExportRegistry` and construct `Exporter::new(registry)`. The host validates the scene and
+selects a format by the output extension. Retrieve typed options through `ExportContext::option`
+and call `warn_loss` when the output cannot represent an authored scene feature.
+
+Write the primary data through `Write`. Use `ExportContext::write_sidecar` with a portable
+sibling filename when the destination has a sidecar sink. Test native or Strict import of the
+result where a decoder is available. Add assertions for the format invariants the importer
+does not verify, such as exact glTF accessor bounds and container padding.
+[Exporter tests](../../crates/baozi-export/tests/roundtrip.rs)

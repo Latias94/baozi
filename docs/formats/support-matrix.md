@@ -12,3 +12,20 @@ require specification-conforming input and complete resources.
 | OBJ / MTL | `format-obj` | Polygon, line and point geometry, Wavefront materials, sidecar textures | [OBJ](obj.md) |
 | PLY | `format-ply` | ASCII and little/big-endian binary, F64 and custom attributes | [PLY](ply.md) |
 | STL | `format-stl` | ASCII and binary triangle meshes | [STL](stl.md) |
+
+## Export
+
+Enable `baozi/export` or use `baozi-export` directly. Export mode is configured independently of
+import mode. All writers validate the scene before encoding it. Strict rejects representation
+losses, and Lenient returns diagnostics for the changes it applies.
+
+| Output | Encoding and scene data |
+| --- | --- |
+| GLB / glTF | GLB 2.0, JSON with an embedded buffer, or JSON with a sibling `.bin`. Preserves supported scene hierarchy, deformation and appearance. Writes uncompressed geometry. |
+| OBJ / MTL | Polygon, line and point geometry, corner streams and smoothing groups. A file or sink can receive MTL and image sidecars. |
+| PLY | Binary little-endian or ASCII 1.0 with double coordinates, polygons, colors and custom scalar properties. |
+| STL | Binary or ASCII F32 triangles and facet normals. Lenient triangulates polygon fans and reports geometry or attribute loss. |
+
+3MF and VRM 1.0 scenes can be converted to GLB. GLB retains supported VRM payloads and MToon
+extensions. Native 3MF package output is outside the exporter's format set.
+[Exporter options](../../crates/baozi-export/README.md)
