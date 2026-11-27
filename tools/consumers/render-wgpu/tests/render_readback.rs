@@ -129,6 +129,53 @@ fn transparent_indexed_layers_are_composited_back_to_front() {
     assert_eq!(frame.draw_ids[(16 * frame.width + 16) as usize], 1);
 }
 
+#[test]
+fn optimized_mirrored_placement_keeps_single_sided_coverage() {
+    let mut scene = quad();
+    let mut settings = camera(&mut scene);
+    let source = NodeId(2);
+    scene.nodes[0].mesh_instances = vec![MeshInstanceId(1)];
+    scene.meshes.push(LogicalMesh::default());
+    scene.mesh_instances.push(MeshInstance {
+        node: NodeId(0),
+        mesh: MeshId(1),
+        skin: None,
+        morph_weights: None,
+        instance_transforms: None,
+        metadata: Default::default(),
+    });
+    scene.nodes[0].children = vec![source];
+    scene.nodes.push(Node {
+        parent: Some(NodeId(0)),
+        transform: baozi::scene::AuthoredTransform::Trs {
+            translation: baozi::Vec3::ZERO,
+            rotation: baozi::Quat::IDENTITY,
+            scale: baozi::Vec3::new(-1.0, 1.0, 1.0),
+        },
+        mesh_instances: vec![MeshInstanceId(0)],
+        ..Default::default()
+    });
+    scene.mesh_instances[0].node = source;
+    let renderer = common::renderer();
+    let authored = renderer.render(&scene, None, 0.0, settings).unwrap();
+    assert_ne!(authored.draw_ids[(16 * authored.width + 16) as usize], 0);
+
+    baozi::Pipeline::new()
+        .with(baozi::postprocess::OptimizeGraph::default())
+        .run(&mut scene)
+        .unwrap();
+    settings.camera = CameraInput::Node(scene.roots[1]);
+    let optimized = renderer.render(&scene, None, 0.0, settings).unwrap();
+    assert_eq!(scene.nodes.len(), 2);
+    assert_eq!(scene.mesh_instances[0].node, NodeId(0));
+    assert!(scene.mesh_instances[0].instance_transforms.is_some());
+    assert!(
+        authored.draw_ids == optimized.draw_ids,
+        "optimized mirror changed coverage"
+    );
+    center(&optimized, authored.pixel(16, 16).unwrap(), 0.0001);
+}
+
 fn quad() -> Scene {
     let mut material = Material {
         shading_model: ShadingModel::Unlit,

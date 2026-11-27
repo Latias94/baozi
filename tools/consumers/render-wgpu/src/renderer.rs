@@ -11,7 +11,7 @@ use wgpu::util::DeviceExt;
 
 use crate::images::{Images, extent};
 use crate::material::{NORMAL, SLOTS, Surface, UvChannel, color_channel, vertex_color};
-use crate::spatial::{CameraFrame, CameraInput, FrameUniform, world};
+use crate::spatial::{CameraFrame, CameraInput, FrameUniform};
 use crate::{Error, Result};
 
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -334,10 +334,8 @@ impl Renderer {
                 })
                 .collect();
             let bind_group = self.surface_group(scene, &mut images, &surface)?;
-            let reflected_node = (instance.skin.is_none() || primitive.influences.is_none())
-                && world(evaluated, instance.node.index())?.determinant() < 0.0;
             let clockwise = (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise))
-                ^ reflected_node
+                ^ draw.reflected_placement
                 ^ camera.reflected;
             let pipeline = usize::from(surface.blend)
                 | (usize::from(surface.double_sided) << 1)

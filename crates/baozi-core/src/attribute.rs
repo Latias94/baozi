@@ -23,8 +23,10 @@ pub enum TangentBasis {
     Unknown,
     /// The bitangent is `w * cross(normal, xyz)`.
     SignInW,
-    /// MikkTSpace tangents with the handedness sign in `w`.
+    /// MikkTSpace tangents with the handedness sign in `w` and unspecified UV provenance.
     MikkTSpace,
+    /// MikkTSpace tangents for an explicitly selected UV set with the handedness sign in `w`.
+    MikkTSpaceUv(u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]

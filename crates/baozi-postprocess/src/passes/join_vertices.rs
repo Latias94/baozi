@@ -10,6 +10,7 @@ use baozi_core::{
 };
 
 use super::{
+    float_scale::{canonical_f32_bits as key_f32, canonical_f64_bits as key_f64},
     topology::{checked_vertex, checkpoint, lower_strips_with_context, validate_topology},
     vertex_map::{Rows, VertexMap, VertexSource, face_sizes, filled, index32, is_strip, reserved},
 };
@@ -224,14 +225,6 @@ impl Hash for Scalars<'_> {
             Self::U32(values) => values.hash(hasher),
         }
     }
-}
-
-fn key_f32(value: f32) -> u32 {
-    if value == 0.0 { 0 } else { value.to_bits() }
-}
-
-fn key_f64(value: f64) -> u64 {
-    if value == 0.0 { 0 } else { value.to_bits() }
 }
 
 impl<'a> Scalars<'a> {

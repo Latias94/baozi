@@ -38,7 +38,7 @@ fn mikk_tangents_inherit_signed_frames_across_degenerate_uv_edges() {
 
     let tangents = scene.meshes[0].primitives[0].tangents.as_ref().unwrap();
     assert_eq!(tangents.domain, AttributeDomain::Corner);
-    assert_eq!(tangents.basis, TangentBasis::MikkTSpace);
+    assert_eq!(tangents.basis, TangentBasis::MikkTSpaceUv(0));
     assert_eq!(tangents.values[..5], [[-1.0, 0.0, 0.0, -1.0]; 5]);
     let [x, y, z, sign] = tangents.values[5];
     assert!((x * x + y * y + z * z - 1.0).abs() < 1e-5);
@@ -102,7 +102,7 @@ fn generating_tangents_discards_bitangents_only_when_a_new_frame_is_written() {
         Some(TangentAttribute {
             domain: AttributeDomain::Corner,
             values: vec![[1.0, 0.0, 0.0, 1.0]; 3],
-            basis: TangentBasis::MikkTSpace,
+            basis: TangentBasis::MikkTSpaceUv(0),
         })
     );
     assert!(result.bitangents.is_none());

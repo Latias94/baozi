@@ -333,6 +333,30 @@ fn populated_scene_round_trips_with_all_image_representations_and_nested_metadat
     assert_eq!(Validated::try_from(decoded).unwrap(), validated);
 }
 
+#[cfg(feature = "serde")]
+#[test]
+fn tangent_basis_keeps_legacy_and_explicit_uv_encodings() {
+    use baozi_core::TangentBasis;
+
+    for (encoded, basis) in [
+        (serde_json::json!("MikkTSpace"), TangentBasis::MikkTSpace),
+        (
+            serde_json::json!({"MikkTSpaceUv": 0}),
+            TangentBasis::MikkTSpaceUv(0),
+        ),
+        (
+            serde_json::json!({"MikkTSpaceUv": 3}),
+            TangentBasis::MikkTSpaceUv(3),
+        ),
+    ] {
+        assert_eq!(
+            serde_json::from_value::<TangentBasis>(encoded.clone()).unwrap(),
+            basis
+        );
+        assert_eq!(serde_json::to_value(basis).unwrap(), encoded);
+    }
+}
+
 #[test]
 fn instance_placements_compose_with_the_node_world_transform() {
     let mut scene = Scene {

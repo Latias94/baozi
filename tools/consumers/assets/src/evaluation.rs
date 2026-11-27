@@ -10,6 +10,8 @@ use crate::Result;
 pub struct EvaluatedDraw {
     pub instance: MeshInstanceId,
     pub primitive: usize,
+    /// Whether the complete placement reflects a draw with no skin deformation.
+    pub reflected_placement: bool,
     pub positions: Vec<[f32; 3]>,
     pub normals: Option<Vec<[f32; 3]>>,
     /// World-space tangent directions and signs. Zero rows have no usable tangent frame.
@@ -99,6 +101,7 @@ pub fn evaluate(scene: &Scene, clip: Option<usize>, time: f64) -> Result<Evaluat
         let id = MeshInstanceId(u32::try_from(i)?);
         for local in locals {
             let instance_world = node_world * local.to_matrix();
+            let reflected = linear_orientation(instance_world) < 0.0;
             let skin_placement = inverse_skin_node.map(|inverse| instance_world * inverse);
             for (index, primitive) in mesh.primitives.iter().enumerate() {
                 let (positions, normals, tangents) = deform(
@@ -112,6 +115,8 @@ pub fn evaluate(scene: &Scene, clip: Option<usize>, time: f64) -> Result<Evaluat
                 draws.push(EvaluatedDraw {
                     instance: id,
                     primitive: index,
+                    reflected_placement: reflected
+                        && (palette.is_none() || primitive.influences.is_none()),
                     positions,
                     normals,
                     tangents,

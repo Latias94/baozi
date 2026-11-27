@@ -246,7 +246,7 @@ fn quality_preset_prepares_skinned_gltf_and_limits_joint_weights() {
     let primitive = &scene.meshes[0].primitives[0];
     assert_eq!(
         primitive.tangents.as_ref().unwrap().basis,
-        TangentBasis::MikkTSpace
+        TangentBasis::MikkTSpaceUv(0)
     );
     assert_eq!(
         primitive.influences.as_ref().unwrap().row(0),
@@ -263,6 +263,35 @@ fn quality_preset_prepares_skinned_gltf_and_limits_joint_weights() {
     assert!(
         matches!(&image.data, ImageData::Encoded { bytes, .. } if bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
     );
+}
+
+#[test]
+fn max_preset_bakes_uvs_and_preserves_split_skinned_draws() {
+    let seed = include_bytes!("../corpus/edit_lifecycle/max_optimization.bin");
+    let run = run(seed).expect("skinned glTF seed must reach the max quality preset");
+    edited(&run.preparation);
+    let scene = &run.scene;
+    assert_eq!(scene.mesh_instances.len(), 1);
+    let instance = &scene.mesh_instances[0];
+    assert_eq!(scene[instance.skin.unwrap()].joints.len(), 1);
+    let primitives = &scene[instance.mesh].primitives;
+    assert_eq!(primitives.len(), 2);
+    for primitive in primitives {
+        assert_eq!(primitive.face_count(), 1);
+        assert!(primitive.bounds.is_some());
+        let binding = &scene[primitive.material.unwrap()].bindings[0];
+        assert_eq!(binding.transform, Default::default());
+        let baozi::scene::TexcoordValues::Vec2(uvs) =
+            &primitive.texcoords[binding.uv_set as usize].values
+        else {
+            panic!("expected baked 2D UVs");
+        };
+        assert!(
+            uvs.iter()
+                .all(|uv| (0.25..=0.75).contains(&uv[0]) && (0.5..=1.0).contains(&uv[1]))
+        );
+    }
+    assert_eq!(scene.animations[0].channels.len(), 2);
 }
 
 #[test]

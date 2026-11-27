@@ -26,8 +26,9 @@ const SPRING_EXTENSION: &str = "VRMC_springBone";
 /// `Scene::metadata["vrm"]` stores the source VRMC_vrm and VRMC_springBone payloads
 /// under `avatar` and `springBone`. Numeric references in those fields
 /// are source indices, not indices into the imported scene's arenas. Use
-/// [`Self::node_id`] and [`Self::material_id`] to resolve them. These resolutions
-/// describe the scene as imported, before any later edits that remap arena IDs.
+/// [`Self::node_id`] and [`Self::material_id`] to resolve them. Built-in post-processing
+/// passes maintain these maps when they compact the corresponding arenas. Custom scene
+/// editors that change arena IDs must update the maps to keep the resolutions current.
 /// Unknown properties, extras, and nested extensions remain in the metadata map.
 /// The importer-owned `projection` entry holds source-to-scene ID maps for the
 /// referenced nodes and materials that survived selection.
@@ -57,8 +58,8 @@ pub struct VrmAvatar {
 
 impl VrmMetadata {
     /// Reads VRM settings from the scene. Returns `None` if VRM metadata is
-    /// absent or if the `vrm` entry cannot be decoded. Read this once per avatar
-    /// and reuse the result for bone and material queries.
+    /// absent or if the `vrm` entry cannot be decoded. Reuse the result for bone and
+    /// material queries until the scene's arena IDs change, then read it again.
     ///
     /// ```
     /// # use baozi_core::Scene;

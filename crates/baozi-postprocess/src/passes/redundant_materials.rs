@@ -1,0 +1,403 @@
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+    mem::discriminant,
+};
+
+use baozi_core::*;
+
+use super::{
+    float_scale::{canonical_f32_bits as f32_bits, canonical_f64_bits as f64_bits},
+    scene_references::{has_pointer_animation, remap_vrm_projection, vrm_referenced},
+    topology::checkpoint,
+    vertex_map::{filled, reserved},
+};
+use crate::{PassContext, PostProcessError, PostProcessPass};
+
+/// Deduplicates structurally identical materials and optionally compacts unused appearance resources.
+/// Names, metadata, binding order, and independent VRM expression targets are preserved.
+#[derive(Debug, Clone, Copy)]
+pub struct RemoveRedundantMaterials {
+    pub prune_unused: bool,
+}
+
+impl Default for RemoveRedundantMaterials {
+    fn default() -> Self {
+        Self { prune_unused: true }
+    }
+}
+
+impl PostProcessPass for RemoveRedundantMaterials {
+    fn name(&self) -> &'static str {
+        "remove_redundant_materials"
+    }
+
+    fn run(
+        &self,
+        scene: &mut Scene,
+        context: &mut PassContext<'_>,
+    ) -> Result<(), PostProcessError> {
+        context.check_cancelled()?;
+        if has_pointer_animation(scene) {
+            context.warn(
+                self.name(),
+                "preserved appearance IDs targeted by opaque animation pointers",
+            );
+            return Ok(());
+        }
+        let mut live = filled(scene.materials.len(), !self.prune_unused)?;
+        let mut protected = filled(scene.materials.len(), false)?;
+        vrm_referenced(&scene.metadata, "materials", &mut protected);
+        for (used, &protected) in live.iter_mut().zip(&protected) {
+            *used |= protected;
+        }
+        for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
+            context.check_cancelled()?;
+            for id in primitive
+                .material
+                .iter()
+                .chain(primitive.material_variants.iter().map(|(_, id)| id))
+            {
+                mark(&mut live, id.index(), "material")?;
+            }
+        }
+
+        let mut materials = filled(live.len(), None)?;
+        let mut keys = HashMap::new();
+        keys.try_reserve(live.iter().filter(|&&used| used).count())?;
+        let mut retained = 0;
+        for (index, (material, used)) in scene.materials.iter().zip(&mut live).enumerate() {
+            checkpoint(Some(context), index)?;
+            if !*used {
+                continue;
+            }
+            let next = appearance_id(retained)?;
+            let id = if protected[index] {
+                next
+            } else {
+                *keys.entry(MaterialKey(material)).or_insert(next)
+            };
+            *used = next == id;
+            retained += usize::from(*used);
+            materials[index] = Some(id);
+        }
+
+        let resources = self
+            .prune_unused
+            .then(|| ResourceEdits::new(scene, &live, context))
+            .transpose()?;
+        context.check_cancelled()?;
+        for primitive in scene
+            .meshes
+            .iter_mut()
+            .flat_map(|mesh| &mut mesh.primitives)
+        {
+            for id in primitive
+                .material
+                .iter_mut()
+                .chain(primitive.material_variants.iter_mut().map(|(_, id)| id))
+            {
+                *id = MaterialId(materials[id.index()].expect("referenced material is retained"));
+            }
+        }
+        retain(&mut scene.materials, live);
+        remap_vrm_projection(&mut scene.metadata, "materials", &materials);
+        if let Some(resources) = resources {
+            resources.apply(scene);
+        }
+        Ok(())
+    }
+}
+
+struct ResourceEdits {
+    textures: Vec<Option<u32>>,
+    samplers: Vec<Option<u32>>,
+    images: Vec<Option<u32>>,
+}
+
+impl ResourceEdits {
+    fn new(
+        scene: &Scene,
+        materials: &[bool],
+        context: &PassContext<'_>,
+    ) -> Result<Self, PostProcessError> {
+        let mut textures = filled(scene.textures.len(), false)?;
+        let mut samplers = filled(scene.samplers.len(), false)?;
+        let mut images = filled(scene.images.len(), false)?;
+        for (material, &keep) in scene.materials.iter().zip(materials) {
+            context.check_cancelled()?;
+            if keep {
+                for binding in &material.bindings {
+                    mark(&mut textures, binding.texture.index(), "texture")?;
+                }
+            }
+        }
+        for (texture, &keep) in scene.textures.iter().zip(&textures) {
+            context.check_cancelled()?;
+            if keep {
+                mark(&mut images, texture.image.index(), "image")?;
+                if let Some(sampler) = texture.sampler {
+                    mark(&mut samplers, sampler.index(), "sampler")?;
+                }
+            }
+        }
+        Ok(Self {
+            textures: compact_ids(textures)?,
+            samplers: compact_ids(samplers)?,
+            images: compact_ids(images)?,
+        })
+    }
+
+    fn apply(self, scene: &mut Scene) {
+        for binding in scene
+            .materials
+            .iter_mut()
+            .flat_map(|material| &mut material.bindings)
+        {
+            binding.texture =
+                TextureId(self.textures[binding.texture.index()].expect("used texture"));
+        }
+        retain(
+            &mut scene.textures,
+            self.textures.into_iter().map(|id| id.is_some()),
+        );
+        for texture in &mut scene.textures {
+            texture.image = ImageId(self.images[texture.image.index()].expect("used image"));
+            texture.sampler = texture
+                .sampler
+                .map(|id| SamplerId(self.samplers[id.index()].expect("used sampler")));
+        }
+        retain(
+            &mut scene.samplers,
+            self.samplers.into_iter().map(|id| id.is_some()),
+        );
+        retain(
+            &mut scene.images,
+            self.images.into_iter().map(|id| id.is_some()),
+        );
+    }
+}
+
+fn mark(used: &mut [bool], index: usize, arena: &str) -> Result<(), PostProcessError> {
+    *used
+        .get_mut(index)
+        .ok_or_else(|| PostProcessError::invalid(format!("invalid {arena} ID {index}")))? = true;
+    Ok(())
+}
+
+fn appearance_id(index: usize) -> Result<u32, PostProcessError> {
+    u32::try_from(index).map_err(|_| PostProcessError::invalid("appearance arena exceeds u32 IDs"))
+}
+
+fn compact_ids(keep: Vec<bool>) -> Result<Vec<Option<u32>>, PostProcessError> {
+    let mut output = reserved(keep.len())?;
+    let mut next = 0;
+    for keep in keep {
+        output.push(keep.then(|| appearance_id(next)).transpose()?);
+        next += usize::from(keep);
+    }
+    Ok(output)
+}
+
+fn retain<T>(values: &mut Vec<T>, keep: impl IntoIterator<Item = bool>) {
+    let mut keep = keep.into_iter();
+    values.retain(|_| keep.next().expect("one entry per arena ID"));
+}
+
+struct MaterialKey<'a>(&'a Material);
+
+impl PartialEq for MaterialKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        // Native float equality already compares finite values exactly and unifies signed zero.
+        // Treat separately authored NaN metadata as distinct, while keeping a key reflexive.
+        std::ptr::eq(self.0, other.0) || self.0 == other.0
+    }
+}
+
+impl Eq for MaterialKey<'_> {}
+
+impl Hash for MaterialKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let Material {
+            name,
+            shading_model,
+            alpha_mode,
+            double_sided,
+            pbr_metallic_roughness,
+            pbr_specular_glossiness,
+            legacy,
+            emissive,
+            emissive_strength,
+            ior,
+            specular,
+            clearcoat,
+            transmission,
+            volume,
+            sheen,
+            anisotropy,
+            iridescence,
+            toon,
+            bindings,
+            metadata,
+        } = self.0;
+        name.hash(state);
+        shading_model.hash(state);
+        discriminant(alpha_mode).hash(state);
+        match *alpha_mode {
+            AlphaMode::Opaque => (),
+            AlphaMode::Mask { cutoff } => f32_bits(cutoff).hash(state),
+            AlphaMode::Blend(mode) => mode.hash(state),
+        }
+        double_sided.hash(state);
+        pbr_metallic_roughness
+            .map(|f| {
+                (
+                    f.base_color.map(f32_bits),
+                    f32_bits(f.metallic),
+                    f32_bits(f.roughness),
+                )
+            })
+            .hash(state);
+        pbr_specular_glossiness
+            .map(|f| {
+                (
+                    f.diffuse.map(f32_bits),
+                    f.specular.map(f32_bits),
+                    f32_bits(f.glossiness),
+                )
+            })
+            .hash(state);
+        legacy
+            .map(|f| {
+                (
+                    f.ambient.map(f32_bits),
+                    f.diffuse.map(f32_bits),
+                    f.specular.map(f32_bits),
+                    f.emissive.map(f32_bits),
+                    f32_bits(f.shininess),
+                    f32_bits(f.opacity),
+                    f.optical_density.map(f32_bits),
+                )
+            })
+            .hash(state);
+        emissive.map(f32_bits).hash(state);
+        f32_bits(*emissive_strength).hash(state);
+        ior.map(f32_bits).hash(state);
+        specular
+            .map(|f| (f32_bits(f.factor), f.color.map(f32_bits)))
+            .hash(state);
+        clearcoat
+            .map(|f| (f32_bits(f.factor), f32_bits(f.roughness)))
+            .hash(state);
+        transmission.map(|f| f32_bits(f.factor)).hash(state);
+        volume
+            .map(|f| {
+                (
+                    f32_bits(f.thickness),
+                    f.attenuation_distance.map(f32_bits),
+                    f.attenuation_color.map(f32_bits),
+                )
+            })
+            .hash(state);
+        sheen
+            .map(|f| (f.color.map(f32_bits), f32_bits(f.roughness)))
+            .hash(state);
+        anisotropy
+            .map(|f| (f32_bits(f.strength), f32_bits(f.rotation)))
+            .hash(state);
+        iridescence
+            .map(|f| {
+                (
+                    f32_bits(f.factor),
+                    f32_bits(f.ior),
+                    f32_bits(f.thickness_min),
+                    f32_bits(f.thickness_max),
+                )
+            })
+            .hash(state);
+        toon.map(|f| {
+            (
+                f.shade_color.map(f32_bits),
+                f32_bits(f.shading_shift),
+                f32_bits(f.shading_toony),
+                f.matcap_color.map(f32_bits),
+                f.rim_color.map(f32_bits),
+                f32_bits(f.rim_fresnel_power),
+                f32_bits(f.rim_lift),
+                f32_bits(f.outline_width),
+                f.outline_color.map(f32_bits),
+            )
+        })
+        .hash(state);
+        bindings.len().hash(state);
+        for binding in bindings {
+            let TextureBinding {
+                texture,
+                role,
+                blend_op,
+                transform,
+                uv_set,
+                swizzle,
+                color_interpretation,
+                strength,
+            } = binding;
+            let TextureTransform {
+                offset,
+                rotation,
+                scale,
+                pivot,
+            } = transform;
+            (
+                texture,
+                role,
+                blend_op,
+                uv_set,
+                swizzle,
+                color_interpretation,
+            )
+                .hash(state);
+            (
+                offset.to_array().map(f32_bits),
+                f32_bits(*rotation),
+                scale.to_array().map(f32_bits),
+                pivot.to_array().map(f32_bits),
+                f32_bits(*strength),
+            )
+                .hash(state);
+        }
+        hash_metadata_map(metadata, state);
+    }
+}
+
+fn hash_metadata_map(metadata: &MetadataMap, state: &mut impl Hasher) {
+    metadata.len().hash(state);
+    for (name, value) in metadata {
+        name.hash(state);
+        hash_metadata(value, state);
+    }
+}
+
+fn hash_metadata(value: &MetadataValue, state: &mut impl Hasher) {
+    use MetadataValue::*;
+    discriminant(value).hash(state);
+    match value {
+        Null => (),
+        Bool(v) => v.hash(state),
+        Int(v) => v.hash(state),
+        Uint(v) => v.hash(state),
+        Float(v) => f64_bits(*v).hash(state),
+        String(v) => v.hash(state),
+        Bytes(v) => v.hash(state),
+        Vec2(v) => v.map(f32_bits).hash(state),
+        Vec3(v) => v.map(f32_bits).hash(state),
+        Vec4(v) => v.map(f32_bits).hash(state),
+        Mat4(v) => v.map(|row| row.map(f32_bits)).hash(state),
+        Array(v) => {
+            v.len().hash(state);
+            for value in v {
+                hash_metadata(value, state);
+            }
+        }
+        Map(v) => hash_metadata_map(v, state),
+    }
+}

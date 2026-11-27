@@ -1,12 +1,20 @@
 use baozi_core::*;
 use baozi_postprocess::*;
 
+#[path = "postprocess/appearance_optimization.rs"]
+mod appearance_optimization;
 #[path = "postprocess/cleanup.rs"]
 mod cleanup;
 #[path = "postprocess/join_and_cache.rs"]
 mod join_and_cache;
+#[path = "postprocess/optimize_graph.rs"]
+mod optimize_graph;
+#[path = "postprocess/optimize_meshes.rs"]
+mod optimize_meshes;
 #[path = "postprocess/remap.rs"]
 mod remap;
+#[path = "postprocess/split_bones.rs"]
+mod split_bones;
 #[path = "postprocess/uv_and_tangents.rs"]
 mod uv_and_tangents;
 
@@ -218,7 +226,7 @@ fn mikk_tangents_preserve_mirrored_uvs_and_recover_degenerate_uvs() {
         .run(&mut scene)
         .unwrap();
     let tangent = scene.meshes[0].primitives[0].tangents.as_ref().unwrap();
-    assert_eq!(tangent.basis, TangentBasis::MikkTSpace);
+    assert_eq!(tangent.basis, TangentBasis::MikkTSpaceUv(0));
     assert_eq!(tangent.values[0][3], -tangent.values[3][3]);
     for &[x, y, z, sign] in &tangent.values {
         assert!((x * x + y * y + z * z - 1.0).abs() < 1e-5);
@@ -725,6 +733,10 @@ fn invalid_pipeline_options_are_rejected_before_any_edits() {
                 .for_unity()
                 .with_max_bone_weights(0),
             "bone weight limit",
+        ),
+        (
+            Pipeline::realtime_fast().for_unity().with_max_bones(0),
+            "bone palette limit",
         ),
         (
             Pipeline::realtime_fast()

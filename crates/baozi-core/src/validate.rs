@@ -313,10 +313,7 @@ impl Scene {
                 primitive.domain_len(tangents.domain),
                 tangents.values.len(),
             )?;
-            let signed = matches!(
-                tangents.basis,
-                TangentBasis::SignInW | TangentBasis::MikkTSpace
-            );
+            let signed = tangents.basis != TangentBasis::Unknown;
             for tangent in &tangents.values {
                 check_finite("tangents", tangent.iter().all(|value| value.is_finite()))?;
                 if signed && !matches!(tangent[3], -1.0 | 1.0) {

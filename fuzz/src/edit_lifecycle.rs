@@ -195,8 +195,11 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
 fn flagged_pipeline(operations: u8, policy: u8, control: u8) -> Pipeline {
     let max_mesh_vertices = 3 + usize::from((control >> 2) & 7);
     let max_bone_weights = 1 + usize::from((control >> 5) & 3);
+    let max_bones = 1 + usize::from((control >> 2) & 7);
     if policy & 0x80 == 0 {
-        let mask = u32::from(operations & 0x7f) | (u32::from(policy) << 7);
+        let mask = u32::from(operations & 0x7f)
+            | (u32::from(policy) << 7)
+            | (u32::from(control >> 4) << 15);
         let flags = PostProcessFlags::from_bits_truncate(mask);
         let mut pipeline = Pipeline::from_flags(flags);
         if flags.contains(PostProcessFlags::SPLIT_LARGE_MESHES) {
@@ -205,15 +208,21 @@ fn flagged_pipeline(operations: u8, policy: u8, control: u8) -> Pipeline {
         if flags.contains(PostProcessFlags::LIMIT_BONE_WEIGHTS) {
             pipeline = pipeline.with_max_bone_weights(max_bone_weights);
         }
+        if flags.contains(PostProcessFlags::SPLIT_BY_BONE_COUNT) {
+            pipeline = pipeline.with_max_bones(max_bones);
+        }
         return pipeline;
     }
     let pipeline = match operations & 3 {
         0 => Pipeline::realtime_fast(),
         1 => Pipeline::realtime_quality().with_max_bone_weights(max_bone_weights),
         preset => {
-            let pipeline = Pipeline::max_quality()
+            let mut pipeline = Pipeline::max_quality()
                 .with_max_bone_weights(max_bone_weights)
                 .with_max_mesh_vertices(max_mesh_vertices);
+            if control & 0x80 != 0 {
+                pipeline = pipeline.with_max_bones(max_bones);
+            }
             if preset == 3 {
                 pipeline.with_normal_angle(f32::from(policy & 7) * (std::f32::consts::PI / 7.0))
             } else {

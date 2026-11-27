@@ -1,0 +1,395 @@
+use baozi_core::*;
+use baozi_postprocess::*;
+
+use super::scene_with;
+
+fn triangle() -> Primitive {
+    Primitive {
+        texcoords: vec![TexcoordChannel {
+            name: Some("TEXCOORD_0".into()),
+            domain: AttributeDomain::Corner,
+            values: TexcoordValues::Vec3(vec![[0.0, 0.0, 0.1], [1.0, 0.0, 0.2], [0.0, 1.0, 0.3]]),
+        }],
+        material: Some(MaterialId(0)),
+        ..Primitive::new(
+            TopologyKind::Triangles,
+            Positions::F32(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        )
+    }
+}
+
+fn binding(transform: TextureTransform) -> TextureBinding {
+    TextureBinding {
+        texture: TextureId(0),
+        role: TextureRole::BaseColor,
+        blend_op: TextureBlendOp::Replace,
+        transform,
+        uv_set: 0,
+        swizzle: TextureChannelSwizzle::RGB,
+        color_interpretation: ColorInterpretation::SrgbColor,
+        strength: 1.0,
+    }
+}
+
+fn image(name: &str) -> Image {
+    Image {
+        name: Some(name.into()),
+        data: ImageData::External {
+            uri: format!("{name}.png"),
+            media_type: None,
+        },
+        metadata: MetadataMap::new(),
+    }
+}
+
+fn add_texture(scene: &mut Scene, name: &str) -> TextureId {
+    let image_id = ImageId(scene.images.len() as u32);
+    scene.images.push(image(name));
+    let sampler = SamplerId(scene.samplers.len() as u32);
+    scene.samplers.push(Sampler {
+        name: Some(name.into()),
+        ..Default::default()
+    });
+    let texture = TextureId(scene.textures.len() as u32);
+    scene.textures.push(Texture {
+        image: image_id,
+        sampler: Some(sampler),
+        name: Some(name.into()),
+        metadata: MetadataMap::new(),
+    });
+    texture
+}
+
+#[test]
+fn bakes_distinct_transforms_once_across_base_and_variant_materials() {
+    let mut primitive = triangle();
+    primitive.material_variants = vec![(MaterialVariantId(0), MaterialId(1))];
+    let original_uvs = primitive.texcoords[0].clone();
+    let mut scene = scene_with(primitive);
+    add_texture(&mut scene, "tile");
+    scene.material_variants.push(MaterialVariant::default());
+    let rotation = binding(TextureTransform {
+        offset: Vec2::new(1.0, 2.0),
+        rotation: std::f32::consts::FRAC_PI_2,
+        scale: Vec2::new(2.0, 3.0),
+        pivot: Vec2::new(0.5, 0.5),
+    });
+    let offset = binding(TextureTransform {
+        offset: Vec2::new(2.0, 3.0),
+        ..Default::default()
+    });
+    scene.materials = vec![
+        Material {
+            bindings: vec![rotation, offset],
+            ..Default::default()
+        },
+        Material {
+            bindings: vec![binding(TextureTransform::IDENTITY), rotation],
+            ..Default::default()
+        },
+    ];
+
+    Pipeline::new()
+        .with(BakeTextureTransforms)
+        .run(&mut scene)
+        .unwrap();
+
+    let primitive = &scene.meshes[0].primitives[0];
+    let base = &scene[primitive.material.unwrap()];
+    let variant = &scene[primitive.material_variants[0].1];
+    assert_eq!(scene.materials.len(), 2);
+    assert_eq!(primitive.texcoords.len(), 3);
+    assert_eq!(primitive.texcoords[0], original_uvs);
+    assert_eq!(base.bindings[0].uv_set, variant.bindings[1].uv_set);
+    assert_ne!(base.bindings[0].uv_set, base.bindings[1].uv_set);
+    assert_eq!(variant.bindings[0].uv_set, 0);
+    for binding in base.bindings.iter().chain(&variant.bindings) {
+        assert_eq!(binding.transform, TextureTransform::IDENTITY);
+    }
+    let channel = &primitive.texcoords[base.bindings[0].uv_set as usize];
+    assert_eq!(channel.domain, AttributeDomain::Corner);
+    let TexcoordValues::Vec3(values) = &channel.values else {
+        panic!("3D UVs narrowed")
+    };
+    for (baked, expected) in values
+        .iter()
+        .zip([[3.0, 1.5, 0.1], [3.0, 3.5, 0.2], [0.0, 1.5, 0.3]])
+    {
+        assert!(
+            baked
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-6),
+            "{baked:?}"
+        );
+    }
+    assert_eq!(
+        primitive.texcoords[base.bindings[1].uv_set as usize].values,
+        TexcoordValues::Vec3(vec![[2.0, 3.0, 0.1], [3.0, 3.0, 0.2], [2.0, 4.0, 0.3]])
+    );
+    let baked = scene.clone();
+    Pipeline::new()
+        .with(BakeTextureTransforms)
+        .run(&mut scene)
+        .unwrap();
+    assert_eq!(scene, baked);
+}
+
+#[test]
+fn shared_material_is_specialized_only_for_distinct_primitive_layouts() {
+    let mut scene = scene_with(triangle());
+    let mut with_variant = triangle();
+    with_variant.material_variants = vec![(MaterialVariantId(0), MaterialId(1))];
+    scene.meshes[0]
+        .primitives
+        .extend([with_variant.clone(), with_variant]);
+    let mut missing_uv = triangle();
+    missing_uv.texcoords.clear();
+    scene.meshes[0].primitives.push(missing_uv);
+    add_texture(&mut scene, "tile");
+    scene.material_variants.push(MaterialVariant::default());
+    let transform = TextureTransform {
+        offset: Vec2::new(0.25, 0.5),
+        ..Default::default()
+    };
+    scene.materials = vec![
+        Material {
+            bindings: vec![binding(transform)],
+            ..Default::default()
+        },
+        Material {
+            bindings: vec![binding(TextureTransform::IDENTITY)],
+            ..Default::default()
+        },
+    ];
+
+    let diagnostics = Pipeline::new()
+        .with(BakeTextureTransforms)
+        .run(&mut scene)
+        .unwrap();
+
+    let [simple, variant, reused, missing] = scene.meshes[0].primitives.as_slice() else {
+        panic!()
+    };
+    assert_eq!(scene.materials.len(), 4);
+    assert_eq!(simple.texcoords.len(), 1);
+    assert_eq!(scene[simple.material.unwrap()].bindings[0].uv_set, 0);
+    assert_eq!(variant.texcoords.len(), 2);
+    assert_eq!(scene[variant.material.unwrap()].bindings[0].uv_set, 1);
+    assert_eq!(variant.material, reused.material);
+    assert_eq!(missing.material, Some(MaterialId(0)));
+    assert_eq!(scene[MaterialId(0)].bindings[0].transform, transform);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("UV set 0"))
+    );
+}
+
+#[test]
+fn material_compaction_remaps_variants_resources_and_vrm_targets() {
+    let mut scene = scene_with(triangle());
+    let used_texture = {
+        add_texture(&mut scene, "unused");
+        add_texture(&mut scene, "used")
+    };
+    let modifiable = Material {
+        bindings: vec![TextureBinding {
+            texture: used_texture,
+            ..binding(TextureTransform::IDENTITY)
+        }],
+        emissive: [-0.0; 3],
+        metadata: MetadataMap::from([("signedZero".into(), MetadataValue::Float(-0.0))]),
+        ..Default::default()
+    };
+    let equivalent = Material {
+        emissive: [0.0; 3],
+        metadata: MetadataMap::from([("signedZero".into(), MetadataValue::Float(0.0))]),
+        ..modifiable.clone()
+    };
+    scene.materials = vec![
+        Material::default(),
+        modifiable,
+        equivalent.clone(),
+        equivalent,
+    ];
+    let primitive = &mut scene.meshes[0].primitives[0];
+    primitive.material = Some(MaterialId(1));
+    primitive.material_variants = vec![(MaterialVariantId(0), MaterialId(2))];
+    scene.material_variants.push(MaterialVariant::default());
+    scene.metadata = MetadataMap::from([(
+        "vrm".into(),
+        MetadataValue::Map(MetadataMap::from([(
+            "projection".into(),
+            MetadataValue::Map(MetadataMap::from([(
+                "materials".into(),
+                MetadataValue::Map(MetadataMap::from([("5".into(), MetadataValue::Uint(3))])),
+            )])),
+        )])),
+    )]);
+
+    Pipeline::new()
+        .with(RemoveRedundantMaterials::default())
+        .run(&mut scene)
+        .unwrap();
+
+    assert_eq!(
+        scene.materials.len(),
+        2,
+        "expression target keeps its own material ID"
+    );
+    let primitive = &scene.meshes[0].primitives[0];
+    assert_eq!(primitive.material, Some(MaterialId(0)));
+    assert_eq!(
+        primitive.material_variants,
+        [(MaterialVariantId(0), MaterialId(0))]
+    );
+    assert!(
+        scene
+            .materials
+            .iter()
+            .all(|material| material.bindings[0].texture == TextureId(0))
+    );
+    assert_eq!(scene.textures.len(), 1);
+    assert_eq!(scene.textures[0].image, ImageId(0));
+    assert_eq!(scene.textures[0].sampler, Some(SamplerId(0)));
+    assert_eq!(scene.images[0].name.as_deref(), Some("used"));
+    assert_eq!(scene.samplers[0].name.as_deref(), Some("used"));
+    assert_eq!(
+        scene.metadata,
+        MetadataMap::from([(
+            "vrm".into(),
+            MetadataValue::Map(MetadataMap::from([(
+                "projection".into(),
+                MetadataValue::Map(MetadataMap::from([(
+                    "materials".into(),
+                    MetadataValue::Map(MetadataMap::from([("5".into(), MetadataValue::Uint(1))]))
+                ),]))
+            ),]))
+        )])
+    );
+}
+
+#[test]
+fn deduplication_can_keep_unreferenced_materials_and_resources() {
+    let mut scene = Scene::default();
+    add_texture(&mut scene, "unused");
+    scene.materials = vec![
+        Material::default(),
+        Material::default(),
+        Material {
+            clearcoat: Some(ClearcoatFactors::default()),
+            ..Default::default()
+        },
+        Material {
+            name: Some("named".into()),
+            ..Default::default()
+        },
+    ];
+    Pipeline::new()
+        .with(RemoveRedundantMaterials {
+            prune_unused: false,
+        })
+        .run(&mut scene)
+        .unwrap();
+    assert_eq!(scene.materials.len(), 3);
+    assert_eq!(
+        (
+            scene.textures.len(),
+            scene.samplers.len(),
+            scene.images.len()
+        ),
+        (1, 1, 1)
+    );
+}
+
+#[test]
+fn tangents_use_the_baked_normal_uv_when_color_keeps_the_original_set() {
+    let mut primitive = triangle();
+    primitive.normals = Some(TypedAttribute {
+        domain: AttributeDomain::Vertex,
+        values: vec![[0.0, 0.0, 1.0]; 3],
+    });
+    let mut scene = scene_with(primitive);
+    add_texture(&mut scene, "tile");
+    let normal = TextureBinding {
+        role: TextureRole::Normal,
+        color_interpretation: ColorInterpretation::Data,
+        ..binding(TextureTransform {
+            rotation: std::f32::consts::FRAC_PI_2,
+            ..Default::default()
+        })
+    };
+    scene.materials.push(Material {
+        bindings: vec![binding(TextureTransform::IDENTITY), normal],
+        ..Default::default()
+    });
+
+    Pipeline::from_flags(
+        PostProcessFlags::BAKE_TEXTURE_TRANSFORMS | PostProcessFlags::GENERATE_TANGENTS,
+    )
+    .run(&mut scene)
+    .unwrap();
+
+    let primitive = &scene.meshes[0].primitives[0];
+    assert_eq!(scene.materials[0].bindings[1].uv_set, 1);
+    let tangents = primitive.tangents.as_ref().unwrap();
+    assert_eq!(tangents.basis, TangentBasis::MikkTSpaceUv(1));
+    for &[x, y, z, sign] in &tangents.values {
+        assert!(x.abs() < 1e-6 && (y + 1.0).abs() < 1e-6 && z.abs() < 1e-6);
+        assert_eq!(sign, 1.0);
+    }
+
+    scene.materials[0].bindings[1] = normal;
+    let authored_frame = primitive.tangents.clone();
+    let diagnostics = Pipeline::new()
+        .with(BakeTextureTransforms)
+        .run(&mut scene)
+        .unwrap();
+    assert_eq!(scene.materials[0].bindings[1], normal);
+    assert_eq!(scene.meshes[0].primitives[0].tangents, authored_frame);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("tangent-space sampling"))
+    );
+}
+
+#[test]
+fn max_quality_deduplicates_baked_materials_before_merging_draws() {
+    let first = triangle();
+    let mut second = first.clone();
+    second.material = Some(MaterialId(1));
+    let Positions::F32(positions) = &mut second.positions else {
+        panic!()
+    };
+    for position in positions {
+        position[0] += 2.0;
+    }
+    let mut scene = scene_with(first);
+    scene.meshes[0].primitives.push(second);
+    add_texture(&mut scene, "tile");
+    let material = Material {
+        bindings: vec![binding(TextureTransform {
+            offset: Vec2::new(0.5, 0.5),
+            ..Default::default()
+        })],
+        ..Default::default()
+    };
+    scene.materials = vec![material.clone(), material];
+
+    Pipeline::max_quality().run(&mut scene).unwrap();
+
+    assert_eq!(scene.materials.len(), 1);
+    assert_eq!(
+        scene.materials[0].bindings[0].transform,
+        TextureTransform::IDENTITY
+    );
+    let [primitive] = scene.meshes[0].primitives.as_slice() else {
+        panic!("expected one merged draw")
+    };
+    assert_eq!(primitive.face_count(), 2);
+    let bounds = primitive.bounds.unwrap();
+    assert_eq!(bounds.min, Vec3::ZERO);
+    assert_eq!(bounds.max, Vec3::new(3.0, 1.0, 0.0));
+}

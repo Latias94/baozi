@@ -1,5 +1,6 @@
 use baozi_core::{
-    AttributeDomain, Primitive, Scene, TangentAttribute, TangentBasis, TexcoordValues, TopologyKind,
+    AttributeDomain, Material, Primitive, Scene, TangentAttribute, TangentBasis, TexcoordValues,
+    TextureRole, TopologyKind,
 };
 use mikktspace::{Geometry, TangentSpace};
 
@@ -23,6 +24,29 @@ impl PostProcessPass for GenerateTangents {
     }
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+        self.generate(scene, ctx, false)
+    }
+}
+
+pub(crate) struct GenerateBakedTextureTangents;
+
+impl PostProcessPass for GenerateBakedTextureTangents {
+    fn name(&self) -> &'static str {
+        GenerateTangents::default().name()
+    }
+
+    fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+        GenerateTangents::default().generate(scene, ctx, true)
+    }
+}
+
+impl GenerateTangents {
+    fn generate(
+        &self,
+        scene: &mut Scene,
+        ctx: &mut PassContext<'_>,
+        use_bound_uvs: bool,
+    ) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
         let invert_cross = invert_cross_sign(scene.space);
         for primitive in scene
@@ -48,8 +72,13 @@ impl PostProcessPass for GenerateTangents {
                 );
                 continue;
             }
+            let uv_set = if use_bound_uvs {
+                tangent_uv_set(primitive, &scene.materials).unwrap_or(self.uv_set)
+            } else {
+                self.uv_set
+            };
             let Some((mut geometry, zero_normals)) =
-                MikkGeometry::new(primitive, self.uv_set, invert_cross, ctx)?
+                MikkGeometry::new(primitive, uv_set, invert_cross, ctx)?
             else {
                 continue;
             };
@@ -87,10 +116,12 @@ impl PostProcessPass for GenerateTangents {
                 }
             }
             ctx.check_cancelled()?;
+            let uv_set = u32::try_from(uv_set)
+                .map_err(|_| PostProcessError::invalid("tangent UV set exceeds u32"))?;
             primitive.tangents = Some(TangentAttribute {
                 domain: AttributeDomain::Corner,
                 values: geometry.tangents,
-                basis: TangentBasis::MikkTSpace,
+                basis: TangentBasis::MikkTSpaceUv(uv_set),
             });
             primitive.bitangents = None;
             if fallbacks > 0 || zero_normals > 0 {
@@ -99,6 +130,29 @@ impl PostProcessPass for GenerateTangents {
         }
         Ok(())
     }
+}
+
+fn tangent_uv_set(primitive: &Primitive, materials: &[Material]) -> Option<usize> {
+    primitive
+        .material
+        .iter()
+        .chain(primitive.material_variants.iter().map(|(_, id)| id))
+        .filter_map(|id| materials.get(id.index()))
+        .find_map(|material| {
+            [
+                TextureRole::Normal,
+                TextureRole::ClearcoatNormal,
+                TextureRole::Anisotropy,
+            ]
+            .into_iter()
+            .find_map(|role| {
+                material
+                    .bindings
+                    .iter()
+                    .find(|binding| binding.role == role)
+            })
+            .map(|binding| binding.uv_set as usize)
+        })
 }
 
 #[derive(Clone, Copy, Default)]

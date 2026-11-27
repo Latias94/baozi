@@ -15,4 +15,10 @@ let warnings = Pipeline::realtime_quality()
 # Ok::<(), baozi_postprocess::PostProcessError>(())
 ```
 
+`Pipeline::max_quality()` also bakes static texture transforms, splits skinned triangle draws
+into joint palettes of at most 64 entries, removes redundant materials, collapses static scene
+nodes, and merges compatible adjacent triangle draws. Use `with_max_bones` and
+`with_max_mesh_vertices` to match renderer limits. Run individual passes to configure options
+such as retaining named nodes or keeping unused materials and their resources.
+
 Licensed under MIT or Apache-2.0.

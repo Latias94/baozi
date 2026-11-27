@@ -108,6 +108,74 @@ fn uv_transforms_change_normal_map_lighting_without_changing_coverage() {
 }
 
 #[test]
+fn normal_mapping_uses_mikk_tangents_for_the_selected_uv_set() {
+    let (mut scene, settings) = bitangent_probe();
+    // A constant UV stream makes the shader's derivative frame unavailable.
+    channels(&mut scene, [[0.25, 0.5]; 4]);
+    scene.meshes[0].primitives[0]
+        .tangents
+        .as_mut()
+        .unwrap()
+        .basis = TangentBasis::MikkTSpaceUv(1);
+    let renderer = common::renderer();
+    let matching = renderer.render(&scene, None, 0.0, settings).unwrap();
+    scene.meshes[0].primitives[0]
+        .tangents
+        .as_mut()
+        .unwrap()
+        .basis = TangentBasis::MikkTSpace;
+    let mismatched = renderer.render(&scene, None, 0.0, settings).unwrap();
+    assert_eq!(matching.draw_ids, mismatched.draw_ids);
+    assert!(matching.pixel(16, 16).unwrap()[0] - mismatched.pixel(16, 16).unwrap()[0] > 0.10);
+}
+
+#[test]
+fn baking_uvs_preserves_existing_and_singular_normal_map_frames() {
+    use baozi::{Pipeline, PostProcessFlags as Flags};
+
+    let (mut scene, settings) = bitangent_probe();
+    channels(&mut scene, [[0.25, 0.5]; 4]);
+    scene.meshes[0].primitives[0]
+        .tangents
+        .as_mut()
+        .unwrap()
+        .basis = TangentBasis::MikkTSpaceUv(1);
+    scene.materials[0].bindings[0].transform.offset = [0.25, 0.0].into();
+    let mut color = binding(
+        TextureRole::BaseColor,
+        TextureChannelSwizzle::RGB,
+        ColorInterpretation::LinearColor,
+    );
+    color.transform.offset = [0.0, 0.25].into();
+    scene.materials[0].bindings.push(color);
+    let renderer = common::renderer();
+    let before = renderer.render(&scene, None, 0.0, settings).unwrap();
+    let pipeline = Pipeline::from_flags(
+        Flags::BAKE_TEXTURE_TRANSFORMS | Flags::GENERATE_TANGENTS | Flags::UNIFY_AND_JOIN_VERTICES,
+    );
+    pipeline.run(&mut scene).unwrap();
+    assert_eq!(scene.materials[0].bindings[0].uv_set, 1);
+    assert_eq!(scene.materials[0].bindings[1].uv_set, 2);
+    assert_eq!(
+        scene.materials[0].bindings[1].transform,
+        TextureTransform::IDENTITY
+    );
+    let after = renderer.render(&scene, None, 0.0, settings).unwrap();
+    assert!(before.draw_ids == after.draw_ids);
+    center(&after, before.pixel(16, 16).unwrap(), 0.001);
+
+    let (mut scene, settings) = bitangent_probe();
+    scene.meshes[0].primitives[0].tangents = None;
+    scene.materials[0].bindings[0].transform.scale = [0.0, 1.0].into();
+    let before = renderer.render(&scene, None, 0.0, settings).unwrap();
+    pipeline.run(&mut scene).unwrap();
+    assert_eq!(scene.materials[0].bindings[0].transform.scale.x, 0.0);
+    let after = renderer.render(&scene, None, 0.0, settings).unwrap();
+    assert!(before.draw_ids == after.draw_ids);
+    center(&after, before.pixel(16, 16).unwrap(), 0.001);
+}
+
+#[test]
 fn tangent_sign_changes_normal_map_lighting_in_gpu_readback() {
     let (mut scene, settings) = bitangent_probe();
     let renderer = common::renderer();

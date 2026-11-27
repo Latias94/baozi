@@ -141,21 +141,9 @@ impl<'a> UvChannel<'a> {
         origin: Option<UvOrigin>,
     ) -> Result<Self> {
         let name = format!("TEXCOORD_{}", binding.uv_set);
-        let maybe_channel = primitive
+        let channel = primitive
             .texcoords
-            .iter()
-            .find(|uv| uv.name.as_deref() == Some(name.as_str()))
-            .or_else(|| {
-                primitive
-                    .texcoords
-                    .get(binding.uv_set as usize)
-                    .filter(|uv| {
-                        !uv.name
-                            .as_deref()
-                            .is_some_and(|name| name.starts_with("TEXCOORD_"))
-                    })
-            });
-        let channel = maybe_channel
+            .get(binding.uv_set as usize)
             .ok_or_else(|| Error::Scene(format!("missing {name} for {:?}", binding.role)))?;
         if channel.domain != AttributeDomain::Vertex
             || channel.values.len() != primitive.positions.len()
@@ -200,15 +188,20 @@ impl<'a> UvChannel<'a> {
 
     /// Returns the direction of the sampled U axis in tangent space and the UV orientation.
     pub fn tangent_frame(&self, primitive: &Primitive) -> [f32; 4] {
-        if primitive
+        let tangent_uv_set = primitive
             .tangents
             .as_ref()
-            .is_some_and(|tangent| tangent.basis == TangentBasis::MikkTSpace)
-            && !primitive
+            .and_then(|tangent| match tangent.basis {
+                TangentBasis::MikkTSpace => Some(0),
+                TangentBasis::MikkTSpaceUv(set) => Some(set as usize),
+                TangentBasis::Unknown | TangentBasis::SignInW => None,
+            });
+        if tangent_uv_set.is_some_and(|set| {
+            !primitive
                 .texcoords
-                .first()
+                .get(set)
                 .is_some_and(|channel| std::ptr::eq(&channel.values, self.values))
-        {
+        }) {
             return [0.0; 4];
         }
         let [[u_from_u, u_from_v], [v_from_u, v_from_v]] = self.rows.map(|row| row.map(f64::from));

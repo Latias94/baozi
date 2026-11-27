@@ -2,6 +2,14 @@ const SIGN: u64 = 1 << 63;
 const FRACTION_BITS: u32 = 52;
 const FRACTION: u64 = (1 << FRACTION_BITS) - 1;
 
+pub(super) fn canonical_f32_bits(value: f32) -> u32 {
+    if value == 0.0 { 0 } else { value.to_bits() }
+}
+
+pub(super) fn canonical_f64_bits(value: f64) -> u64 {
+    if value == 0.0 { 0 } else { value.to_bits() }
+}
+
 pub(super) fn binary_exponent(value: f64) -> i32 {
     let bits = value.to_bits() & !SIGN;
     match (bits >> FRACTION_BITS) as i32 {

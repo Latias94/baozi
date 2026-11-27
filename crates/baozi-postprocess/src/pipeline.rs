@@ -1,10 +1,12 @@
 use baozi_core::{Scene, SceneSpace};
 
 use crate::{
-    ConvertSpace, FixInfacingNormals, FlipUVs, GenerateBounds, GenerateNormals, GenerateTangents,
-    LimitBoneWeights, NormalMode, OptimizeVertexCache, PassContext, PostProcessDiagnostic,
-    PostProcessError, PreTransformVertices, RemoveDegenerates, SanitizeInvalidData,
-    SplitLargeMeshes, Triangulate, UnifyAndJoinVertices,
+    BakeTextureTransforms, ConvertSpace, FixInfacingNormals, FlipUVs, GenerateBounds,
+    GenerateNormals, GenerateTangents, LimitBoneWeights, NormalMode, OptimizeGraph, OptimizeMeshes,
+    OptimizeVertexCache, PassContext, PostProcessDiagnostic, PostProcessError,
+    PreTransformVertices, RemoveDegenerates, RemoveRedundantMaterials, SanitizeInvalidData,
+    SplitByBoneCount, SplitLargeMeshes, Triangulate, UnifyAndJoinVertices,
+    passes::GenerateBakedTextureTangents,
 };
 
 /// A reusable, thread-safe pass over a scene. Passes may leave partial edits on failure.
@@ -32,6 +34,11 @@ bitflags::bitflags! {
         const GENERATE_BOUNDS = 1 << 12;
         /// Reflects V unless space conversion specifies a target UV origin.
         const FLIP_UVS = 1 << 13;
+        const BAKE_TEXTURE_TRANSFORMS = 1 << 14;
+        const SPLIT_BY_BONE_COUNT = 1 << 15;
+        const REMOVE_REDUNDANT_MATERIALS = 1 << 16;
+        const OPTIMIZE_GRAPH = 1 << 17;
+        const OPTIMIZE_MESHES = 1 << 18;
     }
 }
 
@@ -53,6 +60,7 @@ pub struct Pipeline {
     target_space: Option<SceneSpace>,
     normals: GenerateNormals,
     bone_weights: LimitBoneWeights,
+    bone_count: SplitByBoneCount,
     split_meshes: SplitLargeMeshes,
     passes: Vec<Box<dyn PostProcessPass>>,
 }
@@ -100,6 +108,13 @@ impl Pipeline {
         self
     }
 
+    /// Enables splitting skinned triangles to fit the given joint palette size.
+    pub fn with_max_bones(mut self, max: usize) -> Self {
+        self.bone_count.max_bones = max;
+        self.flags.insert(PostProcessFlags::SPLIT_BY_BONE_COUNT);
+        self
+    }
+
     /// Enables mesh splitting with the given maximum vertex count per primitive.
     pub fn with_max_mesh_vertices(mut self, max: usize) -> Self {
         self.split_meshes.max_vertices = max;
@@ -137,7 +152,12 @@ impl Pipeline {
         Self::from_flags(
             Self::realtime_quality().flags
                 | PostProcessFlags::FIX_INFACING_NORMALS
+                | PostProcessFlags::BAKE_TEXTURE_TRANSFORMS
+                | PostProcessFlags::SPLIT_BY_BONE_COUNT
                 | PostProcessFlags::SPLIT_LARGE_MESHES
+                | PostProcessFlags::REMOVE_REDUNDANT_MATERIALS
+                | PostProcessFlags::OPTIMIZE_GRAPH
+                | PostProcessFlags::OPTIMIZE_MESHES
                 | PostProcessFlags::OPTIMIZE_VERTEX_CACHE,
         )
     }
@@ -166,6 +186,9 @@ impl Pipeline {
         }
         if self.flags.contains(Flags::SPLIT_LARGE_MESHES) {
             self.split_meshes.validate_options()?;
+        }
+        if self.flags.contains(Flags::SPLIT_BY_BONE_COUNT) {
+            self.bone_count.validate_options()?;
         }
 
         let target = self
@@ -201,15 +224,36 @@ impl Pipeline {
             apply(&Triangulate, scene, context)?;
         }
 
-        let steps: [(Flags, &dyn PostProcessPass); 10] = [
+        let mesh_optimization = OptimizeMeshes {
+            max_vertices: self
+                .flags
+                .contains(Flags::SPLIT_LARGE_MESHES)
+                .then_some(self.split_meshes.max_vertices),
+        };
+        let tangent_generation = GenerateTangents::default();
+        let tangents: &dyn PostProcessPass = if self.flags.contains(Flags::BAKE_TEXTURE_TRANSFORMS)
+        {
+            &GenerateBakedTextureTangents
+        } else {
+            &tangent_generation
+        };
+        let steps: [(Flags, &dyn PostProcessPass); 15] = [
             (Flags::REMOVE_DEGENERATES, &RemoveDegenerates),
             (Flags::SANITIZE_INVALID_DATA, &SanitizeInvalidData),
             (Flags::FIX_INFACING_NORMALS, &FixInfacingNormals),
             (Flags::GENERATE_NORMALS, &self.normals),
-            (Flags::GENERATE_TANGENTS, &GenerateTangents::default()),
+            (Flags::BAKE_TEXTURE_TRANSFORMS, &BakeTextureTransforms),
+            (Flags::GENERATE_TANGENTS, tangents),
             (Flags::UNIFY_AND_JOIN_VERTICES, &UnifyAndJoinVertices),
             (Flags::LIMIT_BONE_WEIGHTS, &self.bone_weights),
+            (Flags::SPLIT_BY_BONE_COUNT, &self.bone_count),
             (Flags::SPLIT_LARGE_MESHES, &self.split_meshes),
+            (
+                Flags::REMOVE_REDUNDANT_MATERIALS,
+                &RemoveRedundantMaterials::default(),
+            ),
+            (Flags::OPTIMIZE_GRAPH, &OptimizeGraph::default()),
+            (Flags::OPTIMIZE_MESHES, &mesh_optimization),
             (Flags::OPTIMIZE_VERTEX_CACHE, &OptimizeVertexCache),
             (Flags::GENERATE_BOUNDS, &GenerateBounds),
         ];
