@@ -114,6 +114,8 @@ pub(crate) struct RawBuffer {
     #[serde(deserialize_with = "integer::deserialize")]
     pub byte_length: usize,
     pub uri: Option<String>,
+    #[cfg(feature = "meshopt")]
+    pub extensions: Option<Extensions>,
 }
 
 #[derive(Deserialize)]
@@ -127,6 +129,8 @@ pub(crate) struct BufferView {
     pub byte_length: usize,
     #[serde(default, deserialize_with = "integer::optional")]
     pub byte_stride: Option<usize>,
+    #[cfg(feature = "meshopt")]
+    pub extensions: Option<Extensions>,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +149,11 @@ enum SupportedExtension {
     DeclarationOnly,
     PunctualLights,
     TextureTransform,
+    Meshopt,
+    Node,
+    Variants,
+    Draco,
+    Root,
     Material(&'static [&'static str]),
 }
 
@@ -154,6 +163,20 @@ impl SupportedExtension {
             "KHR_mesh_quantization" => return Some(Self::DeclarationOnly),
             "KHR_lights_punctual" => return Some(Self::PunctualLights),
             "KHR_texture_transform" => return Some(Self::TextureTransform),
+            "EXT_meshopt_compression" => return Some(Self::Meshopt),
+            "EXT_mesh_gpu_instancing" => return Some(Self::Node),
+            "VRMC_node_constraint" if cfg!(feature = "vrm") => return Some(Self::Node),
+            crate::variants::NAME => return Some(Self::Variants),
+            crate::draco::EXTENSION => return Some(Self::Draco),
+            "VRMC_vrm" | "VRMC_springBone" if cfg!(feature = "vrm") => return Some(Self::Root),
+            "VRMC_materials_mtoon" if cfg!(feature = "vrm") => &[
+                "shadeMultiplyTexture",
+                "shadingShiftTexture",
+                "matcapTexture",
+                "rimMultiplyTexture",
+                "outlineWidthMultiplyTexture",
+                "uvAnimationMaskTexture",
+            ],
             "KHR_materials_unlit" | "KHR_materials_emissive_strength" | "KHR_materials_ior" => &[],
             "KHR_materials_clearcoat" => &[
                 "clearcoatTexture",
@@ -178,10 +201,20 @@ impl SupportedExtension {
         match (self, host) {
             (Self::PunctualLights, ExtensionHost::Document | ExtensionHost::Node)
             | (Self::TextureTransform, ExtensionHost::TextureInfo)
+            | (Self::Meshopt, ExtensionHost::Buffer | ExtensionHost::BufferView)
+            | (Self::Node, ExtensionHost::Node)
+            | (Self::Variants, ExtensionHost::Document | ExtensionHost::Primitive)
+            | (Self::Draco, ExtensionHost::Primitive)
+            | (Self::Root, ExtensionHost::Document)
             | (Self::Material(_), ExtensionHost::Material) => None,
             (Self::DeclarationOnly, _) => Some("only valid in the extension declaration lists"),
             (Self::PunctualLights, _) => Some("expected the document root or a node"),
             (Self::TextureTransform, _) => Some("expected a textureInfo object"),
+            (Self::Meshopt, _) => Some("expected a buffer or bufferView"),
+            (Self::Node, _) => Some("expected a node"),
+            (Self::Variants, _) => Some("expected the document root or a mesh primitive"),
+            (Self::Draco, _) => Some("expected a mesh primitive"),
+            (Self::Root, _) => Some("expected the document root"),
             (Self::Material(_), _) => Some("expected a material"),
         }
     }
@@ -227,13 +260,16 @@ pub(crate) fn inspect_json(
 }
 
 #[derive(Deserialize)]
-struct JsonKey<'a>(#[serde(borrow)] Cow<'a, str>);
+pub(crate) struct JsonKey<'a>(#[serde(borrow)] pub(crate) Cow<'a, str>);
 
 #[derive(Clone, Copy)]
 enum ExtensionHost {
     Document,
     Node,
     Material,
+    Buffer,
+    BufferView,
+    Primitive,
     TextureInfo,
     Other,
 }
@@ -252,6 +288,11 @@ impl JsonPath<'_> {
             Root => ExtensionHost::Document,
             Index(Field(Root, "nodes"), _) => ExtensionHost::Node,
             Index(Field(Root, "materials"), _) => ExtensionHost::Material,
+            Index(Field(Root, "buffers"), _) => ExtensionHost::Buffer,
+            Index(Field(Root, "bufferViews"), _) => ExtensionHost::BufferView,
+            Index(Field(Index(Field(Root, "meshes"), _), "primitives"), _) => {
+                ExtensionHost::Primitive
+            }
             Field(parent, field) if parent.is_texture_info_field(field) => {
                 ExtensionHost::TextureInfo
             }

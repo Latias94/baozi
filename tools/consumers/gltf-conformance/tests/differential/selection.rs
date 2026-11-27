@@ -116,6 +116,7 @@ fn explicit_scene_loads_only_its_sidecar_and_remaps_its_mesh() {
         .with_mode(ImportMode::Strict)
         .with_option(GltfOptions {
             scene_selection: GltfSceneSelection::Index(0),
+            ..Default::default()
         });
     let report = read_files(
         &importer,

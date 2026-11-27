@@ -1,5 +1,6 @@
 mod animation;
 mod attachment;
+mod instancing;
 
 use std::collections::HashMap;
 use std::mem::size_of;
@@ -41,7 +42,7 @@ pub(crate) struct RawNode {
     #[serde(default, deserialize_with = "integer::optional_vec")]
     children: Option<Vec<usize>>,
     #[serde(default, deserialize_with = "integer::optional")]
-    mesh: Option<usize>,
+    pub(crate) mesh: Option<usize>,
     #[serde(default, deserialize_with = "integer::optional")]
     skin: Option<usize>,
     #[serde(default, deserialize_with = "integer::optional")]
@@ -51,7 +52,7 @@ pub(crate) struct RawNode {
     translation: Option<[f32; 3]>,
     rotation: Option<[f32; 4]>,
     scale: Option<[f32; 3]>,
-    extensions: Option<Extensions>,
+    pub(crate) extensions: Option<Extensions>,
     extras: Option<Box<RawValue>>,
 }
 
@@ -81,7 +82,7 @@ pub(crate) fn read_scene(
     selection: GltfSceneSelection,
     scene: &mut Scene,
     ctx: &mut ImportContext<'_>,
-) -> Result<(), ImportError> {
+) -> Result<Vec<Option<NodeId>>, ImportError> {
     let parents = validate_graph(doc, ctx)?;
     let selected = select_scene(doc, selection, ctx)?;
     let mut inferred_roots = Vec::new();
@@ -119,7 +120,8 @@ pub(crate) fn read_scene(
     let mut attachments = Attachments::default();
     let mut meshes = HashMap::new();
     let mut skins = HashMap::new();
-    let mut budget = DecodeBudget::new(*ctx.limits());
+    let budget = resources.budget();
+    let variant_count = scene.material_variants.len();
     for (index, raw) in doc.nodes.iter().enumerate() {
         let Some(node_id) = nodes[index] else {
             continue;
@@ -138,18 +140,22 @@ pub(crate) fn read_scene(
             metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
             ..Default::default()
         };
+        let gpu_instancing = raw
+            .extensions
+            .as_ref()
+            .and_then(|extensions| extensions.get(instancing::NAME));
         match raw.mesh {
             Some(source) => {
                 let skin = raw
                     .skin
                     .map(|source| {
                         read_once(source, &mut skins, &mut scene.skins, SkinId, || {
-                            read_skin(doc, resources, source, &nodes, &mut budget, ctx)
+                            read_skin(doc, resources, source, &nodes, budget, ctx)
                         })
                     })
                     .transpose()?;
                 let mesh = read_once(source, &mut meshes, &mut scene.meshes, MeshId, || {
-                    read_mesh(doc, resources, source, ctx, &mut budget)
+                    read_mesh(doc, resources, source, variant_count, ctx)
                 })?;
                 let morph_weights = if let Some(weights) = &raw.weights {
                     let mut values = budget.array(weights.len(), "glTF instance morph weights")?;
@@ -158,6 +164,9 @@ pub(crate) fn read_scene(
                 } else {
                     None
                 };
+                let instance_transforms = gpu_instancing
+                    .map(|payload| instancing::read(doc, resources, payload, ctx))
+                    .transpose()?;
                 let instance = MeshInstanceId(id(scene.mesh_instances.len())?);
                 try_reserve(&mut scene.mesh_instances, 1, "glTF mesh instances")?;
                 scene.mesh_instances.push(MeshInstance {
@@ -165,10 +174,16 @@ pub(crate) fn read_scene(
                     mesh,
                     skin,
                     morph_weights,
-                    instance_transforms: None,
+                    instance_transforms,
                     metadata: Default::default(),
                 });
                 node.mesh_instances.push(instance);
+            }
+            None if gpu_instancing.is_some() => {
+                return Err(ImportError::invalid_data(format!(
+                    "{} on node {index} requires a mesh",
+                    instancing::NAME
+                )));
             }
             None if raw.skin.is_some() || raw.weights.is_some() => {
                 return Err(ImportError::invalid_data(format!(
@@ -180,7 +195,8 @@ pub(crate) fn read_scene(
         attachments.read(doc, raw, &mut node, scene)?;
         scene.nodes.push(node);
     }
-    animation::read_animations(doc, resources, &nodes, scene, &mut budget, ctx)
+    animation::read_animations(doc, resources, &nodes, scene, budget, ctx)?;
+    Ok(nodes)
 }
 
 fn select_scene<'a>(
@@ -347,7 +363,7 @@ fn read_skin(
     resources: &Resources<'_>,
     index: usize,
     nodes: &[Option<NodeId>],
-    budget: &mut DecodeBudget,
+    budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
 ) -> Result<Skin, ImportError> {
     let raw = item(&doc.skins, index, "skin")?;

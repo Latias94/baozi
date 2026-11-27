@@ -1,0 +1,194 @@
+use std::collections::{BTreeMap, HashMap, hash_map::Entry};
+use std::mem::size_of;
+
+use baozi_core::{MetadataMap, MetadataValue, NodeId};
+use baozi_import::{ImportContext, ImportError, ImportErrorKind};
+use serde::Deserialize;
+
+use super::{VrmSourceNodeIndex, check_spec_version, read_payload};
+use crate::{
+    budget::DecodeBudget,
+    schema::{Document, id, item},
+};
+
+pub(super) const NAME: &str = "VRMC_node_constraint";
+
+/// A rotation constraint attached to a source glTF node in its original coordinate space.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(try_from = "RawConstraint")]
+pub struct VrmNodeConstraint {
+    pub source: VrmSourceNodeIndex,
+    pub weight: f32,
+    pub kind: VrmConstraintKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VrmConstraintKind {
+    Roll(VrmRollAxis),
+    Aim(VrmAimAxis),
+    Rotation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum VrmRollAxis {
+    X,
+    Y,
+    Z,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum VrmAimAxis {
+    PositiveX,
+    NegativeX,
+    PositiveY,
+    NegativeY,
+    PositiveZ,
+    NegativeZ,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawConstraint {
+    spec_version: String,
+    constraint: Choice,
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    roll: Option<Roll>,
+    aim: Option<Aim>,
+    rotation: Option<Link>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Roll {
+    source: VrmSourceNodeIndex,
+    weight: Option<f32>,
+    roll_axis: VrmRollAxis,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Aim {
+    source: VrmSourceNodeIndex,
+    weight: Option<f32>,
+    aim_axis: VrmAimAxis,
+}
+
+#[derive(Deserialize)]
+struct Link {
+    source: VrmSourceNodeIndex,
+    weight: Option<f32>,
+}
+
+impl TryFrom<RawConstraint> for VrmNodeConstraint {
+    type Error = ImportError;
+
+    fn try_from(raw: RawConstraint) -> Result<Self, Self::Error> {
+        check_spec_version(NAME, &raw.spec_version)?;
+        let (source, weight, kind) = match (
+            raw.constraint.roll,
+            raw.constraint.aim,
+            raw.constraint.rotation,
+        ) {
+            (Some(roll), None, None) => (
+                roll.source,
+                roll.weight,
+                VrmConstraintKind::Roll(roll.roll_axis),
+            ),
+            (None, Some(aim), None) => {
+                (aim.source, aim.weight, VrmConstraintKind::Aim(aim.aim_axis))
+            }
+            (None, None, Some(link)) => (link.source, link.weight, VrmConstraintKind::Rotation),
+            _ => {
+                return Err(ImportError::invalid_data(
+                    "node constraint requires exactly one of roll, aim, or rotation",
+                ));
+            }
+        };
+        let weight = weight.unwrap_or(1.0);
+        if !(0.0..=1.0).contains(&weight) {
+            return Err(ImportError::invalid_data(
+                "node constraint weight must be in [0, 1]",
+            ));
+        }
+        Ok(Self {
+            source,
+            weight,
+            kind,
+        })
+    }
+}
+
+pub(super) struct Constraints(BTreeMap<u32, (u32, MetadataValue)>);
+
+impl Constraints {
+    pub(super) fn read(
+        doc: &Document,
+        nodes: &[Option<NodeId>],
+        budget: &DecodeBudget,
+        ctx: &ImportContext<'_>,
+    ) -> Result<Self, ImportError> {
+        let mut constraints = BTreeMap::new();
+        for (index, (node, selected)) in doc.nodes.iter().zip(nodes).enumerate() {
+            if selected.is_none() {
+                continue;
+            }
+            let Some((constraint, metadata)) =
+                read_payload::<VrmNodeConstraint>(node.extensions.as_ref(), NAME, budget, ctx)?
+            else {
+                continue;
+            };
+            let target = id(index)?;
+            let source = constraint.source.0;
+            item(nodes, source as usize, "VRM constraint source node")?;
+            budget.charge_arrays(&[(1, size_of::<(u32, (u32, MetadataValue))>())])?;
+            constraints.insert(target, (source, metadata));
+        }
+        let mut visited = HashMap::new();
+        budget.charge_arrays(&[(constraints.len(), size_of::<(u32, u32)>())])?;
+        visited
+            .try_reserve(constraints.len())
+            .map_err(|_| ImportErrorKind::Allocation {
+                resource: "VRM constraint dependencies",
+                additional: constraints.len(),
+            })?;
+        for &target in constraints.keys() {
+            let mut current = target;
+            while let Some(&(source, _)) = constraints.get(&current) {
+                ctx.check_cancelled()?;
+                match visited.entry(current) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(target);
+                    }
+                    Entry::Occupied(entry) if *entry.get() == target => {
+                        return Err(ImportError::invalid_data(format!(
+                            "{NAME}: constraint dependency cycle at node {current}"
+                        )));
+                    }
+                    Entry::Occupied(_) => break,
+                }
+                current = source;
+            }
+        }
+        Ok(Self(constraints))
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn references(&self) -> impl Iterator<Item = u32> + '_ {
+        self.0
+            .iter()
+            .flat_map(|(&target, &(source, _))| [target, source])
+    }
+
+    pub(super) fn into_metadata(self) -> MetadataMap {
+        self.0
+            .into_iter()
+            .map(|(target, (_, metadata))| (target.to_string(), metadata))
+            .collect()
+    }
+}

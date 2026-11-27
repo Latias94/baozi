@@ -5,16 +5,29 @@ mod accessor;
 mod appearance;
 mod budget;
 mod discovery;
+mod draco;
 mod glb;
 mod integer;
 mod materials;
 mod mesh;
+#[cfg(feature = "meshopt")]
+mod meshopt;
 mod options;
 mod resources;
 mod scene;
 mod schema;
+mod variants;
+#[cfg(feature = "vrm")]
+pub mod vrm;
 
+pub use draco::{
+    DracoAccessorFormat, DracoAccessorRequest, DracoAccessorShape, DracoAttributeRequest,
+    DracoComponentType, DracoDecodeRequest, DracoDecodedAccessor, DracoDecodedPrimitive,
+    DracoDecoder,
+};
 pub use options::{GltfOptions, GltfSceneSelection};
+#[cfg(feature = "vrm")]
+pub use vrm::VrmMetadata;
 
 use std::collections::HashSet;
 
@@ -29,12 +42,17 @@ use crate::schema::{Document, ExtensionInspection, supports_extension};
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GltfImporter;
 
+#[cfg(not(feature = "vrm"))]
+const EXTENSIONS: &[&str] = &["gltf", "glb"];
+#[cfg(feature = "vrm")]
+const EXTENSIONS: &[&str] = &["gltf", "glb", "vrm"];
+
 impl FormatImporter for GltfImporter {
     fn info(&self) -> FormatInfo {
         FormatInfo {
             id: "gltf",
             name: "glTF 2.0",
-            extensions: &["gltf", "glb"],
+            extensions: EXTENSIONS,
         }
     }
 
@@ -48,9 +66,9 @@ impl FormatImporter for GltfImporter {
             .trim_ascii_start();
         if json.first() == Some(&b'{') && schema::has_gltf_asset(json) {
             MatchConfidence::High
-        } else if extension_hint.is_some_and(|hint| {
-            hint.eq_ignore_ascii_case("gltf") || hint.eq_ignore_ascii_case("glb")
-        }) {
+        } else if extension_hint
+            .is_some_and(|hint| EXTENSIONS.iter().any(|ext| hint.eq_ignore_ascii_case(ext)))
+        {
             MatchConfidence::ExtensionOnly
         } else {
             MatchConfidence::None
@@ -100,13 +118,22 @@ impl FormatImporter for GltfImporter {
             scene.metadata.insert(format!("asset.{key}"), value);
         }
         let resources = resources::Resources::new(&doc, bin, ctx)?;
+        variants::read(&doc, &mut scene, resources.budget(), ctx)?;
         let selection = ctx
             .option::<GltfOptions>()
-            .copied()
-            .unwrap_or_default()
-            .scene_selection;
-        scene::read_scene(&doc, &resources, selection, &mut scene, ctx)?;
-        materials::read_appearance(&doc, &mut scene, ctx)?;
+            .map(|options| options.scene_selection)
+            .unwrap_or_default();
+        let _nodes = scene::read_scene(&doc, &resources, selection, &mut scene, ctx)?;
+        let _materials = materials::read_appearance(&doc, &mut scene, resources.budget(), ctx)?;
+        #[cfg(feature = "vrm")]
+        vrm::read_metadata(
+            &doc,
+            &_nodes,
+            &_materials,
+            &mut scene,
+            resources.budget(),
+            ctx,
+        )?;
         resources.read_images(&mut scene, ctx)?;
         Ok(scene)
     }
@@ -171,6 +198,18 @@ fn check_extensions(
             return Err(ImportError::invalid_data(format!(
                 "unsupported required glTF extension {name}"
             )));
+        }
+        if name == "EXT_meshopt_compression" && !cfg!(feature = "meshopt") {
+            return Err(ImportError::invalid_data(
+                "EXT_meshopt_compression requires the meshopt Cargo feature",
+            ));
+        }
+        if name == draco::EXTENSION
+            && !ctx
+                .option::<GltfOptions>()
+                .is_some_and(GltfOptions::has_draco_decoder)
+        {
+            return Err(draco::missing_decoder());
         }
         if strict && !used_names.contains(name.as_str()) {
             return Err(ImportError::invalid_data(format!(

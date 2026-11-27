@@ -5,20 +5,27 @@ use crate::schema::{id, item};
 
 pub(crate) fn update_ids(
     scene: &mut Scene,
-    materials: &[bool],
+    materials: &[Option<MaterialId>],
     textures: &[bool],
     samplers: &[bool],
 ) -> Result<(), ImportError> {
-    let materials = compact_id_map(materials)?;
     let textures = compact_id_map(textures)?;
     let samplers = compact_id_map(samplers)?;
+    let material_id = |source: MaterialId| {
+        item(materials, source.index(), "material")?.ok_or_else(|| {
+            ImportError::invalid_data("mesh references a material outside the selected scene")
+        })
+    };
     for primitive in scene
         .meshes
         .iter_mut()
         .flat_map(|mesh| &mut mesh.primitives)
     {
         if let Some(material) = &mut primitive.material {
-            *material = MaterialId(*item(&materials, material.index(), "material")?);
+            *material = material_id(*material)?;
+        }
+        for (_, material) in &mut primitive.material_variants {
+            *material = material_id(*material)?;
         }
     }
     for material in &mut scene.materials {

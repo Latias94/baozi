@@ -47,6 +47,7 @@ fn lenient_defaults_to_first_scene_and_preserves_optional_extensions() {
     let report = read(
         &importer().with_option(GltfOptions {
             scene_selection: GltfSceneSelection::Index(1),
+            ..Default::default()
         }),
         &document,
     )

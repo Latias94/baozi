@@ -44,6 +44,7 @@ fn discovery_reports_authored_scenes_in_declaration_order_without_dependencies()
     for mode in [ImportMode::Lenient, ImportMode::Strict] {
         let importer = importer().with_mode(mode).with_option(GltfOptions {
             scene_selection: GltfSceneSelection::Index(0),
+            ..Default::default()
         });
         for bytes in [json.as_slice(), glb.as_slice()] {
             let io = PrimaryOnlyIo {

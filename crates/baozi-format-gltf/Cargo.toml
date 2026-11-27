@@ -15,6 +15,11 @@ categories = ["parser-implementations", "rendering::data-formats"]
 [package.metadata.docs.rs]
 all-features = true
 
+[features]
+default = ["meshopt"]
+meshopt = []
+vrm = []
+
 [dependencies]
 baozi-core.workspace = true
 baozi-import.workspace = true

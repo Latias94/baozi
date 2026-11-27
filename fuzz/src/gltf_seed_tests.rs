@@ -18,6 +18,26 @@ fn gltf_seed(data: &[u8]) -> ImportReport {
 }
 
 #[test]
+fn compressed_seed_decodes_the_shared_view_and_indices_in_both_modes() {
+    let seed = include_bytes!("../corpus/gltf_import/meshopt_interleaved.gltf");
+    let strict = read_gltf(seed, ImportMode::Strict).unwrap();
+    let lenient = gltf_seed(seed);
+    assert_eq!(strict.scene, lenient.scene);
+    assert!(strict.diagnostics.is_empty() && lenient.diagnostics.is_empty());
+    assert_loaded_assets(&strict, &["fuzz.gltf"]);
+    let primitive = only_primitive(&strict.scene);
+    assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2][..]));
+    assert_eq!(
+        primitive.normals.as_ref().unwrap().values,
+        [[0., 0., 1.]; 3]
+    );
+    assert_eq!(
+        primitive.positions.as_f32().unwrap(),
+        [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]
+    );
+}
+
+#[test]
 fn scene_one_seed_selects_the_default_subtree_and_accepts_an_explicit_index() {
     let seed = include_bytes!("../corpus/gltf_import/scene_one_selection.gltf");
     let report = gltf_seed(seed);
@@ -50,6 +70,7 @@ fn scene_one_seed_selects_the_default_subtree_and_accepts_an_explicit_index() {
     let selected = importer(GltfImporter, PARSER_LIMITS)
         .with_option(GltfOptions {
             scene_selection: GltfSceneSelection::Index(0),
+            ..Default::default()
         })
         .read_bytes("fuzz.gltf", seed)
         .unwrap();

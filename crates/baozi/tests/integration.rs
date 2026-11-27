@@ -28,6 +28,18 @@ fn default_importer_lists_only_enabled_formats() {
     assert_eq!(ids, expected);
 }
 
+#[cfg(feature = "format-vrm")]
+#[test]
+fn vrm_feature_adds_the_glb_avatar_extension_to_the_gltf_plugin() {
+    let importer = Importer::default();
+    let format = importer
+        .registry()
+        .formats()
+        .find(|format| format.id == "gltf")
+        .unwrap();
+    assert_eq!(format.extensions, ["gltf", "glb", "vrm"]);
+}
+
 #[cfg(feature = "format-gltf")]
 #[test]
 fn unrelated_json_with_asset_metadata_keeps_its_plugin() {

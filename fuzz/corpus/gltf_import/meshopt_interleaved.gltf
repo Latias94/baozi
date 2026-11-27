@@ -1,0 +1,27 @@
+{
+  "asset": {"version": "2.0"},
+  "extensionsUsed": ["EXT_meshopt_compression"],
+  "extensionsRequired": ["EXT_meshopt_compression"],
+  "scene": 0,
+  "scenes": [{"nodes": [0]}],
+  "nodes": [{"mesh": 0}],
+  "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2}]}],
+  "accessors": [
+    {"bufferView": 0, "type": "VEC3", "componentType": 5126, "count": 3, "min": [0, 0, 0], "max": [1, 1, 0]},
+    {"bufferView": 0, "byteOffset": 12, "type": "VEC3", "componentType": 5126, "count": 3},
+    {"bufferView": 1, "type": "SCALAR", "componentType": 5123, "count": 3}
+  ],
+  "bufferViews": [
+    {"buffer": 2, "byteLength": 72, "byteStride": 24, "extensions": {
+      "EXT_meshopt_compression": {"buffer": 0, "byteLength": 79, "byteStride": 24, "count": 3, "mode": "ATTRIBUTES"}
+    }},
+    {"buffer": 2, "byteOffset": 72, "byteLength": 6, "extensions": {
+      "EXT_meshopt_compression": {"buffer": 1, "byteLength": 18, "byteStride": 2, "count": 3, "mode": "TRIANGLES"}
+    }}
+  ],
+  "buffers": [
+    {"uri": "data:application/octet-stream;base64,oAAAATwAAAD//wE8AAAAfn0AAAEMAAAA/wEMAAAAfgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAPw==", "byteLength": 79},
+    {"uri": "data:application/octet-stream;base64,4fAAdodWZ3iphmWJaJgBaQAA", "byteLength": 18},
+    {"byteLength": 78, "extensions": {"EXT_meshopt_compression": {"fallback": true}}}
+  ]
+}

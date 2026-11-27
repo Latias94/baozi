@@ -340,10 +340,12 @@ impl Default for IridescenceFactors {
 #[cfg_attr(feature = "serde", serde(default))]
 pub struct ToonFactors {
     pub shade_color: [f32; 3],
-    /// Shift of the band boundary in `[-1, 1]`.
+    /// Finite, signed shift of the band boundary.
     pub shading_shift: f32,
     /// Band sharpness in `[0, 1]`.
     pub shading_toony: f32,
+    /// Linear RGB multiplier for the material capture texture.
+    pub matcap_color: [f32; 3],
     pub rim_color: [f32; 3],
     /// Finite, nonnegative exponent of the rim effect.
     pub rim_fresnel_power: f32,
@@ -356,11 +358,16 @@ pub struct ToonFactors {
 
 impl ToonFactors {
     fn is_valid(self) -> bool {
-        [self.shade_color, self.rim_color, self.outline_color]
-            .into_iter()
-            .flatten()
-            .all(nonnegative_finite)
-            && (-1.0..=1.0).contains(&self.shading_shift)
+        [
+            self.shade_color,
+            self.matcap_color,
+            self.rim_color,
+            self.outline_color,
+        ]
+        .into_iter()
+        .flatten()
+        .all(nonnegative_finite)
+            && self.shading_shift.is_finite()
             && unit(self.shading_toony)
             && nonnegative_finite(self.rim_fresnel_power)
             && self.rim_lift.is_finite()
@@ -374,6 +381,7 @@ impl Default for ToonFactors {
             shade_color: [1.0; 3],
             shading_shift: 0.0,
             shading_toony: 0.9,
+            matcap_color: [1.0; 3],
             rim_color: [0.0; 3],
             rim_fresnel_power: 1.0,
             rim_lift: 0.0,

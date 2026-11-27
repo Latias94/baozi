@@ -1,11 +1,13 @@
+mod draco;
+
 use std::collections::{BTreeMap, HashSet};
 use std::mem::size_of;
 
 use baozi_core::{
     AttributeDomain, ColorChannel, ColorInterpretation, CustomAttribute, CustomAttributeData,
-    InfluenceRows, LogicalMesh, MaterialId, MetadataValue, MorphTargetDeltas, MorphTargetInfo,
-    Positions, Primitive, TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues,
-    TopologyKind, TypedAttribute,
+    InfluenceRows, LogicalMesh, MaterialId, MaterialVariantId, MetadataValue, MorphTargetDeltas,
+    MorphTargetInfo, Positions, Primitive, TangentAttribute, TangentBasis, TexcoordChannel,
+    TexcoordValues, TopologyKind, TypedAttribute,
 };
 use baozi_import::{
     Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode, try_reserve,
@@ -13,17 +15,18 @@ use baozi_import::{
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use crate::accessor::{AccessorData, Component, Shape};
+use crate::accessor::{Accessor, AccessorData, Component, Shape};
 use crate::budget::{DecodeBudget, decoded_array};
+use crate::draco::DracoDecodedPrimitive;
 use crate::integer::{self, Integer};
 use crate::resources::Resources;
-use crate::schema::{Document, Extensions, id, item, metadata};
+use crate::schema::{Document, Extensions, extension, id, item, metadata};
 
 const VERTEX: AttributeDomain = AttributeDomain::Vertex;
 const FLOAT_ROUNDING: f64 = 4.0 * f32::EPSILON as f64;
 const MAX_MISSING_TEXCOORD_SETS: usize = 256;
 type Attributes = BTreeMap<String, Integer<usize>>;
-type AttributeSet = Vec<(u32, usize)>;
+type AttributeSet<'a> = Vec<(u32, &'a str, usize)>;
 
 #[derive(Deserialize)]
 pub(crate) struct RawMesh {
@@ -32,6 +35,16 @@ pub(crate) struct RawMesh {
     pub primitives: Vec<RawPrimitive>,
     extensions: Option<Extensions>,
     extras: Option<Box<RawValue>>,
+}
+
+#[cfg(feature = "vrm")]
+impl RawMesh {
+    pub(crate) fn morph_target_count(&self) -> usize {
+        self.primitives
+            .first()
+            .and_then(|primitive| primitive.targets.as_ref())
+            .map_or(0, Vec::len)
+    }
 }
 
 #[derive(Deserialize)]
@@ -48,13 +61,25 @@ pub(crate) struct RawPrimitive {
     extras: Option<Box<RawValue>>,
 }
 
+#[derive(Deserialize)]
+struct MaterialVariants {
+    mappings: Vec<MaterialMapping>,
+}
+
+#[derive(Deserialize)]
+struct MaterialMapping {
+    material: Integer<usize>,
+    variants: Vec<Integer<usize>>,
+}
+
 pub(crate) fn read_mesh(
     document: &Document,
     resources: &Resources<'_>,
     index: usize,
+    variant_count: usize,
     ctx: &mut ImportContext<'_>,
-    budget: &mut DecodeBudget,
 ) -> Result<LogicalMesh, ImportError> {
+    let budget = resources.budget();
     let raw = item(&document.meshes, index, "mesh")?;
     if raw.primitives.is_empty() {
         return Err(ImportError::invalid_data("glTF mesh has no primitives"));
@@ -139,11 +164,13 @@ pub(crate) fn read_mesh(
         ctx.check_cancelled()?;
         let position = position(raw)?;
         let vertices = document.accessors[position].count();
-        let mut reader = MeshReader {
+        let reader = MeshReader {
             document,
             resources,
             vertices,
             quantized,
+            variant_count,
+            draco: None,
             budget,
         };
         mesh.primitives
@@ -172,6 +199,24 @@ enum Semantic {
 }
 
 impl Semantic {
+    fn vertex(name: &str) -> Result<Self, ImportError> {
+        match name {
+            "POSITION" => Ok(Self::Position),
+            "NORMAL" => Ok(Self::Normal),
+            "TANGENT" => Ok(Self::Tangent),
+            _ if name.starts_with('_') => Ok(Self::Custom),
+            _ => match name.split_once('_').map(|(prefix, _)| prefix) {
+                Some("TEXCOORD") => Ok(Self::Texcoord),
+                Some("COLOR") => Ok(Self::Color),
+                Some("JOINTS") => Ok(Self::Joints),
+                Some("WEIGHTS") => Ok(Self::Weights),
+                _ => Err(ImportError::invalid_data(format!(
+                    "unknown glTF vertex attribute {name}"
+                ))),
+            },
+        }
+    }
+
     fn accepts(
         self,
         (shape, component, normalized): (Shape, Component, bool),
@@ -205,24 +250,17 @@ impl Semantic {
     }
 }
 
-fn attribute_sets(attributes: &Attributes) -> Result<[AttributeSet; 4], ImportError> {
-    let mut sets: [AttributeSet; 4] = Default::default();
+fn attribute_sets(attributes: &Attributes) -> Result<[AttributeSet<'_>; 4], ImportError> {
+    let mut sets: [AttributeSet<'_>; 4] = Default::default();
     for (name, &Integer(accessor)) in attributes {
-        if matches!(name.as_str(), "POSITION" | "NORMAL" | "TANGENT") || name.starts_with('_') {
-            continue;
-        }
-        let (semantic, suffix) = name.split_once('_').unwrap_or_default();
-        let family = match semantic {
-            "TEXCOORD" => 0,
-            "COLOR" => 1,
-            "JOINTS" => 2,
-            "WEIGHTS" => 3,
-            _ => {
-                return Err(ImportError::invalid_data(format!(
-                    "unknown glTF vertex attribute {name}"
-                )));
-            }
+        let family = match Semantic::vertex(name)? {
+            Semantic::Texcoord => 0,
+            Semantic::Color => 1,
+            Semantic::Joints => 2,
+            Semantic::Weights => 3,
+            _ => continue,
         };
+        let (_, suffix) = name.split_once('_').unwrap_or_default();
         let set = suffix
             .parse::<u32>()
             .ok()
@@ -234,16 +272,16 @@ fn attribute_sets(attributes: &Attributes) -> Result<[AttributeSet; 4], ImportEr
                 ImportError::invalid_data(format!("invalid glTF attribute set {name}"))
             })?;
         try_reserve(&mut sets[family], 1, "vertex attribute sets")?;
-        sets[family].push((set, accessor));
+        sets[family].push((set, name, accessor));
     }
     for family in &mut sets {
-        family.sort_unstable_by_key(|&(set, _)| set);
+        family.sort_unstable_by_key(|&(set, _, _)| set);
     }
     for family in &sets[2..] {
         if family
             .iter()
             .enumerate()
-            .any(|(ordinal, &(set, _))| ordinal != set as usize)
+            .any(|(ordinal, &(set, _, _))| ordinal != set as usize)
         {
             return Err(ImportError::invalid_data(
                 "glTF vertex attribute sets must be contiguous",
@@ -263,17 +301,18 @@ struct MeshReader<'a, 'budget> {
     resources: &'a Resources<'a>,
     vertices: usize,
     quantized: bool,
-    budget: &'budget mut DecodeBudget,
+    variant_count: usize,
+    draco: Option<DracoDecodedPrimitive>,
+    budget: &'budget DecodeBudget,
 }
 
-impl<'a> MeshReader<'a, '_> {
-    fn attribute(
+impl MeshReader<'_, '_> {
+    fn vertex_accessor(
         &self,
         index: usize,
         semantic: Semantic,
         morph: bool,
-        ctx: &mut ImportContext<'_>,
-    ) -> Result<AccessorData<'a>, ImportError> {
+    ) -> Result<&Accessor, ImportError> {
         let accessor = item(&self.document.accessors, index, "vertex accessor")?;
         if accessor.count() != self.vertices
             || !semantic.accepts(accessor.encoding(), self.quantized, morph)
@@ -282,12 +321,44 @@ impl<'a> MeshReader<'a, '_> {
                 "vertex accessor {index} has the wrong count or encoding"
             )));
         }
-        if matches!(semantic, Semantic::Position) && !accessor.has_bounds() {
+        Ok(accessor)
+    }
+
+    fn check_position_bounds(
+        index: usize,
+        accessor: &Accessor,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        if !accessor.has_bounds() {
             let message = format!("POSITION accessor {index} is missing min/max");
             if ctx.mode() == ImportMode::Strict {
                 return Err(ImportError::invalid_data(message));
             }
             ctx.warn(Diagnostic::warning("gltf-position-bounds", message));
+        }
+        Ok(())
+    }
+
+    fn attribute(
+        &self,
+        name: Option<&str>,
+        index: usize,
+        semantic: Semantic,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<AccessorData<'_>, ImportError> {
+        let morph = name.is_none();
+        let accessor = self.vertex_accessor(index, semantic, morph)?;
+        if morph && matches!(semantic, Semantic::Position) {
+            Self::check_position_bounds(index, accessor, ctx)?;
+        }
+        if let Some(data) = name.and_then(|name| self.draco.as_ref()?.attributes.get(name)) {
+            return AccessorData::from_packed(
+                self.document,
+                self.resources,
+                index,
+                &data.bytes,
+                ctx,
+            );
         }
         AccessorData::open(
             self.document,
@@ -300,7 +371,7 @@ impl<'a> MeshReader<'a, '_> {
     }
 
     fn primitive(
-        &mut self,
+        mut self,
         raw: &RawPrimitive,
         position: usize,
         target_count: usize,
@@ -308,13 +379,18 @@ impl<'a> MeshReader<'a, '_> {
     ) -> Result<Primitive, ImportError> {
         let topology = self.topology(raw)?;
         let [texcoords, colors, joints, weights] = attribute_sets(&raw.attributes)?;
+        let accessor = self.vertex_accessor(position, Semantic::Position, false)?;
+        Self::check_position_bounds(position, accessor, ctx)?;
+        let material_variants = self.material_variants(raw)?;
+        self.draco = self.decode_draco(raw, topology, ctx)?;
         let mut result = Primitive::new(
             topology,
             Positions::F32(
-                self.attribute(position, Semantic::Position, false, ctx)?
+                self.attribute(Some("POSITION"), position, Semantic::Position, ctx)?
                     .floats(ctx, self.budget)?,
             ),
         );
+        result.material_variants = material_variants;
         if let Some(material) = raw.material {
             item(&self.document.materials, material, "material")?;
             result.material = Some(MaterialId(id(material)?));
@@ -325,7 +401,7 @@ impl<'a> MeshReader<'a, '_> {
         if let Some(&Integer(index)) = raw.attributes.get("NORMAL") {
             result.normals = Some(TypedAttribute {
                 domain: VERTEX,
-                values: self.directions(index, Semantic::Normal, ctx)?,
+                values: self.directions("NORMAL", index, Semantic::Normal, ctx)?,
             });
         }
         if let Some(&Integer(index)) = raw.attributes.get("TANGENT") {
@@ -338,7 +414,7 @@ impl<'a> MeshReader<'a, '_> {
             }
             result.tangents = Some(TangentAttribute {
                 domain: VERTEX,
-                values: self.directions(index, Semantic::Tangent, ctx)?,
+                values: self.directions("TANGENT", index, Semantic::Tangent, ctx)?,
                 basis: TangentBasis::SignInW,
             });
         }
@@ -364,12 +440,68 @@ impl<'a> MeshReader<'a, '_> {
         Ok(result)
     }
 
+    fn material_variants(
+        &self,
+        raw: &RawPrimitive,
+    ) -> Result<Vec<(MaterialVariantId, MaterialId)>, ImportError> {
+        let Some(variants) =
+            extension::<MaterialVariants>(raw.extensions.as_ref(), crate::variants::NAME)?
+        else {
+            return Ok(Vec::new());
+        };
+        if variants.mappings.is_empty() {
+            return Err(ImportError::invalid_data(
+                "KHR_materials_variants requires at least one primitive mapping",
+            ));
+        }
+        let count = variants
+            .mappings
+            .iter()
+            .try_fold(0usize, |count, mapping| {
+                if mapping.variants.is_empty() {
+                    return Err(ImportError::invalid_data(
+                        "KHR_materials_variants mapping has no variants",
+                    ));
+                }
+                count.checked_add(mapping.variants.len()).ok_or_else(|| {
+                    ImportError::invalid_data("glTF primitive variant mapping count overflow")
+                })
+            })?;
+        let mut mappings = self.budget.array(count, "primitive material variants")?;
+        let mut seen = HashSet::new();
+        let capacity = count.min(self.variant_count);
+        seen.try_reserve(capacity)
+            .map_err(|_| ImportErrorKind::Allocation {
+                resource: "primitive material variant IDs",
+                additional: capacity,
+            })?;
+        for mapping in variants.mappings {
+            let material = mapping.material.0;
+            item(&self.document.materials, material, "variant material")?;
+            let material = MaterialId(id(material)?);
+            for Integer(variant) in mapping.variants {
+                if variant >= self.variant_count {
+                    return Err(ImportError::invalid_data(format!(
+                        "material variant index {variant} is out of range"
+                    )));
+                }
+                if !seen.insert(variant) {
+                    return Err(ImportError::invalid_data(format!(
+                        "duplicate material variant {variant} in primitive mappings"
+                    )));
+                }
+                mappings.push((MaterialVariantId(id(variant)?), material));
+            }
+        }
+        Ok(mappings)
+    }
+
     fn texcoords(
-        &mut self,
-        sets: AttributeSet,
+        &self,
+        sets: AttributeSet<'_>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<Vec<TexcoordChannel>, ImportError> {
-        let Some(&(highest, _)) = sets.last() else {
+        let Some(&(highest, _, _)) = sets.last() else {
             return Ok(Vec::new());
         };
         let slots = (highest as usize)
@@ -389,7 +521,7 @@ impl<'a> MeshReader<'a, '_> {
             (missing_values, size_of::<[f32; 2]>()),
         ])?;
         let mut channels = decoded_array(slots, "texture coordinate sets")?;
-        for (set, index) in sets {
+        for (set, name, index) in sets {
             while channels.len() < set as usize {
                 ctx.check_cancelled()?;
                 let mut values = decoded_array(self.vertices, "missing texture coordinates")?;
@@ -401,10 +533,10 @@ impl<'a> MeshReader<'a, '_> {
                 });
             }
             channels.push(TexcoordChannel {
-                name: Some(format!("TEXCOORD_{set}")),
+                name: Some(name.to_owned()),
                 domain: VERTEX,
                 values: TexcoordValues::Vec2(
-                    self.attribute(index, Semantic::Texcoord, false, ctx)?
+                    self.attribute(Some(name), index, Semantic::Texcoord, ctx)?
                         .floats(ctx, self.budget)?,
                 ),
             });
@@ -413,13 +545,13 @@ impl<'a> MeshReader<'a, '_> {
     }
 
     fn colors(
-        &mut self,
-        sets: AttributeSet,
+        &self,
+        sets: AttributeSet<'_>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<Vec<ColorChannel>, ImportError> {
         let mut channels = self.budget.array(sets.len(), "color sets")?;
-        for (set, index) in sets {
-            let colors = self.attribute(index, Semantic::Color, false, ctx)?;
+        for (set, name, index) in sets {
+            let colors = self.attribute(Some(name), index, Semantic::Color, ctx)?;
             let allow_noise = ctx.mode() == ImportMode::Lenient
                 && self.document.accessors[index].encoding().1 == Component::F32;
             let mut values = self.budget.array(self.vertices, "vertex colors")?;
@@ -451,7 +583,7 @@ impl<'a> MeshReader<'a, '_> {
                 ));
             }
             channels.push(ColorChannel {
-                name: Some(format!("COLOR_{set}")),
+                name: Some(name.to_owned()),
                 domain: VERTEX,
                 color_space: ColorInterpretation::LinearColor,
                 values,
@@ -484,11 +616,7 @@ impl<'a> MeshReader<'a, '_> {
         Ok(topology)
     }
 
-    fn indices(
-        &mut self,
-        index: usize,
-        ctx: &mut ImportContext<'_>,
-    ) -> Result<Vec<u32>, ImportError> {
+    fn index_accessor(&self, index: usize) -> Result<(&Accessor, u32), ImportError> {
         let accessor = item(&self.document.accessors, index, "index accessor")?;
         let (shape, component, normalized) = accessor.encoding();
         let Some(restart) = component
@@ -497,14 +625,28 @@ impl<'a> MeshReader<'a, '_> {
         else {
             return Err(ImportError::invalid_data("invalid glTF index encoding"));
         };
-        let data = AccessorData::open(
-            self.document,
-            self.resources,
-            index,
-            accessor.count(),
-            false,
-            ctx,
-        )?;
+        Ok((accessor, restart))
+    }
+
+    fn indices(&self, index: usize, ctx: &mut ImportContext<'_>) -> Result<Vec<u32>, ImportError> {
+        let (accessor, restart) = self.index_accessor(index)?;
+        let data = match self
+            .draco
+            .as_ref()
+            .and_then(|output| output.indices.as_ref())
+        {
+            Some(data) => {
+                AccessorData::from_packed(self.document, self.resources, index, &data.bytes, ctx)?
+            }
+            None => AccessorData::open(
+                self.document,
+                self.resources,
+                index,
+                accessor.count(),
+                false,
+                ctx,
+            )?,
+        };
         let mut indices = self.budget.array(accessor.count(), "primitive indices")?;
         data.for_each(ctx, |_, row| {
             let index = row[0] as u32;
@@ -520,12 +662,13 @@ impl<'a> MeshReader<'a, '_> {
     }
 
     fn directions<const N: usize>(
-        &mut self,
+        &self,
+        name: &str,
         index: usize,
         semantic: Semantic,
         ctx: &mut ImportContext<'_>,
     ) -> Result<Vec<[f32; N]>, ImportError> {
-        let data = self.attribute(index, semantic, false, ctx)?;
+        let data = self.attribute(Some(name), index, semantic, ctx)?;
         let component = self.document.accessors[index].encoding().1;
         let tolerance = FLOAT_ROUNDING
             + component
@@ -573,12 +716,12 @@ impl<'a> MeshReader<'a, '_> {
     }
 
     fn custom(
-        &mut self,
+        &self,
         name: &str,
         index: usize,
         ctx: &mut ImportContext<'_>,
     ) -> Result<CustomAttribute, ImportError> {
-        let data = self.attribute(index, Semantic::Custom, false, ctx)?;
+        let data = self.attribute(Some(name), index, Semantic::Custom, ctx)?;
         let (shape, component, normalized) = self.document.accessors[index].encoding();
         let lanes = shape.lanes();
         let count = self
@@ -609,7 +752,7 @@ impl<'a> MeshReader<'a, '_> {
     }
 
     fn morphs(
-        &mut self,
+        &self,
         raw: &RawPrimitive,
         count: usize,
         ctx: &mut ImportContext<'_>,
@@ -641,7 +784,7 @@ impl<'a> MeshReader<'a, '_> {
                     )));
                 }
                 *out = Some(
-                    self.attribute(index, semantic, true, ctx)?
+                    self.attribute(None, index, semantic, ctx)?
                         .morph_delta(ctx, self.budget)?,
                 );
             }
@@ -652,9 +795,9 @@ impl<'a> MeshReader<'a, '_> {
     }
 
     fn influences(
-        &mut self,
-        joint_sets: &AttributeSet,
-        weight_sets: &AttributeSet,
+        &self,
+        joint_sets: &AttributeSet<'_>,
+        weight_sets: &AttributeSet<'_>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<InfluenceRows, ImportError> {
         let row_width = joint_sets
@@ -669,10 +812,12 @@ impl<'a> MeshReader<'a, '_> {
         let mut sets = Vec::new();
         try_reserve(&mut sets, joint_sets.len(), "influence sets")?;
         let mut tolerance = FLOAT_ROUNDING;
-        for ((_, joint), (_, weight)) in joint_sets.iter().zip(weight_sets) {
-            let joints = self.attribute(*joint, Semantic::Joints, false, ctx)?;
-            let weights = self.attribute(*weight, Semantic::Weights, false, ctx)?;
-            let component = self.document.accessors[*weight].encoding().1;
+        for (&(_, joint_name, joint), &(_, weight_name, weight)) in
+            joint_sets.iter().zip(weight_sets)
+        {
+            let joints = self.attribute(Some(joint_name), joint, Semantic::Joints, ctx)?;
+            let weights = self.attribute(Some(weight_name), weight, Semantic::Weights, ctx)?;
+            let component = self.document.accessors[weight].encoding().1;
             tolerance += component
                 .normalization_divisor()
                 .map_or(0.0, |divisor| 2.0 / divisor);
@@ -771,7 +916,7 @@ impl<'a> MeshReader<'a, '_> {
 fn flat_values<T>(
     data: &AccessorData<'_>,
     count: usize,
-    budget: &mut DecodeBudget,
+    budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
     convert: impl Fn(f64) -> T,
 ) -> Result<Vec<T>, ImportError> {

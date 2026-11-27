@@ -1,16 +1,17 @@
 use baozi_core::{
     AlphaMode, AnisotropyFactors, BlendMode, ClearcoatFactors, ColorInterpretation, ImageId,
-    IridescenceFactors, Material, MetadataMap, MetadataValue, MipmapFilter, PbrMetallicRoughness,
-    PbrSpecularGlossiness, Sampler, SamplerId, Scene, ShadingModel, SheenFactors, SpecularFactors,
-    TexelFilter, Texture, TextureAddressMode, TextureBinding, TextureBlendOp, TextureChannel,
-    TextureChannelSwizzle as Swizzle, TextureId, TextureRole, TextureTransform,
-    TransmissionFactors, Vec2, VolumeFactors,
+    IridescenceFactors, Material, MaterialId, MetadataMap, MetadataValue, MipmapFilter,
+    PbrMetallicRoughness, PbrSpecularGlossiness, Sampler, SamplerId, Scene, ShadingModel,
+    SheenFactors, SpecularFactors, TexelFilter, Texture, TextureAddressMode, TextureBinding,
+    TextureBlendOp, TextureChannel, TextureChannelSwizzle as Swizzle, TextureId, TextureRole,
+    TextureTransform, TransmissionFactors, Vec2, VolumeFactors,
 };
 use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode, try_reserve};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::appearance::{selected, update_ids};
+use crate::budget::DecodeBudget;
 use crate::integer;
 use crate::schema::{Document, Extensions, extension, id, item, metadata};
 
@@ -174,15 +175,27 @@ appearance_properties! {
 pub(crate) fn read_appearance(
     doc: &Document,
     scene: &mut Scene,
+    _budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
-) -> Result<(), ImportError> {
+) -> Result<Vec<Option<MaterialId>>, ImportError> {
     let materials = selected(
         doc.materials.len(),
         scene
             .meshes
             .iter()
             .flat_map(|mesh| &mesh.primitives)
-            .filter_map(|primitive| primitive.material.map(|material| material.index())),
+            .flat_map(|primitive| {
+                primitive
+                    .material
+                    .into_iter()
+                    .chain(
+                        primitive
+                            .material_variants
+                            .iter()
+                            .map(|&(_, material)| material),
+                    )
+                    .map(MaterialId::index)
+            }),
         "material",
     )?;
     try_reserve(
@@ -192,12 +205,18 @@ pub(crate) fn read_appearance(
     )?;
     let texture_table = TextureTable {
         rows: &doc.textures,
+        #[cfg(feature = "vrm")]
+        budget: _budget,
     };
+    let mut material_ids = Vec::new();
+    try_reserve(&mut material_ids, materials.len(), "glTF material IDs")?;
     for (raw, &keep) in doc.materials.iter().zip(&materials) {
         if !keep {
+            material_ids.push(None);
             continue;
         }
         ctx.check_cancelled()?;
+        material_ids.push(Some(MaterialId(id(scene.materials.len())?)));
         scene
             .materials
             .push(read_material(raw, &texture_table, ctx)?);
@@ -256,7 +275,8 @@ pub(crate) fn read_appearance(
         scene.samplers.push(read_sampler(raw)?);
     }
     ctx.check_cancelled()?;
-    update_ids(scene, &materials, &textures, &samplers)
+    update_ids(scene, &material_ids, &textures, &samplers)?;
+    Ok(material_ids)
 }
 
 fn selected_count(selected: &[bool]) -> usize {
@@ -538,11 +558,85 @@ fn read_extensions(
         material.shading_model = ShadingModel::Unlit;
         keep_metadata(&mut material.metadata, name, raw.metadata()?);
     }
+    #[cfg(feature = "vrm")]
+    read_mtoon(extensions, material, textures, ctx)?;
+    Ok(())
+}
+
+#[cfg(feature = "vrm")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMtoon {
+    spec_version: String,
+    shade_color_factor: Option<[f32; 3]>,
+    shade_multiply_texture: Option<RawTextureInfo>,
+    shading_shift_factor: Option<f32>,
+    shading_shift_texture: Option<RawTextureInfo>,
+    shading_toony_factor: Option<f32>,
+    matcap_factor: Option<[f32; 3]>,
+    matcap_texture: Option<RawTextureInfo>,
+    parametric_rim_color_factor: Option<[f32; 3]>,
+    parametric_rim_fresnel_power_factor: Option<f32>,
+    parametric_rim_lift_factor: Option<f32>,
+    rim_multiply_texture: Option<RawTextureInfo>,
+    outline_width_factor: Option<f32>,
+    outline_width_multiply_texture: Option<RawTextureInfo>,
+    outline_color_factor: Option<[f32; 3]>,
+    uv_animation_mask_texture: Option<RawTextureInfo>,
+}
+
+#[cfg(feature = "vrm")]
+fn read_mtoon(
+    extensions: Option<&Extensions>,
+    material: &mut Material,
+    textures: &TextureTable<'_>,
+    ctx: &ImportContext<'_>,
+) -> Result<(), ImportError> {
+    use TextureRole::*;
+    use baozi_core::ToonFactors;
+
+    const NAME: &str = "VRMC_materials_mtoon";
+    let Some((raw, metadata)) =
+        crate::vrm::read_payload::<RawMtoon>(extensions, NAME, textures.budget, ctx)?
+    else {
+        return Ok(());
+    };
+    crate::vrm::check_spec_version(NAME, &raw.spec_version)?;
+    let defaults = ToonFactors::default();
+    material.shading_model = ShadingModel::Toon;
+    material.toon = Some(ToonFactors {
+        shade_color: raw.shade_color_factor.unwrap_or(defaults.shade_color),
+        shading_shift: raw.shading_shift_factor.unwrap_or_default(),
+        shading_toony: raw.shading_toony_factor.unwrap_or(defaults.shading_toony),
+        matcap_color: raw.matcap_factor.unwrap_or(defaults.matcap_color),
+        rim_color: raw
+            .parametric_rim_color_factor
+            .unwrap_or(defaults.rim_color),
+        rim_fresnel_power: raw.parametric_rim_fresnel_power_factor.unwrap_or(5.0),
+        rim_lift: raw.parametric_rim_lift_factor.unwrap_or_default(),
+        outline_width: raw.outline_width_factor.unwrap_or_default(),
+        outline_color: raw.outline_color_factor.unwrap_or(defaults.outline_color),
+    });
+    textures.bind(
+        material,
+        Some((NAME, MetadataMap::new())),
+        &[
+            (ShadeColor, raw.shade_multiply_texture.as_ref()),
+            (ShadingShift, raw.shading_shift_texture.as_ref()),
+            (Matcap, raw.matcap_texture.as_ref()),
+            (Rim, raw.rim_multiply_texture.as_ref()),
+            (OutlineWidth, raw.outline_width_multiply_texture.as_ref()),
+            (UvAnimationMask, raw.uv_animation_mask_texture.as_ref()),
+        ],
+    )?;
+    material.metadata.insert(NAME.into(), metadata);
     Ok(())
 }
 
 struct TextureTable<'a> {
     rows: &'a [RawTexture],
+    #[cfg(feature = "vrm")]
+    budget: &'a DecodeBudget,
 }
 
 impl TextureTable<'_> {
@@ -581,7 +675,9 @@ impl TextureTable<'_> {
                 None => TextureTransform::IDENTITY,
             };
             let strength = match role {
-                TextureRole::Normal | TextureRole::ClearcoatNormal => info.scale,
+                TextureRole::Normal | TextureRole::ClearcoatNormal | TextureRole::ShadingShift => {
+                    info.scale
+                }
                 TextureRole::Occlusion => info.strength,
                 _ => None,
             };
@@ -632,6 +728,12 @@ fn binding_layout(
         IridescenceThickness => ("iridescenceThicknessTexture", One([Green]), Data),
         Diffuse => ("diffuseTexture", Swizzle::RGBA, SrgbColor),
         SpecularGlossiness => ("specularGlossinessTexture", Swizzle::RGBA, SrgbColor),
+        ShadeColor => ("shadeMultiplyTexture", Swizzle::RGB, SrgbColor),
+        ShadingShift => ("shadingShiftTexture", Swizzle::RED, Data),
+        Matcap => ("matcapTexture", Swizzle::RGB, SrgbColor),
+        Rim => ("rimMultiplyTexture", Swizzle::RGB, SrgbColor),
+        OutlineWidth => ("outlineWidthMultiplyTexture", One([Green]), Data),
+        UvAnimationMask => ("uvAnimationMaskTexture", One([Blue]), Data),
         _ => return Err(ImportError::invalid_data("unsupported glTF texture role")),
     })
 }

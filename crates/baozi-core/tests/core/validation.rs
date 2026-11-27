@@ -63,6 +63,7 @@ fn toon_factors_use_documented_defaults_and_validate_all_parameters() {
             shade_color: [1.0; 3],
             shading_shift: 0.0,
             shading_toony: 0.9,
+            matcap_color: [1.0; 3],
             rim_color: [0.0; 3],
             rim_fresnel_power: 1.0,
             rim_lift: 0.0,
@@ -72,8 +73,9 @@ fn toon_factors_use_documented_defaults_and_validate_all_parameters() {
     );
     let valid = ToonFactors {
         shade_color: [2.0; 3],
-        shading_shift: -1.0,
+        shading_shift: -1.25,
         shading_toony: 1.0,
+        matcap_color: [0.25, 0.5, 1.0],
         rim_color: [2.0; 3],
         rim_fresnel_power: 0.0,
         rim_lift: -1.5,
@@ -95,11 +97,15 @@ fn toon_factors_use_documented_defaults_and_validate_all_parameters() {
             ..valid
         },
         ToonFactors {
-            shading_shift: 1.0_f32.next_up(),
+            shading_shift: f32::INFINITY,
             ..valid
         },
         ToonFactors {
             shading_toony: -0.1,
+            ..valid
+        },
+        ToonFactors {
+            matcap_color: [-0.1, 0.0, 0.0],
             ..valid
         },
         ToonFactors {

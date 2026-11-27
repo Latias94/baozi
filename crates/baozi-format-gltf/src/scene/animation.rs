@@ -52,7 +52,7 @@ pub(super) fn read_animations(
     resources: &Resources<'_>,
     nodes: &[Option<NodeId>],
     scene: &mut Scene,
-    budget: &mut DecodeBudget,
+    budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
 ) -> Result<(), ImportError> {
     for (index, raw) in doc.animations.iter().enumerate() {
@@ -160,7 +160,7 @@ fn read_channel(
     sampler: &RawSampler,
     target: AnimationTarget,
     scene: &Scene,
-    budget: &mut DecodeBudget,
+    budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
 ) -> Result<AnimationChannel, ImportError> {
     let (interpolation, stride) = match sampler.interpolation.as_deref().unwrap_or("LINEAR") {
@@ -239,7 +239,7 @@ fn read_output<const N: usize>(
     index: usize,
     count: usize,
     shape: Shape,
-    budget: &mut DecodeBudget,
+    budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
 ) -> Result<(Vec<[f32; N]>, Component), ImportError> {
     let output = item(&doc.accessors, index, "animation output accessor")?;

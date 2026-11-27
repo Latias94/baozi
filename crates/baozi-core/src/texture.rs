@@ -234,6 +234,7 @@ impl TextureBinding {
             | TextureRole::Iridescence
             | TextureRole::IridescenceThickness
             | TextureRole::ShadingShift
+            | TextureRole::UvAnimationMask
             | TextureRole::OutlineWidth => !color && lanes == 1,
         }
     }
@@ -286,6 +287,8 @@ pub enum TextureRole {
     Rim,
     /// Scalar outline width multiplier.
     OutlineWidth,
+    /// Scalar mask for animated texture coordinates.
+    UvAnimationMask,
 }
 
 /// How a binding combines its sample with the preceding value for the same role.

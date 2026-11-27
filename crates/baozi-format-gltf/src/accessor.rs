@@ -173,7 +173,7 @@ impl Accessor {
         }
     }
 
-    fn check_bounds(&self, index: usize) -> Result<(), ImportError> {
+    fn check_bounds(&self, index: usize, has_data: bool) -> Result<(), ImportError> {
         let bounds = [&self.min, &self.max];
         if bounds.into_iter().flatten().any(|bound| {
             bound.len() != self.shape.lanes()
@@ -191,8 +191,7 @@ impl Accessor {
         {
             return Err(invalid("accessor min exceeds max"));
         }
-        if self.buffer_view.is_none()
-            && self.sparse.is_none()
+        if !has_data
             && bounds
                 .into_iter()
                 .flatten()
@@ -202,6 +201,73 @@ impl Accessor {
             return Err(bounds_mismatch(index));
         }
         Ok(())
+    }
+
+    fn layout(&self, index: usize, has_data: bool) -> Result<(Layout, Option<f64>), ImportError> {
+        if self.count == 0 {
+            return Err(invalid("invalid accessor count or byte offset"));
+        }
+        let (shape, component, normalized) = self.encoding();
+        let divisor = if normalized {
+            Some(
+                component
+                    .normalization_divisor()
+                    .ok_or_else(|| invalid("invalid normalized accessor component"))?,
+            )
+        } else {
+            None
+        };
+        self.check_bounds(index, has_data)?;
+        Ok((Layout::new(shape, component), divisor))
+    }
+
+    fn base_span(
+        &self,
+        document: &Document,
+        layout: Layout,
+        vertex: bool,
+    ) -> Result<Option<Span>, ImportError> {
+        if self.buffer_view.is_none() && self.byte_offset.is_some() {
+            return Err(invalid("invalid accessor count or byte offset"));
+        }
+        self.buffer_view
+            .map(|view| {
+                Span::new(
+                    document,
+                    view,
+                    self.byte_offset.unwrap_or_default(),
+                    self.count,
+                    layout,
+                    vertex,
+                )
+            })
+            .transpose()
+    }
+
+    pub(crate) fn can_use_backing_data(
+        &self,
+        excluded_view: usize,
+        resources: &Resources<'_>,
+    ) -> bool {
+        let available = |view| view != excluded_view && resources.has_view_backing(view);
+        let explicit_zeros = [&self.min, &self.max].into_iter().all(|bound| {
+            bound.as_ref().is_some_and(|values| {
+                values.len() == self.shape.lanes()
+                    && values.iter().all(|&value| self.bound(value) == 0.0)
+            })
+        });
+        (self.buffer_view.is_some() || self.sparse.is_some() || explicit_zeros)
+            && self.buffer_view.is_none_or(available)
+            && self.sparse.as_ref().is_none_or(|sparse| {
+                available(sparse.indices.buffer_view) && available(sparse.values.buffer_view)
+            })
+    }
+
+    pub(crate) fn packed_byte_len(&self, index: usize) -> Result<usize, ImportError> {
+        let (layout, _) = self.layout(index, true)?;
+        self.count
+            .checked_mul(layout.stride)
+            .ok_or_else(|| invalid("packed accessor byte length overflow"))
     }
 }
 
@@ -353,6 +419,17 @@ impl Span {
             stride: self.stride,
         })
     }
+
+    fn validate_buffer(&self, document: &Document) -> Result<(), ImportError> {
+        let view = &document.buffer_views[self.view];
+        let buffer = item(&document.buffers, view.buffer, "buffer")?;
+        crate::resources::buffer_range(
+            view.byte_offset.unwrap_or_default(),
+            view.byte_length,
+            buffer.byte_length,
+        )?;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -374,6 +451,76 @@ struct SparseData<'a> {
     component: Component,
     indices: Source<'a>,
     values: Source<'a>,
+}
+
+struct SparseSpans {
+    count: usize,
+    component: Component,
+    indices: Span,
+    values: Span,
+}
+
+impl SparseSpans {
+    fn new(
+        document: &Document,
+        accessor: &Accessor,
+        layout: Layout,
+    ) -> Result<Option<Self>, ImportError> {
+        let Some(sparse) = &accessor.sparse else {
+            return Ok(None);
+        };
+        let component = sparse.indices.component_type;
+        if sparse.count == 0 || sparse.count > accessor.count || component.unsigned_max().is_none()
+        {
+            return Err(invalid("invalid sparse accessor count or index component"));
+        }
+        Ok(Some(Self {
+            count: sparse.count,
+            component,
+            indices: Span::new(
+                document,
+                sparse.indices.buffer_view,
+                sparse.indices.byte_offset.unwrap_or_default(),
+                sparse.count,
+                Layout::new(Shape::Scalar, component),
+                false,
+            )?,
+            values: Span::new(
+                document,
+                sparse.values.buffer_view,
+                sparse.values.byte_offset.unwrap_or_default(),
+                sparse.count,
+                layout,
+                false,
+            )?,
+        }))
+    }
+
+    fn borrow<'a>(
+        self,
+        resources: &'a Resources<'_>,
+        count: usize,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<SparseData<'a>, ImportError> {
+        let indices = self.indices.borrow(resources, ctx)?;
+        let mut previous = None;
+        for row in 0..self.count {
+            if row.is_multiple_of(4096) {
+                ctx.check_cancelled()?;
+            }
+            let target = self.component.raw(indices.row(row), 0) as usize;
+            if target >= count || previous.is_some_and(|last| last >= target) {
+                return Err(invalid("sparse indices must be increasing and in range"));
+            }
+            previous = Some(target);
+        }
+        Ok(SparseData {
+            count: self.count,
+            component: self.component,
+            indices,
+            values: self.values.borrow(resources, ctx)?,
+        })
+    }
 }
 
 impl<'a> SparseData<'a> {
@@ -406,90 +553,70 @@ impl<'a> AccessorData<'a> {
         ctx: &mut ImportContext<'_>,
     ) -> Result<Self, ImportError> {
         let accessor = item(&document.accessors, index, "accessor")?;
-        let (shape, component, normalized) = accessor.encoding();
         ImportLimits::check_count("accessor elements", accessor.count, maximum)?;
         ctx.check_cancelled()?;
-        if accessor.count == 0 || (accessor.buffer_view.is_none() && accessor.byte_offset.is_some())
-        {
-            return Err(invalid("invalid accessor count or byte offset"));
-        }
-        let divisor = if normalized {
-            Some(
-                component
-                    .normalization_divisor()
-                    .ok_or_else(|| invalid("invalid normalized accessor component"))?,
-            )
-        } else {
-            None
-        };
-        accessor.check_bounds(index)?;
-        let layout = Layout::new(shape, component);
-        let base = accessor
-            .buffer_view
-            .map(|view| {
-                Span::new(
-                    document,
-                    view,
-                    accessor.byte_offset.unwrap_or_default(),
-                    accessor.count,
-                    layout,
-                    vertex,
-                )
-            })
+        let (layout, divisor) = accessor.layout(
+            index,
+            accessor.buffer_view.is_some() || accessor.sparse.is_some(),
+        )?;
+        let base = accessor.base_span(document, layout, vertex)?;
+        let sparse = SparseSpans::new(document, accessor, layout)?
+            .map(|spans| spans.borrow(resources, accessor.count, ctx))
             .transpose()?;
-        let sparse = if let Some(sparse) = &accessor.sparse {
-            let component = sparse.indices.component_type;
-            if sparse.count == 0
-                || sparse.count > accessor.count
-                || component.unsigned_max().is_none()
-            {
-                return Err(invalid("invalid sparse accessor count or index component"));
-            }
-            let indices = &sparse.indices;
-            let values = &sparse.values;
-            let index_span = Span::new(
-                document,
-                indices.buffer_view,
-                indices.byte_offset.unwrap_or_default(),
-                sparse.count,
-                Layout::new(Shape::Scalar, component),
-                false,
-            )?;
-            let value_span = Span::new(
-                document,
-                values.buffer_view,
-                values.byte_offset.unwrap_or_default(),
-                sparse.count,
-                layout,
-                false,
-            )?;
-            let indices = index_span.borrow(resources, ctx)?;
-            let mut previous = None;
-            for row in 0..sparse.count {
-                if row.is_multiple_of(4096) {
-                    ctx.check_cancelled()?;
-                }
-                let target = component.raw(indices.row(row), 0) as usize;
-                if target >= accessor.count || previous.is_some_and(|last| last >= target) {
-                    return Err(invalid("sparse indices must be increasing and in range"));
-                }
-                previous = Some(target);
-            }
-            Some(SparseData {
-                count: sparse.count,
-                component,
-                indices,
-                values: value_span.borrow(resources, ctx)?,
-            })
-        } else {
-            None
-        };
         let base = base.map(|span| span.borrow(resources, ctx)).transpose()?;
         Ok(Self {
             accessor,
             index,
             layout,
             base,
+            sparse,
+            divisor,
+        })
+    }
+
+    pub(crate) fn validate_layout(
+        document: &Document,
+        index: usize,
+        vertex: bool,
+    ) -> Result<(), ImportError> {
+        let accessor = item(&document.accessors, index, "accessor")?;
+        let (layout, _) = accessor.layout(
+            index,
+            accessor.buffer_view.is_some() || accessor.sparse.is_some(),
+        )?;
+        if let Some(span) = accessor.base_span(document, layout, vertex)? {
+            span.validate_buffer(document)?;
+        }
+        if let Some(spans) = SparseSpans::new(document, accessor, layout)? {
+            spans.indices.validate_buffer(document)?;
+            spans.values.validate_buffer(document)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn from_packed(
+        document: &'a Document,
+        resources: &'a Resources<'_>,
+        index: usize,
+        bytes: &'a [u8],
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Self, ImportError> {
+        let accessor = item(&document.accessors, index, "Draco accessor")?;
+        let (layout, divisor) = accessor.layout(index, true)?;
+        if accessor.count.checked_mul(layout.stride) != Some(bytes.len()) {
+            return Err(invalid("packed accessor length disagrees with its layout"));
+        }
+        let sparse = SparseSpans::new(document, accessor, layout)?
+            .map(|spans| spans.borrow(resources, accessor.count, ctx))
+            .transpose()?;
+        Ok(Self {
+            accessor,
+            index,
+            layout,
+            base: Some(Source {
+                bytes,
+                stride: layout.stride,
+            }),
             sparse,
             divisor,
         })
@@ -616,7 +743,7 @@ impl<'a> AccessorData<'a> {
     pub(crate) fn floats<const N: usize>(
         &self,
         ctx: &mut ImportContext<'_>,
-        budget: &mut DecodeBudget,
+        budget: &DecodeBudget,
     ) -> Result<Vec<[f32; N]>, ImportError> {
         if N != self.accessor.shape.lanes() {
             return Err(invalid("accessor has the wrong number of components"));
@@ -660,7 +787,7 @@ impl<'a> AccessorData<'a> {
     pub(crate) fn morph_delta(
         &self,
         ctx: &mut ImportContext<'_>,
-        budget: &mut DecodeBudget,
+        budget: &DecodeBudget,
     ) -> Result<MorphDelta, ImportError> {
         if self.accessor.shape != Shape::Vec3 {
             return Err(invalid("morph accessor must be VEC3"));

@@ -6,10 +6,11 @@ decoder. Buffers can be GLB chunks, relative files or data URIs. Accessors suppo
 interleaved, sparse and implicit-zero layouts, including normalized integers and mesh quantization.
 
 The importer selects the document's default scene or one chosen with
-`GltfOptions { scene_selection: GltfSceneSelection::Index(index) }`. In Lenient mode a document
-with multiple scenes and no default uses scene zero and emits a diagnostic. Resource reads follow
-retained nodes, meshes and animation, and only material-referenced images are loaded. Cyclic or
-shared-child hierarchies and out-of-closure skin joints fail validation.
+`GltfOptions { scene_selection: GltfSceneSelection::Index(index), ..Default::default() }`.
+With multiple scenes and no declared default, Lenient mode selects scene zero and emits a
+diagnostic. Resource reads follow retained nodes, meshes and animation, and only
+material-referenced images are loaded. Cyclic or shared-child hierarchies and out-of-closure
+skin joints fail validation.
 
 All seven primitive modes remain available in the scene. The importer retains TRS or matrices,
 skins with inverse binds and joint palette influences, morphs, STEP/LINEAR/CUBICSPLINE animation,
@@ -20,10 +21,46 @@ Supported extensions include `KHR_mesh_quantization`, `KHR_lights_punctual`,
 `KHR_texture_transform`, `KHR_materials_unlit`, `KHR_materials_emissive_strength`,
 `KHR_materials_clearcoat`, `KHR_materials_sheen`, `KHR_materials_ior`, `KHR_materials_specular`,
 `KHR_materials_transmission`, `KHR_materials_volume`, `KHR_materials_anisotropy`,
-`KHR_materials_iridescence`, and `KHR_materials_pbrSpecularGlossiness`.
+`KHR_materials_iridescence`, `KHR_materials_pbrSpecularGlossiness`,
+`EXT_mesh_gpu_instancing`, and `KHR_materials_variants`.
+
+Instance transforms are attached to the mesh placement and contribute to scene bounds.
+Custom instance accessors participate in layout and count validation and emit a diagnostic
+when their values are omitted from the scene.
+Variant mappings keep materials referenced only by alternatives, including their textures.
+
+## Compression
+
+The standalone crate enables its pure Rust `meshopt` feature by default. It decodes
+`EXT_meshopt_compression` for vertex attributes, triangle lists, and index sequences, including
+the octahedral, quaternion, and exponential filters. The decoder supports vertex streams
+version 0 and index streams versions 0 and 1. Each expanded buffer view is charged
+once to the same budget as geometry, skins, and animation. Disabling the feature uses the
+uncompressed fallback for optional meshopt assets and rejects the required extension.
+
+To read `KHR_draco_mesh_compression`, configure `GltfOptions::with_draco_decoder` with an
+`Arc` to your `DracoDecoder`. Baozi passes the compressed bytes and exact output layout,
+counts, and byte limit, then validates the returned accessors before importing them. The
+decoder remains responsible for limiting its own scratch memory. Without a decoder, only
+an optional Draco asset with readable uncompressed accessors can fall back. An implicit
+all-zero accessor needs explicit zero `min` and `max` values to establish a fallback.
+
+## VRM 1.0
+
+Enable `baozi/format-vrm` (included in `all-formats`) or standalone `baozi-format-gltf/vrm`
+for VRM 1.0 GLB avatars. MToon materials are represented as toon factors and texture
+bindings. `VrmMetadata::from_scene` exposes the avatar profile, SpringBone payload,
+and authored node constraints. The metadata stores source coordinates and indices.
+Use `node_id` and `material_id` to resolve references in the imported scene. These IDs
+refer to the arenas as imported. Required extensions report an error when the selected
+scene omits their node or material references. Runtime constraint and SpringBone evaluation
+belong to the consumer.
+
+## Validation
 
 Unsupported required extensions fail. Strict mode rejects unknown extensions on child objects
-as well as at the document level and requires all required extensions to appear in `extensionsUsed`.
+as well as at the document level and requires recognized extensions to be used on the right
+glTF objects and declared in `extensionsUsed`.
 Lenient mode reports each unknown extension once and preserves its raw JSON on objects retained
 with metadata. Document extras are stored under `extras`, and `/asset/extras` under `asset.extras`.
 
