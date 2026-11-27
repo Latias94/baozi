@@ -48,6 +48,38 @@ impl Geometry {
     }
 }
 
+#[test]
+fn index_limit_counts_only_explicit_indices() {
+    let mut doc = point_document();
+    doc["scene"] = json!(0);
+    doc["accessors"][0]["count"] = json!(3);
+    doc["meshes"][0]["primitives"][0]["mode"] = json!(4);
+    let limited = importer()
+        .with_mode(ImportMode::Strict)
+        .with_limits(ImportLimits {
+            max_vertices: 100,
+            max_indices: 0,
+            ..Default::default()
+        });
+    let report = read(&limited, &doc).unwrap();
+    assert!(report.scene.meshes[0].primitives[0].indices.is_none());
+
+    doc["accessors"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"componentType":5121,"type":"SCALAR","count":3}));
+    doc["meshes"][0]["primitives"][0]["indices"] = json!(1);
+    let error = read(&limited, &doc).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "indices",
+            actual: 3,
+            maximum: 0,
+        }
+    ));
+}
+
 fn signed_bytes(component: u32, lanes: &[i16]) -> Vec<u8> {
     if component == 5120 {
         lanes
@@ -199,13 +231,31 @@ fn joint_indices_paired_with_zero_weight_do_not_reach_scene_validation() {
 #[test]
 fn skin_weight_rounding_scales_with_row_width_and_lenient_repairs_positive_sums() {
     let strict = importer().with_mode(ImportMode::Strict);
-    let wide = skinned_geometry(&[([0, 1, 2, 3], [33, 33, 32, 32]), ([4, 5, 6, 7], [32; 4])]);
-    let report = wide.read(&strict).unwrap();
-    let rows = report.scene.meshes[0].primitives[0]
-        .influences
-        .as_ref()
-        .unwrap();
-    assert!((rows.weights.iter().sum::<f32>() - 1.0).abs() < f32::EPSILON);
+    let u8_weights = skinned_geometry(&[([0, 1, 2, 3], [33, 33, 32, 32]), ([4, 5, 6, 7], [32; 4])]);
+    let mut u16_weights = skinned_geometry(&[([0, 1, 2, 3], [255, 0, 0, 0])]);
+    let lanes: Vec<_> = [16_384u16; 4]
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    u16_weights.attribute(
+        "WEIGHTS_0",
+        json!({"type":"VEC4","count":1,"componentType":5123,"normalized":true}),
+        &lanes,
+    );
+    for mesh in [u8_weights, u16_weights] {
+        let report = mesh.read(&strict).unwrap();
+        let rows = report.scene.meshes[0].primitives[0]
+            .influences
+            .as_ref()
+            .unwrap();
+        assert!((rows.weights.iter().sum::<f32>() - 1.0).abs() < f32::EPSILON);
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.code != "gltf-skin-weight-rounding")
+        );
+    }
 
     let narrow = skinned_geometry(&[([0, 1, 2, 3], [65, 65, 64, 64])]);
     let error = narrow.read(&strict).unwrap_err();

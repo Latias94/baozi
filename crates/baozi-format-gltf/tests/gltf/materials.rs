@@ -9,6 +9,26 @@ use serde_json::{Value, json};
 use super::{importer, point_document, read};
 
 #[test]
+fn alpha_cutoff_must_be_nonnegative_even_when_unused() {
+    let mut doc = point_document();
+    doc["scene"] = json!(0);
+    doc["meshes"][0]["primitives"][0]["material"] = json!(0);
+    for alpha_mode in [None, Some("OPAQUE"), Some("BLEND"), Some("MASK")] {
+        let mut material = json!({"alphaCutoff":-0.125});
+        if let Some(alpha_mode) = alpha_mode {
+            material["alphaMode"] = json!(alpha_mode);
+        }
+        doc["materials"] = json!([material]);
+        for mode in [ImportMode::Strict, ImportMode::Lenient] {
+            let error = read(&importer().with_mode(mode), &doc).unwrap_err();
+            assert!(error.to_string().contains("alphaCutoff"), "{error}");
+        }
+        doc["materials"][0]["alphaCutoff"] = json!(0);
+        assert!(read(&importer().with_mode(ImportMode::Strict), &doc).is_ok());
+    }
+}
+
+#[test]
 fn material_extensions_emit_factors_and_role_specific_samples() {
     let mut doc = point_document();
     doc["extensionsUsed"] = json!([

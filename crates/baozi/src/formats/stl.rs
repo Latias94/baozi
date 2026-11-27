@@ -32,14 +32,8 @@ impl FormatImporter for StlImporter {
 
     fn can_read(&self, header: &[u8], extension_hint: Option<&str>) -> MatchConfidence {
         let hinted = extension_hint.is_some_and(|ext| ext.eq_ignore_ascii_case("stl"));
-        let text = header
-            .strip_prefix(UTF8_BOM)
-            .unwrap_or(header)
-            .trim_ascii_start();
-        let solid = text
-            .get(..5)
-            .is_some_and(|word| word.eq_ignore_ascii_case(b"solid"))
-            && text.get(5).is_none_or(u8::is_ascii_whitespace);
+        let text = header.strip_prefix(UTF8_BOM).unwrap_or(header);
+        let solid = starts_with_solid(text.iter().copied()) || has_utf16_solid_prefix(header);
 
         if let Some((count, end)) = binary_layout(header) {
             let length = header.len() as u64;
@@ -76,13 +70,39 @@ impl FormatImporter for StlImporter {
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
         let bytes = ctx.read_primary()?;
         if let Some((count, end)) = binary_layout(&bytes)
-            && (end <= bytes.len() as u64 || has_binary_bytes(&bytes))
+            && (end <= bytes.len() as u64
+                || (has_binary_bytes(&bytes)
+                    && (ctx.mode() != ImportMode::Lenient || !has_utf16_solid_prefix(&bytes))))
         {
             read_binary(ctx, &bytes, count, end)
         } else {
             read_ascii(ctx, &bytes)
         }
     }
+}
+
+fn starts_with_solid(bytes: impl Iterator<Item = u8>) -> bool {
+    let mut text = bytes.skip_while(u8::is_ascii_whitespace);
+    b"solid".iter().all(|letter| {
+        text.next()
+            .is_some_and(|byte| byte.eq_ignore_ascii_case(letter))
+    }) && text.next().is_none_or(|byte| byte.is_ascii_whitespace())
+}
+
+fn has_utf16_solid_prefix(bytes: &[u8]) -> bool {
+    let (text, low_byte) = match bytes {
+        [0xff, 0xfe, text @ ..] => (text, 0),
+        [0xfe, 0xff, text @ ..] => (text, 1),
+        _ => return false,
+    };
+    let code_units = text.as_chunks::<2>().0.iter().map(|unit| {
+        if unit[1 - low_byte] == 0 {
+            unit[low_byte]
+        } else {
+            0
+        }
+    });
+    starts_with_solid(code_units)
 }
 
 fn binary_layout(bytes: &[u8]) -> Option<(u32, u64)> {
@@ -139,7 +159,7 @@ fn read_binary(
     let vertices = count
         .checked_mul(3)
         .ok_or_else(|| ImportError::invalid_data("STL vertex count overflow"))?;
-    check_geometry(ctx, vertices)?;
+    ImportLimits::check_count("vertices", vertices, ctx.limits().max_vertices)?;
     check_placement(ctx, 1)?;
     ctx.check_cancelled()?;
 
@@ -245,7 +265,7 @@ fn read_ascii(ctx: &mut ImportContext<'_>, bytes: &[u8]) -> Result<Scene, Import
             total_vertices = total_vertices
                 .checked_add(3)
                 .ok_or_else(|| ImportError::invalid_data("STL vertex count overflow"))?;
-            check_geometry(ctx, total_vertices)?;
+            ImportLimits::check_count("vertices", total_vertices, ctx.limits().max_vertices)?;
             read_ascii_facet(ctx, &mut lines, line, &mut facets)?;
         }
         if facets.normals.is_empty() {
@@ -427,11 +447,6 @@ fn read_ascii_vector(
         return Err(invalid());
     }
     Ok(value)
-}
-
-fn check_geometry(ctx: &ImportContext<'_>, vertices: usize) -> Result<(), ImportError> {
-    ImportLimits::check_count("vertices", vertices, ctx.limits().max_vertices)?;
-    ImportLimits::check_count("indices", vertices, ctx.limits().max_indices)
 }
 
 fn check_placement(ctx: &ImportContext<'_>, count: usize) -> Result<(), ImportError> {

@@ -314,6 +314,14 @@ fn read_material(
 
     let emissive = raw.emissive_factor.unwrap_or_default();
     check_color_factor(&emissive, "emissiveFactor", ctx.mode())?;
+    if raw
+        .alpha_cutoff
+        .is_some_and(|cutoff| !cutoff.is_finite() || cutoff < 0.0)
+    {
+        return Err(ImportError::invalid_data(
+            "glTF alphaCutoff must be finite and nonnegative",
+        ));
+    }
     let mut material = Material {
         name: raw.name.clone(),
         alpha_mode: match raw.alpha_mode {

@@ -48,6 +48,10 @@ impl ConvertSpace {
         Self::new(SceneSpace::BLENDER)
     }
 
+    pub(crate) fn validate_mapping(&self, source: SceneSpace) -> Result<(), PostProcessError> {
+        SpaceMap::new(source, self.target).map(|_| ())
+    }
+
     pub(crate) fn changes_front_winding(&self, source: SceneSpace) -> bool {
         differs(source.front_face_winding, self.target.front_face_winding)
     }

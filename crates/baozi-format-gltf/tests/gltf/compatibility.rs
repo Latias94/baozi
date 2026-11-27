@@ -1,4 +1,4 @@
-use baozi_core::{ImageData, MetadataValue};
+use baozi_core::{ImageData, LightId, MetadataValue, Vec2};
 use baozi_format_gltf::GltfImporter;
 use baozi_import::{FormatImporter, ImportErrorKind, ImportLimits, ImportMode, MatchConfidence};
 use serde_json::{Value, json};
@@ -131,9 +131,136 @@ fn required_extensions_must_be_declared_used_in_strict_mode() {
 }
 
 #[test]
+fn strict_rejects_non_object_extensions_before_projection() {
+    let strict = importer().with_mode(ImportMode::Strict);
+    let mut doc = point_document();
+    doc["scene"] = json!(0);
+    for malformed in [
+        json!([{}]),
+        json!("extension"),
+        json!(1),
+        json!(true),
+        json!(null),
+    ] {
+        doc["accessors"][0]["extensions"] = malformed;
+        let error = read(&strict, &doc).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("/accessors/0/extensions"), "{error}");
+        assert!(message.contains("object"), "{error}");
+    }
+}
+
+#[test]
+fn strict_requires_extensions_used_for_supported_occurrences() {
+    let strict = importer().with_mode(ImportMode::Strict);
+    let mut doc = json!({
+        "asset":{"version":"2.0"},
+        "materials":[{
+            "extensions":{"KHR_materials_unlit":{}},
+            "normalTexture":{"index":0,"extensions":{"KHR_texture_transform":{}}}
+        }],
+        "textures":[{"source":0}],
+        "images":[{"uri":"unused.png"}]
+    });
+    let error = read(&strict, &doc).unwrap_err();
+    assert!(error.to_string().contains("extensionsUsed"), "{error}");
+    for (declared, missing) in [
+        ("KHR_texture_transform", "KHR_materials_unlit"),
+        ("KHR_materials_unlit", "KHR_texture_transform"),
+    ] {
+        doc["extensionsUsed"] = json!([declared]);
+        let error = read(&strict, &doc).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains(missing), "{error}");
+        assert!(message.contains("extensionsUsed"), "{error}");
+        assert!(read(&importer(), &doc).is_ok());
+    }
+    doc["extensionsUsed"] = json!(["KHR_materials_unlit", "KHR_texture_transform"]);
+    assert!(read(&strict, &doc).is_ok());
+}
+
+#[test]
+fn supported_extensions_require_their_gltf_host() {
+    let strict = importer().with_mode(ImportMode::Strict);
+    let lenient = importer();
+    let document = json!({
+        "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}],
+        "nodes":[{"normalTexture":{"index":0}}],
+        "materials":[{"extensions":{"KHR_materials_unlit":{"clearcoatNormalTexture":{"index":0}}}}],
+        "textures":[{"source":0}],
+        "images":[{"uri":"unused.png"}],
+        "extensionsUsed":[
+            "KHR_lights_punctual", "KHR_materials_unlit", "KHR_texture_transform",
+            "KHR_mesh_quantization"
+        ],
+        "extensionsRequired":["KHR_mesh_quantization"]
+    });
+    for (host, name) in [
+        ("", "KHR_materials_unlit"),
+        ("/scenes/0", "KHR_lights_punctual"),
+        ("/textures/0", "KHR_texture_transform"),
+        ("/nodes/0/normalTexture", "KHR_texture_transform"),
+        (
+            "/materials/0/extensions/KHR_materials_unlit/clearcoatNormalTexture",
+            "KHR_texture_transform",
+        ),
+        ("", "KHR_mesh_quantization"),
+    ] {
+        let mut doc = document.clone();
+        doc.pointer_mut(host).unwrap()["extensions"][name] = json!({});
+        let path = format!("{host}/extensions/{name}");
+        let error = read(&strict, &doc).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("invalid host") && message.contains(&path),
+            "{error}"
+        );
+        let report = read(&lenient, &doc).unwrap();
+        assert!(
+            report.diagnostics.iter().any(|diag| {
+                diag.code == "gltf-extension-host"
+                    && diag.message.contains("invalid host")
+                    && diag.message.contains(&path)
+            }),
+            "{path}: {:?}",
+            report.diagnostics
+        );
+    }
+}
+
+#[test]
+fn strict_preserves_lights_and_texture_transforms_on_their_legal_hosts() {
+    let mut doc = point_document();
+    doc["scene"] = json!(0);
+    doc["extensionsUsed"] = json!(["KHR_lights_punctual", "KHR_texture_transform"]);
+    doc["extensions"] = json!({"KHR_lights_punctual":{"lights":[{"type":"point","intensity":2}]}});
+    doc["nodes"][0]["extensions"] = json!({"KHR_lights_punctual":{"light":0}});
+    let primitive = &mut doc["meshes"][0]["primitives"][0];
+    primitive["material"] = json!(0);
+    primitive["attributes"]["TEXCOORD_0"] = json!(1);
+    doc["accessors"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"VEC2","componentType":5126,"count":1}));
+    doc["materials"] = json!([{"pbrMetallicRoughness":{"baseColorTexture":{
+        "index":0,"extensions":{"KHR_texture_transform":{"offset":[0.25,0.5]}}
+    }}}]);
+    doc["textures"] = json!([{"source":0}]);
+    doc["images"] = json!([{"uri":"data:image/png;base64,AAEC"}]);
+
+    let report = read(&importer().with_mode(ImportMode::Strict), &doc).unwrap();
+    assert_eq!(report.scene.nodes[0].lights, [LightId(0)]);
+    assert_eq!(report.scene.lights[0].intensity, 2.0);
+    assert_eq!(
+        report.scene.materials[0].bindings[0].transform.offset,
+        Vec2::new(0.25, 0.5)
+    );
+}
+
+#[test]
 fn strict_null_check_skips_extras_and_strings_but_not_nonfinal_duplicate_fields() {
     let strict = importer().with_mode(ImportMode::Strict);
-    let allowed = br#"{"asset":{"version":"2.0","generator":"null"},"\u0065xtras":{"extensions":{"VENDOR_user":null},"nested":[null,{"labels":[null]}]}}"#;
+    let allowed = br#"{"asset":{"version":"2.0","generator":"null"},"\u0065xtras":{"extensions":{"VENDOR_user":null,"KHR_texture_transform":{}},"nested":[null,{"labels":[null],"extensions":false}]}}"#;
     let report = strict.read_bytes("allowed.gltf", allowed).unwrap();
     let MetadataValue::Map(extras) = &report.scene.metadata["extras"] else {
         panic!("missing user extras");
@@ -149,7 +276,7 @@ fn strict_null_check_skips_extras_and_strings_but_not_nonfinal_duplicate_fields(
     for invalid in [
         br#"{"asset":{"version":"2.0"},"scene":null}"#.as_slice(),
         br#"{"asset":{"version":"2.0"},"ignored":[{"field":null,"field":false}]}"#,
-        br#"{"asset":{"version":"2.0"},"extensions":{"KHR_lights_punctual":{"lights":[{"type":"spot","spot":{"outerConeAngle":null}}]}}}"#,
+        br#"{"asset":{"version":"2.0"},"extensionsUsed":["KHR_lights_punctual"],"extensions":{"KHR_lights_punctual":{"lights":[{"type":"spot","spot":{"outerConeAngle":null}}]}}}"#,
     ] {
         let error = strict.read_bytes("null.gltf", invalid).unwrap_err();
         assert!(error.to_string().contains("instead of null"), "{error}");

@@ -12,6 +12,19 @@ fn solid(name: &str) -> String {
     format!("solid {name}\n{FACET}endsolid {name}\n")
 }
 
+fn utf16(text: &str, little_endian: bool) -> Vec<u8> {
+    let encode: fn(u16) -> [u8; 2] = if little_endian {
+        u16::to_le_bytes
+    } else {
+        u16::to_be_bytes
+    };
+    "\u{feff}"
+        .encode_utf16()
+        .chain(text.encode_utf16())
+        .flat_map(encode)
+        .collect()
+}
+
 fn binary(count: u32) -> Vec<u8> {
     let mut bytes = vec![b' '; 80];
     let header = b"solid plausible text\nfacet normal 2 -3 4\nouter loop\n";
@@ -162,6 +175,52 @@ fn legacy_solid_names_are_decoded_as_text_not_truncated_binary() {
 }
 
 #[test]
+fn lenient_recovers_utf16_solids_that_reach_the_binary_preamble() {
+    let document = format!("\n  SoLiD café 🧩\n{FACET}endsolid café 🧩\n");
+    for little_endian in [true, false] {
+        let bytes = utf16(&document, little_endian);
+        assert!(bytes.len() > 84);
+        for path in ["utf16.stl", "utf16.data"] {
+            let report = baozi::load_bytes(path, &bytes).unwrap();
+            assert_eq!(report.scene.meshes[0].name.as_deref(), Some("café 🧩"));
+            assert_eq!(report.scene.meshes[0].primitives[0].face_count(), 1);
+            let [warning] = report.diagnostics.as_slice() else {
+                panic!("expected one encoding warning");
+            };
+            assert_eq!(warning.code, "stl-encoding");
+            assert_eq!(warning.location.as_ref().unwrap().byte_span, Some(0..1));
+        }
+        let error = Importer::default()
+            .with_mode(ImportMode::Strict)
+            .read_bytes("utf16.stl", &bytes)
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::InvalidData { message, location: Some(location) }
+                if message.contains("truncated") && location.byte_span == Some(80..84)
+        ));
+    }
+}
+
+#[test]
+fn complete_binary_stl_takes_precedence_over_a_utf16_solid_prefix() {
+    for little_endian in [true, false] {
+        let mut bytes = binary(1);
+        let header = utf16("solid part\n", little_endian);
+        bytes[..header.len()].copy_from_slice(&header);
+        for mode in [ImportMode::Lenient, ImportMode::Strict] {
+            let report = Importer::default()
+                .with_mode(mode)
+                .read_bytes("binary.data", &bytes)
+                .unwrap();
+            assert_eq!(report.scene.meshes[0].name.as_deref(), Some("<STL_BINARY>"));
+            assert_eq!(report.scene.meshes[0].primitives[0].face_count(), 1);
+            assert!(report.diagnostics.is_empty());
+        }
+    }
+}
+
+#[test]
 fn empty_stl_requires_an_explicit_empty_solid_or_binary_count() {
     let strict = Importer::default().with_mode(ImportMode::Strict);
     for bytes in [b"solid empty\nendsolid empty\n".as_slice(), &binary(0)] {
@@ -172,6 +231,27 @@ fn empty_stl_requires_an_explicit_empty_solid_or_binary_count() {
         assert!(strict.read_bytes("empty.stl", bytes).is_err());
     }
     assert!(baozi::load_bytes("incomplete.stl", b"solid empty\n").is_err());
+}
+
+#[test]
+fn ascii_and_binary_stl_do_not_consume_the_explicit_index_budget() {
+    let ascii = solid("part");
+    let binary = binary(1);
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let importer = Importer::default()
+            .with_mode(mode)
+            .with_limits(ImportLimits {
+                max_vertices: 100,
+                max_indices: 0,
+                ..Default::default()
+            });
+        for bytes in [ascii.as_bytes(), binary.as_slice()] {
+            let report = importer.read_bytes("part.stl", bytes).unwrap();
+            let primitive = &report.scene.meshes[0].primitives[0];
+            assert_eq!(primitive.face_count(), 1);
+            assert!(primitive.indices.is_none());
+        }
+    }
 }
 
 #[test]
@@ -195,13 +275,6 @@ fn strict_crlf_solids_keep_independent_meshes_and_share_limits() {
                 ..Default::default()
             },
             "vertices",
-        ),
-        (
-            ImportLimits {
-                max_indices: 5,
-                ..Default::default()
-            },
-            "indices",
         ),
         (
             ImportLimits {

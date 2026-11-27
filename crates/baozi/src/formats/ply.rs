@@ -501,7 +501,6 @@ impl<'a> Header<'a> {
         if let Some(surface) = surfaces.first_mut() {
             merge(surface, vertex)?;
         } else {
-            ImportLimits::check_count("indices", vertices, limits.max_indices)?;
             push(&mut surfaces, vertex, "PLY primitives")?;
         }
         Ok(Scene {
@@ -773,19 +772,29 @@ impl Element<'_> {
         })
     }
 
-    fn aliases<const N: usize>(&self, groups: &[[&str; N]], required: usize) -> [Option<usize>; N] {
-        let mut fallback = [None; N];
-        let mut preferred = None;
+    fn channel_slots<const N: usize>(
+        &self,
+        ctx: &mut ImportContext<'_>,
+        groups: &[[&str; N]],
+        required: usize,
+        name: &str,
+    ) -> Result<Option<[Option<usize>; N]>, ImportError> {
+        let mut partial = false;
         for group in groups {
             let slots = self.scalars(*group);
-            if preferred.is_none() && slots[..required].iter().all(Option::is_some) {
-                preferred = Some(slots);
+            if slots[..required].iter().all(Option::is_some) {
+                return Ok(Some(slots));
             }
-            fallback = std::array::from_fn(|lane| fallback[lane].or(slots[lane]));
+            partial |= slots.iter().flatten().count() >= 2;
         }
-        preferred.map_or(fallback, |slots| {
-            std::array::from_fn(|lane| slots[lane].or(fallback[lane]))
-        })
+        if partial {
+            self.mark.unsupported(
+                ctx,
+                "ply.partial_channel",
+                format!("retaining incomplete PLY {name} as custom scalar fields"),
+            )?;
+        }
+        Ok(None)
     }
 
     fn layout(
@@ -823,17 +832,20 @@ impl Element<'_> {
             } else {
                 Positions::F32(reserved(capacity, "PLY positions")?)
             };
-            let uv = self.aliases(&[["s", "t"], ["u", "v"], ["texture_u", "texture_v"]], 2);
-            if complete(ctx, self.mark, &uv, 2, "texcoords")? {
+            if let Some(uv) = self.channel_slots(
+                ctx,
+                &[["s", "t"], ["u", "v"], ["texture_u", "texture_v"]],
+                2,
+                "texcoords",
+            )? {
                 self.bind(uv, Field::Uv);
                 output
                     .texcoords
                     .push(texcoords(domain, reserved(capacity, "PLY vertex UVs")?));
             }
         }
-        let normal = self.scalars(["nx", "ny", "nz"]);
         if (kind == Kind::Vertex || !has_vertex_normals)
-            && complete(ctx, self.mark, &normal, 3, "normals")?
+            && let Some(normal) = self.channel_slots(ctx, &[["nx", "ny", "nz"]], 3, "normals")?
         {
             self.bind(normal, Field::Normal);
             output.normals = Some(TypedAttribute {
@@ -841,7 +853,8 @@ impl Element<'_> {
                 values: reserved(capacity, "PLY normals")?,
             });
         }
-        let rgba = self.aliases(
+        if let Some(rgba) = self.channel_slots(
+            ctx,
             &[
                 ["red", "green", "blue", "alpha"],
                 ["r", "g", "b", "a"],
@@ -853,8 +866,8 @@ impl Element<'_> {
                 ],
             ],
             3,
-        );
-        if complete(ctx, self.mark, &rgba, 3, "colors")? {
+            "colors",
+        )? {
             if let Some(&index) = rgba
                 .iter()
                 .flatten()
@@ -1059,27 +1072,6 @@ impl Element<'_> {
                 self.properties[index].field = field(lane);
             }
         }
-    }
-}
-
-fn complete(
-    ctx: &mut ImportContext<'_>,
-    mark: Mark,
-    slots: &[Option<usize>],
-    required: usize,
-    name: &str,
-) -> Result<bool, ImportError> {
-    if slots[..required].iter().all(Option::is_some) {
-        Ok(true)
-    } else {
-        if slots.iter().flatten().count() >= 2 {
-            mark.unsupported(
-                ctx,
-                "ply.partial_channel",
-                format!("retaining incomplete PLY {name} as custom scalar fields"),
-            )?;
-        }
-        Ok(false)
     }
 }
 

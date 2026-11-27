@@ -260,6 +260,44 @@ fn polygon_retains_vertex_and_corner_uvs_and_face_scalars() {
 }
 
 #[test]
+fn points_do_not_consume_the_explicit_index_budget() {
+    let header = "ply\nformat ascii 1.0\nelement vertex 3\n\
+                  property uchar x\nproperty uchar y\nproperty uchar z\n";
+    let vertices = "end_header\n0 0 0\n1 0 0\n0 1 0\n";
+    let points = format!("{header}{vertices}");
+    let faces = format!(
+        "{header}element face 1\nproperty list uchar uchar vertex_indices\n{vertices}3 0 1 2\n"
+    );
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let importer = Importer::default()
+            .with_mode(mode)
+            .with_limits(ImportLimits {
+                max_vertices: 100,
+                max_indices: 0,
+                ..Default::default()
+            });
+        let report = importer
+            .read_bytes("points.ply", points.as_bytes())
+            .unwrap();
+        let primitive = &report.scene.meshes[0].primitives[0];
+        assert_eq!(primitive.topology, TopologyKind::Points);
+        assert_eq!(primitive.positions.len(), 3);
+        assert!(primitive.indices.is_none());
+        let error = importer
+            .read_bytes("faces.ply", faces.as_bytes())
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded {
+                resource: "indices",
+                maximum: 0,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
 fn lenient_drops_two_vertex_faces_without_spending_the_kept_face_index_budget() {
     let header = "ply\nformat ascii 1.0\nelement vertex 3\nproperty uchar x\n\
                   property uchar y\nproperty uchar z\nelement face 2\nproperty int id\n";
@@ -386,6 +424,68 @@ fn only_multiple_components_trigger_partial_channel_diagnostics() {
             .iter()
             .all(|diagnostic| diagnostic.code == "ply.partial_channel")
     );
+}
+
+#[test]
+fn color_aliases_use_the_first_complete_group_without_borrowing_alpha() {
+    let input = format!(
+        "ply\nformat ascii 1.0\n{POINT_DECLARATION}property uchar r\nproperty uchar g\n\
+         property uchar b\nproperty uchar a\nproperty uchar red\nproperty uchar green\n\
+         property uchar blue\nend_header\n1 2 3 0 255 0 128 255 0 0\n"
+    );
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let report = Importer::default()
+            .with_mode(mode)
+            .read_bytes("colors.ply", input.as_bytes())
+            .unwrap();
+        let primitive = &report.scene.meshes[0].primitives[0];
+        assert_eq!(primitive.colors[0].values, [[1.0, 0.0, 0.0, 1.0]]);
+        assert_eq!(
+            primitive
+                .custom_attributes
+                .iter()
+                .map(|attribute| attribute.name.as_str())
+                .collect::<Vec<_>>(),
+            ["r", "g", "b", "a"]
+        );
+        assert!(report.diagnostics.is_empty());
+    }
+}
+
+#[test]
+fn unpaired_texcoord_aliases_stay_custom_fields() {
+    assert_unpaired_aliases_are_custom_fields("u", "t");
+}
+
+#[test]
+fn unpaired_color_aliases_stay_custom_fields() {
+    assert_unpaired_aliases_are_custom_fields("red", "a");
+}
+
+fn assert_unpaired_aliases_are_custom_fields(first: &str, second: &str) {
+    let input = format!(
+        "ply\nformat ascii 1.0\n{POINT_DECLARATION}property uchar {first}\n\
+         property uchar {second}\nend_header\n1 2 3 21 42\n"
+    );
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let report = Importer::default()
+            .with_mode(mode)
+            .read_bytes("point.ply", input.as_bytes())
+            .unwrap_or_else(|error| panic!("{first}+{second} in {mode:?}: {error}"));
+        let primitive = &report.scene.meshes[0].primitives[0];
+        assert!(primitive.texcoords.is_empty(), "{first}+{second}");
+        assert!(primitive.colors.is_empty());
+        assert_eq!(primitive.custom_attributes.len(), 2);
+        for (attribute, (name, value)) in primitive
+            .custom_attributes
+            .iter()
+            .zip([(first, 21), (second, 42)])
+        {
+            assert_eq!(attribute.name, name);
+            assert_eq!(attribute.data, CustomAttributeData::U32(vec![value]));
+        }
+        assert!(report.diagnostics.is_empty());
+    }
 }
 
 #[test]

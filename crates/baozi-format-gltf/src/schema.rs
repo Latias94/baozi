@@ -1,4 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashMap, HashSet},
+    fmt,
+};
 
 use baozi_core::{MetadataMap, MetadataValue};
 use baozi_import::{ImportError, ImportMode};
@@ -137,70 +141,174 @@ pub(crate) struct RawImage {
     pub extras: Option<Box<RawValue>>,
 }
 
-pub(crate) const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "KHR_mesh_quantization",
-    "KHR_lights_punctual",
-    "KHR_texture_transform",
-    "KHR_materials_unlit",
-    "KHR_materials_emissive_strength",
-    "KHR_materials_clearcoat",
-    "KHR_materials_sheen",
-    "KHR_materials_ior",
-    "KHR_materials_specular",
-    "KHR_materials_transmission",
-    "KHR_materials_volume",
-    "KHR_materials_anisotropy",
-    "KHR_materials_iridescence",
-    "KHR_materials_pbrSpecularGlossiness",
-];
+enum SupportedExtension {
+    DeclarationOnly,
+    PunctualLights,
+    TextureTransform,
+    Material(&'static [&'static str]),
+}
+
+impl SupportedExtension {
+    fn named(name: &str) -> Option<Self> {
+        let texture_fields: &[_] = match name {
+            "KHR_mesh_quantization" => return Some(Self::DeclarationOnly),
+            "KHR_lights_punctual" => return Some(Self::PunctualLights),
+            "KHR_texture_transform" => return Some(Self::TextureTransform),
+            "KHR_materials_unlit" | "KHR_materials_emissive_strength" | "KHR_materials_ior" => &[],
+            "KHR_materials_clearcoat" => &[
+                "clearcoatTexture",
+                "clearcoatRoughnessTexture",
+                "clearcoatNormalTexture",
+            ],
+            "KHR_materials_sheen" => &["sheenColorTexture", "sheenRoughnessTexture"],
+            "KHR_materials_specular" => &["specularTexture", "specularColorTexture"],
+            "KHR_materials_transmission" => &["transmissionTexture"],
+            "KHR_materials_volume" => &["thicknessTexture"],
+            "KHR_materials_anisotropy" => &["anisotropyTexture"],
+            "KHR_materials_iridescence" => &["iridescenceTexture", "iridescenceThicknessTexture"],
+            "KHR_materials_pbrSpecularGlossiness" => {
+                &["diffuseTexture", "specularGlossinessTexture"]
+            }
+            _ => return None,
+        };
+        Some(Self::Material(texture_fields))
+    }
+
+    fn host_problem(self, host: ExtensionHost) -> Option<&'static str> {
+        match (self, host) {
+            (Self::PunctualLights, ExtensionHost::Document | ExtensionHost::Node)
+            | (Self::TextureTransform, ExtensionHost::TextureInfo)
+            | (Self::Material(_), ExtensionHost::Material) => None,
+            (Self::DeclarationOnly, _) => Some("only valid in the extension declaration lists"),
+            (Self::PunctualLights, _) => Some("expected the document root or a node"),
+            (Self::TextureTransform, _) => Some("expected a textureInfo object"),
+            (Self::Material(_), _) => Some("expected a material"),
+        }
+    }
+}
+
+pub(crate) fn supports_extension(name: &str) -> bool {
+    SupportedExtension::named(name).is_some()
+}
+
+#[derive(Default)]
+pub(crate) struct ExtensionInspection {
+    pub unknown: HashSet<String>,
+    pub present_supported: BTreeSet<String>,
+    pub invalid_hosts: Vec<String>,
+}
 
 pub(crate) fn inspect_json(
     json: &[u8],
     mode: ImportMode,
-) -> Result<HashSet<String>, serde_json::Error> {
+    max_diagnostics: usize,
+) -> Result<ExtensionInspection, serde_json::Error> {
     const EXTENSIONS_KEY: &[u8] = b"\"extensions\"";
-    let reject_nulls = mode == ImportMode::Strict;
-    let mut unknown_extensions = HashSet::new();
+    let strict = mode == ImportMode::Strict;
+    let mut inspection = ExtensionInspection::default();
     if !json.contains(&b'\\')
         && !json
             .windows(EXTENSIONS_KEY.len())
             .any(|key| key == EXTENSIONS_KEY)
-        && !(reject_nulls && json.windows(4).any(|token| token == b"null"))
+        && !(strict && json.windows(4).any(|token| token == b"null"))
     {
-        return Ok(unknown_extensions);
+        return Ok(inspection);
     }
     let mut input = serde_json::Deserializer::from_slice(json);
     JsonCheck {
-        reject_nulls,
-        unknown_extensions: &mut unknown_extensions,
-        extension_map: false,
+        strict,
+        max_diagnostics,
+        inspection: &mut inspection,
+        path: JsonPath::Root,
     }
     .deserialize(&mut input)?;
     input.end()?;
-    Ok(unknown_extensions)
+    Ok(inspection)
 }
 
 #[derive(Deserialize)]
-#[serde(field_identifier, rename_all = "lowercase")]
-enum Property {
-    Extras,
-    Extensions,
-    #[serde(other)]
+struct JsonKey<'a>(#[serde(borrow)] Cow<'a, str>);
+
+#[derive(Clone, Copy)]
+enum ExtensionHost {
+    Document,
+    Node,
+    Material,
+    TextureInfo,
     Other,
 }
 
+#[derive(Clone, Copy)]
+enum JsonPath<'a> {
+    Root,
+    Field(&'a Self, &'a str),
+    Index(&'a Self, usize),
+}
+
+impl JsonPath<'_> {
+    fn extension_host(self) -> ExtensionHost {
+        use JsonPath::{Field, Index, Root};
+        match self {
+            Root => ExtensionHost::Document,
+            Index(Field(Root, "nodes"), _) => ExtensionHost::Node,
+            Index(Field(Root, "materials"), _) => ExtensionHost::Material,
+            Field(parent, field) if parent.is_texture_info_field(field) => {
+                ExtensionHost::TextureInfo
+            }
+            _ => ExtensionHost::Other,
+        }
+    }
+
+    fn is_texture_info_field(self, field: &str) -> bool {
+        use JsonPath::{Field, Index, Root};
+        match self {
+            Index(Field(Root, "materials"), _) => {
+                matches!(
+                    field,
+                    "normalTexture" | "occlusionTexture" | "emissiveTexture"
+                )
+            }
+            Field(Index(Field(Root, "materials"), _), "pbrMetallicRoughness") => {
+                matches!(field, "baseColorTexture" | "metallicRoughnessTexture")
+            }
+            Field(Field(Index(Field(Root, "materials"), _), "extensions"), extension) => {
+                matches!(
+                    SupportedExtension::named(extension),
+                    Some(SupportedExtension::Material(fields)) if fields.contains(&field)
+                )
+            }
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for JsonPath<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Root => Ok(()),
+            Self::Index(parent, index) => write!(formatter, "{parent}/{index}"),
+            Self::Field(parent, name) => {
+                let escaped = name.replace('~', "~0").replace('/', "~1");
+                write!(formatter, "{parent}/{escaped}")
+            }
+        }
+    }
+}
+
 struct JsonCheck<'a> {
-    reject_nulls: bool,
-    unknown_extensions: &'a mut HashSet<String>,
-    extension_map: bool,
+    strict: bool,
+    max_diagnostics: usize,
+    inspection: &'a mut ExtensionInspection,
+    path: JsonPath<'a>,
 }
 
 impl JsonCheck<'_> {
-    fn child(&mut self, extension_map: bool) -> JsonCheck<'_> {
+    fn child<'child>(&'child mut self, path: JsonPath<'child>) -> JsonCheck<'child> {
         JsonCheck {
-            reject_nulls: self.reject_nulls,
-            unknown_extensions: self.unknown_extensions,
-            extension_map,
+            strict: self.strict,
+            max_diagnostics: self.max_diagnostics,
+            inspection: self.inspection,
+            path,
         }
     }
 }
@@ -209,19 +317,28 @@ impl<'de> DeserializeSeed<'de> for JsonCheck<'_> {
     type Value = ();
 
     fn deserialize<D: Deserializer<'de>>(self, input: D) -> Result<(), D::Error> {
-        input.deserialize_any(self)
+        if self.strict && matches!(self.path, JsonPath::Field(_, "extensions")) {
+            input.deserialize_map(self)
+        } else {
+            input.deserialize_any(self)
+        }
     }
 }
 
 impl<'de> de::Visitor<'de> for JsonCheck<'_> {
     type Value = ();
 
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a JSON value")
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = self.path;
+        if matches!(path, JsonPath::Field(_, "extensions")) {
+            write!(formatter, "a JSON object for glTF extensions at {path}")
+        } else {
+            formatter.write_str("a JSON value")
+        }
     }
 
     fn visit_unit<E: de::Error>(self) -> Result<(), E> {
-        if self.reject_nulls {
+        if self.strict {
             Err(E::custom("glTF fields must be omitted instead of null"))
         } else {
             Ok(())
@@ -249,28 +366,56 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_> {
     }
 
     fn visit_seq<S: de::SeqAccess<'de>>(mut self, mut items: S) -> Result<(), S::Error> {
-        while items.next_element_seed(self.child(false))?.is_some() {}
+        let parent = self.path;
+        for index in 0.. {
+            if items
+                .next_element_seed(self.child(JsonPath::Index(&parent, index)))?
+                .is_none()
+            {
+                break;
+            }
+        }
         Ok(())
     }
 
     fn visit_map<M: de::MapAccess<'de>>(mut self, mut entries: M) -> Result<(), M::Error> {
-        if self.extension_map {
-            while let Some(name) = entries.next_key::<String>()? {
-                if SUPPORTED_EXTENSIONS.contains(&name.as_str()) {
-                    entries.next_value_seed(self.child(false))?;
+        let path = self.path;
+        if let JsonPath::Field(parent, "extensions") = path {
+            let host = parent.extension_host();
+            while let Some(JsonKey(name)) = entries.next_key()? {
+                if let Some(extension) = SupportedExtension::named(&name) {
+                    let entry_path = JsonPath::Field(&path, &name);
+                    if let Some(problem) = extension.host_problem(host) {
+                        if self.strict || self.inspection.invalid_hosts.len() < self.max_diagnostics
+                        {
+                            let action = if self.strict { "" } else { "ignored " };
+                            let message = format!(
+                                "{action}glTF extension {name} has an invalid host at {entry_path} ({problem})"
+                            );
+                            if self.strict {
+                                return Err(de::Error::custom(message));
+                            }
+                            self.inspection.invalid_hosts.push(message);
+                        }
+                        entries.next_value::<de::IgnoredAny>()?;
+                    } else {
+                        entries.next_value_seed(self.child(entry_path))?;
+                        let present = &mut self.inspection.present_supported;
+                        if self.strict && !present.contains(name.as_ref()) {
+                            present.insert(name.into_owned());
+                        }
+                    }
                 } else {
-                    self.unknown_extensions.insert(name);
+                    self.inspection.unknown.insert(name.into_owned());
                     entries.next_value::<de::IgnoredAny>()?;
                 }
             }
         } else {
-            while let Some(property) = entries.next_key::<Property>()? {
-                match property {
-                    Property::Extras => {
-                        entries.next_value::<de::IgnoredAny>()?;
-                    }
-                    Property::Extensions => entries.next_value_seed(self.child(true))?,
-                    Property::Other => entries.next_value_seed(self.child(false))?,
+            while let Some(JsonKey(name)) = entries.next_key()? {
+                if name == "extras" {
+                    entries.next_value::<de::IgnoredAny>()?;
+                } else {
+                    entries.next_value_seed(self.child(JsonPath::Field(&path, &name)))?;
                 }
             }
         }
@@ -289,7 +434,7 @@ pub(crate) fn metadata(
     }
     if let Some(extensions) = extensions {
         for (name, raw) in extensions {
-            if !SUPPORTED_EXTENSIONS.contains(&name.as_str()) {
+            if !supports_extension(name) {
                 metadata.insert(name.clone(), MetadataValue::String(raw.get().to_owned()));
             }
         }
@@ -360,4 +505,35 @@ pub(crate) fn item<'a, T>(
 
 pub(crate) fn id(index: usize) -> Result<u32, ImportError> {
     u32::try_from(index).map_err(|_| ImportError::invalid_data("scene arena exceeds u32 IDs"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrong_host_records_respect_scan_diagnostic_budget() {
+        let document = br#"{
+            "asset":{"version":"2.0"},
+            "nodes":[
+                {"extensions":{"KHR_materials_unlit":{}}},
+                {"extensions":{"KHR_materials_unlit":{}}}
+            ],
+            "extensions":{"VENDOR_optional":{}}
+        }"#;
+        for limit in [0, 1] {
+            let inspection = inspect_json(document, ImportMode::Lenient, limit).unwrap();
+            assert_eq!(inspection.invalid_hosts.len(), limit);
+            assert!(inspection.unknown.contains("VENDOR_optional"));
+        }
+        let Err(error) = inspect_json(document, ImportMode::Strict, 0) else {
+            panic!("strict inspection must reject a wrong host with a zero diagnostic budget");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("/nodes/0/extensions/KHR_materials_unlit"),
+            "{error}"
+        );
+    }
 }

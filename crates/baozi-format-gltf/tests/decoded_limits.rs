@@ -7,7 +7,8 @@ use baozi_core::{
 };
 use baozi_format_gltf::GltfImporter;
 use baozi_import::{
-    FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport, Importer,
+    AssetPath, FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode,
+    ImportReport, Importer, MemoryAssetIo,
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -68,6 +69,10 @@ fn read(
     max_total_bytes: u64,
     max_image_bytes: u64,
 ) -> Result<ImportReport, ImportError> {
+    limited_importer(max_total_bytes, max_image_bytes).read_bytes("generated.glb", glb)
+}
+
+fn limited_importer(max_total_bytes: u64, max_image_bytes: u64) -> Importer {
     let mut formats = FormatRegistry::new();
     formats.register(GltfImporter).unwrap();
     Importer::new(formats)
@@ -77,7 +82,6 @@ fn read(
             max_image_bytes,
             ..Default::default()
         })
-        .read_bytes("generated.glb", glb)
 }
 
 fn assert_limit(error: ImportError, resource: &str, maximum: u64, actual: u64) {
@@ -293,7 +297,10 @@ fn image_view_cache_counts_distinct_ranges_and_shares_aliases() {
     let first_view = bin.view(tile.iter().copied());
     let alias_view = bin.views.len();
     bin.views.push(bin.views[first_view].clone());
-    let second_view = bin.view(tile.iter().copied());
+    let second_view = bin.views.len();
+    let mut overlapping_view = bin.views[first_view].clone();
+    overlapping_view["byteLength"] = json!(tile.len() - 1);
+    bin.views.push(overlapping_view);
     let glb = bin.glb(json!({
         "asset": {"version": "2.0"},
         "scenes": [{"nodes": [0]}],
@@ -316,10 +323,9 @@ fn image_view_cache_counts_distinct_ranges_and_shares_aliases() {
             {"bufferView": second_view, "mimeType": "image/png"}
         ]
     }));
-    let maximum = glb.len() as u64;
     let image_bytes = tile.len() as u64;
-    let distinct_bytes = 2 * image_bytes;
-    assert!(maximum < 3 * image_bytes);
+    let distinct_bytes = 2 * image_bytes - 1;
+    let maximum = glb.len() as u64 + distinct_bytes;
     let scene = read(&glb, maximum, distinct_bytes).unwrap().scene;
     let encoded: Vec<_> = scene
         .images
@@ -332,7 +338,13 @@ fn image_view_cache_counts_distinct_ranges_and_shares_aliases() {
     assert_eq!(encoded.len(), 3);
     assert_eq!(encoded[0].as_ref(), tile.as_slice());
     assert!(Arc::ptr_eq(encoded[0], encoded[1]));
-    assert!(!Arc::ptr_eq(encoded[0], encoded[2]));
+    assert_eq!(encoded[2].as_ref(), &tile[..tile.len() - 1]);
+    assert_limit(
+        read(&glb, maximum - 1, distinct_bytes).unwrap_err(),
+        "total bytes",
+        maximum - 1,
+        maximum,
+    );
     assert_limit(
         read(&glb, maximum, distinct_bytes - 1).unwrap_err(),
         "image bytes",
@@ -344,6 +356,85 @@ fn image_view_cache_counts_distinct_ranges_and_shares_aliases() {
         "image bytes",
         image_bytes - 1,
         image_bytes,
+    );
+}
+
+fn glb_with_image_uris(first_uri: &str, second_uri: &str) -> Vec<u8> {
+    let mut bin = Bin::default();
+    let positions = positions(&mut bin, 1);
+    let coords = bin.floats([[0.0, 0.0]]);
+    let image = bin.view([1, 2, 3, 4]);
+    bin.glb(json!({
+        "asset":{"version":"2.0"},
+        "scenes":[{"nodes":[0]}],
+        "nodes":[{"mesh":0}],
+        "meshes":[{"primitives":[{
+            "attributes":{"POSITION":0,"TEXCOORD_0":1},"material":0,"mode":0
+        }]}],
+        "accessors":[positions,{"bufferView":coords,"componentType":5126,"type":"VEC2","count":1}],
+        "materials":[{
+            "pbrMetallicRoughness":{"baseColorTexture":{"index":0}},
+            "emissiveTexture":{"index":1},"occlusionTexture":{"index":2}
+        }],
+        "textures":[{"source":0},{"source":1},{"source":2}],
+        "images":[{"bufferView":image,"mimeType":"image/png"},{"uri":first_uri},{"uri":second_uri}]
+    }))
+}
+
+#[test]
+fn image_views_and_data_uris_share_a_budget_before_decoding() {
+    let uri = "data:image/png;base64,%51%51%3D%3D";
+    let glb = glb_with_image_uris(uri, uri);
+    let scene = read(&glb, glb.len() as u64 + 5, 5).unwrap().scene;
+    let [_, inline, alias] = scene.images.as_slice() else {
+        panic!("expected one view and two inline images");
+    };
+    let (ImageData::Encoded { bytes, .. }, ImageData::Encoded { bytes: shared, .. }) =
+        (&inline.data, &alias.data)
+    else {
+        panic!("expected encoded images");
+    };
+    assert_eq!(&**bytes, b"A");
+    assert!(Arc::ptr_eq(bytes, shared));
+
+    let malformed = "data:image/png;base64,@Q==";
+    let glb = glb_with_image_uris(malformed, malformed);
+    let maximum = glb.len() as u64 + 5;
+    assert_limit(read(&glb, maximum, 4).unwrap_err(), "image bytes", 4, 5);
+    assert_limit(
+        read(&glb, maximum - 1, 5).unwrap_err(),
+        "total bytes",
+        maximum - 1,
+        maximum,
+    );
+}
+
+#[test]
+fn external_image_aliases_share_the_original_io_charge() {
+    let glb = glb_with_image_uris("tile.png", "./tile.png");
+    let maximum = glb.len() as u64 + 5;
+    let path = AssetPath::new("model.glb").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(path.clone(), glb);
+    io.insert(AssetPath::new("tile.png").unwrap(), &b"A"[..]);
+    let report = limited_importer(maximum, 5).read_asset(&io, &path).unwrap();
+    assert_eq!(report.scene.images.len(), 3);
+    assert_eq!(report.loaded_assets.len(), 2);
+    assert_limit(
+        limited_importer(maximum, 4)
+            .read_asset(&io, &path)
+            .unwrap_err(),
+        "image bytes",
+        4,
+        5,
+    );
+    assert_limit(
+        limited_importer(maximum - 1, 5)
+            .read_asset(&io, &path)
+            .unwrap_err(),
+        "total bytes",
+        maximum - 1,
+        maximum,
     );
 }
 

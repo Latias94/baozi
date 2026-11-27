@@ -1,5 +1,5 @@
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use baozi_core::{Image, ImageData, Scene};
@@ -93,7 +93,7 @@ impl<'a> Resources<'a> {
     ) -> Result<(), ImportError> {
         let mut ranges = HashMap::<(usize, usize, usize), Bytes>::new();
         let mut inline = HashMap::<&str, UriData>::new();
-        let mut copied_view_bytes = 0u64;
+        let mut budget = ImageBudget::default();
         let selected = crate::appearance::image_projection(scene, self.doc.images.len())?;
         try_reserve(
             &mut scene.images,
@@ -108,7 +108,6 @@ impl<'a> Resources<'a> {
             let data = match (&image.uri, image.buffer_view) {
                 (None, Some(index)) => {
                     let view = item(&self.doc.buffer_views, index, "image buffer view")?;
-                    ctx.limits().check_image_bytes(view.byte_length as u64)?;
                     if view.byte_stride.is_some() {
                         return Err(ImportError::invalid_data(
                             "image buffer view may not have a stride",
@@ -127,12 +126,10 @@ impl<'a> Resources<'a> {
                     let bytes = if let Some(bytes) = ranges.get(&key) {
                         bytes.clone()
                     } else {
+                        budget.charge(view.byte_length as u64, ctx)?;
                         let source = self.view(index, ctx)?;
-                        let bytes = copy_image_view(
-                            source,
-                            &mut copied_view_bytes,
-                            ctx.limits().max_total_bytes,
-                        )?;
+                        ctx.charge_embedded_bytes(source.len() as u64)?;
+                        let bytes = copy_image_view(source)?;
                         ranges.insert(key, bytes.clone());
                         bytes
                     };
@@ -147,12 +144,12 @@ impl<'a> Resources<'a> {
                         if let Some(entry) = inline.get(uri.as_str()) {
                             Ok(entry.clone())
                         } else {
-                            read_uri(uri, ctx, UriKind::Image).inspect(|entry| {
+                            read_uri(uri, ctx, UriKind::Image(&mut budget)).inspect(|entry| {
                                 inline.insert(uri, entry.clone());
                             })
                         }
                     } else {
-                        read_uri(uri, ctx, UriKind::Image)
+                        read_uri(uri, ctx, UriKind::Image(&mut budget))
                     };
                     match read {
                         Ok((bytes, media_type)) => ImageData::Encoded {
@@ -188,20 +185,53 @@ impl<'a> Resources<'a> {
     }
 }
 
-fn copy_image_view(source: &[u8], copied: &mut u64, maximum: u64) -> Result<Bytes, ImportError> {
-    let actual = copied
-        .checked_add(source.len() as u64)
-        .ok_or_else(|| ImportError::invalid_data("image buffer view byte count overflow"))?;
-    if actual > maximum {
-        return Err(ImportErrorKind::LimitExceeded {
-            resource: "glTF image buffer view bytes",
-            maximum,
-            actual,
-        }
-        .into());
+#[derive(Default)]
+struct ImageBudget {
+    bytes: u64,
+    external: HashSet<(*const u8, usize)>,
+}
+
+impl ImageBudget {
+    fn charge(&mut self, length: u64, ctx: &ImportContext<'_>) -> Result<(), ImportError> {
+        let bytes = self
+            .bytes
+            .checked_add(length)
+            .ok_or_else(|| ImportError::invalid_data("image byte count overflow"))?;
+        ctx.limits().check_image_bytes(bytes)?;
+        self.bytes = bytes;
+        Ok(())
     }
-    *copied = actual;
-    Ok(source.into())
+
+    fn charge_external(
+        &mut self,
+        bytes: &Bytes,
+        ctx: &ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        let identity = (bytes.as_ptr(), bytes.len());
+        if !self.external.contains(&identity) {
+            self.charge(bytes.len() as u64, ctx)?;
+            self.external
+                .try_reserve(1)
+                .map_err(|_| ImportErrorKind::Allocation {
+                    resource: "glTF external image identities",
+                    additional: 1,
+                })?;
+            self.external.insert(identity);
+        }
+        Ok(())
+    }
+}
+
+fn copy_image_view(source: &[u8]) -> Result<Bytes, ImportError> {
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(source.len())
+        .map_err(|_| ImportErrorKind::Allocation {
+            resource: "glTF image buffer view",
+            additional: source.len(),
+        })?;
+    bytes.extend_from_slice(source);
+    Ok(bytes.into())
 }
 
 fn missing_external(error: &ImportError) -> bool {
@@ -213,23 +243,23 @@ fn is_data_uri(uri: &str) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
 }
 
-enum UriKind {
+enum UriKind<'a> {
     Buffer,
-    Image,
+    Image(&'a mut ImageBudget),
 }
 
 fn read_uri(
     reference: &str,
     ctx: &mut ImportContext<'_>,
-    kind: UriKind,
+    kind: UriKind<'_>,
 ) -> Result<UriData, ImportError> {
     let maximum = match kind {
         UriKind::Buffer => ctx.limits().max_file_bytes,
-        UriKind::Image => ctx.limits().max_image_bytes,
+        UriKind::Image(_) => ctx.limits().max_image_bytes,
     };
-    let (bytes, media_type): UriData = if is_data_uri(reference) {
+    if is_data_uri(reference) {
         let data = uri::split_data_uri(reference)?;
-        if matches!(kind, UriKind::Image) {
+        if matches!(kind, UriKind::Image(_)) {
             let unescaped_maximum = if data.is_base64 {
                 maximum.div_ceil(3).saturating_mul(4)
             } else {
@@ -245,15 +275,14 @@ fn read_uri(
                 .into());
             }
         }
+        let size = data_uri_byte_len(&data)?;
+        check_size(size, maximum)?;
+        if let UriKind::Image(budget) = kind {
+            budget.charge(size, ctx)?;
+        }
+        ctx.charge_embedded_bytes(size)?;
         let payload = uri::percent_decode(data.payload)?;
-        let bytes = if data.is_base64 {
-            let trimmed = payload
-                .strip_suffix(b"==")
-                .or_else(|| payload.strip_suffix(b"="))
-                .unwrap_or(&payload);
-            let size = (trimmed.len() as u64).saturating_mul(3) / 4;
-            check_size(size, maximum)?;
-            ctx.charge_embedded_bytes(size)?;
+        let bytes: Bytes = if data.is_base64 {
             let decoded = general_purpose::STANDARD
                 .decode(&payload)
                 .or_else(|error| {
@@ -268,17 +297,16 @@ fn read_uri(
                 })?;
             decoded.into()
         } else {
-            check_size(payload.len() as u64, maximum)?;
-            ctx.charge_embedded_bytes(payload.len() as u64)?;
             payload.as_ref().into()
         };
+        debug_assert_eq!(bytes.len() as u64, size);
         let media = data
             .metadata
             .split(';')
             .next()
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
-        (bytes, media)
+        Ok((bytes, media))
     } else {
         if reference.contains('\\') {
             if ctx.mode() == ImportMode::Strict {
@@ -296,10 +324,40 @@ fn read_uri(
             uri::normalize_relative_uri(reference)?
         };
         let source = ctx.source_path().clone();
-        (ctx.read_relative(&source, &normalized)?.1, None)
-    };
-    check_size(bytes.len() as u64, maximum)?;
-    Ok((bytes, media_type))
+        let (_, bytes) = ctx.read_relative(&source, &normalized)?;
+        check_size(bytes.len() as u64, maximum)?;
+        if let UriKind::Image(budget) = kind {
+            budget.charge_external(&bytes, ctx)?;
+        }
+        Ok((bytes, None))
+    }
+}
+
+fn data_uri_byte_len(data: &uri::DataUri<'_>) -> Result<u64, ImportError> {
+    let mut payload = data.payload;
+    if data.is_base64 {
+        for _ in 0..2 {
+            payload = payload
+                .strip_suffix('=')
+                .or_else(|| payload.strip_suffix("%3D"))
+                .or_else(|| payload.strip_suffix("%3d"))
+                .unwrap_or(payload);
+        }
+    }
+    let mut escapes = 0;
+    for tail in payload.split('%').skip(1) {
+        let digits = tail.as_bytes().get(..2);
+        if !digits.is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit)) {
+            return Err(ImportError::invalid_data("invalid percent escape in URI"));
+        }
+        escapes += 1;
+    }
+    let unescaped = (payload.len() - 2 * escapes) as u64;
+    Ok(if data.is_base64 {
+        unescaped - unescaped.div_ceil(4)
+    } else {
+        unescaped
+    })
 }
 
 fn check_size(length: u64, maximum: u64) -> Result<(), ImportError> {
@@ -312,48 +370,5 @@ fn check_size(length: u64, maximum: u64) -> Result<(), ImportError> {
             actual: length,
         }
         .into())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Engine, ImportErrorKind, copy_image_view, general_purpose};
-
-    #[test]
-    fn distinct_image_copies_have_an_aggregate_limit() {
-        let pixel = general_purpose::STANDARD
-            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwqXgIAAJxAY7F4bg7AAAAAElFTkSuQmCC")
-            .unwrap();
-        let second_offset = pixel.len().next_multiple_of(4);
-        let mut bin = pixel.clone();
-        bin.resize(second_offset, 0);
-        bin.extend_from_slice(&pixel);
-        let first = &bin[..pixel.len()];
-        let second = &bin[second_offset..];
-        let total = (first.len() + second.len()) as u64;
-        let maximum = total - 1;
-        let mut copied = 0;
-        assert_eq!(
-            copy_image_view(first, &mut copied, maximum)
-                .unwrap()
-                .as_ref(),
-            first
-        );
-        let error = copy_image_view(second, &mut copied, maximum).unwrap_err();
-        assert!(matches!(
-            error.kind(),
-            ImportErrorKind::LimitExceeded {
-                resource: "glTF image buffer view bytes",
-                maximum: limit,
-                actual,
-            } if (*limit, *actual) == (maximum, total)
-        ));
-        assert_eq!(copied, first.len() as u64);
-        assert_eq!(
-            copy_image_view(second, &mut copied, total)
-                .unwrap()
-                .as_ref(),
-            second
-        );
     }
 }

@@ -465,14 +465,16 @@ impl Map {
                         format!("unsupported MTL texture option {option:?}"),
                     )?;
                     match option {
-                        "-mm" | "-t" => {
-                            let count = if option == "-mm" { 2 } else { 3 };
-                            for _ in 0..count {
-                                let (component, rest) = word(value);
-                                if finite(component).is_none() {
-                                    return source.bad_map(ctx, "invalid MTL texture option tuple");
-                                }
-                                value = rest;
+                        "-mm" => {
+                            let (gain, rest) = word(after);
+                            if finite(argument).is_none() || finite(gain).is_none() {
+                                return source.bad_map(ctx, "invalid MTL texture option tuple");
+                            }
+                            value = rest;
+                        }
+                        "-t" => {
+                            if uv_tuple(&mut value, 0.).is_none() {
+                                return source.bad_map(ctx, "invalid MTL texture option tuple");
                             }
                         }
                         _ if !after.is_empty()

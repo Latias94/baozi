@@ -3,7 +3,7 @@ use baozi_core::{
     MorphDelta, MorphMode, SkinId, TopologyKind,
 };
 use baozi_gltf_conformance_consumer::importer;
-use baozi_import::ImportMode;
+use baozi_import::{AssetPath, ImportErrorKind, ImportMode, MemoryAssetIo};
 use gltf::animation::{
     Interpolation,
     util::{MorphTargetWeights, ReadOutputs, Rotations},
@@ -78,11 +78,27 @@ fn khronos_simple_skin_matches_skinning_streams_and_recovered_rotations() {
             fixture!("SimpleSkin", "SimpleSkin_animation.bin"),
         ),
     ];
-    let report = read_files(
-        &importer().unwrap().with_mode(ImportMode::Lenient),
-        "SimpleSkin.gltf",
-        &files,
+    let mut io = MemoryAssetIo::new();
+    for (path, bytes) in files {
+        io.insert(AssetPath::new(path).unwrap(), bytes);
+    }
+    let source = AssetPath::new("SimpleSkin.gltf").unwrap();
+    let error = importer()
+        .unwrap()
+        .with_mode(ImportMode::Strict)
+        .read_asset(&io, &source)
+        .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+    assert!(
+        error.to_string().contains("finite unit quaternion"),
+        "{error}"
     );
+
+    let report = importer()
+        .unwrap()
+        .with_mode(ImportMode::Lenient)
+        .read_asset(&io, &source)
+        .unwrap();
     let reference = gltf::Gltf::from_slice(files[0].1).unwrap();
     let get_buffer = |buffer| buffer_by_uri(buffer, &files);
     let source_mesh = reference.meshes().next().unwrap();

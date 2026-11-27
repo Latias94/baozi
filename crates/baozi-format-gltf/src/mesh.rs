@@ -85,11 +85,11 @@ pub(crate) fn read_mesh(
             "position accessor",
         )?
         .count();
-        let corners = match primitive.indices {
+        let indices = match primitive.indices {
             Some(index) => item(&document.accessors, index, "index accessor")?.count(),
-            None => vertices,
+            None => 0,
         };
-        budget.count_geometry(vertices, corners)?;
+        budget.count_geometry(vertices, indices)?;
         if let Some(targets) = &primitive.targets {
             if targets.is_empty() || (target_count != 0 && targets.len() != target_count) {
                 return Err(ImportError::invalid_data(
@@ -754,7 +754,7 @@ impl<'a> MeshReader<'a, '_> {
             }
             offsets.push(((row + 1) * row_width) as u32);
         }
-        if corrected != 0 {
+        if !strict && corrected != 0 {
             ctx.warn(Diagnostic::warning(
                 "gltf-skin-weight-rounding",
                 format!("normalized glTF skin weights on {corrected} vertices"),

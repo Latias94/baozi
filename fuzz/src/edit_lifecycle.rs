@@ -291,6 +291,11 @@ fn edit(
             "pre-cancellation must leave the input intact"
         );
     }
+    if let Err(error) = &result
+        && matches!(error.kind(), PostProcessErrorKind::Validation(_))
+    {
+        panic!("bounded pipeline output must stay valid: {error}");
+    }
     result?;
     candidate
         .validate()
@@ -324,4 +329,33 @@ fn edit_primitive(
         mesh.primitives = primitives;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use baozi::postprocess::PostProcessPass;
+
+    use super::{PassContext, Pipeline, PostProcessError, Scene, edit};
+
+    struct InvalidateSpace;
+
+    impl PostProcessPass for InvalidateSpace {
+        fn name(&self) -> &'static str {
+            "invalidate_space"
+        }
+
+        fn run(&self, scene: &mut Scene, _: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+            scene.space.unit_scale_to_meters = Some(0.0);
+            Ok(())
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "bounded pipeline output must stay valid")]
+    fn pipeline_validation_error_panics_instead_of_being_returned() {
+        let mut scene = Scene::default();
+        scene.validate().unwrap();
+        let pipeline = Pipeline::new().with(InvalidateSpace);
+        let _ = edit(&mut scene, pipeline, None, None, false);
+    }
 }

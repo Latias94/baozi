@@ -742,6 +742,48 @@ fn invalid_pipeline_options_are_rejected_before_any_edits() {
     }
 }
 
+#[test]
+fn invalid_space_mapping_is_rejected_before_winding_triangulation() {
+    let scene = scene_with(polygon(vec![
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [1., 1., 0.],
+        [0., 1., 0.],
+    ]));
+    let target = SceneSpace {
+        front_face_winding: Some(FrontFaceWinding::Clockwise),
+        ..scene.space
+    };
+    let pipeline =
+        |space| Pipeline::from_flags(PostProcessFlags::TRIANGULATE).with_target_space(space);
+
+    let mut converted = scene.clone();
+    pipeline(target).run(&mut converted).unwrap();
+    let primitive = &converted.meshes[0].primitives[0];
+    assert_eq!(primitive.topology, TopologyKind::Triangles);
+    assert_eq!(primitive.indices.as_deref(), Some(&[0, 2, 1, 0, 3, 2][..]));
+    assert_eq!(converted.space, target);
+
+    for (units, expected) in [
+        (0.0, "unit scale must be positive and finite"),
+        (
+            f64::from_bits(1),
+            "unit conversion ratio must be positive and finite",
+        ),
+    ] {
+        let mut actual = scene.clone();
+        let invalid_target = SceneSpace {
+            unit_scale_to_meters: Some(units),
+            ..target
+        };
+        let error = pipeline(invalid_target).run(&mut actual).unwrap_err();
+        assert!(
+            matches!(error.kind(), PostProcessErrorKind::Invalid(message) if message == expected)
+        );
+        assert_eq!(actual, scene, "{expected}");
+    }
+}
+
 struct Rename;
 impl PostProcessPass for Rename {
     fn name(&self) -> &'static str {

@@ -94,7 +94,9 @@ impl<'a> ImportContext<'a> {
     }
 
     /// Loads a reference relative to the asset that declared it.
-    /// Reads of the same resolved sidecar share bytes and the original IO failure.
+    /// Reads of the same resolved sidecar reuse cached bytes or the original IO failure.
+    /// Missing assets do not consume the file budget. Their failures are cached
+    /// only while the cache has fewer than `max_files` entries.
     pub fn read_relative(
         &mut self,
         origin: &AssetPath,
@@ -133,11 +135,18 @@ impl<'a> ImportContext<'a> {
         {
             return result.map(|bytes| (path, bytes));
         }
-        self.files = files;
+        let missing = result.as_ref().is_err_and(|error| {
+            matches!(error.io_error(), Some(IoError::Io(source)) if source.kind() == io::ErrorKind::NotFound)
+        });
+        if !missing {
+            self.files = files;
+        }
         if result.is_ok() {
             self.loaded_assets.push(path.clone());
         }
-        self.cache.insert(path.clone(), result.clone());
+        if !missing || self.cache.len() < self.limits().max_files {
+            self.cache.insert(path.clone(), result.clone());
+        }
         result.map(|bytes| (path, bytes))
     }
 

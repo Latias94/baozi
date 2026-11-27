@@ -144,7 +144,7 @@ impl Pipeline {
 
     /// Runs the pipeline on structurally valid geometry and returns any diagnostics.
     ///
-    /// Invalid normal, bone-weight, or mesh-split options are rejected before editing the scene.
+    /// Invalid flagged pass options and space mappings are rejected before editing the scene.
     pub fn run(&self, scene: &mut Scene) -> Result<Vec<PostProcessDiagnostic>, PostProcessError> {
         let mut context = PassContext::default();
         self.run_with(scene, &mut context)?;
@@ -177,10 +177,11 @@ impl Pipeline {
             && conversion
                 .as_ref()
                 .is_some_and(|pass| pass.changes_front_winding(scene.space));
-        if triangulate_before_conversion {
-            apply(&Triangulate, scene, context)?;
-        }
         if let Some(pass) = conversion {
+            if triangulate_before_conversion {
+                pass.validate_mapping(scene.space)?;
+                apply(&Triangulate, scene, context)?;
+            }
             apply(&pass, scene, context)?;
         }
         if self.flags.contains(Flags::FLIP_UVS) {

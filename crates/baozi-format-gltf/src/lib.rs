@@ -23,7 +23,7 @@ use baozi_import::{
     MatchConfidence, SourceLocation, util::text::UTF8_BOM,
 };
 
-use crate::schema::{Document, SUPPORTED_EXTENSIONS};
+use crate::schema::{Document, ExtensionInspection, supports_extension};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GltfImporter;
@@ -79,7 +79,9 @@ impl FormatImporter for GltfImporter {
                 },
             )
         };
-        let extensions = schema::inspect_json(json, ctx.mode()).map_err(json_error)?;
+        let extension_inspection =
+            schema::inspect_json(json, ctx.mode(), ctx.limits().max_diagnostics)
+                .map_err(json_error)?;
         let doc: Document = serde_json::from_slice(json).map_err(json_error)?;
         ctx.check_cancelled()?;
         if doc.asset.version != "2.0"
@@ -100,7 +102,7 @@ impl FormatImporter for GltfImporter {
             metadata: schema::metadata(doc.extras.as_deref(), doc.extensions.as_ref())?,
             ..Default::default()
         };
-        check_extensions(&doc, extensions, &mut scene, ctx)?;
+        check_extensions(&doc, extension_inspection, &mut scene, ctx)?;
         if let Some(generator) = &doc.asset.generator {
             scene.metadata.insert(
                 "asset.generator".into(),
@@ -133,20 +135,27 @@ impl FormatImporter for GltfImporter {
 
 fn check_extensions(
     doc: &Document,
-    mut unknown: HashSet<String>,
+    inspection: ExtensionInspection,
     scene: &mut Scene,
     ctx: &mut ImportContext<'_>,
 ) -> Result<(), ImportError> {
+    let ExtensionInspection {
+        mut unknown,
+        present_supported,
+        invalid_hosts,
+    } = inspection;
     let strict = ctx.mode() == ImportMode::Strict;
     let used = doc.extensions_used.iter().flatten();
     let required = doc.extensions_required.iter().flatten();
-    let used_names: HashSet<&str> = if strict && doc.extensions_required.is_some() {
+    let has_declarations_to_check =
+        doc.extensions_required.is_some() || !present_supported.is_empty();
+    let used_names: HashSet<&str> = if strict && has_declarations_to_check {
         used.clone().map(String::as_str).collect()
     } else {
         HashSet::new()
     };
     for name in required {
-        if !SUPPORTED_EXTENSIONS.contains(&name.as_str()) {
+        if !supports_extension(name) {
             return Err(ImportError::invalid_data(format!(
                 "unsupported required glTF extension {name}"
             )));
@@ -157,8 +166,15 @@ fn check_extensions(
             )));
         }
     }
+    for name in present_supported {
+        if !used_names.contains(name.as_str()) {
+            return Err(ImportError::invalid_data(format!(
+                "glTF extension {name} is present but missing from extensionsUsed"
+            )));
+        }
+    }
     for name in used {
-        if !SUPPORTED_EXTENSIONS.contains(&name.as_str()) && !unknown.contains(name) {
+        if !supports_extension(name) && !unknown.contains(name) {
             unknown.insert(name.clone());
             scene
                 .metadata
@@ -180,6 +196,9 @@ fn check_extensions(
                 "gltf-extension",
                 format!("ignored unrecognized optional glTF extension {name}"),
             ));
+        }
+        for message in invalid_hosts {
+            ctx.warn(Diagnostic::warning("gltf-extension-host", message));
         }
     }
     Ok(())

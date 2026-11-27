@@ -296,8 +296,10 @@ fn obj_material_library_falls_back_only_on_unquoted_not_found() {
         }
     }
 
-    let input =
-        format!("mtllib red.mtl blue.mtl\n{POSITIONS}usemtl red\nf 1 2 3\nusemtl blue\nf 1 3 2\n");
+    let input = format!(
+        "mtllib red.mtl blue.mtl\n{POSITIONS}usemtl red\nf 1 2 3\nusemtl blue\nf 1 3 2\n\
+         mtllib red.mtl blue.mtl\n"
+    );
     let source = AssetPath::new("models/model.obj").unwrap();
     let red = AssetPath::new("models/red.mtl").unwrap();
     let blue = AssetPath::new("models/blue.mtl").unwrap();
@@ -306,18 +308,43 @@ fn obj_material_library_falls_back_only_on_unquoted_not_found() {
     io.insert(red.clone(), &b"newmtl red\nKd 1 0 0\n"[..]);
     io.insert(blue.clone(), &b"newmtl blue\nKd 0 0 1\n"[..]);
 
-    let report = Importer::default()
-        .with_mode(ImportMode::Strict)
+    let limits = ImportLimits {
+        max_files: 3,
+        ..Default::default()
+    };
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let report = Importer::default()
+            .with_mode(mode)
+            .with_limits(limits)
+            .read_asset(&io, &source)
+            .unwrap();
+        assert_eq!(
+            report.loaded_assets,
+            [source.clone(), red.clone(), blue.clone()]
+        );
+        assert!(report.diagnostics.is_empty());
+        assert_eq!(
+            report.scene.materials[1].legacy.unwrap().diffuse,
+            [0., 0., 1.]
+        );
+    }
+    let error = Importer::default()
+        .with_limits(ImportLimits {
+            max_files: 2,
+            ..limits
+        })
         .read_asset(&io, &source)
-        .unwrap();
-    assert_eq!(report.loaded_assets, [source.clone(), red, blue]);
-    assert!(report.diagnostics.is_empty());
-    assert_eq!(
-        report.scene.materials[1].legacy.unwrap().diffuse,
-        [0., 0., 1.]
-    );
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "files",
+            maximum: 2,
+            ..
+        }
+    ));
 
-    let lenient = Importer::default();
+    let lenient = Importer::default().with_limits(limits);
     let denied = CombinedPathError {
         io: &io,
         error: || IoError::ExternalDenied,
@@ -336,8 +363,46 @@ fn obj_material_library_falls_back_only_on_unquoted_not_found() {
             .iter()
             .filter(|item| item.code == "obj.mtl_unavailable")
             .count(),
-        1
+        2
     );
+}
+
+#[test]
+fn obj_lenient_texture_turbulence_accepts_short_tuples_without_changing_mm() {
+    let input = format!("mtllib paint.mtl\n{POSITIONS}vt 0 0\nusemtl paint\nf 1/1 2/1 3/1\n");
+    let source = AssetPath::new("model.obj").unwrap();
+    let library = AssetPath::new("paint.mtl").unwrap();
+    let tile = AssetPath::new("tile.png").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(source.clone(), input.as_bytes());
+    io.insert(tile.clone(), &b"encoded tile"[..]);
+    for (options, keeps_map) in [
+        ("-t -0.5", true),
+        ("-t -1 0.25 -clamp on", true),
+        ("-t", false),
+        ("-mm -0.125", false),
+    ] {
+        let mtl = format!("newmtl paint\nmap_Kd {options} tile.png\n");
+        io.insert(library.clone(), mtl.as_bytes());
+        let report = Importer::default().read_asset(&io, &source).unwrap();
+        let scene = &report.scene;
+        let bindings = &scene.materials[0].bindings;
+        assert_eq!(bindings.len(), usize::from(keeps_map), "{options}");
+        assert_eq!(
+            report.diagnostics[0].code,
+            "obj.mtl_unsupported_texture_option"
+        );
+        if keeps_map {
+            assert_eq!(
+                report.loaded_assets,
+                [source.clone(), library.clone(), tile.clone()]
+            );
+            assert_eq!(report.diagnostics.len(), 1);
+        } else {
+            assert_eq!(report.loaded_assets, [source.clone(), library.clone()]);
+            assert_eq!(report.diagnostics[1].code, "obj.mtl_bad_map");
+        }
+    }
 }
 
 #[test]

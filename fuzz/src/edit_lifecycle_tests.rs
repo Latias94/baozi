@@ -2,8 +2,8 @@ use baozi::{
     Mat4, Scene,
     postprocess::{PostProcessDiagnostic, PostProcessErrorKind},
     scene::{
-        AttributeDomain, FrontFaceWinding, Handedness, Primitive, TangentBasis, TexcoordValues,
-        TopologyKind,
+        AttributeDomain, FrontFaceWinding, Handedness, ImageData, Primitive, TangentBasis,
+        TexcoordValues, TextureRole, TopologyKind,
     },
 };
 
@@ -239,11 +239,11 @@ fn glb_workflow_bakes_static_world_positions() {
 
 #[test]
 fn quality_preset_prepares_skinned_gltf_and_limits_joint_weights() {
-    let seed = include_bytes!("../corpus/gltf_import/skinned_valid.gltf");
-    let input = [[0x80, 0x81, 0x80, 0].as_slice(), seed].concat();
-    let run = run(&input).expect("skinned glTF seed must reach the quality preset");
+    let seed = include_bytes!("../corpus/edit_lifecycle/skinned_valid.bin");
+    let run = run(seed).expect("skinned glTF seed must reach the quality preset");
     edited(&run.preparation);
-    let primitive = &run.scene.meshes[0].primitives[0];
+    let scene = &run.scene;
+    let primitive = &scene.meshes[0].primitives[0];
     assert_eq!(
         primitive.tangents.as_ref().unwrap().basis,
         TangentBasis::MikkTSpace
@@ -253,6 +253,16 @@ fn quality_preset_prepares_skinned_gltf_and_limits_joint_weights() {
         Some(([0].as_slice(), [1.0].as_slice()))
     );
     assert!(primitive.bounds.is_some());
+    assert_eq!(scene[scene.mesh_instances[0].skin.unwrap()].joints.len(), 2);
+    assert!(matches!(primitive.morph_deltas.as_slice(), [delta] if delta.positions.is_some()));
+    let [binding] = scene[primitive.material.unwrap()].bindings.as_slice() else {
+        panic!("expected one texture binding in the skinned seed");
+    };
+    assert_eq!(binding.role, TextureRole::BaseColor);
+    let image = &scene[scene[binding.texture].image];
+    assert!(
+        matches!(&image.data, ImageData::Encoded { bytes, .. } if bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
+    );
 }
 
 #[test]
