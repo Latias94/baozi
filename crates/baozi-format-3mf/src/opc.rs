@@ -5,8 +5,8 @@ use std::{
 };
 
 use baozi_import::{
-    AssetHandle, AssetIo, AssetPath, Diagnostic, ImportContext, ImportError, ImportErrorKind,
-    ImportMode, IoError, ZipAssetIo, util::uri::normalize_relative_uri,
+    AssetHandle, AssetIo, AssetPath, Diagnostic, ImportContext, ImportError, ImportMode, IoError,
+    ZipAssetIo, util::uri::normalize_relative_uri,
 };
 
 use crate::{
@@ -46,9 +46,10 @@ struct ContentTypes {
 
 impl Package {
     pub(crate) fn open(context: &mut ImportContext<'_>) -> Result<Self, ImportError> {
-        let io = ZipAssetIo::from_handle(context.open_primary()?, context.limits())?;
+        let io = context.open_primary_zip()?;
         let mut part_names = HashMap::new();
         for path in io.entries() {
+            context.check_cancelled()?;
             if put(
                 &mut part_names,
                 path.as_str().to_ascii_lowercase(),
@@ -202,7 +203,7 @@ impl Package {
     }
 
     pub(crate) fn bytes(&self, path: &AssetPath) -> Result<Arc<[u8]>, ImportError> {
-        read_part(&self.io, path).map_err(|source| asset_error(path, source))
+        read_part(&self.io, path).map_err(|source| ImportError::asset(path, source))
     }
 
     pub(crate) fn image_size(&self, path: &AssetPath) -> Result<u64, ImportError> {
@@ -245,16 +246,8 @@ fn read_part(io: &ZipAssetIo, path: &AssetPath) -> Result<Arc<[u8]>, IoError> {
     }
 }
 
-fn asset_error(path: &AssetPath, source: IoError) -> ImportError {
-    ImportErrorKind::Asset {
-        path: path.clone(),
-        source,
-    }
-    .into()
-}
-
 fn missing_part(path: &AssetPath) -> ImportError {
-    asset_error(path, std::io::Error::from(ErrorKind::NotFound).into())
+    ImportError::asset(path, std::io::Error::from(ErrorKind::NotFound))
 }
 
 fn read_relationships<'package>(
@@ -274,7 +267,7 @@ fn read_relationships<'package>(
         Err(IoError::Io(error)) if error.kind() == ErrorKind::NotFound => {
             return Ok(Relationships::default());
         }
-        Err(error) => return Err(asset_error(&path, error)),
+        Err(error) => return Err(ImportError::asset(&path, error)),
     };
     Xml::parse(
         &bytes,

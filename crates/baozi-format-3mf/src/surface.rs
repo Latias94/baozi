@@ -176,20 +176,27 @@ impl<'package> SurfaceAssets<'package> {
         context: &mut ImportContext<'_>,
     ) -> Result<(Style, Corners), ImportError> {
         let [first, second, third] = triangle.properties;
-        let Some(group) = triangle
-            .group
-            .or_else(|| object.property.map(|(group, _)| group))
-        else {
-            if triangle.properties.iter().any(Option::is_some) {
+        let has_indices = triangle.properties.iter().any(Option::is_some);
+        // A group with no default index is only usable when the triangle has authored indices.
+        let group = triangle.group.or_else(|| {
+            object
+                .property
+                .filter(|(_, index)| index.is_some() || has_indices)
+                .map(|(group, _)| group)
+        });
+        let Some(group) = group else {
+            if has_indices {
                 return Err(invalid("triangle property index has no group"));
             }
             return Ok((Style::Plain, Corners::Plain));
         };
         let first = first
-            .or(object
-                .property
-                .filter(|&(id, _)| id == group)
-                .map(|(_, index)| index))
+            .or_else(|| {
+                object
+                    .property
+                    .filter(|&(id, _)| id == group)
+                    .and_then(|(_, index)| index)
+            })
             .ok_or_else(|| invalid("triangle property group has no first property index"))?;
         let indices = [first, second.unwrap_or(first), third.unwrap_or(first)];
         match model.resources.get(&group) {

@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::{fmt::Write as _, fs, io::Write, path::Path};
 
 use baozi_core::{
     AttributeDomain, Axis, FrontFaceWinding, Handedness, MetadataValue, NodeId, TexcoordValues,
@@ -144,6 +144,36 @@ fn preserves_units_axes_metadata_and_non_symmetric_affine_placement() {
             Vec3::new(-2.0, 7.0, 18.0)
         );
     }
+}
+
+#[test]
+fn imports_the_surface_corpus_model_without_requiring_a_closed_mesh() {
+    let fuzz = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz");
+    let xml = if fuzz.join("Cargo.toml").is_file() {
+        fs::read_to_string(fuzz.join("corpus/threemf_import/surface.model")).unwrap()
+    } else {
+        // The published crate does not include the workspace fuzz corpus.
+        model(
+            "millimeter",
+            "",
+            &mesh(1, "", TRIANGLE),
+            r#"<item objectid="1"/>"#,
+        )
+    };
+    let scene = importer(ImportMode::Strict)
+        .read_bytes("surface.3mf", &package(&xml, &[], false))
+        .unwrap()
+        .scene;
+    let [root] = scene.roots.as_slice() else {
+        panic!("expected one surface build item");
+    };
+    assert_eq!(
+        scene[*root].metadata["3mf:type"],
+        MetadataValue::String("surface".into())
+    );
+    let primitive = &scene.meshes[0].primitives[0];
+    assert_eq!((primitive.positions.len(), primitive.face_count()), (3, 1));
+    assert_eq!(primitive.indices.as_deref(), Some([0, 1, 2].as_slice()));
 }
 
 #[test]
@@ -304,6 +334,41 @@ fn partitions_materials_without_losing_corner_values_or_sharing_images_incorrect
 }
 
 #[test]
+fn lenient_triangles_inherit_an_object_group_without_a_default_index() {
+    let colors = r##"<materials:colorgroup id="2">
+      <materials:color color="#FF0000"/><materials:color color="#00FF00"/>
+      <materials:color color="#0000FF"/>
+    </materials:colorgroup>"##;
+    let faces = format!(r#"{TRIANGLE}<triangle v1="0" v2="1" v3="2" p1="2" p2="0" p3="1"/>"#);
+    let xml = model(
+        "millimeter",
+        "",
+        &(colors.to_owned() + &mesh(1, r#"pid="2""#, &faces)),
+        r#"<item objectid="1"/>"#,
+    );
+    let bytes = package(&xml, &[], false);
+    let error = importer(ImportMode::Strict)
+        .read_bytes("partial-properties.3mf", &bytes)
+        .unwrap_err();
+    assert!(error.to_string().contains("requires both pid and pindex"));
+
+    let scene = importer(ImportMode::Lenient)
+        .read_bytes("partial-properties.3mf", &bytes)
+        .unwrap()
+        .scene;
+    let [plain, colored] = scene.meshes[0].primitives.as_slice() else {
+        panic!("expected plain and colored triangles");
+    };
+    assert!(plain.colors.is_empty());
+    assert_eq!(plain.material, None);
+    assert_eq!(colored.colors[0].domain, AttributeDomain::Corner);
+    assert_eq!(
+        colored.colors[0].values,
+        [[0., 0., 1., 1.], [1., 0., 0., 1.], [0., 1., 0., 1.]]
+    );
+}
+
+#[test]
 fn separates_3mf_from_other_zips_and_only_recovers_missing_start_parts_in_lenient_mode() {
     let xml = model(
         "meter",
@@ -398,29 +463,165 @@ fn resolves_ascii_case_and_percent_encoded_opc_names_without_ambiguous_parts() {
 
 #[test]
 fn repeated_instances_cannot_amplify_large_authored_names_past_the_byte_limit() {
-    let resources = mesh(1, &format!(r#"name="{}""#, "x".repeat(4096)), TRIANGLE);
-    let build = r#"<item objectid="1"/>"#.repeat(16);
-    let model = model("meter", "", &resources, &build);
-    let bytes = package(&model, &[], true);
-    let Err(error) = importer(ImportMode::Lenient)
+    let name = "x".repeat(4096);
+    let resources = mesh(1, &format!(r#"name="{name}""#), TRIANGLE);
+    let xml = model(
+        "meter",
+        "",
+        &resources,
+        r#"<item objectid="1"/><item objectid="1"/>"#,
+    );
+    let relationships = relationships(&[("/3D/3dmodel.model", MODEL_REL)]);
+    let bytes = package(&xml, &[], true);
+    let archive_total =
+        (bytes.len() + relationships.len() + CONTENT_TYPES.len() + xml.len()) as u64;
+    let exact_total = archive_total + 2 * name.len() as u64;
+    importer(ImportMode::Strict)
         .with_limits(ImportLimits {
-            max_total_bytes: 12 * 1024,
+            max_total_bytes: exact_total,
             ..Default::default()
         })
         .read_bytes("names.3mf", &bytes)
-    else {
-        panic!("expanded instance names exceeded the byte limit");
-    };
-    assert!(
-        matches!(
-            error.kind(),
-            ImportErrorKind::LimitExceeded {
-                resource: "total bytes",
-                ..
-            }
-        ),
-        "{error}"
+        .unwrap();
+    for (total, expected) in [
+        (archive_total, "ZIP total bytes"),
+        (exact_total, "total bytes"),
+    ] {
+        let error = importer(ImportMode::Strict)
+            .with_limits(ImportLimits {
+                max_total_bytes: total - 1,
+                ..Default::default()
+            })
+            .read_bytes("names.3mf", &bytes)
+            .unwrap_err();
+        assert!(
+            matches!(
+                error.kind(),
+                ImportErrorKind::LimitExceeded { resource, actual, maximum }
+                    if *resource == expected && *actual == total && *maximum == total - 1
+            ),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn counts_unreferenced_and_unknown_resource_slots_across_parsed_parts() {
+    let maximum = 128 * 1024;
+    let mut main_resources = String::new();
+    for id in 1..=maximum / 2 {
+        write!(main_resources, r#"<materials:unknown id="{id}"/>"#).unwrap();
+    }
+    let main = model(
+        "meter",
+        "",
+        &main_resources,
+        r#"<item objectid="1" prod:path="/3D/child.model"/>"#,
     );
+    let mut child_resources = mesh(1, "", TRIANGLE);
+    for id in 2..=maximum / 2 + 1 {
+        write!(child_resources, r#"<materials:unknown id="{id}"/>"#).unwrap();
+    }
+    let child = model("meter", "", &child_resources, "");
+    let rels = relationships(&[("child.model", MODEL_REL)]);
+    let bytes = package(
+        &main,
+        &[
+            ("3D/_rels/3dmodel.model.rels", rels.as_bytes()),
+            ("3D/child.model", child.as_bytes()),
+        ],
+        true,
+    );
+    let error = importer(ImportMode::Strict)
+        .read_bytes("resources.3mf", &bytes)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "3MF resource slots",
+            maximum: limit,
+            actual,
+        } if *limit == maximum && *actual == maximum + 1
+    ));
+}
+
+#[test]
+fn counts_unreferenced_component_placements_across_parsed_parts() {
+    let resources = mesh(1, "", TRIANGLE)
+        + r#"<object id="2"><components><component objectid="1"/>
+          <component objectid="1"/></components></object>"#;
+    let main = model(
+        "meter",
+        "",
+        &resources,
+        r#"<item objectid="1" prod:path="/3D/child.model"/>"#,
+    );
+    let child = model("meter", "", &resources, "");
+    let rels = relationships(&[("child.model", MODEL_REL)]);
+    let bytes = package(
+        &main,
+        &[
+            ("3D/_rels/3dmodel.model.rels", rels.as_bytes()),
+            ("3D/child.model", child.as_bytes()),
+        ],
+        false,
+    );
+    let report = importer(ImportMode::Strict)
+        .with_limits(ImportLimits {
+            max_nodes: 5,
+            ..Default::default()
+        })
+        .read_bytes("placements.3mf", &bytes)
+        .unwrap();
+    assert_eq!(report.scene.nodes.len(), 1);
+    let error = importer(ImportMode::Strict)
+        .with_limits(ImportLimits {
+            max_nodes: 4,
+            ..Default::default()
+        })
+        .read_bytes("placements.3mf", &bytes)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "3MF parsed placements",
+            maximum: 4,
+            actual: 5,
+        }
+    ));
+}
+
+#[test]
+fn bounds_the_number_and_combined_text_size_of_model_metadata() {
+    let mut empty = String::new();
+    for index in 0..=4096 {
+        write!(empty, r#"<metadata name="X{index}"/>"#).unwrap();
+    }
+    let half = 512 * 1024;
+    let text = format!(
+        r#"<metadata name="A">{}</metadata><metadata name="B"><![CDATA[{}]]>&amp;</metadata>"#,
+        "x".repeat(half),
+        "y".repeat(half - 2),
+    );
+    for (metadata, expected, maximum) in [
+        (empty, "3MF metadata entries", 4096),
+        (text, "3MF metadata bytes", 1024 * 1024),
+    ] {
+        let xml = model(
+            "meter",
+            &metadata,
+            &mesh(1, "", TRIANGLE),
+            r#"<item objectid="1"/>"#,
+        );
+        let error = importer(ImportMode::Lenient)
+            .read_bytes("metadata.3mf", &package(&xml, &[], true))
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded { resource, maximum: limit, actual }
+                if *resource == expected && *limit == maximum && *actual == maximum + 1
+        ));
+    }
 }
 
 #[test]
@@ -648,7 +849,14 @@ fn rejects_invalid_xml_and_bounds_decompression_before_parsing() {
         })
         .read_bytes("oversize.3mf", &bytes)
         .unwrap_err();
-    assert!(error.to_string().contains("byte limit"), "{error}");
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "ZIP entry bytes",
+            maximum: 2_048,
+            actual,
+        } if *actual == xml.len() as u64
+    ));
 
     let mut forged = bytes;
     let directory_entry = forged

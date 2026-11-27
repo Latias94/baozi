@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+#[cfg(feature = "archive")]
+use crate::ZipAssetIo;
 use crate::limits::check_limit;
 use crate::{
     AssetHandle, AssetIo, AssetPath, AssetStream, Diagnostic, ImportError, ImportErrorKind,
@@ -22,7 +24,7 @@ pub struct ImportContext<'a> {
     primary_bytes: u64,
     cache: HashMap<AssetPath, Result<SharedBytes, ImportError>>,
     files: usize,
-    total_bytes: u64,
+    byte_budget: Arc<ByteBudget>,
     diagnostics: Vec<Diagnostic>,
     loaded_assets: Vec<AssetPath>,
 }
@@ -35,7 +37,7 @@ impl fmt::Debug for ImportContext<'_> {
             .field("mode", &self.mode())
             .field("has_io", &self.io.is_some())
             .field("files", &self.files)
-            .field("total_bytes", &self.total_bytes)
+            .field("total_bytes", &self.byte_budget.used())
             .field("diagnostics", &self.diagnostics.len())
             .finish_non_exhaustive()
     }
@@ -56,12 +58,12 @@ impl<'a> ImportContext<'a> {
             primary_bytes: 0,
             cache: HashMap::new(),
             files: 1,
-            total_bytes: 0,
+            byte_budget: Arc::new(ByteBudget::new(importer.limits.max_total_bytes, 0)),
             diagnostics: Vec::new(),
             loaded_assets: vec![path.clone()],
         };
         let (handle, length) = context.bound(path, handle)?;
-        context.total_bytes = context.total_after(length)?;
+        context.reserve_bytes(path, length)?.commit();
         context.primary = Some(handle);
         context.primary_bytes = length;
         Ok(context)
@@ -87,16 +89,32 @@ impl<'a> ImportContext<'a> {
     pub fn read_primary(&mut self) -> Result<SharedBytes, ImportError> {
         let handle = self.open_primary()?;
         let bytes = self.buffer(&self.path, handle).inspect_err(|_| {
-            self.total_bytes -= std::mem::take(&mut self.primary_bytes);
+            self.byte_budget
+                .release(std::mem::take(&mut self.primary_bytes));
         })?;
         self.primary = Some(AssetHandle::Bytes(bytes.clone()));
         Ok(bytes)
     }
 
+    /// Opens the primary asset as a ZIP archive using this import's cancellation token
+    /// and byte budget. The primary backing is already charged. Each verified entry
+    /// is charged once, as it is decoded and cached by the archive.
+    #[cfg(feature = "archive")]
+    pub fn open_primary_zip(&mut self) -> Result<ZipAssetIo, ImportError> {
+        let handle = self.open_primary()?;
+        ZipAssetIo::with_budget(
+            handle,
+            self.limits(),
+            self.importer.cancellation.clone(),
+            Some(Arc::clone(&self.byte_budget)),
+        )
+    }
+
     /// Loads a reference relative to the asset that declared it.
     /// Reads of the same resolved sidecar reuse cached bytes or the original IO failure.
     /// Missing assets do not consume the file budget. Their failures are cached
-    /// only while the cache has fewer than `max_files` entries.
+    /// only while the cache has fewer than `max_files` entries. Limit and cancellation
+    /// failures are neither cached nor charged against the file budget.
     pub fn read_relative(
         &mut self,
         origin: &AssetPath,
@@ -129,10 +147,12 @@ impl<'a> ImportContext<'a> {
                 additional: 1,
             })?;
         let result = self.read_dependency(io, &path);
-        if result
-            .as_ref()
-            .is_err_and(|error| matches!(error.kind(), ImportErrorKind::LimitExceeded { .. }))
-        {
+        if result.as_ref().is_err_and(|error| {
+            matches!(
+                error.kind(),
+                ImportErrorKind::LimitExceeded { .. } | ImportErrorKind::Cancelled
+            )
+        }) {
             return result.map(|bytes| (path, bytes));
         }
         let missing = result.as_ref().is_err_and(|error| {
@@ -176,7 +196,7 @@ impl<'a> ImportContext<'a> {
     pub fn charge_embedded_bytes(&mut self, length: u64) -> Result<(), ImportError> {
         self.check_cancelled()?;
         check_limit("embedded bytes", length, self.limits().max_file_bytes)?;
-        self.total_bytes = self.total_after(length)?;
+        self.reserve_bytes(&self.path, length)?.commit();
         Ok(())
     }
 
@@ -226,9 +246,9 @@ impl<'a> ImportContext<'a> {
         path: &AssetPath,
     ) -> Result<SharedBytes, ImportError> {
         let (handle, length) = self.open_bounded(io, path)?;
-        let total = self.total_after(length)?;
+        let charge = self.reserve_bytes(path, length)?;
         let bytes = self.buffer(path, handle)?;
-        self.total_bytes = total;
+        charge.commit();
         Ok(bytes)
     }
 
@@ -238,9 +258,9 @@ impl<'a> ImportContext<'a> {
         path: &AssetPath,
     ) -> Result<SharedBytes, ImportError> {
         let (handle, length) = self.open_bounded(io, path)?;
-        let total = self.total_after(length.saturating_sub(self.primary_bytes))?;
+        let charge = self.reserve_bytes(path, length.saturating_sub(self.primary_bytes))?;
         let bytes = self.buffer(path, handle)?;
-        self.total_bytes = total;
+        charge.commit();
         self.primary_bytes = self.primary_bytes.max(length);
         self.primary = Some(AssetHandle::Bytes(bytes.clone()));
         Ok(bytes)
@@ -285,13 +305,10 @@ impl<'a> ImportContext<'a> {
         Ok((handle, length))
     }
 
-    fn total_after(&self, length: u64) -> Result<u64, ImportError> {
-        let total = self
-            .total_bytes
-            .checked_add(length)
-            .ok_or_else(|| ImportError::invalid_data("total asset byte count overflow"))?;
-        check_limit("total bytes", total, self.limits().max_total_bytes)?;
-        Ok(total)
+    fn reserve_bytes(&self, path: &AssetPath, length: u64) -> Result<ByteCharge<'_>, ImportError> {
+        self.byte_budget
+            .reserve("total bytes", length)
+            .map_err(|error| ImportError::asset(path, error))
     }
 
     fn buffer(&self, path: &AssetPath, handle: AssetHandle) -> Result<SharedBytes, ImportError> {
@@ -324,6 +341,67 @@ impl<'a> ImportContext<'a> {
             read.map_err(|error| ImportError::asset(path, error))?;
         }
         Ok(bytes.into())
+    }
+}
+
+/// A shared byte budget with reservations that survive concurrent reads and roll back on failure.
+pub(crate) struct ByteBudget {
+    used: Mutex<u64>,
+    maximum: u64,
+}
+
+impl ByteBudget {
+    pub(crate) fn new(maximum: u64, used: u64) -> Self {
+        Self {
+            used: Mutex::new(used),
+            maximum,
+        }
+    }
+
+    fn used(&self) -> u64 {
+        *self.used.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn reserve(
+        &self,
+        resource: &'static str,
+        length: u64,
+    ) -> Result<ByteCharge<'_>, IoError> {
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        let (actual, maximum) = match used.checked_add(length) {
+            Some(total) => (total, self.maximum),
+            None => (length, self.maximum - *used),
+        };
+        IoError::check_limit(resource, actual, maximum)?;
+        *used += length;
+        Ok(ByteCharge {
+            budget: self,
+            length,
+        })
+    }
+
+    fn release(&self, length: u64) {
+        if length != 0 {
+            *self.used.lock().unwrap_or_else(PoisonError::into_inner) -= length;
+        }
+    }
+}
+
+#[must_use = "an uncommitted byte charge is rolled back on drop"]
+pub(crate) struct ByteCharge<'a> {
+    budget: &'a ByteBudget,
+    length: u64,
+}
+
+impl ByteCharge<'_> {
+    pub(crate) fn commit(mut self) {
+        self.length = 0;
+    }
+}
+
+impl Drop for ByteCharge<'_> {
+    fn drop(&mut self) {
+        self.budget.release(self.length);
     }
 }
 

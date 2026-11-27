@@ -18,6 +18,32 @@ pub enum IoError {
     OutsideRoot,
     #[error("path is unsupported by this asset backend")]
     UnsupportedPath,
+    #[error("import cancelled")]
+    Cancelled,
+    #[error("{resource} limit exceeded ({actual} > {maximum})")]
+    LimitExceeded {
+        resource: &'static str,
+        maximum: u64,
+        actual: u64,
+    },
+}
+
+impl IoError {
+    pub(crate) fn check_limit(
+        resource: &'static str,
+        actual: u64,
+        maximum: u64,
+    ) -> Result<(), Self> {
+        if actual <= maximum {
+            Ok(())
+        } else {
+            Err(Self::LimitExceeded {
+                resource,
+                maximum,
+                actual,
+            })
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -129,19 +155,35 @@ impl ImportError {
         .into()
     }
 
-    pub(crate) fn asset(path: &AssetPath, source: impl Into<IoError>) -> Self {
-        ImportErrorKind::Asset {
+    /// Adds the asset path to an I/O failure, preserving limit and cancellation kinds.
+    pub fn asset(path: &AssetPath, source: impl Into<IoError>) -> Self {
+        Self::from_io(source.into(), |source| ImportErrorKind::Asset {
             path: path.clone(),
-            source: source.into(),
-        }
-        .into()
+            source,
+        })
     }
 
     pub(crate) fn reference(origin: &AssetPath, reference: &str, source: IoError) -> Self {
-        ImportErrorKind::Reference {
+        Self::from_io(source, |source| ImportErrorKind::Reference {
             origin: origin.clone(),
             reference: reference.to_owned(),
             source,
+        })
+    }
+
+    fn from_io(source: IoError, wrap: impl FnOnce(IoError) -> ImportErrorKind) -> Self {
+        match source {
+            IoError::Cancelled => ImportErrorKind::Cancelled,
+            IoError::LimitExceeded {
+                resource,
+                maximum,
+                actual,
+            } => ImportErrorKind::LimitExceeded {
+                resource,
+                maximum,
+                actual,
+            },
+            source => wrap(source),
         }
         .into()
     }

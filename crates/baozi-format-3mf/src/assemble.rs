@@ -8,7 +8,7 @@ use baozi_import::{ImportContext, ImportError, ImportLimits};
 
 use crate::{
     arena_id, invalid,
-    model::{GeometryCounts, Model, Placement, Resource, Shape},
+    model::{Model, ParseCounts, Placement, Resource, Shape},
     opc::{Package, require_relationship},
     push, put, reserve,
     surface::SurfaceAssets,
@@ -26,7 +26,7 @@ pub(crate) fn read_scene(
     package: &Package,
     context: &mut ImportContext<'_>,
 ) -> Result<Scene, ImportError> {
-    let mut counts = GeometryCounts::default();
+    let mut counts = ParseCounts::default();
     let mut main = Model::read(package, package.main.clone(), context, &mut counts)?;
     let metadata = std::mem::take(&mut main.metadata);
     let mut scene = Scene {
@@ -211,7 +211,7 @@ fn object<'model>(
 }
 
 fn placed_transform(placement: &Placement, scale: f64) -> Result<AuthoredTransform, ImportError> {
-    let Some(matrix) = placement.transform else {
+    let Some(matrix) = placement.transform.as_deref() else {
         return Ok(AuthoredTransform::IDENTITY);
     };
     let mut columns = matrix.to_cols_array_2d();

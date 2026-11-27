@@ -17,6 +17,8 @@ pub(crate) const MATERIAL: &str = "http://schemas.microsoft.com/3dmanufacturing/
 pub(crate) const PRODUCTION: &str =
     "http://schemas.microsoft.com/3dmanufacturing/production/2015/06";
 
+const MAX_METADATA_BYTES: usize = 1024 * 1024;
+
 pub(crate) struct Xml<'data, 'import> {
     reader: NsReader<&'data [u8]>,
     context: &'data ImportContext<'import>,
@@ -113,6 +115,16 @@ impl<'data, 'import> Xml<'data, 'import> {
                 }
                 for attr in start.attributes() {
                     let attr = attr.map_err(xml_error)?;
+                    if self.depth == 2
+                        && attr.key.into_inner() == "name"
+                        && self.is(start, CORE, "metadata")
+                    {
+                        ImportLimits::check_count(
+                            "3MF encoded metadata name bytes",
+                            attr.value.len(),
+                            MAX_METADATA_BYTES,
+                        )?;
+                    }
                     if attr.key.into_inner().contains(':')
                         && matches!(
                             self.reader.resolver().resolve_attribute(attr.key).0,
@@ -191,23 +203,31 @@ impl<'data, 'import> Xml<'data, 'import> {
         }
     }
 
-    pub(crate) fn text(&mut self) -> Result<String, ImportError> {
+    pub(crate) fn metadata_text(&mut self, used: &mut usize) -> Result<String, ImportError> {
         let mut result = String::new();
         loop {
-            match self.read()? {
+            let mut character = [0; 4];
+            let content = match self.read()? {
                 Event::End(_) => return Ok(result),
                 Event::Text(text) => {
-                    append(&mut result, &text.xml_content(XmlVersion::Implicit1_0))?
+                    check_encoded_text_bytes(text.len())?;
+                    text.xml_content(XmlVersion::Implicit1_0)
                 }
                 Event::CData(text) => {
-                    append(&mut result, &text.xml_content(XmlVersion::Implicit1_0))?
+                    check_encoded_text_bytes(text.len())?;
+                    text.xml_content(XmlVersion::Implicit1_0)
                 }
                 Event::GeneralRef(reference) => {
-                    append(&mut result, reference_text(&reference, &mut [0; 4])?)?;
+                    Cow::Borrowed(reference_text(&reference, &mut character)?)
                 }
-                Event::Comment(_) | Event::PI(_) => {}
+                Event::Comment(_) | Event::PI(_) => continue,
                 _ => return Err(invalid("expected XML text content")),
-            }
+            };
+            charge_metadata_bytes(used, content.len())?;
+            result
+                .try_reserve(content.len())
+                .map_err(|_| reserve("metadata text", content.len()))?;
+            result.push_str(&content);
         }
     }
 
@@ -261,12 +281,20 @@ pub(crate) fn required<'value>(
         .ok_or_else(|| invalid(format!("missing {name} attribute")))
 }
 
-fn append(output: &mut String, text: &str) -> Result<(), ImportError> {
-    output
-        .try_reserve(text.len())
-        .map_err(|_| reserve("metadata text", text.len()))?;
-    output.push_str(text);
+pub(crate) fn charge_metadata_bytes(used: &mut usize, length: usize) -> Result<(), ImportError> {
+    let total = used.saturating_add(length);
+    ImportLimits::check_count("3MF metadata bytes", total, MAX_METADATA_BYTES)?;
+    *used = total;
     Ok(())
+}
+
+fn check_encoded_text_bytes(length: usize) -> Result<(), ImportError> {
+    // XML 1.0 line ending normalization can turn two bytes into one.
+    ImportLimits::check_count(
+        "3MF encoded metadata text bytes",
+        length,
+        MAX_METADATA_BYTES * 2,
+    )
 }
 
 fn reference_text<'buffer>(

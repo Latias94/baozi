@@ -13,8 +13,11 @@ use crate::{
     invalid,
     opc::{MODEL_TYPE, Package, Relationships, package_path_required},
     push, put,
-    xml::{CORE, MATERIAL, PRODUCTION, Xml, attrs, required},
+    xml::{CORE, MATERIAL, PRODUCTION, Xml, attrs, charge_metadata_bytes, required},
 };
+
+const MAX_RESOURCE_SLOTS: usize = 128 * 1024;
+const MAX_METADATA_ENTRIES: usize = 4096;
 
 pub(crate) struct Model<'package> {
     pub(crate) path: AssetPath,
@@ -26,7 +29,7 @@ pub(crate) struct Model<'package> {
 }
 
 pub(crate) enum Resource {
-    Object(Object),
+    Object(Box<Object>),
     Bases(Vec<Base>),
     Colors(Vec<[f32; 4]>),
     Texture(TextureDef),
@@ -49,7 +52,7 @@ pub(crate) struct Object {
     pub(crate) name: Option<String>,
     pub(crate) kind: &'static str,
     pub(crate) part_number: Option<String>,
-    pub(crate) property: Option<(u32, u32)>,
+    pub(crate) property: Option<(u32, Option<u32>)>,
     pub(crate) shape: Shape,
 }
 
@@ -71,12 +74,14 @@ pub(crate) struct Triangle {
 pub(crate) struct Placement {
     pub(crate) object: u32,
     pub(crate) part: Option<String>,
-    pub(crate) transform: Option<Mat4>,
+    pub(crate) transform: Option<Box<Mat4>>,
 }
 
 #[derive(Default)]
-pub(crate) struct GeometryCounts {
-    pub(crate) vertices: usize,
+pub(crate) struct ParseCounts {
+    resource_slots: usize,
+    placements: usize,
+    vertices: usize,
     meshes: usize,
     indices: usize,
 }
@@ -86,7 +91,7 @@ impl<'package> Model<'package> {
         package: &'package Package,
         path: AssetPath,
         context: &mut ImportContext<'_>,
-        counts: &mut GeometryCounts,
+        counts: &mut ParseCounts,
     ) -> Result<Self, ImportError> {
         package.check_content_type(&path, MODEL_TYPE, context)?;
         let bytes = package.bytes(&path)?;
@@ -94,6 +99,7 @@ impl<'package> Model<'package> {
         let is_main = path == package.main;
         let [mut resources_seen, mut build_seen] = [false; 2];
         let mut metadata = BTreeMap::new();
+        let mut metadata_bytes = 0;
         let mut resources = HashMap::new();
         let mut build = Vec::new();
         let units = Xml::parse(&bytes, &path, context, (CORE, "model"), |xml, root| {
@@ -125,16 +131,18 @@ impl<'package> Model<'package> {
                     once(&mut resources_seen, "resources")?;
                     xml.children(|xml, start| {
                         let [id] = attrs(&start, ["id"])?;
+                        let id = id.as_deref().map(resource_id).transpose()?;
+                        if id.is_some() {
+                            counts.resource_slots += 1;
+                            ImportLimits::check_count(
+                                "3MF resource slots",
+                                counts.resource_slots,
+                                MAX_RESOURCE_SLOTS,
+                            )?;
+                        }
                         let resource = model.resource(xml, &start, counts)?;
-                        if let Some(id) = id.as_deref() {
-                            if put(
-                                &mut resources,
-                                resource_id(id)?,
-                                resource,
-                                "model resource IDs",
-                            )?
-                            .is_some()
-                            {
+                        if let Some(id) = id {
+                            if put(&mut resources, id, resource, "model resource IDs")?.is_some() {
                                 return Err(invalid(format!("duplicate resource ID {id}")));
                             }
                         } else if !matches!(resource, Resource::Unsupported) {
@@ -147,13 +155,22 @@ impl<'package> Model<'package> {
                     if !is_main {
                         return xml.skip();
                     }
-                    build = model.placements(xml, "item")?;
+                    build = model.placements(xml, "item", counts)?;
                     Ok(())
                 } else if is_main && xml.is(&start, CORE, "metadata") {
+                    ImportLimits::check_count(
+                        "3MF metadata entries",
+                        metadata.len() + 1,
+                        MAX_METADATA_ENTRIES,
+                    )?;
                     let [name] = attrs(&start, ["name"])?;
-                    let name = required(&name, "name")?.to_owned();
-                    let text = xml.text()?;
-                    if metadata.insert(name, MetadataValue::String(text)).is_some() {
+                    let name = required(&name, "name")?;
+                    charge_metadata_bytes(&mut metadata_bytes, name.len())?;
+                    let text = xml.metadata_text(&mut metadata_bytes)?;
+                    if metadata
+                        .insert(name.to_owned(), MetadataValue::String(text))
+                        .is_some()
+                    {
                         return Err(invalid("duplicate model metadata name"));
                     }
                     Ok(())
@@ -188,10 +205,10 @@ impl ModelContext<'_, '_> {
         &self,
         xml: &mut Xml<'_, '_>,
         start: &BytesStart<'_>,
-        counts: &mut GeometryCounts,
+        counts: &mut ParseCounts,
     ) -> Result<Resource, ImportError> {
         if xml.is(start, CORE, "object") {
-            return self.object(xml, start, counts).map(Resource::Object);
+            return Ok(Resource::Object(Box::new(self.object(xml, start, counts)?)));
         }
         let name = start.local_name().into_inner();
         if self.materials_required
@@ -257,7 +274,7 @@ impl ModelContext<'_, '_> {
         &self,
         xml: &mut Xml<'_, '_>,
         start: &BytesStart<'_>,
-        counts: &mut GeometryCounts,
+        counts: &mut ParseCounts,
     ) -> Result<Object, ImportError> {
         let [name, kind, part_number, group, index] =
             attrs(start, ["name", "type", "partnumber", "pid", "pindex"])?;
@@ -272,9 +289,11 @@ impl ModelContext<'_, '_> {
         let group = group.as_deref().map(resource_id).transpose()?;
         let index = index.as_deref().map(resource_index).transpose()?;
         let property = match (group, index) {
-            (Some(group), Some(index)) => Some((group, index)),
+            (Some(group), Some(index)) => Some((group, Some(index))),
+            (Some(group), None) if self.context.mode() == ImportMode::Lenient => {
+                Some((group, None))
+            }
             (None, None) => None,
-            (Some(_), None) if self.context.mode() == ImportMode::Lenient => None,
             _ => return Err(invalid("object property requires both pid and pindex")),
         };
         let mut shape = None;
@@ -290,7 +309,7 @@ impl ModelContext<'_, '_> {
                         "component objects cannot declare default properties",
                     ));
                 }
-                let components = self.placements(xml, "component")?;
+                let components = self.placements(xml, "component", counts)?;
                 if components.is_empty() {
                     return Err(invalid("component object has no components"));
                 }
@@ -345,13 +364,20 @@ impl ModelContext<'_, '_> {
             },
         })
     }
-    fn placements(&self, xml: &mut Xml<'_, '_>, kind: &str) -> Result<Vec<Placement>, ImportError> {
+
+    fn placements(
+        &self,
+        xml: &mut Xml<'_, '_>,
+        kind: &str,
+        counts: &mut ParseCounts,
+    ) -> Result<Vec<Placement>, ImportError> {
         let mut placements = Vec::new();
         xml.children(|xml, start| {
             if xml.is(&start, CORE, kind) {
+                counts.placements = counts.placements.saturating_add(1);
                 ImportLimits::check_count(
-                    "nodes",
-                    placements.len().saturating_add(1),
+                    "3MF parsed placements",
+                    counts.placements,
                     self.context.limits().max_nodes,
                 )?;
                 let [object, matrix] = attrs(&start, ["objectid", "transform"])?;
@@ -373,7 +399,7 @@ impl ModelContext<'_, '_> {
                     Placement {
                         object: resource_id(required(&object, "objectid")?)?,
                         part,
-                        transform: matrix.as_deref().map(transform).transpose()?,
+                        transform: matrix.as_deref().map(transform).transpose()?.map(Box::new),
                     },
                     "object placements",
                 )?;
@@ -386,7 +412,7 @@ impl ModelContext<'_, '_> {
 
 fn read_mesh(
     xml: &mut Xml<'_, '_>,
-    counts: &mut GeometryCounts,
+    counts: &mut ParseCounts,
     limits: &ImportLimits,
     mode: ImportMode,
 ) -> Result<Shape, ImportError> {

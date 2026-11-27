@@ -474,6 +474,47 @@ fn rejected_admissions_do_not_count_against_the_file_limit() {
 }
 
 #[test]
+fn backend_limit_failures_do_not_cache_or_consume_the_file_budget() {
+    let refused = AtomicUsize::new(0);
+    let io = Streams(|name: &str| {
+        if name == "large.bin" {
+            refused.fetch_add(1, Ordering::Relaxed);
+            return Err(IoError::LimitExceeded {
+                resource: "backend bytes",
+                maximum: 2,
+                actual: 3,
+            });
+        }
+        Ok(AssetHandle::Bytes(Arc::from(&b"x"[..])))
+    });
+    let import = ReadCase(|ctx| {
+        let origin = ctx.source_path().clone();
+        for _ in 0..2 {
+            let error = ctx.read_relative(&origin, "large.bin").unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                ImportErrorKind::LimitExceeded {
+                    resource: "backend bytes",
+                    maximum: 2,
+                    actual: 3,
+                }
+            ));
+        }
+        assert_eq!(ctx.read_relative(&origin, "small.bin")?.1.as_ref(), b"x");
+        Ok(())
+    });
+    let report = importer(import)
+        .with_limits(ImportLimits {
+            max_files: 2,
+            ..Default::default()
+        })
+        .read_asset(&io, &AssetPath::new("model.toy").unwrap())
+        .unwrap();
+    assert_eq!(refused.load(Ordering::Relaxed), 2);
+    assert_eq!(report.loaded_assets.len(), 2);
+}
+
+#[test]
 fn bounded_reads_retry_interruptions_cap_growth_and_refund_truncated_sidecars() {
     let io = Streams(|name: &str| {
         let (bytes, reported_length): (&[u8], u64) = match name {

@@ -9,11 +9,11 @@ use rawzip::{
     ZipFileHeaderRecord, ZipLocator,
 };
 
-use crate::limits::check_limit;
 use crate::{
-    AssetHandle, AssetIo, AssetPath, AssetStream, ImportError, ImportErrorKind, ImportLimits,
-    IoError, PathError,
+    AssetHandle, AssetIo, AssetPath, AssetStream, CancellationToken, ImportError, ImportErrorKind,
+    ImportLimits, IoError, PathError,
 };
+use crate::{context::ByteBudget, limits::check_limit};
 
 /// A read-only namespace over a ZIP archive, without access to the host filesystem.
 ///
@@ -22,12 +22,15 @@ use crate::{
 /// Only unencrypted Stored and Deflate entries are supported.
 ///
 /// The backing length counts toward both the file and total byte limits. The total also
-/// includes decoded files retained in this adapter's shared cache.
+/// includes decoded files retained in this adapter's shared cache. When opened through
+/// [`ImportContext::open_primary_zip`](crate::ImportContext::open_primary_zip), the adapter
+/// shares the import's total budget.
 pub struct ZipAssetIo {
     archive: ZipArchive<ArchiveSource>,
     index: HashMap<AssetPath, ArchiveEntry>,
-    cache: Mutex<Cache>,
-    limits: ImportLimits,
+    cache: Mutex<HashMap<AssetPath, Arc<[u8]>>>,
+    budget: Arc<ByteBudget>,
+    max_entry_bytes: u64,
 }
 
 impl fmt::Debug for ZipAssetIo {
@@ -47,24 +50,34 @@ enum ArchiveEntry {
     },
 }
 
-struct Cache {
-    bytes_in_use: u64,
-    files: HashMap<AssetPath, Arc<[u8]>>,
-}
-
 impl ZipAssetIo {
     /// Indexes an opened archive. A stream is read in place and must keep its contents
     /// stable for the lifetime of the adapter.
     pub fn from_handle(handle: AssetHandle, limits: &ImportLimits) -> Result<Self, ImportError> {
-        match handle {
-            AssetHandle::Bytes(bytes) => Self::from_bytes(bytes, limits),
-            AssetHandle::Stream(stream) => Self::from_reader(stream, limits),
-        }
+        Self::from_handle_with_cancellation(handle, limits, CancellationToken::new())
     }
 
     /// Indexes an archive while reusing the supplied backing allocation.
     pub fn from_bytes(bytes: Arc<[u8]>, limits: &ImportLimits) -> Result<Self, ImportError> {
-        Self::from_reader(Box::new(Cursor::new(bytes)), limits)
+        Self::from_handle(AssetHandle::Bytes(bytes), limits)
+    }
+
+    /// Indexes an opened archive with cooperative cancellation during indexing and entry reads.
+    pub fn from_handle_with_cancellation(
+        handle: AssetHandle,
+        limits: &ImportLimits,
+        cancellation: CancellationToken,
+    ) -> Result<Self, ImportError> {
+        Self::with_budget(handle, limits, cancellation, None)
+    }
+
+    /// Indexes shared backing bytes and uses `cancellation` for subsequent entry reads.
+    pub fn from_bytes_with_cancellation(
+        bytes: Arc<[u8]>,
+        limits: &ImportLimits,
+        cancellation: CancellationToken,
+    ) -> Result<Self, ImportError> {
+        Self::from_handle_with_cancellation(AssetHandle::Bytes(bytes), limits, cancellation)
     }
 
     /// Returns normalized file paths in unspecified order. Directory records count
@@ -85,15 +98,28 @@ impl ZipAssetIo {
         }
     }
 
-    fn from_reader(
-        mut stream: Box<dyn AssetStream>,
+    pub(crate) fn with_budget(
+        handle: AssetHandle,
         limits: &ImportLimits,
+        cancellation: CancellationToken,
+        import_budget: Option<Arc<ByteBudget>>,
     ) -> Result<Self, ImportError> {
-        let length = stream
-            .seek(SeekFrom::End(0))
-            .map_err(|error| ImportErrorKind::Processing(Box::new(error)))?;
+        cancellation.check()?;
+        let mut stream: Box<dyn AssetStream> = match handle {
+            AssetHandle::Bytes(bytes) => Box::new(Cursor::new(bytes)),
+            AssetHandle::Stream(stream) => stream,
+        };
+        let length = stream.seek(SeekFrom::End(0));
+        cancellation.check()?;
+        let length = length.map_err(|error| ImportErrorKind::Processing(Box::new(error)))?;
         check_limit("ZIP archive bytes", length, limits.max_file_bytes)?;
-        check_limit("ZIP total bytes", length, limits.max_total_bytes)?;
+        let budget = match import_budget {
+            Some(budget) => budget,
+            None => {
+                check_limit("ZIP total bytes", length, limits.max_total_bytes)?;
+                Arc::new(ByteBudget::new(limits.max_total_bytes, length))
+            }
+        };
 
         let scratch_size =
             length.clamp(128, rawzip::MAX_CENTRAL_DIRECTORY_RECORD_SIZE as u64) as usize;
@@ -108,14 +134,20 @@ impl ZipAssetIo {
         let source = ArchiveSource {
             stream: Mutex::new(stream),
             length,
+            cancellation: cancellation.clone(),
         };
-        let archive = ZipLocator::new()
-            .locate_in_reader(source, &mut scratch, length)
-            .map_err(|(_, error)| invalid_archive(error))?;
+        let archive = ZipLocator::new().locate_in_reader(source, &mut scratch, length);
+        cancellation.check()?;
+        let archive = archive.map_err(|(_, error)| invalid_archive(error))?;
 
         let mut index = HashMap::new();
         let mut records = archive.entries(&mut scratch);
-        while let Some(record) = records.next_entry().map_err(invalid_archive)? {
+        loop {
+            let record = records.next_entry();
+            cancellation.check()?;
+            let Some(record) = record.map_err(invalid_archive)? else {
+                break;
+            };
             ImportLimits::check_count(
                 "ZIP entries",
                 index.len().saturating_add(1),
@@ -171,17 +203,17 @@ impl ZipAssetIo {
         Ok(Self {
             archive,
             index,
-            cache: Mutex::new(Cache {
-                bytes_in_use: length,
-                files: HashMap::new(),
-            }),
-            limits: *limits,
+            cache: Mutex::new(HashMap::new()),
+            budget,
+            max_entry_bytes: limits.max_file_bytes.min(isize::MAX as u64),
         })
     }
 }
 
 impl AssetIo for ZipAssetIo {
     fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+        let cancellation = &self.archive.get_ref().cancellation;
+        check_cancelled(cancellation)?;
         let (wayfinder, method) = match self.index.get(path) {
             Some(&ArchiveEntry::File { wayfinder, method }) => (wayfinder, method),
             Some(ArchiveEntry::Directory) => return Err(IoError::UnsupportedPath),
@@ -191,25 +223,18 @@ impl AssetIo for ZipAssetIo {
             .cache
             .lock()
             .map_err(|_| io::Error::other("ZIP cache lock poisoned"))?;
-        if let Some(bytes) = cache.files.get(path) {
+        check_cancelled(cancellation)?;
+        if let Some(bytes) = cache.get(path) {
             return Ok(AssetHandle::Bytes(Arc::clone(bytes)));
         }
 
         let declared = wayfinder.uncompressed_size_hint();
-        if declared > self.limits.max_file_bytes {
-            return Err(invalid_entry("ZIP entry exceeds the file byte limit").into());
-        }
-        if declared > self.limits.max_total_bytes - cache.bytes_in_use {
-            return Err(invalid_entry("ZIP entry exceeds the remaining total byte limit").into());
-        }
-        let ceiling = usize::try_from(declared)
-            .ok()
-            .filter(|size| *size <= isize::MAX as usize)
-            .ok_or_else(|| invalid_entry("ZIP entry is too large to buffer on this target"))?;
-        let entry = self
-            .archive
-            .get_entry(wayfinder)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        IoError::check_limit("ZIP entry bytes", declared, self.max_entry_bytes)?;
+        let charge = self.budget.reserve("ZIP total bytes", declared)?;
+        let ceiling = declared as usize;
+        let entry = self.archive.get_entry(wayfinder);
+        check_cancelled(cancellation)?;
+        let entry = entry.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         if entry.compressed_data_range().1 > self.archive.directory_offset() {
             return Err(invalid_entry("ZIP entry data extends beyond the ZIP data area").into());
         }
@@ -219,10 +244,10 @@ impl AssetIo for ZipAssetIo {
             if compressed != declared {
                 return Err(invalid_entry("stored ZIP entry sizes do not match").into());
             }
-            read_bounded(entry.verifying_reader(source), ceiling)?
+            read_bounded(entry.verifying_reader(source), ceiling, cancellation)?
         } else {
             let mut verified = entry.verifying_reader(DeflateDecoder::new(source));
-            let bytes = read_bounded(&mut verified, ceiling)?;
+            let bytes = read_bounded(&mut verified, ceiling, cancellation)?;
             if verified.into_inner().total_in() != compressed {
                 return Err(invalid_entry(
                     "deflated ZIP entry did not consume its compressed data",
@@ -232,10 +257,11 @@ impl AssetIo for ZipAssetIo {
             bytes
         };
 
-        cache.files.try_reserve(1).map_err(io::Error::other)?;
+        cache.try_reserve(1).map_err(io::Error::other)?;
         let bytes: Arc<[u8]> = bytes.into();
-        cache.bytes_in_use += bytes.len() as u64;
-        cache.files.insert(path.clone(), Arc::clone(&bytes));
+        check_cancelled(cancellation)?;
+        cache.insert(path.clone(), Arc::clone(&bytes));
+        charge.commit();
         Ok(AssetHandle::Bytes(bytes))
     }
 
@@ -258,10 +284,12 @@ impl AssetIo for ZipAssetIo {
 struct ArchiveSource {
     stream: Mutex<Box<dyn AssetStream>>,
     length: u64,
+    cancellation: CancellationToken,
 }
 
 impl ReaderAt for ArchiveSource {
     fn read_at(&self, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+        check_cancelled(&self.cancellation).map_err(io::Error::other)?;
         let allowed = self.length.saturating_sub(offset).min(buffer.len() as u64) as usize;
         if allowed == 0 {
             return Ok(0);
@@ -270,12 +298,17 @@ impl ReaderAt for ArchiveSource {
             .stream
             .lock()
             .map_err(|_| io::Error::other("ZIP stream lock poisoned"))?;
-        if stream.seek(SeekFrom::Start(offset))? != offset {
+        check_cancelled(&self.cancellation).map_err(io::Error::other)?;
+        let position = stream.seek(SeekFrom::Start(offset));
+        check_cancelled(&self.cancellation).map_err(io::Error::other)?;
+        if position? != offset {
             return Err(io::Error::other(
                 "ZIP stream did not seek to the requested offset",
             ));
         }
-        let count = stream.read(&mut buffer[..allowed])?;
+        let count = stream.read(&mut buffer[..allowed]);
+        check_cancelled(&self.cancellation).map_err(io::Error::other)?;
+        let count = count?;
         if count > allowed {
             return Err(io::Error::other(
                 "ZIP stream returned an invalid byte count",
@@ -318,25 +351,30 @@ fn is_directory(record: &ZipFileHeaderRecord<'_>, name: &str) -> Result<bool, Im
     Ok(name.ends_with(['/', '\\']) || unix_kind == 0o040000 || attributes & 0x10 != 0)
 }
 
-fn read_bounded(mut reader: impl Read, ceiling: usize) -> io::Result<Vec<u8>> {
+fn read_bounded(
+    mut reader: impl Read,
+    ceiling: usize,
+    cancellation: &CancellationToken,
+) -> Result<Vec<u8>, IoError> {
     let mut bytes = Vec::new();
     let mut scratch = [0; 8 * 1024];
     loop {
+        check_cancelled(cancellation)?;
         let remaining = ceiling - bytes.len();
         let request = remaining.saturating_add(1).min(scratch.len());
-        let read = match reader.read(&mut scratch[..request]) {
+        let read = reader.read(&mut scratch[..request]);
+        check_cancelled(cancellation)?;
+        let read = match read {
             Ok(0) => return Ok(bytes),
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         if read > request {
-            return Err(io::Error::other(
-                "ZIP decoder returned an invalid byte count",
-            ));
+            return Err(io::Error::other("ZIP decoder returned an invalid byte count").into());
         }
         if read > remaining {
-            return Err(invalid_entry("decoded ZIP entry exceeds its byte limit"));
+            return Err(invalid_entry("decoded ZIP entry exceeds its declared size").into());
         }
         let needed = bytes.len() + read;
         if needed > bytes.capacity() {
@@ -346,6 +384,14 @@ fn read_bounded(mut reader: impl Read, ceiling: usize) -> io::Result<Vec<u8>> {
                 .map_err(io::Error::other)?;
         }
         bytes.extend_from_slice(&scratch[..read]);
+    }
+}
+
+fn check_cancelled(cancellation: &CancellationToken) -> Result<(), IoError> {
+    if cancellation.is_cancelled() {
+        Err(IoError::Cancelled)
+    } else {
+        Ok(())
     }
 }
 
@@ -546,9 +592,11 @@ mod tests {
         };
         assert!(backing_len < payload.len() as u64);
         let archive = ZipAssetIo::from_bytes(Arc::clone(&backing), &limits).unwrap();
-        assert!(
-            matches!(archive.open(&first), Err(IoError::Io(error)) if error.to_string().contains("file byte limit"))
-        );
+        assert!(matches!(
+            archive.open(&first),
+            Err(IoError::LimitExceeded { resource: "ZIP entry bytes", actual: 4096, maximum })
+                if maximum == backing_len
+        ));
         assert_eq!(open_bytes(&archive, &second).as_ref(), b"two");
 
         let limits = ImportLimits {
@@ -558,32 +606,85 @@ mod tests {
         let archive = ZipAssetIo::from_bytes(backing, &limits).unwrap();
         let bytes = open_bytes(&archive, &first);
         assert_eq!(bytes.as_ref(), payload);
-        assert!(
-            matches!(archive.open(&second), Err(IoError::Io(error)) if error.to_string().contains("total byte limit"))
-        );
+        assert!(matches!(
+            archive.open(&second),
+            Err(IoError::LimitExceeded { resource: "ZIP total bytes", actual, maximum })
+                if maximum == limits.max_total_bytes && actual == maximum + 3
+        ));
         assert!(Arc::ptr_eq(&bytes, &open_bytes(&archive, &first)));
+    }
+
+    #[test]
+    fn failed_verification_releases_the_reserved_bytes() {
+        let mut backing = zip(
+            &[],
+            &[
+                ("damaged.bin", b"bad", CompressionMethod::STORE),
+                ("good.bin", b"one", CompressionMethod::STORE),
+            ],
+        )
+        .to_vec();
+        let directory = backing
+            .windows(4)
+            .position(|sig| sig == b"PK\x01\x02")
+            .unwrap();
+        backing[directory + 16] ^= 1;
+        let limits = ImportLimits {
+            max_total_bytes: backing.len() as u64 + 3,
+            ..ImportLimits::default()
+        };
+        let archive = ZipAssetIo::from_bytes(backing.into(), &limits).unwrap();
+        let damaged = AssetPath::new("damaged.bin").unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                archive.open(&damaged),
+                Err(IoError::Io(error)) if error.kind() == io::ErrorKind::InvalidData
+            ));
+        }
+        assert_eq!(
+            open_bytes(&archive, &AssetPath::new("good.bin").unwrap()).as_ref(),
+            b"one"
+        );
     }
 
     #[test]
     fn bounded_read_stops_after_a_single_excess_byte() {
         let data = [b'x'; 20_000];
         let mut source = Cursor::new(&data);
-        let error = read_bounded(&mut source, 17_000).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let cancellation = CancellationToken::new();
+        let error = read_bounded(&mut source, 17_000, &cancellation).unwrap_err();
+        assert!(matches!(error, IoError::Io(error) if error.kind() == io::ErrorKind::InvalidData));
         assert_eq!(source.position(), 17_001);
-        assert_eq!(read_bounded(Cursor::new(&data), data.len()).unwrap(), data);
-        assert!(read_bounded(io::empty(), 0).unwrap().is_empty());
+        assert_eq!(
+            read_bounded(Cursor::new(&data), data.len(), &cancellation).unwrap(),
+            data
+        );
+        assert!(
+            read_bounded(io::empty(), 0, &cancellation)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     struct CountingStream {
         cursor: Cursor<Arc<[u8]>>,
         bytes_read: Arc<AtomicUsize>,
+        cancel_on_read: Option<(u64, usize, CancellationToken)>,
     }
 
     impl Read for CountingStream {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let start = self.cursor.position();
             let count = self.cursor.read(buffer)?;
             self.bytes_read.fetch_add(count, Ordering::Relaxed);
+            if let Some((offset, remaining, token)) = &mut self.cancel_on_read
+                && start == *offset
+            {
+                *remaining = remaining.saturating_sub(1);
+                if *remaining == 0 {
+                    token.cancel();
+                }
+            }
             Ok(count)
         }
     }
@@ -597,6 +698,64 @@ mod tests {
     impl AssetStream for CountingStream {}
 
     #[test]
+    fn cancellation_during_directory_indexing_is_reported_as_cancelled() {
+        let backing = zip(&[], &[("item.bin", b"data", CompressionMethod::STORE)]);
+        let directory = backing
+            .windows(4)
+            .position(|sig| sig == b"PK\x01\x02")
+            .unwrap();
+        let cancellation = CancellationToken::new();
+        let stream = CountingStream {
+            cursor: Cursor::new(backing),
+            bytes_read: Arc::default(),
+            // The locator probes the directory before the iterator reads it.
+            cancel_on_read: Some((directory as u64, 2, cancellation.clone())),
+        };
+        let error = ZipAssetIo::from_handle_with_cancellation(
+            AssetHandle::Stream(Box::new(stream)),
+            &ImportLimits::default(),
+            cancellation,
+        )
+        .unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+    }
+
+    #[test]
+    fn bounded_read_checks_cancellation_after_each_chunk() {
+        let cancellation = CancellationToken::new();
+        let mut stream = CountingStream {
+            cursor: Cursor::new(vec![0; 24 * 1024].into()),
+            bytes_read: Arc::default(),
+            cancel_on_read: Some((8 * 1024, 1, cancellation.clone())),
+        };
+        assert!(matches!(
+            read_bounded(&mut stream, 24 * 1024, &cancellation),
+            Err(IoError::Cancelled)
+        ));
+        assert_eq!(stream.cursor.position(), 16 * 1024);
+    }
+
+    #[test]
+    fn byte_backing_supports_cancellation_at_index_and_cache_access() {
+        let backing = zip(&[], &[("item.bin", b"data", CompressionMethod::STORE)]);
+        let limits = ImportLimits::default();
+        let cancellation = CancellationToken::new();
+        let archive = ZipAssetIo::from_bytes_with_cancellation(
+            backing.clone(),
+            &limits,
+            cancellation.clone(),
+        )
+        .unwrap();
+        let path = AssetPath::new("item.bin").unwrap();
+        assert_eq!(open_bytes(&archive, &path).as_ref(), b"data");
+        cancellation.cancel();
+        assert!(matches!(archive.open(&path), Err(IoError::Cancelled)));
+        let error =
+            ZipAssetIo::from_bytes_with_cancellation(backing, &limits, cancellation).unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+    }
+
+    #[test]
     fn seekable_backing_avoids_full_reads_and_reuses_cached_entries() {
         let payload = [b'x'; 8192];
         let backing = zip(&[], &[("item.bin", &payload, CompressionMethod::STORE)]);
@@ -604,6 +763,7 @@ mod tests {
         let stream = CountingStream {
             cursor: Cursor::new(backing),
             bytes_read: Arc::clone(&bytes_read),
+            cancel_on_read: None,
         };
         let archive = ZipAssetIo::from_handle(
             AssetHandle::Stream(Box::new(stream)),
