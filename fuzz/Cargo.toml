@@ -13,7 +13,7 @@ cargo-fuzz = true
 fuzzing = ["dep:libfuzzer-sys", "dep:rawzip"]
 
 [dependencies]
-baozi = { path = "../crates/baozi", version = "0.1.0", default-features = false, features = ["all-formats", "postprocess"] }
+baozi = { path = "../crates/baozi", version = "0.1.0", default-features = false, features = ["all-formats", "postprocess", "export"] }
 libfuzzer-sys = { version = "0.4", optional = true }
 rawzip = { version = "0.5.3", optional = true }
 
@@ -68,6 +68,14 @@ bench = false
 [[bin]]
 name = "edit_lifecycle"
 path = "fuzz_targets/edit_lifecycle.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "export_roundtrip"
+path = "fuzz_targets/export_roundtrip.rs"
 required-features = ["fuzzing"]
 test = false
 doc = false

@@ -1,9 +1,9 @@
 # Baozi fuzz targets
 
-The seven cargo-fuzz targets exercise the public Baozi v2 APIs. Each format target registers its own
+The eight cargo-fuzz targets exercise the public Baozi v2 APIs. Each format target registers its own
 `FormatImporter` in a `baozi::Importer`. The lifecycle target also runs `Pipeline` steps on the
-owned `Scene`. Format and lifecycle targets share their input drivers with the deterministic
-regressions, which cover all checked-in seeds.
+owned `Scene`. The round-trip target exports imported scenes and reads the result back in Strict
+mode. The targets share their input drivers with the deterministic regressions.
 
 | Target | Input and coverage |
 | --- | --- |
@@ -14,11 +14,12 @@ regressions, which cover all checked-in seeds.
 | `threemf_import` | Raw ZIP input starting with `PK`, or an XML model payload wrapped in a checksummed 3MF package. |
 | `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic format plugins exercise highest confidence, ties, unknown formats, case-insensitive extensions and the 4,096-byte probe boundary. The target checks the result on repeated reads in both registration orders. |
 | `edit_lifecycle` | A four-byte header and an OBJ, PLY, or self-contained glTF/GLB payload up to 8,192 bytes. |
+| `export_roundtrip` | A one-byte control prefix and a bounded input asset. The target exports admitted scenes to GLB or embedded glTF and reads successful exports with the Strict glTF importer. |
 
 The parser targets use memory-only IO, run both `Strict` and `Lenient`, and assert that any
 `Strict` success also succeeds in `Lenient`. Each input is capped at 16 KiB
 before the drivers copy it. Import limits also cap an individual file or image at 16 KiB, total
-bytes at 32 KiB including embedded buffers, file attempts at four (five entries for 3MF), meshes at 32, nodes at 128,
+bytes at 32 KiB including embedded buffers, files at four (five entries for 3MF), meshes at 32, nodes at 128,
 hierarchy depth at 32, vertices at 1,024, corner indices at 3,072 and diagnostics at 16. Successful
 imports sample up to 16 primitives, 16 corners per primitive, 16 roots and 16 mesh instances via
 the typed scene API.
@@ -30,11 +31,11 @@ the typed scene API.
 | `0` | Bit 7 selects glTF/GLB. Otherwise bit 0 selects OBJ (`0`) or PLY (`1`). Bits 1–6 select a primitive ordinal modulo the primitive count. |
 | `1` | Bit 7 selects one flagged or preset pipeline. Otherwise bits 0–2 request triangulation, normals, and conversion, in order, and bit 3 combines the first two across the scene. |
 | `2` | For a flagged pipeline, bit 7 selects presets. Otherwise bits 0–6 are flag bits 7–13 and byte 1 supplies flag bits 0–6. Without a flagged pipeline, the low bits select flat normals, overwrite, reflected centimeters, and unknown source conventions. |
-| `3` | The low two bits choose pre-cancellation. For flagged pipelines, the higher bits vary the limits for mesh splitting and bone weights. |
+| `3` | The low two bits choose pre-cancellation. Bits 3–7 supply flag bits 14–18 for a direct flag mask. Higher bits also vary mesh splitting and bone limits. |
 | `4..` | Unmodified source-file bytes. |
 
 Presets include fast, quality, and max-quality preparation with optional crease-angle tuning and
-every engine space builder. The flag mask can select any of the fourteen built-in passes.
+every engine space builder. The flag mask can select any of the 19 built-in flags.
 The lifecycle runs at most three pipeline calls. Import and edit admission cap the scene at
 four meshes, eight primitives, 128 vertices, 64 faces, 512 corners, 16 attribute streams per
 primitive, 64 total streams and 8,192 custom attribute scalars. Every successful result is
@@ -48,6 +49,19 @@ and `PassContext`. The harness verifies the `Cancelled` error and compares the c
 pre-call state. Seeds verify cancellation before each step and successful conversion after a
 cancelled normal pass.
 
+## Export round-trip input
+
+| Control bits | Meaning |
+| --- | --- |
+| 0–2 | The value modulo five selects the input driver in this order: glTF/GLB, OBJ, PLY, STL, 3MF. The 3MF driver expects a ZIP package. |
+| 3 | `0` writes GLB, `1` writes glTF with an embedded buffer. |
+| 4 | `0` imports in Lenient mode, `1` imports in Strict mode. |
+| 5 | `0` exports in Lenient mode, `1` exports in Strict mode. |
+
+The source uses the parser limits. Readback allows up to 1 MiB for the output file and 2 MiB
+for decoded data. Policy rejections and readback budget errors end the iteration. A successful
+export rejected by the Strict reader for any other reason fails the target.
+
 ## Seed regressions
 
 The corpus files are the input to both the fuzz targets and the deterministic tests. Assertions
@@ -59,18 +73,20 @@ original geometry.
 
 The parser regressions verify OBJ and PLY topology, OBJ material and sidecar diagnostics, and
 ASCII and binary STL facet normals. 3MF regressions verify cube geometry, shared component meshes,
-malformed XML and decompression limits. glTF regressions check scene selection, authored material and light factors,
+malformed XML, decompression limits, and inherited surface properties. glTF regressions check scene selection, authored material and light factors,
 strided quantization, implicit positive zero and alpha, and equivalent triangle geometry from
-GLB, embedded buffers and an external sidecar. Lenient recovery preserves valid geometry with
+GLB, embedded buffers and an external sidecar. Extension seeds cover GPU instancing, material
+variants, VRM expressions and spring joints, and meshopt index sequences and filters. Lenient recovery preserves valid geometry with
 diagnostics for missing compatible metadata or resources. Regressions still reject invalid
 hierarchies, misaligned glTF vertex attributes, malformed geometry and nonempty zero-width
 binary PLY records. The deliberately misaligned skin fixture remains a rejection case beside
 `skinned_valid.gltf`, which imports aligned joint, morph, animation, and texture data in both modes.
+Verify the checked-in seed bytes with `shasum -a 256 -c --quiet SHA256SUMS` from `fuzz/corpus`.
 
 ## Serial validation and retained campaigns
 
 Refresh the standalone lockfile after dependency changes, then run the seed suite and build the
-seven fuzz binaries from the repository root.
+eight fuzz binaries from the repository root.
 
 ```text
 cargo +1.88.0 test --locked --manifest-path fuzz/Cargo.toml
@@ -92,7 +108,7 @@ with the same target and scratch directory resumes from the saved corpus.
 Retain the exit status, logs, source revision and dirty diff, `rustc -Vv`, cargo-fuzz version,
 arguments, resulting corpus and any crashes.
 
-The scheduled workflow uploads corpus and logs for all seven targets. A manual run can set
+The scheduled workflow uploads corpus and logs for all eight targets. A manual run can set
 `resume_run_id` to a previous **Scheduled Fuzz** run in this repository. Each matrix job restores
 its own `corpus/<target>/` entries from the corresponding artifact and records the run ID in
 `environment.log`. A missing artifact or empty corpus fails that job.

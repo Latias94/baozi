@@ -295,6 +295,25 @@ fn max_preset_bakes_uvs_and_preserves_split_skinned_draws() {
 }
 
 #[test]
+fn flagged_pipeline_selects_bake_texture_transforms_on_its_own() {
+    let mut seed = *include_bytes!("../corpus/edit_lifecycle/max_optimization.bin");
+    seed[1..4].copy_from_slice(&[0x80, 0, 1 << 3]);
+    let source = source_scene(&seed);
+    let input = &source.meshes[0].primitives[0];
+    let unbaked = &source[input.material.unwrap()].bindings[0];
+    assert_ne!(unbaked.transform, Default::default());
+
+    let run = run(&seed).unwrap();
+    edited(&run.preparation);
+    let [primitive] = run.scene.meshes[0].primitives.as_slice() else {
+        panic!("baking alone must preserve the skinned primitive");
+    };
+    let baked = &run.scene[primitive.material.unwrap()].bindings[0];
+    assert_eq!(baked.transform, Default::default());
+    assert_ne!(primitive.texcoords, input.texcoords);
+}
+
+#[test]
 fn crossing_polygon_produces_a_warning_and_no_triangles() {
     let seed = include_bytes!("../corpus/edit_lifecycle/rejected_polygon.bin");
     let source = source_scene(seed);

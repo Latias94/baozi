@@ -102,7 +102,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [stl_import, obj_import, ply_import, gltf_import, threemf_import, registry_detection, edit_lifecycle]
+        target: [stl_import, obj_import, ply_import, gltf_import, threemf_import, registry_detection, edit_lifecycle, export_roundtrip]
     env:
       FUZZ_TARGET: ${{ matrix.target }}
     steps:
@@ -120,5 +120,8 @@ jobs:
           tool: cargo-fuzz@0.13.2
       - run: cargo metadata --locked --all-features --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
       - run: cargo test --locked --manifest-path fuzz/Cargo.toml
+        if: matrix.target == 'edit_lifecycle'
+      - run: shasum -a 256 -c --quiet SHA256SUMS
+        working-directory: fuzz/corpus
         if: matrix.target == 'edit_lifecycle'
       - run: cargo fuzz run --features fuzzing --sanitizer address "$FUZZ_TARGET" -- -runs=256 -max_len=8196

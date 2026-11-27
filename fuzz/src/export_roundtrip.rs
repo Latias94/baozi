@@ -1,0 +1,104 @@
+//! Round-trip bounded imported scenes through the glTF and GLB exporters.
+
+use std::sync::OnceLock;
+
+use baozi::{
+    ImportLimits, ImportMode, Importer,
+    export::{ExportErrorKind, ExportMode, Exporter},
+    formats::gltf::GltfImporter,
+    import::ImportErrorKind,
+};
+
+use crate::support::{
+    PARSER_LIMITS, assert_scene_reads, importer, read_3mf, read_gltf, read_obj, read_ply, read_stl,
+};
+
+const READBACK_LIMITS: ImportLimits = ImportLimits {
+    max_file_bytes: 1024 * 1024,
+    max_total_bytes: 2 * 1024 * 1024,
+    max_image_bytes: 1024 * 1024,
+    max_vertices: 4 * PARSER_LIMITS.max_vertices,
+    max_indices: 4 * PARSER_LIMITS.max_indices,
+    max_meshes: 4 * PARSER_LIMITS.max_meshes,
+    max_nodes: 4 * PARSER_LIMITS.max_nodes,
+    max_depth: PARSER_LIMITS.max_depth + 4,
+    ..PARSER_LIMITS
+};
+
+pub fn run(data: &[u8]) -> bool {
+    let Some((&control, source)) = data.split_first() else {
+        return false;
+    };
+    let import_mode = if control & 0x10 == 0 {
+        ImportMode::Lenient
+    } else {
+        ImportMode::Strict
+    };
+    let report = match (control & 7) % 5 {
+        0 => read_gltf(source, import_mode),
+        1 => read_obj(source, import_mode),
+        2 => read_ply(source, import_mode),
+        3 => read_stl(source, import_mode),
+        _ => read_3mf(source, import_mode),
+    };
+    let Ok(report) = report else {
+        return false;
+    };
+    assert_scene_reads(&report.scene);
+
+    static EXPORTERS: OnceLock<[Exporter; 2]> = OnceLock::new();
+    let exporters = EXPORTERS.get_or_init(|| {
+        [ExportMode::Lenient, ExportMode::Strict].map(|mode| Exporter::default().with_mode(mode))
+    });
+    let exporter = &exporters[usize::from(control & 0x20 != 0)];
+    let name = if control & 8 == 0 {
+        "roundtrip.glb"
+    } else {
+        "roundtrip.gltf"
+    };
+    let bytes = match exporter.export_to_bytes(name, &report.scene) {
+        Ok((bytes, _)) => bytes,
+        Err(error) => {
+            assert!(
+                !matches!(error.kind(), ExportErrorKind::Validation(_)),
+                "export violated scene invariants: {error}"
+            );
+            return false;
+        }
+    };
+
+    static READBACK: OnceLock<Importer> = OnceLock::new();
+    let readback = READBACK
+        .get_or_init(|| importer(GltfImporter, READBACK_LIMITS).with_mode(ImportMode::Strict));
+    match readback.read_bytes(name, &bytes) {
+        Ok(report) => assert_scene_reads(&report.scene),
+        Err(error) if matches!(error.kind(), ImportErrorKind::LimitExceeded { .. }) => {
+            return false;
+        }
+        Err(error) => panic!("could not read exported {name}: {error}"),
+    }
+    true
+}
+
+#[cfg(test)]
+#[test]
+fn corpus_reaches_both_export_writers_and_strict_readback() {
+    for seed in [
+        include_bytes!("../corpus/export_roundtrip/skinned_glb.bin").as_slice(),
+        include_bytes!("../corpus/export_roundtrip/triangle_obj.bin").as_slice(),
+        include_bytes!("../corpus/export_roundtrip/material_variants.bin").as_slice(),
+        include_bytes!("../corpus/export_roundtrip/vrm_avatar.bin").as_slice(),
+    ] {
+        assert!(run(seed));
+    }
+    for seed in [
+        include_bytes!("../corpus/gltf_import/instancing.gltf").as_slice(),
+        include_bytes!("../corpus/gltf_import/material_variants.gltf").as_slice(),
+        include_bytes!("../corpus/gltf_import/vrm_avatar.gltf").as_slice(),
+        include_bytes!("../corpus/gltf_import/meshopt_indices_filters.gltf").as_slice(),
+    ] {
+        let mut input = vec![0x30];
+        input.extend_from_slice(seed);
+        assert!(run(&input));
+    }
+}

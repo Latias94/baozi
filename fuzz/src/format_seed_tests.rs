@@ -31,7 +31,14 @@ fn threemf_seeds_preserve_cube_and_instances_and_reject_damaged_parts() {
         let error = read_3mf(malformed, mode).unwrap_err();
         assert!(error.to_string().contains("invalid XML"), "{error}");
         let error = read_3mf(oversized, mode).unwrap_err();
-        assert!(error.to_string().contains("byte limit"), "{error}");
+        assert!(
+            matches!(
+                error.kind(),
+                ImportErrorKind::LimitExceeded { resource: "ZIP entry bytes", maximum, actual }
+                    if *maximum == PARSER_LIMITS.max_file_bytes && actual > maximum
+            ),
+            "{error}"
+        );
     }
 }
 

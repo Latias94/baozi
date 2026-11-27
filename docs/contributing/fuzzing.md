@@ -1,10 +1,13 @@
 # Fuzzing
 
-The `fuzz/` directory is a separate Cargo workspace. It contains four format targets,
-`registry_detection`, and `edit_lifecycle`. The format targets use bounded in-memory input and
+The `fuzz/` directory is a separate Cargo workspace. It contains five format targets and
+`registry_detection`, `edit_lifecycle`, and `export_roundtrip`. The format targets use bounded in-memory input and
 require every successful Strict import to succeed in Lenient mode, too. The lifecycle target
 exercises the public post-processing pipeline with OBJ, PLY, glTF, and GLB inputs, including
-cancellation and edit failure. The checked-in corpora are also used by deterministic regression tests.
+cancellation and edit failure. `export_roundtrip` uses independent import and export policies,
+then reads successful GLB or embedded glTF output in Strict mode. The checked-in corpora are also
+used by deterministic regression tests. See the target input protocols and seed verification
+command in the [fuzz workspace README](../../fuzz/README.md).
 
 ```sh
 cargo test --locked --manifest-path fuzz/Cargo.toml

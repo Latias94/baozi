@@ -38,6 +38,7 @@ jobs:
           - threemf_import
           - registry_detection
           - edit_lifecycle
+          - export_roundtrip
     steps:
       - name: Checkout
         uses: actions/checkout@v7

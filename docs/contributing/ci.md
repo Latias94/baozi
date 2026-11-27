@@ -20,6 +20,6 @@ cargo +1.88.0 check --locked -p baozi --no-default-features --features all-forma
 Install the WASM target with `rustup target add --toolchain 1.88.0 wasm32-unknown-unknown`.
 The [release policy](release-policy.md) lists the package verification command.
 
-The seven fuzz targets have separate AddressSanitizer smoke jobs and a
+The eight fuzz targets have separate AddressSanitizer smoke jobs and a
 [scheduled campaign](../../.github/workflows/fuzz.yml).
 [Fuzzing](fuzzing.md) · [Renderer adapter selection](../../tools/consumers/render-wgpu/README.md)

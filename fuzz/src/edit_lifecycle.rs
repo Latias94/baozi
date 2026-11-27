@@ -199,7 +199,7 @@ fn flagged_pipeline(operations: u8, policy: u8, control: u8) -> Pipeline {
     if policy & 0x80 == 0 {
         let mask = u32::from(operations & 0x7f)
             | (u32::from(policy) << 7)
-            | (u32::from(control >> 4) << 15);
+            | (u32::from(control >> 3) << 14);
         let flags = PostProcessFlags::from_bits_truncate(mask);
         let mut pipeline = Pipeline::from_flags(flags);
         if flags.contains(PostProcessFlags::SPLIT_LARGE_MESHES) {

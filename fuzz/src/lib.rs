@@ -3,6 +3,7 @@
 //! Public API drivers shared by the fuzz targets and their corpus regressions.
 
 pub mod edit_lifecycle;
+pub mod export_roundtrip;
 
 #[path = "../fuzz_targets/support.rs"]
 pub mod support;

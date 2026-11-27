@@ -38,6 +38,84 @@ fn compressed_seed_decodes_the_shared_view_and_indices_in_both_modes() {
 }
 
 #[test]
+fn compressed_index_sequence_seed_decodes_filters_and_strip_winding() {
+    let seed = include_bytes!("../corpus/gltf_import/meshopt_indices_filters.gltf");
+    let strict = read_gltf(seed, ImportMode::Strict).unwrap();
+    assert_eq!(strict.scene, gltf_seed(seed).scene);
+    let primitive = only_primitive(&strict.scene);
+    assert_eq!(primitive.topology, TopologyKind::TriangleStrip);
+    assert_eq!(primitive.indices.as_deref(), Some([2, 0, 1].as_slice()));
+    assert_eq!(primitive.positions.get_f32(0), [0.5, 0.0, 0.0]);
+    assert_eq!(
+        primitive.normals.as_ref().unwrap().values,
+        [[0.0, 0.0, -1.0]; 3]
+    );
+}
+
+#[test]
+fn extension_seeds_keep_placements_variants_and_vrm_references() {
+    use baozi::formats::gltf::VrmMetadata;
+
+    let instances = read_gltf(
+        include_bytes!("../corpus/gltf_import/instancing.gltf"),
+        ImportMode::Strict,
+    )
+    .unwrap();
+    let placements = instances.scene.mesh_instances[0]
+        .instance_transforms
+        .as_deref()
+        .unwrap();
+    let [
+        AuthoredTransform::Trs {
+            translation: first, ..
+        },
+        AuthoredTransform::Trs {
+            translation: second,
+            ..
+        },
+    ] = placements
+    else {
+        panic!("expected two GPU placements");
+    };
+    assert_eq!(first.to_array(), [1.0, 2.0, 3.0]);
+    assert_eq!(second.to_array(), [-4.0, 5.0, 6.0]);
+
+    let variants = read_gltf(
+        include_bytes!("../corpus/gltf_import/material_variants.gltf"),
+        ImportMode::Strict,
+    )
+    .unwrap();
+    let [(variant, material)] = only_primitive(&variants.scene).material_variants.as_slice() else {
+        panic!("expected one material variant");
+    };
+    assert_eq!(
+        variants.scene.material_variants[variant.index()]
+            .name
+            .as_deref(),
+        Some("Blue")
+    );
+    assert_eq!(variants.scene[*material].name.as_deref(), Some("Alternate"));
+
+    let avatar = read_gltf(
+        include_bytes!("../corpus/gltf_import/vrm_avatar.gltf"),
+        ImportMode::Strict,
+    )
+    .unwrap();
+    let vrm = VrmMetadata::from_scene(&avatar.scene).unwrap();
+    assert_eq!(vrm.human_bone("head"), Some(NodeId(1)));
+    assert_eq!(
+        vrm.spring_bone.unwrap().springs[0].joints[0].drag_force,
+        0.5
+    );
+    let expressions = vrm.avatar.unwrap().expressions.unwrap();
+    assert_eq!(
+        expressions.custom["extensions"].morph_target_binds[0].weight,
+        0.5
+    );
+    assert!(expressions.custom["extras"].is_binary);
+}
+
+#[test]
 fn scene_one_seed_selects_the_default_subtree_and_accepts_an_explicit_index() {
     let seed = include_bytes!("../corpus/gltf_import/scene_one_selection.gltf");
     let report = gltf_seed(seed);
