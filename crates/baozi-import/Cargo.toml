@@ -9,6 +9,11 @@ documentation = "https://docs.rs/baozi-import"
 authors.workspace = true
 description = "Format plugins, asset IO, and import orchestration for Baozi"
 readme = "README.md"
+keywords = ["3d", "asset", "import", "io"]
+categories = ["parser-implementations", "rendering::data-formats"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = ["fs"]

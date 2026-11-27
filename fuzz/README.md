@@ -12,9 +12,10 @@ regressions, which cover all checked-in seeds.
 | `ply_import` | Raw ASCII or binary PLY. |
 | `gltf_import` | Raw GLB starting with `glTF`, or JSON glTF optionally followed by a NUL and the bytes of `buffer.bin`. |
 | `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic format plugins exercise highest confidence, ties, unknown formats, case-insensitive extensions and the 4,096-byte probe boundary. The target checks the result on repeated reads in both registration orders. |
-| `edit_lifecycle` | A four-byte header and a real OBJ or PLY payload up to 8,192 bytes. |
+| `edit_lifecycle` | A four-byte header and an OBJ, PLY, or self-contained glTF/GLB payload up to 8,192 bytes. |
 
-The parser targets use default `Lenient` mode and memory-only IO. Each input is capped at 16 KiB
+The parser targets use memory-only IO, run both `Strict` and `Lenient`, and assert that any
+`Strict` success also succeeds in `Lenient`. Each input is capped at 16 KiB
 before the drivers copy it. Import limits also cap an individual file or image at 16 KiB, total
 bytes at 32 KiB including embedded buffers, file attempts at four, meshes at 32, nodes at 128,
 hierarchy depth at 32, vertices at 1,024, corner indices at 3,072 and diagnostics at 16. Successful
@@ -25,16 +26,18 @@ the typed scene API.
 
 | Byte | Meaning |
 | --- | --- |
-| `0` | Bit 0 selects OBJ (`0`) or PLY (`1`). Bits 1–7 select a primitive ordinal modulo the primitive count in mesh order. |
-| `1` | Bits 0, 1 and 2 request triangulation, normals and coordinate conversion, in that order. Bit 3 replaces the first two steps with a pipeline that triangulates and generates normals across all eligible primitives. |
-| `2` | Bit 0 selects flat normals instead of smooth. Bit 1 overwrites authored normals. Bit 2 selects reflected centimeters. Bit 3 leaves source conventions unspecified and exercises the target-inheritance behavior of `ConvertSpace`. |
-| `3` | Modulo 4, `0` runs normally, `1` pre-cancels triangulation, `2` pre-cancels normal generation and `3` pre-cancels conversion. Either `1` or `2` pre-cancels the combined pipeline. |
+| `0` | Bit 7 selects glTF/GLB. Otherwise bit 0 selects OBJ (`0`) or PLY (`1`). Bits 1–6 select a primitive ordinal modulo the primitive count. |
+| `1` | Bit 7 selects one flagged or preset pipeline. Otherwise bits 0–2 request triangulation, normals, and conversion, in order, and bit 3 combines the first two across the scene. |
+| `2` | For a flagged pipeline, bit 7 selects presets. Otherwise bits 0–6 are flag bits 7–13 and byte 1 supplies flag bits 0–6. Without a flagged pipeline, the low bits select flat normals, overwrite, reflected centimeters, and unknown source conventions. |
+| `3` | The low two bits choose pre-cancellation. For flagged pipelines, the higher bits vary the limits for mesh splitting and bone weights. |
 | `4..` | Unmodified source-file bytes. |
 
+Presets include fast, quality, and max-quality preparation with optional crease-angle tuning and
+every engine space builder. The flag mask can select any of the fourteen built-in passes.
 The lifecycle runs at most three pipeline calls. Import and edit admission cap the scene at
 four meshes, eight primitives, 128 vertices, 64 faces, 512 corners, 16 attribute streams per
-primitive, 64 total streams and 8,192 custom attribute scalars. The pipeline output permits up
-to three times the imported corner limit for triangulation and validates every successful result.
+primitive, 64 total streams and 8,192 custom attribute scalars. Every successful result is
+structurally validated, including outputs that grow during triangulation or mesh splitting.
 Single-primitive operations preserve the other primitive slots. Geometry and scene reads share
 the same traversal caps as the parser targets.
 
@@ -54,12 +57,13 @@ diagnostic and zero triangles. `rejected_space.bin` inherits target conventions 
 original geometry.
 
 The parser regressions verify OBJ and PLY topology, OBJ material and sidecar diagnostics, and
-STL facet normals. glTF regressions check scene selection, authored material and light factors,
+ASCII and binary STL facet normals. glTF regressions check scene selection, authored material and light factors,
 strided quantization, implicit positive zero and alpha, and equivalent triangle geometry from
 GLB, embedded buffers and an external sidecar. Lenient recovery preserves valid geometry with
 diagnostics for missing compatible metadata or resources. Regressions still reject invalid
 hierarchies, misaligned glTF vertex attributes, malformed geometry and nonempty zero-width
-binary PLY records.
+binary PLY records. The deliberately misaligned skin fixture remains a rejection case beside
+`skinned_valid.gltf`, which imports aligned joint, morph, animation, and texture data in both modes.
 
 ## Serial validation and retained campaigns
 
@@ -67,9 +71,8 @@ Refresh the standalone lockfile after dependency changes, then run the seed suit
 six fuzz binaries from the repository root.
 
 ```text
-cargo +1.95.0 update --manifest-path fuzz/Cargo.toml --workspace
-cargo +1.95.0 nextest run --locked --manifest-path fuzz/Cargo.toml --target-dir target --lib --build-jobs 1 --test-threads 1
-cargo +nightly-2026-10-28 fuzz check
+cargo +1.88.0 test --locked --manifest-path fuzz/Cargo.toml
+cargo +nightly-2026-10-28 fuzz check --features fuzzing
 ```
 
 For a smoke run on Linux with cargo-fuzz 0.13.2, pass a writable scratch corpus directory as the
@@ -77,10 +80,11 @@ first corpus argument. Pass the checked-in seed directory as an additional corpu
 it exists. LibFuzzer writes newly found inputs to the first directory.
 
 ```text
-cargo +nightly-2026-10-28 fuzz run --sanitizer address edit_lifecycle <scratch-corpus> fuzz/corpus/edit_lifecycle -- -runs=256 -max_len=8196
+cargo +nightly-2026-10-28 fuzz run --features fuzzing --sanitizer address edit_lifecycle <scratch-corpus> fuzz/corpus/edit_lifecycle -- -runs=256 -max_len=8196
 ```
 
-Use a maximum length of 16,384 for the four format targets and 4,107 for `registry_detection`.
+CI caps inputs at 8,196 bytes. For broader local format coverage, the parser drivers admit up to
+16,384 bytes. The registry driver admits up to 4,107 bytes.
 For a time-bounded run, replace `-runs=256` with `-max_total_time=1800`. A subsequent invocation
 with the same target and scratch directory resumes from the saved corpus.
 Retain the exit status, logs, source revision and dirty diff, `rustc -Vv`, cargo-fuzz version,

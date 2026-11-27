@@ -44,6 +44,67 @@ fn sparse_interleaved_geometry_matches_in_glb_data_uri_and_sidecar() {
 }
 
 #[test]
+fn sparse_position_without_base_view_matches_implicit_zero_rows() {
+    let document = r#"{
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"mode": 0, "attributes": {"POSITION": 0}}]}],
+        "buffers": [{"byteLength": 28}],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": 2},
+            {"buffer": 0, "byteOffset": 4, "byteLength": 24}
+        ],
+        "accessors": [{
+            "componentType": 5126, "count": 5, "type": "VEC3",
+            "min": [0, 0, -2.5], "max": [3, 1.25, 6.5],
+            "sparse": {"count": 2, "indices": {"bufferView": 0, "componentType": 5121},
+                "values": {"bufferView": 1}}
+        }]
+    }"#;
+    let mut binary = vec![1, 3, 0, 0];
+    binary.extend(
+        [[-0.0, 1.25, -2.5], [3.0, -0.0, 6.5]]
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_le_bytes),
+    );
+    let bytes = glb(document, &binary);
+    let reference = gltf::Gltf::from_slice(&bytes).unwrap();
+    let source_mesh = reference.meshes().next().unwrap();
+    let source = source_mesh.primitives().next().unwrap();
+    let accessor = source.get(&gltf::Semantic::Positions).unwrap();
+    assert!(accessor.view().is_none());
+    let reader = source.reader(|buffer| {
+        assert_eq!(buffer.index(), 0);
+        reference.blob.as_deref()
+    });
+
+    let report = importer()
+        .unwrap()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("zero-base.glb", &bytes)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let positions = report.scene.meshes[0].primitives[0]
+        .positions
+        .as_f32()
+        .unwrap();
+    assert_float_rows(positions, reader.read_positions().unwrap());
+    assert_float_rows(
+        positions,
+        [
+            [0.0; 3],
+            [-0.0, 1.25, -2.5],
+            [0.0; 3],
+            [3.0, -0.0, 6.5],
+            [0.0; 3],
+        ],
+    );
+}
+
+#[test]
 fn explicit_scene_loads_only_its_sidecar_and_remaps_its_mesh() {
     let binary: Vec<_> = OTHER_POSITIONS
         .into_iter()

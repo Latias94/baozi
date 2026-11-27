@@ -9,8 +9,8 @@ the vertex domain, limits skin influences, and splits large primitives.
 
 The assets evaluator applies authored instance transforms, default morph weights
 and skinning on the CPU. A selected animation clip can override the base pose at a
-given source time. Each draw uploads the resulting world-space positions and
-normals, material inputs from the scene, and the primitive's existing
+given source time. Each draw uploads the resulting world-space positions, normals
+and signed tangents, material inputs from the scene, and the primitive's existing
 `u32` indices. The renderer submits indexed triangles with depth testing to wgpu
 and reads back linear color (`RGBA16Float`) and a `R32Uint` draw ID attachment.
 
@@ -42,6 +42,10 @@ to select an authored camera by its Baozi node index, or `--eye X,Y,Z` for a
 perspective view toward `-Z` with `+Y` up. Set `--clip INDEX --time SECONDS` to
 sample a clip. `--width` and `--height` default to `512`. Paths can be passed as a
 single `--asset PATH` or split into `--root DIRECTORY --asset RELATIVE_PATH`.
+With `--root`, the import runs before GPU initialization, and the filesystem
+backend rejects absolute references, traversal above the root and symlinks
+pointing outside it. Without `--root`, the renderer uses the regular file entry
+point.
 `--source-revision REVISION` records provenance in the JSON report.
 
 The output prefix names four files in an existing directory.
@@ -62,13 +66,17 @@ identifies the last surviving fragment at that pixel.
 The shader supports unlit and metallic-roughness shading with GGX/Smith direct
 lighting. It reads base color, vertex color, metallic-roughness, normal, emissive,
 and occlusion inputs. Texture coordinates follow the binding's UV set and affine
-transform. Normal maps use derivatives of the evaluated positions and transformed
-UVs. PNG and JPEG use Rust image decoders. Sampling applies the material's color
-interpretation, swizzle and sampler state. The renderer handles opaque surfaces,
-masks using the scene's `f32` cutoff, and back-to-front source-over blending at
-primitive granularity. A default directional light and ambient fill illuminate
-assets without authored lights. Authored cameras and directional, point, spot,
-and ambient lights use the evaluated node transforms.
+transform. Normal maps use the signed world-space tangent frame when it matches
+the sampled UV channel. Morph targets change tangent directions without changing
+the authored sign, and reflected node or skin transforms reverse that sign.
+Without a usable tangent frame, the shader derives one from the evaluated
+positions and transformed UVs. PNG and JPEG use Rust image decoders. Sampling
+applies the material's color interpretation, swizzle and sampler state. The
+renderer handles opaque surfaces, masks using the scene's `f32` cutoff, and
+back-to-front source-over blending at primitive granularity. A default
+directional light and ambient fill illuminate assets without authored lights.
+Authored cameras and directional, point, spot and ambient lights use the
+evaluated node transforms.
 
 This consumer targets fixture verification and previews. Extended PBR layers
 such as clearcoat, sheen and transmission, image-based lighting, GPU deformation,
@@ -87,9 +95,12 @@ Set `BAOZI_GPU_BACKEND=metal`, `vulkan`, or `dx12` to verify a specific backend.
 `BAOZI_GPU_VENDOR`, and `BAOZI_GPU_DEVICE` together to pin an adapter in tests.
 The test vendor and device IDs are decimal.
 
-The upstream suite checks index counts and visible GPU draw IDs for every
-primitive in the eight pinned Khronos assets. The textured assets are compared
-against a render with the base color texture removed. Other tests check hierarchy,
-reflections and depth, morphing and skinning, authored light and camera placement,
-UV transforms, sRGB transfer, sampler behavior, normal maps and the equivalence
-of quantized and physical floating-point geometry. [Fixture sources and licenses](../assets/fixtures/README.md)
+The upstream suite checks index counts and visible GPU draw IDs in ten pinned
+Khronos assets, including `AttenuationTest` and `SpecularTest` under the base
+rendering profile. It does not verify volume, transmission or specular extensions.
+The textured assets are compared against a render with the base color texture
+removed, and `SimpleSkin` and `CesiumMan` also exercise animation with a fixed camera.
+Other tests check hierarchy, reflections and depth, morphing and skinning,
+authored light and camera placement, UV transforms, sRGB transfer, sampler
+behavior, tangent handedness in normal maps and the equivalence of quantized
+and physical floating-point geometry. [Fixture sources and licenses](../assets/fixtures/README.md)

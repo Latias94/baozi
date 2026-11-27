@@ -9,5 +9,10 @@ recognized. Face `texcoord` lists retain corner-domain UVs, and extra scalar pro
 geometry are retained as typed custom attributes. The parser validates declared row counts,
 scalar widths and list boundaries before reading payloads.
 
-Lenient mode reports and skips unknown elements such as `camera`, `edge` and `material`.
-Strict mode rejects them. Geometry and list bounds apply in both modes.
+UTF-8 is accepted on `comment` and `obj_info` lines. RGB channels also accept `diffuse_*` aliases.
+A lone scalar that resembles part of a UV or color channel stays a custom attribute.
+
+Lenient mode reports unsupported elements such as `camera`, `edge` and `material`, an optional
+UTF-8 BOM or bare CR line endings, trailing data, and skipped two-vertex faces. It also accepts
+blank lines between ASCII records and normalizes signed colors or clamps out-of-range float
+colors. Strict mode rejects these deviations. Geometry and list bounds apply in both modes.

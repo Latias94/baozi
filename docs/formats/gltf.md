@@ -22,11 +22,15 @@ Supported extensions include `KHR_mesh_quantization`, `KHR_lights_punctual`,
 `KHR_materials_transmission`, `KHR_materials_volume`, `KHR_materials_anisotropy`,
 `KHR_materials_iridescence`, and `KHR_materials_pbrSpecularGlossiness`.
 
-Unsupported required extensions fail. Unknown optional extension JSON is preserved on retained
-objects in Lenient mode. Extras use recursive metadata values. Document extras are stored under
-`extras` on the scene, and `/asset/extras` is stored under `asset.extras`. Strict mode rejects
-unknown extension declarations. Lenient mode also handles a UTF-8 BOM, null optional fields,
-backslashes in relative URIs and bounded rounding differences in authored numeric data.
-Integer fields accept decimal and exponent notation when the value is an exact integer.
-Structural ranges and limits apply in both modes.
+Unsupported required extensions fail. Strict mode rejects unknown extensions on child objects
+as well as at the document level and requires all required extensions to appear in `extensionsUsed`.
+Lenient mode reports each unknown extension once and preserves its raw JSON on objects retained
+with metadata. Document extras are stored under `extras`, and `/asset/extras` under `asset.extras`.
+
+The importer retains authored UV slot numbers even when a file skips a set. Missing UV slots
+are zero-filled within the geometry budget. Component-aware tolerances distinguish valid
+quantized normals, tangents and weights from values that need repair. Lenient mode also handles
+a UTF-8 BOM, null optional fields, backslashes in relative URIs, extra GLB BIN padding, and
+bounded color rounding. Integer fields accept decimal and exponent notation when the value is
+an exact integer. Structural ranges and limits apply in both modes.
 [Differential checks](../../tools/consumers/gltf-conformance/README.md)

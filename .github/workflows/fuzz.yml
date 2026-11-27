@@ -51,9 +51,13 @@ jobs:
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
 
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --version "${CARGO_FUZZ_VERSION}" --locked
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz@${{ env.CARGO_FUZZ_VERSION }}
 
       - name: Restore requested campaign corpus
         if: github.event_name == 'workflow_dispatch' && inputs.resume_run_id != ''
@@ -89,8 +93,8 @@ jobs:
 
       - name: Check fuzz target
         run: |
-          cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
-          cargo fuzz check "${{ matrix.target }}"
+          cargo metadata --locked --all-features --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
+          cargo fuzz check --features fuzzing "${{ matrix.target }}"
 
       - name: Check edit lifecycle seed regressions
         if: matrix.target == 'edit_lifecycle'
@@ -114,20 +118,17 @@ jobs:
         if: matrix.target == 'edit_lifecycle'
         run: |
           set -o pipefail
-          cargo fuzz run --sanitizer address edit_lifecycle -- -runs=256 -max_len=8196 2>&1 | tee fuzz/artifacts/edit_lifecycle/smoke.log
+          cargo fuzz run --features fuzzing --sanitizer address edit_lifecycle -- -runs=256 -max_len=8196 2>&1 | tee fuzz/artifacts/edit_lifecycle/smoke.log
 
       - name: Run scheduled fuzz
         env:
           FUZZ_TARGET: ${{ matrix.target }}
         run: |
           mkdir -p "fuzz/artifacts/$FUZZ_TARGET" "fuzz/corpus/$FUZZ_TARGET"
-          fuzzer_args=(-max_total_time=120)
-          if [[ "$FUZZ_TARGET" == edit_lifecycle ]]; then
-            fuzzer_args+=(-max_len=8196)
-          fi
-          printf 'cargo fuzz run --sanitizer address %s -- %s\n' "$FUZZ_TARGET" "${fuzzer_args[*]}" >> "fuzz/artifacts/$FUZZ_TARGET/environment.log"
+          fuzzer_args=(-max_total_time=120 -max_len=8196)
+          printf 'cargo fuzz run --features fuzzing --sanitizer address %s -- %s\n' "$FUZZ_TARGET" "${fuzzer_args[*]}" >> "fuzz/artifacts/$FUZZ_TARGET/environment.log"
           set -o pipefail
-          cargo fuzz run --sanitizer address "$FUZZ_TARGET" -- "${fuzzer_args[@]}" 2>&1 | tee "fuzz/artifacts/$FUZZ_TARGET/fuzz.log"
+          cargo fuzz run --features fuzzing --sanitizer address "$FUZZ_TARGET" -- "${fuzzer_args[@]}" 2>&1 | tee "fuzz/artifacts/$FUZZ_TARGET/fuzz.log"
           git diff --exit-code -- fuzz/Cargo.lock
 
       - name: Retain fuzz corpus and logs

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use wgpu::util::DeviceExt;
 
 use crate::images::{Images, extent};
-use crate::material::{SLOTS, Surface, UvChannel, color_channel, vertex_color};
+use crate::material::{NORMAL, SLOTS, Surface, UvChannel, color_channel, vertex_color};
 use crate::spatial::{CameraFrame, CameraInput, FrameUniform, world};
 use crate::{Error, Result};
 
@@ -127,6 +127,7 @@ struct Vertex {
     normal: [f32; 3],
     color: [f32; 4],
     uv: [[f32; 2]; SLOTS],
+    tangent: [f32; 4],
 }
 
 struct GpuDraw {
@@ -299,12 +300,15 @@ impl Renderer {
             let draw_id = u32::try_from(gpu_draws.len() + 1)
                 .map_err(|_| Error::Scene("too many indexed draws".into()))?;
             let material = primitive.material.map_or(&default, |id| &scene[id]);
-            let surface = Surface::new(material, draw_id)?;
+            let mut surface = Surface::new(material, draw_id)?;
             let mut uv_channels = [const { None }; SLOTS];
             for (channel, binding) in uv_channels.iter_mut().zip(surface.bindings) {
                 if let Some(binding) = binding {
                     *channel = Some(UvChannel::new(primitive, binding, scene.space.uv_origin)?);
                 }
+            }
+            if let (Some(_), Some(uv)) = (&draw.tangents, &uv_channels[NORMAL]) {
+                surface.set_normal_tangent_frame(uv.tangent_frame(primitive));
             }
             let color = color_channel(primitive)?;
             let vertices: Vec<_> = draw
@@ -323,6 +327,10 @@ impl Renderer {
                             .as_ref()
                             .map_or([0.0; 2], |uv| uv.get(index))
                     }),
+                    tangent: draw
+                        .tangents
+                        .as_ref()
+                        .map_or([0.0; 4], |tangent| tangent[index]),
                 })
                 .collect();
             let bind_group = self.surface_group(scene, &mut images, &surface)?;
@@ -571,9 +579,10 @@ fn pipeline(
     shader: &wgpu::ShaderModule,
     variant: usize,
 ) -> wgpu::RenderPipeline {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+    const ATTRIBUTES: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
         0 => Float32x3, 1 => Float32x3, 2 => Float32x4,
         3 => Float32x2, 4 => Float32x2, 5 => Float32x2, 6 => Float32x2, 7 => Float32x2,
+        8 => Float32x4,
     ];
     let blend = variant & 1 != 0;
     let double_sided = variant & 2 != 0;

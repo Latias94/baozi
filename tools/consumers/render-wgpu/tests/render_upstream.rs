@@ -1,21 +1,39 @@
 mod common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use baozi::Scene;
 use baozi::scene::{AttributeDomain, Axis, LocalAxes, SceneSpace, TextureRole, TopologyKind};
 use baozi_asset_consumer::{evaluate, load_for_render};
 use baozi_render_wgpu::{CameraInput, RenderSettings, RenderedFrame};
 
-const CASES: [(&str, &[u32], bool); 8] = [
-    ("BoxTextured", &[36], true),
-    ("BoxInterleaved", &[36], false),
-    ("SimpleMeshes", &[3, 3], false),
-    ("SimpleSkin", &[24], false),
-    ("RiggedSimple", &[564], false),
-    ("AnimatedMorphCube", &[36], false),
-    ("MorphPrimitivesTest", &[72, 24], true),
-    ("CesiumMan", &[14_016], true),
+const CASES: [(&str, &[u32], bool, usize); 10] = [
+    ("BoxTextured", &[36], true, 32),
+    ("BoxInterleaved", &[36], false, 32),
+    ("SimpleMeshes", &[3, 3], false, 32),
+    ("SimpleSkin", &[24], false, 32),
+    ("RiggedSimple", &[564], false, 32),
+    ("AnimatedMorphCube", &[36], false, 32),
+    ("MorphPrimitivesTest", &[72, 24], true, 32),
+    ("CesiumMan", &[14_016], true, 32),
+    (
+        "AttenuationTest",
+        &[
+            36, 36, 36, 36, 36, 120, 36, 36, 36, 36, 36, 180, 36, 36, 36, 36, 36, 6, 6, 6, 6, 6, 6,
+        ],
+        true,
+        0,
+    ),
+    (
+        "SpecularTest",
+        &[
+            84, 3840, 3840, 3840, 3840, 3840, 19_200, 3840, 3840, 3840, 3840, 3840, 19_200, 3840,
+            3840, 3840, 3840, 3840, 19_200, 3840, 3840, 3840, 3840, 3840,
+        ],
+        true,
+        32,
+    ),
 ];
 
 fn fixture(name: &str) -> PathBuf {
@@ -27,14 +45,67 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 #[test]
-fn all_eight_khronos_base_poses_draw_visible_indexed_primitives() {
+fn rooted_cli_rejects_escaping_paths_before_gpu_setup() {
+    let contained = fixture("BoxInterleaved");
+    let root = contained.parent().unwrap().parent().unwrap();
+    let escaped = fixture("BoxTextured").canonicalize().unwrap();
+    for (asset, diagnostic) in [
+        ("../BoxTextured/glTF/BoxTextured.gltf", "Escape"),
+        (escaped.to_str().unwrap(), "OutsideRoot"),
+    ] {
+        assert_cli_rejection(root, asset, diagnostic);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn rooted_cli_rejects_primary_and_sidecar_symlinks_outside_root() {
+    use std::{fs, os::unix::fs::symlink};
+
+    let root = std::env::temp_dir().join(format!("baozi-render-links-{}", std::process::id()));
+    let nested = root.join("nested");
+    let contained = fixture("BoxInterleaved").canonicalize().unwrap();
+    fs::create_dir(&root).unwrap();
+    let result = std::panic::catch_unwind(|| {
+        fs::create_dir(&nested).unwrap();
+        symlink(&contained, root.join("linked.gltf")).unwrap();
+        fs::copy(&contained, nested.join("BoxInterleaved.gltf")).unwrap();
+        symlink(
+            contained.with_file_name("BoxInterleaved.bin"),
+            nested.join("BoxInterleaved.bin"),
+        )
+        .unwrap();
+        assert_cli_rejection(&root, "linked.gltf", "OutsideRoot");
+        assert_cli_rejection(&root, "nested/BoxInterleaved.gltf", "OutsideRoot");
+    });
+    fs::remove_dir_all(root).unwrap();
+    if let Err(failure) = result {
+        std::panic::resume_unwind(failure);
+    }
+}
+
+fn assert_cli_rejection(root: &Path, asset: &str, diagnostic: &str) {
+    let backend = if cfg!(windows) { "metal" } else { "dx12" };
+    let output = Command::new(env!("CARGO_BIN_EXE_baozi-render-wgpu"))
+        .args(["render", "--backend", backend, "--asset", asset, "--root"])
+        .arg(root)
+        .args(["--output", "unused"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{asset}");
+    assert!(stderr.contains(diagnostic), "{asset}: {stderr}");
+}
+
+#[test]
+fn khronos_base_poses_draw_visible_indexed_primitives() {
     let renderer = common::renderer();
     let settings = RenderSettings {
         width: 197,
         height: 151,
         ..Default::default()
     };
-    for (name, counts, textured) in CASES {
+    for (name, counts, textured, min_visible_pixels) in CASES {
         let path = fixture(name);
         let frame = renderer
             .render_file(&path, None, 0.0, settings)
@@ -82,7 +153,7 @@ fn all_eight_khronos_base_poses_draw_visible_indexed_primitives() {
                     .all(|uv| uv.domain == AttributeDomain::Vertex),
                 "{name}"
             );
-            assert!(draw.visible_pixels > 32, "{name}: {draw:?}");
+            assert!(draw.visible_pixels > min_visible_pixels, "{name}: {draw:?}");
         }
         assert!(frame.draw_ids.contains(&0), "{name}: missing clear pixels");
         assert!(
@@ -192,6 +263,45 @@ fn upstream_animation_anchors_reach_lit_gpu_pixels() {
         assert!(
             covered > 32 && change > 0.002,
             "{name}: animation changed no common lit pixels ({covered}, {change})"
+        );
+    }
+}
+
+#[test]
+fn upstream_skin_clips_change_gpu_readback_with_camera_fixed() {
+    let renderer = common::renderer();
+    for (name, eye, extent, time, index_count) in [
+        ("SimpleSkin", [0.0, 1.0, -5.0], 1.5, 1.0, 24),
+        ("CesiumMan", [0.0, 0.8, -5.0], 1.2, 1.0, 14_016),
+    ] {
+        let mut scene = load_for_render(fixture(name)).unwrap();
+        assert!(
+            scene
+                .mesh_instances
+                .iter()
+                .any(|instance| instance.skin.is_some()),
+            "{name}"
+        );
+        let settings = fixed_camera(&mut scene, eye, extent);
+        let rest = renderer.render(&scene, None, 0.0, settings).unwrap();
+        let animated = renderer.render(&scene, Some(0), time, settings).unwrap();
+        for frame in [&rest, &animated] {
+            let [draw] = frame.draws.as_slice() else {
+                panic!("{name} must submit one indexed skinned draw");
+            };
+            assert_eq!(draw.index_count, index_count, "{name}");
+            assert!(draw.visible_pixels > 32, "{name}: {draw:?}");
+        }
+        let (covered, change) = common_covered_change(&rest, &animated);
+        let silhouette = rest
+            .draw_ids
+            .iter()
+            .zip(&animated.draw_ids)
+            .filter(|(base, pose)| base != pose)
+            .count();
+        assert!(
+            covered > 32 && (silhouette > 32 || change > 0.002),
+            "{name}: animation did not change the draw silhouette or color ({covered}, {silhouette}, {change})"
         );
     }
 }

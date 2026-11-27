@@ -2,13 +2,16 @@
 
 The [CI workflow](../../.github/workflows/ci.yml) checks formatting, Clippy, tests, doctests,
 licenses, WASM compilation and Cargo packages. It runs headless GPU tests on Linux Vulkan using
-Mesa's software adapter. On macOS, the renderer tests use Metal.
+Mesa's software adapter. The Windows and macOS jobs check the workspace and run the library
+tests, including the native filesystem sidecar cases. Local renderer tests on macOS use Metal.
+The facade also runs in isolation with each of its format, filesystem, and post-process features.
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo nextest run --locked --workspace --all-features
 cargo test --locked --doc --workspace --all-features
+python3 -m unittest discover -s scripts/tests
 cargo deny --locked --all-features check
 cargo +1.88.0 check --locked --workspace --all-targets --all-features
 cargo +1.88.0 check --locked -p baozi --no-default-features --features all-formats,postprocess --target wasm32-unknown-unknown

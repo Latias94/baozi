@@ -21,8 +21,10 @@ Include:
 
 - Parser code must not use `unsafe`.
 - Parser failures must return `Result::Err` or diagnostics, not panic.
-- Resource limits must bound primary bytes, sidecar bytes, strings, lines, vertices, faces, meshes, diagnostics, and future archive/data URI expansion.
-- Sidecar and texture references must use origin-qualified `ParseScope::dependency` and the session
-  dependency resolver, acquiring resources through authorized `AssetIo`. See the
-  [IO and extension trust boundary](docs/security/parser-threat-model.md#in-process-extension-boundary).
-- Fuzz targets and malformed fixtures are required before a format moves beyond shell status.
+- Configure `ImportLimits` to bound bytes, file counts, decoded image payloads, geometry, nodes,
+  hierarchy depth, and diagnostics. Format parsers check declared sizes and use fallible
+  reservations before allocating file-controlled data.
+- Read sidecars and textures through `ImportContext::read_relative` with the declaring asset
+  as the origin. It resolves references through the configured `AssetIo`. Lenient mode does not
+  bypass explicit denial. See the [parser and Asset IO boundaries](docs/security/parser-threat-model.md#parser-and-asset-io-boundaries).
+- Exercise supported format paths with fuzz targets and malformed regression fixtures.

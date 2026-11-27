@@ -9,6 +9,11 @@ documentation = "https://docs.rs/baozi"
 authors.workspace = true
 description = "Rust-native 3D asset import and geometry processing"
 readme = "README.md"
+keywords = ["3d", "mesh", "gltf", "geometry", "import"]
+categories = ["graphics", "rendering::data-formats", "game-development"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = ["fs", "all-formats", "postprocess"]

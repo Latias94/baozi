@@ -3,19 +3,23 @@ name = "baozi-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 
 [package.metadata]
 cargo-fuzz = true
 
+[features]
+fuzzing = ["dep:libfuzzer-sys"]
+
 [dependencies]
 baozi = { path = "../crates/baozi", version = "0.1.0", default-features = false, features = ["all-formats", "postprocess"] }
-libfuzzer-sys = "0.4"
+libfuzzer-sys = { version = "0.4", optional = true }
 
 [[bin]]
 name = "stl_import"
 path = "fuzz_targets/stl_import.rs"
+required-features = ["fuzzing"]
 test = false
 doc = false
 bench = false
@@ -23,6 +27,7 @@ bench = false
 [[bin]]
 name = "obj_import"
 path = "fuzz_targets/obj_import.rs"
+required-features = ["fuzzing"]
 test = false
 doc = false
 bench = false
@@ -30,6 +35,7 @@ bench = false
 [[bin]]
 name = "gltf_import"
 path = "fuzz_targets/gltf_import.rs"
+required-features = ["fuzzing"]
 test = false
 doc = false
 bench = false
@@ -37,6 +43,7 @@ bench = false
 [[bin]]
 name = "ply_import"
 path = "fuzz_targets/ply_import.rs"
+required-features = ["fuzzing"]
 test = false
 doc = false
 bench = false
@@ -44,6 +51,7 @@ bench = false
 [[bin]]
 name = "registry_detection"
 path = "fuzz_targets/registry_detection.rs"
+required-features = ["fuzzing"]
 test = false
 doc = false
 bench = false
@@ -51,6 +59,7 @@ bench = false
 [[bin]]
 name = "edit_lifecycle"
 path = "fuzz_targets/edit_lifecycle.rs"
+required-features = ["fuzzing"]
 test = false
 doc = false
 bench = false

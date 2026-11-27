@@ -83,6 +83,50 @@ fn run(root: &Path, stage: &str, io: &str, asset: &str, fields: &str, normals: &
     serde_json::from_slice(&output.stdout).expect("one JSON observation")
 }
 
+#[test]
+fn asset_cli_confines_primary_paths_to_the_requested_root() {
+    let corpus = Corpus::empty();
+    let root = corpus.0.join("root");
+    std::fs::create_dir(&root).unwrap();
+    let triangle = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    let outside = corpus.0.join("outside.obj");
+    std::fs::write(&outside, triangle).unwrap();
+    std::fs::write(root.join("inside.obj"), triangle).unwrap();
+
+    let load = |path: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_baozi-asset-consumer"))
+            .arg(&root)
+            .arg(path)
+            .output()
+            .unwrap()
+    };
+    let inside = load(Path::new("inside.obj"));
+    assert!(inside.status.success(), "{inside:?}");
+    let result: Value = serde_json::from_slice(&inside.stdout).unwrap();
+    assert_eq!(result["primitives"], 1);
+
+    let escapes = [
+        (Path::new("../outside.obj"), "traverses above its root"),
+        (outside.as_path(), "outside the filesystem root"),
+    ];
+    #[cfg(unix)]
+    let escapes = {
+        std::os::unix::fs::symlink(&outside, root.join("link.obj")).unwrap();
+        escapes
+            .into_iter()
+            .chain([(Path::new("link.obj"), "outside the filesystem root")])
+    };
+    for (asset, diagnostic) in escapes {
+        let output = load(asset);
+        assert!(!output.status.success(), "{asset:?} must be rejected");
+        assert!(output.stdout.is_empty(), "{asset:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+            "{asset:?}: {output:?}"
+        );
+    }
+}
+
 fn write_width_fixture(
     root: &Path,
     asset: &str,
@@ -269,36 +313,152 @@ fn import_does_not_generate_unrequested_missing_normals() {
 }
 
 #[test]
-fn preparation_triangulates_before_generating_requested_normals() {
+fn non_triangle_polygon_faces_strips_and_fans_are_not_comparable() {
     let corpus = Corpus::empty();
-    let asset = "quad.obj";
     std::fs::write(
-        corpus.0.join(asset),
+        corpus.0.join("quad.obj"),
         "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n",
     )
     .unwrap();
-    let imported = probe(&corpus.0, "import", "memory", asset, "position", "preserve");
-    assert!(!imported.status.success());
-    let rejected: Value = serde_json::from_slice(&imported.stdout).unwrap();
-    assert_eq!(rejected["status"], "unsupported");
-    assert_eq!(rejected["failure_stage"], "observe");
+    for (asset, mode) in [("strip.gltf", 5), ("fan.gltf", 6)] {
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{
+                "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA",
+                "byteLength": 36
+            }],
+            "bufferViews": [{"buffer": 0, "byteLength": 36}],
+            "accessors": [{
+                "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0, 0, 0], "max": [1, 1, 0]
+            }],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "mode": mode}]}],
+            "nodes": [{"mesh": 0}], "scenes": [{"nodes": [0]}], "scene": 0
+        });
+        std::fs::write(corpus.0.join(asset), document.to_string()).unwrap();
+    }
+    for stage in ["import", "prepare", "extract", "pipeline"] {
+        for asset in ["quad.obj", "strip.gltf", "fan.gltf"] {
+            assert_ineligible(&corpus.0, asset, stage, "triangle lists");
+        }
+    }
+}
 
-    let result = run(
-        &corpus.0,
-        "prepare",
-        "memory",
-        asset,
-        "position-normal",
-        "missing",
-    );
-    let observation = &result["observation"];
-    assert_eq!(observation["tuples"], 6);
-    assert_eq!(observation["area"], 1.0);
+#[test]
+fn generated_normals_smooth_below_175_degrees_but_not_above() {
+    use baozi_asset_consumer::comparison::{Fields, Options, Stage, measure_file};
+
+    let corpus = Corpus::empty();
+    for angle in [170.0_f64, 176.0] {
+        let (sine, cosine) = angle.to_radians().sin_cos();
+        let source = format!(
+            "ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\n\
+             property float z\nelement face 2\nproperty list uchar int vertex_indices\nend_header\n\
+             0 0 0\n1 0 0\n0 1 0\n0 {} {sine}\n3 0 1 2\n3 1 0 3\n",
+            -cosine
+        );
+        let asset = "crease.ply";
+        std::fs::write(corpus.0.join(asset), source).unwrap();
+        let output = measure_file(
+            &corpus.0,
+            asset,
+            Options {
+                stage: Stage::Pipeline,
+                fields: Fields::PositionNormal,
+                generate_missing_normals: true,
+                ..Options::default()
+            },
+        )
+        .unwrap()
+        .output
+        .unwrap();
+        let normals = output.draws[0].normals.as_ref().unwrap();
+        assert_eq!(normals.len(), 6);
+        assert_eq!(normals[2], [0.0, 0.0, 1.0]);
+        if angle < 175.0 {
+            let (half_sine, half_cosine) = (angle.to_radians() / 2.0).sin_cos();
+            for index in [0, 1, 3, 4] {
+                let [x, y, z] = normals[index];
+                assert!(
+                    x.abs() < 1.0e-6
+                        && (y - half_sine).abs() < 1.0e-6
+                        && (z - half_cosine).abs() < 1.0e-6,
+                    "{angle}° at corner {index}: {:?}",
+                    normals[index]
+                );
+            }
+        } else {
+            assert_eq!(&normals[..3], &[[0.0, 0.0, 1.0]; 3]);
+            assert!((normals[3][2] - cosine).abs() < 1.0e-6);
+        }
+    }
+}
+
+fn assert_ineligible(root: &Path, asset: &str, stage: &str, diagnostic: &str) {
+    let output = probe(root, stage, "file", asset, "position", "preserve");
+    assert!(!output.status.success(), "{asset}/{stage} must be rejected");
+    let rejected: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(rejected["schema"], "baozi-assimp-observation/v1");
+    assert_eq!(rejected["status"], "unsupported", "{asset}: {rejected}");
     assert_eq!(
-        observation["normal_bounds"],
-        serde_json::json!([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]])
+        rejected["failure_stage"],
+        if stage == "import" {
+            "observe"
+        } else {
+            "prepare"
+        }
     );
-    assert!(result["output"].is_null());
+    assert!(
+        rejected["diagnostic"]
+            .as_str()
+            .unwrap()
+            .contains(diagnostic)
+    );
+    for field in ["stage_ns", "observation", "output"] {
+        assert!(rejected[field].is_null(), "{asset}/{stage}: {field}");
+    }
+}
+
+#[test]
+fn fixed_geometry_comparison_rejects_assets_requiring_additional_capabilities() {
+    let corpus = Corpus::empty();
+    let upstream = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/upstream/Models");
+    for (model, buffer) in [
+        ("RiggedSimple", "RiggedSimple0.bin"),
+        ("AnimatedMorphCube", "AnimatedMorphCube.bin"),
+    ] {
+        let source = upstream.join(model).join("glTF");
+        let mut document: Value =
+            serde_json::from_slice(&std::fs::read(source.join(format!("{model}.gltf"))).unwrap())
+                .unwrap();
+        assert!(
+            document
+                .as_object_mut()
+                .unwrap()
+                .remove("animations")
+                .is_some()
+        );
+        std::fs::copy(source.join(buffer), corpus.0.join(buffer)).unwrap();
+        std::fs::write(
+            corpus.0.join(format!("{model}-static.gltf")),
+            serde_json::to_vec(&document).unwrap(),
+        )
+        .unwrap();
+    }
+    for stage in ["import", "prepare", "extract", "pipeline"] {
+        for (root, asset, diagnostic) in [
+            (
+                &upstream,
+                "RiggedSimple/glTF/RiggedSimple.gltf",
+                "animation",
+            ),
+            (&upstream, "BoxTextured/glTF/BoxTextured.gltf", "image"),
+            (&corpus.0, "RiggedSimple-static.gltf", "skin"),
+            (&corpus.0, "AnimatedMorphCube-static.gltf", "morph"),
+        ] {
+            assert_ineligible(root, asset, stage, diagnostic);
+        }
+    }
 }
 
 #[test]
@@ -310,10 +470,10 @@ fn file_import_resolves_a_relative_sidecar_from_its_scoped_root() {
         .into_iter()
         .flat_map(f32::to_le_bytes)
         .collect();
-    std::fs::write(corpus.0.join("nested/positions.bin"), bytes).unwrap();
+    std::fs::write(corpus.0.join("positions.bin"), bytes).unwrap();
     let document = serde_json::json!({
         "asset": {"version": "2.0"},
-        "buffers": [{"uri": "positions.bin", "byteLength": 36}],
+        "buffers": [{"uri": "../positions.bin", "byteLength": 36}],
         "bufferViews": [{"buffer": 0, "byteLength": 36}],
         "accessors": [{
             "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
@@ -326,6 +486,15 @@ fn file_import_resolves_a_relative_sidecar_from_its_scoped_root() {
 
     let file = run(&corpus.0, "import", "file", asset, "position", "preserve");
     assert_eq!(file["observation"]["area"], 0.5);
+
+    let profiled = Command::new(env!("CARGO_BIN_EXE_baozi-asset-consumer"))
+        .arg(&corpus.0)
+        .arg(asset)
+        .output()
+        .unwrap();
+    assert!(profiled.status.success(), "{profiled:?}");
+    let summary: Value = serde_json::from_slice(&profiled.stdout).unwrap();
+    assert_eq!(summary["draw_vertices"], 3);
 
     let memory = probe(&corpus.0, "import", "memory", asset, "position", "preserve");
     assert!(!memory.status.success());

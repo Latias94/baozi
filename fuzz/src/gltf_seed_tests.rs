@@ -2,14 +2,17 @@ use baozi::{
     ImportMode, ImportReport, Vec3,
     formats::gltf::{GltfImporter, GltfOptions, GltfSceneSelection},
     import::ImportErrorKind,
-    scene::{AttributeDomain, AuthoredTransform, LightKind, NodeId, TexcoordValues, TopologyKind},
+    scene::{
+        AnimationTarget, AnimationValues, AttributeDomain, AuthoredTransform, ImageData, LightKind,
+        MeshInstanceId, MorphDelta, NodeId, TexcoordValues, TopologyKind,
+    },
 };
 
 use crate::support::{PARSER_LIMITS, assert_loaded_assets, importer, only_primitive, read_gltf};
 
 fn gltf_seed(data: &[u8]) -> ImportReport {
-    let report =
-        read_gltf(data).expect("seed must import using the glTF fuzz target's input protocol");
+    let report = read_gltf(data, ImportMode::Lenient)
+        .expect("seed must import using the glTF fuzz target's input protocol");
     assert_eq!(report.format.id, "gltf");
     report
 }
@@ -216,10 +219,54 @@ fn lenient_mode_still_rejects_cycles_shared_children_and_misaligned_skin_data() 
             "invalid accessor alignment",
         ),
     ] {
-        let error = read_gltf(seed).unwrap_err();
+        let error = read_gltf(seed, ImportMode::Lenient).unwrap_err();
         assert!(
             matches!(error.kind(), ImportErrorKind::InvalidData { message, .. } if message.contains(detail)),
             "{error:?}"
         );
     }
+}
+
+#[test]
+fn aligned_skin_morph_animation_and_texture_seed_imports_without_recovery() {
+    let seed = include_bytes!("../corpus/gltf_import/skinned_valid.gltf");
+    let strict = read_gltf(seed, ImportMode::Strict).unwrap();
+    let lenient = gltf_seed(seed);
+    assert_eq!(strict.scene, lenient.scene);
+    assert!(strict.diagnostics.is_empty() && lenient.diagnostics.is_empty());
+    assert_loaded_assets(&strict, &["fuzz.gltf"]);
+    let scene = &strict.scene;
+    let primitive = only_primitive(scene);
+    assert_eq!(primitive.face_count(), 2);
+    assert_eq!(scene.meshes[0].default_morph_weights, [0.25]);
+    assert_eq!(
+        primitive.influences.as_ref().unwrap().row(0),
+        Some(([0, 1, 0, 0].as_slice(), [0.75, 0.25, 0.0, 0.0].as_slice()))
+    );
+    assert_eq!(
+        primitive.morph_deltas[0].positions,
+        Some(MorphDelta::Dense(vec![
+            [0.0; 3],
+            [0.0, 0.0, 0.25],
+            [0.0, 0.0, 0.5],
+            [0.0; 3],
+        ]))
+    );
+    let skin = &scene[scene.mesh_instances[0].skin.unwrap()];
+    assert_eq!(skin.joints, [NodeId(0), NodeId(1)]);
+    assert_eq!(skin.inverse_bind_matrices.len(), 2);
+    let clip = &scene.animations[0];
+    assert_eq!(clip.duration, 1.0);
+    assert!(clip.channels.iter().any(|channel| {
+        channel.target == AnimationTarget::MeshInstanceMorphWeights(MeshInstanceId(0))
+            && channel.values
+                == AnimationValues::MorphWeights {
+                    target_count: 1,
+                    values: vec![0.25, 0.75],
+                }
+    }));
+    assert!(
+        matches!(&scene.images[0].data, ImageData::Encoded { bytes, .. } if bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
+    );
+    assert_eq!(scene.materials[0].bindings.len(), 1);
 }

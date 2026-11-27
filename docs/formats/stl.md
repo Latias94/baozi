@@ -8,6 +8,8 @@ Binary STL is decoded from the 80-byte header, a little-endian facet count and f
 50-byte records. The parser checks the declared length and count before reserving geometry.
 Lenient mode reports trailing padding. Strict mode requires the declared payload to end at EOF.
 
-ASCII STL keeps UTF-8 names in Lenient mode. BOM, bare CR records and missing or mismatched
-`endsolid` terminators are diagnosed there and rejected in Strict mode. Malformed facet records,
-truncated binary input and non-finite coordinates fail in both modes.
+Lenient ASCII STL preserves UTF-8 names and recovers legacy Windows-1252 names. It diagnoses
+BOMs, bare CR line endings, and missing or mismatched `endsolid` terminators. A binary file
+declaring zero facets or an explicitly closed empty ASCII solid is accepted with a diagnostic.
+Strict mode rejects these deviations. Malformed facet records, truncated binary input and
+non-finite coordinates fail in both modes.

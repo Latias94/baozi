@@ -1,5 +1,6 @@
 use std::{path::PathBuf, process::ExitCode, time::Instant};
 
+use baozi::{AssetPath, FsAssetIo, Importer};
 use baozi_asset_consumer::{Result, prepare_for_profile};
 use serde_json::json;
 
@@ -90,10 +91,11 @@ fn run() -> Result<()> {
             _ => return Err(format!("unknown option: {}", flag.to_string_lossy()).into()),
         }
     }
-    let path = root.join(&source);
+    let path = AssetPath::new(&source)?;
+    let io = FsAssetIo::new(root);
     let load = || -> Result<_> {
         let start = Instant::now();
-        let mut report = baozi::load_file(&path)?;
+        let mut report = Importer::default().read_asset(&io, &path)?;
         let import_micros = start.elapsed().as_micros();
         let start = Instant::now();
         prepare_for_profile(&mut report.scene, &normal, assume_standard)?;

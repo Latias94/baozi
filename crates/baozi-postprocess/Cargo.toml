@@ -9,6 +9,11 @@ documentation = "https://docs.rs/baozi-postprocess"
 authors.workspace = true
 description = "Composable geometry processing passes for Baozi scenes"
 readme = "README.md"
+keywords = ["3d", "mesh", "geometry", "triangulation", "mikktspace"]
+categories = ["graphics", "game-development"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 tracing = ["dep:tracing"]

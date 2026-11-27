@@ -19,6 +19,7 @@ struct Surface {
     parameters: vec4<f32>,
     flags: vec4<u32>,
     textures: array<vec4<u32>, 5>,
+    normal_tangent_frame: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -43,6 +44,7 @@ struct VertexInput {
     @location(5) normal_uv: vec2<f32>,
     @location(6) emissive_uv: vec2<f32>,
     @location(7) occlusion_uv: vec2<f32>,
+    @location(8) tangent: vec4<f32>,
 }
 
 struct VertexOutput {
@@ -55,13 +57,14 @@ struct VertexOutput {
     @location(5) normal_uv: vec2<f32>,
     @location(6) emissive_uv: vec2<f32>,
     @location(7) occlusion_uv: vec2<f32>,
+    @location(8) tangent: vec4<f32>,
 }
 
 @vertex fn vs_main(input: VertexInput) -> VertexOutput {
     return VertexOutput(
         frame.view_projection * vec4(input.position, 1.0),
         input.position, input.normal, input.color, input.base_uv,
-        input.mr_uv, input.normal_uv, input.emissive_uv, input.occlusion_uv,
+        input.mr_uv, input.normal_uv, input.emissive_uv, input.occlusion_uv, input.tangent,
     );
 }
 
@@ -92,28 +95,41 @@ fn unit(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     return normalize(v / scale);
 }
 
-fn mapped_normal(n: vec3<f32>, px: vec3<f32>, py: vec3<f32>, ux: vec2<f32>, uy: vec2<f32>, raw: vec3<f32>) -> vec3<f32> {
+fn derivative_tangent(n: vec3<f32>, px: vec3<f32>, py: vec3<f32>, ux: vec2<f32>, uy: vec2<f32>) -> vec4<f32> {
     let uv_scale = max(max(abs(ux.x), abs(ux.y)), max(abs(uy.x), abs(uy.y)));
     let position_scale = max(component_scale(px), component_scale(py));
-    if !(uv_scale > 0.0 && position_scale > 0.0) { return n; }
+    if !(uv_scale > 0.0 && position_scale > 0.0) { return vec4(0.0); }
     let u = ux / uv_scale;
     let v = uy / uv_scale;
     let x = px / position_scale;
     let y = py / position_scale;
     let determinant = u.x * v.y - u.y * v.x;
-    if determinant == 0.0 { return n; }
+    if determinant == 0.0 { return vec4(0.0); }
     let raw_tangent = (x * v.y - y * u.y) * sign(determinant);
     let raw_bitangent = (y * u.x - x * v.x) * sign(determinant);
     let tangent = unit(raw_tangent - n * dot(n, raw_tangent), vec3(0.0));
-    let orientation = dot(cross(n, tangent), raw_bitangent);
-    if orientation == 0.0 { return n; }
-    let bitangent = cross(n, tangent) * sign(orientation);
+    let orientation = sign(dot(cross(n, tangent), raw_bitangent));
+    return vec4(tangent, orientation);
+}
+
+fn mapped_normal(n: vec3<f32>, authored: vec4<f32>, px: vec3<f32>, py: vec3<f32>, ux: vec2<f32>, uy: vec2<f32>, raw: vec3<f32>) -> vec3<f32> {
+    let uv_frame = surface.normal_tangent_frame;
+    var basis = vec4(0.0);
+    if abs(authored.w) >= 0.999 && uv_frame.z != 0.0 {
+        let tangent = unit(authored.xyz - n * dot(n, authored.xyz), vec3(0.0));
+        let bitangent = cross(n, tangent) * sign(authored.w);
+        let mapped = unit(uv_frame.x * tangent + uv_frame.y * bitangent, vec3(0.0));
+        basis = vec4(mapped, sign(authored.w) * uv_frame.z);
+    }
+    if component_scale(basis.xyz) == 0.0 { basis = derivative_tangent(n, px, py, ux, uy); }
+    if basis.w == 0.0 { return n; }
+    let bitangent = cross(n, basis.xyz) * basis.w;
     var sample = raw * 2.0 - 1.0;
     if surface.textures[2].z == 2u {
         sample.z = sqrt(max(0.0, 1.0 - dot(sample.xy, sample.xy)));
     }
     let strength = bitcast<f32>(surface.textures[2].w);
-    return unit(strength * (tangent * sample.x + bitangent * sample.y) + n * sample.z, n);
+    return unit(strength * (basis.xyz * sample.x + bitangent * sample.y) + n * sample.z, n);
 }
 
 const PI: f32 = 3.141592653589793;
@@ -192,7 +208,7 @@ struct FragmentOutput {
     let geometric = unit(cross(py, px), view);
     let facing_view = select(-geometric, geometric, dot(geometric, view) >= 0.0);
     var normal = unit(input.normal, select(-facing_view, facing_view, front));
-    if surface.textures[2].x != 0u { normal = mapped_normal(normal, px, py, ux, uy, normal_sample.rgb); }
+    if surface.textures[2].x != 0u { normal = mapped_normal(normal, input.tangent, px, py, ux, uy, normal_sample.rgb); }
     if !front { normal = -normal; }
 
     var metallic = surface.emissive_metallic.w;

@@ -2,7 +2,8 @@
   "schema_version": 1,
   "workload_version": "V1",
   "expectation_basis": "Construction formulas for generated data; unchanged glTF JSON and directly decoded little-endian accessors for CesiumMan. No Baozi import or consumer output was used.",
-  "count_semantics": "Vertices are indexed draw representatives; indices are post-triangulation corners. Primitive definitions and draw buffers are not multiplied by node instances. Bounds are mesh-local before node transforms or skinning.",
+  "count_semantics": "Source vertex counts are authored POSITION rows. Prepared draw vertices may split at tangent seams; prepared indices count triangle corners. Primitive definitions and draw buffers are not multiplied by node instances.",
+  "render_target": "SceneSpace::WGPU uses meters and rotates the glTF frame 180 degrees about +Y. Mesh-local bounds exclude node transforms and deformation.",
   "families": [
     {
       "id": "static-quads",
@@ -23,7 +24,7 @@
         "draw_vertices": "(N + 1)^2",
         "draw_indices": "6*N^2"
       },
-      "source_assumptions": "Caller explicitly declares right-handed, +Y up, -Z front, meters and CCW fronts (TargetSpace::STANDARD); OBJ does not encode these conventions.",
+      "source_assumptions": "Caller explicitly declares right-handed, +Y up, -Z front, meters and CCW fronts (SceneSpace::WGPU); OBJ does not encode these conventions.",
       "construction": "One connected XY grid at Z=0, row-major integer positions, CCW quads, smoothing group 1, no authored normals, UVs, materials or external resources.",
       "expected_normal": [
         0,
@@ -31,7 +32,6 @@
         1
       ],
       "expected_opened_assets": 1,
-      "expected_changed_operations": 3,
       "default_cases": [
         {
           "grid_size": 128,
@@ -134,8 +134,7 @@
       },
       "formulas": {
         "draw_vertices": "4*P",
-        "draw_indices": "6*P",
-        "changed_operations": "P+1"
+        "draw_indices": "6*P"
       },
       "expected_normal": [
         0,
@@ -144,7 +143,7 @@
       ],
       "expected_opened_assets": 3,
       "expected_second_node_translation": [
-        200,
+        -2,
         0,
         0
       ],
@@ -843,20 +842,18 @@
         "CesiumMan_img0.jpg"
       ],
       "expected": {
-        "draw_vertices": 3273,
         "draw_indices": 14016,
         "opened_assets": 3,
-        "changed_operations": 1,
         "mesh_local_bounds": [
           [
-            -13.100001215934753,
-            -56.91370964050293,
-            -150.65499544143677
+            -0.1809539943933487,
+            -0.5691370964050293,
+            -1.5065499544143677
           ],
           [
-            18.09539943933487,
-            56.9136917591095,
-            -0.0
+            0.13100001215934753,
+            0.569136917591095,
+            0.0
           ]
         ]
       },
@@ -880,10 +877,8 @@
     "Planar grids do not represent arbitrary concave/nonplanar polygons, hard-edge distributions or production cache behavior.",
     "Repeated shared quad primitives exercise per-primitive edits and shared-resource handling with fixed geometry; they do not grow per-primitive geometry or unique image/material content.",
     "The consumer preserves encoded image bytes without decoding or rendering them.",
-    "CesiumMan is one medium, single-skin model with one LINEAR clip; no morph, sparse accessor, compressed geometry, cubic spline or sampled animation playback claim is made.",
-    "Tests directly decode all CesiumMan bind matrices, influence rows and channel keys; this snapshot stores representative numeric samples plus complete input times and source identifiers.",
-    "The direct test decoder supports only the dense, non-normalized U16 and F32 accessors used here; it is not a general glTF validator.",
-    "The consumer traces retained primitive ancestry through public readers, without retaining a second graph or claiming per-face lineage.",
+    "CesiumMan is one medium, single-skin model with one LINEAR clip; it does not cover morphs, sparse accessors, compressed geometry or cubic splines.",
+    "Tests compare CesiumMan against independently decoded matrix and influence samples and input times. Prepared triangle corners are checked without assuming that the indexed vertices survive tangent generation one-to-one.",
     "SHA256SUMS covers this definition and all vendored inputs; the seven CesiumMan entries above also preserve pinned Git blob identities."
   ]
 }

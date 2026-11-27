@@ -31,6 +31,21 @@ them. The gltf-rs 1.4.1 decoder is used by the development-only glTF differentia
 and its original notices remain in repository history; the archived qualification for that older
 decoder is not qualification of its replacement.
 
+## encoding_rs
+
+Built-in OBJ/MTL and STL use Henri Sivonen's
+[encoding_rs](https://github.com/hsivonen/encoding_rs) for Lenient legacy text decoding.
+The dependency is distributed under `(Apache-2.0 OR MIT) AND BSD-3-Clause`.
+Its package includes `LICENSE-APACHE`, `LICENSE-MIT`, and `LICENSE-WHATWG`, which retains the
+WHATWG (Apple, Google, Mozilla, Microsoft) notice for the applicable material.
+
+## bevy_mikktspace
+
+`baozi-postprocess` uses [bevy_mikktspace](https://github.com/bevyengine/bevy_mikktspace)
+for MikkTSpace tangent generation. The Rust crate is distributed under
+`Zlib AND (MIT OR Apache-2.0)`. Its packaged source retains the zlib notice for the
+original MikkTSpace implementation by Morten S. Mikkelsen.
+
 ## Khronos glTF Sample Assets
 
 `tools/consumers/assets/fixtures/upstream` contains unchanged selected models and notices from

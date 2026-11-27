@@ -1,7 +1,7 @@
 use baozi::scene::{
     AnimationChannel, AnimationExtrapolation, AnimationInterpolation, AnimationTarget,
     AnimationValues, AttributeDomain, AuthoredTransform, Mat4, MeshInstanceId, MorphDelta,
-    MorphMode, Primitive, Scene, Vec3,
+    MorphMode, Primitive, Scene, TangentBasis, Vec3,
 };
 
 use crate::Result;
@@ -12,6 +12,8 @@ pub struct EvaluatedDraw {
     pub primitive: usize,
     pub positions: Vec<[f32; 3]>,
     pub normals: Option<Vec<[f32; 3]>>,
+    /// World-space tangent directions and signs. Zero rows have no usable tangent frame.
+    pub tangents: Option<Vec<[f32; 4]>>,
 }
 
 #[derive(Debug)]
@@ -74,7 +76,7 @@ pub fn evaluate(scene: &Scene, clip: Option<usize>, time: f64) -> Result<Evaluat
         let mesh = &scene[instance.mesh];
         draws.try_reserve(mesh.primitives.len())?;
         for (index, primitive) in mesh.primitives.iter().enumerate() {
-            let (positions, normals) = deform(
+            let (positions, normals, tangents) = deform(
                 primitive,
                 &weights[i],
                 &mesh.morph_targets,
@@ -86,13 +88,14 @@ pub fn evaluate(scene: &Scene, clip: Option<usize>, time: f64) -> Result<Evaluat
                 primitive: index,
                 positions,
                 normals,
+                tangents,
             });
         }
     }
     Ok(EvaluatedScene { worlds, draws })
 }
 
-type DrawFields = (Vec<[f32; 3]>, Option<Vec<[f32; 3]>>);
+type DrawFields = (Vec<[f32; 3]>, Option<Vec<[f32; 3]>>, Option<Vec<[f32; 4]>>);
 
 fn deform(
     p: &Primitive,
@@ -109,6 +112,12 @@ fn deform(
     }
     let mut positions = p.positions.to_f32_vec();
     let mut normals = p.normals.as_ref().map(|normals| normals.values.clone());
+    let base_tangents = p.tangents.as_ref().filter(|tangents| {
+        normals.is_some()
+            && tangents.domain == AttributeDomain::Vertex
+            && tangents.basis != TangentBasis::Unknown
+    });
+    let mut tangents = base_tangents.map(|base| base.values.clone());
     // Always measure an absolute target relative to the original base value.
     for ((target, &weight), info) in p.morph_deltas.iter().zip(weights).zip(morphs) {
         if weight == 0.0 {
@@ -126,8 +135,17 @@ fn deform(
                 base.values[index]
             });
         }
+        if let (Some(tangents), Some(base), Some(delta)) =
+            (&mut tangents, base_tangents, &target.tangents)
+        {
+            apply_delta(tangents, delta, weight, info.mode, |index| {
+                let [direction @ .., _] = base.values[index];
+                direction
+            });
+        }
     }
     let normal_matrix = world.inverse();
+    let world_orientation = tangents.as_ref().map_or(1.0, |_| linear_orientation(world));
     for (vertex, position) in positions.iter_mut().enumerate() {
         let transform = palette
             .zip(p.influences.as_ref())
@@ -135,10 +153,8 @@ fn deform(
                 let (joints, weights) = rows.row(vertex)?;
                 blend_palette(palette, joints, weights)
             });
-        *position = transform
-            .unwrap_or(world)
-            .transform_point3((*position).into())
-            .into();
+        let linear = transform.unwrap_or(world);
+        *position = linear.transform_point3((*position).into()).into();
         if !position.iter().all(|value| value.is_finite()) {
             return Err("evaluated position overflow".into());
         }
@@ -157,9 +173,42 @@ fn deform(
             } else {
                 [0.0; 3]
             };
+            if let Some(tangents) = &mut tangents {
+                let orientation = transform.map_or(world_orientation, linear_orientation);
+                tangents[vertex] =
+                    world_tangent(tangents[vertex], out[vertex].into(), linear, orientation);
+            }
         }
     }
-    Ok((positions, normals))
+    Ok((positions, normals, tangents))
+}
+
+fn linear_orientation(matrix: Mat4) -> f32 {
+    let [[xx, xy, xz, _], [yx, yy, yz, _], [zx, zy, zz, _], _] =
+        matrix.columns.map(|column| column.map(f64::from));
+    let determinant =
+        xx * (yy * zz - yz * zy) - xy * (yx * zz - yz * zx) + xz * (yx * zy - yy * zx);
+    if determinant < 0.0 { -1.0 } else { 1.0 }
+}
+
+fn world_tangent(
+    [direction @ .., sign]: [f32; 4],
+    normal: Vec3,
+    linear: Mat4,
+    orientation: f32,
+) -> [f32; 4] {
+    if normal == Vec3::ZERO {
+        return [0.0; 4];
+    }
+    let direction = linear
+        .transform_vector3(Vec3::from(direction).normalize_or_zero())
+        .normalize_or_zero();
+    let tangent = direction - normal * direction.dot(normal);
+    if tangent.dot(tangent) <= 1e-12 {
+        return [0.0; 4];
+    }
+    let tangent = tangent.normalize_or_zero();
+    [tangent.x, tangent.y, tangent.z, sign * orientation]
 }
 
 fn blend_palette(palette: &[Mat4], joints: &[u32], weights: &[f32]) -> Option<Mat4> {
@@ -179,8 +228,8 @@ fn blend_palette(palette: &[Mat4], joints: &[u32], weights: &[f32]) -> Option<Ma
     ))
 }
 
-fn apply_delta(
-    fields: &mut [[f32; 3]],
+fn apply_delta<const N: usize>(
+    fields: &mut [[f32; N]],
     delta: &MorphDelta,
     weight: f32,
     mode: MorphMode,
@@ -192,9 +241,9 @@ fn apply_delta(
         } else {
             [0.0; 3]
         };
-        let field: &mut [f32; 3] = &mut fields[index];
-        for lane in 0..3 {
-            field[lane] += weight * (delta[lane] - origin[lane]);
+        let field: &mut [f32; N] = &mut fields[index];
+        for (lane, value) in field[..3].iter_mut().enumerate() {
+            *value += weight * (delta[lane] - origin[lane]);
         }
     };
     match delta {

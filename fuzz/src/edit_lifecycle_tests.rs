@@ -1,8 +1,9 @@
 use baozi::{
-    Scene,
+    Mat4, Scene,
     postprocess::{PostProcessDiagnostic, PostProcessErrorKind},
     scene::{
-        AttributeDomain, FrontFaceWinding, Handedness, Primitive, TexcoordValues, TopologyKind,
+        AttributeDomain, FrontFaceWinding, Handedness, Primitive, TangentBasis, TexcoordValues,
+        TopologyKind,
     },
 };
 
@@ -215,6 +216,43 @@ fn ply_workflow_triangulates_generates_normals_and_declares_units() {
         [[0., 0., 0.], [2., 0., 0.], [2., 3., 0.], [0., 3., 0.]]
     );
     assert_positive_z(primitive, AttributeDomain::Corner, 6);
+}
+
+#[test]
+fn glb_workflow_bakes_static_world_positions() {
+    let seed = include_bytes!("../corpus/edit_lifecycle/pretransform_glb.bin");
+    let run = run(seed).expect("GLB seed must reach the flagged pipeline");
+    assert!(edited(&run.preparation).is_empty());
+    assert_eq!(
+        run.scene.meshes[0].primitives[0]
+            .positions
+            .as_f32()
+            .unwrap(),
+        [[2., 3., 4.], [3., 3., 4.], [2., 4., 4.]]
+    );
+    let node = run.scene.mesh_instances[0].node;
+    assert_eq!(
+        run.scene.compute_world_transforms()[node.index()],
+        Mat4::IDENTITY
+    );
+}
+
+#[test]
+fn quality_preset_prepares_skinned_gltf_and_limits_joint_weights() {
+    let seed = include_bytes!("../corpus/gltf_import/skinned_valid.gltf");
+    let input = [[0x80, 0x81, 0x80, 0].as_slice(), seed].concat();
+    let run = run(&input).expect("skinned glTF seed must reach the quality preset");
+    edited(&run.preparation);
+    let primitive = &run.scene.meshes[0].primitives[0];
+    assert_eq!(
+        primitive.tangents.as_ref().unwrap().basis,
+        TangentBasis::MikkTSpace
+    );
+    assert_eq!(
+        primitive.influences.as_ref().unwrap().row(0),
+        Some(([0].as_slice(), [1.0].as_slice()))
+    );
+    assert!(primitive.bounds.is_some());
 }
 
 #[test]

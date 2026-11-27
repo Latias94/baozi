@@ -1,6 +1,8 @@
 use std::{collections::BTreeMap, error::Error, path::PathBuf};
 
 use baozi::scene::NodeId;
+use baozi::{AssetPath, FsAssetIo, Importer};
+use baozi_asset_consumer::prepare_for_render;
 use baozi_render_wgpu::{
     AdapterSelector, Backend, CameraInput, RenderSettings, Renderer, adapter_report, adapters,
 };
@@ -64,15 +66,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         (None, None, None) => None,
         _ => return Err("--adapter, --vendor, and --device must be supplied together".into()),
     };
-    let asset = PathBuf::from(options.remove("--asset").ok_or("required option --asset")?);
+    let asset = options.remove("--asset").ok_or("required option --asset")?;
     let output = PathBuf::from(
         options
             .remove("--output")
             .ok_or("required option --output")?,
     );
-    let path = options
-        .remove("--root")
-        .map_or_else(|| asset.clone(), |root| PathBuf::from(root).join(&asset));
+    let root = options.remove("--root");
     let width = options
         .remove("--width")
         .map(|v| v.parse())
@@ -109,6 +109,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Some(option) = options.keys().next() {
         return Err(format!("unknown option {option}; see README.md").into());
     }
+    let rooted_scene = if let Some(root) = root {
+        let path = AssetPath::new(&asset)?;
+        let mut scene = Importer::default()
+            .read_asset(&FsAssetIo::new(root), &path)?
+            .scene;
+        prepare_for_render(&mut scene)?;
+        Some(scene)
+    } else {
+        None
+    };
     let mut errors = Vec::new();
     let renderer = backends
         .iter()
@@ -122,16 +132,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             },
         )
         .ok_or_else(|| errors.join("\n"))?;
-    let frame = renderer.render_file(
-        path,
-        clip,
-        time,
-        RenderSettings {
-            width,
-            height,
-            camera,
-        },
-    )?;
+    let settings = RenderSettings {
+        width,
+        height,
+        camera,
+    };
+    let frame = match &rooted_scene {
+        Some(scene) => renderer.render(scene, clip, time, settings)?,
+        None => renderer.render_file(&asset, clip, time, settings)?,
+    };
     let mut report = frame.report();
     report["source_revision"] = json!(source_revision);
     report["asset_path"] = json!(asset);

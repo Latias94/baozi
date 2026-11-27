@@ -1,11 +1,16 @@
 use std::sync::Arc;
 
 use baozi::scene::{
-    AttributeDomain, Axis, ColorChannel, ColorInterpretation, Image, ImageData, ImageId, LocalAxes,
-    MipmapFilter, PixelFormat, Sampler, SamplerId, Scene, ShadingModel, TexcoordChannel,
-    TexcoordValues, TexelFilter, Texture, TextureAddressMode, TextureBinding, TextureBlendOp,
-    TextureChannel, TextureChannelSwizzle, TextureId, TextureRole, TextureTransform,
+    AttributeDomain, AuthoredTransform, Axis, ColorChannel, ColorInterpretation, Image, ImageData,
+    ImageId, InfluenceRows, LocalAxes, MipmapFilter, MorphDelta, MorphMode, MorphTargetDeltas,
+    MorphTargetInfo, Node, NodeId, PixelFormat, Sampler, SamplerId, Scene, ShadingModel, Skin,
+    SkinId, TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues, TexelFilter, Texture,
+    TextureAddressMode, TextureBinding, TextureBlendOp, TextureChannel, TextureChannelSwizzle,
+    TextureId, TextureRole, TextureTransform,
 };
+use baozi::{Mat4, Quat, Vec3};
+use baozi_asset_consumer::evaluate;
+use baozi_render_wgpu::RenderSettings;
 
 use super::{camera, center, common, directional, factors, quad};
 
@@ -52,7 +57,7 @@ fn uv1_transform_swizzle_vertex_color_and_transfer_reach_sampled_pixels() {
 }
 
 #[test]
-fn uv_reflection_changes_normal_map_lighting_without_changing_coverage() {
+fn uv_transforms_change_normal_map_lighting_without_changing_coverage() {
     let mut scene = quad();
     let settings = camera(&mut scene);
     channels(&mut scene, [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
@@ -84,6 +89,167 @@ fn uv_reflection_changes_normal_map_lighting_without_changing_coverage() {
     let mirrored = renderer.render(&scene, None, 0.0, settings).unwrap();
     center(&mirrored, [0.0, 0.0, 0.0, 1.0], 0.0001);
     assert_eq!(lit.draw_ids, mirrored.draw_ids);
+
+    scene.materials[0].bindings[0].transform = TextureTransform {
+        rotation: std::f32::consts::FRAC_PI_2,
+        ..TextureTransform::IDENTITY
+    };
+    let rotated_fallback = renderer.render(&scene, None, 0.0, settings).unwrap();
+    scene.meshes[0].primitives[0].tangents = Some(TangentAttribute {
+        domain: AttributeDomain::Vertex,
+        basis: TangentBasis::SignInW,
+        values: vec![[1.0, 0.0, 0.0, -1.0]; 4],
+    });
+    let rotated_authored = renderer.render(&scene, None, 0.0, settings).unwrap();
+    assert_eq!(rotated_authored.draw_ids, lit.draw_ids);
+    let rotated = rotated_fallback.pixel(16, 16).unwrap();
+    assert!(lit.pixel(16, 16).unwrap()[0] - rotated[0] > 0.10);
+    center(&rotated_authored, rotated, 0.001);
+}
+
+#[test]
+fn tangent_sign_changes_normal_map_lighting_in_gpu_readback() {
+    let (mut scene, settings) = bitangent_probe();
+    let renderer = common::renderer();
+    let positive = renderer.render(&scene, None, 0.0, settings).unwrap();
+    scene.nodes[0].transform = AuthoredTransform::Trs {
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::new(-1.0, 1.0, 1.0),
+    };
+    let reflected = renderer.render(&scene, None, 0.0, settings).unwrap();
+    assert_eq!(reflected.draw_ids, positive.draw_ids);
+    center(&reflected, positive.pixel(16, 16).unwrap(), 0.002);
+    scene.nodes[0].transform = AuthoredTransform::IDENTITY;
+    scene.meshes[0].primitives[0]
+        .tangents
+        .as_mut()
+        .unwrap()
+        .values
+        .fill([1.0, 0.0, 0.0, -1.0]);
+    let negative = renderer.render(&scene, None, 0.0, settings).unwrap();
+    let tangents = scene.meshes[0].primitives[0].tangents.take();
+    let fallback = renderer.render(&scene, None, 0.0, settings).unwrap();
+    assert_eq!(positive.draw_ids, negative.draw_ids);
+    assert_eq!(negative.draw_ids, fallback.draw_ids);
+    let bright = positive.pixel(16, 16).unwrap()[0];
+    let dark = negative.pixel(16, 16).unwrap()[0];
+    assert!(
+        bright - dark > 0.10,
+        "positive w: {bright}, negative w: {dark}"
+    );
+    center(&negative, fallback.pixel(16, 16).unwrap(), 0.001);
+
+    scene.meshes[0].primitives[0].tangents = tangents;
+    scene.materials[0].bindings[0].transform = TextureTransform {
+        scale: [1.0, -1.0].into(),
+        offset: [0.0, 1.0].into(),
+        ..TextureTransform::IDENTITY
+    };
+    let mirrored_uv = renderer.render(&scene, None, 0.0, settings).unwrap();
+    center(&mirrored_uv, positive.pixel(16, 16).unwrap(), 0.001);
+    scene.meshes[0].primitives[0]
+        .tangents
+        .as_mut()
+        .unwrap()
+        .values
+        .fill([0.0, 0.0, 1.0, -1.0]);
+    let invalid = renderer.render(&scene, None, 0.0, settings).unwrap();
+    center(&invalid, mirrored_uv.pixel(16, 16).unwrap(), 0.001);
+}
+
+#[test]
+fn morphed_tangent_shades_in_the_blended_skin_frame() {
+    let (mut scene, settings) = bitangent_probe();
+    let mut joints = Vec::new();
+    for (x_scale, y_scale, z_scale) in [(1.0, 0.75, 0.5), (3.0, 1.25, -1.5)] {
+        let id = NodeId(scene.nodes.len().try_into().unwrap());
+        joints.push(id);
+        scene.roots.push(id);
+        scene.nodes.push(Node {
+            transform: AuthoredTransform::Matrix(Mat4::from_cols_array_2d([
+                [0.0, -x_scale, 0.0, 0.0],
+                [y_scale, 0.0, 0.0, 0.0],
+                [0.0, 0.0, z_scale, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ])),
+            ..Default::default()
+        });
+    }
+    scene.skins.push(Skin {
+        joints,
+        inverse_bind_matrices: vec![Mat4::IDENTITY; 2],
+        ..Default::default()
+    });
+    scene.mesh_instances[0].skin = Some(SkinId(0));
+    let mesh = &mut scene.meshes[0];
+    mesh.morph_targets.push(MorphTargetInfo {
+        mode: MorphMode::Absolute,
+        ..Default::default()
+    });
+    mesh.default_morph_weights = vec![1.0];
+    mesh.primitives[0].morph_deltas.push(MorphTargetDeltas {
+        normals: Some(MorphDelta::Dense(vec![[1.0, 0.0, 1.0]; 4])),
+        tangents: Some(MorphDelta::Sparse {
+            indices: vec![0, 1, 2, 3],
+            values: vec![[0.0, 1.0, 0.0]; 4],
+        }),
+        ..Default::default()
+    });
+    mesh.primitives[0].influences = Some(InfluenceRows {
+        offsets: vec![0, 2, 4, 6, 8],
+        joints: [0, 1].repeat(4),
+        weights: vec![0.5; 8],
+    });
+
+    let sampled = evaluate(&scene, None, 0.0).unwrap();
+    let inv_length = 17.0_f32.sqrt().recip();
+    common::near(
+        sampled.draws[0].normals.as_ref().unwrap()[0],
+        [0.0, -inv_length, -4.0 * inv_length],
+        0.00001,
+    );
+    common::near(
+        sampled.draws[0].tangents.as_ref().unwrap()[0],
+        [1.0, 0.0, 0.0, -1.0],
+        0.00001,
+    );
+    let renderer = common::renderer();
+    let morphed = renderer.render(&scene, None, 0.0, settings).unwrap();
+    scene.meshes[0].default_morph_weights[0] = 0.0;
+    let rest = renderer.render(&scene, None, 0.0, settings).unwrap();
+    assert_eq!(morphed.draw_ids, rest.draw_ids);
+    let bright = morphed.pixel(16, 16).unwrap()[0];
+    let dark = rest.pixel(16, 16).unwrap()[0];
+    assert!(bright - dark > 0.07, "morphed: {bright}, rest: {dark}");
+}
+
+fn bitangent_probe() -> (Scene, RenderSettings) {
+    let mut scene = quad();
+    let settings = camera(&mut scene);
+    channels(&mut scene, [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
+    texture(&mut scene, 1, 1, &[128, 255, 255, 255]);
+    scene.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
+    factors(&mut scene.materials[0], [0.5, 0.5, 0.5, 1.0]);
+    directional(
+        &mut scene,
+        LocalAxes {
+            right: Axis::PosX,
+            up: Axis::PosZ,
+            forward: Axis::NegY,
+        },
+    );
+    scene.materials[0].bindings = vec![binding(
+        TextureRole::Normal,
+        TextureChannelSwizzle::RGB,
+        ColorInterpretation::Data,
+    )];
+    scene.meshes[0].primitives[0].tangents = Some(TangentAttribute {
+        domain: AttributeDomain::Vertex,
+        basis: TangentBasis::SignInW,
+        values: vec![[1.0, 0.0, 0.0, 1.0]; 4],
+    });
+    (scene, settings)
 }
 
 #[test]

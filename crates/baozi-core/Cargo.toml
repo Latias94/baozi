@@ -9,6 +9,11 @@ documentation = "https://docs.rs/baozi-core"
 authors.workspace = true
 description = "Owned 3D scene types and structural validation for Baozi"
 readme = "README.md"
+keywords = ["3d", "scene", "mesh", "geometry"]
+categories = ["graphics", "rendering::data-formats"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 bytemuck = ["dep:bytemuck"]

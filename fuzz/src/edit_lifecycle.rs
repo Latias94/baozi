@@ -1,10 +1,10 @@
-//! A bounded import, edit, and read workflow for real OBJ and PLY assets.
+//! A bounded import, edit, and read workflow for OBJ, PLY, glTF, and GLB assets.
 
 use std::{mem, sync::OnceLock};
 
 use baozi::{
-    CancellationToken, ImportLimits, Importer, Pipeline, Scene, SceneSpace,
-    formats::{obj::ObjImporter, ply::PlyImporter},
+    CancellationToken, ImportLimits, Importer, Pipeline, PostProcessFlags, Scene, SceneSpace,
+    formats::{gltf::GltfImporter, obj::ObjImporter, ply::PlyImporter},
     postprocess::{
         GenerateNormals, NormalMode, PassContext, PostProcessDiagnostic, PostProcessError,
         PostProcessErrorKind, Triangulate,
@@ -25,12 +25,8 @@ const EDIT_LIMITS: ImportLimits = ImportLimits {
     max_meshes: 4,
     max_nodes: 64,
     max_depth: 4,
-    max_image_bytes: 0,
+    max_image_bytes: MAX_ASSET_BYTES as u64,
     max_diagnostics: 16,
-};
-const OUTPUT_LIMITS: ImportLimits = ImportLimits {
-    max_indices: 3 * EDIT_LIMITS.max_indices,
-    ..EDIT_LIMITS
 };
 const STANDARD_SPACE: SceneSpace = SceneSpace {
     uv_origin: None,
@@ -59,9 +55,20 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
     if data.len() > MAX_ASSET_BYTES {
         return None;
     }
+    static GLTF: OnceLock<Importer> = OnceLock::new();
     static OBJ: OnceLock<Importer> = OnceLock::new();
     static PLY: OnceLock<Importer> = OnceLock::new();
-    let (importer, name) = if selection & 1 == 0 {
+    let (importer, name) = if selection & 0x80 != 0 {
+        let name = if data.starts_with(b"glTF") {
+            "lifecycle.glb"
+        } else {
+            "lifecycle.gltf"
+        };
+        (
+            GLTF.get_or_init(|| importer(GltfImporter, EDIT_LIMITS)),
+            name,
+        )
+    } else if selection & 1 == 0 {
         (
             OBJ.get_or_init(|| importer(ObjImporter, EDIT_LIMITS)),
             "lifecycle.obj",
@@ -83,7 +90,19 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
     }
     assert_scene_reads(&scene);
 
-    let ordinal = usize::from(selection >> 1) % primitive_count.max(1);
+    if operations & 0x80 != 0 {
+        let pipeline = flagged_pipeline(operations, policy, cancel);
+        let result = edit(&mut scene, pipeline, None, None, cancel % 4 == 1);
+        return Some(LifecycleRun {
+            scene,
+            triangulation: None,
+            normals: None,
+            preparation: Some(result),
+            conversion: None,
+        });
+    }
+
+    let ordinal = usize::from((selection & 0x7f) >> 1) % primitive_count.max(1);
     let selected = scene
         .meshes
         .iter()
@@ -173,6 +192,47 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
     })
 }
 
+fn flagged_pipeline(operations: u8, policy: u8, control: u8) -> Pipeline {
+    let max_mesh_vertices = 3 + usize::from((control >> 2) & 7);
+    let max_bone_weights = 1 + usize::from((control >> 5) & 3);
+    if policy & 0x80 == 0 {
+        let mask = u32::from(operations & 0x7f) | (u32::from(policy) << 7);
+        let flags = PostProcessFlags::from_bits_truncate(mask);
+        let mut pipeline = Pipeline::from_flags(flags);
+        if flags.contains(PostProcessFlags::SPLIT_LARGE_MESHES) {
+            pipeline = pipeline.with_max_mesh_vertices(max_mesh_vertices);
+        }
+        if flags.contains(PostProcessFlags::LIMIT_BONE_WEIGHTS) {
+            pipeline = pipeline.with_max_bone_weights(max_bone_weights);
+        }
+        return pipeline;
+    }
+    let pipeline = match operations & 3 {
+        0 => Pipeline::realtime_fast(),
+        1 => Pipeline::realtime_quality().with_max_bone_weights(max_bone_weights),
+        preset => {
+            let pipeline = Pipeline::max_quality()
+                .with_max_bone_weights(max_bone_weights)
+                .with_max_mesh_vertices(max_mesh_vertices);
+            if preset == 3 {
+                pipeline.with_normal_angle(f32::from(policy & 7) * (std::f32::consts::PI / 7.0))
+            } else {
+                pipeline
+            }
+        }
+    };
+    match (policy >> 3) & 7 {
+        1 => pipeline.for_wgpu(),
+        2 => pipeline.for_vulkan(),
+        3 => pipeline.for_opengl(),
+        4 => pipeline.for_directx(),
+        5 => pipeline.for_unity(),
+        6 => pipeline.for_unreal(),
+        7 => pipeline.for_blender(),
+        _ => pipeline,
+    }
+}
+
 fn fits_edit_budget(scene: &Scene) -> bool {
     let mut faces = 0;
     let mut streams = 0;
@@ -232,8 +292,8 @@ fn edit(
         );
     }
     result?;
-    OUTPUT_LIMITS
-        .validate_scene(&candidate)
+    candidate
+        .validate()
         .expect("bounded pipeline output must stay valid");
     assert_scene_reads(&candidate);
     *scene = candidate;

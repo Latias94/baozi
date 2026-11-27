@@ -1,3 +1,4 @@
+use baozi::ImportMode::Lenient;
 use baozi::{
     ImportError, ImportMode, ImportReport,
     formats::{obj::ObjImporter, ply::PlyImporter, stl::StlImporter},
@@ -29,13 +30,17 @@ fn assert_invalid(error: ImportError, detail: &str) {
 
 #[test]
 fn obj_seeds_preserve_negative_indices_and_polygons() {
-    let triangle = read_obj(include_bytes!("../corpus/obj_import/triangle.obj")).unwrap();
-    let negative = read_obj(include_bytes!("../corpus/obj_import/negative_indices.obj")).unwrap();
+    let triangle = read_obj(include_bytes!("../corpus/obj_import/triangle.obj"), Lenient).unwrap();
+    let negative = read_obj(
+        include_bytes!("../corpus/obj_import/negative_indices.obj"),
+        Lenient,
+    )
+    .unwrap();
     assert_triangle(&triangle, Some(&[0, 1, 2]));
     assert_eq!(triangle.scene, negative.scene);
     assert!(triangle.diagnostics.is_empty() && negative.diagnostics.is_empty());
 
-    let quad = read_obj(include_bytes!("../corpus/obj_import/quad.obj")).unwrap();
+    let quad = read_obj(include_bytes!("../corpus/obj_import/quad.obj"), Lenient).unwrap();
     assert_eq!(quad.format.id, "obj");
     let primitive = only_primitive(&quad.scene);
     assert_eq!(primitive.topology, TopologyKind::Polygons);
@@ -46,7 +51,11 @@ fn obj_seeds_preserve_negative_indices_and_polygons() {
         [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]]
     );
     assert_invalid(
-        read_obj(include_bytes!("../corpus/obj_import/malformed_face.obj")).unwrap_err(),
+        read_obj(
+            include_bytes!("../corpus/obj_import/malformed_face.obj"),
+            Lenient,
+        )
+        .unwrap_err(),
         "too few vertices",
     );
 }
@@ -56,7 +65,7 @@ fn obj_material_seeds_keep_geometry_and_report_missing_dependencies() {
     let missing_mtl = include_bytes!("../corpus/obj_import/mtllib_missing.obj");
     let missing_texture = include_bytes!("../corpus/obj_import/mtllib_with_sidecar.bin");
 
-    let report = read_obj(missing_mtl).unwrap();
+    let report = read_obj(missing_mtl, Lenient).unwrap();
     let primitive = assert_triangle(&report, Some(&[0, 1, 2]));
     let material = report.scene.material(primitive.material.unwrap()).unwrap();
     assert_eq!(material.name.as_deref(), Some("default"));
@@ -69,7 +78,7 @@ fn obj_material_seeds_keep_geometry_and_report_missing_dependencies() {
     );
     assert_loaded_assets(&report, &["fuzz.obj"]);
 
-    let report = read_obj(missing_texture).unwrap();
+    let report = read_obj(missing_texture, Lenient).unwrap();
     let primitive = assert_triangle(&report, Some(&[0, 1, 2]));
     let material = report.scene.material(primitive.material.unwrap()).unwrap();
     assert_eq!(material.name.as_deref(), Some("red"));
@@ -104,10 +113,15 @@ fn obj_material_seeds_keep_geometry_and_report_missing_dependencies() {
 
 #[test]
 fn ascii_and_binary_ply_triangle_seeds_agree_on_geometry() {
-    let ascii = read_ply(include_bytes!("../corpus/ply_import/ascii_triangle.ply")).unwrap();
-    let binary = read_ply(include_bytes!(
-        "../corpus/ply_import/binary_little_triangle.ply"
-    ))
+    let ascii = read_ply(
+        include_bytes!("../corpus/ply_import/ascii_triangle.ply"),
+        Lenient,
+    )
+    .unwrap();
+    let binary = read_ply(
+        include_bytes!("../corpus/ply_import/binary_little_triangle.ply"),
+        Lenient,
+    )
     .unwrap();
     assert_eq!(binary.format.id, "ply");
     assert_triangle(&ascii, Some(&[0, 1, 2]));
@@ -118,7 +132,7 @@ fn ascii_and_binary_ply_triangle_seeds_agree_on_geometry() {
 #[test]
 fn ply_accepts_bounded_text_records_and_rejects_unbounded_binary_records() {
     let seed = include_bytes!("../corpus/ply_import/ascii_zero_width_records.ply");
-    let report = read_ply(seed).unwrap();
+    let report = read_ply(seed, Lenient).unwrap();
     let primitive = only_primitive(&report.scene);
     assert_eq!(primitive.topology, TopologyKind::Points);
     assert_eq!(primitive.positions.as_f32().unwrap(), [[1., 2., 3.]]);
@@ -133,20 +147,23 @@ fn ply_accepts_bounded_text_records_and_rejects_unbounded_binary_records() {
     );
 
     let binary = include_bytes!("../corpus/ply_import/binary_zero_width_records.ply");
-    assert_invalid(read_ply(binary).unwrap_err(), "missing PLY vertex element");
+    assert_invalid(
+        read_ply(binary, Lenient).unwrap_err(),
+        "missing PLY vertex element",
+    );
     let mut with_vertex = binary.strip_suffix(b"end_header\n").unwrap().to_vec();
     with_vertex.extend_from_slice(
         b"element vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n",
     );
     with_vertex.extend([0; 12]);
     assert_invalid(
-        read_ply(&with_vertex).unwrap_err(),
+        read_ply(&with_vertex, Lenient).unwrap_err(),
         "positive-count binary PLY element has no properties",
     );
 
     let malformed = include_bytes!("../corpus/ply_import/malformed_header.ply");
     assert_invalid(
-        read_ply(malformed).unwrap_err(),
+        read_ply(malformed, Lenient).unwrap_err(),
         "invalid PLY element count",
     );
 }
@@ -154,7 +171,7 @@ fn ply_accepts_bounded_text_records_and_rejects_unbounded_binary_records() {
 #[test]
 fn stl_keeps_authored_facet_normals_and_requires_actual_facets() {
     let seed = include_bytes!("../corpus/stl_import/ascii_triangle.stl");
-    let report = read_stl(seed).unwrap();
+    let report = read_stl(seed, Lenient).unwrap();
     assert_eq!(report.format.id, "stl");
     let primitive = assert_triangle(&report, None);
     let normals = primitive.normals.as_ref().unwrap();
@@ -163,7 +180,7 @@ fn stl_keeps_authored_facet_normals_and_requires_actual_facets() {
     assert!(report.diagnostics.is_empty());
 
     let unterminated = seed.strip_suffix(b"endsolid seed\n").unwrap();
-    let report = read_stl(unterminated).unwrap();
+    let report = read_stl(unterminated, Lenient).unwrap();
     assert_triangle(&report, None);
     let [warning] = report.diagnostics.as_slice() else {
         panic!("expected missing endsolid warning");
@@ -175,7 +192,25 @@ fn stl_keeps_authored_facet_normals_and_requires_actual_facets() {
         "missing endsolid",
     );
     assert_invalid(
-        read_stl(include_bytes!("../corpus/stl_import/malformed_short.stl")).unwrap_err(),
+        read_stl(
+            include_bytes!("../corpus/stl_import/malformed_short.stl"),
+            Lenient,
+        )
+        .unwrap_err(),
         "contains no facets",
     );
+}
+
+#[test]
+fn binary_stl_seed_matches_the_ascii_triangle_in_both_modes() {
+    let seed = include_bytes!("../corpus/stl_import/binary_triangle.stl");
+    for mode in [Lenient, ImportMode::Strict] {
+        let report = read_stl(seed, mode).unwrap();
+        let primitive = assert_triangle(&report, None);
+        assert_eq!(
+            primitive.normals.as_ref().unwrap().values,
+            [[0.0, 0.0, 1.0]]
+        );
+        assert!(report.diagnostics.is_empty());
+    }
 }

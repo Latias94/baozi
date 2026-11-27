@@ -229,8 +229,8 @@ Tests should fail when the protected behavior breaks and survive ordinary source
 The previous `docs/conformance/contracts.toml` and `gates.toml` catalogs are historical evidence of
 the superseded execution plan. Their self-attested binding checker has been retired. Their status
 fields, hashes, and receipt shapes do not authorize promotion and are no longer CI requirements.
-The active [library delivery plan](../plans/2026-10-29-001-refactor-library-delivery-plan.md) replaces
-that framework with the compiler and executable behavior gates. No trusted receipt or attestation
+The [architecture reset plan](../plans/2026-11-26-fearless-architecture-reset-plan.md) replaced that
+framework with compiler checks and executable behavior gates. No trusted receipt or attestation
 system is required before a real distribution consumer needs one.
 
 ## Human Review Responsibilities

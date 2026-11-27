@@ -6,7 +6,7 @@ use baozi::{
     AssetIo, AssetPath, FsAssetIo, ImportError, ImportLimits, Importer, MemoryAssetIo, Scene,
     import::ImportErrorKind,
     io::AssetHandle,
-    postprocess::{GenerateNormals, PassContext, PostProcessPass, Triangulate},
+    postprocess::{GenerateNormals, NormalMode, Pipeline},
     scene::{AttributeDomain, Positions, Primitive, TexcoordChannel, TexcoordValues, TopologyKind},
 };
 use serde_json::{Value, json};
@@ -181,13 +181,20 @@ fn measure_inner(
     let mut report = importer.read_asset(io, &source_path)?;
     let mut stage_time = started.map(|clock| clock.elapsed());
 
+    *phase = if options.stage == Stage::Import {
+        "observe"
+    } else {
+        "prepare"
+    };
+    require_profile(&report.scene)?;
+
     *phase = "observe";
     // Keep generated F32 normals out of the retained source-width check.
     let scalar_bytes = source_width(&report.scene, options.fields)?;
     if options.stage != Stage::Import {
         *phase = "prepare";
         let started = (options.stage == Stage::Prepare).then(Instant::now);
-        prepare_scene(&mut report.scene, options)?;
+        prepare_scene(&mut report.scene, &source_path, options)?;
         stage_time = started.map(|clock| clock.elapsed());
     }
 
@@ -251,35 +258,86 @@ fn preload_primary(root: &Path, path: &AssetPath) -> Result<MemoryAssetIo> {
     Ok(memory)
 }
 
-fn prepare_scene(scene: &mut Scene, options: Options) -> Result<()> {
-    let generate_normals = {
-        let mut surfaces = primitives(scene)
-            .filter(|primitive| {
-                matches!(
-                    primitive.topology,
-                    TopologyKind::Triangles
-                        | TopologyKind::TriangleStrip
-                        | TopologyKind::TriangleFan
-                        | TopologyKind::Polygons
-                )
-            })
-            .peekable();
-        if surfaces.peek().is_none() {
-            return if options.stage == Stage::Prepare {
-                Err(Unsupported("there are no surfaces to prepare").into())
-            } else {
-                Ok(())
-            };
-        }
-        options.fields != Fields::Position
-            && options.generate_missing_normals
-            && surfaces.any(|primitive| primitive.normals.is_none())
-    };
-    let mut context = PassContext::default();
-    Triangulate.run(scene, &mut context)?;
-    if generate_normals {
-        GenerateNormals::default().run(scene, &mut context)?;
+fn require_profile(scene: &Scene) -> Result<()> {
+    if scene.mesh_instances.is_empty() || primitives(scene).next().is_none() {
+        return Err(Unsupported("scene has no drawable geometry").into());
     }
+    if !scene.animations.is_empty() {
+        return Err(Unsupported("animation evaluation is outside the fixed geometry task").into());
+    }
+    if !scene.images.is_empty()
+        || scene
+            .materials
+            .iter()
+            .any(|material| !material.bindings.is_empty())
+    {
+        return Err(
+            Unsupported("texture and image tasks require a separately matched case").into(),
+        );
+    }
+    if !scene.skins.is_empty()
+        || scene
+            .meshes
+            .iter()
+            .any(|mesh| !mesh.morph_targets.is_empty())
+        || primitives(scene).any(|primitive| primitive.influences.is_some())
+    {
+        return Err(
+            Unsupported("skin and morph evaluation are outside the fixed geometry task").into(),
+        );
+    }
+    Ok(())
+}
+
+fn require_source_topology(primitive: &Primitive) -> Result<()> {
+    if !matches!(
+        primitive.topology,
+        TopologyKind::Triangles | TopologyKind::Points
+    ) {
+        return Err(
+            Unsupported("comparison admits only authored triangle lists and points").into(),
+        );
+    }
+    if primitive.corner_count() == 0 {
+        return Err(Unsupported("empty primitive has no drawable geometry").into());
+    }
+    Ok(())
+}
+
+fn prepare_scene(scene: &mut Scene, path: &AssetPath, options: Options) -> Result<()> {
+    let mut has_triangles = false;
+    let mut generate_normals = false;
+    for primitive in primitives(scene) {
+        require_source_topology(primitive)?;
+        let triangles = primitive.topology == TopologyKind::Triangles;
+        has_triangles |= triangles;
+        if options.fields != Fields::Position && primitive.normals.is_none() {
+            generate_normals |= triangles && options.generate_missing_normals;
+        }
+    }
+    if !has_triangles {
+        if options.stage == Stage::Prepare {
+            return Err(Unsupported("point-only cases have no preparation endpoint").into());
+        }
+        if options.fields != Fields::Position
+            || !path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("ply"))
+        {
+            return Err(Unsupported(
+                "the admitted point task is position-only PLY without preparation",
+            )
+            .into());
+        }
+        return Ok(());
+    }
+    let mut pipeline = Pipeline::new();
+    if generate_normals {
+        pipeline = pipeline.with(GenerateNormals::new(NormalMode::Smooth {
+            max_angle_radians: 175.0_f32.to_radians(),
+        }));
+    }
+    pipeline.run(scene)?;
     Ok(())
 }
 
@@ -349,12 +407,7 @@ struct DrawReader<'scene> {
 
 impl<'scene> DrawReader<'scene> {
     fn new(primitive: &'scene Primitive, fields: Fields, allow_missing: bool) -> Result<Self> {
-        if !matches!(
-            primitive.topology,
-            TopologyKind::Triangles | TopologyKind::Points
-        ) {
-            return Err(Unsupported("comparison admits only triangle lists and points").into());
-        }
+        require_source_topology(primitive)?;
         let normals = primitive
             .normals
             .as_ref()

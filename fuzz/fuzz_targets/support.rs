@@ -1,7 +1,7 @@
 use std::sync::OnceLock;
 
 use baozi::{
-    AssetPath, ImportError, ImportLimits, ImportReport, Importer, MemoryAssetIo, Scene,
+    AssetPath, ImportError, ImportLimits, ImportMode, ImportReport, Importer, MemoryAssetIo, Scene,
     formats::{gltf::GltfImporter, obj::ObjImporter, ply::PlyImporter, stl::StlImporter},
     import::{FormatImporter, FormatRegistry},
 };
@@ -28,37 +28,66 @@ pub(crate) fn importer(format: impl FormatImporter, limits: ImportLimits) -> Imp
     importer
 }
 
-pub fn read_stl(data: &[u8]) -> Result<ImportReport, ImportError> {
-    static IMPORTER: OnceLock<Importer> = OnceLock::new();
-    IMPORTER
-        .get_or_init(|| importer(StlImporter, PARSER_LIMITS))
-        .read_bytes("fuzz.stl", data)
+fn for_mode(
+    importers: &OnceLock<[Importer; 2]>,
+    format: impl FormatImporter + Copy,
+    mode: ImportMode,
+) -> &Importer {
+    let importers = importers.get_or_init(|| {
+        [ImportMode::Lenient, ImportMode::Strict]
+            .map(|mode| importer(format, PARSER_LIMITS).with_mode(mode))
+    });
+    &importers[usize::from(mode == ImportMode::Strict)]
 }
 
-pub fn read_ply(data: &[u8]) -> Result<ImportReport, ImportError> {
-    static IMPORTER: OnceLock<Importer> = OnceLock::new();
-    IMPORTER
-        .get_or_init(|| importer(PlyImporter, PARSER_LIMITS))
-        .read_bytes("fuzz.ply", data)
+pub fn read_stl(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
+    static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
+    for_mode(&IMPORTERS, StlImporter, mode).read_bytes("fuzz.stl", data)
 }
 
-pub fn read_obj(data: &[u8]) -> Result<ImportReport, ImportError> {
-    static IMPORTER: OnceLock<Importer> = OnceLock::new();
+pub fn read_ply(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
+    static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
+    for_mode(&IMPORTERS, PlyImporter, mode).read_bytes("fuzz.ply", data)
+}
+
+pub fn read_obj(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
+    static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
     read_with_sidecar(
-        IMPORTER.get_or_init(|| importer(ObjImporter, PARSER_LIMITS)),
+        for_mode(&IMPORTERS, ObjImporter, mode),
         "fuzz.obj",
         "fuzz.mtl",
         data,
     )
 }
 
-pub fn read_gltf(data: &[u8]) -> Result<ImportReport, ImportError> {
-    static IMPORTER: OnceLock<Importer> = OnceLock::new();
-    let importer = IMPORTER.get_or_init(|| importer(GltfImporter, PARSER_LIMITS));
+pub fn read_gltf(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
+    static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
+    let importer = for_mode(&IMPORTERS, GltfImporter, mode);
     if data.starts_with(b"glTF") {
         importer.read_bytes("fuzz.glb", data)
     } else {
         read_with_sidecar(importer, "fuzz.gltf", "buffer.bin", data)
+    }
+}
+
+/// Runs both parser modes and checks that Lenient accepts every Strict success.
+pub fn check_modes(
+    data: &[u8],
+    read: impl Fn(&[u8], ImportMode) -> Result<ImportReport, ImportError>,
+) {
+    let strict = read(data, ImportMode::Strict);
+    let lenient = read(data, ImportMode::Lenient);
+    if let Ok(report) = strict {
+        assert_scene_reads(&report.scene);
+        assert!(
+            lenient.is_ok(),
+            "Strict {} import accepted an input rejected by Lenient: {:?}",
+            report.format.id,
+            lenient.err()
+        );
+    }
+    if let Ok(report) = lenient {
+        assert_scene_reads(&report.scene);
     }
 }
 

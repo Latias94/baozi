@@ -1,6 +1,7 @@
 use baozi::scene::{
     AlphaMode, AttributeDomain, BlendMode, ColorInterpretation, Material, Primitive, ShadingModel,
-    TexcoordValues, TextureBinding, TextureBlendOp, TextureChannel, TextureRole, UvOrigin,
+    TangentBasis, TexcoordValues, TextureBinding, TextureBlendOp, TextureChannel, TextureRole,
+    UvOrigin,
 };
 use bytemuck::{Pod, Zeroable};
 
@@ -21,6 +22,7 @@ pub(crate) struct MaterialUniform {
     parameters: [f32; 4],
     flags: [u32; 4],
     textures: [[u32; 4]; SLOTS],
+    normal_tangent_frame: [f32; 4],
 }
 
 pub(crate) struct Surface<'a> {
@@ -71,6 +73,7 @@ impl<'a> Surface<'a> {
                 parameters: [pbr.roughness, cutoff, 0.0, 0.0],
                 flags: [u32::from(unlit), alpha_mode, draw_id, 0],
                 textures: [[0; 4]; SLOTS],
+                normal_tangent_frame: [0.0; 4],
             },
             bindings: [None; SLOTS],
             blend: alpha_mode == 2,
@@ -117,6 +120,10 @@ impl<'a> Surface<'a> {
                 [1, codes, channels.len() as u32, binding.strength.to_bits()];
         }
         Ok(surface)
+    }
+
+    pub fn set_normal_tangent_frame(&mut self, frame: [f32; 4]) {
+        self.uniform.normal_tangent_frame = frame;
     }
 }
 
@@ -188,6 +195,39 @@ impl<'a> UvChannel<'a> {
             } else {
                 v
             },
+        ]
+    }
+
+    /// Returns the direction of the sampled U axis in tangent space and the UV orientation.
+    pub fn tangent_frame(&self, primitive: &Primitive) -> [f32; 4] {
+        if primitive
+            .tangents
+            .as_ref()
+            .is_some_and(|tangent| tangent.basis == TangentBasis::MikkTSpace)
+            && !primitive
+                .texcoords
+                .first()
+                .is_some_and(|channel| std::ptr::eq(&channel.values, self.values))
+        {
+            return [0.0; 4];
+        }
+        let [[u_from_u, u_from_v], [v_from_u, v_from_v]] = self.rows.map(|row| row.map(f64::from));
+        let determinant = u_from_u * v_from_v - u_from_v * v_from_u;
+        if determinant == 0.0 {
+            return [0.0; 4];
+        }
+        let uv_orientation = determinant.signum();
+        let scale = v_from_u.abs().max(v_from_v.abs());
+        let origin_orientation = if self.origin == Some(UvOrigin::BottomLeft) {
+            -1.0
+        } else {
+            1.0
+        };
+        [
+            (v_from_v * uv_orientation / scale) as f32,
+            (-v_from_u * uv_orientation / scale) as f32,
+            (uv_orientation * origin_orientation) as f32,
+            0.0,
         ]
     }
 }
