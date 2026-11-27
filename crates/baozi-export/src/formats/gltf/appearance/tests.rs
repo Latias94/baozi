@@ -363,7 +363,7 @@ fn volume_and_obj_illum_zero_are_written_with_valid_extension_combinations() {
 }
 
 #[test]
-fn strict_gltf_checks_jfif_scan_and_preserves_alignment_padding() {
+fn strict_gltf_accepts_jpeg_marker_orders_and_checks_scan_and_padding() {
     // A 1x1 grayscale JFIF generated with cjpeg -grayscale -optimize.
     let jpeg = STANDARD
         .decode(concat!(
@@ -373,6 +373,18 @@ fn strict_gltf_checks_jfif_scan_and_preserves_alignment_padding() {
         ))
         .unwrap();
     let body = jpeg.strip_suffix(b"\xff\xd9").unwrap();
+    let after_jfif = &body[20..];
+    let soi = &body[..2];
+    let tables_first = [soi, after_jfif].concat();
+    let exif_first = [
+        soi,
+        b"\xff\xe1\x00\x16Exif\0\0II\x2a\0\x08\0\0\0\0\0\0\0\0\0",
+        after_jfif,
+    ]
+    .concat();
+    let comment_first = [soi, b"\xff\xfe\x00\x06note", after_jfif].concat();
+    let stuffed_before_scan = [soi, b"\xff\x00\x00\x02", &body[2..]].concat();
+    let restart_before_scan = [soi, b"\xff\xd0\x00\x02", &body[2..]].concat();
     let sos = body
         .windows(2)
         .position(|marker| marker == b"\xff\xda")
@@ -383,6 +395,16 @@ fn strict_gltf_checks_jfif_scan_and_preserves_alignment_padding() {
     let marker_fill_only = [scan_header, b"\xff"].concat();
     let cases: &[(&str, &[u8], &[u8], bool)] = &[
         ("no padding", body, b"", true),
+        ("tables first", &tables_first, b"", true),
+        ("Exif first", &exif_first, b"", true),
+        ("comment first", &comment_first, b"", true),
+        ("stuffed byte before scan", &stuffed_before_scan, b"", false),
+        (
+            "restart marker before scan",
+            &restart_before_scan,
+            b"",
+            false,
+        ),
         ("one zero", body, b"\0", true),
         ("two zeros", body, b"\0\0", true),
         ("three zeros", body, b"\0\0\0", true),
@@ -434,5 +456,42 @@ fn strict_gltf_checks_jfif_scan_and_preserves_alignment_padding() {
                 "{case}: {error}"
             );
         }
+    }
+}
+
+#[test]
+fn strict_gltf_accepts_up_to_three_png_alignment_bytes() {
+    let mut scene = texture_scene();
+    let mut png = STANDARD.decode(PNG).unwrap();
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+
+    for padding in 0..=4 {
+        scene.images[0].data = ImageData::Encoded {
+            bytes: png.as_slice().into(),
+            media_type: Some("image/png".into()),
+            uri: None,
+        };
+        let result = exporter.export_to_bytes("appearance.gltf", &scene);
+        if padding == 4 {
+            assert!(matches!(
+                result.unwrap_err().kind(),
+                ExportErrorKind::UnsupportedFeature {
+                    code: "gltf.image",
+                    ..
+                }
+            ));
+        } else {
+            let (bytes, report) = result.unwrap();
+            assert!(report.diagnostics.is_empty());
+            let doc: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(doc["images"][0]["mimeType"], "image/png");
+            assert_eq!(doc["bufferViews"][0]["byteLength"], png.len());
+            let uri = doc["buffers"][0]["uri"].as_str().unwrap();
+            assert_eq!(
+                STANDARD.decode(uri.split_once(',').unwrap().1).unwrap(),
+                png
+            );
+        }
+        png.push(0);
     }
 }

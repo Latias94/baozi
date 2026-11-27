@@ -148,11 +148,24 @@ fn ascii_bakes_hierarchy_and_repeated_placements_with_per_solid_names() {
     });
 
     let (bytes, report) = Exporter::default()
-        .with_mode(ExportMode::Strict)
         .with_option(StlEncoding::Ascii)
         .export_to_bytes("part.stl", &scene)
         .unwrap();
-    assert!(report.diagnostics.is_empty());
+    assert_eq!(
+        report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect::<Vec<_>>(),
+        ["stl.hierarchy", "stl.names"]
+    );
+    assert_unsupported(
+        &Exporter::default()
+            .with_mode(ExportMode::Strict)
+            .with_option(StlEncoding::Ascii),
+        &scene,
+        "stl.hierarchy",
+    );
     let text = std::str::from_utf8(&bytes).unwrap();
     let statements: Vec<_> = text.lines().map(str::trim).collect();
     assert_eq!(
@@ -259,8 +272,12 @@ fn strip_fan_and_declared_winding_expand_into_oriented_facets() {
     let fan = Primitive::new(TopologyKind::TriangleFan, vec![a, b, d, c].into());
     let mut scene = scene_with(vec![strip, fan]);
     scene.space.front_face_winding = Some(FrontFaceWinding::Clockwise);
-    let exporter = Exporter::default().with_mode(ExportMode::Strict);
-    let (bytes, _) = exporter.export_to_bytes("part.stl", &scene).unwrap();
+    let exporter = Exporter::default();
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    let (bytes, report) = exporter.export_to_bytes("part.stl", &scene).unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "stl.space");
+    assert_unsupported(&strict, &scene, "stl.space");
     let normal = [0.0, 0.0, -1.0];
     assert_eq!(
         binary_facets(&bytes),
@@ -284,6 +301,49 @@ fn strip_fan_and_declared_winding_expand_into_oriented_facets() {
             [normal, a, d, c]
         ],
     );
+
+    scene.space.front_face_winding = None;
+    let (bytes, report) = exporter.export_to_bytes("part.stl", &scene).unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "stl.space");
+    assert_eq!(binary_facets(&bytes)[0], [[0.0, 0.0, -1.0], a, c, b]);
+    assert_unsupported(&strict, &scene, "stl.space");
+}
+
+#[test]
+fn stl_reports_empty_nodes_and_empty_named_meshes_with_other_geometry() {
+    let mut scene = scene_with(vec![triangle()]);
+    for encoding in [StlEncoding::Binary, StlEncoding::Ascii] {
+        let strict = Exporter::default()
+            .with_option(encoding)
+            .with_mode(ExportMode::Strict);
+        scene.nodes.push(Node::default());
+        scene.roots.push(NodeId(0));
+        assert_unsupported(&strict, &scene, "stl.hierarchy");
+
+        scene.nodes.clear();
+        scene.roots.clear();
+        scene.meshes.push(LogicalMesh {
+            name: Some("empty solid".into()),
+            ..Default::default()
+        });
+        assert_unsupported(&strict, &scene, "stl.names");
+        let (bytes, report) = Exporter::default()
+            .with_option(encoding)
+            .export_to_bytes("part.stl", &scene)
+            .unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "stl.names");
+        match encoding {
+            StlEncoding::Binary => assert_eq!(binary_facets(&bytes).len(), 1),
+            StlEncoding::Ascii => {
+                let text = std::str::from_utf8(&bytes).unwrap();
+                assert_eq!(text.matches("facet normal").count(), 1);
+                assert!(!text.contains("empty solid"));
+            }
+        }
+        scene.meshes.pop();
+    }
 }
 
 #[test]

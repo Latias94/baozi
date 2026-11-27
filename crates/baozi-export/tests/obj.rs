@@ -1,10 +1,10 @@
 use baozi_core::{
     AlphaMode, AttributeDomain, AuthoredTransform, Axis, BlendMode, ClearcoatFactors,
     ColorInterpretation, FrontFaceWinding, Image, ImageData, ImageId, LegacyMaterial, LogicalMesh,
-    Material, MaterialId, MeshId, MeshInstance, MeshInstanceId, Node, NodeId, PbrMetallicRoughness,
-    Primitive, Scene, ShadingModel, TexcoordChannel, TexcoordValues, Texture, TextureBinding,
-    TextureChannelSwizzle, TextureId, TextureRole, TextureTransform, TopologyKind, TypedAttribute,
-    UvOrigin, Vec2, Vec3,
+    Material, MaterialId, MeshId, MeshInstance, MeshInstanceId, MetadataValue, Node, NodeId,
+    PbrMetallicRoughness, Primitive, Scene, ShadingModel, TexcoordChannel, TexcoordValues, Texture,
+    TextureBinding, TextureChannelSwizzle, TextureId, TextureRole, TextureTransform, TopologyKind,
+    TypedAttribute, UvOrigin, Vec2, Vec3,
 };
 use baozi_export::{ExportErrorKind, ExportMode, Exporter};
 
@@ -355,5 +355,92 @@ fn strict_rejects_lost_fields_before_writing_and_lenient_keeps_geometry() {
                 .iter()
                 .any(|diagnostic| diagnostic.code == code)
         );
+    }
+}
+
+#[test]
+fn obj_reports_names_of_parent_and_empty_nodes_it_cannot_write() {
+    let mut scene = mesh_scene(triangle());
+    scene.roots = vec![NodeId(0), NodeId(2)];
+    scene.nodes = vec![
+        Node {
+            children: vec![NodeId(1)],
+            ..Default::default()
+        },
+        Node {
+            parent: Some(NodeId(0)),
+            mesh_instances: vec![MeshInstanceId(0)],
+            ..Default::default()
+        },
+        Node::default(),
+    ];
+    scene.mesh_instances.push(MeshInstance {
+        node: NodeId(1),
+        mesh: MeshId(0),
+        instance_transforms: None,
+        skin: None,
+        morph_weights: None,
+        metadata: Default::default(),
+    });
+
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    for (index, name) in [(0, "parent"), (2, "empty node"), (1, "")] {
+        scene.nodes[index].name = Some(name.into());
+        let mut bytes = Vec::new();
+        let error = strict
+            .export_to_writer("nodes.obj", &scene, &mut bytes)
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ExportErrorKind::UnsupportedFeature {
+                code: "obj.node_name",
+                ..
+            }
+        ));
+        assert!(bytes.is_empty());
+        let (bytes, report) = Exporter::default()
+            .export_to_bytes("nodes.obj", &scene)
+            .unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("o "))
+                .collect::<Vec<_>>(),
+            ["o front panel"]
+        );
+        assert!(text.contains("f 1 2 3\n"));
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "obj.node_name");
+        scene.nodes[index].name = None;
+    }
+}
+
+#[test]
+fn only_obj_can_exempt_its_reconstructible_object_metadata() {
+    let mut scene = mesh_scene(triangle());
+    scene.meshes[0]
+        .metadata
+        .insert("obj:ordinal".into(), MetadataValue::Uint(0));
+    scene.meshes[0].metadata.insert(
+        "obj:object".into(),
+        MetadataValue::String("front panel".into()),
+    );
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    let (_, report) = strict.export_to_bytes("object.obj", &scene).unwrap();
+    assert!(report.diagnostics.is_empty());
+
+    for filename in ["object.ply", "object.stl"] {
+        let mut bytes = Vec::new();
+        let error = strict
+            .export_to_writer(filename, &scene, &mut bytes)
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ExportErrorKind::UnsupportedFeature {
+                code: "export.metadata",
+                ..
+            }
+        ));
+        assert!(bytes.is_empty());
     }
 }

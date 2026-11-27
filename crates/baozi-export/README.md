@@ -25,7 +25,8 @@ encoded image sidecars to a file or sink.
 
 Native file export writes sibling resources before the primary asset. It can
 reuse an existing sibling with identical contents and reports a conflict if the
-contents differ.
+contents differ. If a sibling write or primary replacement fails, the exporter
+attempts to remove only the siblings it created during that call.
 
 GLB and glTF preserve Baozi mesh instance metadata in the placing node's
 `extras.baoziInstanceMetadata`. Read that field from the node after importing

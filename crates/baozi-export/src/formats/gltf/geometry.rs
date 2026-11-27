@@ -10,7 +10,7 @@ use baozi_postprocess::{PassContext, PostProcessPass, UnifyAndJoinVertices};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Builder, INDEX_BUFFER, VERTEX_BUFFER, bounds, extension, invalid, object, object_extras, unit,
+    Builder, INDEX_BUFFER, VERTEX_BUFFER, bounds, extension, invalid, object_extras, unit,
 };
 use crate::ExportError;
 
@@ -34,12 +34,13 @@ pub(super) fn write(
             .enumerate()
             .map(|(index, variant)| {
                 let fallback = format!("Variant {}", index + 1);
-                object(
+                builder.entity_object(
                     Some(variant.name.as_deref().unwrap_or(&fallback)),
                     &variant.metadata,
+                    "material variant",
                 )
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         builder.root_extension(VARIANTS, json!({"variants": variants}));
     }
     let mut usage = vec![(false, false); scene.meshes.len()];
@@ -79,19 +80,14 @@ fn write_mesh(
     skinned: bool,
     has_skin: bool,
 ) -> Result<Option<usize>, ExportError> {
+    let mut output = builder.entity_object(mesh.name.as_deref(), &mesh.metadata, "mesh")?;
     let mut primitives = Vec::with_capacity(mesh.primitives.len());
     for primitive in &mesh.primitives {
-        if primitive.corner_count() == 0 {
-            builder.ctx.warn_loss(
-                "gltf.empty_primitive",
-                "glTF does not represent empty primitives",
-            )?;
-            continue;
+        if let Some(primitive) =
+            write_primitive(builder, primitive, mesh, materials, skinned, has_skin)?
+        {
+            primitives.push(primitive);
         }
-        let projected = vertex_domains(primitive)?;
-        primitives.push(write_primitive(
-            builder, &projected, mesh, materials, skinned, has_skin,
-        )?);
     }
     if primitives.is_empty() {
         builder
@@ -99,7 +95,6 @@ fn write_mesh(
             .warn_loss("gltf.empty_mesh", "glTF does not represent empty meshes")?;
         return Ok(None);
     }
-    let mut output = object(mesh.name.as_deref(), &mesh.metadata);
     output.insert("primitives".into(), Value::Array(primitives));
     if !mesh.morph_targets.is_empty() {
         output.insert("weights".into(), json!(mesh.default_morph_weights));
@@ -123,9 +118,12 @@ fn write_mesh(
             let metadata: Vec<_> = mesh
                 .morph_targets
                 .iter()
-                .map(|target| object(None, &target.metadata))
-                .collect();
-            object_extras(&mut output).insert("baoziMorphTargetMetadata".into(), json!(metadata));
+                .map(|target| builder.entity_object(None, &target.metadata, "morph target"))
+                .collect::<Result<_, _>>()?;
+            if metadata.iter().any(|entry| !entry.is_empty()) {
+                object_extras(&mut output)
+                    .insert("baoziMorphTargetMetadata".into(), json!(metadata));
+            }
         }
     }
     let id = meshes.len();
@@ -169,7 +167,17 @@ fn write_primitive(
     materials: &mut MaterialUses,
     skinned: bool,
     has_skin: bool,
-) -> Result<Value, ExportError> {
+) -> Result<Option<Value>, ExportError> {
+    let mut output = builder.entity_object(None, &primitive.metadata, "primitive")?;
+    if primitive.corner_count() == 0 {
+        builder.ctx.warn_loss(
+            "gltf.empty_primitive",
+            "glTF does not represent empty primitives",
+        )?;
+        return Ok(None);
+    }
+    let projected = vertex_domains(primitive)?;
+    let primitive = projected.as_ref();
     if primitive.smoothing_groups.is_some() {
         builder.ctx.warn_loss(
             "gltf.smoothing_groups",
@@ -240,7 +248,6 @@ fn write_primitive(
         )?;
     }
 
-    let mut output = object(None, &primitive.metadata);
     output.insert("attributes".into(), Value::Object(attributes));
     let mode = match primitive.topology {
         TopologyKind::Points => 0,
@@ -350,7 +357,7 @@ fn write_primitive(
     if !targets.is_empty() {
         output.insert("targets".into(), Value::Array(targets));
     }
-    Ok(Value::Object(output))
+    Ok(Some(Value::Object(output)))
 }
 
 #[derive(Default)]

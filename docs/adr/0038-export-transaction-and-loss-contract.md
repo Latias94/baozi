@@ -22,7 +22,8 @@ promotion_requires:
 
 This ADR remains proposed. The current exporter validates the scene, applies the selected loss
 policy, and supports writers, sinks, and native files. Native file export stages the primary
-asset and commits sibling resources before replacing it. See the current API and output behavior
+asset and commits sibling resources before replacing it. A failed sidecar or primary commit
+triggers best-effort cleanup of the sidecars created by that call. See the current API and output behavior
 in the [exporter guide](../../crates/baozi-export/README.md).
 
 Promotion of the transaction contract below requires a tracer that exercises preflight, loss
@@ -235,14 +236,14 @@ Proposed disposition: choose after promotion gates pass.
 
 ## Risks and Mitigations
 
-| Risk | Severity | Likelihood | Proposed mitigation |
+| Risk | Severity | Likelihood | Mitigation and remaining work |
 | --- | --- | --- | --- |
 | "Atomic" is read as power-loss durable | High | High | separate visibility and durability capabilities in API/report |
-| Existing multi-file destination becomes inconsistent | Critical | Medium | reject atomic replacement claim; require new tree or explicit non-atomic mode |
-| Loss analysis diverges from encoder | Critical | Medium | frozen plan is consumed by encoder; field-complete tracer tests |
+| Existing multi-file destination becomes inconsistent | Critical | Medium | Native export preserves existing sidecars, reuses identical files, and attempts to remove newly published sidecars after failure. Multi-file visibility remains ordered. Proposed tree commits would add an atomic create mode. |
+| Loss analysis diverges from encoder | Critical | Medium | Strict checks and Lenient diagnostics cover space assumptions and topology adaptation. The round-trip fuzz target checks GLB and embedded glTF readback. Field-complete loss coverage and a frozen export plan remain promotion requirements. |
 | Windows and POSIX replace semantics differ | High | High | platform adapters and outcome-unknown state; no lowest-common-denominator fiction |
-| Cleanup removes caller data | Critical | Low | only capability-bound, exclusively created staging identities are cleanup candidates |
-| Proposal is mistaken for shipped export support | High | Medium | Proposed status, no tracer, no published exporter crate |
+| Cleanup removes caller data | Critical | Low | Rollback tracks only outputs created by the current call. Capability-bound file identities and replacement-race tests remain promotion requirements. |
+| Proposal is mistaken for a shipped transaction guarantee | High | Medium | The exporter guide documents the shipped writer, sink, and native-file behavior. Promotion requires an executable tracer. |
 
 ## Promotion Checklist
 

@@ -156,6 +156,8 @@ fn ply_keeps_double_precision_colors_normals_uvs_and_custom_properties() {
         }
         #[cfg(feature = "format-gltf")]
         {
+            use baozi::{SceneSpace, export::ExportErrorKind};
+
             let (glb, report) = glb_roundtrip(&scene);
             assert_eq!(
                 report
@@ -170,10 +172,31 @@ fn ply_keeps_double_precision_colors_normals_uvs_and_custom_properties() {
                 expected.positions.get_f32(0)
             );
             assert_eq!(primitive.colors[0].values, vec![[0.25, 0.5, 0.75, 1.0]; 3]);
-            let strict_export = Exporter::default()
-                .with_mode(ExportMode::Strict)
-                .export_to_bytes("mesh.glb", &scene);
-            assert_eq!(strict_export.is_ok(), coordinate_type == "float");
+            let strict = Exporter::default().with_mode(ExportMode::Strict);
+            let unknown_space = strict.export_to_bytes("mesh.glb", &scene).unwrap_err();
+            assert!(matches!(
+                unknown_space.kind(),
+                ExportErrorKind::UnsupportedFeature {
+                    code: "gltf.unknown_space",
+                    ..
+                }
+            ));
+            let declared = baozi::Scene {
+                space: SceneSpace::GLTF,
+                ..scene
+            };
+            let strict_export = strict.export_to_bytes("mesh.glb", &declared);
+            if coordinate_type == "double" {
+                assert!(matches!(
+                    strict_export.unwrap_err().kind(),
+                    ExportErrorKind::UnsupportedFeature {
+                        code: "gltf.position_precision",
+                        ..
+                    }
+                ));
+            } else {
+                assert!(strict_export.unwrap().1.diagnostics.is_empty());
+            }
         }
     }
 }

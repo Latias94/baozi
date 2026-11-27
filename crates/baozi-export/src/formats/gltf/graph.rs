@@ -5,7 +5,10 @@ use baozi_core::{
 use glam::{DMat3, DQuat, DVec3};
 use serde_json::{Map, Value, json};
 
-use super::{Builder, extension, geometry::MeshVariants, object, object_extras, unit};
+use super::{
+    Builder, extension, extension_metadata_key, geometry::MeshVariants, metadata_value, object,
+    object_extras, unit,
+};
 use crate::ExportError;
 
 const LIGHTS: &str = "KHR_lights_punctual";
@@ -29,7 +32,7 @@ impl Graph {
             instance_nodes: vec![Vec::new(); scene.mesh_instances.len()],
         };
         for node in &scene.nodes {
-            let mut output = object(node.name.as_deref(), &node.metadata);
+            let mut output = builder.entity_object(node.name.as_deref(), &node.metadata, "node")?;
             transform(builder, &mut output, node.transform)?;
             if !node.children.is_empty() {
                 output.insert(
@@ -42,7 +45,7 @@ impl Graph {
 
         let mut cameras = Vec::with_capacity(scene.cameras.len());
         for camera in &scene.cameras {
-            cameras.push(Value::Object(write_camera(camera)));
+            cameras.push(Value::Object(write_camera(builder, camera)?));
         }
         builder.array("cameras", cameras);
 
@@ -127,7 +130,7 @@ impl Graph {
         let mut skins = Vec::with_capacity(scene.skins.len());
         let mut common_root_needed = false;
         for skin in &scene.skins {
-            let mut output = object(skin.name.as_deref(), &skin.metadata);
+            let mut output = builder.entity_object(skin.name.as_deref(), &skin.metadata, "skin")?;
             let joints: Vec<_> = skin.joints.iter().map(|joint| joint.0).collect();
             let root = hierarchy[skin.joints[0].index()].root;
             common_root_needed |= skin
@@ -178,6 +181,14 @@ impl Graph {
         mesh: usize,
         instance: &MeshInstance,
     ) -> Result<Vec<usize>, ExportError> {
+        let mut metadata = Map::new();
+        for (key, value) in &instance.metadata {
+            if extension_metadata_key(key) {
+                builder.warn_extension_metadata("mesh instance", key)?;
+            } else {
+                metadata.insert(key.clone(), metadata_value(value));
+            }
+        }
         let placement = |graph: &mut Self,
                          builder: &mut Builder<'_, '_>,
                          transform_override: Option<AuthoredTransform>|
@@ -204,9 +215,9 @@ impl Graph {
             {
                 node.insert("weights".into(), json!(weights));
             }
-            if !instance.metadata.is_empty() {
+            if !metadata.is_empty() {
                 let extras = object_extras(node);
-                let value = super::metadata_value(&MetadataValue::Map(instance.metadata.clone()));
+                let value = Value::Object(metadata.clone());
                 match extras.entry("baoziInstanceMetadata") {
                     serde_json::map::Entry::Vacant(entry) => {
                         entry.insert(value);
@@ -322,18 +333,19 @@ impl Graph {
         Ok(self.child(owner, child))
     }
 
-    pub fn finish(self, builder: &mut Builder<'_, '_>, scene: &Scene) {
+    pub fn finish(self, builder: &mut Builder<'_, '_>, scene: &Scene) -> Result<(), ExportError> {
         builder.array("nodes", self.nodes.into_iter().map(Value::Object).collect());
         let metadata = match scene.metadata.get("gltf.scene") {
             Some(MetadataValue::Map(metadata)) => metadata,
             _ => &MetadataMap::new(),
         };
-        let mut output = object(scene.name.as_deref(), metadata);
+        let mut output = builder.entity_object(scene.name.as_deref(), metadata, "scene")?;
         if !self.roots.is_empty() {
             output.insert("nodes".into(), json!(self.roots));
         }
         builder.array("scenes", vec![Value::Object(output)]);
         builder.root.insert("scene".into(), json!(0));
+        Ok(())
     }
 }
 
@@ -371,8 +383,11 @@ fn hierarchy_ranges(scene: &Scene) -> Vec<HierarchyRange> {
     ranges
 }
 
-fn write_camera(camera: &Camera) -> Map<String, Value> {
-    let mut output = object(camera.name.as_deref(), &camera.metadata);
+fn write_camera(
+    builder: &mut Builder<'_, '_>,
+    camera: &Camera,
+) -> Result<Map<String, Value>, ExportError> {
+    let mut output = builder.entity_object(camera.name.as_deref(), &camera.metadata, "camera")?;
     if let Some(optics) = camera.physical_optics {
         object_extras(&mut output).insert("baoziPhysicalOptics".into(), json!({
             "focalLengthMm": optics.focal_length_mm, "sensorWidthMm": optics.sensor_width_mm, "sensorHeightMm": optics.sensor_height_mm,
@@ -417,7 +432,7 @@ fn write_camera(camera: &Camera) -> Map<String, Value> {
             );
         }
     }
-    output
+    Ok(output)
 }
 
 fn camera_axes(camera: &Camera) -> LocalAxes {
@@ -438,7 +453,7 @@ fn write_light(
     builder: &mut Builder<'_, '_>,
     light: &Light,
 ) -> Result<Option<Map<String, Value>>, ExportError> {
-    let mut output = object(light.name.as_deref(), &light.metadata);
+    let mut output = builder.entity_object(light.name.as_deref(), &light.metadata, "light")?;
     let (kind, range) = match light.kind {
         LightKind::Directional => ("directional", None),
         LightKind::Point { range } => ("point", range),
@@ -449,11 +464,7 @@ fn write_light(
         } => {
             let maximum = std::f32::consts::FRAC_PI_2;
             let outer = outer_cone_angle.min(maximum);
-            let inner = if inner_cone_angle < outer {
-                inner_cone_angle
-            } else {
-                outer * 0.9999
-            };
+            let inner = inner_cone_angle.min(outer.next_down());
             if outer != outer_cone_angle || inner != inner_cone_angle {
                 builder.ctx.warn_loss(
                     "gltf.light_cone",

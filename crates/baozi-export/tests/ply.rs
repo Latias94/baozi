@@ -1,8 +1,8 @@
 use baozi_core::{
-    AttributeDomain, AuthoredTransform, ColorChannel, ColorInterpretation, CustomAttribute,
+    Aabb, AttributeDomain, AuthoredTransform, ColorChannel, ColorInterpretation, CustomAttribute,
     CustomAttributeData, LogicalMesh, Mat4, Material, MaterialId, MeshId, MeshInstance,
     MeshInstanceId, Node, NodeId, Positions, Primitive, Scene, TexcoordChannel, TexcoordValues,
-    TopologyKind, TypedAttribute,
+    TopologyKind, TypedAttribute, Vec3,
 };
 use baozi_export::formats::ply::PlyEncoding;
 use baozi_export::{ExportErrorKind, ExportMode, Exporter};
@@ -436,4 +436,71 @@ fn unrepresentable_properties_warn_or_fail_before_writing() {
         }
     ));
     assert!(writer.is_empty());
+}
+
+#[test]
+fn authored_bounds_are_reported_before_output() {
+    let mut primitive = Primitive::new(TopologyKind::Points, vec![[0.0f32; 3]].into());
+    primitive.bounds = Some(Aabb::new(Vec3::ZERO, Vec3::ONE));
+    let scene = scene(primitive);
+    let mut bytes = Vec::new();
+    let error = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .export_to_writer("bounds.ply", &scene, &mut bytes)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "ply.bounds",
+            ..
+        }
+    ));
+    assert!(bytes.is_empty());
+
+    let (bytes, report) = Exporter::default()
+        .export_to_bytes("bounds.ply", &scene)
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "ply.bounds");
+    assert_eq!(split(&bytes).1, [0; 12]);
+}
+
+#[test]
+fn explicitly_empty_triangle_indices_do_not_create_visible_points() {
+    let mut surface = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[1.0f32, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]].into(),
+    );
+    surface.indices = Some(Vec::new());
+    let mut scene = scene(surface);
+    scene.meshes[0].primitives.push(Primitive::new(
+        TopologyKind::Points,
+        vec![[0.0f32; 3]].into(),
+    ));
+
+    let mut bytes = Vec::new();
+    let error = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .with_option(PlyEncoding::Ascii)
+        .export_to_writer("empty-indices.ply", &scene, &mut bytes)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "ply.empty_surface",
+            ..
+        }
+    ));
+    assert!(bytes.is_empty());
+
+    let (bytes, report) = Exporter::default()
+        .with_option(PlyEncoding::Ascii)
+        .export_to_bytes("empty-indices.ply", &scene)
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "ply.empty_surface");
+    let (header, body) = split(&bytes);
+    assert!(header.contains("element vertex 1\n"));
+    assert!(!header.contains("element face"));
+    assert_eq!(body, b"0 0 0\n");
 }

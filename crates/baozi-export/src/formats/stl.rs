@@ -39,11 +39,13 @@ impl FormatExporter for StlExporter {
         ctx: &mut ExportContext<'_>,
         writer: &mut dyn Write,
     ) -> Result<(), ExportError> {
-        super::warn_flattened_scene(scene, ctx)?;
+        super::warn_flattened_scene(scene, ctx, |_, _, _| false)?;
         let encoding = ctx.option::<StlEncoding>().copied().unwrap_or_default();
         let reverse_winding = (scene.space.handedness == Some(Handedness::LeftHanded))
             ^ (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise));
         let mut solids = Vec::new();
+        let mut emitted_nodes = vec![false; scene.nodes.len()];
+        let mut emitted_meshes = vec![false; scene.meshes.len()];
         let mut binary_count = 0u32;
         let mut losses = Losses {
             names: scene.name.as_ref().is_some_and(|name| !name.is_empty()),
@@ -51,29 +53,41 @@ impl FormatExporter for StlExporter {
         };
 
         for placement in super::placements(scene) {
-            let count = losses.inspect(placement.mesh);
+            let mesh = &scene.meshes[placement.mesh];
+            let count = losses.inspect(mesh);
             if count == 0 {
                 continue;
             }
+            emitted_meshes[placement.mesh] = true;
             if encoding == StlEncoding::Binary {
                 binary_count = u32::try_from(count)
                     .ok()
                     .and_then(|count| binary_count.checked_add(count))
                     .ok_or_else(|| invalid("binary STL facet count exceeds u32"))?;
             }
-            let mesh_name = placement
-                .mesh
-                .name
-                .as_deref()
-                .filter(|name| !name.is_empty());
-            let name = placement.name.filter(|name| !name.is_empty()).or(mesh_name);
+            let mesh_name = mesh.name.as_deref().filter(|name| !name.is_empty());
+            let name = placement
+                .node
+                .and_then(|node| {
+                    emitted_nodes[node.index()] = true;
+                    scene[node].name.as_deref()
+                })
+                .filter(|name| !name.is_empty())
+                .or(mesh_name);
             losses.names |= mesh_name.zip(name).is_some_and(|(mesh, name)| mesh != name);
             solids.push(Solid {
-                mesh: placement.mesh,
+                mesh,
                 name: solid_name(name.unwrap_or_default(), encoding, &mut losses.names),
                 transform: FacetTransform::new(placement.transform, reverse_winding)?,
             });
         }
+        losses.hierarchy =
+            emitted_nodes.contains(&false) || scene.nodes.iter().any(|node| node.parent.is_some());
+        losses.names |= scene
+            .meshes
+            .iter()
+            .zip(emitted_meshes)
+            .any(|(mesh, emitted)| !emitted && mesh.name.is_some());
 
         // Validate facets before writing while keeping memory proportional to placements.
         for solid in &solids {
@@ -102,6 +116,7 @@ struct Losses {
     attributes: bool,
     normals: bool,
     precision: bool,
+    hierarchy: bool,
     names: bool,
 }
 
@@ -151,9 +166,11 @@ impl Losses {
             || !scene.textures.is_empty()
             || !scene.samplers.is_empty()
             || !scene.images.is_empty();
-        let space = scene.space.up_axis.is_some()
+        let space = scene.space.handedness.is_some()
+            || scene.space.up_axis.is_some()
             || scene.space.front_axis.is_some()
             || scene.space.unit_scale_to_meters.is_some()
+            || scene.space.front_face_winding.is_some()
             || scene.space.uv_origin.is_some();
         let name_message = match encoding {
             StlEncoding::Binary => "binary STL omits scene, node, and mesh names",
@@ -189,7 +206,12 @@ impl Losses {
             (
                 space,
                 "stl.space",
-                "STL omits declared axes, units, and UV origin",
+                "STL cannot store coordinate conventions, units, or UV origin declarations",
+            ),
+            (
+                self.hierarchy,
+                "stl.hierarchy",
+                "STL flattens node hierarchies and omits nodes without exported facets",
             ),
             (self.names, "stl.names", name_message),
         ] {

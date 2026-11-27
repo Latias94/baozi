@@ -10,54 +10,45 @@ pub use obj::ObjExporter;
 pub use ply::PlyExporter;
 pub use stl::StlExporter;
 
-use baozi_core::{LogicalMesh, Mat4, MetadataValue, Scene, TopologyKind};
+use baozi_core::{LogicalMesh, Mat4, MetadataValue, NodeId, Scene, TopologyKind};
 
 use crate::{ExportContext, ExportError};
 
-struct Placement<'a> {
-    pub mesh: &'a LogicalMesh,
-    pub name: Option<&'a str>,
+struct Placement {
+    pub mesh: usize,
+    pub node: Option<NodeId>,
     pub transform: Mat4,
 }
 
-fn placements(scene: &Scene) -> Vec<Placement<'_>> {
+fn placements(scene: &Scene) -> Vec<Placement> {
     let worlds = scene.compute_world_transforms();
     let mut placed = vec![false; scene.meshes.len()];
     let mut result = Vec::new();
     for instance in &scene.mesh_instances {
-        let mesh = &scene[instance.mesh];
-        placed[instance.mesh.index()] = true;
-        let name = scene[instance.node]
-            .name
-            .as_deref()
-            .or(mesh.name.as_deref());
+        let mesh = instance.mesh.index();
+        placed[mesh] = true;
+        let node = Some(instance.node);
         let world = worlds[instance.node.index()];
         match &instance.instance_transforms {
             None => result.push(Placement {
                 mesh,
-                name,
+                node,
                 transform: world,
             }),
             Some(transforms) => result.extend(transforms.iter().map(|transform| Placement {
                 mesh,
-                name,
+                node,
                 transform: world.mul_mat4(transform.to_matrix()),
             })),
         }
     }
-    result.extend(
-        scene
-            .meshes
-            .iter()
-            .zip(placed)
-            .filter_map(|(mesh, placed)| {
-                (!placed).then_some(Placement {
-                    mesh,
-                    name: mesh.name.as_deref(),
-                    transform: Mat4::IDENTITY,
-                })
-            }),
-    );
+    result.extend(placed.into_iter().enumerate().filter_map(|(mesh, placed)| {
+        (!placed).then_some(Placement {
+            mesh,
+            node: None,
+            transform: Mat4::IDENTITY,
+        })
+    }));
     result
 }
 
@@ -71,7 +62,11 @@ fn triangle_corners(topology: TopologyKind, face: usize) -> [usize; 3] {
     }
 }
 
-fn warn_flattened_scene(scene: &Scene, ctx: &mut ExportContext<'_>) -> Result<(), ExportError> {
+fn warn_flattened_scene(
+    scene: &Scene,
+    ctx: &mut ExportContext<'_>,
+    mesh_metadata_is_represented: impl Fn(&LogicalMesh, &str, &MetadataValue) -> bool,
+) -> Result<(), ExportError> {
     if !scene.animations.is_empty()
         || !scene.skins.is_empty()
         || scene.meshes.iter().any(|mesh| {
@@ -102,13 +97,7 @@ fn warn_flattened_scene(scene: &Scene, ctx: &mut ExportContext<'_>) -> Result<()
         || scene.meshes.iter().any(|mesh| {
             mesh.metadata
                 .iter()
-                .any(|(key, value)| match (key.as_str(), value) {
-                    ("obj:ordinal", MetadataValue::Uint(_)) => false,
-                    ("obj:object", MetadataValue::String(value)) => {
-                        mesh.name.as_ref() != Some(value)
-                    }
-                    _ => true,
-                })
+                .any(|(key, value)| !mesh_metadata_is_represented(mesh, key, value))
                 || mesh
                     .primitives
                     .iter()

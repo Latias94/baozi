@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use super::{
     Builder, bounds,
     graph::{Graph, rotation_array},
-    object,
 };
 use crate::ExportError;
 
@@ -20,6 +19,8 @@ pub(super) fn write(
 ) -> Result<(), ExportError> {
     let mut animations = Vec::with_capacity(scene.animations.len());
     for clip in &scene.animations {
+        let mut animation =
+            builder.entity_object(clip.name.as_deref(), &clip.metadata, "animation")?;
         let mut channels = Vec::with_capacity(clip.channels.len());
         let mut samplers = Vec::with_capacity(clip.channels.len());
         let mut last_time = 0.0f64;
@@ -71,7 +72,6 @@ pub(super) fn write(
                 "glTF derives the clip duration from its last animation key",
             )?;
         }
-        let mut animation = object(clip.name.as_deref(), &clip.metadata);
         animation.insert("channels".into(), Value::Array(channels));
         animation.insert("samplers".into(), Value::Array(samplers));
         animations.push(Value::Object(animation));

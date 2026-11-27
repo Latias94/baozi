@@ -10,8 +10,8 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::Write;
 
-use baozi_core::{MetadataMap, MetadataValue, Scene, SceneSpace};
-use baozi_postprocess::{Pipeline, PostProcessFlags};
+use baozi_core::{FrontFaceWinding, MetadataMap, MetadataValue, Scene, SceneSpace, TopologyKind};
+use baozi_postprocess::{ConvertSpace, PassContext, PostProcessPass as _, Triangulate};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 
@@ -56,13 +56,13 @@ impl FormatExporter for GltfExporter {
             .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("glb"));
         let storage = ctx.option::<GltfBuffer>().copied().unwrap_or_default();
         let mut builder = Builder::new(ctx);
-        builder.document_metadata(&scene.metadata);
+        builder.document_metadata(&scene.metadata)?;
         appearance::write(&mut builder, scene)?;
         let meshes = geometry::write(&mut builder, scene)?;
         let mut graph = graph::Graph::write(&mut builder, scene, &meshes)?;
         animation::write(&mut builder, scene, &graph)?;
         vrm::write(&mut builder, scene, &mut graph)?;
-        graph.finish(&mut builder, scene);
+        graph.finish(&mut builder, scene)?;
         builder.finish(glb, storage, writer)
     }
 }
@@ -71,25 +71,87 @@ fn adapt_scene<'a>(
     scene: &'a Scene,
     ctx: &mut ExportContext<'_>,
 ) -> Result<Cow<'a, Scene>, ExportError> {
-    let polygons = scene
-        .meshes
-        .iter()
-        .flat_map(|mesh| &mesh.primitives)
-        .any(|primitive| primitive.topology == baozi_core::TopologyKind::Polygons);
-    if !polygons && scene.space == SceneSpace::GLTF {
+    let topologies = || {
+        scene
+            .meshes
+            .iter()
+            .flat_map(|mesh| mesh.primitives.iter().map(|primitive| primitive.topology))
+    };
+    let polygons = topologies().any(|topology| topology == TopologyKind::Polygons);
+    let convert_space = scene.space != SceneSpace::GLTF;
+    if !polygons && !convert_space {
         return Ok(Cow::Borrowed(scene));
     }
-    // VRM payloads keep their original glTF coordinate values through scene space conversion.
-    let mut options = PostProcessFlags::empty();
     if polygons {
-        options.insert(PostProcessFlags::TRIANGULATE);
+        ctx.warn_loss(
+            "gltf.polygon_triangulation",
+            "glTF requires polygon faces to be triangulated",
+        )?;
     }
-    let pipeline = Pipeline::from_flags(options).with_target_space(SceneSpace::GLTF);
-    let mut converted = scene.clone();
-    for diagnostic in pipeline
-        .run(&mut converted)
-        .map_err(|err| invalid(err.to_string()))?
+    if scene.space == SceneSpace::UNKNOWN {
+        ctx.warn_loss(
+            "gltf.unknown_space",
+            "assumed glTF conventions for a scene with unknown space",
+        )?;
+    }
+    if scene
+        .space
+        .unit_scale_to_meters
+        .is_some_and(|units| units != 1.0)
     {
+        ctx.warn_loss(
+            "gltf.unit_scale",
+            "rescaled scene lengths to meters for glTF",
+        )?;
+        if scene
+            .materials
+            .iter()
+            .any(|material| material.toon.is_some_and(|toon| toon.outline_width != 0.0))
+        {
+            ctx.warn_loss(
+                "gltf.toon_outline_scale",
+                "kept authored toon outline widths during unit conversion",
+            )?;
+        }
+        if scene.lights.iter().any(|light| light.intensity != 0.0) {
+            ctx.warn_loss(
+                "gltf.light_intensity_scale",
+                "kept authored light intensities during unit conversion",
+            )?;
+        }
+    }
+    if convert_space && scene.metadata.contains_key("vrm") {
+        ctx.warn_loss(
+            "gltf.vrm_space",
+            "kept VRM metadata in its authored space during glTF space conversion",
+        )?;
+    }
+    if scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise)
+        && topologies().any(|topology| {
+            matches!(
+                topology,
+                TopologyKind::TriangleStrip | TopologyKind::TriangleFan
+            )
+        })
+    {
+        ctx.warn_loss(
+            "gltf.winding_topology",
+            "converted clockwise triangle strips or fans into triangle lists to reverse winding",
+        )?;
+    }
+    let mut converted = scene.clone();
+    let mut passes = PassContext::default();
+    if polygons {
+        Triangulate::polygons(&mut converted, &mut passes)
+            .map_err(|err| invalid(err.to_string()))?;
+    }
+    if convert_space {
+        ConvertSpace::gltf()
+            .run(&mut converted, &mut passes)
+            .map_err(|err| invalid(err.to_string()))?;
+    }
+    converted.validate().map_err(ExportErrorKind::Validation)?;
+    for diagnostic in passes.into_diagnostics() {
         ctx.warn_loss("gltf.adaptation", diagnostic.message)?;
     }
     Ok(Cow::Owned(converted))
@@ -120,7 +182,15 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
         }
     }
 
-    fn document_metadata(&mut self, metadata: &MetadataMap) {
+    fn document_metadata(&mut self, metadata: &MetadataMap) -> Result<(), ExportError> {
+        for key in metadata.keys() {
+            let (location, key) = key
+                .strip_prefix("asset.")
+                .map_or(("document", key.as_str()), |key| ("asset", key));
+            if extension_metadata_key(key) {
+                self.warn_extension_metadata(location, key)?;
+            }
+        }
         let mut asset = Map::from_iter([("version".into(), json!("2.0"))]);
         for (field, key) in [
             ("generator", "asset.generator"),
@@ -142,10 +212,34 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
                 | ("gltf.scene", MetadataValue::Map(_))
                 | ("asset.generator" | "asset.copyright", MetadataValue::String(_)) => false,
                 ("vrm", MetadataValue::Map(entries)) if entries.contains_key("projection") => false,
-                _ => true,
+                _ => !extension_metadata_key(key.strip_prefix("asset.").unwrap_or(key)),
             });
         insert_extras(&mut self.root, metadata.get("extras"), rest);
         self.root.insert("asset".into(), Value::Object(asset));
+        Ok(())
+    }
+
+    fn warn_extension_metadata(&mut self, location: &str, key: &str) -> Result<(), ExportError> {
+        self.ctx.warn_loss(
+            "gltf.extension_metadata",
+            format!("{location} has unsupported extension metadata {key:?}"),
+        )
+    }
+
+    fn entity_object(
+        &mut self,
+        name: Option<&str>,
+        metadata: &MetadataMap,
+        location: &str,
+    ) -> Result<Map<String, Value>, ExportError> {
+        for key in metadata.keys() {
+            if extension_metadata_key(key) {
+                self.warn_extension_metadata(location, key)?;
+            }
+        }
+        Ok(object_with_metadata(name, metadata, |key| {
+            !extension_metadata_key(key)
+        }))
     }
 
     fn extend(&mut self, name: &'static str) {
@@ -352,6 +446,25 @@ fn extension(owner: &mut Map<String, Value>, name: &str, payload: Value) {
 }
 
 fn object(name: Option<&str>, metadata: &MetadataMap) -> Map<String, Value> {
+    object_with_metadata(name, metadata, |_| true)
+}
+
+fn extension_metadata_key(key: &str) -> bool {
+    key == "extensions"
+        || key.split_once('_').is_some_and(|(prefix, suffix)| {
+            !prefix.is_empty()
+                && !suffix.is_empty()
+                && prefix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+        })
+}
+
+fn object_with_metadata(
+    name: Option<&str>,
+    metadata: &MetadataMap,
+    include: impl Fn(&str) -> bool,
+) -> Map<String, Value> {
     let mut value = Map::new();
     if let Some(name) = name {
         value.insert("name".into(), Value::from(name));
@@ -359,7 +472,9 @@ fn object(name: Option<&str>, metadata: &MetadataMap) -> Map<String, Value> {
     insert_extras(
         &mut value,
         metadata.get("extras"),
-        metadata.iter().filter(|(key, _)| *key != "extras"),
+        metadata
+            .iter()
+            .filter(|(key, _)| *key != "extras" && include(key)),
     );
     value
 }

@@ -37,7 +37,7 @@ impl FormatExporter for PlyExporter {
         ctx: &mut ExportContext<'_>,
         writer: &mut dyn Write,
     ) -> Result<(), ExportError> {
-        super::warn_flattened_scene(scene, ctx)?;
+        super::warn_flattened_scene(scene, ctx, |_, _, _| false)?;
         if !scene.materials.is_empty()
             || !scene.textures.is_empty()
             || !scene.samplers.is_empty()
@@ -56,6 +56,14 @@ impl FormatExporter for PlyExporter {
                 "ply.space",
                 "PLY export cannot declare the source coordinate and UV conventions",
             )?;
+        }
+        if scene
+            .meshes
+            .iter()
+            .flat_map(|mesh| &mesh.primitives)
+            .any(|primitive| primitive.bounds.is_some())
+        {
+            ctx.warn_loss("ply.bounds", "PLY omits authored primitive bounds")?;
         }
 
         let encoding = ctx.option::<PlyEncoding>().copied().unwrap_or_default();
@@ -111,7 +119,7 @@ impl<'a> Geometry<'a> {
         let mut has_points = false;
         for placement in super::placements(scene) {
             let transform = Transform::new(placement.transform)?;
-            for primitive in &placement.mesh.primitives {
+            for primitive in &scene.meshes[placement.mesh].primitives {
                 let points = match primitive.topology {
                     TopologyKind::Points => true,
                     TopologyKind::Triangles
@@ -123,6 +131,13 @@ impl<'a> Geometry<'a> {
                         continue;
                     }
                 };
+                if !points && primitive.indices.as_ref().is_some_and(Vec::is_empty) {
+                    ctx.warn_loss(
+                        "ply.empty_surface",
+                        "PLY omits surfaces with explicitly empty index lists",
+                    )?;
+                    continue;
+                }
                 let vertex_count = if points {
                     primitive.corner_count()
                 } else {

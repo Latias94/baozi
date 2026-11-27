@@ -13,21 +13,38 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Triangulate;
 
+impl Triangulate {
+    /// Triangulates polygon faces while preserving native strip and fan topologies.
+    pub fn polygons(scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+        triangulate_scene(scene, ctx, true)
+    }
+}
+
 impl PostProcessPass for Triangulate {
     fn name(&self) -> &'static str {
         "triangulate"
     }
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+        triangulate_scene(scene, ctx, false)
+    }
+}
+
+fn triangulate_scene(
+    scene: &mut Scene,
+    ctx: &mut PassContext<'_>,
+    polygons_only: bool,
+) -> Result<(), PostProcessError> {
+    ctx.check_cancelled()?;
+    for mesh in &mut scene.meshes {
         ctx.check_cancelled()?;
-        for mesh in &mut scene.meshes {
-            ctx.check_cancelled()?;
-            for p in &mut mesh.primitives {
-                triangulate_primitive(p, ctx)?;
+        for primitive in &mut mesh.primitives {
+            if !polygons_only || primitive.topology == TopologyKind::Polygons {
+                triangulate_primitive(primitive, ctx)?;
             }
         }
-        Ok(())
     }
+    Ok(())
 }
 
 pub(crate) fn triangulate_primitive(

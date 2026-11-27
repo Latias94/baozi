@@ -10,7 +10,7 @@ use baozi_core::{
 };
 use serde_json::{Map, Value, json};
 
-use super::{Builder, object};
+use super::{Builder, extension_metadata_key, object_with_metadata};
 use crate::{ExportContext, ExportError};
 
 type JsonObject = Map<String, Value>;
@@ -121,6 +121,14 @@ fn write_image(
 }
 
 fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    // Some exporters include up to three zero alignment bytes after the image payload.
+    let padding = bytes
+        .iter()
+        .rev()
+        .take(3)
+        .take_while(|&&byte| byte == 0)
+        .count();
+    let bytes = &bytes[..bytes.len() - padding];
     if png_header(bytes).is_some() {
         Some("image/png")
     } else if jpeg_header(bytes).is_some() {
@@ -150,19 +158,7 @@ fn png_header(bytes: &[u8]) -> Option<()> {
 }
 
 fn jpeg_header(bytes: &[u8]) -> Option<()> {
-    // Some exporters include up to three alignment bytes after the JPEG end marker.
-    let padding = bytes
-        .iter()
-        .rev()
-        .take(3)
-        .take_while(|&&byte| byte == 0)
-        .count();
-    let bytes = &bytes[..bytes.len() - padding];
     let mut segments = bytes.strip_prefix(b"\xff\xd8")?.strip_suffix(b"\xff\xd9")?;
-    // Core glTF JPEG is JFIF with an APP0 marker immediately after SOI.
-    if segments.get(..2)? != b"\xff\xe0" || segments.get(4..9)? != b"JFIF\0" {
-        return None;
-    }
     let mut frame_components = None;
     while let Some(marker) = segments.strip_prefix(b"\xff") {
         let marker = &marker[marker.iter().position(|&byte| byte != 0xff)?..];
@@ -194,7 +190,9 @@ fn jpeg_header(bytes: &[u8]) -> Option<()> {
                     && matches!(segments, [0x00..=0xfe, ..] | [0xff, 0x00, ..]))
                 .then_some(());
             }
-            _ => {}
+            // Tables, restart interval, application data, and comments may precede the scan.
+            0xc4 | 0xcc | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => {}
+            _ => return None,
         }
     }
     None
@@ -272,36 +270,15 @@ fn appearance_object(
     location: &str,
     child: impl Fn(&str) -> bool,
 ) -> Result<JsonObject, ExportError> {
-    fn extension_key(key: &str) -> bool {
-        key == "extensions"
-            || key.split_once('_').is_some_and(|(prefix, suffix)| {
-                !prefix.is_empty()
-                    && !suffix.is_empty()
-                    && prefix
-                        .bytes()
-                        .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-            })
-    }
-
-    if metadata
-        .keys()
-        .all(|key| !child(key) && !extension_key(key))
-    {
-        return Ok(object(name, metadata));
-    }
-    let mut extras = MetadataMap::new();
-    for (key, value) in metadata {
-        if child(key) {
-            continue;
-        }
-        if extension_key(key) {
+    for key in metadata.keys() {
+        if !child(key) && extension_metadata_key(key) {
             ctx.warn_loss(
                 "gltf.appearance_extension",
                 format!("{location} has unsupported extension metadata {key:?}"),
             )?;
-        } else {
-            extras.insert(key.clone(), value.clone());
         }
     }
-    Ok(object(name, &extras))
+    Ok(object_with_metadata(name, metadata, |key| {
+        !child(key) && !extension_metadata_key(key)
+    }))
 }

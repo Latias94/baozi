@@ -9,8 +9,8 @@ use std::{
 
 use baozi_core::{
     AttributeDomain, ColorChannel, ColorInterpretation, CustomAttributeData, FrontFaceWinding,
-    Mat4, Primitive, Scene, TexcoordChannel, TexcoordValues, TopologyKind, TypedAttribute,
-    UvOrigin,
+    Mat4, MetadataValue, Primitive, Scene, TexcoordChannel, TexcoordValues, TopologyKind,
+    TypedAttribute, UvOrigin,
 };
 
 use crate::{ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, FormatExporter};
@@ -34,7 +34,11 @@ impl FormatExporter for ObjExporter {
         ctx: &mut ExportContext<'_>,
         writer: &mut dyn Write,
     ) -> Result<(), ExportError> {
-        super::warn_flattened_scene(scene, ctx)?;
+        super::warn_flattened_scene(scene, ctx, |mesh, key, value| match (key, value) {
+            ("obj:ordinal", MetadataValue::Uint(_)) => true,
+            ("obj:object", MetadataValue::String(value)) => mesh.name.as_ref() == Some(value),
+            _ => false,
+        })?;
         let space = scene.space;
         if space.handedness.is_some()
             || space.up_axis.is_some()
@@ -53,12 +57,14 @@ impl FormatExporter for ObjExporter {
         let flip_v = space.uv_origin == Some(UvOrigin::TopLeft);
         let clockwise = space.front_face_winding == Some(FrontFaceWinding::Clockwise);
         let mut objects = Vec::new();
+        let mut emitted_nodes = vec![false; scene.nodes.len()];
         let mut totals = Indices::default();
         let mut has_smoothing_state = false;
         for placement in super::placements(scene) {
+            let mesh = &scene.meshes[placement.mesh];
             let frame = Frame::new(placement.transform, clockwise)?;
             let mut geometry = Vec::new();
-            for primitive in &placement.mesh.primitives {
+            for primitive in &mesh.primitives {
                 if primitive.face_count() == 0 {
                     ctx.warn_loss(
                         "obj.empty_geometry",
@@ -85,12 +91,15 @@ impl FormatExporter for ObjExporter {
                 ctx.warn_loss("obj.empty_geometry", "OBJ omits objects with no elements")?;
                 continue;
             }
-            let mesh_name = placement
-                .mesh
-                .name
-                .as_deref()
-                .filter(|name| !name.is_empty());
-            let name = placement.name.filter(|name| !name.is_empty()).or(mesh_name);
+            let mesh_name = mesh.name.as_deref().filter(|name| !name.is_empty());
+            let name = placement
+                .node
+                .and_then(|node| {
+                    emitted_nodes[node.index()] = true;
+                    scene[node].name.as_deref()
+                })
+                .filter(|name| !name.is_empty())
+                .or(mesh_name);
             if mesh_name
                 .zip(name)
                 .is_some_and(|(mesh, object)| mesh != object)
@@ -102,6 +111,21 @@ impl FormatExporter for ObjExporter {
             }
             let name = statement_name(name.unwrap_or_default(), "object", ctx)?;
             objects.push((name, frame, geometry));
+        }
+        if scene
+            .nodes
+            .iter()
+            .zip(emitted_nodes)
+            .any(|(node, emitted)| {
+                node.name
+                    .as_deref()
+                    .is_some_and(|name| !emitted || name.is_empty())
+            })
+        {
+            ctx.warn_loss(
+                "obj.node_name",
+                "OBJ omits names of nodes without exported geometry and cannot declare an empty node name",
+            )?;
         }
         if objects.is_empty() {
             return Err(

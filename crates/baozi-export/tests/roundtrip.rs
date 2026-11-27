@@ -5,12 +5,13 @@ use std::sync::Arc;
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
     AnimationTarget, AnimationValues, AttributeDomain, AuthoredTransform, Camera, CustomAttribute,
-    CustomAttributeData, Image, ImageData, ImageId, InfluenceRows, Light, LightId, LightKind,
-    LogicalMesh, Mat4, Material, MaterialId, MaterialVariant, MaterialVariantId, MeshId,
-    MeshInstance, MeshInstanceId, MetadataMap, MetadataValue, MorphDelta, MorphTargetDeltas,
-    MorphTargetInfo, Node, NodeId, Primitive, Quat, Scene, SceneSpace, Skin, SkinId,
-    TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureChannelSwizzle, TextureId,
-    TextureRole, TypedAttribute, Vec3,
+    CustomAttributeData, FrontFaceWinding, Image, ImageData, ImageId, InfluenceRows, Light,
+    LightId, LightKind, LogicalMesh, Mat4, Material, MaterialId, MaterialVariant,
+    MaterialVariantId, MeshId, MeshInstance, MeshInstanceId, MetadataMap, MetadataValue,
+    MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node, NodeId, Primitive, Quat, Scene,
+    SceneSpace, ShadingModel, Skin, SkinId, TexcoordChannel, TexcoordValues, Texture,
+    TextureBinding, TextureChannelSwizzle, TextureId, TextureRole, ToonFactors, TopologyKind,
+    TypedAttribute, Vec3,
 };
 use baozi_export::formats::gltf::GltfBuffer;
 use baozi_export::{
@@ -275,6 +276,246 @@ fn native_export_keeps_previous_primary_when_a_companion_conflicts() {
     );
     assert_eq!(unchanged_primary, previous);
     assert_eq!(unchanged_buffer, previous_buffer);
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[test]
+fn native_export_rejects_trailing_separator_without_creating_outputs() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("foo.gltf/");
+    let error = exporter()
+        .export_to_file(path, &triangle_scene(primitive()))
+        .unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::InvalidData(_)));
+    assert_eq!(folder.path().read_dir().unwrap().count(), 0);
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[test]
+fn native_export_rolls_back_new_sidecars_on_conflict_or_primary_commit_failure() {
+    use std::{fs, path::PathBuf};
+
+    struct Bundle {
+        block_primary: Option<PathBuf>,
+    }
+
+    impl FormatExporter for Bundle {
+        fn info(&self) -> ExportFormatInfo {
+            ExportFormatInfo {
+                id: "test",
+                name: "Test",
+                extensions: &["bundle"],
+            }
+        }
+
+        fn export(
+            &self,
+            _scene: &Scene,
+            context: &mut ExportContext<'_>,
+            writer: &mut dyn Write,
+        ) -> Result<(), ExportError> {
+            context.write_sidecar("reused.bin", b"reused")?;
+            context.write_sidecar("new.bin", b"new")?;
+            context.write_sidecar("last.bin", b"last")?;
+            writer.write_all(b"new primary")?;
+            if let Some(path) = &self.block_primary {
+                fs::create_dir(path)?;
+            }
+            Ok(())
+        }
+    }
+
+    let scene = triangle_scene(primitive());
+    for fail_primary in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let output = folder.path().join("test.bundle");
+        let last = folder.path().join("last.bin");
+        let reused = folder.path().join("reused.bin");
+        fs::write(&reused, b"reused").unwrap();
+        if !fail_primary {
+            fs::write(&output, b"old primary").unwrap();
+            fs::write(&last, b"conflict").unwrap();
+        }
+        let mut registry = ExportRegistry::new();
+        registry
+            .register(Bundle {
+                block_primary: fail_primary.then(|| output.clone()),
+            })
+            .unwrap();
+        let error = Exporter::new(registry)
+            .export_to_file(&output, &scene)
+            .unwrap_err();
+        let failed_name = if fail_primary {
+            "test.bundle"
+        } else {
+            "last.bin"
+        };
+        assert!(matches!(error.kind(), ExportErrorKind::Asset { name, .. } if name == failed_name));
+        assert!(!folder.path().join("new.bin").exists());
+        assert_eq!(fs::read(reused).unwrap(), b"reused");
+        if fail_primary {
+            assert!(output.is_dir());
+            assert!(!last.exists());
+            assert_eq!(folder.path().read_dir().unwrap().count(), 2);
+        } else {
+            assert_eq!(fs::read(output).unwrap(), b"old primary");
+            assert_eq!(fs::read(last).unwrap(), b"conflict");
+            assert_eq!(folder.path().read_dir().unwrap().count(), 3);
+        }
+    }
+}
+
+#[test]
+fn gltf_triangulates_only_polygons_and_reports_winding_lowering() {
+    let positions = vec![
+        [0.0_f32, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let mut polygon = Primitive::new(TopologyKind::Polygons, positions.clone().into());
+    polygon.polygon_face_sizes = Some(vec![4]);
+    let mut scene = triangle_scene(polygon);
+    scene.meshes[0].primitives.extend([
+        Primitive::new(TopologyKind::TriangleStrip, positions.clone().into()),
+        Primitive::new(TopologyKind::TriangleFan, positions.into()),
+    ]);
+    let assert_export = |scene: &Scene, code, modes: [u8; 3]| {
+        let error = exporter().export_to_bytes("mixed.glb", scene).unwrap_err();
+        assert!(
+            matches!(error.kind(), ExportErrorKind::UnsupportedFeature { code: actual, .. } if *actual == code)
+        );
+        let (glb, report) = Exporter::default()
+            .export_to_bytes("mixed.glb", scene)
+            .unwrap();
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == code)
+        );
+        let doc = assert_glb(&glb);
+        let primitives = doc["meshes"][0]["primitives"].as_array().unwrap();
+        assert_eq!(primitives.len(), modes.len());
+        for (primitive, mode) in primitives.iter().zip(modes) {
+            assert_eq!(primitive["mode"].as_u64().unwrap_or(4), u64::from(mode));
+        }
+        assert!(importer().read_bytes("mixed.glb", &glb).is_ok());
+    };
+    assert_export(&scene, "gltf.polygon_triangulation", [4, 5, 6]);
+
+    scene.meshes[0].primitives[0] = primitive();
+    scene.space.front_face_winding = Some(FrontFaceWinding::Clockwise);
+    assert_export(&scene, "gltf.winding_topology", [4, 4, 4]);
+}
+
+#[test]
+fn gltf_reports_space_assumptions_and_unit_conversion() {
+    let mut scene = triangle_scene(primitive());
+    scene.space = SceneSpace::UNKNOWN;
+    let error = exporter().export_to_bytes("space.glb", &scene).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "gltf.unknown_space",
+            ..
+        }
+    ));
+    let (glb, report) = Exporter::default()
+        .export_to_bytes("space.glb", &scene)
+        .unwrap();
+    assert_eq!(report.diagnostics[0].code, "gltf.unknown_space");
+    let copy = importer().read_bytes("space.glb", &glb).unwrap().scene;
+    assert_eq!(
+        copy.meshes[0].primitives[0].positions,
+        primitive().positions
+    );
+
+    scene.space = SceneSpace {
+        unit_scale_to_meters: Some(0.01),
+        ..SceneSpace::GLTF
+    };
+    scene.materials.push(Material {
+        shading_model: ShadingModel::Toon,
+        toon: Some(ToonFactors {
+            outline_width: 0.2,
+            ..ToonFactors::default()
+        }),
+        ..Material::default()
+    });
+    scene.meshes[0].primitives[0].material = Some(MaterialId(0));
+    scene.lights.push(Light {
+        intensity: 2.0,
+        ..Light::default()
+    });
+    scene.nodes[0].lights = vec![LightId(0)];
+    let error = exporter().export_to_bytes("space.glb", &scene).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "gltf.unit_scale",
+            ..
+        }
+    ));
+    let (glb, report) = Exporter::default()
+        .export_to_bytes("space.glb", &scene)
+        .unwrap();
+    for code in [
+        "gltf.unit_scale",
+        "gltf.toon_outline_scale",
+        "gltf.light_intensity_scale",
+    ] {
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == code)
+        );
+    }
+    let copy = importer().read_bytes("space.glb", &glb).unwrap().scene;
+    assert_eq!(
+        copy.meshes[0].primitives[0].positions.get_f32(1),
+        [0.02, 0.0, 0.0]
+    );
+    assert_eq!(copy.materials[0].toon.unwrap().outline_width, 0.2);
+    assert_eq!(copy.lights[0].intensity, 2.0);
+}
+
+#[test]
+fn gltf_reports_document_and_asset_extensions_and_preserves_extras() {
+    let mut scene = triangle_scene(primitive());
+    for key in ["VENDOR_document", "asset.VENDOR_asset"] {
+        scene
+            .metadata
+            .insert(key.into(), MetadataValue::String("{}".into()));
+    }
+    for key in ["extras", "asset.extras"] {
+        scene.metadata.insert(
+            key.into(),
+            MetadataValue::Map(MetadataMap::from([(
+                "VENDOR_authored".into(),
+                MetadataValue::Bool(true),
+            )])),
+        );
+    }
+    let error = exporter()
+        .export_to_bytes("metadata.glb", &scene)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "gltf.extension_metadata",
+            ..
+        }
+    ));
+    let (glb, report) = Exporter::default()
+        .export_to_bytes("metadata.glb", &scene)
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 2);
+    let doc = assert_glb(&glb);
+    let payload = json!({"VENDOR_authored": true});
+    assert_eq!(doc["extras"], payload);
+    assert_eq!(doc["asset"]["extras"], payload);
 }
 
 #[test]
@@ -894,7 +1135,25 @@ fn vrm_projection_rebases_original_node_material_and_image_indices() {
         .run(&mut scene)
         .unwrap();
     assert_eq!(scene.images.len(), 1);
-    let (glb, _) = exporter().export_to_bytes("pruned.glb", &scene).unwrap();
+    let error = exporter()
+        .export_to_bytes("pruned.glb", &scene)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "gltf.vrm_space",
+            ..
+        }
+    ));
+    let (glb, report) = Exporter::default()
+        .export_to_bytes("pruned.glb", &scene)
+        .unwrap();
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "gltf.vrm_space")
+    );
     let copy = importer().read_bytes("pruned.glb", &glb).unwrap().scene;
     let thumbnail = copy.images.first().unwrap();
     assert_eq!(thumbnail.name.as_deref(), Some("Thumbnail"));
