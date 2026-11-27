@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
 
 use baozi_import::{ImportContext, ImportError};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de};
 
+use super::value::{
+    finite_array, finite_f32, nonnegative_f32, optional_finite_array, optional_finite_f32, unit_f32,
+};
 use crate::{integer, schema::item};
 
 /// An index into the source glTF `nodes` array, not a scene `NodeId`.
@@ -91,6 +94,7 @@ pub enum VrmMeshAnnotationKind {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VrmLookAt {
+    #[serde(default, deserialize_with = "optional_finite_array")]
     pub offset_from_head_bone: Option<[f32; 3]>,
     #[serde(rename = "type")]
     pub kind: Option<VrmLookAtKind>,
@@ -111,7 +115,9 @@ pub enum VrmLookAtKind {
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VrmLookAtRange {
+    #[serde(default, deserialize_with = "optional_finite_f32")]
     pub input_max_value: Option<f32>,
+    #[serde(default, deserialize_with = "optional_finite_f32")]
     pub output_scale: Option<f32>,
 }
 
@@ -158,6 +164,7 @@ pub struct VrmMorphTargetBind {
     /// Morph target index within the mesh attached to `node`.
     #[serde(deserialize_with = "integer::deserialize")]
     pub index: u32,
+    #[serde(deserialize_with = "finite_f32")]
     pub weight: f32,
 }
 
@@ -167,6 +174,7 @@ pub struct VrmMaterialColorBind {
     pub material: VrmSourceMaterialIndex,
     #[serde(rename = "type")]
     pub kind: VrmMaterialColorKind,
+    #[serde(deserialize_with = "finite_array")]
     pub target_value: [f32; 4],
 }
 
@@ -184,9 +192,9 @@ pub enum VrmMaterialColorKind {
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct VrmTextureTransformBind {
     pub material: VrmSourceMaterialIndex,
-    #[serde(default = "unit_uv_scale")]
+    #[serde(default = "unit_uv_scale", deserialize_with = "finite_array")]
     pub scale: [f32; 2],
-    #[serde(default)]
+    #[serde(default, deserialize_with = "finite_array")]
     pub offset: [f32; 2],
 }
 
@@ -199,7 +207,7 @@ fn unit_uv_scale() -> [f32; 2] {
 #[serde(rename_all = "camelCase")]
 pub struct VrmSpringBone {
     pub spec_version: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nonempty_vec")]
     pub colliders: Vec<VrmCollider>,
     #[serde(default)]
     pub collider_groups: Vec<VrmColliderGroup>,
@@ -265,15 +273,20 @@ pub struct VrmColliderShape {
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
 #[serde(default)]
 pub struct VrmSphere {
+    #[serde(deserialize_with = "finite_array")]
     pub offset: [f32; 3],
+    #[serde(deserialize_with = "nonnegative_f32")]
     pub radius: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
 #[serde(default)]
 pub struct VrmCapsule {
+    #[serde(deserialize_with = "finite_array")]
     pub offset: [f32; 3],
+    #[serde(deserialize_with = "nonnegative_f32")]
     pub radius: f32,
+    #[serde(deserialize_with = "finite_array")]
     pub tail: [f32; 3],
 }
 
@@ -281,7 +294,7 @@ pub struct VrmCapsule {
 pub struct VrmColliderGroup {
     pub name: Option<String>,
     /// Indices into [`VrmSpringBone::colliders`].
-    #[serde(deserialize_with = "integer::vec")]
+    #[serde(deserialize_with = "nonempty_indices")]
     pub colliders: Vec<u32>,
 }
 
@@ -289,6 +302,7 @@ pub struct VrmColliderGroup {
 #[serde(rename_all = "camelCase")]
 pub struct VrmSpring {
     pub name: Option<String>,
+    #[serde(deserialize_with = "nonempty_vec")]
     pub joints: Vec<VrmSpringJoint>,
     /// Indices into [`VrmSpringBone::collider_groups`].
     #[serde(default, deserialize_with = "integer::vec")]
@@ -300,15 +314,15 @@ pub struct VrmSpring {
 #[serde(rename_all = "camelCase")]
 pub struct VrmSpringJoint {
     pub node: VrmSourceNodeIndex,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nonnegative_f32")]
     pub hit_radius: f32,
-    #[serde(default = "unit_stiffness")]
+    #[serde(default = "unit_stiffness", deserialize_with = "nonnegative_f32")]
     pub stiffness: f32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nonnegative_f32")]
     pub gravity_power: f32,
-    #[serde(default = "down_gravity")]
+    #[serde(default = "down_gravity", deserialize_with = "finite_array")]
     pub gravity_dir: [f32; 3],
-    #[serde(default = "default_drag_force")]
+    #[serde(default = "default_drag_force", deserialize_with = "unit_f32")]
     pub drag_force: f32,
 }
 
@@ -322,4 +336,21 @@ fn down_gravity() -> [f32; 3] {
 
 fn default_drag_force() -> f32 {
     0.5
+}
+
+fn nonempty_vec<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Vec<T>, D::Error> {
+    require_nonempty(Vec::deserialize(input)?)
+}
+
+fn nonempty_indices<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<u32>, D::Error> {
+    require_nonempty(integer::vec(input)?)
+}
+
+fn require_nonempty<T, E: de::Error>(values: Vec<T>) -> Result<Vec<T>, E> {
+    if values.is_empty() {
+        return Err(E::invalid_length(0, &"a non-empty VRM array"));
+    }
+    Ok(values)
 }

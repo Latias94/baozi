@@ -1,13 +1,82 @@
-use std::{fmt, mem::size_of};
+use std::{fmt, mem::size_of, ops::RangeInclusive};
 
 use baozi_core::{MetadataMap, MetadataValue};
 use baozi_import::{ImportContext, ImportError, try_reserve};
-use serde::de::{self, DeserializeSeed};
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, DeserializeSeed},
+};
 
 use crate::{
     budget::DecodeBudget,
     schema::{Extensions, JsonKey},
 };
+
+#[derive(Deserialize)]
+#[serde(try_from = "f64")]
+pub(crate) struct FiniteF32(f32);
+
+impl TryFrom<f64> for FiniteF32 {
+    type Error = &'static str;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        let value = value as f32;
+        value
+            .is_finite()
+            .then_some(Self(value))
+            .ok_or("expected a finite f32")
+    }
+}
+
+pub(super) fn finite_f32<'de, D: Deserializer<'de>>(input: D) -> Result<f32, D::Error> {
+    FiniteF32::deserialize(input).map(|value| value.0)
+}
+
+pub(super) fn optional_finite_f32<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<f32>, D::Error> {
+    Option::<FiniteF32>::deserialize(input).map(|value| value.map(|value| value.0))
+}
+
+pub(super) fn finite_array<'de, D: Deserializer<'de>, const N: usize>(
+    input: D,
+) -> Result<[f32; N], D::Error>
+where
+    [FiniteF32; N]: Deserialize<'de>,
+{
+    <[FiniteF32; N]>::deserialize(input).map(|values| values.map(|value| value.0))
+}
+
+pub(super) fn optional_finite_array<'de, D: Deserializer<'de>, const N: usize>(
+    input: D,
+) -> Result<Option<[f32; N]>, D::Error>
+where
+    [FiniteF32; N]: Deserialize<'de>,
+{
+    Option::<[FiniteF32; N]>::deserialize(input)
+        .map(|values| values.map(|values| values.map(|value| value.0)))
+}
+
+pub(super) fn nonnegative_f32<'de, D: Deserializer<'de>>(input: D) -> Result<f32, D::Error> {
+    ranged_f32(input, 0.0..=f64::MAX, "VRM value must be nonnegative")
+}
+
+pub(super) fn unit_f32<'de, D: Deserializer<'de>>(input: D) -> Result<f32, D::Error> {
+    ranged_f32(input, 0.0..=1.0, "VRM value must be in [0, 1]")
+}
+
+fn ranged_f32<'de, D: Deserializer<'de>>(
+    input: D,
+    range: RangeInclusive<f64>,
+    message: &'static str,
+) -> Result<f32, D::Error> {
+    let value = f64::deserialize(input)?;
+    let narrowed = FiniteF32::try_from(value).map_err(de::Error::custom)?;
+    if !range.contains(&value) {
+        return Err(de::Error::custom(message));
+    }
+    Ok(narrowed.0)
+}
 
 pub(crate) fn read_payload<T: de::DeserializeOwned>(
     extensions: Option<&Extensions>,

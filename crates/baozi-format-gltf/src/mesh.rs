@@ -41,9 +41,10 @@ pub(crate) struct RawMesh {
 impl RawMesh {
     pub(crate) fn morph_target_count(&self) -> usize {
         self.primitives
-            .first()
-            .and_then(|primitive| primitive.targets.as_ref())
-            .map_or(0, Vec::len)
+            .iter()
+            .filter_map(|primitive| primitive.targets.as_ref().map(Vec::len))
+            .max()
+            .unwrap_or_default()
     }
 }
 

@@ -108,6 +108,32 @@ fn map(value: &MetadataValue) -> &MetadataMap {
     map
 }
 
+fn map_mut(value: &mut MetadataValue) -> &mut MetadataMap {
+    let MetadataValue::Map(map) = value else {
+        panic!("expected structured metadata, got {value:?}");
+    };
+    map
+}
+
+fn replace_field(value: &mut Value, path: &str, replacement: Value) {
+    let (parent, field) = path.rsplit_once('/').unwrap();
+    value.pointer_mut(parent).unwrap()[field] = replacement;
+}
+
+fn assert_invalid_vrm(document: &Value, field: &str, message: &str) {
+    let bytes = glb(document);
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let error = importer()
+            .with_mode(mode)
+            .read_bytes("avatar.vrm", &bytes)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains(message),
+            "{mode:?} {field}: {error}"
+        );
+    }
+}
+
 #[test]
 fn vrm_glb_imports_mtoon_ahead_of_unlit_and_binds_extension_textures() {
     let mut document = avatar_document();
@@ -132,6 +158,7 @@ fn vrm_glb_imports_mtoon_ahead_of_unlit_and_binds_extension_textures() {
             "shadingShiftFactor": -1.25,
             "shadingShiftTexture": {"index": 1, "scale": -0.5},
             "shadingToonyFactor": 0.75,
+            "giEqualizationFactor": 0.25,
             "matcapFactor": [0.25, 0.5, 1],
             "matcapTexture": {"index": 1},
             "parametricRimColorFactor": [0.75, 0.5, 0.25],
@@ -225,6 +252,7 @@ fn vrm_glb_imports_mtoon_ahead_of_unlit_and_binds_extension_textures() {
         Vec2::from([0.25, 0.0])
     );
     let mtoon = map(&material.metadata["VRMC_materials_mtoon"]);
+    assert_eq!(mtoon["giEqualizationFactor"], MetadataValue::Float(0.25));
     assert_eq!(
         mtoon["outlineWidthMode"],
         MetadataValue::String("worldCoordinates".into())
@@ -320,25 +348,87 @@ fn vrm_metadata_resolves_references_without_overwriting_source_indices() {
 }
 
 #[test]
+fn custom_expressions_can_use_gltf_property_names() {
+    let mut document = avatar_document();
+    let custom = &mut document["extensions"]["VRMC_vrm"]["expressions"]["custom"];
+    custom["extensions"] = json!({"isBinary": true});
+    custom["extras"] = json!({
+        "overrideBlink": "block",
+        "extras": {"extensions": {"VENDOR_user_data": null}}
+    });
+
+    let importer = importer();
+    let report = importer.read_bytes("avatar.vrm", &glb(&document)).unwrap();
+    let metadata = VrmMetadata::from_scene(&report.scene).unwrap();
+    let expressions = metadata.avatar.unwrap().expressions.unwrap();
+    assert!(expressions.custom["extensions"].is_binary);
+    assert_eq!(
+        expressions.custom["extras"].override_blink,
+        baozi_format_gltf::vrm::VrmExpressionOverride::Block
+    );
+
+    for (path, extension, message) in [
+        (
+            "/extensions/VRMC_vrm/expressions/custom/extensions",
+            "KHR_materials_unlit",
+            "invalid host",
+        ),
+        (
+            "/extensions/VRMC_vrm/expressions/custom/extras",
+            "VENDOR_inside_expression",
+            "unrecognized glTF extension",
+        ),
+        (
+            "/extensions/VRMC_vrm",
+            "VENDOR_outside_expression",
+            "unrecognized glTF extension",
+        ),
+    ] {
+        let mut invalid = document.clone();
+        invalid.pointer_mut(path).unwrap()["extensions"][extension] = json!({});
+        let error = importer
+            .read_bytes("avatar.vrm", &glb(&invalid))
+            .unwrap_err();
+        let detail = error.to_string();
+        assert!(
+            detail.contains(extension) && detail.contains(message),
+            "{detail}"
+        );
+    }
+}
+
+fn spring_bone() -> Value {
+    json!({
+        "specVersion": "1.0",
+        "colliders": [
+            {"node": 0, "shape": {"sphere": {"offset": [0, 1, 0], "radius": 0.5}}},
+            {"node": 3, "shape": {"capsule": {"radius": 0.25, "tail": [0, 0.5, 0]}}}
+        ],
+        "colliderGroups": [{"name": "body", "colliders": [1, 0]}],
+        "springs": [{
+            "name": "hair",
+            "joints": [{"node": 3, "gravityDir": [1, 0, 0], "dragForce": 0.75}, {"node": 4}],
+            "colliderGroups": [0],
+            "center": 2
+        }]
+    })
+}
+
+fn avatar_with_spring_bone() -> Value {
+    let mut document = avatar_document();
+    document["extensionsUsed"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("VRMC_springBone"));
+    document["extensions"]["VRMC_springBone"] = spring_bone();
+    document
+}
+
+#[test]
 fn spring_bone_keeps_local_links_and_resolves_projected_nodes() {
     let mut document = avatar_document();
     document["extensionsUsed"] = json!(["VRMC_springBone"]);
-    document["extensions"] = json!({
-        "VRMC_springBone": {
-            "specVersion": "1.0",
-            "colliders": [
-                {"node": 0, "shape": {"sphere": {"offset": [0, 1, 0], "radius": 0.5}}},
-                {"node": 3, "shape": {"capsule": {"radius": 0.25, "tail": [0, 0.5, 0]}}}
-            ],
-            "colliderGroups": [{"name": "body", "colliders": [1, 0]}],
-            "springs": [{
-                "name": "hair",
-                "joints": [{"node": 3, "gravityDir": [1, 0, 0], "dragForce": 0.75}, {"node": 4}],
-                "colliderGroups": [0],
-                "center": 2
-            }]
-        }
-    });
+    document["extensions"] = json!({"VRMC_springBone": spring_bone()});
     let report = importer()
         .read_bytes("spring.gltf", &serde_json::to_vec(&document).unwrap())
         .unwrap();
@@ -380,6 +470,182 @@ fn spring_bone_keeps_local_links_and_resolves_projected_nodes() {
 }
 
 #[test]
+fn vrm_rejects_floats_that_overflow_f32() {
+    let base = avatar_with_spring_bone();
+    let large = 1e40;
+    let avatar = [
+        ("/lookAt/offsetFromHeadBone", json!([0, large, 0])),
+        (
+            "/lookAt/rangeMapHorizontalOuter/inputMaxValue",
+            json!(large),
+        ),
+        ("/lookAt/rangeMapHorizontalOuter/outputScale", json!(-large)),
+        (
+            "/expressions/preset/happy/morphTargetBinds/0/weight",
+            json!(large),
+        ),
+        (
+            "/expressions/preset/happy/materialColorBinds/0/targetValue",
+            json!([0, 0, 0, large]),
+        ),
+        (
+            "/expressions/custom/uv/textureTransformBinds/0/scale",
+            json!([large, 1]),
+        ),
+        (
+            "/expressions/custom/uv/textureTransformBinds/0/offset",
+            json!([0, -large]),
+        ),
+    ];
+    let spring_bone = [
+        ("/colliders/0/shape/sphere/offset", json!([large, 0, 0])),
+        ("/colliders/0/shape/sphere/radius", json!(large)),
+        ("/colliders/1/shape/capsule/offset", json!([0, -large, 0])),
+        ("/colliders/1/shape/capsule/radius", json!(large)),
+        ("/colliders/1/shape/capsule/tail", json!([0, 0, large])),
+        ("/springs/0/joints/0/hitRadius", json!(large)),
+        ("/springs/0/joints/0/stiffness", json!(large)),
+        ("/springs/0/joints/0/gravityPower", json!(large)),
+        ("/springs/0/joints/0/gravityDir", json!([0, -large, 0])),
+        ("/springs/0/joints/0/dragForce", json!(large)),
+    ];
+    for (extension, cases) in [
+        ("VRMC_vrm", avatar.as_slice()),
+        ("VRMC_springBone", spring_bone.as_slice()),
+    ] {
+        for (path, replacement) in cases {
+            let mut document = base.clone();
+            replace_field(
+                &mut document["extensions"][extension],
+                path,
+                replacement.clone(),
+            );
+            assert_invalid_vrm(&document, path, "finite f32");
+        }
+    }
+}
+
+#[test]
+fn mtoon_checks_floats_retained_as_metadata() {
+    let mut base = avatar_document();
+    base["extensionsUsed"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("VRMC_materials_mtoon"));
+    base["materials"][1]["extensions"] = json!({"VRMC_materials_mtoon": {"specVersion": "1.0"}});
+    for field in [
+        "giEqualizationFactor",
+        "rimLightingMixFactor",
+        "outlineLightingMixFactor",
+        "uvAnimationScrollXSpeedFactor",
+        "uvAnimationScrollYSpeedFactor",
+        "uvAnimationRotationSpeedFactor",
+    ] {
+        let mut document = base.clone();
+        document["materials"][1]["extensions"]["VRMC_materials_mtoon"][field] = json!(1e40);
+        assert_invalid_vrm(&document, field, "finite f32");
+    }
+}
+
+#[test]
+fn spring_bone_rejects_invalid_ranges_and_empty_arrays() {
+    let mut base = avatar_with_spring_bone();
+    for (path, replacement, message) in [
+        ("/colliders/0/shape/sphere/radius", json!(-1), "nonnegative"),
+        (
+            "/colliders/1/shape/capsule/radius",
+            json!(-1),
+            "nonnegative",
+        ),
+        (
+            "/springs/0/joints/0/hitRadius",
+            json!(-1e-60),
+            "nonnegative",
+        ),
+        ("/springs/0/joints/0/stiffness", json!(-1), "nonnegative"),
+        ("/springs/0/joints/0/gravityPower", json!(-1), "nonnegative"),
+        ("/springs/0/joints/0/dragForce", json!(-0.1), "in [0, 1]"),
+        (
+            "/springs/0/joints/0/dragForce",
+            json!(1.00000001),
+            "in [0, 1]",
+        ),
+        ("/colliders", json!([]), "non-empty VRM array"),
+        (
+            "/colliderGroups/0/colliders",
+            json!([]),
+            "non-empty VRM array",
+        ),
+        ("/springs/0/joints", json!([]), "non-empty VRM array"),
+    ] {
+        let mut document = base.clone();
+        replace_field(
+            &mut document["extensions"]["VRMC_springBone"],
+            path,
+            replacement,
+        );
+        assert_invalid_vrm(&document, path, message);
+    }
+
+    base["extensions"]["VRMC_springBone"] = json!({
+        "specVersion": "1.0",
+        "springs": [{"joints": [{"node": 3, "dragForce": 0}, {"node": 4, "dragForce": 1}]}]
+    });
+    importer().read_bytes("avatar.vrm", &glb(&base)).unwrap();
+}
+
+#[test]
+fn from_scene_rejects_stale_projection_ids_and_unsupported_versions() {
+    let mut document = avatar_with_spring_bone();
+    document["images"][0]["uri"] = json!("data:image/png;base64,AAEC");
+    let scene = importer()
+        .read_bytes("avatar.vrm", &glb(&document))
+        .unwrap()
+        .scene;
+    assert!(VrmMetadata::from_scene(&scene).is_some());
+
+    for (arena, len) in [
+        ("nodes", scene.nodes.len()),
+        ("materials", scene.materials.len()),
+        ("images", scene.images.len()),
+    ] {
+        let mut edited = scene.clone();
+        let vrm = map_mut(edited.metadata.get_mut("vrm").unwrap());
+        let projection = map_mut(vrm.get_mut("projection").unwrap());
+        let ids = map_mut(projection.get_mut(arena).unwrap());
+        assert!(!ids.is_empty());
+        ids.insert("999".into(), MetadataValue::Uint(len as u64));
+        assert!(VrmMetadata::from_scene(&edited).is_none(), "{arena}");
+    }
+
+    for key in ["avatar", "springBone"] {
+        let mut edited = scene.clone();
+        let vrm = map_mut(edited.metadata.get_mut("vrm").unwrap());
+        let payload = map_mut(vrm.get_mut(key).unwrap());
+        payload.insert("specVersion".into(), MetadataValue::String("1.1".into()));
+        assert!(VrmMetadata::from_scene(&edited).is_none(), "{key}");
+    }
+}
+
+#[test]
+fn from_scene_rejects_nonfinite_edited_vrm_numbers() {
+    let scene = importer()
+        .read_bytes("avatar.vrm", &glb(&avatar_document()))
+        .unwrap()
+        .scene;
+    assert!(VrmMetadata::from_scene(&scene).is_some());
+    for invalid in [1e40, f64::INFINITY, f64::NAN] {
+        let mut edited = scene.clone();
+        let vrm = map_mut(edited.metadata.get_mut("vrm").unwrap());
+        let profile = map_mut(vrm.get_mut("avatar").unwrap());
+        let look_at = map_mut(profile.get_mut("lookAt").unwrap());
+        let range = map_mut(look_at.get_mut("rangeMapHorizontalOuter").unwrap());
+        range.insert("outputScale".into(), MetadataValue::Float(invalid));
+        assert!(VrmMetadata::from_scene(&edited).is_none(), "{invalid}");
+    }
+}
+
+#[test]
 fn vrm_rejects_out_of_range_source_references() {
     let mut document = avatar_document();
     document["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"]["hips"]["node"] = json!(5);
@@ -387,6 +653,45 @@ fn vrm_rejects_out_of_range_source_references() {
         .read_bytes("avatar.gltf", &serde_json::to_vec(&document).unwrap())
         .unwrap_err();
     assert!(error.to_string().contains("VRM node index 5"), "{error}");
+}
+
+#[test]
+fn vrm_morph_binds_can_target_primitives_after_the_first() {
+    let mut document = avatar_document();
+    for mesh in document["meshes"].as_array_mut().unwrap() {
+        let primitives = mesh["primitives"].as_array_mut().unwrap();
+        let mut without_targets = primitives[0].clone();
+        without_targets.as_object_mut().unwrap().remove("targets");
+        primitives.insert(0, without_targets);
+    }
+
+    let scene = importer()
+        .read_bytes("avatar.vrm", &glb(&document))
+        .unwrap()
+        .scene;
+    assert_eq!(scene.meshes[0].morph_targets.len(), 1);
+    assert!(
+        scene.meshes[0].primitives[0].morph_deltas[0]
+            .positions
+            .is_none()
+    );
+    assert!(
+        scene.meshes[0].primitives[1].morph_deltas[0]
+            .positions
+            .is_some()
+    );
+    let metadata = VrmMetadata::from_scene(&scene).unwrap();
+    let bindings = &metadata
+        .avatar
+        .as_ref()
+        .unwrap()
+        .expressions
+        .as_ref()
+        .unwrap()
+        .preset["happy"]
+        .morph_target_binds;
+    assert_eq!(metadata.node_id(bindings[0].node), Some(NodeId(1)));
+    assert_eq!(metadata.node_id(bindings[1].node), None);
 }
 
 #[test]

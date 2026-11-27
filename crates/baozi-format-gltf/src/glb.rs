@@ -1,12 +1,13 @@
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::ops::Range;
 
 use baozi_import::{
     AssetStream, Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportMode,
-    SourceLocation, try_reserve, util::binary::BinaryReader,
+    SourceLocation, util::binary::BinaryReader,
 };
 
 pub(crate) const MAGIC: &[u8; 4] = b"glTF";
+const READ_CHUNK: usize = 64 * 1024;
 
 type Chunks<'a> = (&'a [u8], Option<&'a [u8]>);
 
@@ -41,10 +42,26 @@ pub(crate) fn read_json(
     } else {
         0..length
     };
+    ctx.check_cancelled()?;
+    check_io(stream.seek(SeekFrom::Start(range.start as u64)), ctx)?;
+    let length = range.len();
     let mut json = Vec::new();
-    try_reserve(&mut json, range.len(), "glTF JSON bytes")?;
-    json.resize(range.len(), 0);
-    read_at(stream, range.start, &mut json, ctx)?;
+    while json.len() < length {
+        ctx.check_cancelled()?;
+        let start = json.len();
+        let end = start.saturating_add(READ_CHUNK).min(length);
+        if json.capacity() < end {
+            let capacity = end.max(json.capacity().saturating_mul(2)).min(length);
+            let additional = capacity - start;
+            json.try_reserve_exact(additional)
+                .map_err(|_| ImportErrorKind::Allocation {
+                    resource: "glTF JSON bytes",
+                    additional,
+                })?;
+        }
+        json.resize(end, 0);
+        check_io(stream.read_exact(&mut json[start..end]), ctx)?;
+    }
     Ok(json)
 }
 
@@ -144,8 +161,12 @@ fn read_at(
     let read = reader
         .seek(SeekFrom::Start(offset as u64))
         .and_then(|_| reader.read_exact(buffer));
+    check_io(read, ctx)
+}
+
+fn check_io<T>(result: io::Result<T>, ctx: &ImportContext<'_>) -> Result<T, ImportError> {
     ctx.check_cancelled()?;
-    read.map_err(|source| {
+    result.map_err(|source| {
         ImportErrorKind::Asset {
             path: ctx.source_path().clone(),
             source: source.into(),

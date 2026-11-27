@@ -6,7 +6,7 @@ mod value;
 
 pub use constraints::{VrmAimAxis, VrmConstraintKind, VrmNodeConstraint, VrmRollAxis};
 pub use types::*;
-pub(crate) use value::read_payload;
+pub(crate) use value::{FiniteF32, read_payload};
 
 use std::{collections::BTreeMap, mem::size_of};
 
@@ -57,9 +57,10 @@ pub struct VrmAvatar {
 }
 
 impl VrmMetadata {
-    /// Reads VRM settings from the scene. Returns `None` if VRM metadata is
-    /// absent or if the `vrm` entry cannot be decoded. Reuse the result for bone and
-    /// material queries until the scene's arena IDs change, then read it again.
+    /// Reads VRM settings from the scene. Returns `None` for missing or invalid
+    /// metadata, including unsupported spec versions and out-of-range projected
+    /// IDs. Reuse the result for bone and material queries until the scene's
+    /// arena IDs change, then read it again.
     ///
     /// ```
     /// # use baozi_core::Scene;
@@ -75,6 +76,22 @@ impl VrmMetadata {
         let value = scene.metadata.get("vrm")?;
         let json = serde_json::to_vec(&JsonMetadata(value)).ok()?;
         let metadata: Self = serde_json::from_slice(&json).ok()?;
+        if let Some(avatar) = &metadata.avatar {
+            check_spec_version(AVATAR_EXTENSION, &avatar.spec_version).ok()?;
+        }
+        if let Some(spring_bone) = &metadata.spring_bone {
+            check_spec_version(SPRING_EXTENSION, &spring_bone.spec_version).ok()?;
+        }
+        let projection = &metadata.projection;
+        for (ids, arena_len) in [
+            (&projection.nodes, scene.nodes.len()),
+            (&projection.materials, scene.materials.len()),
+            (&projection.images, scene.images.len()),
+        ] {
+            if ids.values().any(|&id| id as usize >= arena_len) {
+                return None;
+            }
+        }
         (metadata.avatar.is_some()
             || metadata.spring_bone.is_some()
             || !metadata.node_constraints.is_empty())
@@ -370,7 +387,10 @@ impl Serialize for JsonMetadata<'_> {
             MetadataValue::Bool(value) => serializer.serialize_bool(*value),
             MetadataValue::Int(value) => serializer.serialize_i64(*value),
             MetadataValue::Uint(value) => serializer.serialize_u64(*value),
-            MetadataValue::Float(value) => serializer.serialize_f64(*value),
+            MetadataValue::Float(value) if value.is_finite() => serializer.serialize_f64(*value),
+            MetadataValue::Float(_) => Err(serde::ser::Error::custom(
+                "VRM metadata numbers must be finite",
+            )),
             MetadataValue::String(value) => serializer.serialize_str(value),
             MetadataValue::Bytes(value) => value.serialize(serializer),
             MetadataValue::Vec2(value) => value.serialize(serializer),

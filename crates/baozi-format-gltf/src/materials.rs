@@ -590,6 +590,19 @@ struct RawMtoon {
     outline_width_multiply_texture: Option<RawTextureInfo>,
     outline_color_factor: Option<[f32; 3]>,
     uv_animation_mask_texture: Option<RawTextureInfo>,
+    // Validate these factors at decode time because they stay in source metadata.
+    #[serde(rename = "giEqualizationFactor")]
+    _gi_equalization_factor: Option<crate::vrm::FiniteF32>,
+    #[serde(rename = "rimLightingMixFactor")]
+    _rim_lighting_mix_factor: Option<crate::vrm::FiniteF32>,
+    #[serde(rename = "outlineLightingMixFactor")]
+    _outline_lighting_mix_factor: Option<crate::vrm::FiniteF32>,
+    #[serde(rename = "uvAnimationScrollXSpeedFactor")]
+    _uv_animation_scroll_x_speed_factor: Option<crate::vrm::FiniteF32>,
+    #[serde(rename = "uvAnimationScrollYSpeedFactor")]
+    _uv_animation_scroll_y_speed_factor: Option<crate::vrm::FiniteF32>,
+    #[serde(rename = "uvAnimationRotationSpeedFactor")]
+    _uv_animation_rotation_speed_factor: Option<crate::vrm::FiniteF32>,
 }
 
 #[cfg(feature = "vrm")]

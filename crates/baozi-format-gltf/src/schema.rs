@@ -282,6 +282,27 @@ enum JsonPath<'a> {
 }
 
 impl JsonPath<'_> {
+    fn is_vrm_custom_expressions(self) -> bool {
+        use JsonPath::{Field, Root};
+        cfg!(feature = "vrm")
+            && matches!(
+                self,
+                Field(
+                    Field(Field(Field(Root, "extensions"), "VRMC_vrm"), "expressions"),
+                    "custom"
+                )
+            )
+    }
+
+    fn extensions_parent(self) -> Option<Self> {
+        match self {
+            Self::Field(parent, "extensions") if !parent.is_vrm_custom_expressions() => {
+                Some(*parent)
+            }
+            _ => None,
+        }
+    }
+
     fn extension_host(self) -> ExtensionHost {
         use JsonPath::{Field, Index, Root};
         match self {
@@ -358,7 +379,7 @@ impl<'de> DeserializeSeed<'de> for JsonCheck<'_> {
     type Value = ();
 
     fn deserialize<D: Deserializer<'de>>(self, input: D) -> Result<(), D::Error> {
-        if self.strict && matches!(self.path, JsonPath::Field(_, "extensions")) {
+        if self.strict && self.path.extensions_parent().is_some() {
             input.deserialize_map(self)
         } else {
             input.deserialize_any(self)
@@ -371,7 +392,7 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_> {
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let path = self.path;
-        if matches!(path, JsonPath::Field(_, "extensions")) {
+        if path.extensions_parent().is_some() {
             write!(formatter, "a JSON object for glTF extensions at {path}")
         } else {
             formatter.write_str("a JSON value")
@@ -421,7 +442,7 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_> {
 
     fn visit_map<M: de::MapAccess<'de>>(mut self, mut entries: M) -> Result<(), M::Error> {
         let path = self.path;
-        if let JsonPath::Field(parent, "extensions") = path {
+        if let Some(parent) = path.extensions_parent() {
             let host = parent.extension_host();
             while let Some(JsonKey(name)) = entries.next_key()? {
                 if let Some(extension) = SupportedExtension::named(&name) {
@@ -452,8 +473,9 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_> {
                 }
             }
         } else {
+            let custom_names = path.is_vrm_custom_expressions();
             while let Some(JsonKey(name)) = entries.next_key()? {
-                if name == "extras" {
+                if name == "extras" && !custom_names {
                     entries.next_value::<de::IgnoredAny>()?;
                 } else {
                     entries.next_value_seed(self.child(JsonPath::Field(&path, &name)))?;
