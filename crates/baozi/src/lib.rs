@@ -9,6 +9,8 @@ pub use baozi_core as scene;
 pub use baozi_core::{
     Aabb, CancellationToken, Mat4, Quat, Scene, SceneSpace, Validated, Vec2, Vec3, Vec4,
 };
+#[cfg(feature = "eval")]
+pub use baozi_eval as eval;
 #[cfg(feature = "export")]
 pub use baozi_export as export;
 #[cfg(feature = "export")]

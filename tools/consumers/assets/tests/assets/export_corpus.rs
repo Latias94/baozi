@@ -4,12 +4,13 @@ mod gltf_corpus;
 use std::path::{Path, PathBuf};
 
 use baozi::ImportMode;
+use baozi::eval::{SceneEvaluator, ScenePose};
 use baozi::export::ExportMode;
 use baozi::formats::gltf::VrmMetadata;
 use baozi::formats::gltf::vrm::{
     VrmConstraintKind, VrmExpressionOverride, VrmRollAxis, VrmSourceNodeIndex,
 };
-use baozi::scene::{ImageData, MetadataValue, Scene, ShadingModel, TopologyKind};
+use baozi::scene::{ImageData, MetadataValue, Scene, ShadingModel, TopologyKind, Vec3};
 use baozi_asset_consumer::evaluate;
 
 use gltf_corpus::{fixtures, import, import_khronos, near, roundtrip};
@@ -338,6 +339,34 @@ fn optional_reference_corpora_roundtrip_real_meshopt_variants_and_vrm() {
                     expected,
                     "{name}"
                 );
+                let mut source_pose = ScenePose::default();
+                let mut output_pose = ScenePose::default();
+                SceneEvaluator::with_vrm_constraints(&source)
+                    .unwrap()
+                    .evaluate_rest(&source, &mut source_pose)
+                    .unwrap();
+                SceneEvaluator::with_vrm_constraints(&output)
+                    .unwrap()
+                    .evaluate_rest(&output, &mut output_pose)
+                    .unwrap();
+                for &id in source_vrm.node_constraints.keys() {
+                    let a = source_vrm.node_id(VrmSourceNodeIndex(id)).unwrap();
+                    let source_name = &source[a].name;
+                    let b = output_vrm
+                        .node_constraints
+                        .keys()
+                        .find_map(|&index| {
+                            let node = output_vrm.node_id(VrmSourceNodeIndex(index))?;
+                            (&output[node].name == source_name).then_some(node)
+                        })
+                        .unwrap();
+                    for direction in [Vec3::ZERO, Vec3::new(1.0, 2.0, 3.0)] {
+                        near(
+                            source_pose.worlds()[a].transform_point3(direction).into(),
+                            output_pose.worlds()[b].transform_point3(direction).into(),
+                        );
+                    }
+                }
             }
             "VRMC_vrm_expressions_isBinary_Overridden"
             | "VRMC_vrm_expressions_isBinary_Overrides" => {

@@ -41,7 +41,8 @@ four meshes, eight primitives, 128 vertices, 64 faces, 512 corners, 16 attribute
 primitive, 64 total streams and 8,192 custom attribute scalars. Every successful result is
 structurally validated, including outputs that grow during triangulation or mesh splitting.
 Single-primitive operations preserve the other primitive slots. Geometry and scene reads share
-the same traversal caps as the parser targets.
+the same traversal caps as the parser targets. The driver samples the first clip at 37% of its
+duration, or the rest pose, and checks successful deformation of up to four mesh attachments.
 
 The harness stages each step on a bounded scene copy and keeps the new scene after success. It
 discards partial edits on failure. Pre-execution cancellation goes through `CancellationToken`

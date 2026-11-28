@@ -4,12 +4,13 @@ use std::{mem, sync::OnceLock};
 
 use baozi::{
     CancellationToken, ImportLimits, Importer, Pipeline, PostProcessFlags, Scene, SceneSpace,
+    eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose},
     formats::{gltf::GltfImporter, obj::ObjImporter, ply::PlyImporter},
     postprocess::{
         GenerateNormals, NormalMode, PassContext, PostProcessDiagnostic, PostProcessError,
         PostProcessErrorKind, Triangulate,
     },
-    scene::{Handedness, TopologyKind},
+    scene::{AnimationClipId, Handedness, TopologyKind},
 };
 
 use crate::support::{assert_scene_reads, importer};
@@ -89,6 +90,7 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
         return None;
     }
     assert_scene_reads(&scene);
+    assert_evaluation(&scene);
 
     if operations & 0x80 != 0 {
         let pipeline = flagged_pipeline(operations, policy, cancel);
@@ -266,6 +268,30 @@ fn fits_edit_budget(scene: &Scene) -> bool {
     faces <= 64 && streams <= 64 && custom_scalars <= 8_192
 }
 
+fn assert_evaluation(scene: &Scene) {
+    let evaluator = SceneEvaluator::new();
+    let mut pose = ScenePose::default();
+    let result = if let Some(clip) = scene.animations.first() {
+        evaluator.evaluate_clip(scene, AnimationClipId::new(0), clip.duration * 0.37, &mut pose)
+    } else {
+        evaluator.evaluate_rest(scene, &mut pose)
+    };
+    if result.is_err() {
+        return;
+    }
+    assert_eq!(pose.worlds().len(), scene.nodes.len());
+    assert!(pose.worlds().iter().all(|world| world.is_finite()));
+    let mut out = EvaluatedPrimitive::default();
+    for (id, instance) in scene.mesh_instances_iter().take(4) {
+        if let Some(primitive) = scene[instance.mesh].primitives.first()
+            && evaluator.deform_primitive(scene, &pose, id, 0, &mut out).is_ok()
+        {
+            assert_eq!(out.positions.len(), primitive.positions.len());
+            assert!(out.positions.iter().flatten().all(|value| value.is_finite()));
+        }
+    }
+}
+
 fn edit(
     scene: &mut Scene,
     pipeline: Pipeline,
@@ -310,6 +336,7 @@ fn edit(
         .validate()
         .expect("bounded pipeline output must stay valid");
     assert_scene_reads(&candidate);
+    assert_evaluation(&candidate);
     *scene = candidate;
     Ok(context.into_diagnostics())
 }

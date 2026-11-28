@@ -1,0 +1,295 @@
+use baozi_core::{
+    AttributeDomain, ColorChannel, ColorInterpretation, InfluenceRows, Primitive, TangentAttribute,
+    TangentBasis, TexcoordChannel, TexcoordValues, TopologyKind, TypedAttribute,
+};
+use baozi_eval::{
+    EvalError,
+    pack::{PackedIndices, VertexAttributeSpec::*, VertexLayout, pack_primitive},
+};
+
+fn points(count: usize) -> Primitive {
+    Primitive::new(TopologyKind::Points, vec![[0.0_f32; 3]; count].into())
+}
+
+fn float_bytes(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
+    values.into_iter().flat_map(f32::to_le_bytes).collect()
+}
+
+#[test]
+fn index_width_uses_referenced_vertices_and_writes_little_endian_bytes() {
+    let mut primitive = points(65_537);
+    let layout = VertexLayout::new([PositionF32]);
+    primitive.indices = Some(vec![256, 65_535, 0]);
+    let narrow = pack_primitive(&primitive, &layout).unwrap().indices;
+    assert_eq!(narrow, PackedIndices::U16(vec![256, 65_535, 0]));
+    assert_eq!(narrow.to_le_bytes().unwrap(), [0, 1, 255, 255, 0, 0]);
+
+    primitive.indices = Some(vec![65_536, 258, 0]);
+    let wide = pack_primitive(&primitive, &layout).unwrap().indices;
+    assert_eq!(wide, PackedIndices::U32(vec![65_536, 258, 0]));
+    assert_eq!(
+        wide.to_le_bytes().unwrap(),
+        [0, 0, 1, 0, 2, 1, 0, 0, 0, 0, 0, 0]
+    );
+}
+
+#[test]
+fn index_only_packing_distinguishes_implicit_and_explicit_empty_streams() {
+    let mut primitive = points(3);
+    assert_eq!(
+        PackedIndices::from_primitive(&primitive).unwrap(),
+        PackedIndices::U16(vec![0, 1, 2])
+    );
+
+    primitive.indices = Some(Vec::new());
+    let empty = PackedIndices::from_primitive(&primitive).unwrap();
+    assert_eq!(empty, PackedIndices::U16(Vec::new()));
+    assert!(empty.is_empty());
+    assert!(empty.to_le_bytes().unwrap().is_empty());
+
+    primitive.indices = Some(vec![3]);
+    assert!(matches!(
+        PackedIndices::from_primitive(&primitive),
+        Err(EvalError::InvalidData(_))
+    ));
+}
+
+#[test]
+fn strips_reserve_the_maximum_index_for_primitive_restart() {
+    let mut primitive = points(65_536);
+    primitive.topology = TopologyKind::TriangleStrip;
+    primitive.indices = Some(vec![0, 65_534, 2]);
+    assert_eq!(
+        PackedIndices::from_primitive(&primitive).unwrap(),
+        PackedIndices::U16(vec![0, 65_534, 2])
+    );
+    primitive.indices = None;
+    let PackedIndices::U32(indices) = PackedIndices::from_primitive(&primitive).unwrap() else {
+        panic!("the u16 restart index must use a u32 index buffer");
+    };
+    assert_eq!(indices.len(), 65_536);
+    assert_eq!(indices.last(), Some(&65_535));
+}
+
+#[test]
+fn interleaves_attributes_in_layout_order_without_padding() {
+    let mut primitive = Primitive::new(
+        TopologyKind::Points,
+        vec![[1.0_f32, -2.0, 3.0], [4.0, 5.0, -6.0]].into(),
+    );
+    let domain = AttributeDomain::Vertex;
+    primitive.normals = Some(TypedAttribute::new(
+        domain,
+        vec![[1.0, 0.0, 0.0], [0.0, -1.0, 0.0]],
+    ));
+    primitive.tangents = Some(TangentAttribute::new(
+        domain,
+        vec![[0.0, 1.0, 0.0, -1.0], [0.0, 0.0, 1.0, 1.0]],
+        TangentBasis::SignInW,
+    ));
+    for coordinates in [vec![[8.0, 8.0]; 2], vec![[0.25, 0.75], [2.0, -1.0]]] {
+        primitive.texcoords.push(TexcoordChannel::new(
+            domain,
+            TexcoordValues::Vec2(coordinates),
+        ));
+    }
+    let near_half = 0.503_921_57_f32;
+    primitive.colors.push(ColorChannel::new(
+        domain,
+        ColorInterpretation::SrgbColor,
+        vec![[-0.5, 0.5, 1.5, near_half], [1.0, 0.0, 0.25, 0.75]],
+    ));
+    let layout = VertexLayout::new([
+        PositionF32,
+        TexcoordF32(1),
+        ColorUnorm8(0),
+        NormalF32,
+        TangentF32,
+        ColorF32(0),
+    ]);
+
+    let packed = pack_primitive(&primitive, &layout).unwrap();
+    let mut expected = float_bytes([1.0, -2.0, 3.0, 0.25, 0.75]);
+    expected.extend([0, 128, 255, 128]);
+    expected.extend(float_bytes([
+        1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, -0.5, 0.5, 1.5, near_half,
+    ]));
+    expected.extend(float_bytes([4.0, 5.0, -6.0, 2.0, -1.0]));
+    expected.extend([255, 0, 64, 191]);
+    expected.extend(float_bytes([
+        0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.25, 0.75,
+    ]));
+    assert_eq!(packed.vertices, expected);
+    assert_eq!(packed.vertex_count, 2);
+    assert_eq!(packed.stride, 68);
+    assert_eq!(layout.stride().unwrap(), 68);
+}
+
+#[test]
+fn rejects_corner_and_face_domains_even_when_their_attributes_are_unselected() {
+    let mut primitive = points(1);
+    let layout = VertexLayout::new([PositionF32]);
+    for domain in [AttributeDomain::Corner, AttributeDomain::Face] {
+        primitive.normals = Some(TypedAttribute::new(domain, vec![[0.0, 0.0, 1.0]]));
+        assert!(matches!(
+            pack_primitive(&primitive, &layout),
+            Err(EvalError::Unsupported(message)) if message.contains("UnifyAndJoinVertices")
+        ));
+        assert_eq!(
+            PackedIndices::from_primitive(&primitive).unwrap(),
+            PackedIndices::U16(vec![0])
+        );
+    }
+}
+
+#[test]
+fn requires_the_requested_format_and_one_value_per_vertex() {
+    let mut primitive = points(1);
+    assert!(matches!(
+        pack_primitive(&primitive, &VertexLayout::new([])),
+        Err(EvalError::InvalidData(_))
+    ));
+    let layout = VertexLayout::new([TexcoordF32(0)]);
+    assert!(matches!(
+        pack_primitive(&primitive, &layout),
+        Err(EvalError::InvalidData(_))
+    ));
+    primitive.texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Vertex,
+        TexcoordValues::Vec2(Vec::new()),
+    ));
+    assert!(matches!(
+        pack_primitive(&primitive, &layout),
+        Err(EvalError::InvalidData(_))
+    ));
+    primitive.texcoords[0].values = TexcoordValues::Vec3(vec![[0.0, 0.0, 0.5]]);
+    assert!(matches!(
+        pack_primitive(&primitive, &layout),
+        Err(EvalError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn narrows_f64_positions_and_rejects_nonfinite_output() {
+    let mut primitive = points(1);
+    let layout = VertexLayout::new([PositionF32]);
+    primitive.positions = vec![[1.0_f64 + 2.0_f64.powi(-25), -0.0, f64::MIN_POSITIVE]].into();
+    assert_eq!(
+        pack_primitive(&primitive, &layout).unwrap().vertices,
+        [0, 0, 128, 63, 0, 0, 0, 128, 0, 0, 0, 0]
+    );
+    for value in [f64::MAX, f64::INFINITY, f64::NAN] {
+        primitive.positions = vec![[value, 0.0, 0.0]].into();
+        assert!(matches!(
+            pack_primitive(&primitive, &layout),
+            Err(EvalError::NonFinite(_))
+        ));
+    }
+    primitive.positions = vec![[f32::NEG_INFINITY, 0.0, 0.0]].into();
+    assert!(matches!(
+        pack_primitive(&primitive, &layout),
+        Err(EvalError::NonFinite(_))
+    ));
+    primitive.colors.push(ColorChannel::new(
+        AttributeDomain::Vertex,
+        ColorInterpretation::Data,
+        vec![[0.0, 0.0, f32::NAN, 1.0]],
+    ));
+    assert!(matches!(
+        pack_primitive(&primitive, &VertexLayout::new([ColorUnorm8(0)])),
+        Err(EvalError::NonFinite(_))
+    ));
+}
+
+#[test]
+fn packs_sparse_influences_in_csr_order_and_zero_fills_missing_lanes() {
+    let mut primitive = points(3);
+    primitive.influences = Some(InfluenceRows::new(
+        vec![0, 6, 6, 8],
+        vec![255, 8, 4, 2, 65_535, 258, 7, 6],
+        vec![0.0, 0.5, 1.0, 2.0, 0.125, 1.5, 0.25, 0.75],
+    ));
+    let layout = VertexLayout::new([
+        JointsU8(0),
+        WeightsUnorm8(0),
+        JointsU16(1),
+        WeightsF32(1),
+        JointsU8(u32::MAX),
+        WeightsUnorm8(u32::MAX),
+    ]);
+    let packed = pack_primitive(&primitive, &layout).unwrap();
+    assert_eq!(packed.stride, 40);
+    let mut first = vec![255, 8, 4, 2, 0, 128, 255, 255, 255, 255, 2, 1, 0, 0, 0, 0];
+    first.extend(float_bytes([0.125, 1.5, 0.0, 0.0]));
+    first.extend([0; 8]);
+    assert_eq!(&packed.vertices[..40], first.as_slice());
+    assert_eq!(&packed.vertices[40..80], &[0; 40]);
+    assert_eq!(&packed.vertices[80..88], &[7, 6, 0, 0, 64, 191, 0, 0]);
+    assert_eq!(&packed.vertices[88..], &[0; 32]);
+
+    primitive.influences = None;
+    assert_eq!(
+        pack_primitive(&primitive, &layout).unwrap().vertices,
+        [0; 120]
+    );
+}
+
+#[test]
+fn rejects_joint_width_overflow_and_invalid_weights() {
+    let mut primitive = points(1);
+    let u8_layout = VertexLayout::new([JointsU8(0)]);
+    let u16_layout = VertexLayout::new([JointsU16(0)]);
+    primitive.influences = Some(InfluenceRows::new(vec![0, 1], vec![256], vec![1.0]));
+    assert!(matches!(
+        pack_primitive(&primitive, &u8_layout),
+        Err(EvalError::InvalidData(_))
+    ));
+    assert_eq!(
+        pack_primitive(&primitive, &u16_layout).unwrap().vertices,
+        [0, 1, 0, 0, 0, 0, 0, 0]
+    );
+    primitive.influences = Some(InfluenceRows::new(vec![0, 1], vec![65_536], vec![1.0]));
+    assert!(matches!(
+        pack_primitive(&primitive, &u16_layout),
+        Err(EvalError::InvalidData(_))
+    ));
+
+    let weights = VertexLayout::new([WeightsUnorm8(0)]);
+    primitive.influences = Some(InfluenceRows::new(vec![0, 1], vec![0], vec![-0.25]));
+    assert!(matches!(
+        pack_primitive(&primitive, &weights),
+        Err(EvalError::InvalidData(_))
+    ));
+    primitive.influences = Some(InfluenceRows::new(vec![0, 1], vec![0], vec![f32::NAN]));
+    assert!(matches!(
+        pack_primitive(&primitive, &weights),
+        Err(EvalError::NonFinite(_))
+    ));
+}
+
+#[test]
+fn rejects_malformed_influence_storage_even_for_a_missing_set() {
+    let mut primitive = points(2);
+    let layout = VertexLayout::new([WeightsF32(u32::MAX)]);
+    for rows in [
+        InfluenceRows::new(vec![0, 1], vec![0], vec![1.0]),
+        InfluenceRows::new(vec![0, 0, 1, 1], vec![0], vec![1.0]),
+        InfluenceRows::new(vec![1, 1, 1], vec![0], vec![1.0]),
+        InfluenceRows::new(vec![0, 0, 0], vec![0], vec![1.0]),
+        InfluenceRows::new(vec![0, 0, 1], vec![], vec![]),
+        InfluenceRows::new(vec![0, 0, 1], vec![0], vec![]),
+        InfluenceRows::new(vec![0, 0, 1], vec![0], vec![1.0, 0.0]),
+        InfluenceRows::new(vec![0, 2, 1], vec![0], vec![1.0]),
+    ] {
+        primitive.influences = Some(rows);
+        assert!(matches!(
+            pack_primitive(&primitive, &layout),
+            Err(EvalError::InvalidData(_))
+        ));
+    }
+    primitive.influences = Some(InfluenceRows::new(vec![0, 0, 1], vec![0], vec![f32::NAN]));
+    assert!(matches!(
+        pack_primitive(&primitive, &layout),
+        Err(EvalError::NonFinite(_))
+    ));
+}

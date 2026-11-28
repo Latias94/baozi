@@ -13,7 +13,7 @@ cargo-fuzz = true
 fuzzing = ["dep:libfuzzer-sys", "dep:rawzip"]
 
 [dependencies]
-baozi = { path = "../crates/baozi", version = "0.1.0", default-features = false, features = ["all-formats", "postprocess", "export"] }
+baozi = { path = "../crates/baozi", version = "0.1.0", default-features = false, features = ["all-formats", "postprocess", "export", "eval"] }
 libfuzzer-sys = { version = "0.4", optional = true }
 rawzip = { version = "0.5.3", optional = true }
 

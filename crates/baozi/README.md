@@ -17,4 +17,7 @@ select only the needed format features. For WebAssembly, use memory or applicati
 Enable `export` for GLB, glTF, STL, OBJ/MTL, and PLY encoding through `baozi::export`.
 Writer and byte outputs work on WebAssembly. Enable `fs` alongside `export` for native file output.
 
+Enable `eval` for animation sampling, skinning, morphs and GPU buffer packing through
+`baozi::eval`. A single `ScenePose` can be reused across animation frames.
+
 Licensed under MIT or Apache-2.0.

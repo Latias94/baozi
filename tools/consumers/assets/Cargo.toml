@@ -9,7 +9,7 @@ description = "Real-asset checks and profiling for Baozi"
 readme = "README.md"
 
 [dependencies]
-baozi = { workspace = true, features = ["fs", "all-formats", "postprocess"] }
+baozi = { workspace = true, features = ["fs", "all-formats", "postprocess", "eval"] }
 serde_json.workspace = true
 allocation-counter = { version = "0.8.1", optional = true }
 

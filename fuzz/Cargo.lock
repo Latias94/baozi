@@ -25,6 +25,7 @@ name = "baozi"
 version = "0.1.0"
 dependencies = [
  "baozi-core",
+ "baozi-eval",
  "baozi-export",
  "baozi-format-3mf",
  "baozi-format-gltf",
@@ -37,6 +38,13 @@ name = "baozi-core"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "baozi-eval"
+version = "0.1.0"
+dependencies = [
+ "baozi-core",
 ]
 
 [[package]]

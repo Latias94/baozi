@@ -1,6 +1,7 @@
 use std::{path::Path, str::FromStr, sync::mpsc, time::Duration};
 
 use baozi::Scene;
+use baozi::eval::pack::PackedIndices;
 use baozi::scene::{ColorInterpretation, FrontFaceWinding, Material, MeshInstanceId, TopologyKind};
 use baozi_asset_consumer::{EvaluatedScene, evaluate, load_for_render};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
@@ -133,6 +134,7 @@ struct Vertex {
 struct GpuDraw {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
+    index_format: wgpu::IndexFormat,
     surface: wgpu::BindGroup,
     pipeline: usize,
     blend_depth: Option<f32>,
@@ -292,11 +294,19 @@ impl Renderer {
                     primitive.topology
                 )));
             }
-            let indices = primitive.indices.as_deref().ok_or_else(|| {
-                Error::Scene("scene needs UnifyAndJoinVertices before rendering".into())
-            })?;
-            let index_count = u32::try_from(indices.len())
+            if primitive.indices.is_none() {
+                return Err(Error::Scene(
+                    "scene needs UnifyAndJoinVertices before rendering".into(),
+                ));
+            }
+            let packed_indices = PackedIndices::from_primitive(primitive)
+                .map_err(|error| Error::Scene(error.to_string()))?;
+            let index_count = u32::try_from(packed_indices.len())
                 .map_err(|_| Error::Scene("index count does not fit u32".into()))?;
+            let (indices, index_format) = match &packed_indices {
+                PackedIndices::U16(values) => (cast_slice(values), wgpu::IndexFormat::Uint16),
+                PackedIndices::U32(values) => (cast_slice(values), wgpu::IndexFormat::Uint32),
+            };
             let draw_id = u32::try_from(gpu_draws.len() + 1)
                 .map_err(|_| Error::Scene("too many indexed draws".into()))?;
             let material = primitive.material.map_or(&default, |id| &scene[id]);
@@ -358,9 +368,10 @@ impl Renderer {
                 ),
                 indices: self.buffer(
                     "Baozi primitive indices",
-                    cast_slice(indices),
+                    indices,
                     wgpu::BufferUsages::INDEX,
                 ),
+                index_format,
                 surface: bind_group,
                 pipeline,
                 blend_depth,
@@ -462,7 +473,7 @@ impl Renderer {
                 pass.set_pipeline(&self.pipelines[draw.pipeline]);
                 pass.set_bind_group(1, &draw.surface, &[]);
                 pass.set_vertex_buffer(0, draw.vertices.slice(..));
-                pass.set_index_buffer(draw.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_index_buffer(draw.indices.slice(..), draw.index_format);
                 pass.draw_indexed(0..draw.evidence.index_count, 0, 0..1);
             }
         }

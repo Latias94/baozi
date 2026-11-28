@@ -179,6 +179,8 @@ pub enum AnimationExtrapolation {
     Linear,
     /// Repeat the channel over its keyed time range.
     Repeat,
+    /// Alternate forward and backward playback over the channel's keyed time range.
+    PingPong,
 }
 
 /// Samples and any tangents or control values stored by a channel.

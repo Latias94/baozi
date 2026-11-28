@@ -1,0 +1,54 @@
+use std::{error, fmt};
+
+use baozi_core::ValidationError;
+
+/// A scene, pose, or layout could not be evaluated.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum EvalError {
+    /// An index, sample, transform, or buffer layout was invalid for the operation.
+    InvalidData(&'static str),
+    /// The requested representation is outside the evaluator's supported inputs.
+    Unsupported(&'static str),
+    /// A calculation could not produce a finite result in the destination representation.
+    NonFinite(&'static str),
+    /// A buffer could not reserve enough capacity.
+    Allocation,
+    /// A Baozi scene invariant was violated.
+    Validation(Box<ValidationError>),
+}
+
+impl fmt::Display for EvalError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidData(message) => write!(formatter, "invalid evaluation data: {message}"),
+            Self::Unsupported(message) => write!(formatter, "unsupported evaluation: {message}"),
+            Self::NonFinite(message) => write!(formatter, "non-finite evaluated {message}"),
+            Self::Allocation => formatter.write_str("could not allocate an evaluation buffer"),
+            Self::Validation(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl error::Error for EvalError {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        match self {
+            Self::Validation(error) => Some(error.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl From<ValidationError> for EvalError {
+    fn from(error: ValidationError) -> Self {
+        Self::Validation(Box::new(error))
+    }
+}
+
+impl From<std::collections::TryReserveError> for EvalError {
+    fn from(_: std::collections::TryReserveError) -> Self {
+        Self::Allocation
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<EvalError>() <= 24);

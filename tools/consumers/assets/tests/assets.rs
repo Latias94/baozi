@@ -421,6 +421,38 @@ fn real_skin_and_morph_animations_change_evaluated_world_positions() {
     }
 }
 
+#[cfg(feature = "allocation-metrics")]
+#[test]
+fn a_warmed_pose_and_draw_reuse_their_allocations_across_frames() {
+    use baozi::eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose};
+    use baozi::scene::AnimationClipId;
+
+    for model in ["CesiumMan", "AnimatedMorphCube"] {
+        let scene = load_for_render(sample(model)).unwrap();
+        let evaluator = SceneEvaluator::new();
+        let clip = AnimationClipId::new(0);
+        let duration = scene[clip].duration;
+        let instance = MeshInstanceId::new(0);
+        let mut pose = ScenePose::from_rest(&scene).unwrap();
+        let mut out = EvaluatedPrimitive::default();
+        evaluator
+            .deform_primitive(&scene, &pose, instance, 0, &mut out)
+            .unwrap();
+
+        let measured = allocation_counter::measure(|| {
+            for frame in 0..16 {
+                evaluator
+                    .evaluate_clip(&scene, clip, duration * f64::from(frame) / 16.0, &mut pose)
+                    .unwrap();
+                evaluator
+                    .deform_primitive(&scene, &pose, instance, 0, &mut out)
+                    .unwrap();
+            }
+        });
+        assert_eq!(measured.count_total, 0, "{model}: {measured:?}");
+    }
+}
+
 #[test]
 fn cesium_man_matches_recorded_source_and_prepared_workload() {
     let manifest = workload_expectations();

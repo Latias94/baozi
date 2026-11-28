@@ -1,6 +1,7 @@
 use std::f32::consts::FRAC_PI_2;
 
 use baozi::Scene;
+use baozi::eval::{world_camera_frame, world_light_frame};
 use baozi::scene::{Axis, CameraProjection, LightKind, NodeId};
 use baozi_asset_consumer::EvaluatedScene;
 use bytemuck::{Pod, Zeroable};
@@ -104,22 +105,16 @@ impl CameraFrame {
         id: NodeId,
         aspect: f32,
     ) -> Result<Self> {
-        let Some(camera) = scene
-            .node(id)
-            .and_then(|node| node.cameras.first())
-            .and_then(|&camera| scene.camera(camera))
-        else {
+        let Some(&camera_id) = scene.node(id).and_then(|node| node.cameras.first()) else {
             return Err(Error::Scene(format!("node {} has no camera", id.index())));
         };
-        let world = world(evaluated, id.index())?;
-        let eye = world.w_axis.truncate();
-        let forward = direction(world, camera.local_axes.forward)?;
-        let authored_right = direction(world, camera.local_axes.right)?;
-        let up = direction(world, camera.local_axes.up)?;
-        let view_right = forward.cross(up).try_normalize().ok_or_else(|| {
-            Error::Scene(format!("node {} has a collapsed camera frame", id.index()))
-        })?;
-        let reflected = view_right.dot(authored_right) < 0.0;
+        let attachment = world_camera_frame(scene, &evaluated.worlds, id, camera_id)
+            .map_err(|error| Error::Scene(error.to_string()))?;
+        let camera = &scene[camera_id];
+        let eye = Vec3::from_array(attachment.position.to_array());
+        let forward = Vec3::from_array(attachment.forward.to_array());
+        let up = Vec3::from_array(attachment.up.to_array());
+        let reflected = attachment.reflected;
         let (projection, orthographic) = match camera.projection {
             CameraProjection::Perspective {
                 yfov,
@@ -194,7 +189,7 @@ impl FrameUniform {
         let mut ambient = Vec3::ZERO;
         let mut count = 0;
         let mut authored = false;
-        for (index, node) in scene.nodes.iter().enumerate() {
+        for (node_id, node) in scene.nodes_iter() {
             for &id in &node.lights {
                 let light = &scene[id];
                 let irradiance = Vec3::from_array(light.color) * light.intensity;
@@ -218,17 +213,14 @@ impl FrameUniform {
                         "renderer supports up to {MAX_LIGHTS} punctual lights"
                     )));
                 }
-                let world = world(evaluated, index)?;
-                let outgoing = if kind == 1.0 {
-                    Vec3::ZERO
-                } else {
-                    direction(world, light.local_axes.forward)?
-                };
+                let attachment = world_light_frame(scene, &evaluated.worlds, node_id, id)
+                    .map_err(|error| Error::Scene(error.to_string()))?;
+                let outgoing = attachment
+                    .forward
+                    .map_or(Vec3::ZERO, |value| Vec3::from_array(value.to_array()));
                 let units = scene.space.unit_scale_to_meters.unwrap_or(1.0) as f32;
                 frame.lights[count] = PunctualLight {
-                    position_range: world
-                        .w_axis
-                        .truncate()
+                    position_range: Vec3::from_array(attachment.position.to_array())
                         .extend(range.unwrap_or(0.0))
                         .to_array(),
                     outgoing_kind: outgoing.extend(kind).to_array(),
@@ -256,22 +248,6 @@ impl FrameUniform {
     }
 }
 
-pub(crate) fn world(evaluated: &EvaluatedScene, index: usize) -> Result<Mat4> {
-    evaluated
-        .worlds
-        .as_slice()
-        .get(index)
-        .map(|matrix| Mat4::from_cols_array_2d(&matrix.to_cols_array_2d()))
-        .ok_or_else(|| Error::Scene(format!("missing evaluated transform for node {index}")))
-}
-
 fn axis(axis: Axis) -> Vec3 {
     Vec3::from_array(axis.as_vec3().to_array())
-}
-
-fn direction(world: Mat4, local: Axis) -> Result<Vec3> {
-    world
-        .transform_vector3(axis(local))
-        .try_normalize()
-        .ok_or_else(|| Error::Scene("camera or light axis is not normalizable".into()))
 }

@@ -7,12 +7,11 @@ postprocess pipeline. The pipeline prepares triangles, converts the scene to
 `SceneSpace::WGPU`, fills missing normals and tangents, unifies attributes into
 the vertex domain, limits skin influences, and splits large primitives.
 
-The assets evaluator applies authored instance transforms, default morph weights
-and skinning on the CPU. A selected animation clip can override the base pose at a
-given source time. Each draw uploads the resulting world-space positions, normals
-and signed tangents, material inputs from the scene, and the primitive's existing
-`u32` indices. The renderer submits indexed triangles with depth testing to wgpu
-and reads back linear color (`RGBA16Float`) and a `R32Uint` draw ID attachment.
+`baozi-eval` applies authored instance transforms, morph weights, and skinning on the CPU.
+A selected animation clip can override the base pose at a given source time. Each draw uploads
+the resulting world-space positions, normals, and signed tangents, material inputs from the
+scene, and indices packed into 16 or 32 bits. The renderer submits indexed triangles with depth
+testing to wgpu and reads back linear color (`RGBA16Float`) and a `R32Uint` draw ID attachment.
 
 ## Render an asset
 

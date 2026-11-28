@@ -25,9 +25,10 @@ format-obj = ["baozi-import/encoding_rs"]
 format-ply = []
 format-gltf = ["dep:baozi-format-gltf"]
 format-3mf = ["dep:baozi-format-3mf"]
-format-vrm = ["format-gltf", "baozi-format-gltf/vrm"]
+format-vrm = ["format-gltf", "baozi-format-gltf/vrm", "baozi-eval?/vrm"]
 postprocess = ["dep:baozi-postprocess"]
 export = ["dep:baozi-export", "baozi-export/format-gltf", "baozi-export/format-stl", "baozi-export/format-obj", "baozi-export/format-ply"]
+eval = ["dep:baozi-eval"]
 tracing = ["baozi-import/tracing", "baozi-postprocess?/tracing"]
 mint = ["baozi-core/mint"]
 glam = ["baozi-core/glam"]
@@ -36,6 +37,7 @@ serde = ["baozi-core/serde"]
 
 [dependencies]
 baozi-core.workspace = true
+baozi-eval = { workspace = true, optional = true }
 baozi-import.workspace = true
 baozi-postprocess = { workspace = true, optional = true }
 baozi-export = { workspace = true, optional = true }

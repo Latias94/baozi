@@ -1,0 +1,24 @@
+[package]
+name = "baozi-eval"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-eval"
+authors.workspace = true
+description = "Animation, deformation and vertex packing for Baozi scenes"
+readme = "README.md"
+keywords = ["3d", "animation", "skinning", "mesh", "gltf"]
+categories = ["graphics", "rendering::data-formats", "game-development"]
+publish = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+vrm = []
+
+[dependencies]
+baozi-core.workspace = true

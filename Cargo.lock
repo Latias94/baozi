@@ -85,6 +85,7 @@ name = "baozi"
 version = "0.1.0"
 dependencies = [
  "baozi-core",
+ "baozi-eval",
  "baozi-export",
  "baozi-format-3mf",
  "baozi-format-gltf",
@@ -126,6 +127,13 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "baozi-eval"
+version = "0.1.0"
+dependencies = [
+ "baozi-core",
 ]
 
 [[package]]

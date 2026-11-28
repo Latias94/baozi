@@ -240,6 +240,13 @@ fn push_arena<I: TryFrom<usize>, T>(arena: &mut Vec<T>, value: T) -> I {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WorldTransforms(Vec<Mat4>);
 
+/// Reusable traversal buffers for computing node world transforms.
+#[derive(Debug, Default)]
+pub struct WorldTransformScratch {
+    visited: Vec<bool>,
+    pending: Vec<(NodeId, Option<NodeId>)>,
+}
+
 impl WorldTransforms {
     /// Looks up a transform by its node ID.
     pub fn get(&self, id: NodeId) -> Option<Mat4> {
@@ -383,13 +390,36 @@ impl Scene {
     /// Computes world transforms with local overrides in node arena order.
     /// Nodes without an override use their authored local transform.
     pub fn compute_world_transforms_with(&self, locals: &[AuthoredTransform]) -> WorldTransforms {
-        let mut worlds = vec![Mat4::IDENTITY; self.nodes.len()];
-        let mut visited = vec![false; self.nodes.len()];
-        let mut pending: Vec<(NodeId, Option<NodeId>)> =
-            self.roots.iter().rev().map(|&id| (id, None)).collect();
-        while let Some((id, parent)) = pending.pop() {
+        let mut worlds = WorldTransforms::default();
+        self.compute_world_transforms_into(
+            locals,
+            &mut worlds,
+            &mut WorldTransformScratch::default(),
+        );
+        worlds
+    }
+
+    /// Writes world transforms in node arena order, reusing the output and traversal buffers.
+    /// Local overrides and traversal order have the same meaning as in
+    /// [`Self::compute_world_transforms_with`].
+    pub fn compute_world_transforms_into(
+        &self,
+        locals: &[AuthoredTransform],
+        output: &mut WorldTransforms,
+        scratch: &mut WorldTransformScratch,
+    ) {
+        let worlds = &mut output.0;
+        worlds.clear();
+        worlds.resize(self.nodes.len(), Mat4::IDENTITY);
+        scratch.visited.clear();
+        scratch.visited.resize(self.nodes.len(), false);
+        scratch.pending.clear();
+        scratch
+            .pending
+            .extend(self.roots.iter().rev().map(|&id| (id, None)));
+        while let Some((id, parent)) = scratch.pending.pop() {
             let Some(node) = self.node(id) else { continue };
-            if std::mem::replace(&mut visited[id.index()], true) {
+            if std::mem::replace(&mut scratch.visited[id.index()], true) {
                 continue;
             }
             let local = locals
@@ -398,9 +428,10 @@ impl Scene {
                 .unwrap_or(node.transform)
                 .to_matrix();
             worlds[id.index()] = parent.map_or(local, |parent| worlds[parent.index()] * local);
-            pending.extend(node.children.iter().rev().map(|&child| (child, Some(id))));
+            scratch
+                .pending
+                .extend(node.children.iter().rev().map(|&child| (child, Some(id))));
         }
-        WorldTransforms(worlds)
     }
 
     /// Iterates over placements in mesh-instance order, then local transform order.
