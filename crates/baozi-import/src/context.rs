@@ -206,8 +206,9 @@ impl<'a> ImportContext<'a> {
         )
     }
 
-    /// Resolves a declared reference without opening it. Uses backend policy when available,
-    /// otherwise resolves lexically as a local path or URI according to the origin.
+    /// Resolves a declared reference without opening it. Uses backend policy when available.
+    /// Without a backend, local origins use lexical path resolution and URI origins use
+    /// [`AssetPath::resolve_uri_same_origin`].
     pub fn resolve_reference(
         &self,
         origin: &AssetPath,
@@ -216,7 +217,9 @@ impl<'a> ImportContext<'a> {
         self.check_cancelled()?;
         let resolved = match self.io {
             Some(io) => io.resolve(origin, reference),
-            None if origin.is_uri() => origin.resolve_uri_relative(reference).map_err(Into::into),
+            None if origin.is_uri() => origin
+                .resolve_uri_same_origin(reference)
+                .map_err(Into::into),
             None => origin.resolve_from_file(reference).map_err(Into::into),
         };
         self.check_cancelled()?;

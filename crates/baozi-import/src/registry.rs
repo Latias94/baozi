@@ -413,13 +413,16 @@ impl Importer {
         name: &str,
         bytes: &[u8],
     ) -> Result<Vec<AssetDependency>, ImportError> {
-        let path = check_memory_input(&self.options, name, bytes.len())?;
-        self.discover(
-            None,
-            &path,
-            AssetHandle::Bytes(Arc::from(bytes)),
-            FormatImporter::list_dependencies,
-        )
+        self.list_dependencies_memory(name, bytes)
+    }
+
+    /// Lists external references without copying the shared primary payload.
+    pub fn list_dependencies_shared_bytes(
+        &self,
+        name: &str,
+        bytes: Arc<[u8]>,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        self.list_dependencies_memory(name, bytes)
     }
 
     /// Lists external references without importing the asset.
@@ -442,6 +445,20 @@ impl Importer {
     ) -> Result<Vec<AssetDependency>, ImportError> {
         let (io, name) = file_asset(path.as_ref())?;
         self.list_dependencies_asset(&io, &name)
+    }
+
+    fn list_dependencies_memory(
+        &self,
+        name: &str,
+        bytes: impl AsRef<[u8]> + Into<Arc<[u8]>>,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        let path = check_memory_input(&self.options, name, bytes.as_ref().len())?;
+        self.discover(
+            None,
+            &path,
+            AssetHandle::Bytes(bytes.into()),
+            FormatImporter::list_dependencies,
+        )
     }
 
     fn prepare<'a>(

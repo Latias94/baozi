@@ -1,10 +1,13 @@
+use std::io::{Error, ErrorKind};
+
 use baozi_core::{
     AlphaMode, Axis, BlendMode, CameraProjection, ImageData, LegacyAttenuation, LightKind,
     Material, ShadingModel, TextureAddressMode, TextureChannelSwizzle, TextureRole,
 };
 use baozi_format_collada::ColladaImporter;
 use baozi_import::{
-    AssetPath, DependencyKind, ImportErrorKind, ImportLimits, ImportMode, Importer, MemoryAssetIo,
+    AssetHandle, AssetIo, AssetPath, DependencyKind, ImportErrorKind, ImportLimits, ImportMode,
+    ImportReport, Importer, IoError, MemoryAssetIo, PathError,
 };
 
 fn document(version: &str, libraries: &str, nodes: &str) -> String {
@@ -219,10 +222,10 @@ fn uv_bind(set: u32) -> String {
     )
 }
 
-fn textured_asset(geometry: &str, nodes: &str) -> (MemoryAssetIo, AssetPath, AssetPath) {
+fn textured_document(geometry: &str, nodes: &str, image_source: &str) -> String {
     let libraries = format!(
         r##"
-          <library_images><image id="paper" name="Paper"><init_from>./textures/a.png</init_from></image></library_images>
+          <library_images><image id="paper" name="Paper"><init_from>{image_source}</init_from></image></library_images>
           <library_effects><effect id="fx"><profile_COMMON>
             <newparam sid="surfaceParam"><surface type="2D"><init_from>paper</init_from></surface></newparam>
             <newparam sid="sampler"><sampler2D><source>surfaceParam</source><wrap_s>MIRROR</wrap_s></sampler2D></newparam>
@@ -231,12 +234,16 @@ fn textured_asset(geometry: &str, nodes: &str) -> (MemoryAssetIo, AssetPath, Ass
           <library_materials><material id="mat"><instance_effect url="#fx"/></material></library_materials>
           {geometry}"##
     );
+    document("1.4.1", &libraries, nodes)
+}
+
+fn textured_asset(geometry: &str, nodes: &str) -> (MemoryAssetIo, AssetPath, AssetPath) {
     let model = AssetPath::new("models/appearance.dae").unwrap();
     let image = AssetPath::new("models/textures/a.png").unwrap();
     let mut io = MemoryAssetIo::new();
     io.insert(
         model.clone(),
-        document("1.4.1", &libraries, nodes).into_bytes(),
+        textured_document(geometry, nodes, "./textures/a.png").into_bytes(),
     );
     io.insert(image.clone(), PNG_SIGNATURE);
     (io, model, image)
@@ -290,6 +297,158 @@ fn ambiguous_or_missing_texture_coordinates_follow_import_mode() {
         let binding = scene[primitive.material.unwrap()].binding(TextureRole::Diffuse);
         assert_eq!(binding.map(|binding| binding.uv_set), expected);
     }
+}
+
+fn image_asset(image_source: &str) -> (MemoryAssetIo, AssetPath) {
+    let model = AssetPath::new("appearance.dae").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(
+        model.clone(),
+        textured_document(TRIANGLE, &textured_node(0, &uv_bind(0)), image_source).into_bytes(),
+    );
+    (io, model)
+}
+
+struct ImageSandboxIo {
+    assets: MemoryAssetIo,
+    deny_references: bool,
+}
+
+impl AssetIo for ImageSandboxIo {
+    fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+        self.assets
+            .open(path)
+            .map_err(|_| Error::from(ErrorKind::PermissionDenied).into())
+    }
+
+    fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {
+        if self.deny_references {
+            return Err(IoError::ExternalDenied);
+        }
+        self.assets
+            .resolve(origin, reference)
+            .map_err(|error| match error {
+                IoError::Path(PathError::Escape) => IoError::OutsideRoot,
+                error => error,
+            })
+    }
+}
+
+#[test]
+fn image_sidecar_denied_by_policy_is_fatal_in_both_modes() {
+    assert_image_reference_error("textures/denied.png", true);
+}
+
+#[test]
+fn image_sidecar_outside_the_root_is_fatal_in_both_modes() {
+    assert_image_reference_error("../secret.png", false);
+}
+
+fn assert_image_reference_error(reference: &str, deny_references: bool) {
+    let (assets, model) = image_asset(reference);
+    let io = ImageSandboxIo {
+        assets,
+        deny_references,
+    };
+    for mode in [ImportMode::Lenient, ImportMode::Strict] {
+        let Err(error) = importer(mode).read_asset(&io, &model) else {
+            panic!("{mode:?} accepted the rejected image reference {reference:?}");
+        };
+        let ImportErrorKind::Reference {
+            origin,
+            reference: rejected,
+            source,
+        } = error.kind()
+        else {
+            panic!("{mode:?} lost the structured image reference error: {error}");
+        };
+        assert_eq!(origin, &model);
+        assert_eq!(rejected, reference);
+        assert!(matches!(
+            (deny_references, source),
+            (true, IoError::ExternalDenied) | (false, IoError::OutsideRoot)
+        ));
+    }
+}
+
+#[test]
+fn image_sidecar_open_preserves_unexpected_io_errors_in_both_modes() {
+    let (assets, model) = image_asset("textures/unreadable.png");
+    let io = ImageSandboxIo {
+        assets,
+        deny_references: false,
+    };
+    for mode in [ImportMode::Lenient, ImportMode::Strict] {
+        let Err(error) = importer(mode).read_asset(&io, &model) else {
+            panic!("{mode:?} accepted the unreadable image sidecar");
+        };
+        assert!(
+            matches!(error.kind(), ImportErrorKind::Asset { path, source: IoError::Io(source) }
+                if path.as_str() == "textures/unreadable.png" && source.kind() == ErrorKind::PermissionDenied),
+            "{mode:?}: {error:?}"
+        );
+    }
+}
+
+fn assert_image_omitted(report: &ImportReport) {
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "collada.image");
+    let scene = &report.scene;
+    assert!(scene.images.is_empty());
+    assert!(scene.textures.is_empty());
+    let primitive = &scene[scene.mesh_instances[0].mesh].primitives[0];
+    let material = &scene[primitive.material.unwrap()];
+    assert!(material.binding(TextureRole::Diffuse).is_none());
+}
+
+#[test]
+fn missing_image_sidecar_is_recoverable_only_in_lenient_mode() {
+    let (io, model) = image_asset("textures/missing.png");
+    let report = importer(ImportMode::Lenient)
+        .read_asset(&io, &model)
+        .unwrap();
+    assert_image_omitted(&report);
+
+    let error = importer(ImportMode::Strict)
+        .read_asset(&io, &model)
+        .unwrap_err();
+    assert!(error.is_not_found(), "{error:?}");
+    assert!(matches!(error.kind(), ImportErrorKind::Asset { path, .. }
+        if path.as_str() == "textures/missing.png"));
+}
+
+#[test]
+fn image_sidecar_without_backend_is_recoverable_only_in_lenient_mode() {
+    let (io, model) = image_asset("textures/a.png");
+    let bytes = io.get(&model).unwrap();
+    let report = importer(ImportMode::Lenient)
+        .read_bytes(model.as_str(), bytes)
+        .unwrap();
+    assert_image_omitted(&report);
+
+    let error = importer(ImportMode::Strict)
+        .read_bytes(model.as_str(), bytes)
+        .unwrap_err();
+    assert!(
+        matches!(error.kind(), ImportErrorKind::Reference { origin, reference, source: IoError::NoBackend }
+            if origin == &model && reference == "textures/a.png"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn empty_image_sidecar_is_recoverable_only_in_lenient_mode() {
+    let (mut io, model) = image_asset("textures/empty.png");
+    io.insert(AssetPath::new("textures/empty.png").unwrap(), &[][..]);
+    let report = importer(ImportMode::Lenient)
+        .read_asset(&io, &model)
+        .unwrap();
+    assert_image_omitted(&report);
+
+    let error = importer(ImportMode::Strict)
+        .read_asset(&io, &model)
+        .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
 }
 
 #[test]

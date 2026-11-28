@@ -2,7 +2,9 @@ use baozi_core::{
     AnimationInterpolation, AnimationTarget, AnimationValues, Mat4, Quat, Scene, Vec3,
 };
 use baozi_format_collada::ColladaImporter;
-use baozi_import::{FormatRegistry, ImportError, ImportMode, ImportReport, Importer};
+use baozi_import::{
+    FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport, Importer,
+};
 
 fn fixture(animations: &str, libraries: &str, nodes: &str) -> String {
     format!(
@@ -17,10 +19,19 @@ fn fixture(animations: &str, libraries: &str, nodes: &str) -> String {
 }
 
 fn load(input: &str, mode: ImportMode) -> Result<ImportReport, ImportError> {
+    load_with_limits(input, mode, ImportLimits::default())
+}
+
+fn load_with_limits(
+    input: &str,
+    mode: ImportMode,
+    limits: ImportLimits,
+) -> Result<ImportReport, ImportError> {
     let mut registry = FormatRegistry::new();
     registry.register(ColladaImporter).unwrap();
     Importer::new(registry)
         .with_mode(mode)
+        .with_limits(limits)
         .read_bytes("animation.dae", input.as_bytes())
 }
 
@@ -194,6 +205,85 @@ fn clips_trim_and_rebase_nested_animations_and_preserve_step_edges() {
         hold.channels[0].values,
         AnimationValues::Vec3(vec![[3.0, 2.0, 3.0], [1.0, 2.0, 3.0]])
     );
+}
+
+#[test]
+fn shared_clips_report_invalid_authored_channels_once() {
+    let animations = r##"<animation id="shared"><channel source="#unused"/></animation>"##;
+    let clips = repeated_clips(32);
+    let report = load(&fixture(animations, &clips, ""), ImportMode::Lenient).unwrap();
+    assert!(report.scene.animations.is_empty());
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "collada.animation_target");
+}
+
+#[test]
+fn shared_clip_channel_evaluations_consume_the_import_budget() {
+    let curve = animation(
+        "curve",
+        "actor/motion.X",
+        (2, "0 1"),
+        (2, "0 0 1 1"),
+        None,
+        "",
+    );
+    let channels = r##"<channel source="#curve-sampler" target="actor/motion.X"/>"##.repeat(128);
+    let animations = format!(r#"<animation id="shared">{curve}{channels}</animation>"#);
+    let input = fixture(
+        &animations,
+        &repeated_clips(512),
+        r#"<node id="actor"><translate sid="motion">0 0 0</translate></node>"#,
+    );
+    let result = load_with_limits(
+        &input,
+        ImportMode::Lenient,
+        ImportLimits {
+            max_total_bytes: 1024 * 1024,
+            max_diagnostics: 0,
+            ..ImportLimits::default()
+        },
+    );
+    assert!(
+        matches!(
+            result.as_ref().map_err(ImportError::kind),
+            Err(ImportErrorKind::LimitExceeded {
+                resource: "COLLADA clip-channel evaluations",
+                ..
+            })
+        ),
+        "expected the clip evaluation budget to be exhausted, got {:?}",
+        result.err()
+    );
+}
+
+#[test]
+fn a_rejected_channel_does_not_extend_the_clip() {
+    let good = animation("good", "actor/motion.X", (2, "0 2"), (1, "0 1"), None, "");
+    let bad = animation(
+        "bad",
+        "actor/motion.Y",
+        (2, "0 100"),
+        (2, "0 0 1 1"),
+        None,
+        "",
+    );
+    let input = fixture(
+        &format!("{good}{bad}"),
+        "",
+        r#"<node id="actor"><translate sid="motion">0 0 0</translate></node>"#,
+    );
+    let report = load(&input, ImportMode::Lenient).unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.scene.animations.len(), 1);
+    assert_eq!(report.scene.animations[0].duration, 2.0);
+}
+
+fn repeated_clips(count: usize) -> String {
+    let clip = r##"<animation_clip><instance_animation url="#shared"/></animation_clip>"##;
+    format!(
+        "<library_animation_clips>{}</library_animation_clips>",
+        clip.repeat(count)
+    )
 }
 
 #[test]

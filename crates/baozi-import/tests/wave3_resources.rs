@@ -324,6 +324,7 @@ fn uri_origins_resolve_offline_and_through_memory_asset_io() {
     let expected =
         AssetPath::new("https://cdn.example.test/models/texture%20one.png?v=2#pixel").unwrap();
     let reference = "../texture%20one.png?v=2#pixel";
+    let other_reference = "//other.example.test/texture.png";
     let bytes: Arc<[u8]> = Arc::from(&b"m"[..]);
     let case = importer({
         let bytes = bytes.clone();
@@ -333,6 +334,7 @@ fn uri_origins_resolve_offline_and_through_memory_asset_io() {
             assert_eq!(ctx.read_primary_range(0, 1)?, b"m");
             let origin = ctx.source_path().clone();
             assert_eq!(ctx.resolve_reference(&origin, reference)?, expected);
+            assert!(ctx.resolve_reference(&origin, other_reference).is_err());
             assert!(matches!(
                 ctx.open_relative(&origin, reference)
                     .unwrap_err()
@@ -351,6 +353,10 @@ fn uri_origins_resolve_offline_and_through_memory_asset_io() {
     let report = importer(move |ctx| {
         let origin = ctx.source_path().clone();
         assert_eq!(ctx.resolve_reference(&origin, reference)?, expected);
+        assert_eq!(
+            ctx.resolve_reference(&origin, other_reference)?.as_str(),
+            "https://other.example.test/texture.png"
+        );
         assert_eq!(
             ctx.read_relative(&origin, reference)?.1.as_ref(),
             b"texture"

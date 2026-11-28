@@ -3,7 +3,7 @@ use std::{borrow::Cow, collections::HashMap, sync::Arc};
 use baozi_core::{Image, ImageData, ImageId, Scene};
 use baozi_import::{
     AssetHandle, DecodeBudget, ImportContext, ImportError, ImportErrorKind, ImportLimits,
-    try_reserve_exact, util::uri::normalize_relative_uri,
+    ImportMode, IoError, try_reserve_exact, util::uri::normalize_relative_uri,
 };
 
 use crate::xml::Element;
@@ -71,12 +71,10 @@ impl Images {
                 Some(id)
             }
             Err(error)
-                if matches!(
-                    error.kind(),
-                    ImportErrorKind::InvalidData { .. }
-                        | ImportErrorKind::Reference { .. }
-                        | ImportErrorKind::Asset { .. }
-                ) =>
+                if ctx.mode() == ImportMode::Lenient
+                    && (matches!(error.kind(), ImportErrorKind::InvalidData { .. })
+                        || error.is_not_found()
+                        || matches!(error.io_error(), Some(IoError::NoBackend))) =>
             {
                 ctx.recover("collada.image", error.to_string(), None)?;
                 None

@@ -152,8 +152,9 @@ impl<'a> BinaryReader<'a> {
     }
 
     /// Reads `count` values under a format-specific count limit and a shared byte budget.
-    /// The vector's storage is charged on success. On error the cursor and that charge are
-    /// rolled back. A callback that allocates additional storage must budget it separately.
+    /// The declared storage is reserved against the budget up front, but the vector grows as
+    /// values are decoded. On error the cursor and the charge are rolled back. A callback that
+    /// allocates additional storage must budget it separately.
     pub fn read_vec_bounded<T>(
         &mut self,
         count: usize,
@@ -163,6 +164,7 @@ impl<'a> BinaryReader<'a> {
         mut read: impl FnMut(&mut Self) -> Result<T, ImportError>,
     ) -> Result<Vec<T>, ImportError> {
         const RESOURCE: &str = "binary array";
+        const INITIAL_CAPACITY: usize = 4096;
         check_cancelled(cancel)?;
         ImportLimits::check_count("binary array elements", count, max_count)?;
         let length = (count as u64)
@@ -170,13 +172,18 @@ impl<'a> BinaryReader<'a> {
             .ok_or_else(|| ImportError::invalid_data("binary array byte count overflow"))?;
         let charge = budget.reserve(RESOURCE, length)?;
         let mut values = Vec::new();
-        try_reserve_exact(&mut values, count, RESOURCE)?;
         let mut reader = self.clone();
         for index in 0..count {
             if index.is_multiple_of(256) {
                 check_cancelled(cancel)?;
             }
-            values.push(read(&mut reader)?);
+            let value = read(&mut reader)?;
+            let capacity = values.capacity();
+            if values.len() == capacity {
+                let next_capacity = capacity.saturating_mul(2).max(INITIAL_CAPACITY).min(count);
+                try_reserve_exact(&mut values, next_capacity - capacity, RESOURCE)?;
+            }
+            values.push(value);
         }
         check_cancelled(cancel)?;
         if !std::ptr::eq(reader.bytes, self.bytes)
@@ -325,6 +332,46 @@ mod tests {
         );
         assert_eq!(reader.read_mat4_le().unwrap().columns, matrix);
         assert!(reader.is_empty());
+    }
+
+    #[test]
+    fn truncated_vector_reports_eof_before_reserving_its_declared_capacity() {
+        let beyond_vec_capacity = isize::MAX as usize / size_of::<u32>() + 1;
+        for count in [1_000_000, beyond_vec_capacity] {
+            let budget = SharedByteBudget::new(count as u64 * size_of::<u32>() as u64);
+            let mut reader = BinaryReader::new(&[0; 4]);
+            let error = reader
+                .read_vec_bounded(count, count, &budget, &CancellationToken::new(), |reader| {
+                    reader.read_u32_le()
+                })
+                .unwrap_err();
+            let ImportErrorKind::InvalidData {
+                location: Some(location),
+                ..
+            } = error.kind()
+            else {
+                panic!("expected a truncated binary array, got {error:?}");
+            };
+            assert_eq!(location.byte_span, Some(4..8));
+            assert_eq!((reader.position(), budget.used()), (0, 0));
+        }
+    }
+
+    #[test]
+    fn bounded_vector_can_grow_to_its_full_count() {
+        let mut bytes = [1; 4097];
+        bytes[4096] = 2;
+        let count = bytes.len();
+        let budget = SharedByteBudget::new(count as u64);
+        let mut reader = BinaryReader::new(&bytes);
+        let values = reader
+            .read_vec_bounded(count, count, &budget, &CancellationToken::new(), |reader| {
+                reader.read_u8()
+            })
+            .unwrap();
+        assert_eq!(values, bytes);
+        assert!(reader.is_empty());
+        assert_eq!(budget.used(), count as u64);
     }
 
     #[test]

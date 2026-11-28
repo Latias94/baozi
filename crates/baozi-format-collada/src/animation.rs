@@ -25,6 +25,12 @@ mod output;
 mod targets;
 mod trs;
 
+struct ResolvedChannel<'a> {
+    ordinal: usize,
+    address: &'a str,
+    sampler: usize,
+}
+
 pub(crate) fn animated_nodes(
     doc: &Document<'_>,
     budget: &DecodeBudget,
@@ -71,63 +77,94 @@ pub(crate) fn read<'a>(
     let placements = Placements::new(doc, nodes, morphs, budget, ctx)?;
     let mut addresses = Addresses::new(doc);
     let mut samplers = Samplers::new(doc);
-    let mut bindings: HashMap<&str, Result<Vec<Binding>, ImportError>> = HashMap::new();
+    let mut bindings: HashMap<&str, Vec<Binding>> = HashMap::new();
+    let mut resolved = Vec::new();
+    for span in library.selected(ctx)? {
+        for ordinal in span {
+            ctx.check_cancelled()?;
+            let channel = library.channels[ordinal];
+            let Some(address) = channel.attr("target") else {
+                ctx.recover(
+                    "collada.animation_target",
+                    "animation channel requires a target",
+                    None,
+                )?;
+                continue;
+            };
+            if !bindings.contains_key(address) {
+                let placements = match addresses
+                    .target(address, budget, ctx)
+                    .and_then(|target| placements.bind(&target, ctx))
+                {
+                    Ok(placements) => placements,
+                    Err(error) => {
+                        recover(ctx, "collada.animation_target", address, error)?;
+                        Vec::new()
+                    }
+                };
+                reserve_map(
+                    &mut bindings,
+                    budget,
+                    "COLLADA resolved animation addresses",
+                )?;
+                bindings.insert(address, placements);
+            }
+            if bindings[address].is_empty() {
+                continue;
+            }
+            match channel
+                .attr("source")
+                .ok_or_else(|| invalid("animation channel requires a source sampler"))
+                .and_then(|url| samplers.lookup(url, budget, ctx))
+            {
+                Ok(sampler) => push(
+                    &mut resolved,
+                    ResolvedChannel {
+                        ordinal,
+                        address,
+                        sampler,
+                    },
+                    ctx,
+                )?,
+                Err(error) => recover(ctx, "collada.animation_curve", address, error)?,
+            }
+        }
+    }
+
+    // Charge work for every projected binding, including clip-local conflicts and failures.
+    const BYTES_PER_CLIP_BINDING: u64 = 64;
     for clip in library.clips {
         ctx.check_cancelled()?;
         let mut minimum = 0.0_f64;
         let mut maximum = f64::NEG_INFINITY;
         let mut groups = Groups::default();
         for span in clip.channels {
-            for channel in &library.channels[span] {
-                ctx.check_cancelled()?;
-                let Some(address) = channel.attr("target") else {
-                    ctx.recover(
-                        "collada.animation_target",
-                        "animation channel requires a target",
-                        None,
-                    )?;
-                    continue;
-                };
-                if !bindings.contains_key(address) {
-                    let result = addresses
-                        .target(address, budget, ctx)
-                        .and_then(|target| placements.bind(&target, ctx));
-                    reserve_map(
-                        &mut bindings,
-                        budget,
-                        "COLLADA resolved animation addresses",
-                    )?;
-                    bindings.insert(address, result);
-                }
-                let bindings = match &bindings[address] {
-                    Ok(bindings) if bindings.is_empty() => continue,
-                    Ok(bindings) => bindings,
-                    Err(error) => {
-                        recover(ctx, "collada.animation_target", address, error.clone())?;
-                        continue;
-                    }
-                };
-                let sampler = channel
-                    .attr("source")
-                    .ok_or_else(|| invalid("animation channel requires a source sampler"))
-                    .and_then(|url| samplers.lookup(url, budget, ctx));
-                let sampler = match sampler {
-                    Ok(sampler) => sampler,
-                    Err(error) => {
-                        recover(ctx, "collada.animation_curve", address, error)?;
-                        continue;
-                    }
-                };
+            let first = resolved.partition_point(|channel| channel.ordinal < span.start);
+            for &ResolvedChannel {
+                address, sampler, ..
+            } in resolved[first..]
+                .iter()
+                .take_while(|channel| channel.ordinal < span.end)
+            {
+                let bindings = &bindings[address];
                 let curve = &samplers.curves[sampler];
-                minimum = minimum.min(curve.times[0]);
-                maximum = maximum.max(curve.times[curve.times.len() - 1]);
+                let bytes_per_binding = BYTES_PER_CLIP_BINDING.saturating_add(curve.width as u64);
+                ctx.reserve_bytes(
+                    "COLLADA clip-channel evaluations",
+                    (bindings.len() as u64).saturating_mul(bytes_per_binding),
+                )?
+                .commit();
+                let mut added = false;
                 for &binding in bindings {
                     ctx.check_cancelled()?;
-                    if let Err(error) =
-                        groups.add(scene, binding, sampler, curve.width, budget, ctx)
-                    {
-                        recover(ctx, "collada.animation_target", address, error)?;
+                    match groups.add(scene, binding, sampler, curve.width, budget, ctx) {
+                        Ok(()) => added = true,
+                        Err(error) => recover(ctx, "collada.animation_target", address, error)?,
                     }
+                }
+                if added {
+                    minimum = minimum.min(curve.times[0]);
+                    maximum = maximum.max(curve.times[curve.times.len() - 1]);
                 }
             }
         }

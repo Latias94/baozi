@@ -170,7 +170,19 @@ impl Importer {
         bytes: &[u8],
         id: &str,
     ) -> Result<ImportReport, ImportError> {
-        self.load(self.options(), |options| {
+        self.read_bytes_as_with(name, bytes, id, self.options())
+    }
+
+    /// Imports bytes using a registered format ID and operation-specific options,
+    /// then runs any configured pipeline.
+    pub fn read_bytes_as_with(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        id: &str,
+        options: &ImportOptions,
+    ) -> Result<ImportReport, ImportError> {
+        self.load(options, |options| {
             self.inner.read_bytes_as_with(name, bytes, id, options)
         })
     }
@@ -226,7 +238,19 @@ impl Importer {
         path: &AssetPath,
         id: &str,
     ) -> Result<ImportReport, ImportError> {
-        self.load(self.options(), |options| {
+        self.read_asset_as_with(io, path, id, self.options())
+    }
+
+    /// Imports an asset through an IO backend using a registered format ID and
+    /// operation-specific options, then runs any configured pipeline.
+    pub fn read_asset_as_with(
+        &self,
+        io: &dyn AssetIo,
+        path: &AssetPath,
+        id: &str,
+        options: &ImportOptions,
+    ) -> Result<ImportReport, ImportError> {
+        self.load(options, |options| {
             self.inner.read_asset_as_with(io, path, id, options)
         })
     }
@@ -313,6 +337,15 @@ assert_eq!(scenes, [baozi::SceneSummary {
         bytes: &[u8],
     ) -> Result<Vec<AssetDependency>, ImportError> {
         self.inner.list_dependencies_bytes(name, bytes)
+    }
+
+    /// Lists dependencies without copying the shared primary payload.
+    pub fn list_dependencies_shared_bytes(
+        &self,
+        name: &str,
+        bytes: Arc<[u8]>,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        self.inner.list_dependencies_shared_bytes(name, bytes)
     }
 
     /// Discovers dependencies and can inspect material libraries present in the backend.

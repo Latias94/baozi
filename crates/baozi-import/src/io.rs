@@ -55,8 +55,12 @@ pub trait AssetIo: Send + Sync {
         self.open(path).is_ok()
     }
 
-    /// Resolve a sidecar before opening it. Override this method to enforce
-    /// backend policy or to resolve relative references against a URI origin.
+    /// Resolves a sidecar before opening it. The default resolves local relative paths
+    /// and treats absolute paths and URIs as independent references.
+    ///
+    /// Overrides that use [`AssetPath::resolve_uri_relative`] apply RFC 3986 resolution,
+    /// which can change the scheme, host, or port. Backends can enforce a same-origin
+    /// URI policy with [`AssetPath::resolve_uri_same_origin`].
     fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {
         Ok(origin.resolve_from_file(reference)?)
     }
@@ -100,7 +104,8 @@ pub trait AssetIo: Send + Sync {
 }
 
 /// An in-memory asset namespace that shares payloads with its callers.
-/// References from URI origins use RFC 3986 resolution.
+/// References from URI origins use RFC 3986 resolution, including changes of scheme,
+/// host, or port.
 /// Directory listings support local paths and infer directories from stored descendants.
 ///
 /// # Examples

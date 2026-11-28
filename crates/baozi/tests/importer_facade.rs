@@ -1,0 +1,172 @@
+use std::sync::{Arc, Mutex};
+
+use baozi::import::{FormatImporter, FormatInfo, FormatRegistry, ImportContext};
+use baozi::{
+    AssetDependency, AssetPath, DependencyKind, ImportError, ImportMode, ImportOptions, Importer,
+    IoError, MemoryAssetIo, Scene,
+};
+
+struct Fixture(Arc<[u8]>);
+
+impl FormatImporter for Fixture {
+    fn info(&self) -> FormatInfo {
+        FormatInfo {
+            id: "fixture",
+            name: "Fixture",
+            extensions: &["fixture"],
+        }
+    }
+
+    fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+        ctx.recover("fixture.recovery", "recoverable fixture", None)?;
+        Ok(Scene::default())
+    }
+
+    fn list_dependencies(
+        &self,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        assert!(Arc::ptr_eq(&self.0, &ctx.primary_shared_bytes().unwrap()));
+        let origin = ctx.source_path().clone();
+        let reference = "preview.png";
+        assert!(matches!(
+            ctx.open_relative(&origin, reference)
+                .unwrap_err()
+                .io_error(),
+            Some(IoError::NoBackend)
+        ));
+        Ok(vec![AssetDependency {
+            reference: reference.into(),
+            resolved: Some(ctx.resolve_reference(&origin, reference)?),
+            kind: DependencyKind::Image,
+            required: false,
+        }])
+    }
+}
+
+#[test]
+fn explicit_format_imports_use_per_call_options() {
+    let bytes = b"asset";
+    let importer = Importer::new(FormatRegistry::new())
+        .with_format(Fixture(bytes.as_slice().into()))
+        .with_mode(ImportMode::Strict);
+    #[cfg(feature = "postprocess")]
+    let importer = importer.with_postprocess(baozi::Pipeline::new());
+    let stages = Arc::new(Mutex::new(Vec::new()));
+    let options = ImportOptions::default()
+        .with_mode(ImportMode::Lenient)
+        .with_progress({
+            let stages = Arc::clone(&stages);
+            move |event| stages.lock().unwrap().push(event.stage.to_owned())
+        });
+    let path = AssetPath::new("model.unknown").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(path.clone(), bytes.as_slice());
+
+    assert!(
+        importer
+            .read_bytes_as(path.as_str(), bytes, "fixture")
+            .is_err()
+    );
+    assert!(importer.read_asset_as(&io, &path, "fixture").is_err());
+    let from_bytes = importer
+        .read_bytes_as_with(path.as_str(), bytes, "fixture", &options)
+        .unwrap();
+    let from_io = importer
+        .read_asset_as_with(&io, &path, "fixture", &options)
+        .unwrap();
+    assert_eq!(from_bytes, from_io);
+    assert_eq!(from_bytes.format.id, "fixture");
+    assert_eq!(from_bytes.loaded_assets, [path]);
+    assert_eq!(from_bytes.diagnostics[0].code, "fixture.recovery");
+    let stages = stages.lock().unwrap();
+    assert_eq!(
+        stages.iter().filter(|stage| *stage == "complete").count(),
+        2
+    );
+    #[cfg(feature = "postprocess")]
+    assert_eq!(
+        stages
+            .iter()
+            .filter(|stage| *stage == "import_complete")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn shared_dependency_discovery_reuses_the_primary_allocation() {
+    let bytes: Arc<[u8]> = b"asset".as_slice().into();
+    let importer = Importer::new(FormatRegistry::new()).with_format(Fixture(Arc::clone(&bytes)));
+    let dependencies = importer
+        .list_dependencies_shared_bytes("https://cdn.example.test/models/asset.fixture", bytes)
+        .unwrap();
+    assert_eq!(
+        dependencies,
+        [AssetDependency {
+            reference: "preview.png".into(),
+            resolved: Some(AssetPath::new("https://cdn.example.test/models/preview.png").unwrap()),
+            kind: DependencyKind::Image,
+            required: false,
+        }]
+    );
+}
+
+#[cfg(feature = "format-gltf")]
+#[test]
+fn uri_dependency_discovery_respects_the_selected_resolver() {
+    let importer = Importer::default();
+    let name = "https://cdn.example.test/models/asset.gltf";
+    let origin = AssetPath::new(name).unwrap();
+    let bytes = br#"{
+        "asset":{"version":"2.0"},
+        "images":[
+            {"uri":"../textures/a%20b.png?v=1"},
+            {"uri":"//external.example.test/host.png"},
+            {"uri":"http://cdn.example.test/scheme.png"},
+            {"uri":"//cdn.example.test:8443/port.png"},
+            {"uri":"file:///fixtures/local.png"}
+        ]
+    }"#;
+    let from_bytes = importer.list_dependencies_bytes(name, bytes).unwrap();
+    let from_shared = importer
+        .list_dependencies_shared_bytes(name, Arc::from(bytes.as_slice()))
+        .unwrap();
+    assert_eq!(from_shared, from_bytes);
+    assert_eq!(
+        from_bytes
+            .iter()
+            .map(|dep| (
+                dep.reference.as_str(),
+                dep.resolved.as_ref().map(AssetPath::as_str)
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "../textures/a%20b.png?v=1",
+                Some("https://cdn.example.test/textures/a%20b.png?v=1")
+            ),
+            ("//external.example.test/host.png", None),
+            ("http://cdn.example.test/scheme.png", None),
+            ("//cdn.example.test:8443/port.png", None),
+            ("file:///fixtures/local.png", None),
+        ]
+    );
+
+    let mut io = MemoryAssetIo::new();
+    io.insert(origin.clone(), bytes.as_slice());
+    let from_io = importer.list_dependencies_asset(&io, &origin).unwrap();
+    assert_eq!(
+        from_io
+            .iter()
+            .map(|dep| dep.resolved.as_ref().map(AssetPath::as_str))
+            .collect::<Vec<_>>(),
+        [
+            Some("https://cdn.example.test/textures/a%20b.png?v=1"),
+            Some("https://external.example.test/host.png"),
+            Some("http://cdn.example.test/scheme.png"),
+            Some("https://cdn.example.test:8443/port.png"),
+            Some("file:///fixtures/local.png"),
+        ]
+    );
+}

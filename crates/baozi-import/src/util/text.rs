@@ -33,15 +33,16 @@ pub enum TextEncoding {
 }
 
 /// Decodes bytes in the specified encoding. Strict mode rejects malformed input and Lenient
-/// mode substitutes the Unicode replacement character. The boolean indicates transcoding or
-/// replacement. A UTF-8 BOM remains in the result, and a matching UTF-16 BOM is consumed.
+/// mode substitutes the Unicode replacement character. The boolean is `true` for transcoding
+/// (including lossless transcoding), replacement, or removal of a matching UTF-16 BOM. It is
+/// `false` when the input is borrowed unchanged. A UTF-8 BOM remains in the result.
 #[cfg(feature = "encoding_rs")]
 pub fn decode_text_with(
     bytes: &[u8],
     encoding: TextEncoding,
     mode: ImportMode,
 ) -> Result<(Cow<'_, str>, bool), ImportError> {
-    let (encoding, bytes) = match encoding {
+    let (encoding, payload) = match encoding {
         TextEncoding::Utf8 => return decode_utf8(bytes, mode),
         TextEncoding::Windows1252 => (encoding_rs::WINDOWS_1252, bytes),
         TextEncoding::Gbk => (encoding_rs::GBK, bytes),
@@ -57,14 +58,19 @@ pub fn decode_text_with(
             bytes.strip_prefix(b"\xfe\xff").unwrap_or(bytes),
         ),
     };
-    if mode == ImportMode::Lenient {
-        Ok((encoding.decode_without_bom_handling(bytes).0, true))
-    } else {
-        encoding
-            .decode_without_bom_handling_and_without_replacement(bytes)
-            .map(|text| (text, true))
-            .ok_or_else(|| ImportError::invalid_data(format!("invalid {} text", encoding.name())))
-    }
+    let (text, had_errors) = match mode {
+        ImportMode::Lenient => encoding.decode_without_bom_handling(payload),
+        ImportMode::Strict => (
+            encoding
+                .decode_without_bom_handling_and_without_replacement(payload)
+                .ok_or_else(|| {
+                    ImportError::invalid_data(format!("invalid {} text", encoding.name()))
+                })?,
+            false,
+        ),
+    };
+    let changed = payload.len() != bytes.len() || had_errors || matches!(text, Cow::Owned(_));
+    Ok((text, changed))
 }
 
 /// A line of decoded text without its terminator.
@@ -283,6 +289,21 @@ mod tests {
 
     #[cfg(feature = "encoding_rs")]
     #[test]
+    fn explicit_ascii_compatible_encodings_borrow_ascii_unchanged() {
+        use TextEncoding::*;
+        for encoding in [Utf8, Windows1252, Gbk, Gb18030, ShiftJis, EucKr] {
+            for mode in [ImportMode::Strict, ImportMode::Lenient] {
+                let result = decode_text_with(b"mesh", encoding, mode).unwrap();
+                assert!(
+                    matches!(result, (Cow::Borrowed("mesh"), false)),
+                    "{encoding:?} {mode:?}: {result:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "encoding_rs")]
+    #[test]
     fn explicit_encoding_decodes_legacy_field_bytes_without_sniffing() {
         use TextEncoding::*;
         for (bytes, encoding, expected) in [
@@ -291,11 +312,16 @@ mod tests {
             (&b"\x82\xa0"[..], ShiftJis, "\u{3042}"),
             (&b"\xb0\xa1"[..], EucKr, "\u{ac00}"),
             (&b"\xef\xbb\xbf"[..], Windows1252, "\u{ef}\u{bb}\u{bf}"),
+            (&b"\xff\xfe"[..], Utf16Le, ""),
             (&b"\xff\xfe\x34\x12"[..], Utf16Le, "\u{1234}"),
+            (&b"m\0e\0s\0h\0"[..], Utf16Le, "mesh"),
+            (&b"\xfe\xff"[..], Utf16Be, ""),
             (&b"\xfe\xff\x12\x34"[..], Utf16Be, "\u{1234}"),
         ] {
-            let (text, changed) = decode_text_with(bytes, encoding, ImportMode::Strict).unwrap();
-            assert_eq!((text.as_ref(), changed), (expected, true));
+            for mode in [ImportMode::Strict, ImportMode::Lenient] {
+                let (text, changed) = decode_text_with(bytes, encoding, mode).unwrap();
+                assert_eq!((text.as_ref(), changed), (expected, true));
+            }
         }
         let input = b"valid\x82";
         assert!(decode_text_with(input, ShiftJis, ImportMode::Strict).is_err());

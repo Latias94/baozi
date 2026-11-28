@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::TryReserveError, fmt};
+use std::{borrow::Cow, collections::TryReserveError, fmt, net::Ipv6Addr};
 
 use fluent_uri::{Uri, UriRef};
 
@@ -24,9 +24,12 @@ pub enum PathError {
     /// A local path resolver received a relative reference with a URI origin.
     #[error("resolving a relative reference from a URI requires a custom asset resolver")]
     RelativeToUri,
-    /// The base or reference failed URI parsing or reference resolution.
+    /// The base or reference is invalid or cannot be resolved.
     #[error("invalid asset URI or URI reference")]
     InvalidUri,
+    /// The resolved URI changes origin, or a URI has no comparable origin.
+    #[error("asset URI cannot be resolved within the same origin")]
+    CrossOrigin,
 }
 
 /// A UTF-8 asset location. Local paths use `/` separators, are normalized
@@ -50,6 +53,27 @@ impl AssetPath {
         normalize_local(path).map(Self)
     }
 
+    /// Returns the directory containing this asset.
+    ///
+    /// A top-level relative path has directory `.`. Local roots are their own directory.
+    /// A hierarchical URI resolves `.` against itself, producing a directory URI
+    /// with a trailing slash. Opaque or malformed URIs are returned as-is.
+    pub fn parent_dir(&self) -> Self {
+        if self.is_uri() {
+            return match self.resolve_uri(".") {
+                Ok((base, directory)) if !base.scheme().as_str().eq_ignore_ascii_case("data") => {
+                    Self(directory.into_string())
+                }
+                _ => self.clone(),
+            };
+        }
+
+        let (prefix, tail, root_depth) = local_prefix(self.as_str());
+        let end = prefix.len() + local_parent_tail(tail, root_depth).len();
+        let parent = if end == 0 { "." } else { &self.0[..end] };
+        Self(parent.to_owned())
+    }
+
     /// Resolves a relative reference against the declaring asset's directory.
     /// Rooted paths, drive-qualified paths, and URIs are independent references.
     /// A backend can supply URI-relative resolution through `AssetIo::resolve`.
@@ -65,12 +89,8 @@ impl AssetPath {
             return Err(PathError::RelativeToUri);
         }
 
-        let (prefix, tail, root_depth) = local_prefix(&self.0);
-        let directory = if root_depth > 0 && tail.split('/').count() <= root_depth {
-            tail
-        } else {
-            tail.rsplit_once('/').map_or("", |(directory, _)| directory)
-        };
+        let (prefix, tail, root_depth) = local_prefix(self.as_str());
+        let directory = local_parent_tail(tail, root_depth);
         if prefix.is_empty() && directory.is_empty() {
             return normalize_local(reference).map(Self);
         }
@@ -84,8 +104,46 @@ impl AssetPath {
     }
 
     /// Resolves an RFC 3986 reference against this URI using its query and path as the base.
+    ///
+    /// Absolute and network-path references can change the scheme, host, or port.
+    /// Use [`Self::resolve_uri_same_origin`] when a reference must stay on the base origin.
     /// Resolution discards the base fragment and preserves escapes in the surviving components.
     pub fn resolve_uri_relative(&self, reference: &str) -> Result<Self, PathError> {
+        let (_, resolved) = self.resolve_uri(reference)?;
+        Ok(Self(resolved.into_string()))
+    }
+
+    /// Resolves an RFC 3986 reference and requires the same scheme, host, and effective port.
+    ///
+    /// Scheme and host spellings compare ASCII case-insensitively. IPv6 literals compare by
+    /// address. An absent or empty port uses the scheme's registered default when known.
+    /// A port that does not fit in a `u16` returns [`PathError::InvalidUri`].
+    /// A `file:` URI, a URI without a nonempty host, or a different origin returns
+    /// [`PathError::CrossOrigin`]. The returned URI preserves the spelling from resolution.
+    pub fn resolve_uri_same_origin(&self, reference: &str) -> Result<Self, PathError> {
+        let (base, resolved) = self.resolve_uri(reference)?;
+        let scheme = base.scheme();
+        if scheme.as_str().eq_ignore_ascii_case("file") || scheme != resolved.scheme() {
+            return Err(PathError::CrossOrigin);
+        }
+        let (Some(base), Some(destination)) = (base.authority(), resolved.authority()) else {
+            return Err(PathError::CrossOrigin);
+        };
+        if base.host().is_empty() || !same_uri_host(base.host(), destination.host()) {
+            return Err(PathError::CrossOrigin);
+        }
+        let base_port = base.port_to_u16().map_err(|_| PathError::InvalidUri)?;
+        let destination_port = destination
+            .port_to_u16()
+            .map_err(|_| PathError::InvalidUri)?;
+        let default_port = scheme.default_port();
+        if base_port.or(default_port) != destination_port.or(default_port) {
+            return Err(PathError::CrossOrigin);
+        }
+        Ok(Self(resolved.into_string()))
+    }
+
+    fn resolve_uri(&self, reference: &str) -> Result<(Uri<&str>, Uri<String>), PathError> {
         if reference.contains('\0') {
             return Err(PathError::Nul);
         }
@@ -100,7 +158,7 @@ impl AssetPath {
         if !has_uri_scheme(resolved.as_str()) {
             return Err(PathError::AmbiguousPrefix);
         }
-        Ok(Self(resolved.into_string()))
+        Ok((base, resolved))
     }
 
     /// Borrows the stored path or URI spelling.
@@ -212,6 +270,19 @@ fn has_uri_scheme(path: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
 }
 
+fn same_uri_host(base: &str, destination: &str) -> bool {
+    if base.eq_ignore_ascii_case(destination) {
+        return true;
+    }
+    let ipv6 = |host: &str| {
+        host.strip_prefix('[')?
+            .strip_suffix(']')?
+            .parse::<Ipv6Addr>()
+            .ok()
+    };
+    ipv6(base).is_some_and(|address| ipv6(destination) == Some(address))
+}
+
 /// Splits a slash-delimited host path into a prefix, its tail, and the number of
 /// leading tail components that belong to the root.
 fn local_prefix(path: &str) -> (&str, &str, usize) {
@@ -239,6 +310,14 @@ fn local_prefix(path: &str) -> (&str, &str, usize) {
         return ("/", tail, 0);
     }
     ("", path, 0)
+}
+
+fn local_parent_tail(tail: &str, root_depth: usize) -> &str {
+    if root_depth > 0 && tail.split('/').count() <= root_depth {
+        tail
+    } else {
+        tail.rsplit_once('/').map_or("", |(directory, _)| directory)
+    }
 }
 
 fn normalize_local(path: &str) -> Result<String, PathError> {
@@ -431,5 +510,160 @@ mod tests {
             assert_eq!(path.as_str(), raw);
             assert_eq!(path.extension(), extension, "{raw:?}");
         }
+    }
+
+    #[test]
+    fn parent_dirs_preserve_local_roots_and_uri_directory_syntax() {
+        for (path, expected) in [
+            ("model.pvx", "."),
+            ("models/robot/model.pvx", "models/robot"),
+            (".", "."),
+            ("/model.pvx", "/"),
+            ("/", "/"),
+            ("C:model.pvx", "C:"),
+            (r"C:\model.pvx", "C:/"),
+            (r"\\server\share\model.pvx", "//server/share"),
+            ("//server/share", "//server/share"),
+            (r"\\?\C:\models\model.pvx", "//?/C:/models"),
+            ("//?/C:/model.pvx", "//?/C:"),
+            ("//?/unc/server/share/model.pvx", "//?/unc/server/share"),
+            ("//?/unc/server/share", "//?/unc/server/share"),
+            ("//./fixture.device/model.pvx", "//./fixture.device"),
+            (
+                "https://example.test/models/cube.pvx?v=1#preview",
+                "https://example.test/models/",
+            ),
+            (
+                "https://example.test/models/",
+                "https://example.test/models/",
+            ),
+            ("https://example.test?x=1", "https://example.test/"),
+            ("asset:/models/cube.pvx", "asset:/models/"),
+            ("file:///models/cube.pvx", "file:///models/"),
+            ("data:,inline", "data:,inline"),
+        ] {
+            assert_eq!(
+                AssetPath::new(path).unwrap().parent_dir(),
+                AssetPath::new(expected).unwrap(),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn same_origin_resolution_preserves_rfc_reference_spelling() {
+        let origin =
+            AssetPath::new("https://cdn.example.test/models/cube.pvx?v=1#preview").unwrap();
+        for (reference, expected) in [
+            ("../a%20b.bin", "https://cdn.example.test/a%20b.bin"),
+            ("/mesh.bin", "https://cdn.example.test/mesh.bin"),
+            ("", "https://cdn.example.test/models/cube.pvx?v=1"),
+            (
+                "#bounds",
+                "https://cdn.example.test/models/cube.pvx?v=1#bounds",
+            ),
+            ("?v=2", "https://cdn.example.test/models/cube.pvx?v=2"),
+            (
+                "HTTPS://CDN.EXAMPLE.TEST:0443/mesh.bin",
+                "HTTPS://CDN.EXAMPLE.TEST:0443/mesh.bin",
+            ),
+            (
+                "//cdn.example.test:/mesh.bin",
+                "https://cdn.example.test:/mesh.bin",
+            ),
+        ] {
+            assert_eq!(
+                origin.resolve_uri_same_origin(reference).unwrap().as_str(),
+                expected,
+                "{reference:?}"
+            );
+        }
+
+        for (origin, reference, expected) in [
+            (
+                "https://cdn.example.test:9443/cube.pvx",
+                "mesh.bin",
+                "https://cdn.example.test:9443/mesh.bin",
+            ),
+            (
+                "http://[2001:db8::1]/cube.pvx",
+                "//[2001:0DB8:0:0:0:0:0:1]:80/mesh.bin",
+                "http://[2001:0DB8:0:0:0:0:0:1]:80/mesh.bin",
+            ),
+            (
+                "asset://bundle/cube.pvx",
+                "mesh.bin",
+                "asset://bundle/mesh.bin",
+            ),
+        ] {
+            assert_eq!(
+                AssetPath::new(origin)
+                    .unwrap()
+                    .resolve_uri_same_origin(reference)
+                    .unwrap()
+                    .as_str(),
+                expected,
+                "{origin:?} {reference:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn same_origin_resolution_rejects_origin_changes_and_missing_origins() {
+        let origin = AssetPath::new("https://cdn.example.test/models/cube.pvx").unwrap();
+        for reference in [
+            "//other.example.test/mesh.bin",
+            "https://other.example.test/mesh.bin",
+            "http://cdn.example.test:443/mesh.bin",
+            "//cdn.example.test:9443/mesh.bin",
+            "https://cdn.example.test@other.example.test/mesh.bin",
+            "https:/mesh.bin",
+            "https:///mesh.bin",
+            "FiLe:///fixtures/mesh.bin",
+        ] {
+            assert_eq!(
+                origin.resolve_uri_same_origin(reference),
+                Err(PathError::CrossOrigin),
+                "{reference:?}"
+            );
+        }
+
+        for (origin, reference) in [
+            ("file:///fixtures/cube.pvx", "mesh.bin"),
+            (
+                "FiLe://cdn.example.test/cube.pvx",
+                "//cdn.example.test/mesh.bin",
+            ),
+            ("https:/cube.pvx", "/mesh.bin"),
+            ("https:///cube.pvx", "mesh.bin"),
+            ("asset:opaque", "asset:another"),
+            ("asset://bundle/cube.pvx", "//bundle:451/mesh.bin"),
+            (
+                "https://cdn.example.test:9443/cube.pvx",
+                "//cdn.example.test/mesh.bin",
+            ),
+        ] {
+            assert_eq!(
+                AssetPath::new(origin)
+                    .unwrap()
+                    .resolve_uri_same_origin(reference),
+                Err(PathError::CrossOrigin),
+                "{origin:?} {reference:?}"
+            );
+        }
+
+        for reference in ["bad%xy.bin", "//cdn.example.test:65536/mesh.bin"] {
+            assert_eq!(
+                origin.resolve_uri_same_origin(reference),
+                Err(PathError::InvalidUri)
+            );
+        }
+        assert_eq!(origin.resolve_uri_same_origin("a\0b"), Err(PathError::Nul));
+        assert_eq!(
+            AssetPath::new("model.pvx")
+                .unwrap()
+                .resolve_uri_same_origin("mesh.bin"),
+            Err(PathError::InvalidUri)
+        );
     }
 }

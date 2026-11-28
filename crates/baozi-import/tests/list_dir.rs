@@ -258,6 +258,29 @@ fn memory_lists_only_distinct_direct_children_in_the_requested_namespace() {
 }
 
 #[test]
+fn plugins_can_list_the_primary_directory_at_the_root_or_nested() {
+    let importer = importer(|ctx| {
+        let source = ctx.source_path();
+        let siblings = ctx.list_dir(&source.parent_dir())?;
+        assert_eq!(
+            siblings,
+            [source.clone(), source.resolve_from_file("preview.png")?]
+        );
+        Ok(())
+    });
+    for (model, preview) in [
+        ("model.toy", "preview.png"),
+        ("models/model.toy", "models/preview.png"),
+    ] {
+        let model = asset(model);
+        let mut io = MemoryAssetIo::new();
+        io.insert(model.clone(), b"primary".as_slice());
+        io.insert(asset(preview), b"preview".as_slice());
+        importer.read_asset(&io, &model).unwrap();
+    }
+}
+
+#[test]
 fn memory_listing_charges_retained_paths_to_the_import_budget() {
     let primary = asset("model.toy");
     let mut io = MemoryAssetIo::new();

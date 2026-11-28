@@ -16,7 +16,9 @@ use quick_xml::{
     name::{Namespace, NamespaceResolver, PrefixDeclaration, QName, ResolveResult},
 };
 
-use crate::{ByteReservation, ImportContext, ImportError, ImportLimits, try_reserve};
+use crate::{
+    ByteReservation, ImportContext, ImportError, ImportLimits, try_reserve, try_reserve_exact,
+};
 
 /// Maximum encoded bytes in an attribute value, including namespace declarations.
 pub const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
@@ -27,7 +29,7 @@ pub struct XmlOptions {
     /// Maximum element depth, with the root at depth one.
     pub max_depth: usize,
     /// Maximum attributes per element, including declarations.
-    /// `None` relies on the admitted input bound.
+    /// With `None`, scratch vector growth is charged against the import's byte limit.
     pub max_attributes: Option<usize>,
     /// Expose empty elements as consecutive start and end events.
     pub expand_empty_elements: bool,
@@ -173,11 +175,13 @@ impl<'input> XmlReader<'input> {
         bound_namespace(self.namespaces.resolve_attribute(QName(name)).0)
     }
 
-    /// Looks up a named namespace declaration in the current event's scope.
+    /// Looks up a named namespace prefix in the current event's scope, including `xml`.
     pub fn prefix_namespace(&self, prefix: &str) -> Option<&str> {
-        self.namespaces.bindings().find_map(|(name, uri)| {
-            (name == PrefixDeclaration::Named(prefix)).then(|| uri.into_inner())
-        })
+        if prefix.is_empty() || prefix == "xmlns" || prefix.contains(':') {
+            return None;
+        }
+        let name = format!("{prefix}:");
+        bound_namespace(self.namespaces.resolve_prefix(QName(&name).prefix(), false))
     }
 
     /// Reads one event, polling cancellation and reusing `attributes` for start tags.
@@ -320,7 +324,22 @@ impl<'input> XmlReader<'input> {
             } else {
                 (attribute.value, None)
             };
-            try_reserve(attributes, 1, "XML attributes")?;
+            if attributes.len() == attributes.capacity() {
+                if self.options.max_attributes.is_none() {
+                    const RESOURCE: &str = "XML attribute slots";
+                    let additional = attributes.capacity().max(1);
+                    let bytes = (additional as u64)
+                        .checked_mul(size_of::<Attribute<'_>>() as u64)
+                        .ok_or_else(|| {
+                            ImportError::invalid_data("XML attribute storage overflow")
+                        })?;
+                    let charge = context.reserve_bytes(RESOURCE, bytes)?;
+                    try_reserve_exact(attributes, additional, RESOURCE)?;
+                    charge.commit();
+                } else {
+                    try_reserve(attributes, 1, "XML attributes")?;
+                }
+            }
             attributes.push(Attribute {
                 name: attribute.key.into_inner(),
                 value,
@@ -331,8 +350,14 @@ impl<'input> XmlReader<'input> {
         self.namespaces.set_level(depth as u16);
         for attribute in attributes.iter() {
             if let Some(prefix) = QName(attribute.name).as_namespace_binding() {
+                let value = attribute.value();
+                if matches!(prefix, PrefixDeclaration::Named(_)) && value.is_empty() {
+                    return Err(ImportError::invalid_data(
+                        "XML 1.0 requires a nonempty namespace URI for a named prefix",
+                    ));
+                }
                 self.namespaces
-                    .add(prefix, Namespace(attribute.value()))
+                    .add(prefix, Namespace(value))
                     .map_err(xml_error)?;
             }
         }
@@ -550,6 +575,79 @@ mod tests {
                 actual: 3,
             }
         ));
+    }
+
+    #[test]
+    fn xml_1_0_rejects_empty_prefixed_namespace_declarations() {
+        let source = "<root xmlns:p='urn:outer'><child xmlns:p=''/></root>";
+        let options = ImportOptions::default();
+        let context = context(source, &options);
+        let mut scratch = Vec::new();
+        let mut xml = XmlReader::new(source, XmlOptions::default());
+
+        xml.read_event(&mut scratch, &context).unwrap();
+        let error = xml.read_event(&mut scratch, &context).unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+    }
+
+    #[test]
+    fn namespace_lookup_uses_builtin_and_scoped_prefixes() {
+        let source = "<root xmlns='urn:default' xmlns:p='urn:outer'>\
+            <p:child xmlns='' xmlns:p='urn:inner' xml:lang='en'/><p:sibling/></root>";
+        let options = ImportOptions::default();
+        let context = context(source, &options);
+        let mut scratch = Vec::new();
+        let mut xml = XmlReader::new(source, XmlOptions::default());
+
+        assert_eq!(
+            xml.prefix_namespace("xml"),
+            Some("http://www.w3.org/XML/1998/namespace")
+        );
+        assert_eq!(xml.prefix_namespace("p"), None);
+        xml.read_event(&mut scratch, &context).unwrap();
+        assert_eq!(xml.prefix_namespace("p"), Some("urn:outer"));
+        assert_eq!(xml.prefix_namespace(""), None);
+        assert_eq!(xml.prefix_namespace("p:other"), None);
+        xml.read_event(&mut scratch, &context).unwrap();
+        assert_eq!(xml.prefix_namespace("p"), Some("urn:inner"));
+        assert_eq!(xml.element_namespace("unprefixed"), None);
+        xml.read_event(&mut scratch, &context).unwrap();
+        assert_eq!(xml.prefix_namespace("p"), Some("urn:outer"));
+        assert_eq!(xml.element_namespace("unprefixed"), Some("urn:default"));
+    }
+
+    #[test]
+    fn attribute_scratch_growth_uses_the_byte_budget_without_a_count_limit() {
+        let source = "<root a='1'><reuse a='2'/><grow a='3' b='4'/></root>";
+        let slot_bytes = size_of::<Attribute<'_>>() as u64;
+        let limit = source.len() as u64 + slot_bytes;
+        let options = ImportOptions::default().with_limits(ImportLimits {
+            max_total_bytes: limit,
+            ..ImportLimits::default()
+        });
+        let context = context(source, &options);
+        let mut scratch = Vec::new();
+        let mut xml = XmlReader::new(
+            source,
+            XmlOptions {
+                max_attributes: None,
+                ..XmlOptions::default()
+            },
+        );
+
+        xml.read_event(&mut scratch, &context).unwrap();
+        xml.read_event(&mut scratch, &context).unwrap();
+        let error = xml.read_event(&mut scratch, &context).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded {
+                resource: "XML attribute slots",
+                maximum,
+                actual,
+            } if *maximum == limit && *actual == limit + slot_bytes
+        ));
+        assert_eq!(context.budget().used(), limit);
+        assert!(scratch.is_empty());
     }
 
     #[test]
