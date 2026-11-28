@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::{collections::BTreeMap, error::Error, path::PathBuf};
 
 use baozi::scene::NodeId;

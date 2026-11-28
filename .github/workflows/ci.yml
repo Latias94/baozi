@@ -33,10 +33,7 @@ jobs:
         with:
           tool: cargo-nextest,cargo-deny@0.20.2
       - run: cargo fmt --all -- --check
-      - run: shasum -a 256 -c --quiet SHA256SUMS
-        working-directory: crates/baozi-format-usd
-      - run: shasum -a 256 -c --quiet SHA256SUMS
-        working-directory: tools/consumers/assets/fixtures
+      - run: python3 scripts/check_hygiene.py
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: python3 -m unittest discover -s scripts/tests
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers

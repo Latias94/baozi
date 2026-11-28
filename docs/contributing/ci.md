@@ -9,6 +9,7 @@ and export feature.
 
 ```sh
 cargo fmt --all -- --check
+python3 scripts/check_hygiene.py
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo nextest run --locked --workspace --all-features
 cargo test --locked --doc --workspace --all-features
@@ -27,3 +28,8 @@ conditioning produces identical GLB bytes with serial and parallel execution.
 The eleven fuzz targets have separate AddressSanitizer smoke jobs and a
 [scheduled campaign](../../.github/workflows/fuzz.yml).
 [Fuzzing](fuzzing.md) · [Renderer adapter selection](../../tools/consumers/render-wgpu/README.md)
+
+The hygiene check uses Python 3.11 or newer. It checks Cargo version declarations and package
+files, source-level lint roots, the module size ceiling with explicit exceptions, and both
+coverage and SHA-256 hashes of tracked fixture manifests. Stage new fixtures and their manifest
+entries before running the parity check locally.

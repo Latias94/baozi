@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::{path::PathBuf, process::ExitCode, time::Instant};
 
 use baozi::{AssetPath, FsAssetIo, Importer};
