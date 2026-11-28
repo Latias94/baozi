@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-#![warn(missing_docs)]
+#![deny(missing_docs)]
 //! Owned 3D scene data, math, and structural validation.
 //!
 //! Build and edit a [`Scene`] using its entity arenas and typed IDs. Declare the

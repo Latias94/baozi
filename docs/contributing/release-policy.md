@@ -9,7 +9,8 @@ registry for interdependent packages during verification.
 
 ```sh
 cargo package --locked --all-features \
-  -p baozi-core -p baozi-eval -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi-export -p baozi
+  -p baozi-core -p baozi-eval -p baozi-import -p baozi-postprocess \
+  -p baozi-format-gltf -p baozi-format-3mf -p baozi-export -p baozi -p baozi-cli
 ```
 
 Use a fresh `CARGO_TARGET_DIR` for a repeated local verification. Cargo's temporary package
@@ -22,8 +23,8 @@ Review published feature definitions, license files, package contents and the fo
 
 For an authorized crates.io release, publish `baozi-core` first, then `baozi-eval`, `baozi-import`,
 and `baozi-postprocess`. Publish `baozi-format-gltf` and `baozi-format-3mf`, then `baozi-export`
-and `baozi`.
+and `baozi`. Publish the `baozi-cli` binary package after `baozi`.
 Verify each dependency version is available from the registry before the next dependent
 package's dry run and upload.
 
-The `baozi-cli` package is installed from a source checkout. [CLI installation](../../crates/baozi-cli/README.md)
+The CLI package ships the `baozi` binary and both license files. [CLI installation](../../crates/baozi-cli/README.md)

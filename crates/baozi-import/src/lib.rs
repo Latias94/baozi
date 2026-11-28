@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-#![warn(missing_docs)]
+#![deny(missing_docs)]
 //! Asset IO, format plugins, and the import lifecycle.
 
 #[cfg(feature = "archive")]

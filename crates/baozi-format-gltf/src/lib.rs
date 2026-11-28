@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-#![warn(missing_docs)]
+#![deny(missing_docs)]
 //! glTF 2.0 and GLB import for Baozi.
 
 mod accessor;

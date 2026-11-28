@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-#![warn(missing_docs)]
+#![deny(missing_docs)]
 //! Evaluates authored Baozi scenes and packs mesh streams for runtime use.
 
 mod animation;

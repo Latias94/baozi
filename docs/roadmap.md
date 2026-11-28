@@ -31,10 +31,11 @@ foundations:
 
 ## v2 Foundation
 
-The workspace contains seven library crates and a source-installable `baozi` CLI. The default
+The workspace contains eight library crates and an installable `baozi` CLI. The default
 importer covers glTF/GLB, VRM 1.0, 3MF, OBJ/MTL, PLY, and STL. The optional `export` feature
-writes GLB/glTF, STL, OBJ/MTL, and PLY. Scene discovery lists glTF scenes without decoding geometry,
-and `archive` exposes the bounded ZIP namespace used by the 3MF importer.
+writes GLB/glTF, STL, OBJ/MTL, and PLY. Discovery lists glTF scenes and external dependencies
+without decoding geometry. The `archive` feature exposes the bounded ZIP namespace used by the
+3MF importer.
 
 The consumer tests check pinned Khronos and Assimp assets, Strict GLB round trips, and indexed
 GPU readback of the original and exported scenes. Optional reference roots extend the corpus to
@@ -49,7 +50,8 @@ official VRM samples and larger glTF extension assets.
 | **P1** | VRM 1.0 and 3MF | Avatar metadata, MToon, and 3MF package and production assemblies are implemented |
 | **P1** | Collada | Streaming XML import through `FormatImporter` |
 | **P1** | Binary FBX 7.x | Optional format crate (`baozi-format-fbx`) behind `FormatImporter` |
-| **P1** | glTF compression | Pure Rust `EXT_meshopt_compression` decoder and configurable Draco decoder hook are implemented |
-| **P2** | `baozi-eval` | Optional companion crate for detached animation/skinning/morph evaluation outputting GPU-ready joint matrices & morph weights |
-| **P2** | Exporter and CLI | GLB/glTF and native mesh writers plus inspect, validate, and convert commands are implemented |
+| **P1** | glTF compression | Pure Rust meshopt encoding and decoding, attribute quantization, and a configurable Draco decoder |
+| **P2** | `baozi-eval` | Samples animation, skinning, morphs, and VRM node constraints and packs vertex and index streams for GPU use |
+| **P2** | Asset conditioning | QEM simplification, opaque overdraw optimization, and first-use vertex layout |
+| **P2** | Exporter and CLI | Native mesh writers, scene and dependency listings, semantic `diff`, and static pose baking |
 | **P2** | BVH / PMX / USD | Demand-driven motion-capture, avatar, and composed-stage profiles |

@@ -1,8 +1,10 @@
 # Baozi CLI
 
-`baozi` inspects, validates, and converts 3D assets. It reads STL, OBJ, PLY, 3MF, glTF, GLB, and VRM.
+`baozi` inspects, validates, compares, and converts 3D assets. It reads STL, OBJ, PLY, 3MF, glTF,
+GLB, and VRM.
 
-Install it from the repository checkout.
+Install a published version with `cargo install --locked baozi-cli`. Use the source checkout to
+install the development version.
 
 ```sh
 cargo install --locked --path crates/baozi-cli
@@ -12,7 +14,10 @@ cargo install --locked --path crates/baozi-cli
 baozi inspect "assets/Part A.obj"
 baozi inspect "assets/Part A.obj" --json
 baozi validate "assets/Part A.obj" --strict
-baozi convert "assets/Part A.obj" "Part A.glb" --preset quality --optimize
+baozi list-scenes scenes.gltf --json
+baozi list-deps scenes.gltf
+baozi diff original.glb conditioned.glb --pose-at 0.5 --tolerance 0.001
+baozi convert model.gltf model.glb --scene 1 --optimize --compress meshopt
 ```
 
 ## Inspect and validate
@@ -32,14 +37,43 @@ On success, `inspect INPUT --json` writes one object with these fields.
 
 A diagnostic's `location` is `null` when unavailable. Otherwise it is an object with `path`, one-based `line` and `column`, and a `byte_span` with zero-based `start` and exclusive `end`. Unavailable fields are `null`. The importer supplies the asset path, which can identify the input file, a companion resource, or a member of a container.
 
+## Discover and compare
+
+`list-scenes INPUT` lists source scene indices, names, and the default marker. `list-deps INPUT`
+lists authored external references, resolved paths when available, their purpose, and whether
+they are required. Discovery skips geometry decoding. Both commands accept `--strict` and
+`--json`. JSON lists use the fields `index`, `name`, and `is_default` for scenes and `reference`,
+`resolved`, `kind`, and `required` for dependencies.
+
+`diff LEFT RIGHT` compares scene counts, space, bounds, primitive shapes, materials, and
+animations in scene order. With `--pose-at SEC` it also compares evaluated world-space positions
+and bounds at the selected time in the first animation, or at rest for an asset without a clip.
+`--tolerance F32` sets the absolute numeric tolerance per component and defaults to `0.00001`.
+`--json` writes `equal` and `differences`, with `path`, `left`, and `right` for each difference.
+Reports include up to 64 entries and count further differences in `omitted_differences`.
+
 ## Convert
 
-`convert IN OUT` selects the exporter from the output extension. Supported outputs are `.glb`, `.gltf`, `.obj`, `.stl`, and `.ply`. The CLI embeds the buffer in `.gltf` output. OBJ can write companion MTL and texture files. It reuses a companion filename when the existing bytes match and reports an error on a conflict. On failure it attempts to remove companions created by that export.
+`convert IN OUT` selects the exporter from the output extension. Supported outputs are `.glb`,
+`.gltf`, `.obj`, `.stl`, and `.ply`. The CLI defaults to an embedded `.gltf` buffer. OBJ can write
+companion MTL and texture files. Identical companions are reused. A conflicting sidecar is an
+error unless `--overwrite` is enabled. If file publication fails, the exporter attempts to remove
+new companions and restore replaced ones.
 
-- `--space wgpu|directx|unity|unreal|gltf|blender` selects the coordinate, unit, winding, and UV conventions for the scene before export. GLB and glTF accept only `--space gltf`, which is equivalent to omitting `--space` for those formats.
+- `--space wgpu|vulkan|opengl|directx|unity|unreal|gltf|blender` selects the coordinate, unit, winding, and UV conventions for the scene before export. GLB and glTF accept only `--space gltf`, which is equivalent to omitting `--space` for those formats.
 - `--preset none|fast|quality|max` selects a postprocessing preset. `none` is the default, and the other values use `Pipeline::realtime_fast`, `Pipeline::realtime_quality`, and `Pipeline::max_quality`, respectively.
-- `--optimize` enables redundant material removal, scene graph optimization, mesh optimization, and vertex cache optimization. For glTF or GLB, it triangulates polygons before optimization. Each enabled pass runs once in the pipeline's dependency order.
-- `--flip-uvs` reflects V and updates the scene's declared UV origin when it is known. An explicit target UV origin takes precedence and the pipeline reports that it skipped the requested flip. All six `--space` values specify a UV origin.
+- `--optimize` enables material, graph, and mesh optimization, vertex cache optimization, opaque overdraw optimization, and first-use vertex layout. It triangulates surfaces before optimization for glTF, GLB, and STL.
+- `--flip-uvs` reflects V and updates the scene's declared UV origin when it is known. An explicit target UV origin takes precedence.
+- `--scene INDEX` imports a zero-based glTF, GLB, or VRM source scene.
+- `--compress none|quantize|meshopt` sets geometry encoding for glTF or GLB. The default is `none`.
+- `--simplify RATIO` triangulates surfaces and targets that fraction of each indexed triangle list. `0` requests maximum simplification. Boundary, seam, and topology constraints can retain more triangles than requested.
+- `--bake-frame SEC` samples the first animation, or the rest pose when there is no clip, and exports static geometry with sampled transforms, skinning, morphs, and VRM node constraints. VRM SpringBone metadata is retained.
+- `--gltf-buffer auto|embedded|separate` controls buffer placement for `.gltf`. `auto` chooses a sibling `.bin` for file export. GLB stores its buffer in its binary chunk.
+- `--gltf-images embedded|separate` controls image placement for glTF and GLB. `embedded` is the default, and `separate` writes images next to the primary file.
+- `--stl-ascii` and `--ply-ascii` select text output for their respective formats.
+- `--max-file-bytes`, `--max-total-bytes`, `--max-vertices`, and `--max-indices` override the corresponding import budgets.
+- `--overwrite` allows atomic replacement of conflicting regular sidecars.
+- `--progress` reports import, baking, postprocessing, and export progress to stderr. Press Ctrl-C to request cancellation.
 - `--strict` enables strict import.
 - `--loss-policy lenient|strict` controls export. `lenient` is the default and reports representation losses. `strict` rejects them.
 
@@ -51,4 +85,6 @@ The glTF and GLB exporters always normalize to glTF coordinates and top-left UVs
 
 Text summaries and success messages go to stdout. Diagnostics and errors go to stderr and identify the import, validation, postprocessing, or export stage. Successful `inspect --json` calls include import diagnostics in the JSON. If import fails, `inspect --json` reports the error on stderr and leaves stdout empty.
 
-The exit code is `0` on success, `1` when an operation fails, and `2` for invalid command-line arguments.
+Exit status `0` indicates success, `1` indicates an operation failure, `2` indicates invalid
+command-line arguments, `3` indicates a completed `diff` with differences, and `130` indicates
+an operation interrupted by Ctrl-C.

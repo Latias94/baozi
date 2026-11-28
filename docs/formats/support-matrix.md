@@ -29,3 +29,7 @@ losses, and Lenient returns diagnostics for the changes it applies.
 3MF and VRM 1.0 scenes can be converted to GLB. GLB retains supported VRM payloads and MToon
 extensions. Native 3MF package output is outside the exporter's format set.
 [Exporter options](../../crates/baozi-export/README.md)
+
+The `baozi` CLI exposes compression, glTF scene selection, resource placement, and import limits
+alongside its geometry processing presets. `list-scenes` and `list-deps` report the source
+structure without decoding geometry. [CLI usage](../../crates/baozi-cli/README.md)

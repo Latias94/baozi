@@ -6,9 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Inspect, validate, and convert 3D assets with Baozi"
+description = "Inspect, compare, condition, and convert 3D assets with Baozi"
 readme = "README.md"
-publish = false
+publish = true
+categories = ["command-line-utilities", "graphics"]
+keywords = ["3d", "gltf", "mesh", "asset"]
 
 [[bin]]
 name = "baozi"
@@ -17,8 +19,10 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-baozi = { workspace = true, features = ["fs", "all-formats", "postprocess", "export", "serde"] }
+baozi = { workspace = true, features = ["fs", "all-formats", "postprocess", "export", "eval", "serde"] }
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
+ctrlc = "3.5"
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

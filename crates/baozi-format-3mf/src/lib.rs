@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-#![warn(missing_docs)]
+#![deny(missing_docs)]
 //! Import 3D Manufacturing Format packages into Baozi scenes.
 
 use std::{collections::HashMap, hash::Hash};

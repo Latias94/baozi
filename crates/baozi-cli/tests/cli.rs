@@ -437,3 +437,208 @@ fn convert_returns_an_error_when_the_output_cannot_be_written() {
     assert!(stderr.contains("out mesh.glb"), "{stderr}");
     assert!(!dir.path().join(output).exists());
 }
+
+#[test]
+fn discovery_lists_scenes_and_sidecars_without_opening_geometry() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("multi.gltf"),
+        r#"{
+            "asset":{"version":"2.0"},"scene":1,
+            "scenes":[{"name":"First"},{"name":"Second"}],
+            "buffers":[{"byteLength":12,"uri":"mesh%20data.bin"}],
+            "images":[{"uri":"albedo.png"}]
+        }"#,
+    )
+    .unwrap();
+
+    let scenes = run(dir.path(), &["list-scenes", "multi.gltf", "--json"]);
+    assert!(scenes.status.success(), "{scenes:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&scenes.stdout).unwrap(),
+        json!([
+            {"index": 0, "name": "First", "is_default": false},
+            {"index": 1, "name": "Second", "is_default": true}
+        ])
+    );
+    let deps = run(dir.path(), &["list-deps", "multi.gltf", "--json"]);
+    assert!(deps.status.success(), "{deps:?}");
+    let deps: Value = serde_json::from_slice(&deps.stdout).unwrap();
+    let deps = deps.as_array().unwrap();
+    assert!(
+        deps.contains(&json!({
+            "kind": "buffer", "reference": "mesh%20data.bin", "resolved": "mesh data.bin",
+            "required": true
+        })),
+        "{deps:?}"
+    );
+    assert!(
+        deps.iter()
+            .any(|dep| dep["kind"] == "image" && dep["resolved"] == "albedo.png")
+    );
+}
+
+#[test]
+fn convert_selects_an_authored_scene_and_enforces_limit_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("multi.gltf"),
+        r#"{
+            "asset":{"version":"2.0"},"scene":0,
+            "nodes":[{"name":"First"},{"name":"Second"}],
+            "scenes":[{"nodes":[0]},{"nodes":[1],"name":"selected"}]
+        }"#,
+    )
+    .unwrap();
+    let output = run(
+        dir.path(),
+        &["convert", "multi.gltf", "selected.glb", "--scene", "1"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(inspect(dir.path(), "selected.glb")["name"], "selected");
+
+    fs::write(dir.path().join("triangle.obj"), OBJ).unwrap();
+    for (option, limit) in [
+        ("--max-file-bytes", "12"),
+        ("--max-total-bytes", "12"),
+        ("--max-vertices", "2"),
+        ("--max-indices", "2"),
+    ] {
+        let output = run(
+            dir.path(),
+            &["convert", "triangle.obj", "limited.glb", option, limit],
+        );
+        assert!(failed(&output, "import").contains("limit"), "{output:?}");
+        assert!(!dir.path().join("limited.glb").exists());
+    }
+}
+
+#[test]
+fn convert_roundtrips_each_compression_mode_and_reports_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("triangle.obj"),
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\nf 1//1 2//1 3//1\n",
+    )
+    .unwrap();
+    for (mode, extension) in [
+        ("quantize", "KHR_mesh_quantization"),
+        ("meshopt", "EXT_meshopt_compression"),
+    ] {
+        let name = format!("{mode}.gltf");
+        let output = run(
+            dir.path(),
+            &[
+                "convert",
+                "triangle.obj",
+                &name,
+                "--compress",
+                mode,
+                "--optimize",
+                "--progress",
+            ],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        for stage in ["import", "postprocess", "export"] {
+            assert!(stderr.contains(&format!("progress: {stage}")), "{stderr}");
+        }
+        let path = dir.path().join(name);
+        let json: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(
+            json["extensionsUsed"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(extension))
+        );
+        let scene = Importer::default()
+            .with_mode(ImportMode::Strict)
+            .read_file(path)
+            .unwrap()
+            .scene;
+        assert_eq!(scene.meshes[0].primitives[0].face_count(), 1);
+    }
+}
+
+#[test]
+fn convert_simplifies_an_indexed_grid_and_exports_ascii_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut grid = String::new();
+    for y in 0..9 {
+        for x in 0..9 {
+            writeln!(grid, "v {x} {y} 0").unwrap();
+        }
+    }
+    for y in 0..8 {
+        for x in 0..8 {
+            let i = y * 9 + x + 1;
+            writeln!(grid, "f {i} {} {} {}", i + 1, i + 10, i + 9).unwrap();
+        }
+    }
+    fs::write(dir.path().join("grid.obj"), grid).unwrap();
+
+    let out = run(
+        dir.path(),
+        &[
+            "convert",
+            "grid.obj",
+            "grid.stl",
+            "--optimize",
+            "--simplify",
+            "0.5",
+            "--stl-ascii",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        fs::read(dir.path().join("grid.stl"))
+            .unwrap()
+            .starts_with(b"solid")
+    );
+    let triangles = inspect(dir.path(), "grid.stl")["counts"]["triangles"]
+        .as_u64()
+        .unwrap();
+    assert!((1..128).contains(&triangles), "{triangles}");
+
+    let out = run(
+        dir.path(),
+        &["convert", "grid.stl", "grid.ply", "--ply-ascii"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        fs::read(dir.path().join("grid.ply"))
+            .unwrap()
+            .starts_with(b"ply\nformat ascii 1.0")
+    );
+}
+
+#[test]
+fn convert_requires_overwrite_to_replace_a_conflicting_buffer() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("mesh.stl");
+    fs::write(&input, STL).unwrap();
+    let args = [
+        "convert",
+        "mesh.stl",
+        "model.gltf",
+        "--gltf-buffer",
+        "separate",
+    ];
+    let output = run(dir.path(), &args);
+    assert!(output.status.success(), "{output:?}");
+    let buffer = dir.path().join("model.bin");
+    let old = fs::read(&buffer).unwrap();
+
+    fs::write(input, STL.replace("vertex 1 0 0", "vertex 2 0 0")).unwrap();
+    let output = run(dir.path(), &args);
+    failed(&output, "export");
+    assert_eq!(fs::read(&buffer).unwrap(), old);
+    assert_eq!(inspect(dir.path(), "model.gltf")["bounds"]["max"][0], 1.0);
+
+    let mut args = args.to_vec();
+    args.push("--overwrite");
+    let output = run(dir.path(), &args);
+    assert!(output.status.success(), "{output:?}");
+    assert_ne!(fs::read(&buffer).unwrap(), old);
+    assert_eq!(inspect(dir.path(), "model.gltf")["bounds"]["max"][0], 2.0);
+}

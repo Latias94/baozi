@@ -61,7 +61,7 @@ let scene = baozi::load_file("model.gltf")?.scene;
 let (glb, report) = baozi::export::Exporter::default().export_to_bytes("model.glb", &scene)?;
 ```
 
-Run the `baozi` CLI from a source checkout to inspect, validate, or convert an asset.
+Run the `baozi` CLI from a source checkout to inspect, validate, compare, or convert an asset.
 
 ```sh
 cargo run --locked -p baozi-cli -- inspect model.gltf --json

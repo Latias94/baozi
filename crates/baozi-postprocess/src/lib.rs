@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-#![warn(missing_docs)]
+#![deny(missing_docs)]
 //! In-place geometry preparation for owned Baozi scenes.
 
 mod context;
