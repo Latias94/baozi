@@ -1,33 +1,70 @@
-use std::{fmt::Write, time::Instant};
+use std::{path::Path, time::Instant};
 
 use baozi::export::formats::GltfCompression;
-use baozi::{Exporter, Importer, Pipeline, SceneSpace};
+use baozi::{Exporter, Importer, Pipeline, Scene, SceneSpace};
+use baozi_core::TopologyKind;
 
-const SIDE: usize = 50;
-const TRIANGLES_PER_TILE: usize = 2 * SIDE * SIDE;
-const USAGE: &str = "usage: conditioning_scale_probe <100000|1000000> <threads> <output.glb>";
+const USAGE: &str =
+    "usage: conditioning_scale_probe <triangles> <threads> <input> [output.glb [plain]]";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let triangles = args
-        .next()
-        .and_then(|argument| argument.to_str()?.parse::<usize>().ok())
-        .filter(|count| matches!(count, 100_000 | 1_000_000))
-        .ok_or(USAGE)?;
-    let threads = args
-        .next()
-        .and_then(|argument| argument.to_str()?.parse::<std::num::NonZeroUsize>().ok())
-        .ok_or(USAGE)?
-        .get();
-    let destination = args.next().ok_or(USAGE)?;
+    let positive = |value: std::ffi::OsString| {
+        value
+            .to_str()?
+            .parse::<std::num::NonZeroUsize>()
+            .ok()
+            .map(std::num::NonZeroUsize::get)
+    };
+    let triangles = args.next().and_then(positive).ok_or(USAGE)?;
+    let threads = args.next().and_then(positive).ok_or(USAGE)?;
+    let source = args.next().ok_or(USAGE)?;
+    let source = Path::new(&source);
+    let destination = args.next();
+    let compression = match args.next().as_deref() {
+        None => GltfCompression::Meshopt,
+        Some(mode) if mode == "plain" => GltfCompression::None,
+        _ => return Err(USAGE.into()),
+    };
     if args.next().is_some() {
-        return Err("unexpected argument".into());
+        return Err(USAGE.into());
     }
-    let tiles = triangles / TRIANGLES_PER_TILE;
-    let source = tiled_grid(tiles)?;
+    #[cfg(not(all(feature = "parallel", not(target_family = "wasm"))))]
+    if threads != 1 {
+        return Err("this build supports only one conditioning thread".into());
+    }
+
+    let input_bytes = source.metadata()?.len();
     let importer = Importer::default();
+    let start = Instant::now();
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    let mut report = importer.read_file(source)?;
+    #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+    let mut report = importer.read_bytes(
+        source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(USAGE)?,
+        &std::fs::read(source)?,
+    )?;
+    let import = start.elapsed();
+    verify_triangles(&report.scene, triangles)?;
+    println!("triangles={triangles}\nthreads={threads}\ninput_bytes={input_bytes}");
+    println!(
+        "import_seconds={:.9}\nimport_meshes={}\nimport_diagnostics={}",
+        import.as_secs_f64(),
+        report.scene.meshes.len(),
+        report.diagnostics.len(),
+    );
+    for diagnostic in &report.diagnostics {
+        eprintln!("import: {}: {}", diagnostic.code, diagnostic.message);
+    }
+    let Some(destination) = destination else {
+        return Ok(());
+    };
+
     let pipeline = Pipeline::max_quality().with_target_space(SceneSpace::GLTF);
-    let exporter = Exporter::default().with_option(GltfCompression::Meshopt);
+    let exporter = Exporter::default().with_option(compression);
     let context = baozi::postprocess::PassContext::default();
     #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     let pool = rayon::ThreadPoolBuilder::new()
@@ -35,79 +72,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     let context = context.with_thread_pool(&pool);
-    #[cfg(not(all(feature = "parallel", not(target_family = "wasm"))))]
-    if threads != 1 {
-        return Err("this build supports only one conditioning thread".into());
-    }
     let mut context = context;
 
     let start = Instant::now();
-    let mut report = importer.read_bytes("tiled-grid.obj", source.as_bytes())?;
-    let import = start.elapsed();
-    let start = Instant::now();
     pipeline.run_with(&mut report.scene, &mut context)?;
     let conditioning = start.elapsed();
-    let faces: usize = report
-        .scene
-        .meshes
-        .iter()
-        .flat_map(|mesh| &mesh.primitives)
-        .map(|primitive| primitive.face_count())
-        .sum();
-    if faces != triangles {
-        return Err(format!("expected {triangles} triangles, got {faces}").into());
-    }
+    verify_triangles(&report.scene, triangles)?;
     let start = Instant::now();
-    let (encoded, _) = exporter.export_to_bytes("tiled-grid.glb", &report.scene)?;
+    let (encoded, export_report) = exporter.export_to_bytes("tiled-grid.glb", &report.scene)?;
     let export = start.elapsed();
     std::fs::write(destination, &encoded)?;
     println!(
-        "triangles={triangles}\ntiles={tiles}\nthreads={threads}\ninput_bytes={}\noutput_bytes={}",
-        source.len(),
-        encoded.len()
+        "conditioning_seconds={:.9}\nexport_seconds={:.9}\noutput_bytes={}",
+        conditioning.as_secs_f64(),
+        export.as_secs_f64(),
+        encoded.len(),
     );
     println!(
-        "import_seconds={:.6}\nconditioning_seconds={:.6}\nexport_seconds={:.6}",
-        import.as_secs_f64(),
-        conditioning.as_secs_f64(),
-        export.as_secs_f64()
+        "conditioning_diagnostics={}\nexport_diagnostics={}",
+        context.diagnostics().len(),
+        export_report.diagnostics.len(),
     );
+    for diagnostic in context.diagnostics() {
+        eprintln!("conditioning: {}: {}", diagnostic.code, diagnostic.message);
+    }
+    for diagnostic in export_report.diagnostics {
+        eprintln!("export: {}: {}", diagnostic.code, diagnostic.message);
+    }
     Ok(())
 }
 
-fn tiled_grid(tiles: usize) -> Result<String, std::fmt::Error> {
-    let mut obj = String::new();
-    let side = SIDE + 1;
-    for tile in 0..tiles {
-        writeln!(obj, "o tile_{tile}\ns 1")?;
-        let base_x = (tile % 20) * (SIDE + 1);
-        let base_y = (tile / 20) * (SIDE + 1);
-        for y in 0..side {
-            for x in 0..side {
-                let height = if (x + y).is_multiple_of(2) {
-                    "0"
-                } else {
-                    "0.01"
-                };
-                writeln!(obj, "v {} {} {height}", base_x + x, base_y + y)?;
-                writeln!(
-                    obj,
-                    "vt {:.4} {:.4}",
-                    x as f64 / SIDE as f64,
-                    y as f64 / SIDE as f64
-                )?;
-            }
+fn verify_triangles(scene: &Scene, expected: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let mut total = 0;
+    for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
+        if primitive.topology != TopologyKind::Triangles {
+            return Err("expected triangle topology".into());
         }
-        let first = tile * side * side + 1;
-        for y in 0..SIDE {
-            for x in 0..SIDE {
-                let a = first + y * side + x;
-                let b = a + 1;
-                let c = a + side;
-                let d = c + 1;
-                writeln!(obj, "f {a}/{a} {b}/{b} {d}/{d}\nf {a}/{a} {d}/{d} {c}/{c}")?;
-            }
-        }
+        total += primitive.face_count();
     }
-    Ok(obj)
+    if total != expected {
+        return Err(format!("expected {expected} triangles, got {total}").into());
+    }
+    Ok(())
 }

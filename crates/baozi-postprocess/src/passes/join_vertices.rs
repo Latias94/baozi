@@ -20,6 +20,8 @@ use super::{
 };
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
+const INITIAL_INDEXED_KEYS: usize = 4096;
+
 /// Promotes corner and face channels to vertices and welds identical vertex tuples.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UnifyAndJoinVertices;
@@ -126,7 +128,7 @@ fn join(
             None
         };
         let layout = KeyLayout::new(primitive, columns, context)?;
-        let mut keys = HashMap::new();
+        let mut keys = indexed_keys(primitive, max_vertices)?;
         let mut vertices = Vec::new();
         let mut old_to_new = filled(count, 0)?;
         let mut removed_unused = false;
@@ -190,7 +192,7 @@ fn join(
     };
     let faces = face_sizes(source, context)?;
     let layout = KeyLayout::new(source, columns, context)?;
-    let mut keys = HashMap::new();
+    let mut keys = indexed_keys(source, max_vertices)?;
     let mut vertices = Vec::new();
     let mut indices = reserved(index_count)?;
     let mut corner = 0usize;
@@ -224,6 +226,23 @@ fn join(
     Ok(())
 }
 
+fn indexed_keys(
+    source: &Primitive,
+    max_vertices: usize,
+) -> Result<HashMap<VertexKey<'_>, u32>, PostProcessError> {
+    let mut keys = HashMap::new();
+    if let Some(indices) = &source.indices {
+        let seed = source
+            .positions
+            .len()
+            .min(indices.len())
+            .min(max_vertices)
+            .min(INITIAL_INDEXED_KEYS);
+        keys.try_reserve(seed)?;
+    }
+    Ok(keys)
+}
+
 fn intern<'a>(
     keys: &mut HashMap<VertexKey<'a>, u32>,
     layout: &'a KeyLayout<'a>,
@@ -240,6 +259,9 @@ fn intern<'a>(
         });
     }
     if keys.capacity() == next {
+        if let Some(&index) = keys.get(&key) {
+            return Ok(index);
+        }
         keys.try_reserve(1)?;
     }
     match keys.entry(key) {

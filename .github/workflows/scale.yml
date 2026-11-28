@@ -11,10 +11,11 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   scale:
-    name: OBJ scale and serial/parallel conditioning parity
+    name: Multi-format scale and serial/parallel GLB parity
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -25,8 +26,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust 1.88
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.88.0
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -36,9 +39,37 @@ jobs:
         with:
           tool: cargo-nextest
 
+      - name: Fetch recent scale baselines
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow scale.yml \
+            --branch "$GITHUB_REF_NAME" --status success --limit 5 \
+            --json databaseId,headSha,attempt \
+            --jq ".[] | select(.databaseId != $GITHUB_RUN_ID) | [.databaseId,headSha,attempt] | @tsv"); then
+            echo "No baseline available. The measurements will still run."
+            exit 0
+          fi
+          index=0
+          while IFS=$'\t' read -r run sha attempt; do
+            [[ -n "$run" ]] || continue
+            if gh run download "$run" --repo "$GITHUB_REPOSITORY" \
+              --name "baozi-scale-$sha-$run-$attempt" \
+              --dir "$RUNNER_TEMP/baozi-scale-baseline/$index"; then
+              ((index += 1))
+            fi
+            if ((index == 3)); then break; fi
+          done <<< "$runs"
+
       - name: Run scale contract and collect measurements
         timeout-minutes: 60
-        run: python3 scripts/run_scale_profile.py --threads 4 --artifact-root "$SCALE_ARTIFACT_ROOT"
+        run: |
+          baselines=()
+          for report in "$RUNNER_TEMP"/baozi-scale-baseline/*/report.json; do
+            if [[ -f "$report" ]]; then baselines+=(--baseline "$report"); fi
+          done
+          python3 scripts/run_scale_profile.py --threads 4 --artifact-root "$SCALE_ARTIFACT_ROOT" \
+            "${baselines[@]}"
 
       - name: Upload scale logs and measurements
         if: always()
