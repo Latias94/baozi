@@ -52,78 +52,27 @@ impl SceneEvaluator {
         primitive_index: usize,
         out: &mut EvaluatedPrimitive,
     ) -> Result<(), EvalError> {
-        let source = scene.mesh_instance(instance).ok_or(EvalError::InvalidData(
-            "mesh instance index is out of range",
-        ))?;
-        let local = match source.instance_transforms.as_deref() {
-            Some(locals) => Some(
-                *locals
-                    .get(placement_index)
-                    .ok_or(EvalError::InvalidData("placement index is out of range"))?,
-            ),
-            None if placement_index == 0 => None,
-            None => return Err(EvalError::InvalidData("placement index is out of range")),
-        };
-        let instance = InstancePose::new(scene, pose, instance, source)?;
-        let primitive = instance
-            .mesh
-            .primitives
-            .get(primitive_index)
-            .ok_or(EvalError::InvalidData("primitive index is out of range"))?;
-        let placement = instance.place(primitive, local)?;
-        let morphs = instance.morphs(primitive)?;
-        prepare_frames(primitive, morphs, out)?;
-        out.wide_positions.clear();
-        let wide_positions = match &primitive.positions {
-            Positions::F32(base) => {
-                morphs.copy_positions(base, &mut out.positions)?;
-                None
-            }
-            Positions::F64(base) => {
-                out.positions.clear();
-                out.positions.try_reserve(base.len())?;
-                out.positions.resize(base.len(), [0.0; 3]);
-                Some(morphs.positions(base, &mut out.wide_positions)?)
-            }
-            _ => return Err(EvalError::Unsupported("position encoding")),
-        };
+        let (primitive, placement, morphs) =
+            primitive_at(scene, pose, instance, placement_index, primitive_index)?;
+        deform(primitive, placement, morphs, true, out)
+    }
 
-        let rigid_normals = placement
-            .world
-            .normal_transform()
-            .ok_or(EvalError::NonFinite("placement normal transform"))?;
-        out.reflected_placement = placement.skin.is_none() && rigid_normals.is_reflected();
-        for (vertex, position) in out.positions.iter_mut().enumerate() {
-            let skin_matrix = placement.skin_matrix(vertex)?;
-            let linear = skin_matrix.unwrap_or(placement.world);
-            let local = wide_positions.map_or_else(|| position.map(f64::from), |wide| wide[vertex]);
-            *position = linear.transform_point3_f64(local).map(|value| value as f32);
-            if !position.iter().all(|value| value.is_finite()) {
-                return Err(EvalError::NonFinite("position"));
-            }
-            if let Some(normals) = &mut out.normals {
-                let normal = &mut normals[vertex];
-                if !normal.iter().all(|value| value.is_finite()) {
-                    return Err(EvalError::NonFinite("normal"));
-                }
-                let transform = skin_matrix
-                    .map_or(Some(rigid_normals), Mat4::normal_transform)
-                    .ok_or(EvalError::NonFinite("skin normal transform"))?;
-                let direction = transform
-                    .transform_f64(normal.map(f64::from))
-                    .unwrap_or([0.0; 3]);
-                *normal = direction.map(|value| value as f32);
-                if let Some(tangents) = &mut out.tangents {
-                    let tangent = &mut tangents[vertex];
-                    if !tangent.iter().all(|value| value.is_finite()) {
-                        return Err(EvalError::NonFinite("tangent"));
-                    }
-                    *tangent = world_tangent(*tangent, direction, linear, transform.is_reflected());
-                }
-            }
-        }
-        out.wide_positions.clear();
-        Ok(())
+    /// Deforms only the positions of a primitive placement, in world space.
+    /// Uses the same position precision and placement indexing as [`Self::deform_primitive_at`].
+    /// Clears the output normals, tangents, and reflection flag without evaluating frame data.
+    /// On error the output may be partially updated.
+    pub fn deform_positions_at(
+        &self,
+        scene: &Scene,
+        pose: &ScenePose,
+        instance: MeshInstanceId,
+        placement_index: usize,
+        primitive_index: usize,
+        out: &mut EvaluatedPrimitive,
+    ) -> Result<(), EvalError> {
+        let (primitive, placement, morphs) =
+            primitive_at(scene, pose, instance, placement_index, primitive_index)?;
+        deform(primitive, placement, morphs, false, out)
     }
 
     /// Bounds the geometry at the sampled pose, including every placement.
@@ -183,6 +132,108 @@ impl SceneEvaluator {
             })
             .transpose()
     }
+}
+
+fn primitive_at<'a>(
+    scene: &'a Scene,
+    pose: &'a ScenePose,
+    id: MeshInstanceId,
+    placement_index: usize,
+    primitive_index: usize,
+) -> Result<(&'a Primitive, PlacedPrimitive<'a>, Morphs<'a>), EvalError> {
+    let source = scene.mesh_instance(id).ok_or(EvalError::InvalidData(
+        "mesh instance index is out of range",
+    ))?;
+    let local = match source.instance_transforms.as_deref() {
+        Some(locals) => Some(
+            *locals
+                .get(placement_index)
+                .ok_or(EvalError::InvalidData("placement index is out of range"))?,
+        ),
+        None if placement_index == 0 => None,
+        None => return Err(EvalError::InvalidData("placement index is out of range")),
+    };
+    let instance = InstancePose::new(scene, pose, id, source)?;
+    let primitive = instance
+        .mesh
+        .primitives
+        .get(primitive_index)
+        .ok_or(EvalError::InvalidData("primitive index is out of range"))?;
+    Ok((
+        primitive,
+        instance.place(primitive, local)?,
+        instance.morphs(primitive)?,
+    ))
+}
+
+fn deform(
+    primitive: &Primitive,
+    placement: PlacedPrimitive<'_>,
+    morphs: Morphs<'_>,
+    with_frames: bool,
+    out: &mut EvaluatedPrimitive,
+) -> Result<(), EvalError> {
+    let rigid_normals = if with_frames {
+        prepare_frames(primitive, morphs, out)?;
+        Some(
+            placement
+                .world
+                .normal_transform()
+                .ok_or(EvalError::NonFinite("placement normal transform"))?,
+        )
+    } else {
+        out.normals = None;
+        out.tangents = None;
+        None
+    };
+    out.reflected_placement =
+        placement.skin.is_none() && rigid_normals.is_some_and(|value| value.is_reflected());
+    out.wide_positions.clear();
+    let wide_positions = match &primitive.positions {
+        Positions::F32(base) => {
+            morphs.copy_positions(base, &mut out.positions)?;
+            None
+        }
+        Positions::F64(base) => {
+            out.positions.clear();
+            out.positions.try_reserve(base.len())?;
+            out.positions.resize(base.len(), [0.0; 3]);
+            Some(morphs.positions(base, &mut out.wide_positions)?)
+        }
+        _ => return Err(EvalError::Unsupported("position encoding")),
+    };
+
+    for (vertex, position) in out.positions.iter_mut().enumerate() {
+        let skin_matrix = placement.skin_matrix(vertex)?;
+        let linear = skin_matrix.unwrap_or(placement.world);
+        let local = wide_positions.map_or_else(|| position.map(f64::from), |wide| wide[vertex]);
+        *position = linear.transform_point3_f64(local).map(|value| value as f32);
+        if !position.iter().all(|value| value.is_finite()) {
+            return Err(EvalError::NonFinite("position"));
+        }
+        if let (Some(normals), Some(rigid_normals)) = (&mut out.normals, rigid_normals) {
+            let normal = &mut normals[vertex];
+            if !normal.iter().all(|value| value.is_finite()) {
+                return Err(EvalError::NonFinite("normal"));
+            }
+            let transform = skin_matrix
+                .map_or(Some(rigid_normals), Mat4::normal_transform)
+                .ok_or(EvalError::NonFinite("skin normal transform"))?;
+            let direction = transform
+                .transform_f64(normal.map(f64::from))
+                .unwrap_or([0.0; 3]);
+            *normal = direction.map(|value| value as f32);
+            if let Some(tangents) = &mut out.tangents {
+                let tangent = &mut tangents[vertex];
+                if !tangent.iter().all(|value| value.is_finite()) {
+                    return Err(EvalError::NonFinite("tangent"));
+                }
+                *tangent = world_tangent(*tangent, direction, linear, transform.is_reflected());
+            }
+        }
+    }
+    out.wide_positions.clear();
+    Ok(())
 }
 
 struct InstancePose<'a> {

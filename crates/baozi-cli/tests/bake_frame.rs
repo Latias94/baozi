@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
 use baozi::eval::{SceneEvaluator, ScenePose};
 use baozi::scene::{
@@ -12,8 +12,8 @@ use baozi::scene::{
     TangentAttribute, TangentBasis, TopologyKind, TypedAttribute,
 };
 use baozi::{
-    CancellationToken, ExportMode, Exporter, ImportMode, Importer, Mat4, Quat, Scene, SceneSpace,
-    Vec3,
+    CancellationToken, ExportMode, Exporter, ImportLimits, ImportMode, Importer, Mat4, Quat, Scene,
+    SceneSpace, Vec3,
 };
 
 #[path = "../src/bake.rs"]
@@ -183,7 +183,13 @@ fn rest_morph_shares_geometry_and_keeps_reflected_and_empty_placements() {
     scene[hidden].instance_transforms = Some(vec![]);
     scene[hidden].morph_weights = Some(vec![0.0]);
 
-    bake::bake(&mut scene, 1.5, &CancellationToken::new()).unwrap();
+    bake::bake(
+        &mut scene,
+        1.5,
+        ImportLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
     scene.validate().unwrap();
     assert_static(&scene);
     assert_eq!(scene.meshes.len(), 2);
@@ -276,7 +282,13 @@ fn skinned_placements_keep_evaluated_frames_and_do_not_flatten_rigid_primitives(
         translation(2.0, 0.0, 0.0),
     ]);
 
-    bake::bake(&mut scene, 0.0, &CancellationToken::new()).unwrap();
+    bake::bake(
+        &mut scene,
+        0.0,
+        ImportLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
     scene.validate().unwrap();
     assert_static(&scene);
     assert_eq!(scene[owner].transform, translation(10.0, 0.0, 0.0));
@@ -322,6 +334,348 @@ fn skinned_placements_keep_evaluated_frames_and_do_not_flatten_rigid_primitives(
 }
 
 #[test]
+fn converts_the_sampled_usd_skin_with_face_varying_normals_to_glb() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("animated_skin.usda"),
+        include_bytes!("fixtures/animated_skin.usda"),
+    )
+    .unwrap();
+    let source = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_file(dir.path().join("animated_skin.usda"))
+        .unwrap()
+        .scene;
+    assert_eq!(
+        source.meshes[0].primitives[0]
+            .normals
+            .as_ref()
+            .unwrap()
+            .domain,
+        AttributeDomain::Corner
+    );
+
+    let baked = convert(dir.path(), "animated_skin.usda", "0.5");
+    assert_static(&baked);
+    let bounds = baked.compute_bounds().unwrap();
+    assert_eq!(bounds.min.to_array(), [2.0, 0.375, 0.0]);
+    assert_eq!(bounds.max.to_array(), [3.0, 1.375, 0.0]);
+    let normals = baked.meshes[0].primitives[0].normals.as_ref().unwrap();
+    assert_eq!(normals.domain, AttributeDomain::Vertex);
+    assert_eq!(normals.values, [[0.0, 0.0, 1.0]; 3]);
+}
+
+#[test]
+fn skins_authored_face_and_corner_normals_with_morphs_and_split_vertices() {
+    let x = [1.0, 0.0, 0.0];
+    let y = [0.0, 1.0, 0.0];
+    let z = [0.0, 0.0, 1.0];
+    for domain in [AttributeDomain::Face, AttributeDomain::Corner] {
+        let mut scene = Scene::new();
+        let mut rotated_joint = Node::new();
+        rotated_joint.transform = AuthoredTransform::Matrix(Mat4::from([
+            [0.0, 1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]));
+        let rotated_joint = scene.add_root_node(rotated_joint);
+        let mut translated_joint = Node::new();
+        translated_joint.transform = translation(10.0, 0.0, 0.0);
+        let translated_joint = scene.add_root_node(translated_joint);
+        let skin = scene.add_skin(Skin::new(
+            vec![rotated_joint, translated_joint],
+            vec![Mat4::IDENTITY; 2],
+        ));
+        let mut owner = Node::new();
+        owner.transform = translation(3.0, 0.0, 0.0);
+        let owner = scene.add_root_node(owner);
+
+        let mut primitive = Primitive::new(
+            TopologyKind::Triangles,
+            vec![[0.0, 0.0, 0.0], x, y, [1.0, 1.0, 0.0]].into(),
+        );
+        let normals = if domain == AttributeDomain::Face {
+            primitive.topology = TopologyKind::TriangleStrip;
+            primitive.indices = Some(vec![0, 1, 2, 3]);
+            vec![x, y]
+        } else {
+            primitive.indices = Some(vec![0, 1, 2, 2, 1, 3]);
+            vec![x, x, z, y, y, y]
+        };
+        primitive.normals = Some(TypedAttribute::new(domain, normals));
+        primitive.influences = Some(InfluenceRows::new(
+            vec![0, 1, 2, 3, 3],
+            vec![0, 1, 0],
+            vec![1.0; 3],
+        ));
+        primitive.morph_deltas.push(MorphTargetDeltas {
+            positions: Some(MorphDelta::Sparse {
+                indices: vec![1],
+                values: vec![[0.0, 0.0, 2.0]],
+            }),
+            ..MorphTargetDeltas::default()
+        });
+        let mut mesh = LogicalMesh::new(vec![primitive]);
+        mesh.morph_targets.push(MorphTargetInfo::default());
+        mesh.default_morph_weights.push(0.0);
+        let mesh = scene.add_mesh(mesh);
+        let instance = scene.add_mesh_instance(owner, mesh).unwrap();
+        scene[instance].skin = Some(skin);
+        scene[instance].instance_transforms = Some(vec![translation(2.0, 0.0, 0.0)]);
+        scene.add_animation(AnimationClip::new(
+            1.0,
+            vec![AnimationChannel::new(
+                AnimationTarget::MeshInstanceMorphWeights(instance),
+                AnimationInterpolation::Linear,
+                vec![0.0, 1.0],
+                AnimationValues::MorphWeights {
+                    target_count: 1,
+                    values: vec![0.0, 1.0],
+                },
+            )],
+        ));
+
+        let token = CancellationToken::new();
+        let original = scene.clone();
+        for (limits, resource) in [
+            (
+                ImportLimits {
+                    max_vertices: 5,
+                    ..ImportLimits::default()
+                },
+                "output vertex limit",
+            ),
+            (
+                ImportLimits {
+                    max_indices: 5,
+                    ..ImportLimits::default()
+                },
+                "output index limit",
+            ),
+        ] {
+            let error = bake::bake(&mut scene, 0.5, limits, &token)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("vertex unification") && error.contains(resource),
+                "{error}"
+            );
+            assert_eq!(scene, original);
+        }
+        bake::bake(
+            &mut scene,
+            0.5,
+            ImportLimits {
+                max_vertices: 6,
+                max_indices: 6,
+                max_meshes: 1,
+                ..ImportLimits::default()
+            },
+            &token,
+        )
+        .unwrap();
+        scene.validate().unwrap();
+        assert_static(&scene);
+        let result = &scene.meshes[0].primitives[0];
+        assert_eq!(result.topology, TopologyKind::Triangles);
+        assert_eq!(result.positions.len(), 6);
+        assert_eq!(result.indices.as_ref().unwrap().len(), 6);
+        let normals = result.normals.as_ref().unwrap();
+        assert_eq!(normals.domain, AttributeDomain::Vertex);
+        let corners: Vec<_> = (0..result.corner_count())
+            .map(|corner| {
+                let vertex = result.vertex_index(corner);
+                (result.positions.get_f32(vertex), normals.values[vertex])
+            })
+            .collect();
+        assert_eq!(
+            corners,
+            vec![
+                ([2.0, 0.0, 0.0], y),
+                ([13.0, 0.0, 1.0], x),
+                (
+                    [1.0, 0.0, 0.0],
+                    if domain == AttributeDomain::Face {
+                        y
+                    } else {
+                        z
+                    }
+                ),
+                ([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+                ([13.0, 0.0, 1.0], y),
+                ([6.0, 1.0, 0.0], y),
+            ]
+        );
+    }
+}
+
+#[test]
+fn budgets_welded_vertices_and_does_not_charge_repeated_placements_twice() {
+    let mut scene = Scene::new();
+    let node = scene.add_root_node(Node::new());
+    let skin = scene.add_skin(Skin::new(vec![node], vec![Mat4::IDENTITY]));
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![
+            [0.0_f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ]
+        .into(),
+    );
+    primitive.indices = Some(vec![0, 1, 2, 3, 2, 1]);
+    primitive.normals = Some(TypedAttribute::new(
+        AttributeDomain::Face,
+        vec![[0.0, 0.0, 1.0]; 2],
+    ));
+    primitive.influences = Some(InfluenceRows::new(
+        vec![0, 1, 2, 3, 4],
+        vec![0; 4],
+        vec![1.0; 4],
+    ));
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    let instance = scene.add_mesh_instance(node, mesh).unwrap();
+    scene[instance].skin = Some(skin);
+    scene[instance].instance_transforms = Some(vec![AuthoredTransform::IDENTITY; 2]);
+
+    let limits = ImportLimits {
+        max_vertices: 4,
+        max_indices: 6,
+        max_meshes: 1,
+        ..ImportLimits::default()
+    };
+    bake::bake(&mut scene, 0.0, limits, &CancellationToken::new()).unwrap();
+    scene.validate().unwrap();
+    assert_static(&scene);
+    assert_eq!(scene.meshes.len(), 1);
+    assert_eq!(scene.mesh_instances.len(), 2);
+    assert_eq!(scene.mesh_instances[0].mesh, scene.mesh_instances[1].mesh);
+    let primitive = &scene.meshes[0].primitives[0];
+    assert_eq!(primitive.positions.len(), 4);
+    assert_eq!(
+        primitive.indices.as_deref(),
+        Some([0, 1, 2, 3, 2, 1].as_slice())
+    );
+}
+
+#[test]
+fn bakes_vertex_tangent_morphs_with_authored_face_normals() {
+    let mut scene = Scene::new();
+    let mut primitive = triangle();
+    primitive.normals = Some(TypedAttribute::new(
+        AttributeDomain::Face,
+        vec![[0.0, 0.0, 1.0]],
+    ));
+    primitive.tangents = Some(TangentAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[1.0, 0.0, 0.0, 1.0]; 3],
+        TangentBasis::SignInW,
+    ));
+    primitive.morph_deltas.push(MorphTargetDeltas {
+        tangents: Some(MorphDelta::Dense(vec![[-1.0, 1.0, 0.0]; 3])),
+        ..MorphTargetDeltas::default()
+    });
+    let mut mesh = LogicalMesh::new(vec![primitive]);
+    mesh.morph_targets.push(MorphTargetInfo::default());
+    mesh.default_morph_weights.push(1.0);
+    let mesh = scene.add_mesh(mesh);
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, mesh).unwrap();
+
+    let token = CancellationToken::new();
+    let original = scene.clone();
+    let limits = ImportLimits {
+        max_indices: 2,
+        ..ImportLimits::default()
+    };
+    let error = bake::bake(&mut scene, 0.0, limits, &token)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("output index limit"), "{error}");
+    assert_eq!(scene, original);
+    let limits = ImportLimits {
+        max_indices: 3,
+        ..limits
+    };
+    bake::bake(&mut scene, 0.0, limits, &token).unwrap();
+    scene.validate().unwrap();
+    assert_static(&scene);
+    let result = &scene.meshes[0].primitives[0];
+    assert_eq!(result.indices.as_deref(), Some([0, 1, 2].as_slice()));
+    let normals = result.normals.as_ref().unwrap();
+    assert_eq!(normals.domain, AttributeDomain::Vertex);
+    assert_eq!(normals.values, [[0.0, 0.0, 1.0]; 3]);
+    assert_eq!(
+        result.tangents.as_ref().unwrap().values,
+        [[0.0, 1.0, 0.0, 1.0]; 3]
+    );
+}
+
+#[test]
+fn applies_cli_geometry_limits_to_materialized_skin_instances() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::GLTF;
+    let mut primitive = triangle();
+    primitive.indices = Some(vec![0, 1, 2]);
+    primitive.influences = Some(InfluenceRows::new(
+        vec![0, 1, 2, 3],
+        vec![0; 3],
+        vec![1.0; 3],
+    ));
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    for x in [0.0, 10.0] {
+        let mut joint = Node::new();
+        joint.transform = translation(x, 0.0, 0.0);
+        let joint = scene.add_root_node(joint);
+        let skin = scene.add_skin(Skin::new(vec![joint], vec![Mat4::IDENTITY]));
+        let host = scene.add_root_node(Node::new());
+        let instance = scene.add_mesh_instance(host, mesh).unwrap();
+        scene[instance].skin = Some(skin);
+    }
+    write_input(dir.path(), &scene);
+
+    for (flag, limit, resource) in [
+        ("--max-vertices", "5", "baked vertices"),
+        ("--max-indices", "5", "baked indices"),
+        ("--max-meshes", "1", "baked meshes"),
+    ] {
+        let output = run_convert(dir.path(), "input.glb", "0", &[flag, limit]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("bake input.glb:"), "{error}");
+        assert!(
+            error.contains(resource) && error.contains("limit"),
+            "{error}"
+        );
+        assert!(!dir.path().join("baked.glb").exists());
+    }
+    let output = run_convert(
+        dir.path(),
+        "input.glb",
+        "0",
+        &[
+            "--max-vertices",
+            "6",
+            "--max-indices",
+            "6",
+            "--max-meshes",
+            "2",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let baked = read_baked(dir.path());
+    assert_static(&baked);
+    assert_eq!(baked.meshes.len(), 2);
+    assert_eq!(
+        baked.compute_bounds().unwrap().max.to_array(),
+        [11.0, 1.0, 0.0]
+    );
+}
+
+#[test]
 fn cancelled_or_unrepresentable_skin_bakes_leave_the_scene_intact() {
     let mut scene = Scene::new();
     let node = scene.add_root_node(Node::new());
@@ -346,11 +700,17 @@ fn cancelled_or_unrepresentable_skin_bakes_leave_the_scene_intact() {
 
     let token = CancellationToken::new();
     token.cancel();
-    let error = bake::bake(&mut scene, 0.0, &token).unwrap_err();
+    let error = bake::bake(&mut scene, 0.0, ImportLimits::default(), &token).unwrap_err();
     assert!(error.to_string().contains("cancelled"), "{error}");
     assert_eq!(scene, unchanged);
 
-    let error = bake::bake(&mut scene, 0.0, &CancellationToken::new()).unwrap_err();
+    let error = bake::bake(
+        &mut scene,
+        0.0,
+        ImportLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap_err();
     let message = error.to_string();
     assert!(
         message.contains("mesh instance 0, placement 0, primitive 0"),
@@ -394,7 +754,13 @@ fn write_input(dir: &Path, scene: &Scene) {
 }
 
 fn convert(dir: &Path, input: &str, seconds: &str) -> Scene {
-    let result = Command::new(env!("CARGO_BIN_EXE_baozi"))
+    let result = run_convert(dir, input, seconds, &[]);
+    assert!(result.status.success(), "{result:?}");
+    read_baked(dir)
+}
+
+fn run_convert(dir: &Path, input: &str, seconds: &str, options: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_baozi"))
         .current_dir(dir)
         .args([
             "convert",
@@ -406,9 +772,12 @@ fn convert(dir: &Path, input: &str, seconds: &str) -> Scene {
             "--bake-frame",
             seconds,
         ])
+        .args(options)
         .output()
-        .expect("baozi starts");
-    assert!(result.status.success(), "{result:?}");
+        .expect("baozi starts")
+}
+
+fn read_baked(dir: &Path) -> Scene {
     let scene = Importer::default()
         .with_mode(ImportMode::Strict)
         .read_file(dir.join("baked.glb"))

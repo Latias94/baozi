@@ -12,7 +12,10 @@ use baozi_core::{
 use super::{
     float_scale::{canonical_f32_bits as key_f32, canonical_f64_bits as key_f64},
     ordered,
-    topology::{checked_vertex, checkpoint, lower_strips_with_context, validate_topology},
+    topology::{
+        checked_vertex, checkpoint, face_width, lower_strips_with_context, output_corner_count,
+        validate_topology,
+    },
     vertex_map::{Rows, VertexMap, VertexSource, face_sizes, filled, index32, is_strip, reserved},
 };
 use crate::{PassContext, PostProcessError, PostProcessPass};
@@ -20,6 +23,27 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 /// Promotes corner and face channels to vertices and welds identical vertex tuples.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UnifyAndJoinVertices;
+
+impl UnifyAndJoinVertices {
+    /// Returns one unified primitive without modifying the source.
+    /// Checks the exact index count before expanding the topology and stops when adding a
+    /// unique vertex would exceed `max_vertices`.
+    pub fn unify_primitive(
+        source: &Primitive,
+        max_vertices: usize,
+        max_indices: usize,
+        context: &PassContext<'_>,
+    ) -> Result<Primitive, PostProcessError> {
+        context.check_cancelled()?;
+        let mut edit = JoinEdit::default();
+        join(source, max_vertices, max_indices, context, &mut edit)?;
+        let mut output = edit.replacement.unwrap_or_else(|| source.clone());
+        if let Some(indices) = edit.indices {
+            output.indices = Some(indices);
+        }
+        Ok(output)
+    }
+}
 
 impl PostProcessPass for UnifyAndJoinVertices {
     fn name(&self) -> &'static str {
@@ -39,7 +63,7 @@ impl PostProcessPass for UnifyAndJoinVertices {
             workers,
             |_, primitive, context, edit| {
                 context.check_cancelled()?;
-                join(primitive, context, edit)
+                join(primitive, usize::MAX, usize::MAX, context, edit)
             },
             |primitive, edit| {
                 ordered::replace(primitive, edit.replacement);
@@ -59,6 +83,8 @@ struct JoinEdit {
 
 fn join(
     primitive: &Primitive,
+    max_vertices: usize,
+    max_indices: usize,
     context: &PassContext<'_>,
     edit: &mut JoinEdit,
 ) -> Result<(), PostProcessError> {
@@ -72,10 +98,21 @@ fn join(
         ));
     }
     let columns = KeyLayout::columns_for(primitive)?;
-    if columns
+    let vertex_only = columns
         .iter()
-        .all(|column| column.domain == AttributeDomain::Vertex)
-    {
+        .all(|column| column.domain == AttributeDomain::Vertex);
+    let lower_strips = !vertex_only && is_strip(primitive.topology);
+    let index_count = if lower_strips {
+        output_corner_count(primitive.face_count(), face_width(primitive.topology))?
+    } else {
+        primitive.corner_count()
+    };
+    if index_count > max_indices {
+        return Err(PostProcessError::invalid(format!(
+            "output index limit exceeded ({index_count} needed, {max_indices} available)"
+        )));
+    }
+    if vertex_only {
         validate_topology(primitive, Some(context))?;
         let count = primitive.positions.len();
         let referenced = if primitive.indices.is_some() {
@@ -104,7 +141,7 @@ fn join(
                 corner: 0,
                 face: 0,
             };
-            *mapped = intern(&mut keys, &layout, source)?;
+            *mapped = intern(&mut keys, &layout, source, max_vertices)?;
             if *mapped as usize == vertices.len() {
                 vertices.try_reserve(1)?;
                 vertices.push(vertex);
@@ -144,7 +181,7 @@ fn join(
         return Ok(());
     }
     let mut lowered;
-    let (source, columns) = if is_strip(primitive.topology) {
+    let (source, columns) = if lower_strips {
         lowered = primitive.clone();
         lower_strips_with_context(&mut lowered, Some(context))?;
         (&lowered, KeyLayout::columns_for(&lowered)?)
@@ -155,7 +192,7 @@ fn join(
     let layout = KeyLayout::new(source, columns, context)?;
     let mut keys = HashMap::new();
     let mut vertices = Vec::new();
-    let mut indices = reserved(source.corner_count())?;
+    let mut indices = reserved(index_count)?;
     let mut corner = 0usize;
     for (face, width) in faces.enumerate() {
         for _ in 0..width {
@@ -166,7 +203,7 @@ fn join(
                 corner,
                 face,
             };
-            let index = intern(&mut keys, &layout, origin)?;
+            let index = intern(&mut keys, &layout, origin, max_vertices)?;
             if index as usize == vertices.len() {
                 vertices.try_reserve(1)?;
                 vertices.push(origin);
@@ -191,12 +228,21 @@ fn intern<'a>(
     keys: &mut HashMap<VertexKey<'a>, u32>,
     layout: &'a KeyLayout<'a>,
     source: VertexSource,
+    max_vertices: usize,
 ) -> Result<u32, PostProcessError> {
     let next = keys.len();
+    let key = VertexKey { layout, source };
+    if next == max_vertices {
+        return keys.get(&key).copied().ok_or_else(|| {
+            PostProcessError::invalid(format!(
+                "output vertex limit exceeded (more than {max_vertices} unique vertices)"
+            ))
+        });
+    }
     if keys.capacity() == next {
         keys.try_reserve(1)?;
     }
-    match keys.entry(VertexKey { layout, source }) {
+    match keys.entry(key) {
         Entry::Occupied(entry) => Ok(*entry.get()),
         Entry::Vacant(entry) => Ok(*entry.insert(index32(next)?)),
     }

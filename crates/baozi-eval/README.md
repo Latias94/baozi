@@ -18,9 +18,10 @@ fn sample(scene: &Scene, seconds: f64, pose: &mut ScenePose, draw: &mut Evaluate
 ```
 
 Deformed positions and directions use scene coordinates. Use `deform_primitive_at` to select
-an individual placement of an instanced mesh. The `pack` module interleaves vertex-domain
-attributes and chooses 16- or 32-bit indices. Enable the `vrm` feature and construct a
-`SceneEvaluator` with `with_vrm_constraints` to apply the imported VRM node constraints in
-their authored coordinate basis.
+an individual placement of an instanced mesh. Use `deform_positions_at` for position-only
+queries, including on meshes with face or corner normals. The `pack` module interleaves
+vertex-domain attributes and chooses 16- or 32-bit indices. Enable the `vrm` feature and
+construct a `SceneEvaluator` with `with_vrm_constraints` to apply the imported VRM node
+constraints in their authored coordinate basis.
 
 Licensed under MIT or Apache-2.0.

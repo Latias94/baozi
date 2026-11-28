@@ -1,0 +1,50 @@
+#usda 1.0
+(
+    defaultPrim = "Rig"
+    metersPerUnit = 1
+    upAxis = "Y"
+    startTimeCode = 10
+    endTimeCode = 30
+    timeCodesPerSecond = 20
+)
+
+def SkelRoot "Rig" (
+    prepend apiSchemas = ["SkelBindingAPI"]
+) {
+    rel skel:skeleton = </Rig/Skeleton>
+
+    def Mesh "Panel" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    ) {
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 2, 1]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "faceVarying")
+        matrix4d primvars:skel:geomBindTransform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (2, 0, 0, 1))
+        int[] primvars:skel:jointIndices = [1] (
+            elementSize = 1
+            interpolation = "constant"
+        )
+        float[] primvars:skel:jointWeights = [1] (
+            elementSize = 1
+            interpolation = "constant"
+        )
+    }
+
+    def Skeleton "Skeleton" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    ) {
+        rel skel:animationSource = <Motion>
+        uniform token[] joints = ["Root", "Root/Child"]
+        uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 0, 0, 1))]
+        uniform matrix4d[] restTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 0, 0, 1))]
+
+        def SkelAnimation "Motion" {
+            uniform token[] joints = ["Root/Child"]
+            float3[] translations.timeSamples = {10: [(1, 0, 0)], 30: [(1, 0.75, 0)]}
+            quatf[] rotations = [(1, 0, 0, 0)]
+            half3[] scales = [(1, 1, 1)]
+        }
+    }
+}

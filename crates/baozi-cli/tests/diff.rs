@@ -48,6 +48,20 @@ fn equivalent_assets_return_success_in_text_and_json() {
 }
 
 #[test]
+fn compares_sampled_usd_skin_across_text_binary_and_package() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for right in ["animated_skin.usdc", "animated_skin.usdz"] {
+        let output = run(
+            &fixtures,
+            "animated_skin.usda",
+            right,
+            &["--json", "--pose-at", "0.5"],
+        );
+        assert_eq!(report(output, 0), json!({"equal": true, "differences": []}));
+    }
+}
+
+#[test]
 fn different_topologies_return_exit_three_with_ordered_differences() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(

@@ -552,7 +552,7 @@ fn world_positions<'a>(
             .iter()
             .any(|target| target.positions.is_some());
         if skinned || morphed {
-            evaluator.deform_primitive_at(
+            evaluator.deform_positions_at(
                 scene,
                 pose,
                 instance,

@@ -3,9 +3,10 @@ use std::error::Error;
 use std::mem;
 
 use baozi::eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose};
+use baozi::postprocess::{PassContext, UnifyAndJoinVertices};
 use baozi::scene::{
-    AnimationClipId, AttributeDomain, LogicalMesh, MeshId, MeshInstance, MeshInstanceId,
-    MetadataValue, Node, NodeId, Primitive, TangentAttribute, TypedAttribute,
+    AnimationClipId, AttributeDomain, AuthoredTransform, LogicalMesh, MeshId, MeshInstance,
+    MeshInstanceId, MetadataValue, Node, NodeId, Primitive, Skin, TangentAttribute, TypedAttribute,
 };
 use baozi::{Aabb, CancellationToken, ImportLimits, Mat4, Scene};
 
@@ -14,6 +15,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub(crate) fn bake(
     scene: &mut Scene,
     seconds: f64,
+    limits: ImportLimits,
     cancellation: &CancellationToken,
 ) -> Result<()> {
     check_cancelled(cancellation)?;
@@ -35,7 +37,7 @@ pub(crate) fn bake(
     }
     check_cancelled(cancellation)?;
 
-    let mut output = StaticScene::new(scene, cancellation)?;
+    let mut output = StaticScene::new(scene, limits, cancellation);
     let mut referenced = vec![false; scene.meshes.len()];
     let mut evaluated = EvaluatedPrimitive::default();
     for node in &scene.nodes {
@@ -45,9 +47,6 @@ pub(crate) fn bake(
             let instance = &scene[id];
             let source = &scene[instance.mesh];
             referenced[instance.mesh.index()] = true;
-            let weights = pose
-                .morph_weights(id)
-                .ok_or("missing sampled morph weights")?;
             let placements = instance.instance_transforms.as_ref().map_or(1, Vec::len);
             let skinned = instance.skin.is_some() && placements != 0;
             let bound = if skinned {
@@ -62,6 +61,9 @@ pub(crate) fn bake(
 
             // Keep rigid and morph-only draws in their authored node and placement frames.
             if bound == 0 || bound < source.primitives.len() {
+                let weights = pose
+                    .morph_weights(id)
+                    .ok_or("missing sampled morph weights")?;
                 let mut local = instance.clone();
                 local.mesh = output
                     .local_mesh(scene, instance.mesh, weights, bound != 0)
@@ -81,6 +83,7 @@ pub(crate) fn bake(
             } else {
                 output.world_root(scene.nodes.len())?
             };
+            let mut projected = None;
             let mut duplicates = HashMap::new();
             for placement in 0..placements {
                 check_cancelled(cancellation)?;
@@ -93,8 +96,14 @@ pub(crate) fn bake(
                 let mesh = if let Some(mesh) = key.and_then(|key| duplicates.get(&key).copied()) {
                     mesh
                 } else {
-                    let primitives = source.primitives.iter().filter(|p| p.influences.is_some());
-                    output.charge_mesh(primitives)?;
+                    output.budget.charge_mesh()?;
+                    if placement == 0 {
+                        projected =
+                            SkinFrames::project(scene, &pose, id, output.budget, cancellation)
+                                .map_err(|error| {
+                                    format!("mesh instance {id}, placement {placement}: {error}")
+                                })?;
+                    }
                     let mut mesh = mesh_shell(source);
                     mesh.primitives.try_reserve_exact(bound)?;
                     for (index, primitive) in source.primitives.iter().enumerate() {
@@ -107,8 +116,25 @@ pub(crate) fn bake(
                                 "mesh instance {id}, placement {placement}, primitive {index}: {error}"
                             )
                         };
+                        let (eval_scene, eval_pose, eval_instance, eval_index) = projected
+                            .as_ref()
+                            .and_then(|frames| frames.primitive_source(index))
+                            .unwrap_or((scene, &pose, id, index));
+                        let primitive =
+                            &eval_scene[eval_scene[eval_instance].mesh].primitives[eval_index];
+                        output
+                            .budget
+                            .charge_primitive(primitive)
+                            .map_err(|error| location(error.to_string()))?;
                         evaluator
-                            .deform_primitive_at(scene, &pose, id, placement, index, &mut evaluated)
+                            .deform_primitive_at(
+                                eval_scene,
+                                eval_pose,
+                                eval_instance,
+                                placement,
+                                eval_index,
+                                &mut evaluated,
+                            )
                             .map_err(|error| location(error.to_string()))?;
                         mesh.primitives.push(
                             skinned_primitive(primitive, &mut evaluated, cancellation)
@@ -160,8 +186,8 @@ struct StaticScene<'a> {
 }
 
 impl<'a> StaticScene<'a> {
-    fn new(scene: &Scene, cancellation: &'a CancellationToken) -> Result<Self> {
-        Ok(Self {
+    fn new(scene: &Scene, limits: ImportLimits, cancellation: &'a CancellationToken) -> Self {
+        Self {
             cancellation,
             meshes: Vec::new(),
             originals: vec![None; scene.meshes.len()],
@@ -169,8 +195,8 @@ impl<'a> StaticScene<'a> {
             instances: Vec::new(),
             attachments: vec![Vec::new(); scene.nodes.len()],
             world_root: None,
-            budget: MeshBudget::new(scene, cancellation)?,
-        })
+            budget: MeshBudget::new(limits),
+        }
     }
 
     fn local_mesh(
@@ -186,7 +212,11 @@ impl<'a> StaticScene<'a> {
             if let Some(mesh) = self.originals[id.index()] {
                 return Ok(mesh);
             }
-            self.charge_mesh(&source.primitives)?;
+            self.budget.charge_mesh()?;
+            for primitive in &source.primitives {
+                check_cancelled(self.cancellation)?;
+                self.budget.charge_primitive(primitive)?;
+            }
             let mesh = self.push_mesh(PreparedMesh::Original(id))?;
             self.originals[id.index()] = Some(mesh);
             return Ok(mesh);
@@ -203,18 +233,25 @@ impl<'a> StaticScene<'a> {
         if let Some(&mesh) = self.morphs.get(&key) {
             return Ok(mesh);
         }
-        let primitives = || {
-            source
-                .primitives
-                .iter()
-                .filter(|p| !omit_bound || p.influences.is_none())
-        };
-        self.charge_mesh(primitives())?;
+        self.budget.charge_mesh()?;
         let mut mesh = mesh_shell(source);
-        for primitive in primitives() {
+        for (index, primitive) in source.primitives.iter().enumerate() {
             check_cancelled(self.cancellation)?;
+            if omit_bound && primitive.influences.is_some() {
+                continue;
+            }
+            let unify =
+                active && needs_vertex_frames(primitive) && morph_channels(primitive, weights).1;
+            let primitive = if unify {
+                self.budget
+                    .unify_frames(primitive, self.cancellation)
+                    .map_err(|error| format!("morph primitive {index}: {error}"))?
+            } else {
+                self.budget.charge_primitive(primitive)?;
+                primitive.clone()
+            };
             mesh.primitives.try_reserve(1)?;
-            mesh.primitives.push(primitive.clone());
+            mesh.primitives.push(primitive);
         }
         if active {
             mesh.morph_targets.clone_from(&source.morph_targets);
@@ -225,13 +262,6 @@ impl<'a> StaticScene<'a> {
         self.morphs.try_reserve(1)?;
         self.morphs.insert(key, mesh);
         Ok(mesh)
-    }
-
-    fn charge_mesh<'p>(
-        &mut self,
-        primitives: impl IntoIterator<Item = &'p Primitive>,
-    ) -> Result<()> {
-        self.budget.charge(primitives, self.cancellation)
     }
 
     fn push_mesh(&mut self, mesh: PreparedMesh) -> Result<MeshId> {
@@ -264,7 +294,7 @@ impl<'a> StaticScene<'a> {
         Ok(())
     }
 
-    fn finish(self, scene: &mut Scene, locals: &[baozi::scene::AuthoredTransform]) -> Result<()> {
+    fn finish(self, scene: &mut Scene, locals: &[AuthoredTransform]) -> Result<()> {
         let mut source = Vec::new();
         source.try_reserve_exact(scene.meshes.len())?;
         let mut meshes = Vec::new();
@@ -319,6 +349,113 @@ fn mesh_shell(source: &LogicalMesh) -> LogicalMesh {
     mesh
 }
 
+struct SkinFrames {
+    scene: Scene,
+    pose: ScenePose,
+    instance: MeshInstanceId,
+    primitive_map: HashMap<usize, usize>,
+}
+
+impl SkinFrames {
+    fn project(
+        scene: &Scene,
+        pose: &ScenePose,
+        id: MeshInstanceId,
+        mut scratch_budget: MeshBudget,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Self>> {
+        let source = &scene[id];
+        let source_mesh = &scene[source.mesh];
+        let mut mesh = LogicalMesh::default();
+        let mut primitive_map = HashMap::new();
+        // The scratch mesh uses a copy of the remaining budget. Each materialized placement
+        // charges the output budget when it consumes the unified geometry.
+        for (index, primitive) in source_mesh.primitives.iter().enumerate() {
+            check_cancelled(cancellation)?;
+            if primitive.influences.is_none() || !needs_vertex_frames(primitive) {
+                continue;
+            }
+            let unified = scratch_budget
+                .unify_frames(primitive, cancellation)
+                .map_err(|error| format!("primitive {index}: {error}"))?;
+            primitive_map.try_reserve(1)?;
+            mesh.primitives.try_reserve(1)?;
+            primitive_map.insert(index, mesh.primitives.len());
+            mesh.primitives.push(unified);
+        }
+        if primitive_map.is_empty() {
+            return Ok(None);
+        }
+        mesh.morph_targets.clone_from(&source_mesh.morph_targets);
+        let weights = pose
+            .morph_weights(id)
+            .ok_or("missing sampled morph weights")?;
+        mesh.default_morph_weights.extend_from_slice(weights);
+
+        // Reuse the sampled world transforms in an isolated rig. This keeps the original
+        // palette and placement semantics while sharing the unified geometry across placements.
+        let mut projected = Scene::new();
+        let mut sampled_node = |id| {
+            let mut node = Node::new();
+            node.transform = AuthoredTransform::Matrix(pose.worlds()[id]);
+            projected.add_root_node(node)
+        };
+        let owner = sampled_node(source.node);
+        let source_skin = &scene[source.skin.expect("bound source instance")];
+        let mut joints = Vec::new();
+        joints.try_reserve_exact(source_skin.joints.len())?;
+        for &joint in &source_skin.joints {
+            check_cancelled(cancellation)?;
+            joints.push(sampled_node(joint));
+        }
+        let skin = projected.add_skin(Skin::new(joints, source_skin.inverse_bind_matrices.clone()));
+        let mesh = projected.add_mesh(mesh);
+        let instance = projected.add_mesh_instance(owner, mesh)?;
+        projected[instance].skin = Some(skin);
+        projected[instance]
+            .instance_transforms
+            .clone_from(&source.instance_transforms);
+        let pose = ScenePose::from_rest(&projected)?;
+        Ok(Some(Self {
+            scene: projected,
+            pose,
+            instance,
+            primitive_map,
+        }))
+    }
+
+    fn primitive_source(
+        &self,
+        index: usize,
+    ) -> Option<(&Scene, &ScenePose, MeshInstanceId, usize)> {
+        let index = *self.primitive_map.get(&index)?;
+        Some((&self.scene, &self.pose, self.instance, index))
+    }
+}
+
+fn needs_vertex_frames(primitive: &Primitive) -> bool {
+    primitive
+        .normals
+        .as_ref()
+        .is_some_and(|attribute| attribute.domain != AttributeDomain::Vertex)
+        || primitive
+            .tangents
+            .as_ref()
+            .is_some_and(|attribute| attribute.domain != AttributeDomain::Vertex)
+}
+
+fn morph_channels(primitive: &Primitive, weights: &[f32]) -> (bool, bool) {
+    let mut positions = false;
+    let mut directions = false;
+    for (delta, &weight) in primitive.morph_deltas.iter().zip(weights) {
+        if weight != 0.0 {
+            positions |= delta.positions.is_some();
+            directions |= delta.normals.is_some() || delta.tangents.is_some();
+        }
+    }
+    (positions, directions)
+}
+
 fn bake_local_morphs(
     mesh: LogicalMesh,
     weights: &[f32],
@@ -336,33 +473,21 @@ fn bake_local_morphs(
     let mut evaluated = EvaluatedPrimitive::default();
     for index in 0..local[mesh].primitives.len() {
         check_cancelled(cancellation)?;
-        let primitive = &mut local[mesh].primitives[index];
-        let mut positions = false;
-        let mut directions = false;
-        for (delta, &weight) in primitive.morph_deltas.iter_mut().zip(weights) {
-            if weight == 0.0 {
-                *delta = Default::default();
-            }
-            positions |= delta.positions.is_some();
-            directions |= delta.normals.is_some() || delta.tangents.is_some();
-        }
-        if !positions && !directions {
+        let (positions, directions) = morph_channels(&local[mesh].primitives[index], weights);
+        let deformation = if directions {
+            evaluator.deform_primitive(&local, &pose, instance, index, &mut evaluated)
+        } else if positions {
+            evaluator.deform_positions_at(&local, &pose, instance, 0, index, &mut evaluated)
+        } else {
             continue;
-        }
-        let untouched =
-            (!directions).then(|| (primitive.normals.take(), primitive.tangents.take()));
-        evaluator
-            .deform_primitive(&local, &pose, instance, index, &mut evaluated)
-            .map_err(|error| format!("morph primitive {index}: {error}"))?;
+        };
+        deformation.map_err(|error| format!("morph primitive {index}: {error}"))?;
         let primitive = &mut local[mesh].primitives[index];
         if positions {
             primitive.positions = mem::take(&mut evaluated.positions).into();
             primitive.bounds = bounds(primitive);
         }
-        if let Some((normals, tangents)) = untouched {
-            primitive.normals = normals;
-            primitive.tangents = tangents;
-        } else {
+        if directions {
             (primitive.normals, primitive.tangents) =
                 directions_from(primitive, &mut evaluated, cancellation)
                     .map_err(|error| format!("morph primitive {index}: {error}"))?;
@@ -455,51 +580,73 @@ fn bounds(primitive: &Primitive) -> Option<Aabb> {
     )
 }
 
+#[derive(Clone, Copy)]
 struct MeshBudget {
+    limits: ImportLimits,
     meshes: usize,
     vertices: usize,
     indices: usize,
 }
 
 impl MeshBudget {
-    fn new(scene: &Scene, cancellation: &CancellationToken) -> Result<Self> {
-        let limits = ImportLimits::default();
-        let mut vertices = 0usize;
-        let mut indices = 0usize;
-        for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
-            check_cancelled(cancellation)?;
-            vertices = vertices.saturating_add(primitive.positions.len());
-            indices = indices.saturating_add(primitive.indices.as_ref().map_or(0, Vec::len));
+    fn new(limits: ImportLimits) -> Self {
+        Self {
+            limits,
+            meshes: 0,
+            vertices: 0,
+            indices: 0,
         }
-        // Accept geometry already admitted by raised import limits. Bound additional
-        // materialization of shared meshes by the normal scene geometry limits.
-        Ok(Self {
-            meshes: limits.max_meshes.max(scene.meshes.len()),
-            vertices: limits.max_vertices.max(vertices),
-            indices: limits.max_indices.max(indices),
-        })
     }
 
-    fn charge<'a>(
-        &mut self,
-        primitives: impl IntoIterator<Item = &'a Primitive>,
-        cancellation: &CancellationToken,
-    ) -> Result<()> {
-        let exhausted = || "the sampled pose expands too much shared geometry; reduce deformed placements or split the asset";
-        self.meshes = self.meshes.checked_sub(1).ok_or_else(exhausted)?;
-        for primitive in primitives {
-            check_cancelled(cancellation)?;
-            self.vertices = self
-                .vertices
-                .checked_sub(primitive.positions.len())
-                .ok_or_else(exhausted)?;
-            self.indices = self
-                .indices
-                .checked_sub(primitive.indices.as_ref().map_or(0, Vec::len))
-                .ok_or_else(exhausted)?;
-        }
+    fn charge_mesh(&mut self) -> Result<()> {
+        self.meshes = checked_count("baked meshes", self.meshes, 1, self.limits.max_meshes)?;
         Ok(())
     }
+
+    fn charge_primitive(&mut self, primitive: &Primitive) -> Result<()> {
+        let vertices = checked_count(
+            "baked vertices",
+            self.vertices,
+            primitive.positions.len(),
+            self.limits.max_vertices,
+        )?;
+        let indices = checked_count(
+            "baked indices",
+            self.indices,
+            primitive.indices.as_ref().map_or(0, Vec::len),
+            self.limits.max_indices,
+        )?;
+        self.vertices = vertices;
+        self.indices = indices;
+        Ok(())
+    }
+
+    fn unify_frames(
+        &mut self,
+        source: &Primitive,
+        cancellation: &CancellationToken,
+    ) -> Result<Primitive> {
+        let remaining_vertices = self.limits.max_vertices - self.vertices;
+        let remaining_indices = self.limits.max_indices - self.indices;
+        let context = PassContext::default().with_cancellation(cancellation.clone());
+        let output = UnifyAndJoinVertices::unify_primitive(
+            source,
+            remaining_vertices,
+            remaining_indices,
+            &context,
+        )
+        .map_err(|error| format!("vertex unification: {error}"))?;
+        self.charge_primitive(&output)?;
+        Ok(output)
+    }
+}
+
+fn checked_count(resource: &'static str, used: usize, added: usize, limit: usize) -> Result<usize> {
+    let total = used
+        .checked_add(added)
+        .ok_or_else(|| format!("{resource} count overflow"))?;
+    ImportLimits::check_count(resource, total, limit)?;
+    Ok(total)
 }
 
 fn check_cancelled(cancellation: &CancellationToken) -> Result<()> {

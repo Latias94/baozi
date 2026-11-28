@@ -67,11 +67,11 @@ new companions and restore replaced ones.
 - `--scene INDEX` imports a zero-based glTF, GLB, or VRM source scene.
 - `--compress none|quantize|meshopt` sets geometry encoding for glTF or GLB. The default is `none`.
 - `--simplify RATIO` triangulates surfaces and targets that fraction of each indexed triangle list. `0` requests maximum simplification. Boundary, seam, and topology constraints can retain more triangles than requested.
-- `--bake-frame SEC` samples the first animation, or the rest pose when there is no clip, and exports static geometry with sampled transforms, skinning, morphs, and VRM node constraints. VRM SpringBone metadata is retained.
+- `--bake-frame SEC` samples the first animation, or the rest pose when there is no clip, and exports static geometry with sampled transforms, skinning, morphs, and VRM node constraints. It deforms authored face and corner normals by splitting vertices along attribute seams where needed. VRM SpringBone metadata is retained.
 - `--gltf-buffer auto|embedded|separate` controls buffer placement for `.gltf`. `auto` chooses a sibling `.bin` for file export. GLB stores its buffer in its binary chunk.
 - `--gltf-images embedded|separate` controls image placement for glTF and GLB. `embedded` is the default, and `separate` writes images next to the primary file.
 - `--stl-ascii` and `--ply-ascii` select text output for their respective formats.
-- `--max-file-bytes`, `--max-total-bytes`, `--max-vertices`, and `--max-indices` override the corresponding import budgets.
+- `--max-file-bytes` and `--max-total-bytes` override the byte budgets for import. `--max-vertices`, `--max-indices`, and `--max-meshes` cap geometry at import and again at baking, before optional postprocessing and export. The bake counts materialized meshes, their vertices after welding, and their explicit indices. Placements that share a baked mesh count its geometry once.
 - `--overwrite` allows atomic replacement of conflicting regular sidecars.
 - `--progress` reports import, baking, postprocessing, and export progress to stderr. Press Ctrl-C to request cancellation.
 - `--strict` enables strict import.
@@ -83,7 +83,7 @@ The glTF and GLB exporters always normalize to glTF coordinates and top-left UVs
 
 ## Output and exit status
 
-Text summaries and success messages go to stdout. Diagnostics and errors go to stderr and identify the import, validation, postprocessing, or export stage. Successful `inspect --json` calls include import diagnostics in the JSON. If import fails, `inspect --json` reports the error on stderr and leaves stdout empty.
+Text summaries and success messages go to stdout. Diagnostics and errors go to stderr and identify the import, validation, baking, postprocessing, or export stage. Successful `inspect --json` calls include import diagnostics in the JSON. If import fails, `inspect --json` reports the error on stderr and leaves stdout empty.
 
 Exit status `0` indicates success, `1` indicates an operation failure, `2` indicates invalid
 command-line arguments, `3` indicates a completed `diff` with differences, and `130` indicates

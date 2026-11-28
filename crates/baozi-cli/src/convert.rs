@@ -80,12 +80,15 @@ struct Limits {
     /// Maximum cumulative input and decoder bytes.
     #[arg(long)]
     max_total_bytes: Option<u64>,
-    /// Maximum number of imported vertices.
+    /// Maximum number of vertices in the imported or baked scene.
     #[arg(long)]
     max_vertices: Option<usize>,
-    /// Maximum number of imported explicit indices.
+    /// Maximum number of explicit indices in the imported or baked scene.
     #[arg(long)]
     max_indices: Option<usize>,
+    /// Maximum number of meshes in the imported or baked scene.
+    #[arg(long)]
+    max_meshes: Option<usize>,
 }
 
 impl From<Limits> for ImportLimits {
@@ -98,6 +101,7 @@ impl From<Limits> for ImportLimits {
                 .unwrap_or(defaults.max_total_bytes),
             max_vertices: overrides.max_vertices.unwrap_or(defaults.max_vertices),
             max_indices: overrides.max_indices.unwrap_or(defaults.max_indices),
+            max_meshes: overrides.max_meshes.unwrap_or(defaults.max_meshes),
             ..defaults
         }
     }
@@ -294,7 +298,8 @@ impl Convert {
         stderr: &mut impl Write,
     ) -> Result<(), Box<dyn Error>> {
         let pipeline = self.pipeline();
-        let mut importer = importer(self.strict, cancellation).with_limits(self.limits.into());
+        let limits = self.limits.into();
+        let mut importer = importer(self.strict, cancellation).with_limits(limits);
         if let Some(index) = self.scene {
             importer = importer.with_option(GltfOptions {
                 scene_selection: GltfSceneSelection::Index(index),
@@ -315,7 +320,7 @@ impl Convert {
             if self.progress {
                 progress("bake", "evaluate", None);
             }
-            bake::bake(&mut imported.scene, seconds, cancellation)
+            bake::bake(&mut imported.scene, seconds, limits, cancellation)
                 .map_err(|error| format!("bake {}: {error}", self.input.display()))?;
             if self.progress {
                 progress("bake", "complete", Some(1.0));

@@ -465,6 +465,11 @@ fn unsupported_frames_are_omitted_or_rejected_without_affecting_bounds() {
         eval.deform_primitive(&scene, &pose, instance, 2, &mut out),
         Err(EvalError::Unsupported(_))
     ));
+    eval.deform_positions_at(&scene, &pose, instance, 0, 2, &mut out)
+        .unwrap();
+    assert_eq!(out.positions, [[2.0; 3]]);
+    assert!(out.normals.is_none());
+    assert!(out.tangents.is_none());
     assert!(matches!(
         eval.deform_primitive_at(&scene, &pose, instance, 1, 0, &mut out),
         Err(EvalError::InvalidData(_))
