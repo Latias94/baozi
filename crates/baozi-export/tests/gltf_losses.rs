@@ -175,3 +175,130 @@ fn gltf_reports_entity_extensions_and_preserves_same_named_extras() {
         json!(["KHR_lights_punctual", "KHR_materials_variants"])
     );
 }
+
+#[test]
+fn lenient_vrm_omits_null_fields_and_reports_nested_extensions() {
+    let expression_extras = json!({"items": [{"extensions": {"VENDOR_data": null}}, null]});
+    let source = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [1]}],
+        "nodes": [
+            {},
+            {"name": "Hips", "children": [2]},
+            {"name": "Head", "extensions": {"VRMC_node_constraint": {
+                "specVersion": "1.0",
+                "constraint": {
+                    "roll": null,
+                    "rotation": {"source": 1, "weight": null, "extensions": {"VENDOR_constraint": {}}}
+                }
+            }}}
+        ],
+        "extensionsUsed": ["VRMC_vrm", "VRMC_springBone", "VRMC_node_constraint"],
+        "extensions": {
+            "VRMC_vrm": {
+                "specVersion": "1.0",
+                "meta": {
+                    "name": "Avatar", "authors": ["Baozi"], "licenseUrl": "https://vrm.dev/licenses/1.0/",
+                    "thumbnailImage": null
+                },
+                "humanoid": {"humanBones": {"hips": {"node": 1}, "head": {"node": 2}}},
+                "expressions": {"custom": {
+                    "extensions": {"isBinary": true, "extensions": {"KHR_materials_unlit": {}}},
+                    "extras": {"overrideBlink": "block", "extras": expression_extras, "extensions": {"VENDOR_expression": {}}}
+                }}
+            },
+            "VRMC_springBone": {
+                "specVersion": "1.0",
+                "springs": [{
+                    "center": null,
+                    "joints": [{"node": 2, "extras": null, "extensions": null}]
+                }]
+            }
+        }
+    });
+    let scene = importer(ImportMode::Lenient)
+        .read_bytes("avatar.gltf", &serde_json::to_vec(&source).unwrap())
+        .unwrap()
+        .scene;
+    assert_strict_loss(&scene, "gltf.extension_metadata");
+
+    let (bytes, report) = Exporter::default()
+        .export_to_bytes("avatar.gltf", &scene)
+        .unwrap();
+    let extensions = ["VRMC_vrm", "VRMC_springBone", "VRMC_node_constraint"];
+    assert_eq!(report.diagnostics.len(), extensions.len(), "{report:?}");
+    for extension in extensions {
+        assert!(report.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "gltf.extension_metadata" && diagnostic.message.contains(extension)
+        }));
+    }
+
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    let avatar = &doc["extensions"]["VRMC_vrm"];
+    assert!(avatar["meta"].get("thumbnailImage").is_none());
+    assert_eq!(
+        avatar.pointer("/humanoid/humanBones/head/node"),
+        Some(&json!(1))
+    );
+    assert_eq!(
+        avatar.pointer("/expressions/custom"),
+        Some(&json!({
+            "extensions": {"isBinary": true},
+            "extras": {"overrideBlink": "block", "extras": expression_extras}
+        }))
+    );
+    assert_eq!(
+        doc.pointer("/extensions/VRMC_springBone/springs"),
+        Some(&json!([{"joints": [{"node": 1, "extras": null}]}]))
+    );
+    assert_eq!(
+        doc.pointer("/nodes/1/extensions/VRMC_node_constraint/constraint"),
+        Some(&json!({"rotation": {"source": 0}}))
+    );
+    importer(ImportMode::Strict)
+        .read_bytes("avatar.gltf", &bytes)
+        .unwrap();
+}
+
+#[test]
+fn vrm_reports_null_array_elements_and_omits_the_containing_fields() {
+    let source = br#"{
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"children": [1]}, {}], "extensionsUsed": ["VRMC_springBone"],
+        "extensions": {"VRMC_springBone": {
+            "specVersion": "1.0",
+            "samples": [1, null, 2],
+            "table": [[1, null], [2, 3]],
+            "springs": [{"joints": [
+                {"node": 0, "details": {"samples": [null], "valid": [1, 2]}},
+                {"node": 1, "extras": {"samples": [1, null, 2]}}
+            ]}]
+        }}
+    }"#;
+    let scene = importer(ImportMode::Lenient)
+        .read_bytes("springs.gltf", source)
+        .unwrap()
+        .scene;
+    let (bytes, report) = Exporter::default()
+        .export_to_bytes("springs.gltf", &scene)
+        .unwrap();
+    importer(ImportMode::Strict)
+        .read_bytes("springs.gltf", &bytes)
+        .unwrap();
+    assert_strict_loss(&scene, "gltf.vrm_null_array");
+    assert_eq!(report.diagnostics.len(), 1, "{report:?}");
+    assert_eq!(report.diagnostics[0].code, "gltf.vrm_null_array");
+
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        doc["extensions"]["VRMC_springBone"],
+        json!({
+            "specVersion": "1.0",
+            "springs": [{"joints": [
+                {"node": 0, "details": {"valid": [1, 2]}},
+                {"node": 1, "extras": {"samples": [1, null, 2]}}
+            ]}]
+        })
+    );
+}

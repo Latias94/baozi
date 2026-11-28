@@ -1,10 +1,13 @@
 #![cfg(feature = "vrm")]
 
 use baozi_core::{
-    ColorInterpretation, MaterialId, MetadataMap, MetadataValue, NodeId, ShadingModel,
+    ColorInterpretation, ImageId, MaterialId, MetadataMap, MetadataValue, NodeId, ShadingModel,
     TextureChannel, TextureChannelSwizzle as Swizzle, TextureId, TextureRole, Vec2,
 };
-use baozi_format_gltf::{GltfImporter, GltfOptions, GltfSceneSelection, VrmMetadata};
+use baozi_format_gltf::{
+    GltfImporter, GltfOptions, GltfSceneSelection, VrmMetadata,
+    vrm::{VrmSourceImageIndex, VrmSourceMaterialIndex},
+};
 use baozi_import::{FormatRegistry, ImportMode, Importer};
 use serde_json::{Value, json};
 
@@ -595,6 +598,38 @@ fn spring_bone_rejects_invalid_ranges_and_empty_arrays() {
 }
 
 #[test]
+fn from_scene_accepts_partial_projection() {
+    let mut document = avatar_document();
+    document["images"][0]["uri"] = json!("data:image/png;base64,AAEC");
+    let scene = importer()
+        .read_bytes("avatar.vrm", &glb(&document))
+        .unwrap()
+        .scene;
+
+    for retained in [None, Some("nodes"), Some("materials"), Some("images")] {
+        let mut edited = scene.clone();
+        let vrm = map_mut(edited.metadata.get_mut("vrm").unwrap());
+        let projection = map_mut(vrm.get_mut("projection").unwrap());
+        projection.retain(|arena, _| Some(arena.as_str()) == retained);
+
+        let metadata = VrmMetadata::from_scene(&edited)
+            .unwrap_or_else(|| panic!("projection retaining {retained:?} should be valid"));
+        assert_eq!(
+            metadata.human_bone("hips"),
+            (retained == Some("nodes")).then_some(NodeId(0))
+        );
+        assert_eq!(
+            metadata.material_id(VrmSourceMaterialIndex(1)),
+            (retained == Some("materials")).then_some(MaterialId(0))
+        );
+        assert_eq!(
+            metadata.image_id(VrmSourceImageIndex(0)),
+            (retained == Some("images")).then_some(ImageId(0))
+        );
+    }
+}
+
+#[test]
 fn from_scene_rejects_stale_projection_ids_and_unsupported_versions() {
     let mut document = avatar_with_spring_bone();
     document["images"][0]["uri"] = json!("data:image/png;base64,AAEC");
@@ -624,6 +659,46 @@ fn from_scene_rejects_stale_projection_ids_and_unsupported_versions() {
         let payload = map_mut(vrm.get_mut(key).unwrap());
         payload.insert("specVersion".into(), MetadataValue::String("1.1".into()));
         assert!(VrmMetadata::from_scene(&edited).is_none(), "{key}");
+    }
+}
+
+#[test]
+fn from_scene_rejects_invalid_spring_bone_shapes_and_links() {
+    let scene = importer()
+        .read_bytes("avatar.vrm", &glb(&avatar_with_spring_bone()))
+        .unwrap()
+        .scene;
+    assert!(VrmMetadata::from_scene(&scene).is_some());
+
+    let empty_shape = MetadataValue::Map(MetadataMap::new());
+    let both_shapes = MetadataValue::Map(MetadataMap::from([
+        ("sphere".into(), empty_shape.clone()),
+        ("capsule".into(), empty_shape.clone()),
+    ]));
+    for (table, field, replacement, case) in [
+        ("colliders", "shape", empty_shape, "missing shape"),
+        ("colliders", "shape", both_shapes, "both shapes"),
+        (
+            "colliderGroups",
+            "colliders",
+            MetadataValue::Array(vec![MetadataValue::Uint(2)]),
+            "out-of-range collider",
+        ),
+        (
+            "springs",
+            "colliderGroups",
+            MetadataValue::Array(vec![MetadataValue::Uint(1)]),
+            "out-of-range collider group",
+        ),
+    ] {
+        let mut edited = scene.clone();
+        let vrm = map_mut(edited.metadata.get_mut("vrm").unwrap());
+        let spring_bone = map_mut(vrm.get_mut("springBone").unwrap());
+        let MetadataValue::Array(entries) = spring_bone.get_mut(table).unwrap() else {
+            panic!("expected a SpringBone {table} array");
+        };
+        map_mut(&mut entries[0]).insert(field.into(), replacement);
+        assert!(VrmMetadata::from_scene(&edited).is_none(), "{case}");
     }
 }
 

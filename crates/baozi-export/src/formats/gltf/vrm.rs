@@ -24,7 +24,7 @@ pub(super) fn write(
     let mut detached = serde_json::Map::new();
 
     if let Some(source) = metadata.get("avatar") {
-        let mut avatar = source.clone();
+        let mut avatar = clean_payload(builder, source, AVATAR)?;
         let mut removed = false;
         if let Some(meta) = avatar.get_mut("meta").and_then(Value::as_object_mut)
             && let Some(thumbnail) = meta.get_mut("thumbnailImage")
@@ -90,7 +90,7 @@ pub(super) fn write(
         }
     }
     if let Some(source) = metadata.get("springBone") {
-        let mut spring = source.clone();
+        let mut spring = clean_payload(builder, source, SPRING)?;
         let valid_colliders = all(&mut spring, "/colliders", |collider| {
             remap_member(collider, "node", node)
         });
@@ -112,18 +112,18 @@ pub(super) fn write(
     }
     if let Some(constraints) = metadata.get("nodeConstraints").and_then(Value::as_object) {
         for (key, raw) in constraints {
+            let mut payload = clean_payload(builder, raw, CONSTRAINT)?;
             let target = key
                 .parse::<u32>()
                 .ok()
                 .and_then(|value| node(&Value::from(value)));
-            let mut payload = raw.clone();
             let path = [
                 "/constraint/roll",
                 "/constraint/aim",
                 "/constraint/rotation",
             ]
             .into_iter()
-            .find(|path| payload.pointer(path).is_some());
+            .find(|path| payload.pointer(path).is_some_and(|value| !value.is_null()));
             let valid = version_one(&payload)
                 && path
                     .and_then(|path| payload.pointer_mut(path))
@@ -143,6 +143,75 @@ pub(super) fn write(
         object_extras(&mut builder.root).insert("baoziVrmMetadata".into(), Value::Object(detached));
     }
     Ok(())
+}
+
+fn clean_payload(
+    builder: &mut Builder<'_, '_>,
+    source: &Value,
+    name: &str,
+) -> Result<Value, ExportError> {
+    let mut payload = source.clone();
+    let custom_path = (name == AVATAR).then_some(&["expressions", "custom"][..]);
+    let mut removed = RemovedFields::default();
+    retain_value(&mut payload, custom_path, &mut removed);
+    if removed.extensions {
+        builder.warn_extension_metadata(name, "extensions")?;
+    }
+    if removed.arrays_with_nulls {
+        builder.ctx.warn_loss(
+            "gltf.vrm_null_array",
+            format!("omitted {name} fields with null array elements"),
+        )?;
+    }
+    Ok(payload)
+}
+
+#[derive(Default)]
+struct RemovedFields {
+    extensions: bool,
+    arrays_with_nulls: bool,
+}
+
+fn retain_value(
+    value: &mut Value,
+    custom_path: Option<&[&str]>,
+    removed: &mut RemovedFields,
+) -> bool {
+    match value {
+        Value::Object(fields) => {
+            // JsonCheck treats keys in the custom expression map as expression names.
+            let custom_names = matches!(custom_path, Some([]));
+            fields.retain(|key, child| {
+                if !custom_names {
+                    match key.as_str() {
+                        "extras" => return true,
+                        "extensions" => {
+                            removed.extensions = true;
+                            return false;
+                        }
+                        _ => {}
+                    }
+                }
+                let remaining_path = match custom_path {
+                    Some([field, rest @ ..]) if key == *field => Some(rest),
+                    _ => None,
+                };
+                retain_value(child, remaining_path, removed)
+            });
+            true
+        }
+        Value::Array(items) => {
+            // Drop the containing field to preserve array indices.
+            let mut keep = true;
+            for item in items {
+                keep &= retain_value(item, None, removed);
+            }
+            removed.arrays_with_nulls |= !keep;
+            keep
+        }
+        Value::Null => false,
+        _ => true,
+    }
 }
 
 fn version_one(payload: &Value) -> bool {

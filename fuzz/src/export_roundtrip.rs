@@ -102,3 +102,36 @@ fn corpus_reaches_both_export_writers_and_strict_readback() {
         assert!(run(&input));
     }
 }
+
+#[cfg(test)]
+#[test]
+fn vrm_with_optional_nulls_and_nested_extensions_reaches_strict_readback() {
+    let source = r#"{
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"children": [1]}, {"extensions": {"VRMC_node_constraint": {
+            "specVersion": "1.0", "constraint": {"roll": null, "rotation": {"source": 0}}
+        }}}],
+        "extensionsUsed": ["VRMC_vrm", "VRMC_springBone", "VRMC_node_constraint"],
+        "extensions": {
+            "VRMC_vrm": {
+                "specVersion": "1.0", "lookAt": null,
+                "meta": {"name": "Avatar", "authors": ["Baozi"], "licenseUrl": "https://vrm.dev/licenses/1.0/"},
+                "humanoid": {"humanBones": {"hips": {"node": 0}, "head": {"node": 1}}}
+            },
+            "VRMC_springBone": {"specVersion": "1.0", "springs": [{"center": null, "joints": [{"node": 1}]}]}
+        }
+    }"#;
+    let with_extension = source.replace(
+        r#""rotation": {"source": 0}"#,
+        r#""rotation": {"source": 0, "extensions": {"VENDOR_nested": {}}}"#,
+    );
+    for (document, has_nested_extension) in [(source, false), (with_extension.as_str(), true)] {
+        let mut input = vec![0];
+        input.extend_from_slice(document.as_bytes());
+        for control in [0, 0x08, 0x20, 0x28] {
+            input[0] = control;
+            let expected = !has_nested_extension || control & 0x20 == 0;
+            assert_eq!(run(&input), expected, "control byte {control:#04x}");
+        }
+    }
+}

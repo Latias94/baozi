@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use baozi_import::{ImportContext, ImportError};
+use baozi_import::ImportError;
 use serde::{Deserialize, Deserializer, de};
 
 use super::value::{
@@ -228,9 +228,12 @@ impl VrmSpringBone {
             }))
     }
 
-    pub(super) fn validate_links(&self, ctx: &ImportContext<'_>) -> Result<(), ImportError> {
+    pub(super) fn validate_links(
+        &self,
+        mut check_cancelled: impl FnMut() -> Result<(), ImportError>,
+    ) -> Result<(), ImportError> {
         for collider in &self.colliders {
-            ctx.check_cancelled()?;
+            check_cancelled()?;
             if collider.shape.sphere.is_some() == collider.shape.capsule.is_some() {
                 return Err(ImportError::invalid_data(
                     "VRMC_springBone collider shape must specify exactly one sphere or capsule",
@@ -239,13 +242,13 @@ impl VrmSpringBone {
         }
         for group in &self.collider_groups {
             for &index in &group.colliders {
-                ctx.check_cancelled()?;
+                check_cancelled()?;
                 item(&self.colliders, index as usize, "VRM spring collider")?;
             }
         }
         for spring in &self.springs {
             for &index in &spring.collider_groups {
-                ctx.check_cancelled()?;
+                check_cancelled()?;
                 item(
                     &self.collider_groups,
                     index as usize,

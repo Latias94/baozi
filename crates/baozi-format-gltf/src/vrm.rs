@@ -32,6 +32,7 @@ const SPRING_EXTENSION: &str = "VRMC_springBone";
 /// Unknown properties, extras, and nested extensions remain in the metadata map.
 /// The importer-owned `projection` entry holds source-to-scene ID maps for the
 /// referenced nodes, materials, and thumbnail images that survived selection.
+/// References with omitted maps remain unresolved.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VrmMetadata {
@@ -58,9 +59,10 @@ pub struct VrmAvatar {
 
 impl VrmMetadata {
     /// Reads VRM settings from the scene. Returns `None` for missing or invalid
-    /// metadata, including unsupported spec versions and out-of-range projected
-    /// IDs. Reuse the result for bone and material queries until the scene's
-    /// arena IDs change, then read it again.
+    /// metadata, including unsupported spec versions, invalid SpringBone collider
+    /// shapes or links, and out-of-range projected IDs. Reuse the result for
+    /// bone and material queries until the scene's arena IDs change, then read
+    /// it again.
     ///
     /// ```
     /// # use baozi_core::Scene;
@@ -81,6 +83,7 @@ impl VrmMetadata {
         }
         if let Some(spring_bone) = &metadata.spring_bone {
             check_spec_version(SPRING_EXTENSION, &spring_bone.spec_version).ok()?;
+            spring_bone.validate_links(|| Ok(())).ok()?;
         }
         let projection = &metadata.projection;
         for (ids, arena_len) in [
@@ -174,10 +177,10 @@ impl VrmAvatar {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
 struct Projection {
     nodes: BTreeMap<u32, u32>,
     materials: BTreeMap<u32, u32>,
-    #[serde(default)]
     images: BTreeMap<u32, u32>,
 }
 
@@ -215,7 +218,7 @@ pub(crate) fn read_metadata(
     }
     if let Some((spring_bone, _)) = &spring_bone {
         check_spec_version(SPRING_EXTENSION, &spring_bone.spec_version)?;
-        spring_bone.validate_links(ctx)?;
+        spring_bone.validate_links(|| ctx.check_cancelled())?;
     }
 
     let required = |name: &'static str| {
