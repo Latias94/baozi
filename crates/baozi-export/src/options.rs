@@ -15,8 +15,22 @@ pub enum ExportMode {
     Strict,
 }
 
-/// Marker for a format-specific option. Plugins implement this for their option types.
+/// Marker for an export option. Plugins implement this for their option types.
 pub trait ExportOption: Any + Send + Sync + 'static {}
+
+/// Controls how native file exports handle existing sidecars.
+///
+/// Supply this option with [`ExportOptions::with_option`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SidecarPolicy {
+    /// Reuse byte-identical sidecars and report conflicts for other existing paths.
+    #[default]
+    ReuseIdentical,
+    /// Reuse byte-identical sidecars and atomically replace conflicting regular files.
+    Overwrite,
+}
+
+impl ExportOption for SidecarPolicy {}
 
 /// A progress update from the export driver or a format plugin.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,7 +48,7 @@ pub struct ProgressEvent<'a> {
 /// A synchronous, thread-safe receiver of export progress updates.
 pub type ProgressCallback = dyn Fn(ProgressEvent<'_>) + Send + Sync;
 
-/// Shared export policy and one format-specific option per Rust type.
+/// Shared export policy and one option per Rust type.
 #[derive(Clone)]
 pub struct ExportOptions {
     mode: ExportMode,

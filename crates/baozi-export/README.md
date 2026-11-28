@@ -45,14 +45,16 @@ or cancellation while reusing a registry. Custom format options implement
 `ExportOption`. Encoders can reserve names with `ExportContext::reserve_sidecar_name`
 and move encoded buffers into the export with `ExportContext::stage_sidecar`.
 
-Native file export writes sibling resources before the primary asset. It can
-reuse an existing sibling with identical contents and reports a conflict if the
-contents differ. If a sibling write or primary replacement fails, the exporter
-attempts to remove only the siblings it created during that call.
+Native file export writes sibling resources before the primary asset. It reuses an
+existing sibling with identical contents and reports a conflict if the contents differ.
+Set `SidecarPolicy::Overwrite` via `with_option` to atomically replace conflicting
+regular files. If a sibling write or primary replacement fails, the exporter attempts
+to remove siblings it created and restore siblings it replaced during the call.
 File publication and rollback are serialized within a process. Coordinate separate
-processes that write assets into a shared directory. Cancellation takes effect until
-publication begins. A direct writer can contain partial output after an encoding,
-cancellation, or I/O error.
+processes that write assets into a shared directory. The driver honors cancellation
+until it publishes the first changed sibling, or until it publishes the primary
+asset when all siblings are reused. A direct writer can contain partial output after
+an encoding, cancellation, or I/O error.
 
 GLB and glTF preserve Baozi mesh instance metadata in the placing node's
 `extras.baoziInstanceMetadata`. Read that field from the node after importing

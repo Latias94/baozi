@@ -2,10 +2,16 @@ use std::fmt;
 use std::io::{self, Write};
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-use std::{io::BufWriter, path::Path};
+use std::{
+    fs,
+    io::{BufWriter, Read},
+    path::Path,
+};
 
 use baozi_core::Scene;
 
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+use crate::SidecarPolicy;
 use crate::options::check_cancelled;
 use crate::util::is_output_filename;
 use crate::{
@@ -221,7 +227,7 @@ impl Exporter {
         self.registry.register(exporter)
     }
 
-    /// Returns the default policy and format options for this exporter.
+    /// Returns the default policies and options for this exporter.
     pub fn options(&self) -> &ExportOptions {
         &self.options
     }
@@ -248,7 +254,7 @@ impl Exporter {
         self
     }
 
-    /// Sets a default format option, replacing any existing value of its type.
+    /// Sets a default option, replacing any existing value of its type.
     pub fn with_option<T: ExportOption>(mut self, option: T) -> Self {
         self.options = self.options.with_option(option);
         self
@@ -426,11 +432,15 @@ impl Exporter {
     /// Writes the primary asset and any sibling resources to a native directory.
     ///
     /// The primary is staged on the first nonempty write or after successful empty encoding.
-    /// Existing sidecars are reused when their contents are identical.
-    /// File publication and rollback are serialized within the process. If publication fails,
-    /// the exporter attempts to remove sidecars created by this call. Cancellation is honored
-    /// during staging and reuse checks until the first new sidecar is published. If no new
-    /// sidecar is published, cancellation is checked immediately before publishing the primary.
+    /// Existing sidecars are reused when their contents are identical. Set [`SidecarPolicy::Overwrite`]
+    /// to replace conflicting regular sidecar files by atomic rename.
+    /// File publication and rollback are serialized within the process. Coordinate separate
+    /// processes writing to the same directory. On failure, the exporter attempts to restore
+    /// replaced sidecars and remove newly created sidecars. A failed restore leaves the original
+    /// in a `.baozi-sidecar-*` directory alongside the output.
+    /// Cancellation is honored through staging and reuse checks until the first sidecar is
+    /// created or replaced. If no sidecar changes, cancellation is checked immediately before
+    /// publishing the primary.
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     pub fn export_to_file(
         &self,
@@ -504,11 +514,15 @@ impl Exporter {
             .and_then(|()| context.check_cancelled());
         let primary = primary.finish(name, encoded)?;
         context.report_progress("publish", None);
+        let policy = options
+            .option::<SidecarPolicy>()
+            .copied()
+            .unwrap_or_default();
         publish_files(
             directory,
             context.sidecars.as_deref().unwrap_or_default(),
             context.cancellation(),
-            persist_sibling,
+            |name, bytes, checkpoint| persist_sibling(directory, name, bytes, policy, checkpoint),
             || {
                 primary
                     .persist(path)
@@ -654,112 +668,201 @@ impl Write for StagedPrimary<'_> {
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+enum SidecarChange {
+    Created,
+    Replaced(tempfile::TempDir),
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
 fn publish_files(
-    directory: &std::path::Path,
+    directory: &Path,
     sidecars: &[(String, Vec<u8>)],
     cancellation: &CancellationToken,
     persist_sidecar: impl Fn(
-        tempfile::NamedTempFile,
-        &Path,
         &str,
         &[u8],
         &dyn Fn() -> Result<(), ExportError>,
-    ) -> Result<bool, ExportError>,
+    ) -> Result<Option<SidecarChange>, ExportError>,
     publish_primary: impl FnOnce() -> Result<(), ExportError>,
 ) -> Result<(), ExportError> {
     use std::sync::{Mutex, PoisonError};
 
     static PUBLICATION: Mutex<()> = Mutex::new(());
-    let mut created = Vec::with_capacity(sidecars.len());
     // A competing export must wait until these sidecars are safe to reuse.
     let _publication = PUBLICATION.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut changes = Vec::with_capacity(sidecars.len());
     let commit = (|| {
         for (name, bytes) in sidecars {
             let checkpoint = || {
-                if created.is_empty() {
+                if changes.is_empty() {
                     check_cancelled(cancellation)
                 } else {
                     Ok(())
                 }
             };
-            checkpoint()?;
-            let mut staged = tempfile::NamedTempFile::new_in(directory)
-                .map_err(|source| asset_error(name, source))?;
-            for chunk in bytes.chunks(1024 * 1024) {
-                checkpoint()?;
-                staged
-                    .write_all(chunk)
-                    .map_err(|source| asset_error(name, source))?;
-            }
-            checkpoint()?;
-            if persist_sidecar(staged, directory, name, bytes, &checkpoint)? {
-                created.push(name);
+            if let Some(change) = persist_sidecar(name, bytes, &checkpoint)? {
+                changes.push((name, change));
             }
         }
-        if created.is_empty() {
+        if changes.is_empty() {
             check_cancelled(cancellation)?;
         }
         publish_primary()
     })();
     if commit.is_err() {
-        for name in created.into_iter().rev() {
-            let _ = std::fs::remove_file(directory.join(name));
+        for (name, change) in changes.into_iter().rev() {
+            let path = directory.join(name);
+            match change {
+                SidecarChange::Created => {
+                    let _ = fs::remove_file(path);
+                }
+                SidecarChange::Replaced(backup) => {
+                    if fs::rename(backup.path().join(name), path).is_err() {
+                        // Retain the original for recovery if the restore fails.
+                        let _ = backup.keep();
+                    }
+                }
+            }
         }
     }
     commit
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+const FILE_CHUNK_BYTES: usize = 1024 * 1024;
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
 fn persist_sibling(
-    staged: tempfile::NamedTempFile,
     directory: &Path,
     name: &str,
     bytes: &[u8],
+    policy: SidecarPolicy,
     checkpoint: &dyn Fn() -> Result<(), ExportError>,
-) -> Result<bool, ExportError> {
-    use std::io::Read as _;
+) -> Result<Option<SidecarChange>, ExportError> {
+    let write_error = |source| asset_error(name, source);
+    checkpoint()?;
+    let mut staged = tempfile::NamedTempFile::new_in(directory).map_err(write_error)?;
+    for chunk in bytes.chunks(FILE_CHUNK_BYTES) {
+        checkpoint()?;
+        staged.write_all(chunk).map_err(write_error)?;
+    }
+    checkpoint()?;
 
     let path = directory.join(name);
-    let error = match staged.persist_noclobber(&path) {
-        Ok(_) => return Ok(true),
-        Err(error) => error.error,
+    let tempfile::PersistError {
+        file: staged,
+        error,
+    } = match staged.persist_noclobber(&path) {
+        Ok(_) => return Ok(Some(SidecarChange::Created)),
+        Err(error) => error,
     };
     checkpoint()?;
-    let write_error = |source| asset_error(name, source);
     if error.kind() != io::ErrorKind::AlreadyExists {
         return Err(write_error(error));
     }
     let metadata = path.symlink_metadata().map_err(write_error)?;
-    if !metadata.is_file() || metadata.len() != bytes.len() as u64 {
+    if !metadata.is_file() {
         return Err(write_error(error));
     }
-    let mut file = std::fs::File::open(path).map_err(write_error)?;
-    let metadata = file.metadata().map_err(write_error)?;
-    if !metadata.is_file() || metadata.len() != bytes.len() as u64 {
+    if metadata.len() == bytes.len() as u64 && sidecar_matches(&path, name, bytes, checkpoint)? {
+        return Ok(None);
+    }
+    if policy == SidecarPolicy::ReuseIdentical {
         return Err(write_error(error));
+    }
+
+    checkpoint()?;
+    let backup = backup_sidecar(directory, &path, name, checkpoint)?;
+    checkpoint()?;
+    staged
+        .persist(path)
+        .map_err(|error| write_error(error.error))?;
+    Ok(Some(SidecarChange::Replaced(backup)))
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+fn sidecar_matches(
+    path: &Path,
+    name: &str,
+    bytes: &[u8],
+    checkpoint: &dyn Fn() -> Result<(), ExportError>,
+) -> Result<bool, ExportError> {
+    let read_error = |source| asset_error(name, source);
+    let mut file = fs::File::open(path).map_err(read_error)?;
+    let metadata = file.metadata().map_err(read_error)?;
+    if !metadata.is_file() {
+        return Err(read_error(io::ErrorKind::AlreadyExists.into()));
+    }
+    if metadata.len() != bytes.len() as u64 {
+        return Ok(false);
     }
     let mut buffer = [0; 8192];
     for chunk in bytes.chunks(buffer.len()) {
         checkpoint()?;
         file.read_exact(&mut buffer[..chunk.len()])
-            .map_err(write_error)?;
+            .map_err(read_error)?;
         if chunk != &buffer[..chunk.len()] {
-            return Err(write_error(error));
+            return Ok(false);
         }
     }
     checkpoint()?;
     match file.read_exact(&mut buffer[..1]) {
-        Err(eof) if eof.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(source) => Err(write_error(source)),
-        Ok(()) => Err(write_error(error)),
+        Err(eof) if eof.kind() == io::ErrorKind::UnexpectedEof => Ok(true),
+        Err(source) => Err(read_error(source)),
+        Ok(()) => Ok(false),
     }
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+fn backup_sidecar(
+    directory: &Path,
+    path: &Path,
+    name: &str,
+    checkpoint: &dyn Fn() -> Result<(), ExportError>,
+) -> Result<tempfile::TempDir, ExportError> {
+    let backup_error = |source| asset_error(name, source);
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".baozi-sidecar-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let backup = builder.tempdir_in(directory).map_err(backup_error)?;
+    let saved_path = backup.path().join(name);
+    // Keep the original inode when the filesystem permits hard links.
+    if fs::hard_link(path, &saved_path).is_err() {
+        let mut original = fs::File::open(path).map_err(backup_error)?;
+        let metadata = original.metadata().map_err(backup_error)?;
+        if !metadata.is_file() {
+            return Err(backup_error(io::ErrorKind::AlreadyExists.into()));
+        }
+        let mut saved = fs::File::create_new(saved_path).map_err(backup_error)?;
+        let chunk_bytes = FILE_CHUNK_BYTES as u64;
+        loop {
+            checkpoint()?;
+            let copied = io::copy(&mut (&mut original).take(chunk_bytes), &mut saved)
+                .map_err(backup_error)?;
+            if copied < chunk_bytes {
+                break;
+            }
+        }
+        saved
+            .set_permissions(metadata.permissions())
+            .map_err(backup_error)?;
+    }
+    Ok(backup)
 }
 
 #[cfg(all(test, feature = "fs", not(target_family = "wasm")))]
 mod tests {
     use std::{fs, io, sync::mpsc, thread, time::Duration};
 
-    use super::{CancellationToken, ExportErrorKind, persist_sibling, publish_files};
+    use super::{
+        CancellationToken, ExportErrorKind, SidecarChange, SidecarPolicy, persist_sibling,
+        publish_files,
+    };
 
     #[test]
     fn cancellation_after_reusing_sidecar_preserves_existing_files() {
@@ -775,11 +878,12 @@ mod tests {
             directory,
             &[("shared.bin".into(), b"geometry".to_vec())],
             &cancellation,
-            |staged, directory, name, bytes, checkpoint| {
-                let created = persist_sibling(staged, directory, name, bytes, checkpoint)?;
-                assert!(!created);
+            |name, bytes, checkpoint| {
+                let change =
+                    persist_sibling(directory, name, bytes, SidecarPolicy::Overwrite, checkpoint)?;
+                assert!(change.is_none());
                 cancellation.cancel();
-                Ok(created)
+                Ok(change)
             },
             || {
                 fs::write(&primary, b"new primary")?;
@@ -795,10 +899,119 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_after_replacing_sidecar_reports_the_commit_outcome() {
+        for fail_primary in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let directory = folder.path();
+            let existing = directory.join("existing.bin");
+            let new = directory.join("new.bin");
+            let primary = directory.join("model.gltf");
+            fs::write(&existing, b"old sidecar").unwrap();
+            fs::write(&primary, b"old primary").unwrap();
+            let cancellation = CancellationToken::new();
+
+            let result = publish_files(
+                directory,
+                &[
+                    ("existing.bin".into(), b"replacement".to_vec()),
+                    ("new.bin".into(), b"new sidecar".to_vec()),
+                ],
+                &cancellation,
+                |name, bytes, checkpoint| {
+                    let change = persist_sibling(
+                        directory,
+                        name,
+                        bytes,
+                        SidecarPolicy::Overwrite,
+                        checkpoint,
+                    )?;
+                    if matches!(change, Some(SidecarChange::Replaced(_))) {
+                        cancellation.cancel();
+                    }
+                    Ok(change)
+                },
+                || {
+                    assert_eq!(fs::read(&existing).unwrap(), b"replacement");
+                    assert_eq!(fs::read(&new).unwrap(), b"new sidecar");
+                    if fail_primary {
+                        return Err(io::Error::other("injected primary commit failure").into());
+                    }
+                    fs::write(&primary, b"new primary")?;
+                    Ok(())
+                },
+            );
+
+            if fail_primary {
+                assert!(matches!(result.unwrap_err().kind(), ExportErrorKind::Io(_)));
+                assert_eq!(fs::read(&existing).unwrap(), b"old sidecar");
+                assert_eq!(fs::read(&primary).unwrap(), b"old primary");
+                assert!(!new.exists());
+                assert_eq!(directory.read_dir().unwrap().count(), 2);
+            } else {
+                result.unwrap();
+                assert_eq!(fs::read(&existing).unwrap(), b"replacement");
+                assert_eq!(fs::read(&primary).unwrap(), b"new primary");
+                assert_eq!(fs::read(&new).unwrap(), b"new sidecar");
+                assert_eq!(directory.read_dir().unwrap().count(), 3);
+            }
+        }
+    }
+
+    #[test]
+    fn failed_sidecar_restore_retains_the_original() {
+        let folder = tempfile::tempdir().unwrap();
+        let directory = folder.path();
+        let sidecar = directory.join("sidecar.bin");
+        fs::write(&sidecar, b"original").unwrap();
+
+        let error = publish_files(
+            directory,
+            &[("sidecar.bin".into(), b"replacement".to_vec())],
+            &CancellationToken::new(),
+            |name, bytes, checkpoint| {
+                persist_sibling(directory, name, bytes, SidecarPolicy::Overwrite, checkpoint)
+            },
+            || {
+                fs::remove_file(&sidecar)?;
+                fs::create_dir(&sidecar)?;
+                Err(io::Error::other("injected primary commit failure").into())
+            },
+        )
+        .unwrap_err();
+
+        assert!(matches!(error.kind(), ExportErrorKind::Io(_)));
+        assert!(sidecar.is_dir());
+        let backup = directory
+            .read_dir()
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".baozi-sidecar-")
+            })
+            .unwrap();
+        assert_eq!(
+            fs::read(backup.path().join("sidecar.bin")).unwrap(),
+            b"original"
+        );
+    }
+
+    #[test]
     fn rollback_preserves_sidecar_for_a_competing_export() {
         let folder = tempfile::tempdir().unwrap();
         let directory = folder.path();
         let sidecars = &[("shared.bin".into(), b"geometry".to_vec())];
+        let persist_sidecar = |name: &str, bytes: &[u8], checkpoint: &dyn Fn() -> _| {
+            persist_sibling(
+                directory,
+                name,
+                bytes,
+                SidecarPolicy::ReuseIdentical,
+                checkpoint,
+            )
+        };
         thread::scope(|scope| {
             let (published, primary_waiting) = mpsc::channel();
             let (release, allowed_to_fail) = mpsc::channel();
@@ -807,7 +1020,7 @@ mod tests {
                     directory,
                     sidecars,
                     &CancellationToken::new(),
-                    persist_sibling,
+                    persist_sidecar,
                     || {
                         published.send(()).unwrap();
                         allowed_to_fail.recv().unwrap();
@@ -825,7 +1038,7 @@ mod tests {
                     directory,
                     sidecars,
                     &CancellationToken::new(),
-                    persist_sibling,
+                    persist_sidecar,
                     || {
                         fs::write(directory.join("second.gltf"), b"shared.bin")?;
                         Ok(())
