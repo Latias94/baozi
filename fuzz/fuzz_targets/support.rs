@@ -86,6 +86,29 @@ pub fn read_3mf(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportErr
     importers[usize::from(mode == ImportMode::Strict)].read_bytes("fuzz.3mf", data)
 }
 
+/// Wraps a raw model XML input in the minimal 3MF package used by the fuzzer.
+#[cfg(any(test, feature = "fuzzing"))]
+pub fn package_xml(xml: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+
+    const RELATIONSHIPS: &[u8] = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/></Relationships>"#;
+    const CONTENT_TYPES: &[u8] = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#;
+
+    let mut archive = rawzip::ZipArchiveWriter::new(Vec::new());
+    for (path, bytes) in [
+        ("_rels/.rels", RELATIONSHIPS),
+        ("3D/3dmodel.model", xml),
+        ("[Content_Types].xml", CONTENT_TYPES),
+    ] {
+        let (mut entry, config) = archive.new_file(path).start().unwrap();
+        let mut data = config.wrap(&mut entry);
+        data.write_all(bytes).unwrap();
+        let descriptor = data.finish().unwrap().1;
+        entry.finish(descriptor).unwrap();
+    }
+    archive.finish().unwrap()
+}
+
 /// Runs both parser modes and checks that Lenient accepts every Strict success.
 pub fn check_modes(
     data: &[u8],

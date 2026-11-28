@@ -3,12 +3,12 @@ use baozi::{
     ImportError, ImportMode, ImportReport,
     formats::{obj::ObjImporter, ply::PlyImporter, stl::StlImporter},
     import::{ImportErrorKind, IoError},
-    scene::{AttributeDomain, ImageData, Primitive, TextureRole, TopologyKind},
+    scene::{AttributeDomain, ImageData, MetadataValue, Primitive, TextureRole, TopologyKind},
 };
 
 use crate::support::{
-    PARSER_LIMITS, assert_loaded_assets, importer, only_primitive, read_3mf, read_obj, read_ply,
-    read_stl, read_with_sidecar,
+    PARSER_LIMITS, assert_loaded_assets, importer, only_primitive, package_xml, read_3mf, read_obj,
+    read_ply, read_stl, read_with_sidecar,
 };
 
 const TRIANGLE: [[f32; 3]; 3] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
@@ -39,6 +39,29 @@ fn threemf_seeds_preserve_cube_and_instances_and_reject_damaged_parts() {
             ),
             "{error}"
         );
+    }
+}
+
+#[test]
+fn threemf_open_surface_model_seed_imports_through_the_fuzz_package() {
+    let package = package_xml(include_bytes!("../corpus/threemf_import/surface.model"));
+    for mode in [Lenient, ImportMode::Strict] {
+        let report = read_3mf(&package, mode).unwrap();
+        let primitive = only_primitive(&report.scene);
+        assert_eq!(primitive.topology, TopologyKind::Triangles);
+        assert_eq!(
+            primitive.positions.as_f64().unwrap(),
+            TRIANGLE.map(|position| position.map(f64::from))
+        );
+        assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2][..]));
+        let [root] = report.scene.roots.as_slice() else {
+            panic!("expected one surface build item");
+        };
+        assert_eq!(
+            report.scene[*root].metadata["3mf:type"],
+            MetadataValue::String("surface".into())
+        );
+        assert_loaded_assets(&report, &["fuzz.3mf"]);
     }
 }
 

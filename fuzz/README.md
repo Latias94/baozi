@@ -73,7 +73,8 @@ original geometry.
 
 The parser regressions verify OBJ and PLY topology, OBJ material and sidecar diagnostics, and
 ASCII and binary STL facet normals. 3MF regressions verify cube geometry, shared component meshes,
-malformed XML, decompression limits, and inherited surface properties. glTF regressions check scene selection, authored material and light factors,
+an open triangle from a model XML seed wrapped in a 3MF package, rejection of malformed XML, and
+decompression limits. glTF regressions check scene selection, authored material and light factors,
 strided quantization, implicit positive zero and alpha, and equivalent triangle geometry from
 GLB, embedded buffers and an external sidecar. Extension seeds cover GPU instancing, material
 variants, VRM expressions and spring joints, and meshopt index sequences and filters. Lenient recovery preserves valid geometry with
