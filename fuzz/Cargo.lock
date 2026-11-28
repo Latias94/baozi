@@ -57,7 +57,10 @@ dependencies = [
  "baozi-postprocess",
  "base64",
  "bytemuck",
+ "flate2",
  "glam",
+ "quick-xml",
+ "rawzip",
  "serde_json",
  "thiserror",
 ]

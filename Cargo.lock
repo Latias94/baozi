@@ -145,10 +145,15 @@ name = "baozi-export"
 version = "0.1.0"
 dependencies = [
  "baozi-core",
+ "baozi-format-3mf",
+ "baozi-import",
  "baozi-postprocess",
  "base64",
  "bytemuck",
+ "flate2",
  "glam",
+ "quick-xml",
+ "rawzip",
  "serde_json",
  "tempfile",
  "thiserror",

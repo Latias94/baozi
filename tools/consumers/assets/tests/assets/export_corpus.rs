@@ -268,6 +268,40 @@ fn assimp_compatibility_assets_export_to_strict_glb() {
 }
 
 #[test]
+fn pinned_3mf_packages_preserve_build_geometry_and_sharing() {
+    let root = fixtures().join("references/assimp/test/models/3MF");
+    let importer = Importer::default().with_mode(ImportMode::Strict);
+    for name in ["box.3mf", "production_components.3mf"] {
+        let source = importer.read_file(root.join(name)).unwrap().scene;
+        let (bytes, export) = baozi::Exporter::default()
+            .with_mode(ExportMode::Strict)
+            .export_to_bytes(name, &source)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let output = importer.read_bytes(name, &bytes).unwrap();
+        assert!(
+            output.diagnostics.is_empty(),
+            "{name}: {:?}",
+            output.diagnostics
+        );
+        output.scene.validate().unwrap();
+        assert_eq!(output.scene.space, source.space);
+        assert_eq!(output.scene.meshes.len(), source.meshes.len());
+        assert_eq!(
+            output.scene.mesh_instances.len(),
+            source.mesh_instances.len()
+        );
+        assert_eq!(output.scene.roots.len(), source.roots.len());
+        assert_eq!(output.scene.compute_bounds(), source.compute_bounds());
+        assert!(
+            export.diagnostics.is_empty(),
+            "{name}: {:?}",
+            export.diagnostics
+        );
+        compare_draws(&source, &output.scene, None, 0.0);
+    }
+}
+
+#[test]
 fn assimp_collada_assets_match_reference_scene_counts() {
     let root = fixtures().join("references/assimp/test/models/Collada");
     // Assimp 6.0.5 with zero postprocess flags and skeleton visualization meshes disabled.

@@ -91,6 +91,35 @@ fn inspect_json_reports_scene_space_bounds_and_geometry_counts() {
 }
 
 #[test]
+fn convert_writes_a_self_contained_3mf_package() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("triangle.obj"),
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+    )
+    .unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "convert",
+            "triangle.obj",
+            "triangle.3mf",
+            "--strict",
+            "--loss-policy",
+            "lenient",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_file(dir.path().join("triangle.3mf"))
+        .unwrap();
+    assert_eq!(report.format.id, "3mf");
+    assert_eq!(report.scene.meshes[0].primitives[0].face_count(), 1);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
 fn import_modes_report_diagnostics_with_source_locations() {
     let dir = tempfile::tempdir().unwrap();
     let input = "partial mesh.obj";

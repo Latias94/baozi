@@ -27,9 +27,10 @@ losses, and Lenient returns diagnostics for the changes it applies.
 | OBJ / MTL | Polygon, line and point geometry, corner streams and smoothing groups. A file or sink can receive MTL and image sidecars. |
 | PLY | Binary little-endian or ASCII 1.0 with double coordinates, polygons, colors and custom scalar properties. |
 | STL | Binary or ASCII F32 triangles and facet normals. Lenient triangulates polygon fans and reports geometry or attribute loss. |
+| 3MF | Self-contained 3MF package with shared triangles, component and build transforms, base materials, corner colors, and PNG/JPEG textures. |
 
 3MF and VRM 1.0 scenes can be converted to GLB. GLB retains supported VRM payloads and MToon
-extensions. Native 3MF package output is outside the exporter's format set.
+extensions.
 [Exporter options](../../crates/baozi-export/README.md)
 
 The `baozi` CLI exposes compression, glTF scene selection, resource placement, and import limits

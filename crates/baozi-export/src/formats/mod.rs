@@ -10,6 +10,8 @@ pub mod ply;
 /// STL triangle surfaces.
 #[cfg(feature = "format-stl")]
 pub mod stl;
+#[cfg(feature = "format-3mf")]
+pub mod threemf;
 
 #[cfg(feature = "format-gltf")]
 pub use gltf::{GltfBuffer, GltfCompression, GltfExporter, GltfImageStorage};
@@ -19,3 +21,5 @@ pub use obj::ObjExporter;
 pub use ply::{PlyEncoding, PlyExporter};
 #[cfg(feature = "format-stl")]
 pub use stl::{StlEncoding, StlExporter};
+#[cfg(feature = "format-3mf")]
+pub use threemf::ThreeMfExporter;

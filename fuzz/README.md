@@ -16,7 +16,7 @@ mode. The targets share their input drivers with the deterministic regressions.
 | `collada_import` | Raw COLLADA 1.4 or 1.5 XML, including indexed geometry, node instances, skinning, and animation. |
 | `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic format plugins exercise highest confidence, ties, unknown formats, case-insensitive extensions and the 4,096-byte probe boundary. The target checks the result on repeated reads in both registration orders. |
 | `edit_lifecycle` | A four-byte header and an OBJ, PLY, or self-contained glTF/GLB payload up to 8,192 bytes. |
-| `export_roundtrip` | A one-byte control prefix and a bounded input asset. The target exports admitted scenes to GLB or embedded glTF and reads successful exports with the Strict glTF importer. |
+| `export_roundtrip` | A one-byte control prefix and a bounded input asset. The target exports admitted scenes to GLB, embedded glTF, or 3MF and reads successful exports in Strict mode. |
 
 The parser targets use memory-only IO, run both `Strict` and `Lenient`, and assert that any
 `Strict` success also succeeds in `Lenient`. Each input is capped at 16 KiB
@@ -58,10 +58,10 @@ cancelled normal pass.
 | Control bits | Meaning |
 | --- | --- |
 | 0–2 | Values 0–6 select glTF/GLB, OBJ, PLY, STL, 3MF, FBX, and COLLADA in order. Value 7 selects OBJ. The 3MF driver expects a ZIP package. |
-| 3 | `0` writes GLB, `1` writes glTF with an embedded buffer. |
+| 3 | `0` writes GLB, `1` writes glTF with an embedded buffer. Ignored for 3MF output. |
 | 4 | `0` imports in Lenient mode, `1` imports in Strict mode. |
 | 5 | `0` exports in Lenient mode, `1` exports in Strict mode. |
-| 6–7 | `00` and `11` write uncompressed buffers, `01` selects Quantized, and `10` selects Meshopt. Existing seeds use `00`. |
+| 6–7 | `00` writes uncompressed glTF buffers, `01` selects Quantized, `10` selects Meshopt, and `11` writes 3MF. |
 
 The source uses the parser limits. Readback allows up to 1 MiB for the output file and 2 MiB
 for decoded data. Policy rejections and readback budget errors end the iteration. A successful

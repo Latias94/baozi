@@ -260,7 +260,8 @@ impl Convert {
         }
         flags.set(
             Flags::TRIANGULATE,
-            self.simplify.is_some() || self.optimize && (gltf_output || self.writes("stl")),
+            self.simplify.is_some()
+                || self.optimize && (gltf_output || self.writes("stl") || self.writes("3mf")),
         );
         let mut pipeline = match self.preset {
             Preset::None if flags.is_empty() && target_space.is_none() => return None,

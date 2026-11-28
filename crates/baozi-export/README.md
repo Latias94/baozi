@@ -1,8 +1,8 @@
 # baozi-export
 
-Export Baozi scenes to GLB, glTF 2.0, STL, OBJ/MTL, and PLY. The built-in
+Export Baozi scenes to GLB, glTF 2.0, STL, OBJ/MTL, PLY, and 3MF. The built-in
 plugins are enabled by default through `format-gltf`, `format-stl`, `format-obj`,
-and `format-ply`. With `default-features = false`, the registry starts empty
+`format-ply`, and `format-3mf`. With `default-features = false`, the registry starts empty
 and accepts custom plugins. Every export validates the input scene.
 
 ```rust
@@ -39,6 +39,8 @@ export rejects those changes.
 
 STL and PLY default to binary. Set `formats::StlEncoding` or `formats::PlyEncoding`
 to select ASCII. OBJ can write an MTL library and encoded image sidecars.
+3MF writes a self-contained ZIP package with shared triangle meshes, build components, and
+supported base materials, corner colors, and PNG or JPEG textures.
 
 Use `ExportOptions` with a per-call export method to change loss policy, progress,
 or cancellation while reusing a registry. Custom format options implement

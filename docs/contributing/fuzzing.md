@@ -6,7 +6,7 @@ require every successful Strict import to succeed in Lenient mode, too. The life
 exercises all 22 built-in pass flags with OBJ, PLY, glTF, and GLB inputs, including simplification,
 overdraw and vertex-fetch optimization, cancellation, and edit failure. It also samples poses and
 deforms imported geometry with `baozi-eval`. `export_roundtrip` uses independent import and export policies,
-then reads successful GLB or embedded glTF output in Strict mode. The checked-in corpora are also
+then reads successful GLB, embedded glTF, or 3MF output in Strict mode. The checked-in corpora are also
 used by deterministic regression tests. See the target input protocols and seed verification
 command in the [fuzz workspace README](../../fuzz/README.md).
 

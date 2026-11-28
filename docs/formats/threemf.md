@@ -27,6 +27,21 @@ execute printer instructions, interpret Production UUIDs, or resolve layered and
 material properties. Unsupported required extensions are rejected instead of silently dropping
 geometry or materials.
 
+## Native package export
+
+Enable `baozi/export` with `baozi/format-3mf`, or register `baozi_export::formats::ThreeMfExporter`.
+The exporter writes one OPC package with its relationships, content types, model, and referenced
+PNG or JPEG parts. It preserves supported native length units, indexed triangle surfaces, shared
+objects, build and component transforms, display materials, and corner colors or textured UVs.
+
+Strict export rejects losses, including unsupported topology, animation, skin and morph data,
+and appearance that 3MF cannot express. Lenient export allows diagnosed conversion of supported
+surfaces. The output profile does not establish printability. [Exporter options](../../crates/baozi-export/README.md)
+
+```sh
+baozi convert assembly.3mf repacked.3mf --strict --loss-policy strict
+```
+
 ## Conversion to GLB
 
 The glTF exporter retains build placement and shared geometry and converts 3MF lengths to meters.

@@ -1,11 +1,11 @@
-//! Round-trip bounded imported scenes through the glTF and GLB exporters.
+//! Round-trip bounded imported scenes through the glTF, GLB, and 3MF exporters.
 
 use std::sync::OnceLock;
 
 use baozi::{
     ImportLimits, ImportMode, Importer,
     export::{ExportErrorKind, ExportMode, Exporter, formats::GltfCompression},
-    formats::gltf::GltfImporter,
+    formats::{gltf::GltfImporter, threemf::ThreeMfImporter},
     import::ImportErrorKind,
 };
 
@@ -23,7 +23,8 @@ const READBACK_LIMITS: ImportLimits = ImportLimits {
     max_meshes: 4 * PARSER_LIMITS.max_meshes,
     max_nodes: 4 * PARSER_LIMITS.max_nodes,
     max_depth: PARSER_LIMITS.max_depth + 4,
-    ..PARSER_LIMITS
+    max_files: 64,
+    max_diagnostics: PARSER_LIMITS.max_diagnostics,
 };
 
 pub fn run(data: &[u8]) -> bool {
@@ -50,10 +51,10 @@ pub fn run(data: &[u8]) -> bool {
     };
     assert_scene_reads(&report.scene);
 
-    let name = if control & 8 == 0 {
-        "roundtrip.glb"
-    } else {
-        "roundtrip.gltf"
+    let name = match (control >> 6, control & 8) {
+        (3, _) => "roundtrip.3mf",
+        (_, 0) => "roundtrip.glb",
+        _ => "roundtrip.gltf",
     };
     let bytes = match exporter(control).export_to_bytes(name, &report.scene) {
         Ok((bytes, _)) => bytes,
@@ -66,9 +67,16 @@ pub fn run(data: &[u8]) -> bool {
         }
     };
 
-    static READBACK: OnceLock<Importer> = OnceLock::new();
-    let readback = READBACK
-        .get_or_init(|| importer(GltfImporter, READBACK_LIMITS).with_mode(ImportMode::Strict));
+    static GLTF_READBACK: OnceLock<Importer> = OnceLock::new();
+    static THREE_MF_READBACK: OnceLock<Importer> = OnceLock::new();
+    let readback = if control >> 6 == 3 {
+        THREE_MF_READBACK.get_or_init(|| {
+            importer(ThreeMfImporter, READBACK_LIMITS).with_mode(ImportMode::Strict)
+        })
+    } else {
+        GLTF_READBACK
+            .get_or_init(|| importer(GltfImporter, READBACK_LIMITS).with_mode(ImportMode::Strict))
+    };
     match readback.read_bytes(name, &bytes) {
         Ok(report) => assert_scene_reads(&report.scene),
         Err(error) if matches!(error.kind(), ImportErrorKind::LimitExceeded { .. }) => {
@@ -98,7 +106,7 @@ fn exporter(control: u8) -> &'static Exporter {
 
 #[cfg(test)]
 #[test]
-fn corpus_reaches_both_export_writers_and_strict_readback() {
+fn corpus_reaches_each_export_writer_and_strict_readback() {
     for seed in [
         include_bytes!("../corpus/export_roundtrip/skinned_glb.bin").as_slice(),
         include_bytes!("../corpus/export_roundtrip/triangle_obj.bin").as_slice(),
@@ -106,6 +114,7 @@ fn corpus_reaches_both_export_writers_and_strict_readback() {
         include_bytes!("../corpus/export_roundtrip/vrm_avatar.bin").as_slice(),
         include_bytes!("../corpus/export_roundtrip/binary_fbx.bin").as_slice(),
         include_bytes!("../corpus/export_roundtrip/triangle_collada.bin").as_slice(),
+        include_bytes!("../corpus/export_roundtrip/assembly_threemf.bin").as_slice(),
     ] {
         assert!(run(seed));
     }
@@ -142,7 +151,6 @@ fn each_compression_reaches_strict_readback() {
             (0, GltfCompression::None, true),
             (0x40, GltfCompression::Quantized, false),
             (0x80, GltfCompression::Meshopt, false),
-            (0xc0, GltfCompression::None, true),
         ] {
             input[0] = 0x10 | writer | bits;
             assert_eq!(exporter(input[0]).option(), Some(&compression));

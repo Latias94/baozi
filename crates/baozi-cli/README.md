@@ -1,7 +1,7 @@
 # Baozi CLI
 
 `baozi` inspects, validates, compares, and converts 3D assets. It reads STL, OBJ, PLY, 3MF, glTF,
-GLB, VRM, and FBX.
+GLB, VRM, FBX, and COLLADA.
 
 Install a published version with `cargo install --locked baozi-cli`. Use the source checkout to
 install the development version.
@@ -55,14 +55,14 @@ Reports include up to 64 entries and count further differences in `omitted_diffe
 ## Convert
 
 `convert IN OUT` selects the exporter from the output extension. Supported outputs are `.glb`,
-`.gltf`, `.obj`, `.stl`, and `.ply`. The CLI defaults to an embedded `.gltf` buffer. OBJ can write
+`.gltf`, `.obj`, `.stl`, `.ply`, and `.3mf`. The CLI defaults to an embedded `.gltf` buffer. OBJ can write
 companion MTL and texture files. Identical companions are reused. A conflicting sidecar is an
 error unless `--overwrite` is enabled. If file publication fails, the exporter attempts to remove
 new companions and restore replaced ones.
 
 - `--space wgpu|vulkan|opengl|directx|unity|unreal|gltf|blender` selects the coordinate, unit, winding, and UV conventions for the scene before export. GLB and glTF accept only `--space gltf`, which is equivalent to omitting `--space` for those formats.
 - `--preset none|fast|quality|max` selects a postprocessing preset. `none` is the default, and the other values use `Pipeline::realtime_fast`, `Pipeline::realtime_quality`, and `Pipeline::max_quality`, respectively.
-- `--optimize` enables material, graph, and mesh optimization, vertex cache optimization, opaque overdraw optimization, and first-use vertex layout. It triangulates surfaces before optimization for glTF, GLB, and STL.
+- `--optimize` enables material, graph, and mesh optimization, vertex cache optimization, opaque overdraw optimization, and first-use vertex layout. It triangulates surfaces before optimization for glTF, GLB, STL, and 3MF.
 - `--flip-uvs` reflects V and updates the scene's declared UV origin when it is known. An explicit target UV origin takes precedence.
 - `--scene INDEX` imports a zero-based glTF, GLB, or VRM source scene.
 - `--compress none|quantize|meshopt` sets geometry encoding for glTF or GLB. The default is `none`.

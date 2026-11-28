@@ -197,6 +197,8 @@ impl Default for Exporter {
                 Box::new(crate::formats::ObjExporter),
                 #[cfg(feature = "format-ply")]
                 Box::new(crate::formats::PlyExporter),
+                #[cfg(feature = "format-3mf")]
+                Box::new(crate::formats::ThreeMfExporter),
             ],
         };
         Self::new(registry)
