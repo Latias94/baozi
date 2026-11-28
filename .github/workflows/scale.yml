@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   scale:
-    name: OBJ scale contract and advisory time/RSS
+    name: OBJ scale and serial/parallel conditioning parity
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -38,7 +38,7 @@ jobs:
 
       - name: Run scale contract and collect measurements
         timeout-minutes: 60
-        run: python3 scripts/run_scale_profile.py --artifact-root "$SCALE_ARTIFACT_ROOT"
+        run: python3 scripts/run_scale_profile.py --threads 4 --artifact-root "$SCALE_ARTIFACT_ROOT"
 
       - name: Upload scale logs and measurements
         if: always()

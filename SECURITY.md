@@ -24,6 +24,8 @@ Include:
 - Configure `ImportLimits` to bound bytes, file counts, decoded image payloads, geometry, nodes,
   hierarchy depth, and diagnostics. Format parsers check declared sizes and use fallible
   reservations before allocating file-controlled data.
+- Use the shared import and decode budgets when authoring a format plugin. Cancellation remains
+  cooperative, so hosts own admission limits and timeouts around blocking IO.
 - Read sidecars and textures through `ImportContext::read_relative` with the declaring asset
   as the origin. It resolves references through the configured `AssetIo`. Lenient mode does not
   bypass explicit denial. See the [parser and Asset IO boundaries](docs/security/parser-threat-model.md#parser-and-asset-io-boundaries).

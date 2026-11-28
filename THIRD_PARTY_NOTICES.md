@@ -57,6 +57,12 @@ for MikkTSpace tangent generation. The Rust crate is distributed under
 `Zlib AND (MIT OR Apache-2.0)`. Its packaged source retains the zlib notice for the
 original MikkTSpace implementation by Morten S. Mikkelsen.
 
+## Rayon
+
+The optional `parallel` feature uses Rayon for post-processing work on a host-supplied pool.
+Rayon and rayon-core ship under `MIT OR Apache-2.0` and include both license texts.
+[Rayon](https://github.com/rayon-rs/rayon)
+
 ## Khronos glTF Sample Assets
 
 `tools/consumers/assets/fixtures/upstream` contains unchanged selected models and notices from

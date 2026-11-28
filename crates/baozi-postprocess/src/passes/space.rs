@@ -5,6 +5,7 @@ use baozi_core::{
     UvOrigin,
 };
 
+use super::ordered;
 use super::topology::{
     CHECK_INTERVAL, checkpoint, fixed_face_corners, replace_faces, validate_topology,
 };
@@ -117,12 +118,7 @@ impl PostProcessPass for ConvertSpace {
             map.convert_optics(scene, ctx)?;
         }
         if spatial || reverse || flip_uv {
-            for primitive in scene
-                .meshes
-                .iter_mut()
-                .flat_map(|mesh| &mut mesh.primitives)
-            {
-                ctx.check_cancelled()?;
+            let convert = |primitive: &mut Primitive, ctx: &PassContext<'_>| {
                 if reverse {
                     reverse_winding(primitive, ctx)?;
                 }
@@ -130,8 +126,29 @@ impl PostProcessPass for ConvertSpace {
                     map.primitive(primitive, ctx)?;
                 }
                 if flip_uv {
-                    flip_primitive_uvs(primitive)?;
+                    flip_primitive_uvs(primitive, ctx)?;
                 }
+                Ok(())
+            };
+            let workers = ordered::primitive_workers(ctx, &scene.meshes, ordered::rows);
+            let primitives = ordered::primitives(&mut scene.meshes);
+            if workers == 1 {
+                for primitive in primitives {
+                    ctx.check_cancelled()?;
+                    convert(primitive, ctx)?;
+                }
+            } else {
+                ordered::for_each(
+                    primitives,
+                    ctx,
+                    workers,
+                    |_, primitive, ctx, edit: &mut Option<Primitive>| {
+                        ctx.check_cancelled()?;
+                        // Space conversion can fail after editing a stream in place.
+                        convert(edit.insert(primitive.clone()), ctx)
+                    },
+                    ordered::replace,
+                )?;
             }
         }
         if map.units != 1.0 || flip_uv {
@@ -162,7 +179,7 @@ impl PostProcessPass for FlipUVs {
             .flat_map(|mesh| &mut mesh.primitives)
         {
             ctx.check_cancelled()?;
-            flip_primitive_uvs(primitive)?;
+            flip_primitive_uvs(primitive, ctx)?;
         }
         for material in &mut scene.materials {
             ctx.check_cancelled()?;
@@ -464,33 +481,26 @@ impl SpaceMap {
 
     fn primitive(&self, p: &mut Primitive, ctx: &PassContext<'_>) -> Result<(), PostProcessError> {
         map_positions(&mut p.positions, ctx, |point| self.point(point))?;
+        let direction = |value| self.basis.direction(value);
         for attribute in [&mut p.normals, &mut p.bitangents].into_iter().flatten() {
-            for value in &mut attribute.values {
-                *value = self.basis.direction(*value);
-            }
+            map_rows(&mut attribute.values, ctx, |value| Ok(direction(value)))?;
         }
         if let Some(tangents) = &mut p.tangents {
             let reverse_sign = self.basis.reflected && tangents.basis != TangentBasis::Unknown;
-            for [x, y, z, w] in &mut tangents.values {
-                [*x, *y, *z] = self.basis.direction([*x, *y, *z]);
-                if reverse_sign {
-                    *w = -*w;
-                }
-            }
+            map_rows(&mut tangents.values, ctx, |[x, y, z, w]| {
+                let [x, y, z] = direction([x, y, z]);
+                Ok([x, y, z, if reverse_sign { -w } else { w }])
+            })?;
         }
         for morph in &mut p.morph_deltas {
             if let Some(positions) = &mut morph.positions {
-                for value in morph_values(positions)? {
-                    *value = self.point32(*value)?;
-                }
+                map_rows(morph_values(positions)?, ctx, |value| self.point32(value))?;
             }
             for delta in [&mut morph.normals, &mut morph.tangents]
                 .into_iter()
                 .flatten()
             {
-                for value in morph_values(delta)? {
-                    *value = self.basis.direction(*value);
-                }
+                map_rows(morph_values(delta)?, ctx, |value| Ok(direction(value)))?;
             }
         }
         if let Some(bounds) = p.bounds {
@@ -639,12 +649,9 @@ pub(super) fn map_positions(
 ) -> Result<(), PostProcessError> {
     match positions {
         Positions::F32(values) => {
-            for chunk in values.chunks_mut(CHECK_INTERVAL) {
-                ctx.check_cancelled()?;
-                for value in chunk {
-                    *value = narrow_point(*value, map(value.map(f64::from)))?;
-                }
-            }
+            map_rows(values, ctx, |value| {
+                narrow_point(value, map(value.map(f64::from)))
+            })?;
         }
         Positions::F64(values) => {
             for chunk in values.chunks_mut(CHECK_INTERVAL / 2) {
@@ -667,30 +674,46 @@ pub(super) fn map_positions(
     Ok(())
 }
 
-fn flip_primitive_uvs(p: &mut Primitive) -> Result<(), PostProcessError> {
-    fn flip<const N: usize>(values: &mut [[f32; N]]) {
-        for uv in values {
-            uv[1] = 1.0 - uv[1];
+fn map_rows<T: Copy>(
+    values: &mut [T],
+    ctx: &PassContext<'_>,
+    mut map: impl FnMut(T) -> Result<T, PostProcessError>,
+) -> Result<(), PostProcessError> {
+    for chunk in values.chunks_mut(CHECK_INTERVAL) {
+        ctx.check_cancelled()?;
+        for value in chunk {
+            *value = map(*value)?;
         }
+    }
+    Ok(())
+}
+
+fn flip_primitive_uvs(p: &mut Primitive, ctx: &PassContext<'_>) -> Result<(), PostProcessError> {
+    fn flip<const N: usize>(
+        values: &mut [[f32; N]],
+        ctx: &PassContext<'_>,
+    ) -> Result<(), PostProcessError> {
+        map_rows(values, ctx, |mut uv| {
+            uv[1] = 1.0 - uv[1];
+            Ok(uv)
+        })
     }
     for channel in &mut p.texcoords {
         match &mut channel.values {
-            TexcoordValues::Vec2(values) => flip(values),
-            TexcoordValues::Vec3(values) => flip(values),
+            TexcoordValues::Vec2(values) => flip(values, ctx)?,
+            TexcoordValues::Vec3(values) => flip(values, ctx)?,
             _ => return Err(PostProcessError::invalid("unsupported UV encoding")),
         }
     }
     if let Some(tangents) = &mut p.tangents
         && tangents.basis != TangentBasis::Unknown
     {
-        for tangent in &mut tangents.values {
-            tangent[3] = -tangent[3];
-        }
+        map_rows(&mut tangents.values, ctx, |[x, y, z, w]| Ok([x, y, z, -w]))?;
     }
     if let Some(bitangents) = &mut p.bitangents {
-        for value in &mut bitangents.values {
-            *value = value.map(|lane| -lane);
-        }
+        map_rows(&mut bitangents.values, ctx, |value| {
+            Ok(value.map(|lane| -lane))
+        })?;
     }
     Ok(())
 }

@@ -1,6 +1,6 @@
-use baozi_core::{Aabb, Primitive, Scene, TopologyKind};
+use baozi_core::{Aabb, LogicalMesh, Primitive, Scene, TopologyKind};
 
-use super::vertex_map::reserved;
+use super::{ordered, vertex_map::reserved};
 use crate::util::{
     remap::{Rows, VertexMap, VertexOrder},
     topology::{checkpoint, validate_topology},
@@ -83,36 +83,68 @@ impl PostProcessPass for SimplifyMesh {
     ) -> Result<(), PostProcessError> {
         context.check_cancelled()?;
         self.validate(scene)?;
-        for (mesh_index, mesh) in scene.meshes.iter_mut().enumerate() {
-            context.check_cancelled()?;
-            let has_morphs = !mesh.morph_targets.is_empty();
-            let coincident = if self.preserve_seams && !has_morphs {
-                let mut needs_features = false;
-                for (index, primitive) in mesh.primitives.iter().enumerate() {
-                    checkpoint(Some(context), index)?;
-                    needs_features |= primitive.topology == TopologyKind::Triangles
-                        && primitive.indices.is_some()
-                        && primitive.morph_deltas.is_empty()
-                        && self.target(primitive.face_count()) < primitive.face_count();
-                }
-                needs_features
-                    .then(|| CoincidentPositions::collect(&mesh.primitives, context))
-                    .transpose()?
-            } else {
-                None
-            };
-
-            for (primitive_index, primitive) in mesh.primitives.iter_mut().enumerate() {
+        let workers =
+            ordered::mesh_workers(context, &scene.meshes, |primitive| self.cost(primitive));
+        if workers > 1 {
+            ordered::for_each(
+                scene.meshes.iter_mut(),
+                context,
+                workers,
+                |mesh_index, mesh, context, edits: &mut Vec<(usize, Primitive)>| {
+                    context.check_cancelled()?;
+                    let coincident = self.coincident_positions(mesh, context)?;
+                    let has_morphs = !mesh.morph_targets.is_empty();
+                    for (primitive_index, primitive) in mesh.primitives.iter().enumerate() {
+                        let mut edit = None;
+                        self.simplify_primitive(
+                            primitive,
+                            has_morphs,
+                            coincident.as_ref(),
+                            (mesh_index, primitive_index),
+                            context,
+                            &mut edit,
+                        )?;
+                        if let Some(edit) = edit {
+                            edits.try_reserve(1)?;
+                            edits.push((primitive_index, edit));
+                        }
+                    }
+                    Ok(())
+                },
+                |mesh, edits| {
+                    for (index, primitive) in edits {
+                        mesh.primitives[index] = primitive;
+                    }
+                },
+            )?;
+        } else {
+            for (mesh_index, mesh) in scene.meshes.iter_mut().enumerate() {
                 context.check_cancelled()?;
-                if let Some((code, message)) =
-                    self.simplify(primitive, has_morphs, coincident.as_ref(), context)?
-                {
-                    context.warn_with_code(
-                        self.name(),
-                        code,
-                        format!("mesh {mesh_index} primitive {primitive_index}: {message}"),
+                let coincident = self.coincident_positions(mesh, context)?;
+                let has_morphs = !mesh.morph_targets.is_empty();
+                let workers =
+                    ordered::workers(
+                        context,
+                        mesh.primitives.iter().map(|primitive| {
+                            if has_morphs { 0 } else { self.cost(primitive) }
+                        }),
                     );
-                }
+                ordered::for_each(
+                    mesh.primitives.iter_mut(),
+                    context,
+                    workers,
+                    |primitive_index, primitive, context, edit| {
+                        self.simplify_primitive(
+                            primitive,
+                            has_morphs,
+                            coincident.as_ref(),
+                            (mesh_index, primitive_index),
+                            context,
+                            edit,
+                        )
+                    },
+                    ordered::replace,
+                )?;
             }
         }
         context.check_cancelled()
@@ -120,6 +152,62 @@ impl PostProcessPass for SimplifyMesh {
 }
 
 impl SimplifyMesh {
+    fn needs_reduction(&self, primitive: &Primitive) -> bool {
+        primitive.topology == TopologyKind::Triangles
+            && primitive.indices.is_some()
+            && primitive.morph_deltas.is_empty()
+            && self.target(primitive.face_count()) < primitive.face_count()
+    }
+
+    fn cost(&self, primitive: &Primitive) -> usize {
+        if self.needs_reduction(primitive) {
+            ordered::rows(primitive)
+        } else {
+            0
+        }
+    }
+
+    fn coincident_positions(
+        &self,
+        mesh: &LogicalMesh,
+        context: &PassContext<'_>,
+    ) -> Result<Option<CoincidentPositions>, PostProcessError> {
+        if !self.preserve_seams || !mesh.morph_targets.is_empty() {
+            return Ok(None);
+        }
+        let mut needs_features = false;
+        for (index, primitive) in mesh.primitives.iter().enumerate() {
+            checkpoint(Some(context), index)?;
+            needs_features |= self.needs_reduction(primitive);
+        }
+        // All draws must see the same original positions, including draws left unchanged.
+        needs_features
+            .then(|| CoincidentPositions::collect(&mesh.primitives, context))
+            .transpose()
+    }
+
+    fn simplify_primitive(
+        &self,
+        primitive: &Primitive,
+        has_morphs: bool,
+        coincident: Option<&CoincidentPositions>,
+        (mesh, index): (usize, usize),
+        context: &mut PassContext<'_>,
+        edit: &mut Option<Primitive>,
+    ) -> Result<(), PostProcessError> {
+        context.check_cancelled()?;
+        if let Some((code, message)) =
+            self.simplify(primitive, has_morphs, coincident, context, edit)?
+        {
+            context.warn_with_code(
+                self.name(),
+                code,
+                format!("mesh {mesh} primitive {index}: {message}"),
+            );
+        }
+        Ok(())
+    }
+
     fn target(&self, faces: usize) -> usize {
         self.target_triangles
             .unwrap_or_else(|| (faces as f64 * f64::from(self.target_ratio)).ceil() as usize)
@@ -127,10 +215,11 @@ impl SimplifyMesh {
 
     fn simplify(
         &self,
-        primitive: &mut Primitive,
+        primitive: &Primitive,
         has_morphs: bool,
         coincident: Option<&CoincidentPositions>,
         context: &PassContext<'_>,
+        edit: &mut Option<Primitive>,
     ) -> Result<Option<(&'static str, String)>, PostProcessError> {
         if primitive.topology != TopologyKind::Triangles {
             return Ok(Some((
@@ -180,7 +269,7 @@ impl SimplifyMesh {
         mesh.reduce(target, self, context)?;
         let remaining = mesh.face_count();
         if remaining < original {
-            *primitive = rebuild(primitive, mesh, context)?;
+            *edit = Some(rebuild(primitive, mesh, context)?);
         }
         Ok((remaining > target).then(|| {
             (

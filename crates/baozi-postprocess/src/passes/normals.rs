@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::{borrow::Borrow, collections::HashMap};
 
 use baozi_core::{AttributeDomain, Primitive, Scene, TopologyKind, TypedAttribute};
 
 use super::float_scale::{binary_exponent, power_of_two};
+use super::ordered;
 use super::space::invert_cross_sign;
 use super::topology::{checked_vertex, checkpoint, finite_position, validate_topology};
 use super::vertex_map::reserved;
@@ -40,16 +41,27 @@ impl GenerateNormals {
         }
     }
 
+    fn can_generate(&self, primitive: &Primitive) -> bool {
+        primitive.topology == TopologyKind::Triangles
+            && (self.overwrite || primitive.normals.is_none())
+            && primitive.corner_count() != 0
+    }
+
+    fn cost(&self, primitive: &Primitive) -> usize {
+        if self.can_generate(primitive) {
+            ordered::rows(primitive)
+        } else {
+            0
+        }
+    }
+
     fn needs_normals(
         &self,
         primitive: &Primitive,
         ctx: &mut PassContext<'_>,
         report_preserved: bool,
     ) -> Result<bool, PostProcessError> {
-        if primitive.topology != TopologyKind::Triangles
-            || (!self.overwrite && primitive.normals.is_some())
-            || primitive.corner_count() == 0
-        {
+        if !self.can_generate(primitive) {
             return Ok(false);
         }
         for (index, target) in primitive.morph_deltas.iter().enumerate() {
@@ -120,18 +132,82 @@ impl GenerateNormals {
         invert_cross: bool,
         ctx: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
-        let (domain, owners) = if min_dot.is_some() {
-            (
-                AttributeDomain::Corner,
-                self.shared_groups(primitives, ctx)?,
-            )
+        let owners = self.group_owners(primitives, min_dot, ctx)?;
+        // Shared groups keep their mesh-wide contribution and diagnostic order.
+        if owners.is_none() {
+            let workers =
+                ordered::workers(ctx, primitives.iter().map(|primitive| self.cost(primitive)));
+            if workers > 1 {
+                return ordered::for_each(
+                    primitives.iter_mut(),
+                    ctx,
+                    workers,
+                    |_, primitive, ctx, edit: &mut Option<NormalAttribute>| {
+                        self.generate(
+                            std::iter::once(primitive),
+                            min_dot,
+                            invert_cross,
+                            None,
+                            ctx,
+                            |_, _, normals| {
+                                *edit = Some(normals);
+                                Ok(())
+                            },
+                        )
+                    },
+                    |primitive, edit| {
+                        if let Some(normals) = edit {
+                            primitive.normals = Some(normals);
+                        }
+                    },
+                );
+            }
+        }
+        self.generate(
+            primitives.iter_mut(),
+            min_dot,
+            invert_cross,
+            owners.as_ref(),
+            ctx,
+            |_, primitive, normals| {
+                primitive.normals = Some(normals);
+                Ok(())
+            },
+        )
+    }
+
+    fn group_owners(
+        &self,
+        primitives: &[Primitive],
+        min_dot: Option<f64>,
+        ctx: &mut PassContext<'_>,
+    ) -> Result<Option<GroupOwners>, PostProcessError> {
+        if min_dot.is_some() {
+            self.shared_groups(primitives, ctx)
         } else {
-            (AttributeDomain::Face, None)
+            Ok(None)
+        }
+    }
+
+    fn generate<P: Borrow<Primitive>>(
+        &self,
+        primitives: impl Iterator<Item = P>,
+        min_dot: Option<f64>,
+        invert_cross: bool,
+        owners: Option<&GroupOwners>,
+        ctx: &mut PassContext<'_>,
+        mut emit: impl FnMut(usize, P, NormalAttribute) -> Result<(), PostProcessError>,
+    ) -> Result<(), PostProcessError> {
+        let domain = if min_dot.is_some() {
+            AttributeDomain::Corner
+        } else {
+            AttributeDomain::Face
         };
         let mut pending = Vec::new();
         let mut shared_corners = Vec::new();
-        for (index, primitive) in primitives.iter_mut().enumerate() {
+        for (index, part) in primitives.enumerate() {
             ctx.check_cancelled()?;
+            let primitive = part.borrow();
             if !self.needs_normals(primitive, ctx, true)? {
                 continue;
             }
@@ -141,7 +217,7 @@ impl GenerateNormals {
                 .filter(|_| owners.is_some());
             let uses_shared_groups = face_groups.is_some();
             let is_shared =
-                |group: &u32| owners.as_ref().and_then(|owners| owners.get(group)) == Some(&None);
+                |group: &u32| owners.and_then(|owners| owners.get(group)) == Some(&None);
             let frame = PositionFrame::from_triangles(primitive, ctx)?;
             let exponent = face_groups.map_or(0, |_| binary_exponent(frame.scale));
             let shared_frame = PositionFrame {
@@ -193,11 +269,12 @@ impl GenerateNormals {
                 }
             }
             if shared_corners.len() == shared_start {
-                self.write_normals(primitive, output, ctx)?;
+                self.write_normals(output, ctx, |normals| emit(index, part, normals))?;
             } else {
                 pending.try_reserve(1)?;
                 pending.push(PendingNormals {
-                    primitive: index,
+                    index,
+                    primitive: part,
                     output,
                     area_exponent: 2 * exponent,
                 });
@@ -218,16 +295,18 @@ impl GenerateNormals {
             )?;
         }
         for part in pending {
-            self.write_normals(&mut primitives[part.primitive], part.output, ctx)?;
+            self.write_normals(part.output, ctx, |normals| {
+                emit(part.index, part.primitive, normals)
+            })?;
         }
         Ok(())
     }
 
     fn write_normals(
         &self,
-        primitive: &mut Primitive,
         output: NormalOutput,
         ctx: &mut PassContext<'_>,
+        emit: impl FnOnce(NormalAttribute) -> Result<(), PostProcessError>,
     ) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
         let NormalOutput {
@@ -236,7 +315,7 @@ impl GenerateNormals {
             cancelled_sums,
             ..
         } = output;
-        primitive.normals = Some(normals);
+        emit(normals)?;
         if degenerate > 0 || cancelled_sums > 0 {
             ctx.warn(self.name(), format!("used fallback normals for {degenerate} degenerate faces and {cancelled_sums} corners with cancelling contributions"));
         }
@@ -279,6 +358,34 @@ impl PostProcessPass for GenerateNormals {
             }
         };
         let invert_cross = invert_cross_sign(scene.space);
+        let workers = ordered::mesh_workers(ctx, &scene.meshes, |primitive| self.cost(primitive));
+        if workers > 1 {
+            return ordered::for_each(
+                scene.meshes.iter_mut(),
+                ctx,
+                workers,
+                |_, mesh, ctx, edits: &mut Vec<(usize, NormalAttribute)>| {
+                    let owners = self.group_owners(&mesh.primitives, min_dot, ctx)?;
+                    self.generate(
+                        mesh.primitives.iter(),
+                        min_dot,
+                        invert_cross,
+                        owners.as_ref(),
+                        ctx,
+                        |index, _, normals| {
+                            edits.try_reserve(1)?;
+                            edits.push((index, normals));
+                            Ok(())
+                        },
+                    )
+                },
+                |mesh, edits| {
+                    for (index, normals) in edits {
+                        mesh.primitives[index].normals = Some(normals);
+                    }
+                },
+            );
+        }
         for mesh in &mut scene.meshes {
             self.generate_mesh(&mut mesh.primitives, min_dot, invert_cross, ctx)?;
         }
@@ -286,19 +393,21 @@ impl PostProcessPass for GenerateNormals {
     }
 }
 
+type NormalAttribute = TypedAttribute<[f32; 3]>;
 type FaceArea = ([f64; 3], Option<[f64; 3]>);
 type GroupOwners = HashMap<u32, Option<usize>>;
 
 struct NormalOutput {
-    normals: TypedAttribute<[f32; 3]>,
+    normals: NormalAttribute,
     areas: Vec<FaceArea>,
     directions_differ: bool,
     degenerate: usize,
     cancelled_sums: usize,
 }
 
-struct PendingNormals {
-    primitive: usize,
+struct PendingNormals<P> {
+    index: usize,
+    primitive: P,
     output: NormalOutput,
     area_exponent: i32,
 }

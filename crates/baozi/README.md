@@ -1,7 +1,8 @@
 # Baozi
 
 Baozi loads 3D models into an owned Rust scene. The default features include native filesystem
-loading, glTF/GLB, 3MF, OBJ/MTL, STL, PLY, and the post-processing pipeline.
+loading, glTF/GLB, VRM 1.0, FBX 7.x, COLLADA, OpenUSD, 3MF, OBJ/MTL, STL, PLY, and the
+post-processing pipeline.
 
 ```rust
 let report = baozi::load_file("model.gltf")?;
@@ -14,8 +15,12 @@ assets and sidecars. The `scene` module contains typed scene entities and the `p
 contains configurable geometry passes. Disable default features for a parser-free host, or
 select only the needed format features. For WebAssembly, use memory or application-supplied IO.
 
-Enable `export` for GLB, glTF, STL, OBJ/MTL, and PLY encoding through `baozi::export`.
-Writer and byte outputs work on WebAssembly. Enable `fs` alongside `export` for native file output.
+Enable `export` for GLB, glTF, STL, OBJ/MTL, and PLY encoding through `baozi::export`. Enable
+`format-3mf` alongside it for 3MF output. Writer and byte outputs work on WebAssembly.
+Enable `fs` alongside `export` for native file output.
+
+Enable `parallel` and supply a Rayon pool through `baozi::postprocess::PassContext::with_thread_pool`
+to run independent post-processing work in parallel. The calling thread still delivers progress.
 
 Enable `eval` for animation sampling, skinning, morphs and GPU buffer packing through
 `baozi::eval`. A single `ScenePose` can be reused across animation frames.

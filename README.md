@@ -52,10 +52,14 @@ apply import limits and validate the assembled scene. `FsAssetIo` resolves sidec
 directory by default. Its root checks assume a stable directory tree.
 [Asset IO and parser boundaries](docs/security/parser-threat-model.md)
 
+Enable `parallel` and pass a host-owned Rayon pool through `PassContext::with_thread_pool` to
+parallelize independent geometry work. `Pipeline::run` uses the serial path. The parallel path
+preserves the serial output and diagnostic order. [Post-processing usage](crates/baozi-postprocess/README.md)
+
 ## Export and convert
 
 Enable the `export` Cargo feature to use `baozi::export::Exporter`. It validates the scene and
-writes GLB, glTF, STL, OBJ/MTL, or PLY. Strict export rejects representation losses. Lenient
+writes GLB, glTF, STL, OBJ/MTL, PLY, or 3MF. Strict export rejects representation losses. Lenient
 export returns diagnostics for losses such as narrowing F64 positions to F32 in GLB and STL.
 [Exporter options](crates/baozi-export/README.md) · [Format support](docs/formats/support-matrix.md#export)
 

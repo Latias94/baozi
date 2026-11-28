@@ -26,4 +26,22 @@ after cleanup and before normal and tangent generation. Enable `OPTIMIZE_OVERDRA
 and `OPTIMIZE_VERTEX_FETCH` to reorder opaque triangle clusters within the cache
 budget and lay out vertex streams in first-use order before computing bounds.
 
+Enable the `parallel` feature and add `rayon = "1.11"` to the host's dependencies to supply a
+worker pool. Baozi uses the pool for independent work in space conversion, normal and tangent
+generation, vertex joining, mesh simplification, and vertex cache and fetch optimization.
+
+```rust
+use baozi_core::Scene;
+use baozi_postprocess::{PassContext, Pipeline};
+
+let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
+let mut context = PassContext::default().with_thread_pool(&pool);
+let mut scene = Scene::default();
+Pipeline::max_quality().run_with(&mut scene, &mut context)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Keep the pool for reuse across operations. Results and diagnostics follow serial visitation order.
+Operations without a supplied pool and workloads with little independent work use the serial path.
+
 Licensed under MIT or Apache-2.0.

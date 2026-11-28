@@ -59,6 +59,7 @@ jobs:
       - run: cargo +1.88.0 check --locked --workspace --all-targets --all-features
       - run: cargo +1.88.0 check --locked -p baozi-eval --no-default-features --target wasm32-unknown-unknown
       - run: cargo +1.88.0 check --locked -p baozi --no-default-features --features all-formats,postprocess,archive,export,eval --target wasm32-unknown-unknown
+      - run: cargo +1.88.0 check --locked -p baozi --no-default-features --features parallel --target wasm32-unknown-unknown
 
   native:
     name: Native checks on ${{ matrix.runner }}
@@ -87,7 +88,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        feature: [format-stl, format-obj, format-ply, format-gltf, format-3mf, format-fbx, format-collada, format-usd, format-vrm, archive, fs, postprocess, export, eval]
+        feature: [format-stl, format-obj, format-ply, format-gltf, format-3mf, format-fbx, format-collada, format-usd, format-vrm, archive, fs, postprocess, parallel, export, eval]
     env:
       BAOZI_FEATURE: ${{ matrix.feature }}
     steps:

@@ -11,6 +11,7 @@ use baozi_core::{
 
 use super::{
     float_scale::{canonical_f32_bits as key_f32, canonical_f64_bits as key_f64},
+    ordered,
     topology::{checked_vertex, checkpoint, lower_strips_with_context, validate_topology},
     vertex_map::{Rows, VertexMap, VertexSource, face_sizes, filled, index32, is_strip, reserved},
 };
@@ -31,19 +32,36 @@ impl PostProcessPass for UnifyAndJoinVertices {
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         context.check_cancelled()?;
-        for primitive in scene
-            .meshes
-            .iter_mut()
-            .flat_map(|mesh| &mut mesh.primitives)
-        {
-            context.check_cancelled()?;
-            join(primitive, context)?;
-        }
-        Ok(())
+        let workers = ordered::primitive_workers(context, &scene.meshes, ordered::rows);
+        ordered::for_each(
+            ordered::primitives(&mut scene.meshes),
+            context,
+            workers,
+            |_, primitive, context, edit| {
+                context.check_cancelled()?;
+                join(primitive, context, edit)
+            },
+            |primitive, edit| {
+                ordered::replace(primitive, edit.replacement);
+                if let Some(indices) = edit.indices {
+                    primitive.indices = Some(indices);
+                }
+            },
+        )
     }
 }
 
-fn join(primitive: &mut Primitive, context: &PassContext<'_>) -> Result<(), PostProcessError> {
+#[derive(Default)]
+struct JoinEdit {
+    replacement: Option<Primitive>,
+    indices: Option<Vec<u32>>,
+}
+
+fn join(
+    primitive: &Primitive,
+    context: &PassContext<'_>,
+    edit: &mut JoinEdit,
+) -> Result<(), PostProcessError> {
     if primitive
         .smoothing_groups
         .as_ref()
@@ -95,7 +113,7 @@ fn join(primitive: &mut Primitive, context: &PassContext<'_>) -> Result<(), Post
         drop(keys);
         if vertices.len() == count {
             if primitive.indices.is_none() {
-                primitive.indices = Some(old_to_new);
+                edit.indices = Some(old_to_new);
             }
         } else {
             let indices = if let Some(indices) = &primitive.indices {
@@ -121,7 +139,7 @@ fn join(primitive: &mut Primitive, context: &PassContext<'_>) -> Result<(), Post
             if removed_unused {
                 result.bounds = None;
             }
-            *primitive = result;
+            edit.replacement = Some(result);
         }
         return Ok(());
     }
@@ -131,7 +149,7 @@ fn join(primitive: &mut Primitive, context: &PassContext<'_>) -> Result<(), Post
         lower_strips_with_context(&mut lowered, Some(context))?;
         (&lowered, KeyLayout::columns_for(&lowered)?)
     } else {
-        (&*primitive, columns)
+        (primitive, columns)
     };
     let faces = face_sizes(source, context)?;
     let layout = KeyLayout::new(source, columns, context)?;
@@ -165,7 +183,7 @@ fn join(primitive: &mut Primitive, context: &PassContext<'_>) -> Result<(), Post
         Some(context),
     )?;
     result.bounds = None;
-    *primitive = result;
+    edit.replacement = Some(result);
     Ok(())
 }
 

@@ -52,6 +52,7 @@ fluent-uri = "0.4.1"
 encoding_rs = "0.8"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 rawzip = "0.5.3"
+rayon = "1.11"
 quick-xml = "0.42"
 tracing = "0.1"
 bitflags = "2"

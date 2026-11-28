@@ -22,6 +22,21 @@ Before release, run the workspace checks and verify the library MSRV on a native
 Review published feature definitions, license files, package contents and the format documentation.
 [CI commands](ci.md)
 
+## Compatibility baseline
+
+The development version uses the public type boundaries recorded in ADR 0050. Review extensible
+enums and records, the C layouts of public math types, and the fields of exhaustive records before
+the first stable release. The library crates enforce `deny(missing_docs)`.
+[API stability contract](../adr/0050-ecosystem-extensibility-and-api-stability-contract.md)
+
+Once the first planned crates.io compatibility baseline (`0.2.0` or `1.0.0`) is available, add a
+CI job that runs `cargo-semver-checks` against that release for each published library crate.
+Include opt-in public APIs in the compatibility check. A local package build verifies that the
+release archives compile together. The registry comparison and Linux, Windows, and macOS CI
+jobs are separate release gates.
+
+## Publishing
+
 For an authorized crates.io release, publish `baozi-core` first, then `baozi-eval`, `baozi-import`,
 and `baozi-postprocess`. Publish the glTF, 3MF, FBX, COLLADA, and OpenUSD format crates, followed by `baozi-export`
 and `baozi`. Publish the `baozi-cli` binary package after `baozi`.

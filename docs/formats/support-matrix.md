@@ -20,7 +20,8 @@ require specification-conforming input and complete resources.
 
 Enable `baozi/export` or use `baozi-export` directly. Export mode is configured independently of
 import mode. All writers validate the scene before encoding it. Strict rejects representation
-losses, and Lenient returns diagnostics for the changes it applies.
+losses, and Lenient returns diagnostics for the changes it applies. 3MF output through the facade
+requires both `export` and `format-3mf`. [Standalone exporter features](../../crates/baozi-export/README.md)
 
 | Output | Encoding and scene data |
 | --- | --- |

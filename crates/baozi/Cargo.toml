@@ -30,6 +30,7 @@ format-collada = ["dep:baozi-format-collada"]
 format-usd = ["dep:baozi-format-usd"]
 format-vrm = ["format-gltf", "baozi-format-gltf/vrm", "baozi-eval?/vrm"]
 postprocess = ["dep:baozi-postprocess"]
+parallel = ["postprocess", "baozi-postprocess/parallel"]
 export = ["dep:baozi-export", "baozi-export/meshopt", "baozi-export/format-stl", "baozi-export/format-obj", "baozi-export/format-ply"]
 eval = ["dep:baozi-eval"]
 tracing = ["baozi-import/tracing", "baozi-postprocess?/tracing"]
@@ -57,6 +58,7 @@ rawzip.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+rayon.workspace = true
 tempfile = "3"
 
 [[example]]
@@ -100,3 +102,8 @@ required-features = ["format-obj"]
 name = "import_scale_probe"
 harness = false
 required-features = ["format-obj"]
+
+[[bench]]
+name = "conditioning_scale_probe"
+harness = false
+required-features = ["format-obj", "postprocess", "export"]

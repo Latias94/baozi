@@ -11,6 +11,7 @@ mod join_vertices;
 mod normals;
 mod optimize_graph;
 mod optimize_meshes;
+mod ordered;
 mod overdraw;
 mod pretransform;
 mod redundant_materials;

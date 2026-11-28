@@ -7,6 +7,7 @@ use mikktspace::{Geometry, TangentSpace};
 use super::normals::{
     FALLBACK_NORMAL, PositionFrame, attribute_row, cross, dot, max_abs, sub, to_f32, unit,
 };
+use super::ordered;
 use super::space::invert_cross_sign;
 use super::topology::checkpoint;
 use crate::{PassContext, PostProcessError, PostProcessPass};
@@ -62,84 +63,113 @@ impl GenerateTangents {
     ) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
         let invert_cross = invert_cross_sign(scene.space);
-        for primitive in scene
-            .meshes
-            .iter_mut()
-            .flat_map(|mesh| &mut mesh.primitives)
-        {
-            ctx.check_cancelled()?;
-            if primitive.topology != TopologyKind::Triangles
-                || (!self.overwrite && primitive.tangents.is_some())
-                || primitive.corner_count() == 0
+        let materials = use_bound_uvs.then_some(scene.materials.as_slice());
+        let workers = ordered::primitive_workers(ctx, &scene.meshes, |primitive| {
+            if self.needs_tangents(primitive)
+                && primitive.normals.is_some()
+                && !primitive.texcoords.is_empty()
             {
-                continue;
-            }
-            if primitive
-                .morph_deltas
-                .iter()
-                .any(|target| target.normals.is_some() || target.tangents.is_some())
-            {
-                ctx.warn(
-                    self.name(),
-                    "preserved tangent data on a primitive with authored morph directions",
-                );
-                continue;
-            }
-            let uv_set = if use_bound_uvs {
-                tangent_uv_set(primitive, &scene.materials).unwrap_or(self.uv_set)
+                ordered::rows(primitive)
             } else {
-                self.uv_set
-            };
-            let Some((mut geometry, zero_normals)) =
-                MikkGeometry::new(primitive, uv_set, invert_cross, ctx)?
-            else {
-                continue;
-            };
-            ctx.check_cancelled()?;
-            if geometry
-                .faces
-                .iter()
-                .any(|face| face.orientation.sign().is_some())
-            {
-                mikktspace::generate_tangents(&mut geometry)
-                    .map_err(|error| PostProcessError::invalid(format!("MikkTSpace: {error}")))?;
+                0
             }
-            let mut fallbacks = 0;
-            for (face_index, (face, tangents)) in geometry
-                .faces
-                .iter()
-                .zip(geometry.tangents.as_chunks_mut::<3>().0.iter_mut())
-                .enumerate()
-            {
-                checkpoint(Some(ctx), face_index)?;
-                let expected_sign = face.orientation.sign();
-                for (corner, tangent) in face.corners.iter().zip(tangents) {
-                    let normal = corner.normal.map(f64::from);
-                    let [x, y, z, sign] = *tangent;
-                    let direction = [x, y, z].map(f64::from);
-                    if !((sign == 1.0 || sign == -1.0)
-                        && expected_sign.is_none_or(|expected| sign == expected)
-                        && (dot(direction, direction) - 1.0).abs() <= 1e-4
-                        && dot(direction, normal).abs() <= 1e-4)
-                    {
-                        let [x, y, z] = fallback_tangent(normal);
-                        *tangent = [x, y, z, expected_sign.unwrap_or(1.0)];
-                        fallbacks += 1;
-                    }
+        });
+        ordered::for_each(
+            ordered::primitives(&mut scene.meshes),
+            ctx,
+            workers,
+            |_, primitive, ctx, edit| {
+                self.generate_primitive(primitive, materials, invert_cross, ctx, edit)
+            },
+            |primitive, edit| {
+                if let Some(tangents) = edit {
+                    primitive.tangents = Some(tangents);
+                    primitive.bitangents = None;
+                }
+            },
+        )
+    }
+
+    fn needs_tangents(&self, primitive: &Primitive) -> bool {
+        primitive.topology == TopologyKind::Triangles
+            && (self.overwrite || primitive.tangents.is_none())
+            && primitive.corner_count() != 0
+    }
+
+    fn generate_primitive(
+        &self,
+        primitive: &Primitive,
+        materials: Option<&[Material]>,
+        invert_cross: bool,
+        ctx: &mut PassContext<'_>,
+        edit: &mut Option<TangentAttribute>,
+    ) -> Result<(), PostProcessError> {
+        ctx.check_cancelled()?;
+        if !self.needs_tangents(primitive) {
+            return Ok(());
+        }
+        if primitive
+            .morph_deltas
+            .iter()
+            .any(|target| target.normals.is_some() || target.tangents.is_some())
+        {
+            ctx.warn(
+                self.name(),
+                "preserved tangent data on a primitive with authored morph directions",
+            );
+            return Ok(());
+        }
+        let uv_set = materials
+            .and_then(|materials| tangent_uv_set(primitive, materials))
+            .unwrap_or(self.uv_set);
+        let Some((mut geometry, zero_normals)) =
+            MikkGeometry::new(primitive, uv_set, invert_cross, ctx)?
+        else {
+            return Ok(());
+        };
+        ctx.check_cancelled()?;
+        if geometry
+            .faces
+            .iter()
+            .any(|face| face.orientation.sign().is_some())
+        {
+            mikktspace::generate_tangents(&mut geometry)
+                .map_err(|error| PostProcessError::invalid(format!("MikkTSpace: {error}")))?;
+        }
+        let mut fallbacks = 0;
+        for (face_index, (face, tangents)) in geometry
+            .faces
+            .iter()
+            .zip(geometry.tangents.as_chunks_mut::<3>().0.iter_mut())
+            .enumerate()
+        {
+            checkpoint(Some(ctx), face_index)?;
+            let expected_sign = face.orientation.sign();
+            for (corner, tangent) in face.corners.iter().zip(tangents) {
+                let normal = corner.normal.map(f64::from);
+                let [x, y, z, sign] = *tangent;
+                let direction = [x, y, z].map(f64::from);
+                if !((sign == 1.0 || sign == -1.0)
+                    && expected_sign.is_none_or(|expected| sign == expected)
+                    && (dot(direction, direction) - 1.0).abs() <= 1e-4
+                    && dot(direction, normal).abs() <= 1e-4)
+                {
+                    let [x, y, z] = fallback_tangent(normal);
+                    *tangent = [x, y, z, expected_sign.unwrap_or(1.0)];
+                    fallbacks += 1;
                 }
             }
-            ctx.check_cancelled()?;
-            let uv_set = u32::try_from(uv_set)
-                .map_err(|_| PostProcessError::invalid("tangent UV set exceeds u32"))?;
-            primitive.tangents = Some(TangentAttribute {
-                domain: AttributeDomain::Corner,
-                values: geometry.tangents,
-                basis: TangentBasis::MikkTSpaceUv(uv_set),
-            });
-            primitive.bitangents = None;
-            if fallbacks > 0 || zero_normals > 0 {
-                ctx.warn(self.name(), format!("used {fallbacks} fallback tangents and substituted {zero_normals} zero-length normals during MikkTSpace generation"));
-            }
+        }
+        ctx.check_cancelled()?;
+        let uv_set = u32::try_from(uv_set)
+            .map_err(|_| PostProcessError::invalid("tangent UV set exceeds u32"))?;
+        *edit = Some(TangentAttribute {
+            domain: AttributeDomain::Corner,
+            values: geometry.tangents,
+            basis: TangentBasis::MikkTSpaceUv(uv_set),
+        });
+        if fallbacks > 0 || zero_normals > 0 {
+            ctx.warn(self.name(), format!("used {fallbacks} fallback tangents and substituted {zero_normals} zero-length normals during MikkTSpace generation"));
         }
         Ok(())
     }

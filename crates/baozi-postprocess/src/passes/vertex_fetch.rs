@@ -1,6 +1,6 @@
 use baozi_core::{Primitive, Scene};
 
-use super::vertex_map::reserved;
+use super::{ordered, vertex_map::reserved};
 use crate::{
     PassContext, PostProcessError, PostProcessPass,
     util::{
@@ -28,29 +28,43 @@ impl PostProcessPass for OptimizeVertexFetch {
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         context.check_cancelled()?;
-        for primitive in scene
-            .meshes
-            .iter_mut()
-            .flat_map(|mesh| &mut mesh.primitives)
-        {
-            context.check_cancelled()?;
-            reorder_vertices(primitive, context)?;
-        }
+        let workers = ordered::primitive_workers(context, &scene.meshes, |primitive| {
+            if primitive
+                .indices
+                .as_ref()
+                .is_some_and(|indices| !indices.is_empty())
+            {
+                ordered::rows(primitive)
+            } else {
+                0
+            }
+        });
+        ordered::for_each(
+            ordered::primitives(&mut scene.meshes),
+            context,
+            workers,
+            |_, primitive, context, edit| {
+                context.check_cancelled()?;
+                *edit = reorder_vertices(primitive, context)?;
+                Ok(())
+            },
+            ordered::replace,
+        )?;
         context.check_cancelled()
     }
 }
 
 fn reorder_vertices(
-    primitive: &mut Primitive,
+    primitive: &Primitive,
     context: &PassContext<'_>,
-) -> Result<(), PostProcessError> {
+) -> Result<Option<Primitive>, PostProcessError> {
     if primitive.indices.as_ref().is_none_or(Vec::is_empty) {
-        return Ok(());
+        return Ok(None);
     }
     let ctx = Some(context);
     validate_topology(primitive, ctx)?;
     if in_fetch_order(primitive, ctx)? {
-        return Ok(());
+        return Ok(None);
     }
 
     let vertex_count = primitive.positions.len();
@@ -69,7 +83,7 @@ fn reorder_vertices(
         }
     }
 
-    *primitive = VertexMap::Separate {
+    VertexMap::Separate {
         vertices: order.vertices(),
         corners: Rows::range(0..corner_count),
     }
@@ -78,8 +92,8 @@ fn reorder_vertices(
         Rows::range(0..primitive.face_count()),
         Some(indices),
         ctx,
-    )?;
-    Ok(())
+    )
+    .map(Some)
 }
 
 fn in_fetch_order(

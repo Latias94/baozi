@@ -23,7 +23,7 @@ deny = [
     { crate = "tokio" },
     { crate = "async-std" },
     { crate = "smol" },
-    { crate = "rayon" },
+    { crate = "rayon", wrappers = ["baozi-postprocess", "baozi", "baozi-asset-consumer"] },
     { crate = "futures-executor" },
     { crate = "actix-rt" },
     { crate = "monoio" },

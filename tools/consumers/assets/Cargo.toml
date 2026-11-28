@@ -15,6 +15,13 @@ allocation-counter = { version = "0.8.1", optional = true }
 
 [features]
 allocation-metrics = ["dep:allocation-counter"]
+parallel = ["baozi/parallel"]
 
 [dev-dependencies]
-baozi = { workspace = true, features = ["export"] }
+baozi = { workspace = true, features = ["export", "serde"] }
+rayon.workspace = true
+
+[[test]]
+name = "parallel_corpus"
+path = "tests/parallel/corpus.rs"
+required-features = ["parallel"]

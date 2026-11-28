@@ -3,6 +3,7 @@ use std::ops::Range;
 use baozi_core::{Primitive, Scene, TopologyKind};
 
 use super::{
+    ordered,
     topology::{checkpoint, lower_strips_with_context, validate_topology},
     vertex_map::{Rows, VertexMap, VertexOrder, filled, reserved},
 };
@@ -25,35 +26,51 @@ impl PostProcessPass for OptimizeVertexCache {
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         context.check_cancelled()?;
-        for primitive in scene
-            .meshes
-            .iter_mut()
-            .flat_map(|mesh| &mut mesh.primitives)
-        {
-            context.check_cancelled()?;
-            match primitive.topology {
-                TopologyKind::Triangles => optimize(primitive, context)?,
-                TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
-                    let mut lowered = primitive.clone();
-                    lower_strips_with_context(&mut lowered, Some(context))?;
-                    optimize(&mut lowered, context)?;
-                    *primitive = lowered;
+        let workers =
+            ordered::primitive_workers(context, &scene.meshes, |primitive| {
+                match primitive.topology {
+                    TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
+                        ordered::rows(primitive)
+                    }
+                    TopologyKind::Triangles if primitive.indices.is_some() => {
+                        ordered::rows(primitive)
+                    }
+                    _ => 0,
                 }
-                _ => {}
-            }
-        }
-        Ok(())
+            });
+        ordered::for_each(
+            ordered::primitives(&mut scene.meshes),
+            context,
+            workers,
+            |_, primitive, context, edit| {
+                context.check_cancelled()?;
+                *edit = match primitive.topology {
+                    TopologyKind::Triangles => optimize(primitive, context)?,
+                    TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
+                        let mut lowered = primitive.clone();
+                        lower_strips_with_context(&mut lowered, Some(context))?;
+                        Some(optimize(&lowered, context)?.unwrap_or(lowered))
+                    }
+                    _ => None,
+                };
+                Ok(())
+            },
+            ordered::replace,
+        )
     }
 }
 
-fn optimize(primitive: &mut Primitive, context: &PassContext<'_>) -> Result<(), PostProcessError> {
+fn optimize(
+    primitive: &Primitive,
+    context: &PassContext<'_>,
+) -> Result<Option<Primitive>, PostProcessError> {
     validate_topology(primitive, Some(context))?;
     let Some(indices) = primitive
         .indices
         .as_deref()
         .filter(|indices| !indices.is_empty())
     else {
-        return Ok(());
+        return Ok(None);
     };
     let vertex_count = primitive.positions.len();
     let mut order = VertexOrder::new(vertex_count)?;
@@ -86,14 +103,14 @@ fn optimize(primitive: &mut Primitive, context: &PassContext<'_>) -> Result<(), 
         }
     }
     if candidate.is_none() && order.vertices().iter().copied().eq(0..vertex_count) {
-        return Ok(());
+        return Ok(None);
     }
-    *primitive = VertexMap::Separate {
+    VertexMap::Separate {
         vertices: order.vertices(),
         corners,
     }
-    .remap_with_context(primitive, faces, Some(remapped), Some(context))?;
-    Ok(())
+    .remap_with_context(primitive, faces, Some(remapped), Some(context))
+    .map(Some)
 }
 
 fn remap_fetch(

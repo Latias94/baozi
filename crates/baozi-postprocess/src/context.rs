@@ -40,6 +40,8 @@ pub struct PassContext<'a> {
     progress: Option<&'a PostProcessProgressCallback<'a>>,
     diagnostics: Vec<PostProcessDiagnostic>,
     max_diagnostics: usize,
+    #[cfg(feature = "parallel")]
+    thread_pool: Option<&'a rayon::ThreadPool>,
 }
 
 impl<'a> PassContext<'a> {
@@ -51,6 +53,8 @@ impl<'a> PassContext<'a> {
             progress: None,
             diagnostics: Vec::new(),
             max_diagnostics: 1024,
+            #[cfg(feature = "parallel")]
+            thread_pool: None,
         }
     }
 
@@ -71,6 +75,16 @@ impl<'a> PassContext<'a> {
     /// Limits the number of diagnostics retained. The default is 1024.
     pub fn with_max_diagnostics(mut self, max_diagnostics: usize) -> Self {
         self.max_diagnostics = max_diagnostics;
+        self
+    }
+
+    /// Borrows a host-owned Rayon pool for independent built-in geometry work.
+    ///
+    /// Without a pool, passes run serially. Small workloads can also run serially with a pool.
+    /// Progress callbacks still run on the thread calling [`crate::Pipeline::run_with`].
+    #[cfg(feature = "parallel")]
+    pub fn with_thread_pool(mut self, pool: &'a rayon::ThreadPool) -> Self {
+        self.thread_pool = Some(pool);
         self
     }
 
@@ -117,6 +131,35 @@ impl<'a> PassContext<'a> {
     /// Returns the warnings retained by this context, in emission order.
     pub fn into_diagnostics(self) -> Vec<PostProcessDiagnostic> {
         self.diagnostics
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn thread_pool(&self) -> Option<&'a rayon::ThreadPool> {
+        self.thread_pool
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            cancel: self.cancel,
+            cancellation: self.cancellation.clone(),
+            progress: None,
+            diagnostics: Vec::new(),
+            max_diagnostics: self.remaining_diagnostics(),
+            thread_pool: None,
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn merge_diagnostics(&mut self, diagnostics: Vec<PostProcessDiagnostic>) {
+        let remaining = self.remaining_diagnostics();
+        self.diagnostics
+            .extend(diagnostics.into_iter().take(remaining));
+    }
+
+    #[cfg(feature = "parallel")]
+    fn remaining_diagnostics(&self) -> usize {
+        self.max_diagnostics.saturating_sub(self.diagnostics.len())
     }
 
     pub(crate) fn report_progress(&self, pass: &str, fraction: f32) {
