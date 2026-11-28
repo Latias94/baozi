@@ -31,8 +31,12 @@ impl Default for SplitByBoneCount {
     }
 }
 
-impl SplitByBoneCount {
-    pub(crate) fn validate_options(&self) -> Result<(), PostProcessError> {
+impl PostProcessPass for SplitByBoneCount {
+    fn name(&self) -> &'static str {
+        "split_by_bone_count"
+    }
+
+    fn validate(&self, _: &Scene) -> Result<(), PostProcessError> {
         if self.max_bones == 0 {
             return Err(PostProcessError::invalid(
                 "bone palette limit must be positive",
@@ -40,20 +44,13 @@ impl SplitByBoneCount {
         }
         Ok(())
     }
-}
-
-impl PostProcessPass for SplitByBoneCount {
-    fn name(&self) -> &'static str {
-        "split_by_bone_count"
-    }
-
     fn run(
         &self,
         scene: &mut Scene,
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         context.check_cancelled()?;
-        self.validate_options()?;
+        self.validate(scene)?;
         if !scene
             .skins
             .iter()
@@ -455,7 +452,7 @@ fn triangle_fragment(
         vertices: order.vertices(),
         corners: Rows::range(corners),
     }
-    .remap(source, Rows::range(faces), indices)?;
+    .remap_with_context(source, Rows::range(faces), indices, Some(context))?;
     primitive.bounds = None;
     order.truncate(0);
     Ok(primitive)

@@ -112,10 +112,11 @@ fn join(primitive: &mut Primitive, context: &PassContext<'_>) -> Result<(), Post
                 vertices: &vertices,
                 corners: Rows::range(0..primitive.corner_count()),
             }
-            .remap(
+            .remap_with_context(
                 primitive,
                 Rows::range(0..primitive.face_count()),
                 Some(indices),
+                Some(context),
             )?;
             if removed_unused {
                 result.bounds = None;
@@ -157,10 +158,11 @@ fn join(primitive: &mut Primitive, context: &PassContext<'_>) -> Result<(), Post
         }
     }
     drop(keys);
-    let mut result = VertexMap::Unified(&vertices).remap(
+    let mut result = VertexMap::Unified(&vertices).remap_with_context(
         source,
         Rows::range(0..source.face_count()),
         Some(indices),
+        Some(context),
     )?;
     result.bounds = None;
     *primitive = result;

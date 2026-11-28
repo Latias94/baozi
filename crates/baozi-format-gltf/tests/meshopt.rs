@@ -181,6 +181,8 @@ fn compression_and_output_share_one_budget_and_each_view_is_charged_once() {
 
     let mut document = compressed_document();
     let decoded = (std::mem::size_of::<Primitive>() + 3078 + 84) as u64;
+    let input_bytes = serde_json::to_vec(&document).unwrap().len() as u64;
+    let total = input_bytes + 115 + 18 + decoded;
     let run = |doc: &Value, maximum| {
         importer()
             .with_limits(ImportLimits {
@@ -189,13 +191,13 @@ fn compression_and_output_share_one_budget_and_each_view_is_charged_once() {
             })
             .read_bytes("mesh.gltf", &serde_json::to_vec(doc).unwrap())
     };
-    run(&document, decoded).unwrap();
-    let error = run(&document, decoded - 1).unwrap_err();
+    run(&document, total).unwrap();
+    let error = run(&document, total - 1).unwrap_err();
     assert!(
         matches!(
             error.kind(),
             ImportErrorKind::LimitExceeded { resource: "glTF decoded bytes", maximum, actual }
-                if *maximum == decoded - 1 && *actual == decoded
+                if *maximum == total - 1 && *actual == total
         ),
         "{error}"
     );

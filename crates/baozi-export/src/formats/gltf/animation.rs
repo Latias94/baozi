@@ -19,12 +19,14 @@ pub(super) fn write(
 ) -> Result<(), ExportError> {
     let mut animations = Vec::with_capacity(scene.animations.len());
     for clip in &scene.animations {
+        builder.ctx.check_cancelled()?;
         let mut animation =
             builder.entity_object(clip.name.as_deref(), &clip.metadata, "animation")?;
         let mut channels = Vec::with_capacity(clip.channels.len());
         let mut samplers = Vec::with_capacity(clip.channels.len());
         let mut last_time = 0.0f64;
         for channel in &clip.channels {
+            builder.ctx.check_cancelled()?;
             let (path, nodes) = match &channel.target {
                 AnimationTarget::NodeTranslation(node) => {
                     ("translation", Cow::Owned(vec![node.index()]))

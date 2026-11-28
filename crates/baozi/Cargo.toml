@@ -27,7 +27,7 @@ format-gltf = ["dep:baozi-format-gltf"]
 format-3mf = ["dep:baozi-format-3mf"]
 format-vrm = ["format-gltf", "baozi-format-gltf/vrm"]
 postprocess = ["dep:baozi-postprocess"]
-export = ["dep:baozi-export"]
+export = ["dep:baozi-export", "baozi-export/format-gltf", "baozi-export/format-stl", "baozi-export/format-obj", "baozi-export/format-ply"]
 tracing = ["baozi-import/tracing", "baozi-postprocess?/tracing"]
 mint = ["baozi-core/mint"]
 glam = ["baozi-core/glam"]
@@ -43,8 +43,13 @@ baozi-format-gltf = { workspace = true, optional = true }
 baozi-format-3mf = { workspace = true, optional = true }
 
 [dev-dependencies]
+base64.workspace = true
 criterion.workspace = true
 rawzip.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+tempfile = "3"
 
 [[example]]
 name = "load_file"
@@ -61,6 +66,22 @@ required-features = ["postprocess"]
 [[example]]
 name = "diagnostics_and_cancel"
 required-features = ["format-stl"]
+
+[[example]]
+name = "export_glb"
+required-features = ["format-obj", "export"]
+
+[[example]]
+name = "wasm_memory_io"
+required-features = ["format-gltf", "export"]
+
+[[example]]
+name = "gltf_scenes_and_vrm"
+required-features = ["format-vrm"]
+
+[[example]]
+name = "custom_pass_and_exporter"
+required-features = ["postprocess", "export"]
 
 [[bench]]
 name = "import_baseline"

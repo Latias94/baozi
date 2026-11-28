@@ -10,7 +10,8 @@ use baozi_postprocess::{PassContext, PostProcessPass, UnifyAndJoinVertices};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Builder, INDEX_BUFFER, VERTEX_BUFFER, bounds, extension, invalid, object_extras, unit,
+    Builder, INDEX_BUFFER, VERTEX_BUFFER, adaptation_error, bounds, extension, invalid,
+    object_extras, unit,
 };
 use crate::ExportError;
 
@@ -33,6 +34,7 @@ pub(super) fn write(
             .iter()
             .enumerate()
             .map(|(index, variant)| {
+                builder.ctx.check_cancelled()?;
                 let fallback = format!("Variant {}", index + 1);
                 builder.entity_object(
                     Some(variant.name.as_deref().unwrap_or(&fallback)),
@@ -45,6 +47,7 @@ pub(super) fn write(
     }
     let mut usage = vec![(false, false); scene.meshes.len()];
     for instance in &scene.mesh_instances {
+        builder.ctx.check_cancelled()?;
         let (rigid, skinned) = &mut usage[instance.mesh.index()];
         if instance.skin.is_some() {
             *skinned = true;
@@ -56,6 +59,7 @@ pub(super) fn write(
     let mut materials = MaterialUses::default();
     let mut ids = Vec::with_capacity(scene.meshes.len());
     for (mesh, (rigid, skinned)) in scene.meshes.iter().zip(usage) {
+        builder.ctx.check_cancelled()?;
         let mut mapping = MeshVariants {
             placed: rigid || skinned,
             ..MeshVariants::default()
@@ -83,6 +87,7 @@ fn write_mesh(
     let mut output = builder.entity_object(mesh.name.as_deref(), &mesh.metadata, "mesh")?;
     let mut primitives = Vec::with_capacity(mesh.primitives.len());
     for primitive in &mesh.primitives {
+        builder.ctx.check_cancelled()?;
         if let Some(primitive) =
             write_primitive(builder, primitive, mesh, materials, skinned, has_skin)?
         {
@@ -162,9 +167,10 @@ fn vertex_domains<'a>(
         meshes: vec![LogicalMesh::new(vec![primitive.clone()])],
         ..Default::default()
     };
+    let mut passes = PassContext::new(Some(builder.ctx.cancellation().as_atomic()));
     UnifyAndJoinVertices
-        .run(&mut scratch, &mut PassContext::default())
-        .map_err(|error| invalid(error.to_string()))?;
+        .run(&mut scratch, &mut passes)
+        .map_err(adaptation_error)?;
     Ok(Some(Cow::Owned(
         scratch.meshes.remove(0).primitives.remove(0),
     )))
@@ -763,6 +769,7 @@ fn write_weights(
     let mut seen = HashMap::new();
     offsets.push(0);
     for vertex in 0..vertices {
+        builder.ctx.check_cancelled()?;
         let (joints, weights) = rows
             .and_then(|rows: &InfluenceRows| rows.row(vertex))
             .unwrap_or_default();
@@ -826,16 +833,25 @@ fn write_weights(
             let row = &influences[offset[0]..offset[1]];
             (set * 4..set * 4 + 4).map(|lane| row.get(lane).copied().unwrap_or_default())
         });
-        let joints = builder.write_view(vertices * 8, Some(VERTEX_BUFFER), None, |bin| {
-            for (joint, _) in rows.clone() {
+        let joints = builder.write_view(vertices * 8, Some(VERTEX_BUFFER), None, |bin, ctx| {
+            for (index, (joint, _)) in rows.clone().enumerate() {
+                if index % 1024 == 0 {
+                    ctx.check_cancelled()?;
+                }
                 bin.extend_from_slice(&joint.to_le_bytes());
             }
+            Ok(())
         })?;
-        let weights = builder.write_view(vertices * 16, Some(VERTEX_BUFFER), None, |bin| {
-            for (_, weight) in rows {
-                bin.extend_from_slice(&weight.to_le_bytes());
-            }
-        })?;
+        let weights =
+            builder.write_view(vertices * 16, Some(VERTEX_BUFFER), None, |bin, ctx| {
+                for (index, (_, weight)) in rows.enumerate() {
+                    if index % 1024 == 0 {
+                        ctx.check_cancelled()?;
+                    }
+                    bin.extend_from_slice(&weight.to_le_bytes());
+                }
+                Ok(())
+            })?;
         for (semantic, view, component) in [("JOINTS", joints, 5123), ("WEIGHTS", weights, 5126)] {
             let accessor = builder.accessor(json!({"bufferView": view, "componentType": component, "count": vertices, "type": "VEC4"}));
             attributes.insert(format!("{semantic}_{set}"), json!(accessor));
@@ -912,10 +928,14 @@ fn write_morph(
                         .ok_or_else(|| invalid("glTF sparse indices exceed addressable memory"))?,
                     None,
                     None,
-                    |output| {
-                        for index in indices {
-                            output.extend_from_slice(&index.to_le_bytes());
+                    |output, ctx| {
+                        for chunk in indices.chunks(1024) {
+                            ctx.check_cancelled()?;
+                            for index in chunk {
+                                output.extend_from_slice(&index.to_le_bytes());
+                            }
                         }
+                        Ok(())
                     },
                 )?;
                 let value_accessor = builder.f32_rows(&values, "VEC3", None)?;

@@ -4,7 +4,8 @@ use baozi_core::{
     Mat4, NormalTransform, Positions, Primitive, Scene, SceneSpace, TopologyKind, Vec3,
 };
 
-use crate::{ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, FormatExporter};
+use crate::util::{placements, warn_flattened_scene};
+use crate::{ExportContext, ExportError, ExportFormatInfo, ExportOption, FormatExporter};
 
 mod properties;
 mod writer;
@@ -15,10 +16,14 @@ use writer::{Rows, Scalar, Unsigned};
 /// Encoding used for the PLY 1.0 body.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PlyEncoding {
+    /// Write the numeric properties in binary little-endian form.
     #[default]
     BinaryLittleEndian,
+    /// Write the numeric properties as text.
     Ascii,
 }
+
+impl ExportOption for PlyEncoding {}
 
 /// Writes PLY point clouds and polygonal surfaces.
 #[derive(Debug, Default, Clone, Copy)]
@@ -39,7 +44,7 @@ impl FormatExporter for PlyExporter {
         ctx: &mut ExportContext<'_>,
         writer: &mut dyn Write,
     ) -> Result<(), ExportError> {
-        super::warn_flattened_scene(scene, ctx, |_, _, _| false)?;
+        warn_flattened_scene(scene, ctx, |_, _, _| false)?;
         if !scene.materials.is_empty()
             || !scene.textures.is_empty()
             || !scene.samplers.is_empty()
@@ -77,6 +82,7 @@ impl FormatExporter for PlyExporter {
         )?;
         let face = FaceLayout::new(&geometry, vertex.normals(), ctx)?;
 
+        ctx.check_cancelled()?;
         let mut writer = BufWriter::new(writer);
         let format = match encoding {
             PlyEncoding::BinaryLittleEndian => "binary_little_endian",
@@ -96,10 +102,10 @@ impl FormatExporter for PlyExporter {
 
         let mut rows = Rows::new(encoding, &mut writer);
         for source in &geometry.sources {
-            source.write_vertices(&mut rows, &vertex, geometry.double)?;
+            source.write_vertices(&mut rows, &vertex, geometry.double, ctx)?;
         }
         for source in geometry.sources.iter().filter(|source| source.faces() != 0) {
-            source.write_faces(&mut rows, &face)?;
+            source.write_faces(&mut rows, &face, ctx)?;
         }
         writer.into_inner().map_err(|error| error.into_error())?;
         Ok(())
@@ -120,9 +126,11 @@ impl<'a> Geometry<'a> {
         let mut geometry = Self::default();
         let mut has_points = false;
         let worlds = scene.compute_world_transforms();
-        for placement in scene.placements_with_unplaced(&worlds) {
+        for placement in placements(scene, &worlds) {
+            ctx.check_cancelled()?;
             let transform = Transform::new(placement.transform)?;
             for primitive in &scene[placement.mesh].primitives {
+                ctx.check_cancelled()?;
                 let points = match primitive.topology {
                     TopologyKind::Points => true,
                     TopologyKind::Triangles
@@ -193,7 +201,7 @@ impl<'a> Geometry<'a> {
                         .map_or(3, |sizes| sizes.iter().copied().max().unwrap_or(3));
                     geometry.max_face_corners = geometry.max_face_corners.max(largest);
                 }
-                geometry.double = source.check_transformed_positions(geometry.double)?;
+                geometry.double = source.check_transformed_positions(geometry.double, ctx)?;
                 geometry.sources.push(source);
             }
         }
@@ -236,11 +244,16 @@ impl Source<'_> {
         })
     }
 
-    fn check_transformed_positions(&self, mut double: bool) -> Result<bool, ExportError> {
+    fn check_transformed_positions(
+        &self,
+        mut double: bool,
+        ctx: &ExportContext<'_>,
+    ) -> Result<bool, ExportError> {
         if self.transform.matrix == Mat4::IDENTITY {
             return Ok(double);
         }
         for vertex in self.vertex_indices() {
+            ctx.check_cancelled()?;
             let position = self
                 .transform
                 .point(self.primitive.positions.get_f64(vertex));
@@ -263,9 +276,11 @@ impl Source<'_> {
         rows: &mut Rows<'_>,
         layout: &Layout<'_>,
         double: bool,
-    ) -> std::io::Result<()> {
+        ctx: &ExportContext<'_>,
+    ) -> Result<(), ExportError> {
         let attributes = layout.bind(&self.vertex);
         for vertex in self.vertex_indices() {
+            ctx.check_cancelled()?;
             let position = self
                 .transform
                 .point(self.primitive.positions.get_f64(vertex));
@@ -281,11 +296,17 @@ impl Source<'_> {
         Ok(())
     }
 
-    fn write_faces(&self, rows: &mut Rows<'_>, layout: &FaceLayout<'_>) -> Result<(), ExportError> {
+    fn write_faces(
+        &self,
+        rows: &mut Rows<'_>,
+        layout: &FaceLayout<'_>,
+        ctx: &ExportContext<'_>,
+    ) -> Result<(), ExportError> {
         let attributes = layout.properties.bind(&self.face);
         if let Some(sizes) = self.primitive.polygon_face_sizes.as_deref() {
             let mut start = 0;
             for (face, &count) in sizes.iter().enumerate() {
+                ctx.check_cancelled()?;
                 self.write_face(rows, layout, &attributes, face, count, |corner| {
                     start + corner
                 })?;
@@ -293,6 +314,7 @@ impl Source<'_> {
             }
         } else {
             for face in 0..self.faces() {
+                ctx.check_cancelled()?;
                 let corners = self
                     .primitive
                     .triangle_corners(face)
@@ -424,5 +446,5 @@ impl Transform {
 }
 
 fn invalid(message: &str) -> ExportError {
-    ExportErrorKind::InvalidData(message.into()).into()
+    ExportError::invalid_data(message)
 }

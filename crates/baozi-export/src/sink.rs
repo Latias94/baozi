@@ -1,0 +1,78 @@
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+
+/// A fully encoded primary asset and its companion files, owned by the caller.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ExportedAssets {
+    /// Filename of the primary asset.
+    pub primary_name: String,
+    /// Bytes of the primary asset.
+    pub primary: Vec<u8>,
+    /// Companion filenames and bytes, in staging order.
+    pub sidecars: Vec<(String, Vec<u8>)>,
+}
+
+/// Receives the named assets produced by a multi-file export.
+///
+/// The exporter passes sibling filenames, writes sidecars first, and stops on
+/// the first I/O error. A sink controls replacement and cleanup of its outputs.
+pub trait ExportSink {
+    /// Writes a named asset from borrowed bytes.
+    fn write_asset(&mut self, name: &str, bytes: &[u8]) -> io::Result<()>;
+
+    /// Writes a named asset, letting the sink take ownership of the allocation.
+    fn write_owned_asset(&mut self, name: String, bytes: Vec<u8>) -> io::Result<()> {
+        self.write_asset(&name, &bytes)
+    }
+}
+
+impl<F> ExportSink for F
+where
+    F: FnMut(&str, &[u8]) -> io::Result<()>,
+{
+    fn write_asset(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self(name, bytes)
+    }
+}
+
+impl ExportSink for BTreeMap<String, Vec<u8>> {
+    fn write_asset(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.write_owned_asset(name.to_owned(), bytes.to_vec())
+    }
+
+    fn write_owned_asset(&mut self, name: String, bytes: Vec<u8>) -> io::Result<()> {
+        self.insert(name, bytes);
+        Ok(())
+    }
+}
+
+impl ExportSink for &mut BTreeMap<String, Vec<u8>> {
+    fn write_asset(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        (**self).write_asset(name, bytes)
+    }
+
+    fn write_owned_asset(&mut self, name: String, bytes: Vec<u8>) -> io::Result<()> {
+        (**self).write_owned_asset(name, bytes)
+    }
+}
+
+impl ExportSink for HashMap<String, Vec<u8>> {
+    fn write_asset(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.write_owned_asset(name.to_owned(), bytes.to_vec())
+    }
+
+    fn write_owned_asset(&mut self, name: String, bytes: Vec<u8>) -> io::Result<()> {
+        self.insert(name, bytes);
+        Ok(())
+    }
+}
+
+impl ExportSink for &mut HashMap<String, Vec<u8>> {
+    fn write_asset(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        (**self).write_asset(name, bytes)
+    }
+
+    fn write_owned_asset(&mut self, name: String, bytes: Vec<u8>) -> io::Result<()> {
+        (**self).write_owned_asset(name, bytes)
+    }
+}

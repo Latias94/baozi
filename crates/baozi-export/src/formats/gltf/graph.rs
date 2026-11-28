@@ -32,6 +32,7 @@ impl Graph {
             instance_nodes: vec![Vec::new(); scene.mesh_instances.len()],
         };
         for node in &scene.nodes {
+            builder.ctx.check_cancelled()?;
             let mut output = builder.entity_object(node.name.as_deref(), &node.metadata, "node")?;
             transform(builder, &mut output, node.transform)?;
             if !node.children.is_empty() {
@@ -46,6 +47,7 @@ impl Graph {
         let mut cameras = Vec::with_capacity(scene.cameras.len());
         let mut camera_ids = Vec::with_capacity(scene.cameras.len());
         for camera in &scene.cameras {
+            builder.ctx.check_cancelled()?;
             let payload = write_camera(builder, camera)?;
             camera_ids.push(payload.as_ref().map(|_| cameras.len()));
             cameras.extend(payload.map(Value::Object));
@@ -55,6 +57,7 @@ impl Graph {
         let mut lights = Vec::with_capacity(scene.lights.len());
         let mut light_ids = Vec::with_capacity(scene.lights.len());
         for light in &scene.lights {
+            builder.ctx.check_cancelled()?;
             let payload = write_light(builder, light)?;
             light_ids.push(payload.as_ref().map(|_| lights.len()));
             lights.extend(payload.map(Value::Object));
@@ -66,7 +69,9 @@ impl Graph {
         builder.array("skins", skins);
 
         for (index, node) in scene.nodes.iter().enumerate() {
+            builder.ctx.check_cancelled()?;
             for &instance in &node.mesh_instances {
+                builder.ctx.check_cancelled()?;
                 let source = &scene[instance];
                 let variants = meshes[source.mesh.index()];
                 let mesh = if source.skin.is_some() {
@@ -110,6 +115,7 @@ impl Graph {
             }
         }
         for (source, mapping) in scene.meshes.iter().zip(meshes) {
+            builder.ctx.check_cancelled()?;
             if !mapping.placed
                 && let Some(mesh) = mapping.rigid
             {
@@ -138,6 +144,7 @@ impl Graph {
         let mut skins = Vec::with_capacity(scene.skins.len());
         let mut common_root_needed = false;
         for skin in &scene.skins {
+            builder.ctx.check_cancelled()?;
             let mut output = builder.entity_object(skin.name.as_deref(), &skin.metadata, "skin")?;
             let joints: Vec<_> = skin.joints.iter().map(|joint| joint.0).collect();
             let root = hierarchy[skin.joints[0].index()].root;
@@ -254,6 +261,7 @@ impl Graph {
                 let mut rotations = Vec::with_capacity(transforms.len());
                 let mut scales = Vec::with_capacity(transforms.len());
                 for &local in transforms {
+                    builder.ctx.check_cancelled()?;
                     let AuthoredTransform::Trs {
                         translation,
                         rotation,
@@ -288,7 +296,10 @@ impl Graph {
                 } else {
                     transforms
                         .iter()
-                        .map(|&local| placement(self, builder, Some(local)))
+                        .map(|&local| {
+                            builder.ctx.check_cancelled()?;
+                            placement(self, builder, Some(local))
+                        })
                         .collect()
                 }
             }

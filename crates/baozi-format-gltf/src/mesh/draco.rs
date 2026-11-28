@@ -100,7 +100,7 @@ impl MeshReader<'_, '_> {
             });
         }
         let max_output_bytes = draco::output_byte_len(&attributes, indices)?;
-        self.budget.charge_arrays(&[(max_output_bytes, 1)])?;
+        let decoded = ctx.reserve_bytes("glTF decoded bytes", max_output_bytes as u64)?;
         let compressed = self.resources.view(compression.buffer_view, ctx)?;
         if compressed.is_empty() {
             return Err(ImportError::invalid_data("empty Draco buffer view"));
@@ -117,6 +117,7 @@ impl MeshReader<'_, '_> {
         let output = decoder.decode(request)?;
         ctx.check_cancelled()?;
         output.validate(request)?;
+        decoded.commit();
         Ok(Some(output))
     }
 }

@@ -1,4 +1,3 @@
-use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
@@ -7,8 +6,8 @@ use baozi_import::ImportErrorKind;
 use baozi_import::{FormatImporter, FormatRegistry, ProgressEvent};
 
 use crate::{
-    AssetIo, AssetPath, CancellationToken, ImportError, ImportLimits, ImportMode, ImportReport,
-    SceneSummary,
+    AssetDependency, AssetIo, AssetPath, CancellationToken, ImportError, ImportLimits, ImportMode,
+    ImportOption, ImportOptions, ImportReport, SceneSummary,
 };
 #[cfg(feature = "postprocess")]
 use crate::{Diagnostic, Pipeline, PostProcessFlags};
@@ -39,6 +38,7 @@ impl Default for Importer {
 }
 
 impl Importer {
+    /// Creates an importer with the supplied format registry.
     pub fn new(registry: FormatRegistry) -> Self {
         Self {
             inner: baozi_import::Importer::new(registry),
@@ -47,57 +47,84 @@ impl Importer {
         }
     }
 
+    /// Borrows the configured format registry.
     pub fn registry(&self) -> &FormatRegistry {
         self.inner.registry()
     }
 
+    /// Borrows the registry for plugin registration or replacement.
     pub fn registry_mut(&mut self) -> &mut FormatRegistry {
         self.inner.registry_mut()
     }
 
+    /// Registers a new format plugin with a unique format ID.
     pub fn register(&mut self, format: impl FormatImporter) -> Result<(), ImportError> {
         self.registry_mut().register(format)
     }
 
+    /// Adds a format plugin or replaces an existing plugin with the same ID.
+    pub fn with_format(mut self, format: impl FormatImporter) -> Self {
+        self.inner = self.inner.with_format(format);
+        self
+    }
+
+    /// Returns the default options used for calls without an explicit override.
+    pub fn options(&self) -> &ImportOptions {
+        self.inner.options()
+    }
+
+    /// Replaces the default options while retaining the registry and pipeline.
+    pub fn with_options(mut self, options: ImportOptions) -> Self {
+        self.inner = self.inner.with_options(options);
+        self
+    }
+
+    /// Returns the default resource limits.
     pub fn limits(&self) -> &ImportLimits {
         self.inner.limits()
     }
 
+    /// Returns the default recovery policy.
     pub fn mode(&self) -> ImportMode {
         self.inner.mode()
     }
 
     /// Retrieves the configured option of type `T`, if present.
-    pub fn option<T: 'static>(&self) -> Option<&T> {
+    pub fn option<T: ImportOption>(&self) -> Option<&T> {
         self.inner.option()
     }
 
+    /// Returns the token used by the default import options.
     pub fn cancellation(&self) -> &CancellationToken {
         self.inner.cancellation()
     }
 
+    /// Sets the default resource limits.
     pub fn with_limits(mut self, limits: ImportLimits) -> Self {
         self.inner = self.inner.with_limits(limits);
         self
     }
 
+    /// Sets the default recovery policy.
     pub fn with_mode(mut self, mode: ImportMode) -> Self {
         self.inner = self.inner.with_mode(mode);
         self
     }
 
-    pub fn with_option<T: Any + Send + Sync>(mut self, option: T) -> Self {
+    /// Stores a typed format option, replacing the previous option of the same type.
+    pub fn with_option<T: ImportOption>(mut self, option: T) -> Self {
         self.inner = self.inner.with_option(option);
         self
     }
 
+    /// Replaces the default cooperative cancellation token.
     pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
         self.inner = self.inner.with_cancellation(token);
         self
     }
 
-    /// Observes scene discovery and import. In an import, `complete` marks scene
-    /// validation before any separately configured postprocessing.
+    /// Observes progress through discovery, import, and the configured pipeline.
+    /// `complete` follows validation and any post-processing of the final scene.
     pub fn with_progress(
         mut self,
         callback: impl Fn(ProgressEvent<'_>) + Send + Sync + 'static,
@@ -107,21 +134,45 @@ impl Importer {
     }
 
     #[cfg(feature = "postprocess")]
+    /// Runs a pipeline after successful format import.
     pub fn with_postprocess(mut self, pipeline: Pipeline) -> Self {
         self.pipeline = Some(pipeline);
         self
     }
 
     #[cfg(feature = "postprocess")]
+    /// Replaces the configured pipeline with the selected built-in passes.
     pub fn with_flags(self, flags: PostProcessFlags) -> Self {
         self.with_postprocess(Pipeline::from_flags(flags))
     }
 
+    /// Imports a self-contained asset, using the name as a format hint.
     pub fn read_bytes(&self, name: &str, bytes: &[u8]) -> Result<ImportReport, ImportError> {
-        let report = self.inner.read_bytes(name, bytes);
-        #[cfg(feature = "postprocess")]
-        let report = self.prepare(report?);
-        report
+        self.read_bytes_with(name, bytes, self.options())
+    }
+
+    /// Imports bytes with operation-specific options and the configured pipeline.
+    pub fn read_bytes_with(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        options: &ImportOptions,
+    ) -> Result<ImportReport, ImportError> {
+        self.load(options, |options| {
+            self.inner.read_bytes_with(name, bytes, options)
+        })
+    }
+
+    /// Imports bytes using a registered format ID and the default options.
+    pub fn read_bytes_as(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        id: &str,
+    ) -> Result<ImportReport, ImportError> {
+        self.load(self.options(), |options| {
+            self.inner.read_bytes_as_with(name, bytes, id, options)
+        })
     }
 
     /// Imports shared primary bytes without copying them, then runs any configured pipeline.
@@ -132,32 +183,71 @@ impl Importer {
         name: &str,
         bytes: Arc<[u8]>,
     ) -> Result<ImportReport, ImportError> {
-        let report = self.inner.read_shared_bytes(name, bytes);
-        #[cfg(feature = "postprocess")]
-        let report = self.prepare(report?);
-        report
+        self.read_shared_bytes_with(name, bytes, self.options())
     }
 
+    /// Imports shared bytes with operation-specific options.
+    pub fn read_shared_bytes_with(
+        &self,
+        name: &str,
+        bytes: Arc<[u8]>,
+        options: &ImportOptions,
+    ) -> Result<ImportReport, ImportError> {
+        self.load(options, |options| {
+            self.inner.read_shared_bytes_with(name, bytes, options)
+        })
+    }
+
+    /// Imports an asset and its dependencies through the supplied IO namespace.
     pub fn read_asset(
         &self,
         io: &dyn AssetIo,
         path: &AssetPath,
     ) -> Result<ImportReport, ImportError> {
-        let report = self.inner.read_asset(io, path);
-        #[cfg(feature = "postprocess")]
-        let report = self.prepare(report?);
-        report
+        self.read_asset_with(io, path, self.options())
     }
 
+    /// Imports an asset through an IO backend with operation-specific options.
+    pub fn read_asset_with(
+        &self,
+        io: &dyn AssetIo,
+        path: &AssetPath,
+        options: &ImportOptions,
+    ) -> Result<ImportReport, ImportError> {
+        self.load(options, |options| {
+            self.inner.read_asset_with(io, path, options)
+        })
+    }
+
+    /// Imports an asset through an IO backend using a registered format ID.
+    pub fn read_asset_as(
+        &self,
+        io: &dyn AssetIo,
+        path: &AssetPath,
+        id: &str,
+    ) -> Result<ImportReport, ImportError> {
+        self.load(self.options(), |options| {
+            self.inner.read_asset_as_with(io, path, id, options)
+        })
+    }
+
+    /// Imports a native file and its relative dependencies.
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     pub fn read_file(
         &self,
         path: impl AsRef<std::path::Path>,
     ) -> Result<ImportReport, ImportError> {
-        let report = self.inner.read_file(path);
-        #[cfg(feature = "postprocess")]
-        let report = self.prepare(report?);
-        report
+        self.read_file_with(path, self.options())
+    }
+
+    /// Imports a native file with operation-specific options.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn read_file_with(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        options: &ImportOptions,
+    ) -> Result<ImportReport, ImportError> {
+        self.load(options, |options| self.inner.read_file_with(path, options))
     }
 
     /// Lists scenes in an in-memory asset without importing or postprocessing it.
@@ -188,6 +278,15 @@ assert_eq!(scenes, [baozi::SceneSummary {
         self.inner.list_scenes_bytes(name, bytes)
     }
 
+    /// Lists source scenes without copying the shared primary payload.
+    pub fn list_scenes_shared_bytes(
+        &self,
+        name: &str,
+        bytes: Arc<[u8]>,
+    ) -> Result<Vec<SceneSummary>, ImportError> {
+        self.inner.list_scenes_shared_bytes(name, bytes)
+    }
+
     /// Lists scenes through an asset IO backend without importing or
     /// postprocessing them.
     pub fn list_scenes_asset(
@@ -207,18 +306,91 @@ assert_eq!(scenes, [baozi::SceneSummary {
         self.inner.list_scenes_file(path)
     }
 
+    /// Lists authored dependencies of an in-memory asset.
+    pub fn list_dependencies_bytes(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        self.inner.list_dependencies_bytes(name, bytes)
+    }
+
+    /// Discovers dependencies and can inspect material libraries present in the backend.
+    pub fn list_dependencies_asset(
+        &self,
+        io: &dyn AssetIo,
+        path: &AssetPath,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        self.inner.list_dependencies_asset(io, path)
+    }
+
+    /// Discovers dependencies of a native asset without decoding its geometry.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn list_dependencies_file(
+        &self,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        self.inner.list_dependencies_file(path)
+    }
+
+    fn load(
+        &self,
+        options: &ImportOptions,
+        import: impl FnOnce(&ImportOptions) -> Result<ImportReport, ImportError>,
+    ) -> Result<ImportReport, ImportError> {
+        #[cfg(feature = "postprocess")]
+        if let Some(pipeline) = &self.pipeline {
+            let report = if let Some(callback) = options.shared_progress() {
+                import(&options.clone().with_progress(move |event| {
+                    callback(ProgressEvent {
+                        stage: if event.stage == "complete" {
+                            "import_complete"
+                        } else {
+                            event.stage
+                        },
+                        fraction: event
+                            .fraction
+                            .map(|fraction| fraction.clamp(0.0, 1.0) * 0.5),
+                        path: event.path,
+                    });
+                }))?
+            } else {
+                import(options)?
+            };
+            return Self::prepare(report, pipeline, options);
+        }
+        import(options)
+    }
+
     #[cfg(feature = "postprocess")]
-    fn prepare(&self, mut report: ImportReport) -> Result<ImportReport, ImportError> {
-        let Some(pipeline) = &self.pipeline else {
-            return Ok(report);
-        };
-        let limits = self.inner.limits();
+    fn prepare(
+        mut report: ImportReport,
+        pipeline: &Pipeline,
+        options: &ImportOptions,
+    ) -> Result<ImportReport, ImportError> {
+        let limits = options.limits();
         let max_diagnostics = limits
             .max_diagnostics
             .saturating_sub(report.diagnostics.len());
-        let mut context =
-            crate::postprocess::PassContext::new(Some(self.inner.cancellation().flag()))
-                .with_max_diagnostics(max_diagnostics);
+        let path = &report.loaded_assets[0];
+        let progress = |event: crate::postprocess::PostProcessProgress<'_>| {
+            if event.fraction < 1.0
+                && let Some(callback) = options.progress()
+            {
+                let fraction = (0.5 + event.fraction * 0.5).min(1.0 - f32::EPSILON);
+                callback(ProgressEvent {
+                    stage: event.pass,
+                    fraction: Some(fraction),
+                    path,
+                });
+            }
+        };
+        let mut context = crate::postprocess::PassContext::default()
+            .with_cancellation(options.cancellation().clone())
+            .with_max_diagnostics(max_diagnostics);
+        if options.progress().is_some() {
+            context = context.with_progress(&progress);
+        }
         pipeline
             .run_with(&mut report.scene, &mut context)
             .map_err(|error| {
@@ -236,8 +408,21 @@ assert_eq!(scenes, [baozi::SceneSummary {
             context
                 .into_diagnostics()
                 .into_iter()
-                .map(|warning| Diagnostic::warning(warning.pass, warning.message)),
+                .map(|warning| Diagnostic::warning(warning.code, warning.message)),
         );
+        if options.cancellation().is_cancelled() {
+            return Err(ImportErrorKind::Cancelled.into());
+        }
+        if let Some(callback) = options.progress() {
+            callback(ProgressEvent {
+                stage: "complete",
+                fraction: Some(1.0),
+                path,
+            });
+        }
+        if options.cancellation().is_cancelled() {
+            return Err(ImportErrorKind::Cancelled.into());
+        }
         Ok(report)
     }
 }

@@ -6,15 +6,22 @@ use crate::math::Vec3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Axis {
+    /// Positive X.
     PosX,
+    /// Negative X.
     NegX,
+    /// Positive Y.
     PosY,
+    /// Negative Y.
     NegY,
+    /// Positive Z.
     PosZ,
+    /// Negative Z.
     NegZ,
 }
 
 impl Axis {
+    /// Returns the signed unit direction as integer `[x, y, z]` components.
     pub const fn components(self) -> [i8; 3] {
         match self {
             Self::PosX => [1, 0, 0],
@@ -26,11 +33,13 @@ impl Axis {
         }
     }
 
+    /// Returns the signed unit direction as a floating-point vector.
     pub const fn as_vec3(self) -> Vec3 {
         let [x, y, z] = self.components();
         Vec3::new(x as f32, y as f32, z as f32)
     }
 
+    /// Returns whether the axes lie along different coordinate directions, regardless of sign.
     pub fn is_orthogonal_to(self, other: Axis) -> bool {
         self.components()
             .into_iter()
@@ -40,15 +49,20 @@ impl Axis {
 }
 
 /// The directions a camera or light uses in its placing node's local frame.
+/// The default maps right to `+X`, up to `+Y`, and forward to `-Z`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LocalAxes {
+    /// Local direction toward the right of the camera or light.
     pub right: Axis,
+    /// Local direction toward the top of the camera or light.
     pub up: Axis,
+    /// Local viewing or emission direction.
     pub forward: Axis,
 }
 
 impl LocalAxes {
+    /// Checks that the three directions are pairwise orthogonal. Either handedness is allowed.
     pub fn is_valid(self) -> bool {
         self.right.is_orthogonal_to(self.up)
             && self.right.is_orthogonal_to(self.forward)
@@ -70,7 +84,9 @@ impl Default for LocalAxes {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Handedness {
+    /// The positive basis axes follow the left-hand rule.
     LeftHanded,
+    /// The positive basis axes follow the right-hand rule.
     RightHanded,
 }
 
@@ -78,7 +94,9 @@ pub enum Handedness {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FrontFaceWinding {
+    /// Corners appear clockwise when viewed from the front of a face.
     Clockwise,
+    /// Corners appear counterclockwise when viewed from the front of a face.
     CounterClockwise,
 }
 
@@ -86,24 +104,35 @@ pub enum FrontFaceWinding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum UvOrigin {
+    /// The origin is at the top-left, with V increasing downward.
     TopLeft,
+    /// The origin is at the bottom-left, with V increasing upward.
     BottomLeft,
 }
 
 /// Coordinate, unit, and rendering conventions. Unknown conventions use `None`.
+///
+/// Setting [`Scene::space`](crate::Scene::space) declares how to interpret its existing data.
+/// Converting a scene between spaces requires transforming the affected payloads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SceneSpace {
+    /// Orientation of the scene coordinate basis.
     pub handedness: Option<Handedness>,
+    /// Direction toward the top of an asset. Must be orthogonal to the front axis when both are known.
     pub up_axis: Option<Axis>,
-    /// The direction toward the front of an asset in scene coordinates.
+    /// Direction toward the front of an asset. Cameras and lights use their own [`LocalAxes`].
     pub front_axis: Option<Axis>,
+    /// Positive, finite meters per scene length unit. For example, `0.01` denotes centimeters.
     pub unit_scale_to_meters: Option<f64>,
+    /// Authored corner order that identifies front-facing geometry.
     pub front_face_winding: Option<FrontFaceWinding>,
+    /// Origin of the scene's authored texture coordinates.
     pub uv_origin: Option<UvOrigin>,
 }
 
 impl SceneSpace {
+    /// All conventions are unspecified. This is the default scene space.
     pub const UNKNOWN: Self = Self {
         handedness: None,
         up_axis: None,
@@ -113,6 +142,8 @@ impl SceneSpace {
         uv_origin: None,
     };
 
+    /// glTF asset conventions with a right-handed basis, `+Y` up, `+Z` front, meters,
+    /// counterclockwise front faces, and a top-left UV origin.
     pub const GLTF: Self = Self {
         handedness: Some(Handedness::RightHanded),
         up_axis: Some(Axis::PosY),
@@ -146,11 +177,15 @@ impl SceneSpace {
         ..Self::WGPU
     };
 
+    /// Baozi's scene target for Unity with a left-handed basis, `+Y` up, `+Z` front, meters,
+    /// clockwise front faces, and a bottom-left UV origin.
     pub const UNITY: Self = Self {
         uv_origin: Some(UvOrigin::BottomLeft),
         ..Self::DIRECTX
     };
 
+    /// Baozi's scene target for Unreal with a left-handed basis, `+Z` up, `+X` front, centimeters,
+    /// clockwise front faces, and a top-left UV origin.
     pub const UNREAL: Self = Self {
         up_axis: Some(Axis::PosZ),
         front_axis: Some(Axis::PosX),
@@ -158,6 +193,8 @@ impl SceneSpace {
         ..Self::DIRECTX
     };
 
+    /// Baozi's scene target for Blender with a right-handed basis, `+Z` up, `-Y` front, meters,
+    /// counterclockwise front faces, and a bottom-left UV origin.
     pub const BLENDER: Self = Self {
         up_axis: Some(Axis::PosZ),
         front_axis: Some(Axis::NegY),

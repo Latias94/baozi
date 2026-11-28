@@ -17,10 +17,12 @@ pub(super) const TANGENT_SPACE_TEXTURE_ROLES: [TextureRole; 3] = [
     TextureRole::Anisotropy,
 ];
 
-/// Generate corner tangents from the selected texture coordinates and existing normals.
+/// Generates corner tangents from the selected texture coordinates and existing normals.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GenerateTangents {
+    /// Zero-based UV set used to derive tangents.
     pub uv_set: usize,
+    /// Whether to replace authored tangents when the primitive has no morph direction data.
     pub overwrite: bool,
 }
 
@@ -34,7 +36,12 @@ impl PostProcessPass for GenerateTangents {
     }
 }
 
-pub(crate) struct GenerateBakedTextureTangents;
+/// Generates missing tangents using the material's tangent-space UV set, falling back to UV set 0.
+///
+/// Run after [`crate::BakeTextureTransforms`] to use the UV bindings produced by baking. This pass
+/// reads the current material bindings during execution.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GenerateBakedTextureTangents;
 
 impl PostProcessPass for GenerateBakedTextureTangents {
     fn name(&self) -> &'static str {

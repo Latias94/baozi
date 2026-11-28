@@ -47,7 +47,11 @@ fn triangulate_scene(
     Ok(())
 }
 
-pub(crate) fn triangulate_primitive(
+/// Converts polygons, triangle strips, and triangle fans into indexed triangle lists.
+/// Corner and face attributes follow the resulting triangles. Polygon faces without a usable
+/// triangulation are dropped with a warning. Malformed rows and indices cause an error before
+/// the primitive is modified. Other topologies are accepted as no-ops.
+pub fn triangulate_primitive(
     p: &mut Primitive,
     ctx: &mut PassContext<'_>,
 ) -> Result<(), PostProcessError> {

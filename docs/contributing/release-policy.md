@@ -12,9 +12,9 @@ cargo package --locked --all-features \
   -p baozi-core -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi-export -p baozi
 ```
 
-Use a fresh Cargo cache for a repeated local verification if Cargo reuses an older local
-archive with the same package version. The verification must compile the dependencies from
-the new archives.
+Use a fresh `CARGO_TARGET_DIR` for a repeated local verification. Cargo's temporary package
+registry lives under that directory and can retain archives from an earlier verification of
+the same version. The verification must compile the dependencies from the new archives.
 
 Before release, run the workspace checks and verify the library MSRV on a native and WASM target.
 Review published feature definitions, license files, package contents and the format documentation.

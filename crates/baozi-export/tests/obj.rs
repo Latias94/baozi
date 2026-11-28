@@ -439,7 +439,13 @@ fn only_obj_can_exempt_its_reconstructible_object_metadata() {
     let (_, report) = strict.export_to_bytes("object.obj", &scene).unwrap();
     assert!(report.diagnostics.is_empty());
 
-    for filename in ["object.ply", "object.stl"] {
+    #[cfg(any(feature = "format-ply", feature = "format-stl"))]
+    for filename in [
+        #[cfg(feature = "format-ply")]
+        "object.ply",
+        #[cfg(feature = "format-stl")]
+        "object.stl",
+    ] {
         let mut bytes = Vec::new();
         let error = strict
             .export_to_writer(filename, &scene, &mut bytes)

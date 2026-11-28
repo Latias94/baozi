@@ -1,46 +1,122 @@
+use std::fmt;
+
 use baozi_core::{Scene, SceneSpace};
 
 use crate::{
-    BakeTextureTransforms, ConvertSpace, FixInfacingNormals, FlipUVs, GenerateBounds,
-    GenerateNormals, GenerateTangents, LimitBoneWeights, NormalMode, OptimizeGraph, OptimizeMeshes,
-    OptimizeVertexCache, PassContext, PostProcessDiagnostic, PostProcessError,
+    BakeTextureTransforms, ConvertSpace, FixInfacingNormals, FlipUVs, GenerateBakedTextureTangents,
+    GenerateBounds, GenerateNormals, GenerateTangents, LimitBoneWeights, NormalMode, OptimizeGraph,
+    OptimizeMeshes, OptimizeVertexCache, PassContext, PostProcessDiagnostic, PostProcessError,
     PreTransformVertices, RemoveDegenerates, RemoveRedundantMaterials, SanitizeInvalidData,
     SplitByBoneCount, SplitLargeMeshes, Triangulate, UnifyAndJoinVertices,
-    passes::GenerateBakedTextureTangents,
 };
 
 /// A reusable, thread-safe pass over a scene. Passes may leave partial edits on failure.
 pub trait PostProcessPass: Send + Sync {
+    /// Returns the name used in progress events and tracing.
     fn name(&self) -> &'static str;
+
+    /// Checks configuration and any requirements on the original input scene.
+    ///
+    /// A pipeline calls this on every resolved pass before running any pass. Check requirements on
+    /// intermediate data produced by an earlier pass in [`Self::run`].
+    fn validate(&self, _scene: &Scene) -> Result<(), PostProcessError> {
+        Ok(())
+    }
+
+    /// Transforms the scene in place using the supplied operation context.
     fn run(&self, scene: &mut Scene, context: &mut PassContext<'_>)
     -> Result<(), PostProcessError>;
 }
 
 bitflags::bitflags! {
+    /// Selects built-in passes for a [`Pipeline`].
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
     pub struct PostProcessFlags: u32 {
+        /// Converts the scene to a target coordinate system.
         const CONVERT_SPACE = 1 << 0;
+        /// Bakes static node transforms into geometry.
         const PRE_TRANSFORM_VERTICES = 1 << 1;
+        /// Converts polygons and connected triangle streams into triangle lists.
         const TRIANGULATE = 1 << 2;
+        /// Drops degenerate line and surface faces.
         const REMOVE_DEGENERATES = 1 << 3;
+        /// Repairs invalid direction attributes.
         const SANITIZE_INVALID_DATA = 1 << 4;
+        /// Repairs inward-facing surfaces on closed components.
         const FIX_INFACING_NORMALS = 1 << 5;
+        /// Generates missing triangle normals.
         const GENERATE_NORMALS = 1 << 6;
+        /// Generates missing MikkTSpace tangents.
         const GENERATE_TANGENTS = 1 << 7;
+        /// Unifies attribute domains and welds equivalent vertices.
         const UNIFY_AND_JOIN_VERTICES = 1 << 8;
+        /// Limits and normalizes skin weights per vertex.
         const LIMIT_BONE_WEIGHTS = 1 << 9;
+        /// Splits primitives to fit vertex and triangle limits.
         const SPLIT_LARGE_MESHES = 1 << 10;
+        /// Reorders indexed triangles for the vertex cache.
         const OPTIMIZE_VERTEX_CACHE = 1 << 11;
+        /// Computes local primitive bounds.
         const GENERATE_BOUNDS = 1 << 12;
         /// Reflects V unless space conversion specifies a target UV origin.
         const FLIP_UVS = 1 << 13;
+        /// Bakes supported texture transforms into UV channels.
         const BAKE_TEXTURE_TRANSFORMS = 1 << 14;
+        /// Splits skinned triangle draws to fit a joint palette limit.
         const SPLIT_BY_BONE_COUNT = 1 << 15;
+        /// Deduplicates materials and prunes unused appearance resources.
         const REMOVE_REDUNDANT_MATERIALS = 1 << 16;
+        /// Collapses eligible static nodes.
         const OPTIMIZE_GRAPH = 1 << 17;
+        /// Merges compatible adjacent triangle draws.
         const OPTIMIZE_MESHES = 1 << 18;
     }
 }
+
+/// The phases of a pipeline, in execution order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PassStage {
+    /// Coordinate conversion, UV reflection, and transform baking. Triangulation runs first in
+    /// this stage when the conversion reverses front-face winding.
+    SpaceAndTransform,
+    /// Triangulation and other topology edits.
+    Topology,
+    /// Removal of degenerates and repair of invalid data.
+    Cleanup,
+    /// Normal generation, UV baking, and tangent generation.
+    Attributes,
+    /// Attribute domain unification and vertex welding.
+    VertexLayout,
+    /// Skin-weight limits and geometry splitting.
+    Partitioning,
+    /// Material, graph, mesh, and vertex-cache optimization.
+    Optimization,
+    /// Derived bounds and final custom passes.
+    Finalize,
+}
+
+impl PassStage {
+    const ORDER: [Self; 8] = [
+        Self::SpaceAndTransform,
+        Self::Topology,
+        Self::Cleanup,
+        Self::Attributes,
+        Self::VertexLayout,
+        Self::Partitioning,
+        Self::Optimization,
+        Self::Finalize,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    Stage(PassStage),
+    Before(PostProcessFlags),
+    After(PostProcessFlags),
+}
+
+type BuiltIn<'a> = (PassStage, PostProcessFlags, &'a dyn PostProcessPass);
 
 macro_rules! engine_presets {
     ($($method:ident => $target:ident),+ $(,)?) => {
@@ -53,7 +129,25 @@ macro_rules! engine_presets {
     };
 }
 
-/// Executes flagged passes in dependency order, then runs explicitly appended passes in order.
+/// Runs built-in and custom passes in order after preflighting each pass on the input scene.
+///
+/// ```
+/// use baozi_core::{LogicalMesh, Primitive, Scene, TopologyKind};
+/// use baozi_postprocess::{GenerateNormals, PassStage, Pipeline, PostProcessFlags};
+///
+/// let mut polygon = Primitive::new(
+///     TopologyKind::Polygons,
+///     vec![[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+/// );
+/// polygon.polygon_face_sizes = Some(vec![3]);
+/// let mut scene = Scene::default();
+/// scene.meshes.push(LogicalMesh::new(vec![polygon]));
+/// Pipeline::from_flags(PostProcessFlags::TRIANGULATE)
+///     .with_stage(PassStage::Attributes, GenerateNormals::default())
+///     .run(&mut scene)?;
+/// assert!(scene.meshes[0].primitives[0].normals.is_some());
+/// # Ok::<(), baozi_postprocess::PostProcessError>(())
+/// ```
 #[derive(Default)]
 pub struct Pipeline {
     flags: PostProcessFlags,
@@ -62,14 +156,16 @@ pub struct Pipeline {
     bone_weights: LimitBoneWeights,
     bone_count: SplitByBoneCount,
     split_meshes: SplitLargeMeshes,
-    passes: Vec<Box<dyn PostProcessPass>>,
+    passes: Vec<(Placement, Box<dyn PostProcessPass>)>,
 }
 
 impl Pipeline {
+    /// Starts a pipeline with no enabled passes.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Starts a pipeline with the selected built-in passes.
     pub fn from_flags(flags: PostProcessFlags) -> Self {
         Self {
             flags,
@@ -83,8 +179,42 @@ impl Pipeline {
         self
     }
 
-    pub fn with(mut self, pass: impl PostProcessPass + 'static) -> Self {
-        self.passes.push(Box::new(pass));
+    /// Appends a pass to the end of the [`PassStage::Finalize`] stage.
+    pub fn with(self, pass: impl PostProcessPass + 'static) -> Self {
+        self.with_stage(PassStage::Finalize, pass)
+    }
+
+    /// Appends a pass to the end of a stage, after any built-in passes and their anchors.
+    /// Passes added to the same stage run in the order they were added.
+    pub fn with_stage(mut self, stage: PassStage, pass: impl PostProcessPass + 'static) -> Self {
+        self.passes.push((Placement::Stage(stage), Box::new(pass)));
+        self
+    }
+
+    /// Inserts a pass immediately before the slot of a built-in pass.
+    ///
+    /// Use one named flag. An empty, combined, or unknown flag causes preflight to fail. An anchor
+    /// retains its position when its built-in is disabled and follows triangulation if the input
+    /// scene requires triangulation before space conversion. Passes sharing an anchor run in the
+    /// order they were added.
+    pub fn insert_before(
+        mut self,
+        flag: PostProcessFlags,
+        pass: impl PostProcessPass + 'static,
+    ) -> Self {
+        self.passes.push((Placement::Before(flag), Box::new(pass)));
+        self
+    }
+
+    /// Inserts a pass immediately after the slot of a built-in pass.
+    ///
+    /// Uses the same flag and ordering rules as [`Self::insert_before`].
+    pub fn insert_after(
+        mut self,
+        flag: PostProcessFlags,
+        pass: impl PostProcessPass + 'static,
+    ) -> Self {
+        self.passes.push((Placement::After(flag), Box::new(pass)));
         self
     }
 
@@ -136,6 +266,7 @@ impl Pipeline {
         self
     }
 
+    /// Enables triangulation, normal generation, and vertex welding.
     pub fn realtime_fast() -> Self {
         Self::from_flags(
             PostProcessFlags::TRIANGULATE
@@ -144,6 +275,7 @@ impl Pipeline {
         )
     }
 
+    /// Adds geometry cleanup, tangents, bone-weight limits, and bounds to the fast preset.
     pub fn realtime_quality() -> Self {
         Self::from_flags(
             Self::realtime_fast().flags
@@ -155,6 +287,7 @@ impl Pipeline {
         )
     }
 
+    /// Adds UV baking, mesh splitting, and material, graph, mesh, and cache optimization.
     pub fn max_quality() -> Self {
         Self::from_flags(
             Self::realtime_quality().flags
@@ -171,65 +304,56 @@ impl Pipeline {
 
     /// Runs the pipeline on structurally valid geometry and returns any diagnostics.
     ///
-    /// Invalid flagged pass options and space mappings are rejected before editing the scene.
+    /// All passes validate the original scene before any pass runs.
     pub fn run(&self, scene: &mut Scene) -> Result<Vec<PostProcessDiagnostic>, PostProcessError> {
         let mut context = PassContext::default();
         self.run_with(scene, &mut context)?;
         Ok(context.into_diagnostics())
     }
 
+    /// Runs the pipeline with caller-provided cancellation, progress, and diagnostic settings.
+    ///
+    /// All passes validate the original scene before any pass runs. Pass or final validation
+    /// failures during execution can leave partial edits in the scene.
     pub fn run_with(
         &self,
         scene: &mut Scene,
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         type Flags = PostProcessFlags;
-        context.check_cancelled()?;
-        if self.flags.contains(Flags::GENERATE_NORMALS) {
-            self.normals.validate_options()?;
-        }
-        if self.flags.contains(Flags::LIMIT_BONE_WEIGHTS) {
-            self.bone_weights.validate_options()?;
-        }
-        if self.flags.contains(Flags::SPLIT_LARGE_MESHES) {
-            self.split_meshes.validate_options()?;
-        }
-        if self.flags.contains(Flags::SPLIT_BY_BONE_COUNT) {
-            self.bone_count.validate_options()?;
-        }
+        use PassStage::*;
 
-        let target = self
+        context.check_cancelled()?;
+        let target = self.target_space.unwrap_or(SceneSpace::WGPU);
+        let conversion = ConvertSpace::new(target);
+        let triangulate_early = self
             .flags
-            .contains(Flags::CONVERT_SPACE)
-            .then(|| self.target_space.unwrap_or(SceneSpace::WGPU));
-        let conversion = target.map(ConvertSpace::new);
-        let triangulate_before_conversion = self.flags.contains(Flags::TRIANGULATE)
-            && conversion
-                .as_ref()
-                .is_some_and(|pass| pass.changes_front_winding(scene.space));
-        if let Some(pass) = conversion {
-            if triangulate_before_conversion {
-                pass.validate_mapping(scene.space)?;
-                apply(&Triangulate, scene, context)?;
-            }
-            apply(&pass, scene, context)?;
-        }
-        if self.flags.contains(Flags::FLIP_UVS) {
-            if target.is_some_and(|space| space.uv_origin.is_some()) {
-                context.warn(
-                    FlipUVs.name(),
-                    "skipped UV flip in favor of the target UV origin",
-                );
+            .contains(Flags::CONVERT_SPACE | Flags::TRIANGULATE)
+            && conversion.changes_front_winding(scene.space);
+        let triangulation: BuiltIn<'_> = (
+            if triangulate_early {
+                SpaceAndTransform
             } else {
-                apply(&FlipUVs, scene, context)?;
-            }
-        }
-        if self.flags.contains(Flags::PRE_TRANSFORM_VERTICES) {
-            apply(&PreTransformVertices, scene, context)?;
-        }
-        if self.flags.contains(Flags::TRIANGULATE) && !triangulate_before_conversion {
-            apply(&Triangulate, scene, context)?;
-        }
+                Topology
+            },
+            Flags::TRIANGULATE,
+            &Triangulate,
+        );
+        let flip_uvs: &dyn PostProcessPass =
+            if self.flags.contains(Flags::CONVERT_SPACE) && target.uv_origin.is_some() {
+                &SkipUvFlip
+            } else {
+                &FlipUVs
+            };
+        let transforms: [BuiltIn<'_>; 3] = [
+            (SpaceAndTransform, Flags::CONVERT_SPACE, &conversion),
+            (SpaceAndTransform, Flags::FLIP_UVS, flip_uvs),
+            (
+                SpaceAndTransform,
+                Flags::PRE_TRANSFORM_VERTICES,
+                &PreTransformVertices,
+            ),
+        ];
 
         let mesh_optimization = OptimizeMeshes {
             max_vertices: self
@@ -244,47 +368,139 @@ impl Pipeline {
         } else {
             &tangent_generation
         };
-        let steps: [(Flags, &dyn PostProcessPass); 15] = [
-            (Flags::REMOVE_DEGENERATES, &RemoveDegenerates),
-            (Flags::SANITIZE_INVALID_DATA, &SanitizeInvalidData),
-            (Flags::FIX_INFACING_NORMALS, &FixInfacingNormals),
-            (Flags::GENERATE_NORMALS, &self.normals),
-            (Flags::BAKE_TEXTURE_TRANSFORMS, &BakeTextureTransforms),
-            (Flags::GENERATE_TANGENTS, tangents),
-            (Flags::UNIFY_AND_JOIN_VERTICES, &UnifyAndJoinVertices),
-            (Flags::LIMIT_BONE_WEIGHTS, &self.bone_weights),
-            (Flags::SPLIT_BY_BONE_COUNT, &self.bone_count),
-            (Flags::SPLIT_LARGE_MESHES, &self.split_meshes),
+        let redundant_materials = RemoveRedundantMaterials::default();
+        let graph_optimization = OptimizeGraph::default();
+        let steps: &[BuiltIn<'_>] = &[
+            (Cleanup, Flags::REMOVE_DEGENERATES, &RemoveDegenerates),
+            (Cleanup, Flags::SANITIZE_INVALID_DATA, &SanitizeInvalidData),
+            (Cleanup, Flags::FIX_INFACING_NORMALS, &FixInfacingNormals),
+            (Attributes, Flags::GENERATE_NORMALS, &self.normals),
             (
-                Flags::REMOVE_REDUNDANT_MATERIALS,
-                &RemoveRedundantMaterials::default(),
+                Attributes,
+                Flags::BAKE_TEXTURE_TRANSFORMS,
+                &BakeTextureTransforms,
             ),
-            (Flags::OPTIMIZE_GRAPH, &OptimizeGraph::default()),
-            (Flags::OPTIMIZE_MESHES, &mesh_optimization),
-            (Flags::OPTIMIZE_VERTEX_CACHE, &OptimizeVertexCache),
-            (Flags::GENERATE_BOUNDS, &GenerateBounds),
+            (Attributes, Flags::GENERATE_TANGENTS, tangents),
+            (
+                VertexLayout,
+                Flags::UNIFY_AND_JOIN_VERTICES,
+                &UnifyAndJoinVertices,
+            ),
+            (Partitioning, Flags::LIMIT_BONE_WEIGHTS, &self.bone_weights),
+            (Partitioning, Flags::SPLIT_BY_BONE_COUNT, &self.bone_count),
+            (Partitioning, Flags::SPLIT_LARGE_MESHES, &self.split_meshes),
+            (
+                Optimization,
+                Flags::REMOVE_REDUNDANT_MATERIALS,
+                &redundant_materials,
+            ),
+            (Optimization, Flags::OPTIMIZE_GRAPH, &graph_optimization),
+            (Optimization, Flags::OPTIMIZE_MESHES, &mesh_optimization),
+            (
+                Optimization,
+                Flags::OPTIMIZE_VERTEX_CACHE,
+                &OptimizeVertexCache,
+            ),
+            (Finalize, Flags::GENERATE_BOUNDS, &GenerateBounds),
         ];
-        for (flag, pass) in steps {
-            if self.flags.contains(flag) {
-                apply(pass, scene, context)?;
-            }
+        let built_ins = triangulate_early
+            .then_some(triangulation)
+            .into_iter()
+            .chain(transforms)
+            .chain((!triangulate_early).then_some(triangulation))
+            .chain(steps.iter().copied());
+        let passes = self.resolve(built_ins)?;
+
+        for pass in &passes {
+            context.check_cancelled()?;
+            pass.validate(scene)?;
         }
-        for pass in &self.passes {
-            apply(pass.as_ref(), scene, context)?;
+        for (index, pass) in passes.iter().enumerate() {
+            context.check_cancelled()?;
+            let name = pass.name();
+            let fraction = (index as f32 / passes.len() as f32).min(1.0 - f32::EPSILON);
+            context.report_progress(name, fraction);
+            context.check_cancelled()?;
+            #[cfg(feature = "tracing")]
+            let _span = tracing::debug_span!("prepare scene", pass = name).entered();
+            pass.run(scene, context)?;
         }
         context.check_cancelled()?;
         scene.validate()?;
-        Ok(())
+        context.check_cancelled()?;
+        context.report_progress("complete", 1.0);
+        context.check_cancelled()
+    }
+
+    fn resolve<'a>(
+        &'a self,
+        built_ins: impl Iterator<Item = BuiltIn<'a>>,
+    ) -> Result<Vec<&'a dyn PostProcessPass>, PostProcessError> {
+        for (placement, _) in &self.passes {
+            if let Placement::Before(flag) | Placement::After(flag) = placement
+                && (!flag.bits().is_power_of_two() || !PostProcessFlags::all().contains(*flag))
+            {
+                return Err(PostProcessError::invalid(format!(
+                    "pass anchor must be one built-in pass flag, got {flag:?}"
+                )));
+            }
+        }
+
+        let mut passes = Vec::new();
+        passes.try_reserve_exact(self.passes.len() + self.flags.bits().count_ones() as usize)?;
+        let mut built_ins = built_ins.peekable();
+        for stage in PassStage::ORDER {
+            while let Some((_, flag, pass)) = built_ins.next_if(|(slot, _, _)| *slot == stage) {
+                passes.extend(self.passes_at(Placement::Before(flag)));
+                if self.flags.contains(flag) {
+                    passes.push(pass);
+                }
+                passes.extend(self.passes_at(Placement::After(flag)));
+            }
+            passes.extend(self.passes_at(Placement::Stage(stage)));
+        }
+        Ok(passes)
+    }
+
+    fn passes_at(&self, placement: Placement) -> impl Iterator<Item = &dyn PostProcessPass> {
+        self.passes
+            .iter()
+            .filter_map(move |(slot, pass)| (*slot == placement).then_some(pass.as_ref()))
     }
 }
 
-fn apply(
-    pass: &dyn PostProcessPass,
-    scene: &mut Scene,
-    context: &mut PassContext<'_>,
-) -> Result<(), PostProcessError> {
-    context.check_cancelled()?;
-    #[cfg(feature = "tracing")]
-    let _span = tracing::debug_span!("prepare scene", pass = pass.name()).entered();
-    pass.run(scene, context)
+impl fmt::Debug for Pipeline {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let passes: Vec<_> = self
+            .passes
+            .iter()
+            .map(|(slot, pass)| (slot, pass.name()))
+            .collect();
+        formatter
+            .debug_struct("Pipeline")
+            .field("flags", &self.flags)
+            .field("target_space", &self.target_space)
+            .field("normals", &self.normals)
+            .field("bone_weights", &self.bone_weights)
+            .field("bone_count", &self.bone_count)
+            .field("split_meshes", &self.split_meshes)
+            .field("passes", &passes)
+            .finish()
+    }
+}
+
+struct SkipUvFlip;
+
+impl PostProcessPass for SkipUvFlip {
+    fn name(&self) -> &'static str {
+        FlipUVs.name()
+    }
+
+    fn run(&self, _: &mut Scene, context: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+        context.warn(
+            self.name(),
+            "skipped UV flip in favor of the target UV origin",
+        );
+        Ok(())
+    }
 }

@@ -1,3 +1,5 @@
+#![cfg(all(feature = "export", feature = "format-vrm"))]
+
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     Camera, Light, LightId, LightKind, LogicalMesh, Mat4, MaterialVariant, MeshId, MeshInstance,

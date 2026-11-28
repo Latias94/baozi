@@ -1,3 +1,5 @@
+//! Bounded reads of binary slices and endian-aware fields.
+
 use crate::{ImportError, SourceLocation};
 
 /// Reads binary fields from a byte slice, tracking the current byte offset.
@@ -25,14 +27,17 @@ macro_rules! endian_reads {
 }
 
 impl<'a> BinaryReader<'a> {
+    /// Reads from the beginning of the supplied slice.
     pub const fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, position: 0 }
     }
 
+    /// Returns the byte offset of the next read.
     pub const fn position(&self) -> usize {
         self.position
     }
 
+    /// Returns the number of bytes still available.
     pub const fn remaining(&self) -> usize {
         self.bytes.len() - self.position
     }
@@ -72,10 +77,12 @@ impl<'a> BinaryReader<'a> {
         self.read_slice(length).map(|_| ())
     }
 
+    /// Reads an unsigned byte.
     pub fn read_u8(&mut self) -> Result<u8, ImportError> {
         Ok(u8::from_ne_bytes(self.read_array()?))
     }
 
+    /// Reads a signed byte.
     pub fn read_i8(&mut self) -> Result<i8, ImportError> {
         Ok(i8::from_ne_bytes(self.read_array()?))
     }

@@ -9,13 +9,20 @@ use crate::{LocalAxes, MetadataMap};
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct Light {
+    /// Optional display name of the light.
     pub name: Option<String>,
+    /// Shape of the emitter, including any authored range or cone.
     pub kind: LightKind,
+    /// Emission reference axes expressed in the placing node's local frame.
     pub local_axes: LocalAxes,
     /// Source-authored linear RGB, stored independently of intensity.
     pub color: [f32; 3],
+    /// Finite, nonnegative intensity in source units. glTF uses lux for directional lights,
+    /// candela for point lights, and peak candela for spot lights.
     pub intensity: f32,
+    /// Optional authored polynomial attenuation coefficients.
     pub attenuation: Option<LegacyAttenuation>,
+    /// Application or source metadata attached to the light.
     pub metadata: MetadataMap,
 }
 
@@ -30,7 +37,7 @@ impl Light {
         }
     }
 
-    /// Checks emission, shape, and optional attenuation coefficients.
+    /// Checks emission, shape, local axes, and optional attenuation coefficients.
     pub fn is_valid(&self) -> bool {
         nonnegative_finite(self.intensity)
             && self.color.into_iter().all(nonnegative_finite)
@@ -53,24 +60,30 @@ impl Light {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum LightKind {
+    /// Parallel light emitted along the local forward axis.
     #[default]
     Directional,
+    /// Light emitted in all directions from the node origin.
     Point {
-        /// `None` represents an unlimited range.
+        /// Positive, finite range. `None` represents an unlimited range.
         range: Option<f32>,
     },
+    /// A cone of light from the node origin along the local forward axis.
     Spot {
-        /// `None` represents an unlimited range.
+        /// Positive, finite range. `None` represents an unlimited range.
         range: Option<f32>,
-        /// Inner cone half-angle in radians.
+        /// Inner cone half-angle in radians, from zero through the outer half-angle.
         inner_cone_angle: f32,
-        /// Outer cone half-angle in radians.
+        /// Outer cone half-angle in radians, greater than zero and at most π/2.
         outer_cone_angle: f32,
     },
+    /// Nondirectional ambient contribution.
     Ambient,
     /// A rectangular emitter.
     Area {
+        /// Positive, finite full width of the emitter.
         width: f32,
+        /// Positive, finite full height of the emitter.
         height: f32,
     },
 }
@@ -96,12 +109,16 @@ impl LightKind {
     }
 }
 
-/// Coefficients for `1 / (constant + linear * d + quadratic * d^2)` at distance `d`.
+/// Coefficients for `1 / (constant + linear * d + quadratic * d^2)`, with `d` in scene length units.
+/// All coefficients must be finite and nonnegative, and at least one must be positive.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LegacyAttenuation {
+    /// Distance-independent term in the denominator.
     pub constant: f32,
+    /// Coefficient of distance in the denominator.
     pub linear: f32,
+    /// Coefficient of squared distance in the denominator.
     pub quadratic: f32,
 }
 

@@ -7,7 +7,7 @@ use baozi_core::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
-use crate::{ExportErrorKind, ExportMode, ExportReport, Exporter};
+use crate::{ExportErrorKind, ExportMode, ExportReport, Exporter, formats::GltfImageStorage};
 
 const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=";
@@ -41,6 +41,101 @@ fn export(scene: &Scene, mode: ExportMode) -> (Value, ExportReport) {
         .export_to_bytes("appearance.gltf", scene)
         .unwrap();
     (serde_json::from_slice(&bytes).unwrap(), report)
+}
+
+#[test]
+fn separate_images_are_owned_sidecars_for_gltf_and_glb() {
+    let scene = texture_scene();
+    let exporter = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .with_option(GltfImageStorage::SeparateFiles);
+    for name in ["floor plan.gltf", "floor plan.glb"] {
+        let (assets, report) = exporter.export_to_memory(name, &scene).unwrap();
+        assert_eq!(assets.primary_name, name);
+        assert_eq!(report.written_sidecars, ["floor_plan_image_0.png"]);
+        assert_eq!(assets.sidecars[0].1, STANDARD.decode(PNG).unwrap());
+        let document = if name.ends_with(".glb") {
+            let length = u32::from_le_bytes(assets.primary[12..16].try_into().unwrap()) as usize;
+            assert_eq!(assets.primary.len(), 20 + length);
+            &assets.primary[20..]
+        } else {
+            &assets.primary
+        };
+        let doc: Value = serde_json::from_slice(document).unwrap();
+        assert_eq!(
+            doc["images"],
+            json!([{"name":"pixel", "uri":"floor_plan_image_0.png"}])
+        );
+        assert_eq!(doc["textures"], json!([{"source":0}]));
+        assert!(doc.get("buffers").is_none());
+    }
+
+    let error = exporter.export_to_bytes("floor.gltf", &scene).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "export.sidecars",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn separate_modern_textures_route_through_their_required_extensions() {
+    // A 4×4 solid-color image encoded as WebP and as UASTC with toktx.
+    let webp = "UklGRh4AAABXRUJQVlA4TBEAAAAvA8AAAAfQsFaUtf+BiOh/AAA=";
+    let ktx2 = concat!(
+        "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAAAAAAAAAAAAQAAAAEAAAAAAAAAaAAAACwAAACUAAAAfAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAQAQAAAAAAABAAAAAAAAAAEAAAAAAAAAAsAAAAAAAAAAIAKACmAQIAAwMAABAA",
+        "AAAAAAAAAAB/AAAAAAAAAAAA/////xIAAABLVFhvcmllbnRhdGlvbgByZAAAACcAAABLVFh3cml0ZXIAdG9r",
+        "dHggdjQuNC4yIC8gbGlia3R4IHY0LjQuMgAAMwAAAEtUWHdyaXRlclNjUGFyYW1zAC0tZW5jb2RlIHVhc3Rj",
+        "IC0tdWFzdGNfcXVhbGl0eSAwAAC3Ioz1PxqsAgAAAAAAAAAA",
+    );
+    let mut scene = texture_scene();
+    let exporter = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .with_option(GltfImageStorage::SeparateFiles);
+    for (input, suffix, extension) in [
+        (webp, "webp", "EXT_texture_webp"),
+        (ktx2, "ktx2", "KHR_texture_basisu"),
+    ] {
+        let bytes = STANDARD.decode(input).unwrap();
+        scene.images[0].data = ImageData::Encoded {
+            bytes: bytes.as_slice().into(),
+            media_type: Some(format!("image/{suffix}")),
+            uri: None,
+        };
+        let (assets, report) = exporter.export_to_memory("texture.gltf", &scene).unwrap();
+        let doc: Value = serde_json::from_slice(&assets.primary).unwrap();
+        let filename = format!("texture_image_0.{suffix}");
+        assert_eq!(report.written_sidecars, [filename.as_str()]);
+        assert_eq!(doc["images"][0]["uri"], filename);
+        assert_eq!(assets.sidecars, [(filename, bytes)]);
+        assert_eq!(
+            doc["textures"],
+            json!([{"extensions": {(extension): {"source": 0}}}])
+        );
+        assert_eq!(doc["extensionsUsed"], json!([extension]));
+        assert_eq!(doc["extensionsRequired"], json!([extension]));
+    }
+
+    let mut non_basis = STANDARD.decode(ktx2).unwrap();
+    non_basis[12..16].copy_from_slice(&37u32.to_le_bytes());
+    scene.images[0].data = ImageData::Encoded {
+        bytes: non_basis.into(),
+        media_type: Some("image/ktx2".into()),
+        uri: None,
+    };
+    let error = exporter
+        .export_to_memory("texture.gltf", &scene)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "gltf.image",
+            ..
+        }
+    ));
 }
 
 #[test]

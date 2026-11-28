@@ -3,7 +3,8 @@ use baozi_core::{
 };
 
 use super::scene_references::{
-    animated_node_subtrees, has_pointer_animation, remap_vrm_projection, transform_target, vrm_ids,
+    VrmProjectionRemap, animated_node_subtrees, has_pointer_animation, remap_vrm_projection,
+    transform_target, vrm_ids,
 };
 use super::vertex_map::{filled, reserved};
 use crate::{PassContext, PostProcessError, PostProcessPass};
@@ -112,7 +113,7 @@ struct GraphPlan {
     roots: Vec<NodeId>,
     mesh_nodes: Vec<Option<NodeId>>,
     baked_placements: Vec<(MeshInstanceId, Vec<AuthoredTransform>)>,
-    remap: Vec<Option<u32>>,
+    remap: Vec<Option<NodeId>>,
 }
 
 struct KeptNode {
@@ -235,13 +236,13 @@ impl GraphPlan {
         }
 
         let mut remap = reserved(count)?;
-        let mut next = 0;
+        let mut next = 0usize;
         for node in &nodes {
             ctx.check_cancelled()?;
             remap.push(node.as_ref().map(|_| {
                 let index = next;
                 next += 1;
-                index as u32
+                NodeId(index as u32)
             }));
         }
         Ok(Some(Self {
@@ -261,7 +262,7 @@ impl GraphPlan {
             baked_placements,
             remap,
         } = self;
-        let new_id = |old: NodeId| NodeId(remap[old.index()].expect("node survived planning"));
+        let new_id = |old: NodeId| remap[old.index()].expect("node survived planning");
         let mut nodes = nodes.into_iter();
         scene.nodes.retain_mut(|node| {
             let Some(edit) = nodes.next().expect("one edit per original node") else {
@@ -306,7 +307,7 @@ impl GraphPlan {
                 *node = new_id(*node);
             }
         }
-        remap_vrm_projection(&mut scene.metadata, "nodes", &remap);
+        remap_vrm_projection(&mut scene.metadata, VrmProjectionRemap::Nodes(&remap));
     }
 }
 

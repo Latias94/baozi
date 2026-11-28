@@ -27,6 +27,72 @@ pub(super) fn read_mtl(
     ctx: &mut ImportContext<'_>,
     definitions: &mut Definitions,
 ) -> Result<(), ImportError> {
+    let mut parsed = HashMap::new();
+    let mut current: Option<(String, Definition)> = None;
+    scan_mtl(bytes, origin, ctx, |source, keyword, value, ctx| {
+        if keyword != "newmtl" {
+            if let Some((_, definition)) = &mut current {
+                definition.read(keyword, value, source, ctx)?;
+            } else {
+                source.issue(ctx, "obj.mtl_missing_name", "MTL property precedes newmtl")?;
+            }
+            return Ok(());
+        }
+        if let Some((name, definition)) = current.take() {
+            parsed.insert(name, definition);
+        }
+        if value.is_empty() || value.contains('\0') {
+            return source.issue(ctx, "obj.mtl_bad_name", "invalid MTL material name");
+        }
+        if parsed.contains_key(value) {
+            source.issue(
+                ctx,
+                "obj.mtl_duplicate_material",
+                format!("redefined MTL material {value:?}"),
+            )?;
+        } else {
+            reserve_map(&mut parsed, "MTL definitions")?;
+        }
+        current = Some((value.to_owned(), Definition::default()));
+        Ok(())
+    })?;
+    if let Some((name, definition)) = current {
+        parsed.insert(name, definition);
+    }
+
+    let origin = Arc::new(origin.clone());
+    for (name, definition) in parsed {
+        ctx.check_cancelled()?;
+        if !definitions.contains_key(&name) {
+            reserve_map(definitions, "OBJ material definitions")?;
+            definitions.insert(name, (Arc::clone(&origin), definition));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn visit_texture_paths(
+    bytes: &[u8],
+    origin: &AssetPath,
+    ctx: &mut ImportContext<'_>,
+    mut visit: impl FnMut(String, &mut ImportContext<'_>) -> Result<(), ImportError>,
+) -> Result<(), ImportError> {
+    scan_mtl(bytes, origin, ctx, |source, keyword, value, ctx| {
+        if let Some(target) = map_target(keyword)
+            && let Some(map) = Map::parse(target, value, source, ctx)?
+        {
+            visit(map.path, ctx)?;
+        }
+        Ok(())
+    })
+}
+
+fn scan_mtl(
+    bytes: &[u8],
+    origin: &AssetPath,
+    ctx: &mut ImportContext<'_>,
+    mut visit: impl FnMut(Statement<'_>, &str, &str, &mut ImportContext<'_>) -> Result<(), ImportError>,
+) -> Result<(), ImportError> {
     ctx.check_cancelled()?;
     let (text, recovered) = decode_text(bytes, ctx.mode()).map_err(|error| {
         ImportError::invalid_at(error.to_string(), source_location(origin, None))
@@ -40,8 +106,6 @@ pub(super) fn read_mtl(
 
     let mut lines = TextScanner::new(&text);
     let mut continued = String::new();
-    let mut parsed = HashMap::new();
-    let mut current: Option<(String, Definition)> = None;
     while let Some(line) = lines.next() {
         ctx.check_cancelled()?;
         let source = Statement {
@@ -70,45 +134,8 @@ pub(super) fn read_mtl(
             text = continued.trim_ascii();
         }
         let (keyword, value) = word(text);
-        if keyword.is_empty() {
-            continue;
-        }
-        if keyword != "newmtl" {
-            if let Some((_, definition)) = &mut current {
-                definition.read(keyword, value, source, ctx)?;
-            } else {
-                source.issue(ctx, "obj.mtl_missing_name", "MTL property precedes newmtl")?;
-            }
-            continue;
-        }
-        if let Some((name, definition)) = current.take() {
-            parsed.insert(name, definition);
-        }
-        if value.is_empty() || value.contains('\0') {
-            source.issue(ctx, "obj.mtl_bad_name", "invalid MTL material name")?;
-            continue;
-        }
-        if parsed.contains_key(value) {
-            source.issue(
-                ctx,
-                "obj.mtl_duplicate_material",
-                format!("redefined MTL material {value:?}"),
-            )?;
-        } else {
-            reserve_map(&mut parsed, "MTL definitions")?;
-        }
-        current = Some((value.to_owned(), Definition::default()));
-    }
-    if let Some((name, definition)) = current {
-        parsed.insert(name, definition);
-    }
-
-    let origin = Arc::new(origin.clone());
-    for (name, definition) in parsed {
-        ctx.check_cancelled()?;
-        if !definitions.contains_key(&name) {
-            reserve_map(definitions, "OBJ material definitions")?;
-            definitions.insert(name, (Arc::clone(&origin), definition));
+        if !keyword.is_empty() {
+            visit(source, keyword, value, ctx)?;
         }
     }
     Ok(())

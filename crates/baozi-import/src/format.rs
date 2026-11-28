@@ -1,28 +1,81 @@
 use baozi_core::Scene;
 
-use crate::{ImportContext, ImportError};
+use crate::{AssetPath, ImportContext, ImportError};
 
+/// Identifies a format plugin and the filename extensions it recognizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FormatInfo {
+    /// The unique ID used for registry lookups and explicit format selection.
     pub id: &'static str,
+    /// The human-readable format name.
     pub name: &'static str,
+    /// The supported filename extensions, without leading dots.
     pub extensions: &'static [&'static str],
 }
 
+/// How strongly a format plugin recognizes the primary asset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MatchConfidence {
+    /// The probe does not match the format.
     None,
+    /// Only the filename extension matches.
     ExtensionOnly,
+    /// The probe contains weak evidence for the format.
     Low,
+    /// The probe contains several recognizable format cues.
     Medium,
+    /// The probe strongly identifies the format.
     High,
 }
 
+/// Controls how a plugin handles recoverable import problems.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ImportMode {
+    /// Recover where possible and report diagnostics.
     #[default]
     Lenient,
+    /// Treat recoverable problems as errors.
     Strict,
+}
+
+/// The prefix and source information available to a format probe.
+#[derive(Debug, Clone, Copy)]
+pub struct ProbeInput<'a> {
+    /// The first 4 KiB of the primary asset, or all bytes if it is smaller.
+    pub header: &'a [u8],
+    /// The lowercase filename extension, when available.
+    pub extension_hint: Option<&'a str>,
+    /// The exact byte length of the full primary asset, when known.
+    pub total_len: Option<u64>,
+}
+
+/// What an external asset is used for in its source format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DependencyKind {
+    /// A buffer containing binary asset data.
+    Buffer,
+    /// A library of material definitions.
+    MaterialLibrary,
+    /// An image, such as a texture source.
+    Image,
+    /// A file containing a referenced part of the model.
+    ModelPart,
+    /// An asset outside the more specific dependency kinds.
+    Other,
+}
+
+/// An external asset reference discovered in a source asset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetDependency {
+    /// The reference string as authored in the source.
+    pub reference: String,
+    /// The path to open through the asset backend, when the reference can be resolved.
+    pub resolved: Option<AssetPath>,
+    /// How the source format uses this dependency.
+    pub kind: DependencyKind,
+    /// Whether the source format requires the dependency.
+    pub required: bool,
 }
 
 /// Discovery metadata for a scene in a source asset.
@@ -36,7 +89,9 @@ pub struct SceneSummary {
     pub is_default: bool,
 }
 
+/// Probes and imports an asset format, with optional discovery hooks.
 pub trait FormatImporter: Send + Sync + 'static {
+    /// Returns this plugin's format identity and supported extensions.
     fn info(&self) -> FormatInfo;
 
     /// Probes at most the first 4 KiB with an optional lowercase extension hint.
@@ -54,6 +109,12 @@ pub trait FormatImporter: Send + Sync + 'static {
         }
     }
 
+    /// Ranks a probe. The default forwards the prefix and extension to [`Self::can_read`].
+    fn can_read_probe(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+        self.can_read(probe.header, probe.extension_hint)
+    }
+
+    /// Parses the admitted asset and returns a scene for host validation.
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError>;
 
     /// Lists source scenes without importing them.
@@ -66,5 +127,16 @@ pub trait FormatImporter: Send + Sync + 'static {
             name: None,
             is_default: true,
         }])
+    }
+
+    /// Lists external references without importing the asset.
+    ///
+    /// The default returns an empty list. Formats that support staged prefetch
+    /// can use the context to inspect sidecars already present in the backend.
+    fn list_dependencies(
+        &self,
+        _ctx: &mut ImportContext<'_>,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        Ok(Vec::new())
     }
 }

@@ -7,8 +7,11 @@ use crate::{ImageId, MetadataMap, SamplerId, TextureId, Vec2};
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct Image {
+    /// Optional display name of the image.
     pub name: Option<String>,
+    /// Image bytes or an external reference.
     pub data: ImageData,
+    /// Application or source metadata attached to the image.
     pub metadata: MetadataMap,
 }
 
@@ -53,21 +56,32 @@ impl Image {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ImageData {
+    /// Complete encoded image payload, such as a PNG or JPEG file.
     Encoded {
+        /// Shared, nonempty encoded bytes.
         bytes: Arc<[u8]>,
+        /// MIME media type when supplied by the source.
         media_type: Option<String>,
         /// The original URI, when available.
         uri: Option<String>,
     },
+    /// Decoded pixels with an explicit component layout.
     Pixels {
+        /// Nonzero width in pixels.
         width: u32,
+        /// Nonzero height in pixels.
         height: u32,
+        /// Component order, width, and representation of each pixel.
         format: PixelFormat,
         /// Contiguous rows of interleaved components. Multi-byte components are little-endian.
+        /// The byte count must equal `width * height * format.bytes_per_pixel()`.
         bytes: Arc<[u8]>,
     },
+    /// Image stored as a URI reference to an external resource.
     External {
+        /// Nonempty URI, which may be relative to the source asset.
         uri: String,
+        /// MIME media type when known.
         media_type: Option<String>,
     },
 }
@@ -77,17 +91,29 @@ pub enum ImageData {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum PixelFormat {
+    /// One unsigned 8-bit red component.
     R8,
+    /// Unsigned 8-bit red and green components, in that order.
     Rg8,
+    /// Unsigned 8-bit red, green, and blue components, in that order.
     Rgb8,
+    /// Unsigned 8-bit red, green, blue, and alpha components, in that order.
     Rgba8,
+    /// One unsigned 16-bit red component.
     R16,
+    /// Unsigned 16-bit red and green components, in that order.
     Rg16,
+    /// Unsigned 16-bit red, green, and blue components, in that order.
     Rgb16,
+    /// Unsigned 16-bit red, green, blue, and alpha components, in that order.
     Rgba16,
+    /// One 32-bit floating-point red component.
     R32Float,
+    /// 32-bit floating-point red and green components, in that order.
     Rg32Float,
+    /// 32-bit floating-point red, green, and blue components, in that order.
     Rgb32Float,
+    /// 32-bit floating-point red, green, blue, and alpha components, in that order.
     Rgba32Float,
     /// Four unsigned 8-bit components in blue, green, red, alpha order.
     Bgra8,
@@ -112,6 +138,7 @@ impl PixelFormat {
         )
     }
 
+    /// Returns the byte width of one tightly packed pixel.
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
             Self::R8 => 1,
@@ -164,7 +191,9 @@ fn expand_pixels<const N: usize>(
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum TexelFilter {
+    /// Sample the nearest texel.
     Nearest,
+    /// Interpolate linearly between neighboring texels.
     #[default]
     Linear,
 }
@@ -174,8 +203,11 @@ pub enum TexelFilter {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum MipmapFilter {
+    /// Sample the base level only.
     None,
+    /// Sample the nearest mip level.
     Nearest,
+    /// Interpolate samples from neighboring mip levels.
     #[default]
     Linear,
 }
@@ -185,10 +217,14 @@ pub enum MipmapFilter {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum TextureAddressMode {
+    /// Repeat the image on each unit interval.
     #[default]
     Repeat,
+    /// Repeat the image, reversing the coordinate on every other interval.
     MirroredRepeat,
+    /// Extend the edge texels past the unit interval.
     ClampToEdge,
+    /// Sample a border value outside the unit interval.
     ClampToBorder,
     /// Inactive outside `[0, 1]`. Within that interval, sample as `ClampToEdge`.
     Decal,
@@ -199,13 +235,21 @@ pub enum TextureAddressMode {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct Sampler {
+    /// Optional display name of the sampler.
     pub name: Option<String>,
+    /// Within-level filter for minified textures.
     pub minification: TexelFilter,
+    /// Within-level filter for magnified textures.
     pub magnification: TexelFilter,
+    /// Filter used to select or combine mip levels.
     pub mipmap: MipmapFilter,
+    /// Addressing behavior on the U axis.
     pub address_u: TextureAddressMode,
+    /// Addressing behavior on the V axis.
     pub address_v: TextureAddressMode,
+    /// Addressing behavior on the W axis for three-component coordinates.
     pub address_w: TextureAddressMode,
+    /// Application or source metadata attached to the sampler.
     pub metadata: MetadataMap,
 }
 
@@ -214,9 +258,13 @@ pub struct Sampler {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct Texture {
+    /// Image resource sampled by the texture.
     pub image: ImageId,
+    /// Authored sampling state, when specified.
     pub sampler: Option<SamplerId>,
+    /// Optional display name of the texture.
     pub name: Option<String>,
+    /// Application or source metadata attached to the texture.
     pub metadata: MetadataMap,
 }
 
@@ -250,13 +298,19 @@ impl Texture {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct TextureBinding {
+    /// Texture sampled by this binding.
     pub texture: TextureId,
+    /// Material property supplied by the sampled values.
     pub role: TextureRole,
+    /// Operation that combines this layer with the preceding value for its role.
     pub blend_op: TextureBlendOp,
+    /// Transform applied to the selected UV coordinates before sampling.
     pub transform: TextureTransform,
     /// Zero-based UV channel index.
     pub uv_set: u32,
+    /// Output lane layout selecting sampled channels and constants for the role.
     pub swizzle: TextureChannelSwizzle,
+    /// Transfer and color interpretation of the sampled values.
     pub color_interpretation: ColorInterpretation,
     /// Finite role-specific multiplier. Only `Normal`, `ClearcoatNormal`, `Height`, `Displacement`,
     /// and `ShadingShift` may have negative strengths. Occlusion strength is in `[0, 1]`.
@@ -320,37 +374,61 @@ impl TextureBinding {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum TextureRole {
+    /// Base surface color, with optional alpha.
     BaseColor,
+    /// Diffuse reflection color, with optional alpha.
     Diffuse,
+    /// Specular reflection color.
     Specular,
+    /// Scalar metalness.
     Metallic,
+    /// Scalar surface roughness.
     Roughness,
     /// Two output lanes in metallic, roughness order.
     MetallicRoughness,
+    /// Tangent-space surface normal map.
     Normal,
+    /// Scalar ambient occlusion.
     Occlusion,
+    /// Emissive color.
     Emissive,
+    /// Scalar surface opacity.
     Opacity,
+    /// Scalar surface displacement.
     Displacement,
+    /// Scalar clearcoat weight.
     Clearcoat,
+    /// Scalar roughness of the clearcoat layer.
     ClearcoatRoughness,
+    /// Tangent-space normal map for the clearcoat layer.
     ClearcoatNormal,
+    /// Scalar transmission factor.
     Transmission,
+    /// Scalar control of the transmitting medium's thickness.
     Thickness,
+    /// Color of the sheen layer.
     SheenColor,
+    /// Scalar roughness of the sheen layer.
     SheenRoughness,
     /// A scalar bump map.
     Height,
+    /// Legacy ambient reflection color.
     Ambient,
+    /// Scalar control of the legacy shininess exponent.
     Shininess,
+    /// Scalar strength of the dielectric specular reflection.
     SpecularFactor,
+    /// Color of the dielectric specular reflection.
     SpecularColor,
     /// Specular color in RGB and linear glossiness in alpha.
     SpecularGlossiness,
+    /// Scalar glossiness.
     Glossiness,
     /// Direction in the first two output lanes and strength in the third.
     Anisotropy,
+    /// Scalar strength of the thin-film interference effect.
     Iridescence,
+    /// Scalar control of thin-film thickness.
     IridescenceThickness,
     /// Color of the shaded band.
     #[cfg_attr(feature = "serde", serde(alias = "ToonShade"))]
@@ -414,11 +492,16 @@ impl TextureRole {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum TextureBlendOp {
+    /// Use the sample in place of the previous value.
     #[default]
     Replace,
+    /// Multiply the previous value by the sample.
     Multiply,
+    /// Add the sample to the previous value.
     Add,
+    /// Subtract the sample from the previous value.
     Subtract,
+    /// Use screen blending, `1 - (1 - previous) * (1 - sample)`.
     Screen,
 }
 
@@ -426,14 +509,18 @@ pub enum TextureBlendOp {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextureTransform {
+    /// Offset added after scaling and rotation, expressed in UV units.
     pub offset: Vec2,
     /// Counterclockwise rotation in radians in the UV coordinate plane.
     pub rotation: f32,
+    /// Dimensionless scale along U and V, applied before rotation.
     pub scale: Vec2,
+    /// Center of scaling and rotation, expressed in UV coordinates.
     pub pivot: Vec2,
 }
 
 impl TextureTransform {
+    /// A transform that leaves UV coordinates unchanged.
     pub const IDENTITY: Self = Self {
         offset: Vec2::ZERO,
         rotation: 0.0,
@@ -489,7 +576,9 @@ impl Default for TextureTransform {
 pub enum ColorInterpretation {
     /// Decode RGB using the sRGB transfer function. Alpha remains linear.
     SrgbColor,
+    /// Read the sampled channels as linear color.
     LinearColor,
+    /// Read the sampled channels as data without a color transfer function.
     Data,
 }
 
@@ -531,11 +620,17 @@ impl ColorInterpretation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TextureChannel {
+    /// The source sample's red component.
     Red,
+    /// The source sample's green component.
     Green,
+    /// The source sample's blue component.
     Blue,
+    /// The source sample's alpha component.
     Alpha,
+    /// Literal zero.
     Zero,
+    /// Literal one.
     One,
 }
 
@@ -543,23 +638,34 @@ pub enum TextureChannel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TextureChannelSwizzle {
+    /// One output lane.
     One([TextureChannel; 1]),
+    /// Two output lanes, in array order.
     Two([TextureChannel; 2]),
+    /// Three output lanes, in array order.
     Three([TextureChannel; 3]),
+    /// Four output lanes, in array order.
     Four([TextureChannel; 4]),
 }
 
 impl TextureChannelSwizzle {
+    /// One lane selecting red.
     pub const RED: Self = Self::One([TextureChannel::Red]);
+    /// One lane selecting green.
     pub const GREEN: Self = Self::One([TextureChannel::Green]);
+    /// One lane selecting blue.
     pub const BLUE: Self = Self::One([TextureChannel::Blue]);
+    /// One lane selecting alpha.
     pub const ALPHA: Self = Self::One([TextureChannel::Alpha]);
+    /// Blue then green, the default order for packed metallic-roughness bindings.
     pub const BLUE_GREEN: Self = Self::Two([TextureChannel::Blue, TextureChannel::Green]);
+    /// Red, green, and blue in order.
     pub const RGB: Self = Self::Three([
         TextureChannel::Red,
         TextureChannel::Green,
         TextureChannel::Blue,
     ]);
+    /// Red, green, blue, and alpha in order.
     pub const RGBA: Self = Self::Four([
         TextureChannel::Red,
         TextureChannel::Green,
@@ -567,6 +673,7 @@ impl TextureChannelSwizzle {
         TextureChannel::Alpha,
     ]);
 
+    /// Borrows the channel selectors in output lane order.
     pub fn as_slice(&self) -> &[TextureChannel] {
         match self {
             Self::One(channels) => channels,
@@ -576,6 +683,7 @@ impl TextureChannelSwizzle {
         }
     }
 
+    /// Returns the number of output lanes, including constant lanes.
     pub const fn lane_count(self) -> u8 {
         match self {
             Self::One(_) => 1,

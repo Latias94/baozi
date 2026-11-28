@@ -7,27 +7,87 @@ use crate::{
     SceneSpace, Skin, SkinId, Texture, TextureId, ValidationError, validate::check_id,
 };
 
-/// Editable scene arenas. IDs are indices into their corresponding arenas.
+/// An editable 3D scene with typed IDs into its entity arenas.
+///
+/// IDs are zero-based indices within this scene. Appending entities or editing them in
+/// place preserves existing IDs. If you remove or reorder entries, update every reference
+/// to the affected IDs, including hierarchy links, attachments, and animation targets.
+/// The `add_*` methods return IDs, and the typed lookup methods return `None` for
+/// out-of-range IDs. Indexing with an out-of-range ID panics.
+///
+/// Use [`Self::validate`] to check references and payloads after editing.
+///
+/// # Examples
+///
+/// Build a two-node scene with a material and an unindexed triangle whose positions
+/// are in meters under [`SceneSpace::GLTF`].
+///
+/// ```
+/// use baozi_core::{
+///     LogicalMesh, Material, Node, PbrMetallicRoughness, Primitive, Scene, SceneSpace,
+///     TopologyKind,
+/// };
+///
+/// let mut scene = Scene::new();
+/// scene.space = SceneSpace::GLTF;
+/// let material = scene.add_material(Material::pbr_metallic_roughness(PbrMetallicRoughness {
+///     base_color: [0.8, 0.2, 0.1, 1.0],
+///     metallic: 0.0,
+///     roughness: 0.8,
+/// }));
+///
+/// let mut triangle = Primitive::new(
+///     TopologyKind::Triangles,
+///     vec![[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+/// );
+/// triangle.material = Some(material);
+/// let mesh = scene.add_mesh(LogicalMesh::new(vec![triangle]));
+///
+/// let root = scene.add_root_node(Node::new());
+/// let mut node = Node::new();
+/// node.name = Some("Triangle".into());
+/// let child = scene.add_child_node(root, node)?;
+/// let instance = scene.add_mesh_instance(child, mesh)?;
+///
+/// scene.validate()?;
+/// assert_eq!(scene[instance].mesh, mesh);
+/// # Ok::<(), baozi_core::ValidationError>(())
+/// ```
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Scene {
+    /// Optional display name of the scene.
     pub name: Option<String>,
+    /// Coordinate, length, and rendering conventions of the authored data.
     pub space: SceneSpace,
+    /// Parentless nodes in traversal order. Each parentless node appears here once.
     pub roots: Vec<NodeId>,
+    /// Hierarchy nodes indexed by [`NodeId`].
     pub nodes: Vec<Node>,
+    /// Shareable mesh definitions indexed by [`MeshId`].
     pub meshes: Vec<LogicalMesh>,
+    /// Attachments of meshes to nodes, indexed by [`MeshInstanceId`].
     pub mesh_instances: Vec<MeshInstance>,
+    /// Surface definitions indexed by [`MaterialId`].
     pub materials: Vec<Material>,
     /// Scene-wide choices referenced by primitive material overrides.
     #[cfg_attr(feature = "serde", serde(default))]
     pub material_variants: Vec<MaterialVariant>,
+    /// Image payloads and references indexed by [`ImageId`].
     pub images: Vec<Image>,
+    /// Texture sampling states indexed by [`SamplerId`].
     pub samplers: Vec<Sampler>,
+    /// Image and sampler pairings indexed by [`TextureId`].
     pub textures: Vec<Texture>,
+    /// Joint palettes indexed by [`SkinId`].
     pub skins: Vec<Skin>,
+    /// Camera definitions indexed by [`CameraId`]. Nodes supply their placements.
     pub cameras: Vec<Camera>,
+    /// Light definitions indexed by [`LightId`]. Nodes supply their placements.
     pub lights: Vec<Light>,
+    /// Authored clips indexed by [`AnimationClipId`].
     pub animations: Vec<AnimationClip>,
+    /// Scene-level application or source metadata.
     pub metadata: MetadataMap,
 }
 
@@ -250,7 +310,12 @@ impl Scene {
         Self::default()
     }
 
-    /// Adds a node as a root, initializing its hierarchy and mesh attachment links.
+    /// Appends `node` and lists it as a root.
+    ///
+    /// Sets its parent to `None` and clears its child and mesh instance lists.
+    ///
+    /// # Panics
+    ///
     /// Panics if the index cannot be represented by [`NodeId`].
     pub fn add_root_node(&mut self, mut node: Node) -> NodeId {
         node.parent = None;
@@ -261,8 +326,17 @@ impl Scene {
         id
     }
 
-    /// Adds a node under `parent`, initializing its hierarchy and mesh attachment links.
-    /// An invalid parent ID is rejected before any edits.
+    /// Appends `node` under `parent` and records both sides of the hierarchy link.
+    ///
+    /// Clears the new node's child and mesh instance lists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ValidationError::InvalidId`] for an out-of-range parent before editing the scene.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the new index cannot be represented by [`NodeId`].
     pub fn add_child_node(
         &mut self,
         parent: NodeId,
@@ -278,7 +352,14 @@ impl Scene {
     }
 
     /// Places a mesh once on a node and registers the instance with the node.
-    /// Invalid node or mesh IDs are rejected before any edits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ValidationError::InvalidId`] before editing the scene if either ID is out of range.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the new index cannot be represented by [`MeshInstanceId`].
     pub fn add_mesh_instance(
         &mut self,
         node: NodeId,
@@ -408,6 +489,9 @@ impl Scene {
         extrema.and_then(|(min, max)| Aabb::try_from_f64_extrema(min, max))
     }
 
+    /// Runs [`Self::validate`] and consumes the scene to produce a read-only wrapper on success.
+    ///
+    /// To continue editing a validated scene, recover it with [`Validated::into_inner`].
     pub fn into_validated(self) -> Result<Validated<Self>, ValidationError> {
         self.validate()?;
         Ok(Validated(self))
@@ -443,6 +527,7 @@ fn extend_bounds(
 pub struct Validated<T>(T);
 
 impl<T> Validated<T> {
+    /// Consumes the read-only wrapper and returns the owned value for editing.
     pub fn into_inner(self) -> T {
         self.0
     }

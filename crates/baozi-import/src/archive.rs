@@ -9,11 +9,12 @@ use rawzip::{
     ZipFileHeaderRecord, ZipLocator,
 };
 
+use crate::budget::SharedByteBudget;
+use crate::limits::{try_reserve_exact, try_reserve_map};
 use crate::{
     AssetHandle, AssetIo, AssetPath, AssetStream, CancellationToken, ImportError, ImportErrorKind,
     ImportLimits, IoError, PathError,
 };
-use crate::{context::ByteBudget, limits::check_limit};
 
 /// A read-only namespace over a ZIP archive, without access to the host filesystem.
 ///
@@ -29,7 +30,7 @@ pub struct ZipAssetIo {
     archive: ZipArchive<ArchiveSource>,
     index: HashMap<AssetPath, ArchiveEntry>,
     cache: Mutex<HashMap<AssetPath, Arc<[u8]>>>,
-    budget: Arc<ByteBudget>,
+    budget: SharedByteBudget,
     max_entry_bytes: u64,
 }
 
@@ -68,7 +69,7 @@ impl ZipAssetIo {
         limits: &ImportLimits,
         cancellation: CancellationToken,
     ) -> Result<Self, ImportError> {
-        Self::with_budget(handle, limits, cancellation, None)
+        Self::index(handle, limits, cancellation, None)
     }
 
     /// Indexes shared backing bytes and uses `cancellation` for subsequent entry reads.
@@ -98,11 +99,23 @@ impl ZipAssetIo {
         }
     }
 
-    pub(crate) fn with_budget(
+    /// Indexes an archive whose backing bytes have already been charged to `budget`.
+    /// Decoded entries share that budget and are charged once when verified and cached.
+    /// An opened primary or relative handle from an import context is already charged.
+    pub fn with_budget(
         handle: AssetHandle,
         limits: &ImportLimits,
         cancellation: CancellationToken,
-        import_budget: Option<Arc<ByteBudget>>,
+        budget: SharedByteBudget,
+    ) -> Result<Self, ImportError> {
+        Self::index(handle, limits, cancellation, Some(budget))
+    }
+
+    fn index(
+        handle: AssetHandle,
+        limits: &ImportLimits,
+        cancellation: CancellationToken,
+        import_budget: Option<SharedByteBudget>,
     ) -> Result<Self, ImportError> {
         crate::control::check_cancelled(&cancellation)?;
         let mut stream: Box<dyn AssetStream> = match handle {
@@ -112,24 +125,20 @@ impl ZipAssetIo {
         let length = stream.seek(SeekFrom::End(0));
         crate::control::check_cancelled(&cancellation)?;
         let length = length.map_err(|error| ImportErrorKind::Processing(Box::new(error)))?;
-        check_limit("ZIP archive bytes", length, limits.max_file_bytes)?;
+        ImportLimits::check_bytes("ZIP archive bytes", length, limits.max_file_bytes)?;
         let budget = match import_budget {
             Some(budget) => budget,
             None => {
-                check_limit("ZIP total bytes", length, limits.max_total_bytes)?;
-                Arc::new(ByteBudget::new(limits.max_total_bytes, length))
+                let budget = SharedByteBudget::new(limits.max_total_bytes);
+                budget.reserve("ZIP total bytes", length)?.commit();
+                budget
             }
         };
 
         let scratch_size =
             length.clamp(128, rawzip::MAX_CENTRAL_DIRECTORY_RECORD_SIZE as u64) as usize;
         let mut scratch = Vec::new();
-        scratch
-            .try_reserve_exact(scratch_size)
-            .map_err(|_| ImportErrorKind::Allocation {
-                resource: "ZIP directory scratch bytes",
-                additional: scratch_size,
-            })?;
+        try_reserve_exact(&mut scratch, scratch_size, "ZIP directory scratch bytes")?;
         scratch.resize(scratch_size, 0);
         let source = ArchiveSource {
             stream: Mutex::new(stream),
@@ -180,12 +189,7 @@ impl ZipAssetIo {
                     method,
                 }
             };
-            index
-                .try_reserve(1)
-                .map_err(|_| ImportErrorKind::Allocation {
-                    resource: "ZIP index entries",
-                    additional: 1,
-                })?;
+            try_reserve_map(&mut index, 1, "ZIP index entries")?;
             match index.entry(path) {
                 Entry::Vacant(slot) => {
                     slot.insert(entry);
@@ -230,7 +234,7 @@ impl AssetIo for ZipAssetIo {
 
         let declared = wayfinder.uncompressed_size_hint();
         IoError::check_limit("ZIP entry bytes", declared, self.max_entry_bytes)?;
-        let charge = self.budget.reserve("ZIP total bytes", declared)?;
+        let charge = self.budget.reserve_io("ZIP total bytes", declared)?;
         let ceiling = declared as usize;
         let entry = self.archive.get_entry(wayfinder);
         check_cancelled(cancellation)?;
@@ -445,6 +449,39 @@ mod tests {
             panic!("ZIP entries should return shared bytes");
         };
         bytes
+    }
+
+    #[test]
+    fn shared_budget_charges_a_verified_entry_once_after_backing_admission() {
+        let backing = zip(&[], &[("side.bin", b"data", CompressionMethod::STORE)]);
+        let backing_len = backing.len() as u64;
+        let limits = ImportLimits {
+            max_total_bytes: backing_len + 4,
+            ..Default::default()
+        };
+        let budget = SharedByteBudget::new(limits.max_total_bytes);
+        budget
+            .reserve("archive backing", backing_len)
+            .unwrap()
+            .commit();
+        let archive = ZipAssetIo::with_budget(
+            AssetHandle::Bytes(backing),
+            &limits,
+            CancellationToken::new(),
+            budget.clone(),
+        )
+        .unwrap();
+        let path = AssetPath::new("side.bin").unwrap();
+        let scratch = budget.reserve("decoder scratch", 1).unwrap();
+        assert!(matches!(archive.open(&path), Err(IoError::LimitExceeded {
+            resource: "ZIP total bytes", maximum, actual,
+        }) if maximum == backing_len + 4 && actual == backing_len + 5));
+        drop(scratch);
+
+        let bytes = open_bytes(&archive, &path);
+        assert_eq!(bytes.as_ref(), b"data");
+        assert!(Arc::ptr_eq(&bytes, &open_bytes(&archive, &path)));
+        assert_eq!(budget.used(), limits.max_total_bytes);
     }
 
     #[test]

@@ -28,23 +28,36 @@ pub trait DracoDecoder: Send + Sync {
 /// A glTF accessor's scalar encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DracoComponentType {
+    /// Signed 8-bit integer (`BYTE`, component type `5120`).
     I8,
+    /// Unsigned 8-bit integer (`UNSIGNED_BYTE`, component type `5121`).
     U8,
+    /// Signed 16-bit integer (`SHORT`, component type `5122`).
     I16,
+    /// Unsigned 16-bit integer (`UNSIGNED_SHORT`, component type `5123`).
     U16,
+    /// Unsigned 32-bit integer (`UNSIGNED_INT`, component type `5125`).
     U32,
+    /// IEEE 754 single-precision float (`FLOAT`, component type `5126`).
     F32,
 }
 
 /// A glTF accessor's element shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DracoAccessorShape {
+    /// One component (`SCALAR`).
     Scalar,
+    /// Two-component vector (`VEC2`).
     Vec2,
+    /// Three-component vector (`VEC3`).
     Vec3,
+    /// Four-component vector (`VEC4`).
     Vec4,
+    /// Column-major 2×2 matrix (`MAT2`).
     Mat2,
+    /// Column-major 3×3 matrix (`MAT3`).
     Mat3,
+    /// Column-major 4×4 matrix (`MAT4`).
     Mat4,
 }
 

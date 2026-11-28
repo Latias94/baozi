@@ -88,12 +88,11 @@ fn optimize(primitive: &mut Primitive, context: &PassContext<'_>) -> Result<(), 
     if candidate.is_none() && order.vertices().iter().copied().eq(0..vertex_count) {
         return Ok(());
     }
-    context.check_cancelled()?;
     *primitive = VertexMap::Separate {
         vertices: order.vertices(),
         corners,
     }
-    .remap(primitive, faces, Some(remapped))?;
+    .remap_with_context(primitive, faces, Some(remapped), Some(context))?;
     Ok(())
 }
 

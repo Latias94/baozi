@@ -150,11 +150,12 @@ fn animation_decode_limits_precede_opening_external_buffers() {
         }));
     inline_input["accessors"][0]["bufferView"] = json!(1);
 
-    for (input, decoded) in [
+    for (input, allocated) in [
         (&doc, timestamp_bytes),
-        (&inline_input, timestamp_bytes + value_bytes),
+        (&inline_input, times.len() + timestamp_bytes + value_bytes),
     ] {
-        let maximum = decoded as u64 - 1;
+        let total = (serde_json::to_vec(input).unwrap().len() + allocated) as u64;
+        let maximum = total - 1;
         let limited = importer()
             .with_mode(ImportMode::Strict)
             .with_limits(ImportLimits {
@@ -165,7 +166,7 @@ fn animation_decode_limits_precede_opening_external_buffers() {
         assert!(
             matches!(error.kind(), ImportErrorKind::LimitExceeded {
                 resource: "glTF decoded bytes", maximum: limit, actual
-            } if *limit == maximum && *actual == decoded as u64),
+            } if *limit == maximum && *actual == total),
             "{error}"
         );
     }

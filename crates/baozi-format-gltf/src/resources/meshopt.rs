@@ -151,7 +151,7 @@ impl CompressedView {
             return Ok(decoded);
         }
         let compression = &self.compression;
-        resources.budget().charge_arrays(&[(self.length, 1)])?;
+        let charge = ctx.reserve_bytes("glTF decoded bytes", self.length as u64)?;
         ctx.check_cancelled()?;
         let source = resources.buffer_slice(
             compression.buffer,
@@ -179,7 +179,9 @@ impl CompressedView {
             || ctx.check_cancelled(),
         )?;
         ctx.check_cancelled()?;
-        Ok(self.decoded.get_or_init(|| decoded))
+        let decoded = self.decoded.get_or_init(|| decoded);
+        charge.commit();
+        Ok(decoded)
     }
 }
 

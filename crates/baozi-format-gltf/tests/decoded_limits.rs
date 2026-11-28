@@ -1,5 +1,7 @@
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::mem::size_of;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use baozi_core::{
     ColorChannel, CustomAttribute, ImageData, Mat4, MorphDelta, MorphTargetDeltas, MorphTargetInfo,
@@ -7,14 +9,18 @@ use baozi_core::{
 };
 use baozi_format_gltf::GltfImporter;
 use baozi_import::{
-    AssetPath, FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode,
-    ImportReport, Importer, MemoryAssetIo,
+    AssetHandle, AssetIo, AssetPath, AssetStream, FormatRegistry, ImportError, ImportErrorKind,
+    ImportLimits, ImportMode, ImportReport, Importer, IoError, MemoryAssetIo,
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
 const VERTICES: usize = 48;
+const TEXTURED_POINT_BYTES: u64 = (size_of::<Primitive>()
+    + size_of::<TexcoordChannel>()
+    + size_of::<[f32; 3]>()
+    + size_of::<[f32; 2]>()) as u64;
 
 #[derive(Default)]
 struct Bin {
@@ -144,15 +150,15 @@ fn geometry_budget_counts_distinct_mesh_allocations_but_not_instances() {
         + size_of::<ColorChannel>()
         + size_of::<CustomAttribute>()
         + VERTICES * vertex_and_index;
-    let decoded = (2 * mesh) as u64;
-    let scene = read(&glb, decoded, u64::MAX).unwrap().scene;
+    let total = glb.len() as u64 + (2 * mesh) as u64;
+    let scene = read(&glb, total, u64::MAX).unwrap().scene;
     assert_eq!(scene.meshes.len(), 2);
     assert_eq!(scene.mesh_instances.len(), 3);
     assert_limit(
-        read(&glb, decoded - 1, u64::MAX).unwrap_err(),
+        read(&glb, total - 1, u64::MAX).unwrap_err(),
         "glTF decoded bytes",
-        decoded - 1,
-        decoded,
+        total - 1,
+        total,
     );
 }
 
@@ -207,8 +213,9 @@ fn geometry_budget_counts_csr_and_the_retained_morph_representation() {
         } else {
             size_of::<u32>() + size_of::<[f32; 3]>()
         };
-        let decoded = through_csr + (size_of::<MorphTargetDeltas>() + morph_bytes) as u64;
-        let scene = read(&glb, decoded, u64::MAX).unwrap().scene;
+        let through_csr = glb.len() as u64 + through_csr;
+        let total = through_csr + (size_of::<MorphTargetDeltas>() + morph_bytes) as u64;
+        let scene = read(&glb, total, u64::MAX).unwrap().scene;
         let primitive = &scene.meshes[0].primitives[0];
         let rows = primitive.influences.as_ref().unwrap();
         assert_eq!(rows.offsets.len(), VERTICES + 1);
@@ -234,10 +241,10 @@ fn geometry_budget_counts_csr_and_the_retained_morph_representation() {
             through_csr,
         );
         assert_limit(
-            read(&glb, decoded - 1, u64::MAX).unwrap_err(),
+            read(&glb, total - 1, u64::MAX).unwrap_err(),
             "glTF decoded bytes",
-            decoded - 1,
-            decoded,
+            total - 1,
+            total,
         );
     }
 }
@@ -276,15 +283,15 @@ fn decoded_budget_combines_geometry_skin_and_animation() {
             "animations":[{"samplers":[{"input":1,"output":2}],
                 "channels":[{"sampler":0,"target":{"node":2,"path":"translation"}}]}]
         }));
-        assert!((glb.len() as u64) < decoded);
-        let scene = read(&glb, decoded, u64::MAX).unwrap().scene;
+        let total = glb.len() as u64 + decoded;
+        let scene = read(&glb, total, u64::MAX).unwrap().scene;
         assert_eq!(scene.mesh_instances.len(), 2);
         assert_eq!(scene.skins[0].inverse_bind_matrices, [Mat4::IDENTITY]);
         assert_eq!(scene.animations[0].channels[0].timestamps, [0.0]);
-        let Err(error) = read(&glb, decoded - 1, u64::MAX) else {
+        let Err(error) = read(&glb, total - 1, u64::MAX) else {
             panic!("geometry, skin and animation exceeded the combined budget");
         };
-        assert_limit(error, "glTF decoded bytes", decoded - 1, decoded);
+        assert_limit(error, "glTF decoded bytes", total - 1, total);
     }
 }
 
@@ -325,7 +332,7 @@ fn image_view_cache_counts_distinct_ranges_and_shares_aliases() {
     }));
     let image_bytes = tile.len() as u64;
     let distinct_bytes = 2 * image_bytes - 1;
-    let maximum = glb.len() as u64 + distinct_bytes;
+    let maximum = glb.len() as u64 + TEXTURED_POINT_BYTES + distinct_bytes;
     let scene = read(&glb, maximum, distinct_bytes).unwrap().scene;
     let encoded: Vec<_> = scene
         .images
@@ -385,7 +392,9 @@ fn glb_with_image_uris(first_uri: &str, second_uri: &str) -> Vec<u8> {
 fn image_views_and_data_uris_share_a_budget_before_decoding() {
     let uri = "data:image/png;base64,%51%51%3D%3D";
     let glb = glb_with_image_uris(uri, uri);
-    let scene = read(&glb, glb.len() as u64 + 5, 5).unwrap().scene;
+    let scene = read(&glb, glb.len() as u64 + TEXTURED_POINT_BYTES + 5, 5)
+        .unwrap()
+        .scene;
     let [_, inline, alias] = scene.images.as_slice() else {
         panic!("expected one view and two inline images");
     };
@@ -399,7 +408,7 @@ fn image_views_and_data_uris_share_a_budget_before_decoding() {
 
     let malformed = "data:image/png;base64,@Q==";
     let glb = glb_with_image_uris(malformed, malformed);
-    let maximum = glb.len() as u64 + 5;
+    let maximum = glb.len() as u64 + TEXTURED_POINT_BYTES + 5;
     assert_limit(read(&glb, maximum, 4).unwrap_err(), "image bytes", 4, 5);
     assert_limit(
         read(&glb, maximum - 1, 5).unwrap_err(),
@@ -412,7 +421,7 @@ fn image_views_and_data_uris_share_a_budget_before_decoding() {
 #[test]
 fn external_image_aliases_share_the_original_io_charge() {
     let glb = glb_with_image_uris("tile.png", "./tile.png");
-    let maximum = glb.len() as u64 + 5;
+    let maximum = glb.len() as u64 + TEXTURED_POINT_BYTES + 5;
     let path = AssetPath::new("model.glb").unwrap();
     let mut io = MemoryAssetIo::new();
     io.insert(path.clone(), glb);
@@ -436,6 +445,67 @@ fn external_image_aliases_share_the_original_io_charge() {
         maximum - 1,
         maximum,
     );
+}
+
+#[test]
+fn streamed_images_are_checked_against_the_aggregate_quota_before_reading() {
+    struct ImageStream {
+        cursor: Cursor<[u8; 1]>,
+        read: Arc<AtomicUsize>,
+    }
+
+    impl Read for ImageStream {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let read = self.cursor.read(buffer)?;
+            self.read.fetch_add(read, Ordering::Relaxed);
+            Ok(read)
+        }
+    }
+
+    impl Seek for ImageStream {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.cursor.seek(position)
+        }
+    }
+
+    impl AssetStream for ImageStream {}
+
+    struct StreamIo {
+        primary: Arc<[u8]>,
+        image_read: Arc<AtomicUsize>,
+    }
+
+    impl AssetIo for StreamIo {
+        fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+            match path.as_str() {
+                "model.glb" => Ok(AssetHandle::Bytes(self.primary.clone())),
+                "tile.png" => Ok(AssetHandle::Stream(Box::new(ImageStream {
+                    cursor: Cursor::new(*b"A"),
+                    read: self.image_read.clone(),
+                }))),
+                _ => Err(io::Error::from(io::ErrorKind::NotFound).into()),
+            }
+        }
+    }
+
+    let io = StreamIo {
+        primary: glb_with_image_uris("tile.png", "./tile.png").into(),
+        image_read: Arc::default(),
+    };
+    let path = AssetPath::new("model.glb").unwrap();
+    let maximum = io.primary.len() as u64 + TEXTURED_POINT_BYTES + 5;
+    assert_limit(
+        limited_importer(maximum, 4)
+            .read_asset(&io, &path)
+            .unwrap_err(),
+        "image bytes",
+        4,
+        5,
+    );
+    assert_eq!(io.image_read.load(Ordering::Relaxed), 0);
+    let report = limited_importer(maximum, 5).read_asset(&io, &path).unwrap();
+    assert_eq!(report.scene.images.len(), 3);
+    assert_eq!(io.image_read.load(Ordering::Relaxed), 1);
 }
 
 const TILE_PNG: &str = concat!(

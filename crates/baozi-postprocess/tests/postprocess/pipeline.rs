@@ -1,0 +1,225 @@
+use std::sync::Mutex;
+
+use baozi_core::{FrontFaceWinding, Scene, TopologyKind};
+use baozi_postprocess::{
+    CancellationToken, OptimizeMeshes, PassContext, PassStage, Pipeline, PostProcessError,
+    PostProcessErrorKind, PostProcessFlags as Flags, PostProcessPass, PostProcessProgress,
+};
+
+use super::{polygon, scene_with};
+
+struct Mark(&'static str);
+
+impl PostProcessPass for Mark {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+
+    fn run(&self, scene: &mut Scene, _: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+        scene.name = Some(self.0.into());
+        Ok(())
+    }
+}
+
+struct RejectPolygon;
+
+impl PostProcessPass for RejectPolygon {
+    fn name(&self) -> &'static str {
+        "reject_polygon"
+    }
+
+    fn validate(&self, scene: &Scene) -> Result<(), PostProcessError> {
+        if scene.meshes[0].primitives[0].topology == TopologyKind::Polygons {
+            return Err(PostProcessError::invalid(
+                "custom pass rejected the input polygon",
+            ));
+        }
+        Ok(())
+    }
+
+    fn run(&self, _: &mut Scene, _: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+        panic!("preflight should reject this input")
+    }
+}
+
+fn quad_scene() -> Scene {
+    scene_with(polygon(vec![
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [1., 1., 0.],
+        [0., 1., 0.],
+    ]))
+}
+
+#[test]
+fn preflight_rejects_custom_and_explicit_builtin_passes_before_any_edits_or_progress() {
+    let original = quad_scene();
+    let pipeline = || {
+        Pipeline::from_flags(Flags::TRIANGULATE)
+            .insert_before(Flags::TRIANGULATE, Mark("would_edit"))
+    };
+    for (pipeline, message) in [
+        (
+            pipeline().with(RejectPolygon),
+            "custom pass rejected the input polygon",
+        ),
+        (
+            pipeline().with(OptimizeMeshes {
+                max_vertices: Some(0),
+            }),
+            "mesh optimization vertex limit",
+        ),
+        (
+            pipeline().insert_after(
+                Flags::TRIANGULATE | Flags::GENERATE_BOUNDS,
+                Mark("bad_anchor"),
+            ),
+            "pass anchor",
+        ),
+    ] {
+        let mut scene = original.clone();
+        let progress = |_: PostProcessProgress<'_>| panic!("preflight should fail before progress");
+        let mut context = PassContext::default().with_progress(&progress);
+        let error = pipeline.run_with(&mut scene, &mut context).unwrap_err();
+        assert!(
+            matches!(error.kind(), PostProcessErrorKind::Invalid(reason) if reason.contains(message))
+        );
+        assert_eq!(scene, original);
+    }
+}
+
+#[test]
+fn stage_and_anchor_order_follows_adaptive_triangulation_and_derived_tangents() {
+    let original = quad_scene();
+    for (winding, mut expected) in [
+        (
+            FrontFaceWinding::Clockwise,
+            vec![
+                "before_tri",
+                "triangulate",
+                "after_tri",
+                "convert_space",
+                "space",
+            ],
+        ),
+        (
+            FrontFaceWinding::CounterClockwise,
+            vec![
+                "convert_space",
+                "space",
+                "before_tri",
+                "triangulate",
+                "after_tri",
+            ],
+        ),
+    ] {
+        let mut scene = original.clone();
+        let mut target = scene.space;
+        target.front_face_winding = Some(winding);
+        let pipeline = Pipeline::from_flags(
+            Flags::TRIANGULATE
+                | Flags::GENERATE_NORMALS
+                | Flags::BAKE_TEXTURE_TRANSFORMS
+                | Flags::GENERATE_TANGENTS
+                | Flags::GENERATE_BOUNDS,
+        )
+        .with_target_space(target)
+        .with(Mark("end"))
+        .with_stage(PassStage::Finalize, Mark("second_end"))
+        .with_stage(PassStage::Topology, Mark("topology"))
+        .insert_before(Flags::GENERATE_TANGENTS, Mark("before_tangents"))
+        .insert_after(Flags::GENERATE_TANGENTS, Mark("after_tangents"))
+        .insert_before(Flags::TRIANGULATE, Mark("before_tri"))
+        .insert_after(Flags::TRIANGULATE, Mark("after_tri"))
+        .insert_after(Flags::REMOVE_DEGENERATES, Mark("disabled_anchor"))
+        .with_stage(PassStage::Cleanup, Mark("cleanup"))
+        .with_stage(PassStage::SpaceAndTransform, Mark("space"));
+        assert!(format!("{pipeline:?}").contains("before_tangents"));
+
+        let events = Mutex::new(Vec::new());
+        let progress = |event: PostProcessProgress<'_>| {
+            events
+                .lock()
+                .unwrap()
+                .push((event.pass.to_owned(), event.fraction));
+        };
+        let mut context = PassContext::default().with_progress(&progress);
+        pipeline.run_with(&mut scene, &mut context).unwrap();
+
+        expected.extend([
+            "topology",
+            "disabled_anchor",
+            "cleanup",
+            "generate_normals",
+            "bake_texture_transforms",
+            "before_tangents",
+            "generate_tangents",
+            "after_tangents",
+            "generate_bounds",
+            "end",
+            "second_end",
+            "complete",
+        ]);
+        let events = events.into_inner().unwrap();
+        assert!(events.iter().map(|(name, _)| name.as_str()).eq(expected));
+        assert_eq!(events.first().unwrap().1, 0.0);
+        assert_eq!(events.last().unwrap().1, 1.0);
+        assert!(events.windows(2).all(|pair| pair[0].1 < pair[1].1));
+        assert_eq!(scene.name.as_deref(), Some("second_end"));
+        assert_eq!(scene.space, target);
+        assert!(scene.meshes[0].primitives[0].bounds.is_some());
+    }
+}
+
+#[test]
+fn progress_callback_can_cancel_before_a_pass_or_at_completion() {
+    let pipeline = Pipeline::new().with(Mark("first")).with(Mark("second"));
+    for (cancel_at, expected_name, expected_events) in [
+        ("second", "first", ["first", "second"].as_slice()),
+        (
+            "complete",
+            "second",
+            ["first", "second", "complete"].as_slice(),
+        ),
+    ] {
+        let token = CancellationToken::new();
+        let events = Mutex::new(Vec::new());
+        let progress = |event: PostProcessProgress<'_>| {
+            events.lock().unwrap().push(event.pass.to_owned());
+            if event.pass == cancel_at {
+                token.cancel();
+            }
+        };
+        let mut context = PassContext::default()
+            .with_cancellation(token.clone())
+            .with_progress(&progress);
+        let mut scene = Scene::default();
+        let error = pipeline.run_with(&mut scene, &mut context).unwrap_err();
+        assert!(matches!(error.kind(), PostProcessErrorKind::Cancelled));
+        assert_eq!(scene.name.as_deref(), Some(expected_name));
+        assert!(
+            events
+                .into_inner()
+                .unwrap()
+                .iter()
+                .map(String::as_str)
+                .eq(expected_events.iter().copied())
+        );
+    }
+}
+
+#[test]
+fn diagnostics_display_explicit_codes_and_keep_existing_defaults() {
+    let mut context = PassContext::default().with_max_diagnostics(2);
+    context.warn("simplify", "default code");
+    context.warn_with_code("unwrap", "uv.empty_chart", "empty chart");
+    context.warn("discarded", "diagnostic cap reached");
+    let warnings = context.into_diagnostics();
+    assert_eq!(warnings.len(), 2);
+    assert_eq!(warnings[0].code, "simplify");
+    assert_eq!(warnings[1].pass, "unwrap");
+    assert_eq!(
+        warnings[1].to_string(),
+        "warning[uv.empty_chart]: empty chart"
+    );
+}

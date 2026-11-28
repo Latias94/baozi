@@ -1,12 +1,13 @@
 use baozi_core::{
-    AlphaMode, AnimationTarget, Material, MetadataMap, MetadataValue, NodeId, Scene, TextureRole,
-    ValidationError,
+    AlphaMode, AnimationTarget, ImageId, Material, MaterialId, MetadataMap, MetadataValue, NodeId,
+    Scene, TextureRole, ValidationError,
 };
 
-use super::vertex_map::filled;
+use super::{topology::checkpoint, vertex_map::filled};
 use crate::{PassContext, PostProcessError};
 
-pub(super) fn has_pointer_animation(scene: &Scene) -> bool {
+/// Detects opaque animation pointers that can prevent safe arena compaction or reordering.
+pub fn has_pointer_animation(scene: &Scene) -> bool {
     scene
         .animations
         .iter()
@@ -14,7 +15,8 @@ pub(super) fn has_pointer_animation(scene: &Scene) -> bool {
         .any(|channel| matches!(channel.target, AnimationTarget::Pointer(_)))
 }
 
-pub(super) fn needs_draw_sorting(material: &Material) -> bool {
+/// Returns whether a blended or transmissive material may require preserving draw order.
+pub fn needs_draw_sorting(material: &Material) -> bool {
     matches!(material.alpha_mode, AlphaMode::Blend(_))
         || material
             .transmission
@@ -35,10 +37,14 @@ pub(super) fn transform_target(target: &AnimationTarget) -> Option<NodeId> {
     }
 }
 
-pub(super) fn animated_node_subtrees(
+/// Marks transform-animated nodes, nodes referenced by VRM projection, and their descendants.
+/// The result has one entry per scene node. Invalid animation targets or child IDs cause an
+/// error. VRM entries referring outside the node arena are ignored.
+pub fn animated_node_subtrees(
     scene: &Scene,
     context: &PassContext<'_>,
 ) -> Result<Vec<bool>, PostProcessError> {
+    context.check_cancelled()?;
     let mut pending = Vec::new();
     let vrm_nodes = vrm_ids(&scene.metadata, "nodes")
         .map(NodeId)
@@ -49,7 +55,8 @@ pub(super) fn animated_node_subtrees(
         .iter()
         .flat_map(|clip| &clip.channels)
         .filter_map(|channel| transform_target(&channel.target));
-    for node in vrm_nodes.chain(animation_nodes) {
+    for (index, node) in vrm_nodes.chain(animation_nodes).enumerate() {
+        checkpoint(Some(context), index)?;
         pending.try_reserve(1)?;
         pending.push(node);
     }
@@ -89,11 +96,51 @@ pub(super) fn vrm_ids<'a>(
         })
 }
 
-pub(super) fn remap_vrm_projection(metadata: &mut MetadataMap, arena: &str, remap: &[Option<u32>]) {
+/// Maps old IDs to new IDs for one arena in the VRM projection.
+///
+/// ```compile_fail,E0308
+/// use baozi_core::MaterialId;
+/// use baozi_postprocess::util::references::VrmProjectionRemap;
+///
+/// let materials = [Some(MaterialId(0))];
+/// let _ = VrmProjectionRemap::Nodes(&materials);
+/// ```
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum VrmProjectionRemap<'a> {
+    /// Updates IDs in the `nodes` projection.
+    Nodes(&'a [Option<NodeId>]),
+    /// Updates IDs in the `materials` projection.
+    Materials(&'a [Option<MaterialId>]),
+    /// Updates IDs in the `images` projection.
+    Images(&'a [Option<ImageId>]),
+}
+
+/// Updates projected VRM IDs under `metadata["vrm"]["projection"]` after arena compaction.
+///
+/// Each position of the mapping represents an old ID. Entries mapped to `None` or outside the
+/// mapping are removed. Non-ID metadata is preserved. Call [`vrm_referenced`] before compaction
+/// to protect projected IDs that should survive it.
+pub fn remap_vrm_projection(metadata: &mut MetadataMap, remap: VrmProjectionRemap<'_>) {
     if let Some(MetadataValue::Map(vrm)) = metadata.get_mut("vrm")
         && let Some(MetadataValue::Map(projection)) = vrm.get_mut("projection")
-        && let Some(MetadataValue::Map(ids)) = projection.get_mut(arena)
     {
+        match remap {
+            VrmProjectionRemap::Nodes(remap) => remap_vrm_entries(projection, "nodes", remap),
+            VrmProjectionRemap::Materials(remap) => {
+                remap_vrm_entries(projection, "materials", remap)
+            }
+            VrmProjectionRemap::Images(remap) => remap_vrm_entries(projection, "images", remap),
+        }
+    }
+}
+
+fn remap_vrm_entries<Id: Copy + Into<u32>>(
+    projection: &mut MetadataMap,
+    arena: &str,
+    remap: &[Option<Id>],
+) {
+    if let Some(MetadataValue::Map(ids)) = projection.get_mut(arena) {
         ids.retain(|_, value| {
             let MetadataValue::Uint(id) = value else {
                 return true;
@@ -104,7 +151,7 @@ pub(super) fn remap_vrm_projection(metadata: &mut MetadataMap, arena: &str, rema
             else {
                 return false;
             };
-            *id = u64::from(mapped);
+            *id = u64::from(mapped.into());
             true
         });
     }
@@ -117,7 +164,9 @@ pub(super) fn metadata_map(value: &MetadataValue) -> Option<&MetadataMap> {
     }
 }
 
-pub(super) fn vrm_referenced(metadata: &MetadataMap, arena: &str, keep: &mut [bool]) {
+/// Marks projected VRM IDs in the given arena as `true` in an existing keep mask.
+/// The mask is indexed by old ID. Missing or malformed entries and IDs outside it are ignored.
+pub fn vrm_referenced(metadata: &MetadataMap, arena: &str, keep: &mut [bool]) {
     for id in vrm_ids(metadata, arena) {
         if let Some(slot) = keep.get_mut(id as usize) {
             *slot = true;

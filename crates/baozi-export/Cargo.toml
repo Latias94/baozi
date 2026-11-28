@@ -17,21 +17,33 @@ publish = true
 all-features = true
 
 [features]
-default = ["fs"]
+default = ["fs", "format-gltf", "format-stl", "format-obj", "format-ply"]
 fs = ["dep:tempfile"]
+format-gltf = ["dep:baozi-postprocess", "dep:base64", "dep:bytemuck", "dep:glam", "dep:serde_json"]
+format-stl = []
+format-obj = []
+format-ply = []
 
 [dependencies]
 baozi-core.workspace = true
-baozi-postprocess.workspace = true
-base64.workspace = true
-bytemuck.workspace = true
-glam.workspace = true
-serde_json.workspace = true
+baozi-postprocess = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
+glam = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tempfile = { version = "3", optional = true }
 
-[dev-dependencies]
-baozi-format-gltf = { workspace = true, features = ["vrm"] }
-baozi-import.workspace = true
+[[test]]
+name = "stl"
+required-features = ["format-stl"]
+
+[[test]]
+name = "obj"
+required-features = ["format-obj"]
+
+[[test]]
+name = "ply"
+required-features = ["format-ply"]

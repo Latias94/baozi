@@ -1,0 +1,224 @@
+use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::fmt;
+
+use crate::options::check_cancelled;
+use crate::util::{is_portable_sidecar, sanitize_component, sanitize_sidecar_stem, sanitize_stem};
+use crate::{
+    CancellationToken, ExportError, ExportFormatInfo, ExportMode, ExportOption, ExportOptions,
+    ExportedAssets,
+};
+
+/// A single representation loss reported in Lenient mode.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExportDiagnostic {
+    /// Stable identifier for the kind of loss.
+    pub code: &'static str,
+    /// Description of the loss for this export.
+    pub message: String,
+}
+
+impl fmt::Display for ExportDiagnostic {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "warning[{}]: {}", self.code, self.message)
+    }
+}
+
+/// Format, diagnostics, and companion resources from a successful export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportReport {
+    /// The encoder selected for the output.
+    pub format: ExportFormatInfo,
+    /// Unique Lenient warnings in encounter order, up to the configured limit.
+    pub diagnostics: Vec<ExportDiagnostic>,
+    /// Names of the resources written alongside the primary asset, in staging order.
+    pub written_sidecars: Vec<String>,
+}
+
+/// Policy and output details available to a format plugin during an export.
+pub struct ExportContext<'a> {
+    name: &'a str,
+    sidecar_stem: String,
+    options: &'a ExportOptions,
+    diagnostics: Vec<ExportDiagnostic>,
+    seen_diagnostics: HashSet<ExportDiagnostic>,
+    pub(crate) sidecars: Option<Vec<(String, Vec<u8>)>>,
+    sidecar_names: HashMap<String, SidecarName>,
+}
+
+#[derive(PartialEq)]
+enum SidecarName {
+    Reserved,
+    Staged,
+}
+
+impl<'a> ExportContext<'a> {
+    pub(crate) fn new(name: &'a str, options: &'a ExportOptions, sidecars: bool) -> Self {
+        Self {
+            name,
+            sidecar_stem: sanitize_sidecar_stem(name),
+            options,
+            diagnostics: Vec::new(),
+            seen_diagnostics: HashSet::new(),
+            sidecars: sidecars.then(Vec::new),
+            sidecar_names: HashMap::new(),
+        }
+    }
+
+    /// Returns the requested name of the primary asset.
+    pub fn name(&self) -> &str {
+        self.name
+    }
+
+    /// Returns the loss policy for this export.
+    pub fn mode(&self) -> ExportMode {
+        self.options.mode()
+    }
+
+    /// Returns the option configured for type `T`, if supplied.
+    pub fn option<T: ExportOption>(&self) -> Option<&T> {
+        self.options.option()
+    }
+
+    /// Borrows the cancellation token for passing to work performed by the plugin.
+    pub fn cancellation(&self) -> &'a CancellationToken {
+        self.options.cancellation()
+    }
+
+    /// Returns a cancellation error when the caller has requested cancellation.
+    pub fn check_cancelled(&self) -> Result<(), ExportError> {
+        check_cancelled(self.cancellation())
+    }
+
+    /// Sends a progress update. Follow it with a checkpoint if cancellation should take effect.
+    pub fn report_progress(&self, stage: &str, fraction: Option<f32>) {
+        self.options.report_progress(self.name, stage, fraction);
+    }
+
+    /// Returns whether the output accepts separately named companion assets.
+    pub fn supports_sidecars(&self) -> bool {
+        self.sidecars.is_some()
+    }
+
+    /// Suggested portable stem for companion files relative to the primary asset.
+    pub fn sidecar_stem(&self) -> &str {
+        &self.sidecar_stem
+    }
+
+    /// Reserves a portable sibling filename unique within this export, ignoring ASCII case.
+    ///
+    /// The stem and extension are sanitized. The extension may have a leading dot or be empty.
+    /// Reservations only affect naming. Call [`Self::stage_sidecar`] to supply the bytes.
+    pub fn reserve_sidecar_name(&mut self, stem: &str, ext: &str) -> String {
+        let stem = sanitize_stem(stem, 180);
+        let ext = sanitize_component(ext.trim_start_matches('.'), 32);
+        let suffix = if ext.is_empty() {
+            String::new()
+        } else {
+            format!(".{ext}")
+        };
+        let mut name = format!("{stem}{suffix}");
+        let mut ordinal = 2;
+        loop {
+            if !self.name.eq_ignore_ascii_case(&name)
+                && let Entry::Vacant(entry) = self.sidecar_names.entry(name.to_ascii_lowercase())
+            {
+                entry.insert(SidecarName::Reserved);
+                return name;
+            }
+            name = format!("{stem}_{ordinal}{suffix}");
+            ordinal += 1;
+        }
+    }
+
+    /// Records an unsupported representation in Lenient mode or rejects it in Strict mode.
+    pub fn warn_loss(
+        &mut self,
+        code: &'static str,
+        message: impl Into<String>,
+    ) -> Result<(), ExportError> {
+        if self.mode() == ExportMode::Strict {
+            return Err(ExportError::unsupported(code, message));
+        }
+        if self.diagnostics.len() < self.options.max_diagnostics() {
+            let diagnostic = ExportDiagnostic {
+                code,
+                message: message.into(),
+            };
+            if !self.seen_diagnostics.contains(&diagnostic) {
+                self.seen_diagnostics.insert(diagnostic.clone());
+                self.diagnostics.push(diagnostic);
+            }
+        }
+        Ok(())
+    }
+
+    /// Stages a copy of the bytes under a unique portable ASCII filename.
+    pub fn write_sidecar(&mut self, name: &str, bytes: &[u8]) -> Result<(), ExportError> {
+        self.stage_sidecar(name, || bytes.to_vec())
+    }
+
+    /// Stages owned bytes under a unique portable ASCII filename.
+    ///
+    /// The closure runs only after the name, sidecar support, and cancellation checks pass.
+    /// The filename may be reserved with [`Self::reserve_sidecar_name`] or supplied directly.
+    pub fn stage_sidecar(
+        &mut self,
+        name: &str,
+        bytes: impl FnOnce() -> Vec<u8>,
+    ) -> Result<(), ExportError> {
+        self.check_cancelled()?;
+        if !is_portable_sidecar(name) || self.name.eq_ignore_ascii_case(name) {
+            return Err(ExportError::invalid_data(format!(
+                "invalid sidecar filename {name:?}"
+            )));
+        }
+        let sidecars = self.sidecars.as_mut().ok_or_else(|| {
+            ExportError::unsupported("export.sidecars", "this output requires a sidecar sink")
+        })?;
+        if self
+            .sidecar_names
+            .insert(name.to_ascii_lowercase(), SidecarName::Staged)
+            == Some(SidecarName::Staged)
+        {
+            return Err(ExportError::invalid_data(format!(
+                "duplicate sidecar filename {name:?}"
+            )));
+        }
+        sidecars.push((name.to_owned(), bytes()));
+        Ok(())
+    }
+
+    pub(crate) fn into_report(self, format: ExportFormatInfo) -> ExportReport {
+        ExportReport {
+            format,
+            diagnostics: self.diagnostics,
+            written_sidecars: self
+                .sidecars
+                .into_iter()
+                .flatten()
+                .map(|(name, _)| name)
+                .collect(),
+        }
+    }
+
+    pub(crate) fn into_assets_and_report(
+        self,
+        format: ExportFormatInfo,
+        primary: Vec<u8>,
+    ) -> (ExportedAssets, ExportReport) {
+        let sidecars = self.sidecars.unwrap_or_default();
+        let written_sidecars = sidecars.iter().map(|(name, _)| name.clone()).collect();
+        (
+            ExportedAssets {
+                primary_name: self.name.into(),
+                primary,
+                sidecars,
+            },
+            ExportReport {
+                format,
+                diagnostics: self.diagnostics,
+                written_sidecars,
+            },
+        )
+    }
+}

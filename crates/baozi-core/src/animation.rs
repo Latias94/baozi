@@ -5,10 +5,13 @@ use crate::{MeshInstanceId, MetadataMap, NodeId, Quat};
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct AnimationClip {
+    /// Optional display name of the clip.
     pub name: Option<String>,
-    /// Clip duration in seconds.
+    /// Declared duration in seconds. Must be finite, nonnegative, and cover every key time.
     pub duration: f64,
+    /// Ordered channels for the clip's animated properties.
     pub channels: Vec<AnimationChannel>,
+    /// Application or source metadata attached to the clip.
     pub metadata: MetadataMap,
 }
 
@@ -29,11 +32,15 @@ impl AnimationClip {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct AnimationChannel {
+    /// Property driven by the samples in this channel.
     pub target: AnimationTarget,
+    /// Sampling rule between consecutive keys.
     pub interpolation: AnimationInterpolation,
+    /// Sampling rule outside the keyed time range.
     pub extrapolation: AnimationExtrapolation,
-    /// Key times in seconds.
+    /// Nonempty, strictly increasing key times in seconds within the clip's duration.
     pub timestamps: Vec<f64>,
+    /// Key payloads in timestamp order, using the layout required by the target and interpolation.
     pub values: AnimationValues,
 }
 
@@ -59,23 +66,34 @@ impl AnimationChannel {
 }
 
 /// The authored property animated by a channel.
+/// Node targets require a node with an authored [`AuthoredTransform::Trs`](crate::AuthoredTransform::Trs).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum AnimationTarget {
+    /// The node's TRS translation in scene length units, stored as [`AnimationValues::Vec3`].
     NodeTranslation(NodeId),
+    /// Node-local quaternion rotation, stored as [`AnimationValues::Quat`].
     NodeRotation(NodeId),
+    /// Dimensionless node-local scale, stored as [`AnimationValues::Vec3`].
     NodeScale(NodeId),
-    /// Angles are stored in radians as `[x, y, z]`.
+    /// Node-local Euler angles in radians, stored as [`AnimationValues::Vec3`] in `[x, y, z]` order.
     NodeEulerRotation {
+        /// Node receiving the rotation.
         node: NodeId,
+        /// Order in which the local-axis rotations are composed.
         order: EulerOrder,
     },
+    /// All morph weights of an instance, stored as [`AnimationValues::MorphWeights`].
     MeshInstanceMorphWeights(MeshInstanceId),
+    /// One morph weight of an instance, stored as [`AnimationValues::Scalar`].
     SparseMorphWeight {
+        /// Instance whose mesh defines the target list.
         instance: MeshInstanceId,
+        /// Zero-based index in the mesh's morph target list.
         target_index: u32,
     },
+    /// A property identified by a nonempty source or application pointer string.
     Pointer(String),
 }
 
@@ -84,11 +102,17 @@ pub enum AnimationTarget {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum EulerOrder {
+    /// Intrinsic X, then Y, then Z.
     Xyz,
+    /// Intrinsic X, then Z, then Y.
     Xzy,
+    /// Intrinsic Y, then X, then Z.
     Yxz,
+    /// Intrinsic Y, then Z, then X.
     Yzx,
+    /// Intrinsic Z, then X, then Y.
     Zxy,
+    /// Intrinsic Z, then Y, then X.
     Zyx,
 }
 
@@ -128,10 +152,14 @@ impl EulerOrder {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum AnimationInterpolation {
+    /// Holds a key's value until the next key.
     Step,
+    /// Interpolates linearly between key values.
     Linear,
+    /// Uses spherical interpolation between quaternion keys.
     Slerp,
     /// Each key stores an in tangent, sample value, and out tangent, in glTF order.
+    /// The tangents are derivatives with respect to time in seconds.
     CubicSpline,
     /// Each key stores an incoming control value, sample value, and outgoing control value.
     Bezier,
@@ -147,24 +175,35 @@ pub enum AnimationExtrapolation {
     Clamp,
     /// Use the target's authored base value.
     SourceDefault,
+    /// Extend the curve linearly beyond its endpoints.
     Linear,
+    /// Repeat the channel over its keyed time range.
     Repeat,
 }
 
 /// Samples and any tangents or control values stored by a channel.
+/// Step, linear, and spherical interpolation store one value per key. Cubic spline
+/// and Bézier store three values per key in incoming, key value, outgoing order.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum AnimationValues {
+    /// Scalar values, such as an individual morph weight.
     Scalar(Vec<f32>),
+    /// Two-component values in `[x, y]` order.
     Vec2(Vec<[f32; 2]>),
+    /// Three-component values in `[x, y, z]` order.
     Vec3(Vec<[f32; 3]>),
+    /// Four-component values in `[x, y, z, w]` order.
     Vec4(Vec<[f32; 4]>),
-    /// Quaternion samples in `[x, y, z, w]` order with component derivatives for cubic tangents.
+    /// Quaternion samples in `[x, y, z, w]` order with component derivatives for cubic spline tangents.
     Quat(Vec<[f32; 4]>),
-    /// Consecutive groups of `target_count` scalars, one group per sample or cubic tangent.
+    /// Consecutive groups of `target_count` scalars, one group per sample, tangent, or control value.
     MorphWeights {
+        /// Positive number of weights in each group. For a mesh instance target, this is the
+        /// mesh's morph target count.
         target_count: usize,
+        /// Flat payload with each group's weights in mesh target order.
         values: Vec<f32>,
     },
 }

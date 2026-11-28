@@ -1,4 +1,6 @@
-mod attribute_remap;
+//! Built-in geometry and scene processing passes.
+
+pub(crate) mod attribute_remap;
 mod bake_uv_transforms;
 mod bone_weights;
 mod bounds;
@@ -12,14 +14,14 @@ mod optimize_meshes;
 mod pretransform;
 mod redundant_materials;
 mod sanitize;
-mod scene_references;
+pub(crate) mod scene_references;
 mod space;
 mod split_bones;
 mod split_meshes;
 mod tangents;
-mod topology;
-mod triangulate;
-mod vertex_map;
+pub(crate) mod topology;
+pub(crate) mod triangulate;
+pub(crate) mod vertex_map;
 
 pub use bake_uv_transforms::BakeTextureTransforms;
 pub use bone_weights::LimitBoneWeights;
@@ -36,6 +38,5 @@ pub use sanitize::{RemoveDegenerates, SanitizeInvalidData};
 pub use space::{ConvertSpace, FlipUVs};
 pub use split_bones::SplitByBoneCount;
 pub use split_meshes::SplitLargeMeshes;
-pub(crate) use tangents::GenerateBakedTextureTangents;
-pub use tangents::GenerateTangents;
+pub use tangents::{GenerateBakedTextureTangents, GenerateTangents};
 pub use triangulate::Triangulate;

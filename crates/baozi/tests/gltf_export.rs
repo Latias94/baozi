@@ -1,3 +1,5 @@
+#![cfg(all(feature = "export", feature = "format-gltf"))]
+
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::Arc;
@@ -9,16 +11,19 @@ use baozi_core::{
     LightId, LightKind, LogicalMesh, Mat4, Material, MaterialId, MaterialVariant,
     MaterialVariantId, MeshId, MeshInstance, MeshInstanceId, MetadataMap, MetadataValue,
     MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node, NodeId, Primitive, Quat, Scene,
-    SceneSpace, ShadingModel, Skin, SkinId, TexcoordChannel, TexcoordValues, Texture,
-    TextureBinding, TextureId, TextureRole, ToonFactors, TopologyKind, TypedAttribute, UvOrigin,
-    Vec3,
+    SceneSpace, Skin, SkinId, TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureId,
+    TextureRole, TopologyKind, TypedAttribute, Vec3,
 };
-use baozi_export::formats::gltf::GltfBuffer;
+#[cfg(feature = "format-vrm")]
+use baozi_core::{ShadingModel, ToonFactors, UvOrigin};
+use baozi_export::formats::{GltfBuffer, GltfImageStorage};
 use baozi_export::{
-    ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, ExportMode, ExportRegistry,
-    Exporter, FormatExporter,
+    ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, ExportMode, ExportOption,
+    ExportRegistry, Exporter, FormatExporter,
 };
-use baozi_format_gltf::{GltfImporter, GltfOptions, GltfSceneSelection, VrmMetadata};
+use baozi_format_gltf::GltfImporter;
+#[cfg(feature = "format-vrm")]
+use baozi_format_gltf::{GltfOptions, GltfSceneSelection, VrmMetadata};
 use baozi_import::{AssetPath, FormatRegistry, ImportMode, Importer, MemoryAssetIo};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -60,6 +65,9 @@ fn triangle_scene(primitive: Primitive) -> Scene {
 
 #[test]
 fn validation_options_and_error_chain_are_shared_by_export_entry_points() {
+    struct Text(&'static str);
+    impl ExportOption for Text {}
+
     struct Custom;
     impl FormatExporter for Custom {
         fn info(&self) -> ExportFormatInfo {
@@ -78,7 +86,7 @@ fn validation_options_and_error_chain_are_shared_by_export_entry_points() {
         ) -> Result<(), ExportError> {
             writer.flush()?;
             context.warn_loss("test.loss", "unsupported test field")?;
-            writer.write_all(context.option::<&'static str>().unwrap().as_bytes())?;
+            writer.write_all(context.option::<Text>().unwrap().0.as_bytes())?;
             Ok(())
         }
     }
@@ -89,7 +97,7 @@ fn validation_options_and_error_chain_are_shared_by_export_entry_points() {
         registry.register(Custom).unwrap_err().kind(),
         ExportErrorKind::DuplicateFormat("test")
     ));
-    let exporter = Exporter::new(registry).with_option("configured");
+    let exporter = Exporter::new(registry).with_option(Text("configured"));
     let mut scene = triangle_scene(primitive());
     scene.meshes[0].primitives[0].indices = Some(vec![0, 1, 3]);
     let mut written = Vec::new();
@@ -112,10 +120,10 @@ fn validation_options_and_error_chain_are_shared_by_export_entry_points() {
     let exporter = {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("model.test");
-        let exporter = exporter.with_option("");
+        let exporter = exporter.with_option(Text(""));
         exporter.export_to_file(&path, &scene).unwrap();
         assert_eq!(std::fs::read(path).unwrap(), b"");
-        exporter.with_option("configured")
+        exporter.with_option(Text("configured"))
     };
     let error = exporter
         .with_mode(ExportMode::Strict)
@@ -470,6 +478,7 @@ fn gltf_triangulates_only_polygons_and_reports_winding_lowering() {
     assert_export(&scene, "gltf.winding_topology", [4, 4, 4]);
 }
 
+#[cfg(feature = "format-vrm")]
 #[test]
 fn gltf_reports_space_assumptions_and_unit_conversion() {
     let mut scene = triangle_scene(primitive());
@@ -703,6 +712,7 @@ fn gltf_instance_metadata_never_overwrites_authored_node_extras() {
     );
 }
 
+#[cfg(all(feature = "format-ply", feature = "format-stl"))]
 #[test]
 fn flattening_a_large_translation_promotes_ply_and_reports_stl_rounding() {
     let mut scene = triangle_scene(Primitive::new(
@@ -740,6 +750,7 @@ fn flattening_a_large_translation_promotes_ply_and_reports_stl_rounding() {
     assert_eq!(report.diagnostics[0].code, "stl.precision");
 }
 
+#[cfg(feature = "format-obj")]
 #[test]
 fn obj_reports_when_the_default_smoothing_state_cannot_be_restored() {
     let mut scene = triangle_scene({
@@ -1072,6 +1083,221 @@ fn gltf_embeds_encoded_images_and_emits_texture_transforms_and_pbr_extensions() 
     assert!(copy.materials[0].bindings.is_empty());
 }
 
+const TEXTURE_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP43+AAAARBAcAM0e2RAAAAAElFTkSuQmCC";
+
+// The 4×4 textures are the lossless WebP and toktx UASTC fixtures used by the exporter tests.
+const MODERN_TEXTURES: [(&str, &str, &str); 2] = [
+    (
+        "EXT_texture_webp",
+        "webp",
+        "UklGRh4AAABXRUJQVlA4TBEAAAAvA8AAAAfQsFaUtf+BiOh/AAA=",
+    ),
+    (
+        "KHR_texture_basisu",
+        "ktx2",
+        concat!(
+            "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAAAAAAAAAAAAQAAAAEAAAAAAAAAaAAAACwAAACUAAAAfAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAQAQAAAAAAABAAAAAAAAAAEAAAAAAAAAAsAAAAAAAAAAIAKACmAQIAAwMAABAA",
+            "AAAAAAAAAAB/AAAAAAAAAAAA/////xIAAABLVFhvcmllbnRhdGlvbgByZAAAACcAAABLVFh3cml0ZXIAdG9r",
+            "dHggdjQuNC4yIC8gbGlia3R4IHY0LjQuMgAAMwAAAEtUWHdyaXRlclNjUGFyYW1zAC0tZW5jb2RlIHVhc3Rj",
+            "IC0tdWFzdGNfcXVhbGl0eSAwAAC3Ioz1PxqsAgAAAAAAAAAA",
+        ),
+    ),
+];
+
+fn textured_triangle(bytes: &[u8], media_type: &str) -> Scene {
+    let mut primitive = primitive();
+    primitive.material = Some(MaterialId(0));
+    primitive.texcoords = vec![TexcoordChannel {
+        name: None,
+        domain: AttributeDomain::Vertex,
+        values: TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+    }];
+    let mut scene = triangle_scene(primitive);
+    scene.images = vec![Image::new(ImageData::Encoded {
+        bytes: bytes.into(),
+        media_type: Some(media_type.into()),
+        uri: None,
+    })];
+    scene.textures = vec![Texture::new(ImageId(0))];
+    scene.materials = vec![Material {
+        pbr_metallic_roughness: Some(baozi_core::PbrMetallicRoughness::default()),
+        bindings: vec![TextureBinding::new(TextureRole::BaseColor, TextureId(0))],
+        ..Material::default()
+    }];
+    scene
+}
+
+#[test]
+fn gltf_separate_modern_textures_round_trip_strict() {
+    let exporter = exporter().with_option(GltfImageStorage::SeparateFiles);
+    for (extension, suffix, fixture) in MODERN_TEXTURES {
+        let bytes = STANDARD.decode(fixture).unwrap();
+        let media_type = format!("image/{suffix}");
+        let scene = textured_triangle(&bytes, &media_type);
+        for name in ["texture.gltf", "texture.glb"] {
+            let (assets, report) = exporter.export_to_memory(name, &scene).unwrap();
+            assert!(report.diagnostics.is_empty());
+            let document: Value = if name.ends_with(".glb") {
+                assert_glb(&assets.primary)
+            } else {
+                serde_json::from_slice(&assets.primary).unwrap()
+            };
+            let image_name = format!("texture_image_0.{suffix}");
+            assert_eq!(document["images"], json!([{"uri": image_name}]));
+            assert_eq!(
+                document["textures"],
+                json!([{"extensions": {(extension): {"source": 0}}}])
+            );
+            assert_eq!(document["extensionsUsed"], json!([extension]));
+            assert_eq!(document["extensionsRequired"], json!([extension]));
+
+            let primary = AssetPath::new(&assets.primary_name).unwrap();
+            let image_path = AssetPath::new(&image_name).unwrap();
+            let mut io = MemoryAssetIo::new();
+            io.insert(primary.clone(), assets.primary);
+            for (name, bytes) in &assets.sidecars {
+                io.insert(AssetPath::new(name).unwrap(), bytes.as_slice());
+            }
+            let copy = importer().read_asset(&io, &primary).unwrap();
+            assert!(copy.diagnostics.is_empty());
+            assert!(copy.loaded_assets.contains(&image_path));
+            assert_eq!(copy.scene.materials, scene.materials);
+            assert_eq!(copy.scene.textures, scene.textures);
+            assert_eq!(copy.scene.images.len(), 1);
+            assert_eq!(
+                copy.scene.images[0].data,
+                ImageData::Encoded {
+                    bytes: bytes.as_slice().into(),
+                    media_type: Some(media_type.clone()),
+                    uri: Some(image_name),
+                },
+            );
+
+            let (reexported, report) = exporter.export_to_memory(name, &copy.scene).unwrap();
+            assert!(report.diagnostics.is_empty());
+            assert_eq!(reexported.sidecars, assets.sidecars);
+        }
+    }
+}
+
+fn core_texture_document() -> Value {
+    let png = STANDARD.decode(TEXTURE_PNG).unwrap();
+    let (document, _) = exporter()
+        .export_to_bytes("texture.gltf", &textured_triangle(&png, "image/png"))
+        .unwrap();
+    serde_json::from_slice(&document).unwrap()
+}
+
+#[test]
+fn gltf_modern_texture_extensions_check_host_declarations_and_image_headers() {
+    let strict = importer();
+    let read =
+        |document: &Value| strict.read_bytes("texture.gltf", document.to_string().as_bytes());
+    for (extension, suffix, fixture) in MODERN_TEXTURES {
+        let mut document = core_texture_document();
+        document["images"] = json!([{"uri": format!("data:image/{suffix};base64,{fixture}")}]);
+        document["textures"] = json!([{"extensions": {(extension): {"source": 0}}}]);
+        document["extensionsUsed"] = json!([extension]);
+        document["extensionsRequired"] = json!([extension]);
+        assert!(read(&document).is_ok(), "valid {extension} data URI");
+
+        let mut invalid = document.clone();
+        invalid.as_object_mut().unwrap().remove("extensionsUsed");
+        let error = read(&invalid).unwrap_err().to_string();
+        assert!(error.contains("extensionsUsed"), "{error}");
+
+        let mut invalid = document.clone();
+        invalid
+            .as_object_mut()
+            .unwrap()
+            .remove("extensionsRequired");
+        let error = read(&invalid).unwrap_err().to_string();
+        assert!(error.contains("extensionsRequired"), "{error}");
+
+        let mut invalid = document.clone();
+        invalid["images"][0]["extensions"] = json!({(extension): {"source": 0}});
+        let error = read(&invalid).unwrap_err().to_string();
+        assert!(
+            error.contains("invalid host") && error.contains("/images/0"),
+            "{error}"
+        );
+
+        let mut invalid = document.clone();
+        invalid["images"][0]["mimeType"] = json!("image/png");
+        let error = read(&invalid).unwrap_err().to_string();
+        assert!(
+            error.contains("image/png") && error.contains(suffix),
+            "{error}"
+        );
+
+        let mut invalid = document;
+        let mut truncated = STANDARD.decode(fixture).unwrap();
+        truncated.truncate(if suffix == "ktx2" { 79 } else { 19 });
+        invalid["images"][0]["uri"] = json!(format!(
+            "data:image/{suffix};base64,{}",
+            STANDARD.encode(truncated),
+        ));
+        let error = read(&invalid).unwrap_err().to_string();
+        assert!(
+            error.contains("header") && error.to_ascii_lowercase().contains(suffix),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn gltf_optional_modern_texture_preserves_core_fallback_and_skips_sidecar() {
+    let mut document = core_texture_document();
+    document["images"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"uri": "unavailable.webp"}));
+    document["extensionsUsed"] = json!(["EXT_texture_webp"]);
+    document["textures"][0]["extensions"] = json!({"EXT_texture_webp": {"source": 1}});
+    let strict = importer();
+    let report = strict
+        .read_bytes("fallback.gltf", document.to_string().as_bytes())
+        .unwrap();
+    assert_eq!(report.scene.textures[0].image, ImageId(0));
+    assert_eq!(report.scene.images.len(), 1);
+    assert_eq!(report.loaded_assets.len(), 1);
+    assert_eq!(
+        report.scene.textures[0].metadata["EXT_texture_webp"],
+        MetadataValue::String(r#"{"source":1}"#.into())
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "gltf-texture-fallback")
+    );
+
+    document["textures"][0]["extensions"]["EXT_texture_webp"]["source"] = json!(2);
+    let bytes = document.to_string();
+    let error = strict
+        .read_bytes("fallback.gltf", bytes.as_bytes())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("EXT_texture_webp") && error.contains("out of range"),
+        "{error}"
+    );
+    let report = strict
+        .with_mode(ImportMode::Lenient)
+        .read_bytes("fallback.gltf", bytes.as_bytes())
+        .unwrap();
+    assert_eq!(report.scene.textures[0].image, ImageId(0));
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "gltf-texture-fallback")
+    );
+}
+
+#[cfg(feature = "format-vrm")]
 #[test]
 fn vrm_projection_rebases_original_node_material_and_image_indices() {
     let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP43+AAAARBAcAM0e2RAAAAAElFTkSuQmCC";
@@ -1118,7 +1344,7 @@ fn vrm_projection_rebases_original_node_material_and_image_indices() {
             "VRMC_springBone": {"specVersion": "1.0", "springs": [{"name": "Tip", "center": 2, "joints": [{"node": 3}]}]}
         }
     });
-    let mut scene = importer()
+    let scene = importer()
         .with_option(GltfOptions {
             scene_selection: GltfSceneSelection::Index(1),
             ..GltfOptions::default()
@@ -1186,40 +1412,45 @@ fn vrm_projection_rebases_original_node_material_and_image_indices() {
     };
     assert_eq!(result, source);
 
-    scene.textures[0].image = ImageId(1);
-    use baozi_postprocess::{Pipeline, RemoveRedundantMaterials};
-    Pipeline::new()
-        .with_target_space(SceneSpace::WGPU)
-        .with(RemoveRedundantMaterials::default())
-        .run(&mut scene)
-        .unwrap();
-    assert_eq!(scene.images.len(), 1);
-    let error = exporter()
-        .export_to_bytes("pruned.glb", &scene)
-        .unwrap_err();
-    assert!(matches!(
-        error.kind(),
-        ExportErrorKind::UnsupportedFeature {
-            code: "gltf.vrm_space",
-            ..
-        }
-    ));
-    let (glb, report) = Exporter::default()
-        .export_to_bytes("pruned.glb", &scene)
-        .unwrap();
-    assert!(
-        report
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == "gltf.vrm_space")
-    );
-    let copy = importer().read_bytes("pruned.glb", &glb).unwrap().scene;
-    let thumbnail = copy.images.first().unwrap();
-    assert_eq!(thumbnail.name.as_deref(), Some("Thumbnail"));
-    assert_eq!(
-        assert_glb(&glb)["extensions"]["VRMC_vrm"]["meta"]["thumbnailImage"],
-        0
-    );
+    #[cfg(feature = "postprocess")]
+    {
+        use baozi_postprocess::{Pipeline, RemoveRedundantMaterials};
+
+        let mut scene = scene;
+        scene.textures[0].image = ImageId(1);
+        Pipeline::new()
+            .with_target_space(SceneSpace::WGPU)
+            .with(RemoveRedundantMaterials::default())
+            .run(&mut scene)
+            .unwrap();
+        assert_eq!(scene.images.len(), 1);
+        let error = exporter()
+            .export_to_bytes("pruned.glb", &scene)
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ExportErrorKind::UnsupportedFeature {
+                code: "gltf.vrm_space",
+                ..
+            }
+        ));
+        let (glb, report) = Exporter::default()
+            .export_to_bytes("pruned.glb", &scene)
+            .unwrap();
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "gltf.vrm_space")
+        );
+        let copy = importer().read_bytes("pruned.glb", &glb).unwrap().scene;
+        let thumbnail = copy.images.first().unwrap();
+        assert_eq!(thumbnail.name.as_deref(), Some("Thumbnail"));
+        assert_eq!(
+            assert_glb(&glb)["extensions"]["VRMC_vrm"]["meta"]["thumbnailImage"],
+            0
+        );
+    }
 }
 
 fn assert_glb(glb: &[u8]) -> Value {

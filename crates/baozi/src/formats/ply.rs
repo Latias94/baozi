@@ -1,3 +1,5 @@
+//! Stanford Polygon File Format geometry and attributes.
+
 use std::collections::HashMap;
 
 use baozi_core::{
@@ -15,6 +17,7 @@ use baozi_import::{
 const TEXT_CHUNK: usize = 4096;
 const ITEMS_PER_CHECK: usize = 256;
 
+/// Reads ASCII and binary PLY geometry and attributes.
 #[derive(Default, Debug, Clone, Copy)]
 pub struct PlyImporter;
 

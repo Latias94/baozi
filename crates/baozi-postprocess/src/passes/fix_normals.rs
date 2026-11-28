@@ -324,13 +324,16 @@ fn apply_repairs(
                     _ => index32(vertex)?,
                 });
             }
-            let mapped = VertexMap::Separate {
+            *primitive = VertexMap::Separate {
                 vertices: &vertices,
                 corners: Rows::Mapped(&corners),
             }
-            .remap(primitive, Rows::range(0..repairs.len()), Some(indices))?;
-            ctx.check_cancelled()?;
-            *primitive = mapped;
+            .remap_with_context(
+                primitive,
+                Rows::range(0..repairs.len()),
+                Some(indices),
+                Some(ctx),
+            )?;
         }
     }
     if !flip_normals {

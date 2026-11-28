@@ -1,3 +1,5 @@
+mod texture_extensions;
+
 use baozi_core::{
     AlphaMode, AnisotropyFactors, BlendMode, ClearcoatFactors, ImageId, IridescenceFactors,
     Material, MaterialId, MetadataMap, MetadataValue, MipmapFilter, PbrMetallicRoughness,
@@ -13,6 +15,7 @@ use crate::appearance::{selected, update_ids};
 use crate::budget::DecodeBudget;
 use crate::integer;
 use crate::schema::{Document, Extensions, extension, id, item, metadata};
+use texture_extensions::{ImageFormat, TextureSources};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -171,12 +174,28 @@ appearance_properties! {
     }
 }
 
+pub(crate) struct Appearance {
+    #[cfg(feature = "vrm")]
+    pub(crate) material_ids: Vec<Option<MaterialId>>,
+    image_checks: Vec<(usize, ImageFormat)>,
+}
+
+impl Appearance {
+    pub(crate) fn validate_images(
+        self,
+        scene: &mut Scene,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        texture_extensions::validate_images(scene, self.image_checks, ctx)
+    }
+}
+
 pub(crate) fn read_appearance(
     doc: &Document,
     scene: &mut Scene,
     _budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
-) -> Result<Vec<Option<MaterialId>>, ImportError> {
+) -> Result<Appearance, ImportError> {
     let materials = selected(
         doc.materials.len(),
         scene
@@ -234,15 +253,19 @@ pub(crate) fn read_appearance(
         selected_count(&textures),
         "glTF textures",
     )?;
+    let sources = TextureSources::new(doc);
+    let mut image_checks = Vec::new();
     for (index, (raw, &keep)) in doc.textures.iter().zip(&textures).enumerate() {
-        if !keep {
+        if !keep
+            && (ctx.mode() != ImportMode::Strict || !texture_extensions::has_modern_source(raw))
+        {
             continue;
         }
         ctx.check_cancelled()?;
-        let source = raw.source.ok_or_else(|| {
-            ImportError::invalid_data(format!("texture {index} has no supported image source"))
-        })?;
-        item(&doc.images, source, "image")?;
+        let (source, format) = sources.select(raw, index, ctx)?;
+        if !keep {
+            continue;
+        }
         let mut texture = Texture::new(ImageId(id(source)?));
         texture.sampler = raw
             .sampler
@@ -250,6 +273,17 @@ pub(crate) fn read_appearance(
             .transpose()?;
         texture.name = raw.name.clone();
         texture.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+        if let Some(format) = format {
+            texture_extensions::preserve_alternates(raw, format, &mut texture.metadata);
+            if format == ImageFormat::CoreFallback {
+                ctx.warn(Diagnostic::warning(
+                    "gltf-texture-fallback",
+                    format!("texture {index} uses its core PNG or JPEG fallback"),
+                ));
+            }
+            try_reserve(&mut image_checks, 1, "glTF texture image checks")?;
+            image_checks.push((scene.textures.len(), format));
+        }
         scene.textures.push(texture);
     }
     let samplers = selected(
@@ -274,7 +308,11 @@ pub(crate) fn read_appearance(
     }
     ctx.check_cancelled()?;
     update_ids(scene, &material_ids, &textures, &samplers)?;
-    Ok(material_ids)
+    Ok(Appearance {
+        #[cfg(feature = "vrm")]
+        material_ids,
+        image_checks,
+    })
 }
 
 fn selected_count(selected: &[bool]) -> usize {

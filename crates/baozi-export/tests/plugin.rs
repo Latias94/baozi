@@ -1,0 +1,282 @@
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use baozi_core::Scene;
+use baozi_export::{
+    CancellationToken, ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, ExportMode,
+    ExportOption, ExportOptions, ExportRegistry, Exporter, FormatExporter,
+    util::warn_flattened_scene,
+};
+
+struct Label(&'static str);
+impl ExportOption for Label {}
+
+struct Bundle {
+    sidecar_ptr: Arc<AtomicUsize>,
+}
+
+impl FormatExporter for Bundle {
+    fn info(&self) -> ExportFormatInfo {
+        ExportFormatInfo {
+            id: "bundle",
+            name: "Test bundle",
+            extensions: &["bin"],
+        }
+    }
+
+    fn export(
+        &self,
+        scene: &Scene,
+        ctx: &mut ExportContext<'_>,
+        writer: &mut dyn Write,
+    ) -> Result<(), ExportError> {
+        warn_flattened_scene(scene, ctx, |_, _, _| false)?;
+        for code in [
+            "bundle.first",
+            "bundle.first",
+            "bundle.second",
+            "bundle.third",
+        ] {
+            ctx.warn_loss(code, "test loss")?;
+        }
+        if ctx.supports_sidecars() {
+            let first = ctx.reserve_sidecar_name("output", "bin");
+            let second = ctx.reserve_sidecar_name("OUTPUT", ".bin");
+            let bytes = vec![1, 2, 3];
+            self.sidecar_ptr
+                .store(bytes.as_ptr() as usize, Ordering::Relaxed);
+            ctx.stage_sidecar(&first, || bytes)?;
+            ctx.stage_sidecar(&second, || vec![4])?;
+        }
+        let text = ctx.option::<Label>().map_or("default", |label| label.0);
+        writer.write_all(text.as_bytes())?;
+        Ok(())
+    }
+}
+
+fn exporter() -> (Exporter, Arc<AtomicUsize>) {
+    let ptr = Arc::new(AtomicUsize::new(0));
+    let mut exporter = Exporter::new(ExportRegistry::new());
+    exporter
+        .register(Bundle {
+            sidecar_ptr: Arc::clone(&ptr),
+        })
+        .unwrap();
+    (exporter, ptr)
+}
+
+#[test]
+fn resolves_plugin_by_id_and_moves_owned_assets_to_memory_and_maps() {
+    let (exporter, ptr) = exporter();
+    let scene = Scene::default();
+    let (bundle, report) = exporter
+        .export_to_memory_as("bundle", "output.data", &scene)
+        .unwrap();
+    assert_eq!(bundle.primary_name, "output.data");
+    assert_eq!(bundle.primary, b"default");
+    assert_eq!(report.written_sidecars, ["output.bin", "OUTPUT_2.bin"]);
+    assert_eq!(
+        bundle.sidecars[0].1.as_ptr() as usize,
+        ptr.load(Ordering::Relaxed)
+    );
+
+    let mut ordered = BTreeMap::new();
+    let report = exporter
+        .export_to_sink("output.bin", &scene, &mut ordered)
+        .unwrap();
+    assert_eq!(report.written_sidecars, ["output_2.bin", "OUTPUT_3.bin"]);
+    assert_eq!(
+        ordered["output_2.bin"].as_ptr() as usize,
+        ptr.load(Ordering::Relaxed)
+    );
+    assert_eq!(ordered["output.bin"], b"default");
+
+    let mut unordered = HashMap::new();
+    exporter
+        .export_to_sink("output.bin", &scene, &mut unordered)
+        .unwrap();
+    assert_eq!(ordered.into_iter().collect::<HashMap<_, _>>(), unordered);
+    assert_eq!(
+        unordered["output_2.bin"].as_ptr() as usize,
+        ptr.load(Ordering::Relaxed)
+    );
+}
+
+#[test]
+fn per_call_options_cap_unique_diagnostics_without_altering_defaults() {
+    let (exporter, _) = exporter();
+    let scene = Scene::default();
+    let options = ExportOptions::new()
+        .with_max_diagnostics(2)
+        .with_option(Label("per call"));
+    let (assets, report) = exporter
+        .export_to_memory_with("output.bin", &scene, &options)
+        .unwrap();
+    assert_eq!(assets.primary, b"per call");
+    let codes: Vec<_> = report.diagnostics.iter().map(|event| event.code).collect();
+    assert_eq!(codes, ["bundle.first", "bundle.second"]);
+
+    let (bytes, report) = exporter.export_to_bytes("output.bin", &scene).unwrap();
+    assert_eq!(bytes, b"default");
+    assert_eq!(report.diagnostics.len(), 3);
+
+    let options = options
+        .with_mode(ExportMode::Strict)
+        .with_max_diagnostics(0);
+    let error = exporter
+        .export_to_memory_with("output.bin", &scene, &options)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "bundle.first",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn registry_replaces_by_id_and_can_unregister_the_replacement() {
+    let (mut exporter, ptr) = exporter();
+    let registry = exporter.registry_mut();
+    let original = registry
+        .replace(Bundle { sidecar_ptr: ptr })
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.info().name, "Test bundle");
+    assert_eq!(registry.get("bundle").unwrap().info().extensions, &["bin"]);
+    assert!(registry.unregister("bundle").is_some());
+    assert!(registry.get("bundle").is_none());
+    let error = exporter
+        .export_to_bytes_as("bundle", "output.bin", &Scene::default())
+        .unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::UnknownFormat(id) if id == "bundle"));
+}
+
+#[test]
+fn checks_cancellation_before_encoding_and_before_publishing_to_sink() {
+    let (exporter, ptr) = exporter();
+    let token = CancellationToken::new();
+    token.cancel();
+    let error = exporter
+        .export_to_memory_with(
+            "output.bin",
+            &Scene::default(),
+            &ExportOptions::new().with_cancellation(token),
+        )
+        .unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::Cancelled));
+    assert_eq!(ptr.load(Ordering::Relaxed), 0);
+
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    let error = exporter
+        .with_cancellation(token)
+        .with_progress(move |event| match event.stage {
+            "publish" => cancel.cancel(),
+            "complete" => panic!("cancelled export reported completion"),
+            _ => (),
+        })
+        .export_to_sink("output.bin", &Scene::default(), |_: &str, _: &[u8]| {
+            panic!("cancelled export reached the sink")
+        })
+        .unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::Cancelled));
+    assert_ne!(ptr.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn cancellation_from_inside_a_sink_write_finishes_publication() {
+    let (exporter, _) = exporter();
+    let token = CancellationToken::new();
+    let mut written = Vec::new();
+    let report = exporter
+        .with_cancellation(token.clone())
+        .export_to_sink("output.bin", &Scene::default(), |name: &str, _: &[u8]| {
+            written.push(name.to_owned());
+            token.cancel();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(&written[..2], report.written_sidecars);
+    assert_eq!(written[2], "output.bin");
+}
+
+#[cfg(feature = "format-stl")]
+#[test]
+fn stl_checks_cancellation_between_its_header_and_facets() {
+    use baozi_core::{LogicalMesh, Primitive, TopologyKind};
+
+    struct CancelOnWrite<'a> {
+        token: CancellationToken,
+        output: &'a mut Vec<u8>,
+    }
+
+    impl Write for CancelOnWrite<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.token.cancel();
+            self.output.write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut scene = Scene::default();
+    scene.meshes.push(LogicalMesh::new(vec![Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+    )]));
+    let token = CancellationToken::new();
+    let mut output = Vec::new();
+    let writer = CancelOnWrite {
+        token: token.clone(),
+        output: &mut output,
+    };
+    let error = Exporter::default()
+        .with_cancellation(token)
+        .export_to_writer("part.stl", &scene, writer)
+        .unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::Cancelled));
+    assert_eq!(output.len(), 84);
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[test]
+fn cancellation_at_file_publication_preserves_the_existing_primary() {
+    let (exporter, _) = exporter();
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    let options = ExportOptions::new()
+        .with_cancellation(token)
+        .with_progress(move |event| {
+            if event.stage == "publish" {
+                cancel.cancel();
+            }
+        });
+    let folder = tempfile::tempdir().unwrap();
+    let primary = folder.path().join("output.bin");
+    std::fs::write(&primary, b"old output").unwrap();
+    let error = exporter
+        .export_to_file_with(&primary, &Scene::default(), &options)
+        .unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::Cancelled));
+    assert_eq!(std::fs::read(&primary).unwrap(), b"old output");
+    assert_eq!(folder.path().read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn default_registry_has_only_enabled_plugins() {
+    let exporter = Exporter::default();
+    for (id, enabled) in [
+        ("gltf", cfg!(feature = "format-gltf")),
+        ("obj", cfg!(feature = "format-obj")),
+        ("ply", cfg!(feature = "format-ply")),
+        ("stl", cfg!(feature = "format-stl")),
+    ] {
+        assert_eq!(exporter.registry().get(id).is_some(), enabled, "{id}");
+    }
+}

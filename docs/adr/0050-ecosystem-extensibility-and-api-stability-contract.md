@@ -12,9 +12,9 @@ depends_on:
 # ADR 0050: Ecosystem Extensibility and API Stability Contract
 
 ADR 0049 establishes an owned, editable scene and a plugin architecture. The public API needs
-stable construction and extension points before Baozi can commit to 1.0 compatibility. The core
-construction and cancellation changes are implemented. Review of the full contract depends on
-plugin integration tests that exercise the public APIs from another crate.
+stable construction and extension points before Baozi can commit to 1.0 compatibility. The
+public API is exercised by an integration test implementing all three plugin traits outside their
+defining crates.
 
 ## Core Types
 
@@ -64,5 +64,10 @@ Importer utilities expose shared budgeting, streaming reads, and dependency disc
 the operation context. The IO backend retains path authorization. Exporter utilities expose mesh
 placement, loss reporting, and owned sidecar staging through the same contracts used by built-in
 writers. Post-processing utilities expose domain-aware remapping and scene reference protection.
-Each operation context owns its diagnostics and lifecycle. An external integration test should
-exercise one plugin of each kind with only the documented public APIs.
+Each operation context owns its diagnostics and lifecycle.
+
+## Integration Evidence
+
+The public workflow is exercised by [`ecosystem_dx.rs`](../../crates/baozi/tests/ecosystem_dx.rs).
+The [onboarding guide](../contributing/format-onboarding.md) describes how a format plugin shares
+budgets, discovers dependencies, and participates in the host lifecycle.

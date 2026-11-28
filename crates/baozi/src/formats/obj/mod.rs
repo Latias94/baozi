@@ -1,15 +1,16 @@
 //! Wavefront OBJ geometry and MTL material libraries.
 
-use std::io::ErrorKind;
+use std::borrow::Cow;
 
+mod discovery;
 #[path = "obj.rs"]
 mod geometry;
 mod mtl;
 
 use baozi_core::{Scene, SceneSpace, UvOrigin};
 use baozi_import::{
-    Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError, IoError, MatchConfidence,
-    SourceLocation, util::text::decode_text,
+    AssetDependency, AssetPath, Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError,
+    MatchConfidence, SourceLocation, util::text::decode_text,
 };
 
 /// Optional declarations for the conventions of an OBJ source.
@@ -18,6 +19,8 @@ pub struct ObjOptions {
     /// Unspecified conventions remain unknown, except UV origin, which defaults to bottom-left.
     pub source_space: SceneSpace,
 }
+
+impl baozi_import::ImportOption for ObjOptions {}
 
 /// The built-in Wavefront OBJ format plugin.
 #[derive(Debug, Default, Clone, Copy)]
@@ -44,19 +47,7 @@ impl FormatImporter for ObjImporter {
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
         let bytes = ctx.read_primary()?;
         let origin = ctx.source_path().clone();
-        let source = || SourceLocation {
-            path: Some(origin.clone()),
-            ..SourceLocation::default()
-        };
-        let (text, recovered) = decode_text(&bytes, ctx.mode())
-            .map_err(|error| ImportError::invalid_at(error.to_string(), source()))?;
-        ctx.check_cancelled()?;
-        if recovered {
-            ctx.warn(
-                Diagnostic::warning("obj.invalid_utf8_replaced", "decoded non-UTF-8 OBJ text")
-                    .at(source()),
-            );
-        }
+        let (text, recovered) = read_source(&bytes, &origin, ctx)?;
         let mut space = ctx
             .option::<ObjOptions>()
             .copied()
@@ -65,6 +56,31 @@ impl FormatImporter for ObjImporter {
         space.uv_origin.get_or_insert(UvOrigin::BottomLeft);
         geometry::read(&text, !recovered, &origin, space, ctx)
     }
+
+    fn list_dependencies(
+        &self,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        discovery::list(ctx)
+    }
+}
+
+fn read_source<'a>(
+    bytes: &'a [u8],
+    origin: &AssetPath,
+    ctx: &mut ImportContext<'_>,
+) -> Result<(Cow<'a, str>, bool), ImportError> {
+    let source = || SourceLocation::new(origin.clone());
+    let (text, recovered) = decode_text(bytes, ctx.mode())
+        .map_err(|error| ImportError::invalid_at(error.to_string(), source()))?;
+    ctx.check_cancelled()?;
+    if recovered {
+        ctx.warn(
+            Diagnostic::warning("obj.invalid_utf8_replaced", "decoded non-UTF-8 OBJ text")
+                .at(source()),
+        );
+    }
+    Ok((text, recovered))
 }
 
 fn uncomment_quoted<'a>(text: &'a str, quoted: &mut bool) -> &'a str {
@@ -90,5 +106,5 @@ fn path_operand(text: &str) -> Option<&str> {
 }
 
 fn not_found(error: &ImportError) -> bool {
-    matches!(error.io_error(), Some(IoError::Io(error)) if error.kind() == ErrorKind::NotFound)
+    error.is_not_found()
 }

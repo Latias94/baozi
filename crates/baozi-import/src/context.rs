@@ -1,33 +1,66 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 #[cfg(feature = "archive")]
 use crate::ZipAssetIo;
+use crate::budget::{ByteReservation, SharedByteBudget};
 use crate::control::check_cancelled;
-use crate::limits::check_limit;
+use crate::limits::{try_reserve, try_reserve_exact, try_reserve_map};
+use crate::options::{ImportOption, ImportOptions};
 use crate::{
-    AssetHandle, AssetIo, AssetPath, AssetStream, Diagnostic, ImportError, ImportErrorKind,
-    ImportLimits, ImportMode, Importer, IoError, ProgressEvent,
+    AssetHandle, AssetIo, AssetPath, AssetStream, CancellationToken, Diagnostic, ImportError,
+    ImportErrorKind, ImportLimits, ImportMode, IoError, ProgressEvent, SourceLocation,
 };
 
 pub(crate) const PROBE_BYTES: usize = 4096;
 const READ_CHUNK: usize = 64 * 1024;
-type SharedBytes = Arc<[u8]>;
 
 /// Per-import resource access, diagnostics, options, and progress.
 pub struct ImportContext<'a> {
-    importer: &'a Importer,
+    options: &'a ImportOptions,
     io: Option<&'a dyn AssetIo>,
     path: AssetPath,
     primary: Option<AssetHandle>,
-    primary_bytes: u64,
-    cache: HashMap<AssetPath, Result<SharedBytes, ImportError>>,
+    primary_len: u64,
+    primary_charge: u64,
+    cache: HashMap<AssetPath, RelativeAsset>,
     files: usize,
-    byte_budget: Arc<ByteBudget>,
+    byte_budget: SharedByteBudget,
     diagnostics: Vec<Diagnostic>,
     loaded_assets: Vec<AssetPath>,
+}
+
+enum RelativeAsset {
+    Streamed(u64),
+    Buffered(Arc<[u8]>),
+    Failed(ImportError),
+}
+
+#[derive(Clone, Copy)]
+enum RelativeAccess {
+    Open,
+    Read,
+}
+
+enum RelativeLoadError {
+    Asset(ImportError),
+    Rejected(ImportError),
+}
+
+impl From<ImportError> for RelativeLoadError {
+    fn from(error: ImportError) -> Self {
+        Self::Asset(error)
+    }
+}
+
+impl RelativeLoadError {
+    fn into_inner(self) -> ImportError {
+        match self {
+            Self::Asset(error) | Self::Rejected(error) => error,
+        }
+    }
 }
 
 impl fmt::Debug for ImportContext<'_> {
@@ -46,55 +79,116 @@ impl fmt::Debug for ImportContext<'_> {
 
 impl<'a> ImportContext<'a> {
     pub(crate) fn new(
-        importer: &'a Importer,
+        options: &'a ImportOptions,
         io: Option<&'a dyn AssetIo>,
         path: &AssetPath,
         handle: AssetHandle,
     ) -> Result<Self, ImportError> {
         let mut context = Self {
-            importer,
+            options,
             io,
             path: path.clone(),
             primary: None,
-            primary_bytes: 0,
+            primary_len: 0,
+            primary_charge: 0,
             cache: HashMap::new(),
             files: 1,
-            byte_budget: Arc::new(ByteBudget::new(importer.limits.max_total_bytes, 0)),
+            byte_budget: SharedByteBudget::new(options.limits().max_total_bytes),
             diagnostics: Vec::new(),
             loaded_assets: vec![path.clone()],
         };
         let (handle, length) = context.bound(path, handle)?;
-        context.reserve_bytes(path, length)?.commit();
+        context.reserve_bytes("total bytes", length)?.commit();
         context.primary = Some(handle);
-        context.primary_bytes = length;
+        context.primary_len = length;
+        context.primary_charge = length;
         Ok(context)
     }
 
+    /// Returns the primary asset's path.
     pub fn source_path(&self) -> &AssetPath {
         &self.path
     }
 
-    /// Opens the admitted primary data. Memory handles can be obtained repeatedly.
-    /// Taking an unbuffered stream transfers the single opened handle to the plugin.
-    pub fn open_primary(&mut self) -> Result<AssetHandle, ImportError> {
-        self.check_cancelled()?;
+    /// Returns the admitted primary asset length in bytes.
+    pub fn primary_len(&self) -> u64 {
+        self.primary_len
+    }
+
+    /// Clones the admitted primary bytes' shared handle, if the asset is in memory.
+    pub fn primary_shared_bytes(&self) -> Option<Arc<[u8]>> {
         match &self.primary {
-            Some(AssetHandle::Bytes(bytes)) => Ok(AssetHandle::Bytes(bytes.clone())),
-            _ => self
-                .primary
-                .take()
-                .ok_or_else(|| ImportErrorKind::StreamTaken.into()),
+            Some(AssetHandle::Bytes(bytes)) => Some(Arc::clone(bytes)),
+            _ => None,
         }
     }
 
-    pub fn read_primary(&mut self) -> Result<SharedBytes, ImportError> {
+    /// Opens the admitted primary data at the start of the asset. Memory handles can be
+    /// obtained repeatedly. Taking an unbuffered stream transfers it to the plugin.
+    pub fn open_primary(&mut self) -> Result<AssetHandle, ImportError> {
+        self.check_cancelled()?;
+        match self.primary.as_mut() {
+            Some(AssetHandle::Bytes(bytes)) => return Ok(AssetHandle::Bytes(bytes.clone())),
+            Some(AssetHandle::Stream(stream)) => {
+                seek_asset(stream.as_mut(), 0, &self.path, self.options.cancellation())?;
+            }
+            None => return Err(ImportErrorKind::StreamTaken.into()),
+        }
+        Ok(self.primary.take().expect("primary stream is present"))
+    }
+
+    /// Loads the entire primary asset and caches it as shared immutable bytes.
+    pub fn read_primary(&mut self) -> Result<Arc<[u8]>, ImportError> {
         let handle = self.open_primary()?;
-        let bytes = self.buffer(&self.path, handle).inspect_err(|_| {
-            self.byte_budget
-                .release(std::mem::take(&mut self.primary_bytes));
-        })?;
+        let bytes = self
+            .buffer(&self.path, handle, self.primary_len)
+            .inspect_err(|_| {
+                self.byte_budget
+                    .release(std::mem::take(&mut self.primary_charge));
+            })?;
         self.primary = Some(AssetHandle::Bytes(bytes.clone()));
         Ok(bytes)
+    }
+
+    /// Reads a range from the admitted primary asset without taking the stream.
+    /// Stream buffers grow in bounded read steps, and the range uses the existing admission charge.
+    pub fn read_primary_range(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, ImportError> {
+        let end = self.check_primary_range(offset, len)?;
+        let cancellation = self.options.cancellation();
+        match self.primary.as_mut().ok_or(ImportErrorKind::StreamTaken)? {
+            AssetHandle::Bytes(bytes) => {
+                let mut range = Vec::new();
+                try_reserve_exact(&mut range, len, "asset bytes")?;
+                range.extend_from_slice(&bytes[offset as usize..end as usize]);
+                check_cancelled(cancellation)?;
+                Ok(range)
+            }
+            AssetHandle::Stream(stream) => {
+                seek_asset(stream.as_mut(), offset, &self.path, cancellation)?;
+                buffer_stream(stream.as_mut(), len, &self.path, cancellation)
+            }
+        }
+    }
+
+    /// Reads exactly `buffer.len()` bytes at `offset` without taking the primary stream or
+    /// allocating a temporary buffer. A short read may leave part of `buffer` filled.
+    pub fn read_primary_exact_at(
+        &mut self,
+        offset: u64,
+        buffer: &mut [u8],
+    ) -> Result<(), ImportError> {
+        let end = self.check_primary_range(offset, buffer.len())?;
+        let cancellation = self.options.cancellation();
+        match self.primary.as_mut().ok_or(ImportErrorKind::StreamTaken)? {
+            AssetHandle::Bytes(bytes) => {
+                buffer.copy_from_slice(&bytes[offset as usize..end as usize]);
+                check_cancelled(cancellation)
+            }
+            AssetHandle::Stream(stream) => {
+                seek_asset(stream.as_mut(), offset, &self.path, cancellation)?;
+                read_exact(stream.as_mut(), buffer, &self.path, cancellation)
+            }
+        }
     }
 
     /// Opens the primary asset as a ZIP archive using this import's cancellation token
@@ -106,104 +200,143 @@ impl<'a> ImportContext<'a> {
         ZipAssetIo::with_budget(
             handle,
             self.limits(),
-            self.importer.cancellation.clone(),
-            Some(Arc::clone(&self.byte_budget)),
+            self.options.cancellation().clone(),
+            self.budget(),
         )
     }
 
-    /// Loads a reference relative to the asset that declared it.
-    /// Reads of the same resolved sidecar reuse cached bytes or the original IO failure.
-    /// Missing assets do not consume the file budget. Their failures are cached
-    /// only while the cache has fewer than `max_files` entries. Limit and cancellation
-    /// failures are neither cached nor charged against the file budget.
+    /// Resolves a declared reference without opening it. Uses backend policy when available,
+    /// otherwise resolves lexically as a local path or URI according to the origin.
+    pub fn resolve_reference(
+        &self,
+        origin: &AssetPath,
+        reference: &str,
+    ) -> Result<AssetPath, ImportError> {
+        self.check_cancelled()?;
+        let resolved = match self.io {
+            Some(io) => io.resolve(origin, reference),
+            None if origin.is_uri() => origin.resolve_uri_relative(reference).map_err(Into::into),
+            None => origin.resolve_from_file(reference).map_err(Into::into),
+        };
+        self.check_cancelled()?;
+        resolved.map_err(|error| ImportError::reference(origin, reference, error))
+    }
+
+    /// Opens a declared sidecar, sharing cached bytes when available or returning a bounded stream.
+    /// The file and its admitted byte length count toward the same budget as [`Self::read_relative`].
+    /// Reopening a streamed path charges only growth past its previous largest admission.
+    pub fn open_relative(
+        &mut self,
+        origin: &AssetPath,
+        reference: &str,
+    ) -> Result<(AssetPath, AssetHandle), ImportError> {
+        self.relative(origin, reference, RelativeAccess::Open, |_, _| Ok(()))
+    }
+
+    /// Loads a reference relative to the asset that declared it and caches its bytes.
+    /// Missing files do not consume the file budget, and their errors are cached while the
+    /// cache has fewer than `max_files` entries. Limit and cancellation failures bypass admission.
     pub fn read_relative(
         &mut self,
         origin: &AssetPath,
         reference: &str,
-    ) -> Result<(AssetPath, SharedBytes), ImportError> {
-        self.check_cancelled()?;
-        let io = self
-            .io
-            .ok_or_else(|| ImportError::reference(origin, reference, IoError::NoBackend))?;
-        let resolved = io.resolve(origin, reference);
-        self.check_cancelled()?;
-        let path = resolved.map_err(|error| ImportError::reference(origin, reference, error))?;
-        if path == self.path {
-            let bytes = if self.primary.is_some() {
-                self.read_primary()?
-            } else {
-                self.reopen_primary(io, &path)?
-            };
-            return Ok((path, bytes));
-        }
-        if let Some(result) = self.cache.get(&path) {
-            return result.clone().map(|bytes| (path, bytes));
-        }
-        let files = self.files.saturating_add(1);
-        ImportLimits::check_count("files", files, self.limits().max_files)?;
-        self.cache
-            .try_reserve(1)
-            .map_err(|_| ImportErrorKind::Allocation {
-                resource: "asset cache",
-                additional: 1,
-            })?;
-        let result = self.read_dependency(io, &path);
-        if result.as_ref().is_err_and(|error| {
-            matches!(
-                error.kind(),
-                ImportErrorKind::LimitExceeded { .. } | ImportErrorKind::Cancelled
-            )
-        }) {
-            return result.map(|bytes| (path, bytes));
-        }
-        let missing = result.as_ref().is_err_and(|error| {
-            matches!(error.io_error(), Some(IoError::Io(source)) if source.kind() == io::ErrorKind::NotFound)
-        });
-        if !missing {
-            self.files = files;
-        }
-        if result.is_ok() {
-            self.loaded_assets.push(path.clone());
-        }
-        if !missing || self.cache.len() < self.limits().max_files {
-            self.cache.insert(path.clone(), result.clone());
-        }
-        result.map(|bytes| (path, bytes))
+    ) -> Result<(AssetPath, Arc<[u8]>), ImportError> {
+        self.read_relative_checked(origin, reference, |_, _| Ok(()))
     }
 
+    /// Checks an opened asset and its exact length before buffering and charging its bytes.
+    /// Cached bytes are also checked. A failed check leaves the file and byte quotas unchanged.
+    pub fn read_relative_checked(
+        &mut self,
+        origin: &AssetPath,
+        reference: &str,
+        check: impl FnOnce(&AssetHandle, u64) -> Result<(), ImportError>,
+    ) -> Result<(AssetPath, Arc<[u8]>), ImportError> {
+        let (path, handle) = self.relative(origin, reference, RelativeAccess::Read, check)?;
+        let AssetHandle::Bytes(bytes) = handle else {
+            unreachable!("buffered access returns bytes");
+        };
+        Ok((path, bytes))
+    }
+
+    /// Returns the resource limits for this import.
     pub fn limits(&self) -> &ImportLimits {
-        &self.importer.limits
+        self.options.limits()
     }
 
+    /// Returns the validation and recovery mode for this import.
     pub fn mode(&self) -> ImportMode {
-        self.importer.mode
+        self.options.mode()
     }
 
-    pub fn option<T: 'static>(&self) -> Option<&T> {
-        self.importer.option()
+    /// Returns the supplied typed format option, if present.
+    pub fn option<T: ImportOption>(&self) -> Option<&T> {
+        self.options.option()
     }
 
+    /// Records a diagnostic if the import has room for more diagnostics.
     pub fn warn(&mut self, diagnostic: Diagnostic) {
         if self.diagnostics.len() < self.limits().max_diagnostics {
             self.diagnostics.push(diagnostic);
         }
     }
 
+    /// Reports a recoverable format issue as invalid data in Strict mode or a warning in Lenient mode.
+    pub fn recover(
+        &mut self,
+        code: &'static str,
+        message: impl Into<String>,
+        location: Option<SourceLocation>,
+    ) -> Result<(), ImportError> {
+        self.check_cancelled()?;
+        match self.mode() {
+            ImportMode::Strict => Err(ImportErrorKind::InvalidData {
+                message: message.into(),
+                location,
+            }
+            .into()),
+            ImportMode::Lenient => {
+                let mut diagnostic = Diagnostic::warning(code, message);
+                diagnostic.location = location;
+                self.warn(diagnostic);
+                Ok(())
+            }
+        }
+    }
+
+    /// Returns a cancellation error if the caller has requested cancellation.
     pub fn check_cancelled(&self) -> Result<(), ImportError> {
-        check_cancelled(&self.importer.cancellation)
+        check_cancelled(self.options.cancellation())
+    }
+
+    /// Clones the shared byte ledger used for resources and decoded allocations.
+    pub fn budget(&self) -> SharedByteBudget {
+        self.byte_budget.clone()
+    }
+
+    /// Reserves bytes from the import's total limit after checking cancellation.
+    /// Dropping the reservation before committing returns its bytes to the budget.
+    pub fn reserve_bytes(
+        &self,
+        resource: &'static str,
+        length: u64,
+    ) -> Result<ByteReservation, ImportError> {
+        self.check_cancelled()?;
+        self.byte_budget.reserve(resource, length)
     }
 
     /// Accounts for a decoded embedded payload that does not pass through the IO backend.
     pub fn charge_embedded_bytes(&mut self, length: u64) -> Result<(), ImportError> {
         self.check_cancelled()?;
-        check_limit("embedded bytes", length, self.limits().max_file_bytes)?;
-        self.reserve_bytes(&self.path, length)?.commit();
+        ImportLimits::check_bytes("embedded bytes", length, self.limits().max_file_bytes)?;
+        self.reserve_bytes("total bytes", length)?.commit();
         Ok(())
     }
 
+    /// Reports a stage update and checks cancellation before and after the callback.
     pub fn report_progress(&self, fraction: Option<f32>, stage: &str) -> Result<(), ImportError> {
         self.check_cancelled()?;
-        if let Some(callback) = &self.importer.progress {
+        if let Some(callback) = self.options.progress() {
             callback(ProgressEvent {
                 stage,
                 fraction,
@@ -217,22 +350,22 @@ impl<'a> ImportContext<'a> {
         &'b mut self,
         buffer: &'b mut [u8; PROBE_BYTES],
     ) -> Result<&'b [u8], ImportError> {
+        self.check_cancelled()?;
+        let size = self.primary_len.min(PROBE_BYTES as u64) as usize;
         match self
             .primary
             .as_mut()
             .expect("primary handle has been admitted")
         {
-            AssetHandle::Bytes(bytes) => Ok(&bytes[..bytes.len().min(PROBE_BYTES)]),
+            AssetHandle::Bytes(bytes) => Ok(&bytes[..size]),
             AssetHandle::Stream(stream) => {
-                let size = stream.len_hint().unwrap_or(0).min(PROBE_BYTES as u64) as usize;
-                let read = stream.read_exact(&mut buffer[..size]);
-                check_cancelled(&self.importer.cancellation)?;
-                read.map_err(|error| ImportError::asset(&self.path, error))?;
-                let rewind = stream.rewind();
-                check_cancelled(&self.importer.cancellation)?;
-                rewind
-                    .map(|()| &buffer[..size])
-                    .map_err(|error| ImportError::asset(&self.path, error))
+                read_exact(
+                    stream.as_mut(),
+                    &mut buffer[..size],
+                    &self.path,
+                    self.options.cancellation(),
+                )?;
+                Ok(&buffer[..size])
             }
         }
     }
@@ -241,41 +374,141 @@ impl<'a> ImportContext<'a> {
         (self.diagnostics, self.loaded_assets)
     }
 
-    fn read_dependency(
+    fn check_primary_range(&self, offset: u64, len: usize) -> Result<u64, ImportError> {
+        self.check_cancelled()?;
+        let end = offset.checked_add(len as u64);
+        if let Some(end) = end.filter(|&end| end <= self.primary_len) {
+            return Ok(end);
+        }
+        let remaining = self.primary_len.saturating_sub(offset);
+        let mut location = SourceLocation::new(self.path.clone());
+        if let Ok(offset) = usize::try_from(offset) {
+            location = location.with_byte_span(offset..offset.saturating_add(len));
+        }
+        Err(ImportError::invalid_at(
+            format!("cannot read {len} bytes at offset {offset} ({remaining} bytes remaining)"),
+            location,
+        ))
+    }
+
+    fn relative(
+        &mut self,
+        origin: &AssetPath,
+        reference: &str,
+        access: RelativeAccess,
+        check: impl FnOnce(&AssetHandle, u64) -> Result<(), ImportError>,
+    ) -> Result<(AssetPath, AssetHandle), ImportError> {
+        self.check_cancelled()?;
+        let io = self
+            .io
+            .ok_or_else(|| ImportError::reference(origin, reference, IoError::NoBackend))?;
+        let path = self.resolve_reference(origin, reference)?;
+        if path == self.path {
+            let handle = self.relative_primary(io, &path, access, check)?;
+            return Ok((path, handle));
+        }
+
+        let admitted = match self.cache.get(&path) {
+            Some(RelativeAsset::Buffered(bytes)) => {
+                let handle = AssetHandle::Bytes(bytes.clone());
+                check(&handle, bytes.len() as u64)?;
+                self.check_cancelled()?;
+                return Ok((path, handle));
+            }
+            Some(RelativeAsset::Failed(error)) => return Err(error.clone()),
+            Some(RelativeAsset::Streamed(length)) => Some(*length),
+            None => None,
+        };
+        let files = if admitted.is_some() {
+            self.files
+        } else {
+            let files = self.files.saturating_add(1);
+            ImportLimits::check_count("files", files, self.limits().max_files)?;
+            try_reserve_map(&mut self.cache, 1, "asset cache")?;
+            try_reserve(&mut self.loaded_assets, 1, "loaded assets")?;
+            files
+        };
+        let accounted = admitted.unwrap_or(0);
+        match self.load_relative(io, &path, accounted, access, check) {
+            Ok((handle, length)) => {
+                if admitted.is_none() {
+                    self.files = files;
+                    self.loaded_assets.push(path.clone());
+                }
+                let entry = match &handle {
+                    AssetHandle::Bytes(bytes) => RelativeAsset::Buffered(bytes.clone()),
+                    AssetHandle::Stream(_) => RelativeAsset::Streamed(accounted.max(length)),
+                };
+                self.cache.insert(path.clone(), entry);
+                Ok((path, handle))
+            }
+            Err(RelativeLoadError::Rejected(error)) => Err(error),
+            Err(RelativeLoadError::Asset(error)) => {
+                if matches!(
+                    error.kind(),
+                    ImportErrorKind::LimitExceeded { .. } | ImportErrorKind::Cancelled
+                ) {
+                    return Err(error);
+                }
+                let missing = error.is_not_found();
+                if !missing {
+                    self.files = files;
+                }
+                if !missing || admitted.is_some() || self.cache.len() < self.limits().max_files {
+                    self.cache
+                        .insert(path, RelativeAsset::Failed(error.clone()));
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn relative_primary(
         &mut self,
         io: &dyn AssetIo,
         path: &AssetPath,
-    ) -> Result<SharedBytes, ImportError> {
-        let (handle, length) = self.open_bounded(io, path)?;
-        let charge = self.reserve_bytes(path, length)?;
-        let bytes = self.buffer(path, handle)?;
-        charge.commit();
-        Ok(bytes)
+        access: RelativeAccess,
+        check: impl FnOnce(&AssetHandle, u64) -> Result<(), ImportError>,
+    ) -> Result<AssetHandle, ImportError> {
+        if let Some(primary) = &self.primary {
+            check(primary, self.primary_len)?;
+            return match access {
+                RelativeAccess::Open => self.open_primary(),
+                RelativeAccess::Read => self.read_primary().map(AssetHandle::Bytes),
+            };
+        }
+        let (handle, length) = self
+            .load_relative(io, path, self.primary_charge, access, check)
+            .map_err(RelativeLoadError::into_inner)?;
+        self.primary_len = length;
+        self.primary_charge = self.primary_charge.max(length);
+        if let AssetHandle::Bytes(bytes) = &handle {
+            self.primary = Some(AssetHandle::Bytes(bytes.clone()));
+        }
+        Ok(handle)
     }
 
-    fn reopen_primary(
-        &mut self,
-        io: &dyn AssetIo,
-        path: &AssetPath,
-    ) -> Result<SharedBytes, ImportError> {
-        let (handle, length) = self.open_bounded(io, path)?;
-        let charge = self.reserve_bytes(path, length.saturating_sub(self.primary_bytes))?;
-        let bytes = self.buffer(path, handle)?;
-        charge.commit();
-        self.primary_bytes = self.primary_bytes.max(length);
-        self.primary = Some(AssetHandle::Bytes(bytes.clone()));
-        Ok(bytes)
-    }
-
-    fn open_bounded(
+    fn load_relative(
         &self,
         io: &dyn AssetIo,
         path: &AssetPath,
-    ) -> Result<(AssetHandle, u64), ImportError> {
+        accounted: u64,
+        access: RelativeAccess,
+        check: impl FnOnce(&AssetHandle, u64) -> Result<(), ImportError>,
+    ) -> Result<(AssetHandle, u64), RelativeLoadError> {
         let opened = io.open(path);
         self.check_cancelled()?;
         let handle = opened.map_err(|error| ImportError::asset(path, error))?;
-        self.bound(path, handle)
+        let (handle, length) = self.bound(path, handle)?;
+        check(&handle, length).map_err(RelativeLoadError::Rejected)?;
+        let charge = self.reserve_bytes("total bytes", length.saturating_sub(accounted))?;
+        let handle = match access {
+            RelativeAccess::Open => handle,
+            RelativeAccess::Read => AssetHandle::Bytes(self.buffer(path, handle, length)?),
+        };
+        self.check_cancelled()?;
+        charge.commit();
+        Ok((handle, length))
     }
 
     fn bound(
@@ -284,126 +517,95 @@ impl<'a> ImportContext<'a> {
         handle: AssetHandle,
     ) -> Result<(AssetHandle, u64), ImportError> {
         self.check_cancelled()?;
-        let (length, handle) = match handle {
-            AssetHandle::Bytes(bytes) => (bytes.len() as u64, AssetHandle::Bytes(bytes)),
+        let maximum = self.limits().max_file_bytes;
+        match handle {
+            AssetHandle::Bytes(bytes) => {
+                let length = bytes.len() as u64;
+                ImportLimits::check_bytes("file bytes", length, maximum)?;
+                Ok((AssetHandle::Bytes(bytes), length))
+            }
             AssetHandle::Stream(mut stream) => {
-                let length = stream.seek(SeekFrom::End(0));
-                self.check_cancelled()?;
-                let length = length.map_err(|error| ImportError::asset(path, error))?;
-                let rewind = stream.rewind();
-                self.check_cancelled()?;
-                rewind.map_err(|error| ImportError::asset(path, error))?;
+                let measured = stream.seek(SeekFrom::End(0));
+                let cancellation = self.options.cancellation();
+                check_cancelled(cancellation)?;
+                let length = measured.map_err(|error| ImportError::asset(path, error))?;
+                ImportLimits::check_bytes("file bytes", length, maximum)?;
+                seek_asset(stream.as_mut(), 0, path, cancellation)?;
                 let stream = BoundedStream {
                     stream,
                     length,
                     offset: 0,
-                    importer_cancel: self.importer.cancellation.clone(),
+                    cancellation: cancellation.clone(),
                 };
-                (length, AssetHandle::Stream(Box::new(stream)))
+                Ok((AssetHandle::Stream(Box::new(stream)), length))
             }
-        };
-        check_limit("file bytes", length, self.limits().max_file_bytes)?;
-        Ok((handle, length))
+        }
     }
 
-    fn reserve_bytes(&self, path: &AssetPath, length: u64) -> Result<ByteCharge<'_>, ImportError> {
-        self.byte_budget
-            .reserve("total bytes", length)
-            .map_err(|error| ImportError::asset(path, error))
-    }
-
-    fn buffer(&self, path: &AssetPath, handle: AssetHandle) -> Result<SharedBytes, ImportError> {
+    fn buffer(
+        &self,
+        path: &AssetPath,
+        handle: AssetHandle,
+        length: u64,
+    ) -> Result<Arc<[u8]>, ImportError> {
         let mut stream = match handle {
             AssetHandle::Bytes(bytes) => return Ok(bytes),
             AssetHandle::Stream(stream) => stream,
         };
-        let length = usize::try_from(stream.len_hint().expect("admitted stream has a length"))
-            .map_err(|_| {
-                ImportError::invalid_data("asset is too large to buffer on this target")
-            })?;
-        let mut bytes = Vec::new();
-        while bytes.len() < length {
-            self.check_cancelled()?;
-            let start = bytes.len();
-            let end = start.saturating_add(READ_CHUNK).min(length);
-            if bytes.capacity() < end {
-                let capacity = end.max(bytes.capacity().saturating_mul(2)).min(length);
-                let additional = capacity - start;
-                bytes
-                    .try_reserve_exact(additional)
-                    .map_err(|_| ImportErrorKind::Allocation {
-                        resource: "asset bytes",
-                        additional,
-                    })?;
-            }
-            bytes.resize(end, 0);
-            let read = stream.read_exact(&mut bytes[start..end]);
-            self.check_cancelled()?;
-            read.map_err(|error| ImportError::asset(path, error))?;
+        let length = usize::try_from(length).map_err(|_| {
+            ImportError::invalid_data("asset is too large to buffer on this target")
+        })?;
+        buffer_stream(stream.as_mut(), length, path, self.options.cancellation()).map(Into::into)
+    }
+}
+
+fn seek_asset(
+    stream: &mut dyn AssetStream,
+    offset: u64,
+    path: &AssetPath,
+    cancellation: &CancellationToken,
+) -> Result<(), ImportError> {
+    let position = stream.seek(SeekFrom::Start(offset));
+    check_cancelled(cancellation)?;
+    if position.map_err(|error| ImportError::asset(path, error))? != offset {
+        return Err(ImportError::asset(
+            path,
+            io::Error::other("asset stream did not seek to the requested offset"),
+        ));
+    }
+    Ok(())
+}
+
+fn read_exact(
+    stream: &mut dyn AssetStream,
+    buffer: &mut [u8],
+    path: &AssetPath,
+    cancellation: &CancellationToken,
+) -> Result<(), ImportError> {
+    let result = stream.read_exact(buffer);
+    check_cancelled(cancellation)?;
+    result.map_err(|error| ImportError::asset(path, error))
+}
+
+fn buffer_stream(
+    stream: &mut dyn AssetStream,
+    length: usize,
+    path: &AssetPath,
+    cancellation: &CancellationToken,
+) -> Result<Vec<u8>, ImportError> {
+    let mut bytes = Vec::new();
+    while bytes.len() < length {
+        check_cancelled(cancellation)?;
+        let start = bytes.len();
+        let end = start.saturating_add(READ_CHUNK).min(length);
+        if bytes.capacity() < end {
+            let capacity = end.max(bytes.capacity().saturating_mul(2)).min(length);
+            try_reserve_exact(&mut bytes, capacity - start, "asset bytes")?;
         }
-        Ok(bytes.into())
+        bytes.resize(end, 0);
+        read_exact(stream, &mut bytes[start..end], path, cancellation)?;
     }
-}
-
-/// A shared byte budget with reservations that survive concurrent reads and roll back on failure.
-pub(crate) struct ByteBudget {
-    used: Mutex<u64>,
-    maximum: u64,
-}
-
-impl ByteBudget {
-    pub(crate) fn new(maximum: u64, used: u64) -> Self {
-        Self {
-            used: Mutex::new(used),
-            maximum,
-        }
-    }
-
-    fn used(&self) -> u64 {
-        *self.used.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(crate) fn reserve(
-        &self,
-        resource: &'static str,
-        length: u64,
-    ) -> Result<ByteCharge<'_>, IoError> {
-        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
-        let (actual, maximum) = match used.checked_add(length) {
-            Some(total) => (total, self.maximum),
-            None => (length, self.maximum - *used),
-        };
-        IoError::check_limit(resource, actual, maximum)?;
-        *used += length;
-        Ok(ByteCharge {
-            budget: self,
-            length,
-        })
-    }
-
-    fn release(&self, length: u64) {
-        if length != 0 {
-            *self.used.lock().unwrap_or_else(PoisonError::into_inner) -= length;
-        }
-    }
-}
-
-#[must_use = "an uncommitted byte charge is rolled back on drop"]
-pub(crate) struct ByteCharge<'a> {
-    budget: &'a ByteBudget,
-    length: u64,
-}
-
-impl ByteCharge<'_> {
-    pub(crate) fn commit(mut self) {
-        self.length = 0;
-    }
-}
-
-impl Drop for ByteCharge<'_> {
-    fn drop(&mut self) {
-        self.budget.release(self.length);
-    }
+    Ok(bytes)
 }
 
 /// Keeps reads within the length admitted at open, including for files that grow.
@@ -411,14 +613,22 @@ struct BoundedStream {
     stream: Box<dyn AssetStream>,
     length: u64,
     offset: u64,
-    importer_cancel: crate::CancellationToken,
+    cancellation: CancellationToken,
+}
+
+impl BoundedStream {
+    fn check_cancelled(&self) -> io::Result<()> {
+        if self.cancellation.is_cancelled() {
+            Err(io::Error::other("import cancelled"))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl Read for BoundedStream {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if self.importer_cancel.is_cancelled() {
-            return Err(io::Error::other("import cancelled"));
-        }
+        self.check_cancelled()?;
         let allowed = self
             .length
             .saturating_sub(self.offset)
@@ -427,7 +637,9 @@ impl Read for BoundedStream {
         if allowed == 0 {
             return Ok(0);
         }
-        let count = self.stream.read(&mut buffer[..allowed])?;
+        let count = self.stream.read(&mut buffer[..allowed]);
+        self.check_cancelled()?;
+        let count = count?;
         if count > allowed {
             return Err(io::Error::other(
                 "asset stream returned an invalid byte count",
@@ -440,16 +652,21 @@ impl Read for BoundedStream {
 
 impl Seek for BoundedStream {
     fn seek(&mut self, at: SeekFrom) -> io::Result<u64> {
-        if self.importer_cancel.is_cancelled() {
-            return Err(io::Error::other("import cancelled"));
-        }
+        self.check_cancelled()?;
         let absolute = match at {
             SeekFrom::Start(offset) => Some(offset),
             SeekFrom::End(delta) => self.length.checked_add_signed(delta),
             SeekFrom::Current(delta) => self.offset.checked_add_signed(delta),
         }
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid asset seek offset"))?;
-        self.offset = self.stream.seek(SeekFrom::Start(absolute))?;
+        let position = self.stream.seek(SeekFrom::Start(absolute));
+        self.check_cancelled()?;
+        self.offset = position?;
+        if self.offset != absolute {
+            return Err(io::Error::other(
+                "asset stream did not seek to the requested offset",
+            ));
+        }
         Ok(self.offset)
     }
 }

@@ -10,7 +10,7 @@ macro_rules! define_id {
         pub struct $name(pub u32);
 
         impl $name {
-            /// Creates a typed ID from its numeric index.
+            /// Wraps a zero-based arena index. Use a scene lookup to check whether it exists.
             #[inline]
             pub const fn new(index: u32) -> Self {
                 Self(index)
@@ -51,18 +51,51 @@ macro_rules! define_id {
     };
 }
 
-define_id!(NodeId);
-define_id!(MeshId);
-define_id!(MeshInstanceId);
-define_id!(MaterialId);
 define_id!(
-    /// An index into the scene's material variant arena.
+    /// A zero-based index into [`Scene::nodes`](crate::Scene::nodes).
+    NodeId
+);
+define_id!(
+    /// A zero-based index into [`Scene::meshes`](crate::Scene::meshes).
+    MeshId
+);
+define_id!(
+    /// A zero-based index into [`Scene::mesh_instances`](crate::Scene::mesh_instances).
+    MeshInstanceId
+);
+define_id!(
+    /// A zero-based index into [`Scene::materials`](crate::Scene::materials).
+    MaterialId
+);
+define_id!(
+    /// A zero-based index into [`Scene::material_variants`](crate::Scene::material_variants).
     MaterialVariantId
 );
-define_id!(ImageId);
-define_id!(SamplerId);
-define_id!(TextureId);
-define_id!(SkinId);
-define_id!(CameraId);
-define_id!(LightId);
-define_id!(AnimationClipId);
+define_id!(
+    /// A zero-based index into [`Scene::images`](crate::Scene::images).
+    ImageId
+);
+define_id!(
+    /// A zero-based index into [`Scene::samplers`](crate::Scene::samplers).
+    SamplerId
+);
+define_id!(
+    /// A zero-based index into [`Scene::textures`](crate::Scene::textures).
+    TextureId
+);
+define_id!(
+    /// A zero-based index into [`Scene::skins`](crate::Scene::skins).
+    SkinId
+);
+define_id!(
+    /// A zero-based index into [`Scene::cameras`](crate::Scene::cameras).
+    CameraId
+);
+define_id!(
+    /// A zero-based index into [`Scene::lights`](crate::Scene::lights).
+    LightId
+);
+define_id!(
+    /// A zero-based index into [`Scene::animations`](crate::Scene::animations).
+    AnimationClipId
+);

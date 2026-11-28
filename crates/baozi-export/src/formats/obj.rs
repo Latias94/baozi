@@ -13,6 +13,7 @@ use baozi_core::{
     TexcoordValues, TopologyKind, TypedAttribute, UvOrigin, Vec3,
 };
 
+use crate::util::{placements, warn_flattened_scene};
 use crate::{ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, FormatExporter};
 
 /// Exports Wavefront geometry and, when the destination supports them, material and image sidecars.
@@ -34,7 +35,7 @@ impl FormatExporter for ObjExporter {
         ctx: &mut ExportContext<'_>,
         writer: &mut dyn Write,
     ) -> Result<(), ExportError> {
-        super::warn_flattened_scene(scene, ctx, |mesh, key, value| match (key, value) {
+        warn_flattened_scene(scene, ctx, |mesh, key, value| match (key, value) {
             ("obj:ordinal", MetadataValue::Uint(_)) => true,
             ("obj:object", MetadataValue::String(value)) => mesh.name.as_ref() == Some(value),
             _ => false,
@@ -68,11 +69,13 @@ impl FormatExporter for ObjExporter {
         let mut totals = Indices::default();
         let mut has_smoothing_state = false;
         let worlds = scene.compute_world_transforms();
-        for placement in scene.placements_with_unplaced(&worlds) {
+        for placement in placements(scene, &worlds) {
+            ctx.check_cancelled()?;
             let mesh = &scene[placement.mesh];
             let frame = Frame::new(placement.transform, clockwise)?;
             let mut geometry = Vec::new();
             for primitive in &mesh.primitives {
+                ctx.check_cancelled()?;
                 use TopologyKind::*;
                 let surface = match primitive.topology {
                     Triangles | TriangleStrip | TriangleFan | Polygons => true,
@@ -153,8 +156,8 @@ impl FormatExporter for ObjExporter {
             );
         }
 
-        let library = mtl::prepare(scene, flip_v, ctx)?;
-        if let Some(library) = &library {
+        let mut library = mtl::prepare(scene, flip_v, ctx)?;
+        if let Some(library) = &mut library {
             library.write_sidecars(ctx)?;
             writeln!(writer, "mtllib {}", library.filename)?;
         }
@@ -165,6 +168,7 @@ impl FormatExporter for ObjExporter {
             smoothing: None,
         };
         for (name, frame, primitives) in objects {
+            ctx.check_cancelled()?;
             if name.is_empty() {
                 writeln!(output.writer, "o")?;
             } else {
@@ -177,9 +181,9 @@ impl FormatExporter for ObjExporter {
                         .material_for_variant(None)
                         .map(|id| library.names[id.index()].as_str())
                 });
-                geometry.write_rows(&frame, flip_v, output.writer)?;
+                geometry.write_rows(&frame, flip_v, output.writer, ctx)?;
                 output.use_material(material)?;
-                geometry.write_elements(&mut output, frame.reverse_winding)?;
+                geometry.write_elements(&mut output, frame.reverse_winding, ctx)?;
             }
         }
         Ok(())
@@ -406,17 +410,17 @@ impl<'a> Geometry<'a> {
             }
         }
 
-        if frame.world != Mat4::IDENTITY
-            && (0..primitive.positions.len()).any(|index| {
-                !frame
+        if frame.world != Mat4::IDENTITY {
+            for index in 0..primitive.positions.len() {
+                ctx.check_cancelled()?;
+                if !frame
                     .position(primitive.positions.get_f64(index))
                     .into_iter()
                     .all(f64::is_finite)
-            })
-        {
-            return Err(
-                ExportErrorKind::InvalidData("non-finite baked OBJ position".into()).into(),
-            );
+                {
+                    return Err(ExportError::invalid_data("non-finite baked OBJ position"));
+                }
+            }
         }
 
         let starts = *totals;
@@ -448,9 +452,16 @@ impl<'a> Geometry<'a> {
         })
     }
 
-    fn write_rows(&self, frame: &Frame, flip_v: bool, writer: &mut dyn Write) -> io::Result<()> {
+    fn write_rows(
+        &self,
+        frame: &Frame,
+        flip_v: bool,
+        writer: &mut dyn Write,
+        ctx: &ExportContext<'_>,
+    ) -> Result<(), ExportError> {
         let compact = self.primitive.positions.as_f32().is_some();
         for index in 0..self.primitive.positions.len() {
+            ctx.check_cancelled()?;
             writer.write_all(b"v")?;
             for coordinate in frame.position(self.primitive.positions.get_f64(index)) {
                 let narrow = coordinate as f32;
@@ -477,11 +488,13 @@ impl<'a> Geometry<'a> {
             match &channel.values {
                 TexcoordValues::Vec2(values) => {
                     for &[u, y] in values {
+                        ctx.check_cancelled()?;
                         writeln!(writer, "vt {u} {}", v(y))?;
                     }
                 }
                 TexcoordValues::Vec3(values) => {
                     for &[u, y, w] in values {
+                        ctx.check_cancelled()?;
                         writeln!(writer, "vt {u} {} {w}", v(y))?;
                     }
                 }
@@ -490,6 +503,7 @@ impl<'a> Geometry<'a> {
         }
         if let Some(normals) = self.normals {
             for &normal in &normals.values {
+                ctx.check_cancelled()?;
                 let [x, y, z] = frame.normal(normal);
                 writeln!(writer, "vn {x} {y} {z}")?;
             }
@@ -497,7 +511,12 @@ impl<'a> Geometry<'a> {
         Ok(())
     }
 
-    fn write_elements(&self, out: &mut Output<'_>, reverse: bool) -> Result<(), ExportError> {
+    fn write_elements(
+        &self,
+        out: &mut Output<'_>,
+        reverse: bool,
+        ctx: &ExportContext<'_>,
+    ) -> Result<(), ExportError> {
         use TopologyKind::*;
 
         let primitive = self.primitive;
@@ -514,11 +533,13 @@ impl<'a> Geometry<'a> {
                 0,
                 (0..primitive.corner_count()).chain(closing),
                 false,
+                ctx,
             )?;
             return Ok(());
         }
         let mut polygon_start = 0;
         for face in 0..primitive.face_count() {
+            ctx.check_cancelled()?;
             if matches!(topology, Triangles | TriangleStrip | TriangleFan | Polygons) {
                 out.smoothing(
                     primitive
@@ -529,20 +550,27 @@ impl<'a> Geometry<'a> {
             }
             match topology {
                 Points => {
-                    self.write_element(out.writer, "p", face, std::iter::once(face), false)?
+                    self.write_element(out.writer, "p", face, std::iter::once(face), false, ctx)?
                 }
                 Lines => {
-                    self.write_element(out.writer, "l", face, 2 * face..2 * face + 2, false)?
+                    self.write_element(out.writer, "l", face, 2 * face..2 * face + 2, false, ctx)?
                 }
                 LineStrip | LineLoop => {
                     let next = (face + 1) % primitive.corner_count();
-                    self.write_element(out.writer, "l", face, [face, next].into_iter(), false)?;
+                    self.write_element(
+                        out.writer,
+                        "l",
+                        face,
+                        [face, next].into_iter(),
+                        false,
+                        ctx,
+                    )?;
                 }
                 Triangles | TriangleStrip | TriangleFan => {
                     let corners = primitive.triangle_corners(face).ok_or_else(|| {
                         ExportErrorKind::InvalidData("invalid OBJ triangle corners".into())
                     })?;
-                    self.write_element(out.writer, "f", face, corners.into_iter(), reverse)?;
+                    self.write_element(out.writer, "f", face, corners.into_iter(), reverse, ctx)?;
                 }
                 Polygons => {
                     let end = polygon_start
@@ -550,7 +578,7 @@ impl<'a> Geometry<'a> {
                             .polygon_face_sizes
                             .as_ref()
                             .expect("validated polygons")[face] as usize;
-                    self.write_element(out.writer, "f", face, polygon_start..end, reverse)?;
+                    self.write_element(out.writer, "f", face, polygon_start..end, reverse, ctx)?;
                     polygon_start = end;
                 }
                 _ => unreachable!("checked OBJ topology"),
@@ -566,7 +594,8 @@ impl<'a> Geometry<'a> {
         face: usize,
         mut corners: impl DoubleEndedIterator<Item = usize>,
         reverse: bool,
-    ) -> io::Result<()> {
+        ctx: &ExportContext<'_>,
+    ) -> Result<(), ExportError> {
         writer.write_all(keyword.as_bytes())?;
         if reverse {
             self.write_corner(
@@ -575,14 +604,17 @@ impl<'a> Geometry<'a> {
                 corners.next().expect("validated face has corners"),
             )?;
             for corner in corners.rev() {
+                ctx.check_cancelled()?;
                 self.write_corner(writer, face, corner)?;
             }
         } else {
             for corner in corners {
+                ctx.check_cancelled()?;
                 self.write_corner(writer, face, corner)?;
             }
         }
-        writeln!(writer)
+        writeln!(writer)?;
+        Ok(())
     }
 
     fn write_corner(&self, writer: &mut dyn Write, face: usize, corner: usize) -> io::Result<()> {

@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 //! Import 3D Manufacturing Format packages into Baozi scenes.
 
 use std::{collections::HashMap, hash::Hash};
@@ -6,7 +7,7 @@ use std::{collections::HashMap, hash::Hash};
 use baozi_core::Scene;
 use baozi_import::{
     FormatImporter, FormatInfo, ImportContext, ImportError, ImportErrorKind, MatchConfidence,
-    try_reserve,
+    ProbeInput, try_reserve,
 };
 
 mod assemble;
@@ -38,6 +39,16 @@ impl FormatImporter for ThreeMfImporter {
         } else {
             MatchConfidence::None
         }
+    }
+
+    fn can_read_probe(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+        if probe
+            .total_len
+            .is_some_and(|length| !opc::fits_zip_entry(probe.header, length))
+        {
+            return MatchConfidence::None;
+        }
+        self.can_read(probe.header, probe.extension_hint)
     }
 
     fn import(&self, context: &mut ImportContext<'_>) -> Result<Scene, ImportError> {

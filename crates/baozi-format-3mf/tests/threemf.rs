@@ -6,7 +6,8 @@ use baozi_core::{
 };
 use baozi_format_3mf::ThreeMfImporter;
 use baozi_import::{
-    FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode, Importer,
+    FormatImporter, FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode,
+    Importer, MatchConfidence, ProbeInput,
 };
 use rawzip::{CompressionMethod, ZipArchiveWriter};
 
@@ -43,6 +44,41 @@ fn zip(files: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
     let manifest = (!files.iter().any(|(name, _)| *name == CONTENT_TYPES_PATH))
         .then_some((CONTENT_TYPES_PATH, CONTENT_TYPES.as_bytes()));
     zip_parts(files.iter().copied().chain(manifest), deflate)
+}
+
+#[test]
+fn probe_checks_the_zip_entry_range_against_the_source_length() {
+    let bytes = zip(&[(MODEL_PATH, b"model")], false);
+    let header = &bytes[..30 + MODEL_PATH.len()];
+    for extension_hint in [None, Some("3mf")] {
+        let probe = ProbeInput {
+            header,
+            extension_hint,
+            total_len: Some(bytes.len() as u64),
+        };
+        assert_ne!(
+            ThreeMfImporter.can_read_probe(&probe),
+            MatchConfidence::None
+        );
+        assert_eq!(
+            ThreeMfImporter.can_read_probe(&ProbeInput {
+                total_len: Some(header.len() as u64),
+                ..probe
+            }),
+            MatchConfidence::None
+        );
+    }
+
+    let mut header = header.to_vec();
+    header[18..22].copy_from_slice(&4096u32.to_le_bytes());
+    assert_eq!(
+        ThreeMfImporter.can_read_probe(&ProbeInput {
+            header: &header,
+            extension_hint: Some("3mf"),
+            total_len: Some(bytes.len() as u64),
+        }),
+        MatchConfidence::None
+    );
 }
 
 fn zip_parts<'data>(

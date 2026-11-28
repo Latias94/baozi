@@ -1,16 +1,22 @@
+/// Reason why post-processing could not finish.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PostProcessErrorKind {
+    /// An operation observed a cancellation request.
     #[error("post-processing cancelled")]
     Cancelled,
+    /// Invalid pass configuration or source data.
     #[error("{0}")]
     Invalid(String),
+    /// A scene failed structural validation.
     #[error("post-processing produced an invalid scene: {0}")]
     Validation(#[from] baozi_core::ValidationError),
+    /// A memory reservation failed.
     #[error("could not reserve post-processing memory: {0}")]
     Allocation(#[from] std::collections::TryReserveError),
 }
 
+/// An error returned by a post-process pass or pipeline.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct PostProcessError(Box<PostProcessErrorKind>);
@@ -18,10 +24,12 @@ pub struct PostProcessError(Box<PostProcessErrorKind>);
 const _: () = assert!(std::mem::size_of::<PostProcessError>() <= 24);
 
 impl PostProcessError {
+    /// Creates an error describing invalid configuration or data.
     pub fn invalid(message: impl Into<String>) -> Self {
         PostProcessErrorKind::Invalid(message.into()).into()
     }
 
+    /// Borrows the reason for the failure.
     pub fn kind(&self) -> &PostProcessErrorKind {
         &self.0
     }

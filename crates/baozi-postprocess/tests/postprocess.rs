@@ -11,6 +11,8 @@ mod join_and_cache;
 mod optimize_graph;
 #[path = "postprocess/optimize_meshes.rs"]
 mod optimize_meshes;
+#[path = "postprocess/pipeline.rs"]
+mod pipeline;
 #[path = "postprocess/remap.rs"]
 mod remap;
 #[path = "postprocess/split_bones.rs"]

@@ -314,6 +314,26 @@ fn read_relationships<'package>(
     )
 }
 
+pub(crate) fn fits_zip_entry(header: &[u8], length: u64) -> bool {
+    const LOCAL: u64 = 30;
+    const CENTRAL: u64 = 46;
+    const END: u64 = 22;
+    let minimum = LOCAL + CENTRAL + END;
+    let Some(fields) = header.get(18..30) else {
+        return length >= minimum;
+    };
+    let compressed = u32::from_le_bytes([fields[0], fields[1], fields[2], fields[3]]);
+    let compressed = if compressed == u32::MAX {
+        // The ZIP64 local extra field contains the actual size.
+        0
+    } else {
+        u64::from(compressed)
+    };
+    let name = u64::from(u16::from_le_bytes([fields[8], fields[9]]));
+    let extra = u64::from(u16::from_le_bytes([fields[10], fields[11]]));
+    name != 0 && length >= minimum + name * 2 + extra + compressed
+}
+
 pub(crate) fn has_model_hint(header: &[u8]) -> bool {
     header
         .windows(ZIP_MAGIC.len())

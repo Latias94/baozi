@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 //! glTF 2.0 and GLB import for Baozi.
 
 mod accessor;
@@ -33,12 +34,13 @@ use std::collections::HashSet;
 
 use baozi_core::{MetadataValue, Scene, SceneSpace};
 use baozi_import::{
-    Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError, ImportLimits, ImportMode,
-    MatchConfidence, SceneSummary, SourceLocation, util::text::UTF8_BOM,
+    AssetDependency, Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError,
+    ImportLimits, ImportMode, MatchConfidence, SceneSummary, SourceLocation, util::text::UTF8_BOM,
 };
 
 use crate::schema::{Document, ExtensionInspection, supports_extension};
 
+/// Imports glTF 2.0 documents and binary GLB containers.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GltfImporter;
 
@@ -80,6 +82,13 @@ impl FormatImporter for GltfImporter {
     /// The importer's scene selection option does not change the list.
     fn list_scenes(&self, ctx: &mut ImportContext<'_>) -> Result<Vec<SceneSummary>, ImportError> {
         discovery::list_scenes(ctx)
+    }
+
+    fn list_dependencies(
+        &self,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Vec<AssetDependency>, ImportError> {
+        discovery::list_dependencies(ctx)
     }
 
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
@@ -124,12 +133,12 @@ impl FormatImporter for GltfImporter {
             .map(|options| options.scene_selection)
             .unwrap_or_default();
         let _nodes = scene::read_scene(&doc, &resources, selection, &mut scene, ctx)?;
-        let _materials = materials::read_appearance(&doc, &mut scene, resources.budget(), ctx)?;
+        let appearance = materials::read_appearance(&doc, &mut scene, resources.budget(), ctx)?;
         #[cfg(feature = "vrm")]
         let thumbnail = vrm::read_metadata(
             &doc,
             &_nodes,
-            &_materials,
+            &appearance.material_ids,
             &mut scene,
             resources.budget(),
             ctx,
@@ -137,6 +146,7 @@ impl FormatImporter for GltfImporter {
         #[cfg(not(feature = "vrm"))]
         let thumbnail = None;
         resources.read_images(&mut scene, thumbnail, ctx)?;
+        appearance.validate_images(&mut scene, ctx)?;
         Ok(scene)
     }
 }

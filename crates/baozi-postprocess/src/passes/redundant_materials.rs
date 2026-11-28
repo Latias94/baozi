@@ -8,7 +8,9 @@ use baozi_core::*;
 
 use super::{
     float_scale::{canonical_f32_bits as f32_bits, canonical_f64_bits as f64_bits},
-    scene_references::{has_pointer_animation, remap_vrm_projection, vrm_referenced},
+    scene_references::{
+        VrmProjectionRemap, has_pointer_animation, remap_vrm_projection, vrm_referenced,
+    },
     topology::checkpoint,
     vertex_map::{filled, reserved},
 };
@@ -18,6 +20,7 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 /// Names, metadata, binding order, and independent VRM expression targets are preserved.
 #[derive(Debug, Clone, Copy)]
 pub struct RemoveRedundantMaterials {
+    /// Whether to remove unused materials and the appearance resources they reference.
     pub prune_unused: bool,
 }
 
@@ -71,7 +74,7 @@ impl PostProcessPass for RemoveRedundantMaterials {
             if !*used {
                 continue;
             }
-            let next = appearance_id(retained)?;
+            let next = MaterialId(appearance_id(retained)?);
             let id = if protected[index] {
                 next
             } else {
@@ -97,11 +100,14 @@ impl PostProcessPass for RemoveRedundantMaterials {
                 .iter_mut()
                 .chain(primitive.material_variants.iter_mut().map(|(_, id)| id))
             {
-                *id = MaterialId(materials[id.index()].expect("referenced material is retained"));
+                *id = materials[id.index()].expect("referenced material is retained");
             }
         }
         retain(&mut scene.materials, live);
-        remap_vrm_projection(&mut scene.metadata, "materials", &materials);
+        remap_vrm_projection(
+            &mut scene.metadata,
+            VrmProjectionRemap::Materials(&materials),
+        );
         if let Some(resources) = resources {
             resources.apply(scene);
         }
@@ -112,7 +118,7 @@ impl PostProcessPass for RemoveRedundantMaterials {
 struct ResourceEdits {
     textures: Vec<Option<u32>>,
     samplers: Vec<Option<u32>>,
-    images: Vec<Option<u32>>,
+    images: Vec<Option<ImageId>>,
 }
 
 impl ResourceEdits {
@@ -163,7 +169,7 @@ impl ResourceEdits {
             self.textures.into_iter().map(|id| id.is_some()),
         );
         for texture in &mut scene.textures {
-            texture.image = ImageId(self.images[texture.image.index()].expect("used image"));
+            texture.image = self.images[texture.image.index()].expect("used image");
             texture.sampler = texture
                 .sampler
                 .map(|id| SamplerId(self.samplers[id.index()].expect("used sampler")));
@@ -172,7 +178,10 @@ impl ResourceEdits {
             &mut scene.samplers,
             self.samplers.into_iter().map(|id| id.is_some()),
         );
-        remap_vrm_projection(&mut scene.metadata, "images", &self.images);
+        remap_vrm_projection(
+            &mut scene.metadata,
+            VrmProjectionRemap::Images(&self.images),
+        );
         retain(
             &mut scene.images,
             self.images.into_iter().map(|id| id.is_some()),
@@ -191,11 +200,14 @@ fn appearance_id(index: usize) -> Result<u32, PostProcessError> {
     u32::try_from(index).map_err(|_| PostProcessError::invalid("appearance arena exceeds u32 IDs"))
 }
 
-fn compact_ids(keep: Vec<bool>) -> Result<Vec<Option<u32>>, PostProcessError> {
+fn compact_ids<Id: From<u32>>(keep: Vec<bool>) -> Result<Vec<Option<Id>>, PostProcessError> {
     let mut output = reserved(keep.len())?;
     let mut next = 0;
     for keep in keep {
-        output.push(keep.then(|| appearance_id(next)).transpose()?);
+        output.push(
+            keep.then(|| appearance_id(next).map(Id::from))
+                .transpose()?,
+        );
         next += usize::from(keep);
     }
     Ok(output)

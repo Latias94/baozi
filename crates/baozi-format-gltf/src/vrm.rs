@@ -1,4 +1,6 @@
 //! VRM 1.0 avatar settings and their references into the imported glTF scene.
+//!
+//! Available with the `vrm` feature.
 
 mod constraints;
 mod types;
@@ -23,10 +25,10 @@ const SPRING_EXTENSION: &str = "VRMC_springBone";
 
 /// Typed access to VRM 1.0 metadata from an imported scene.
 ///
-/// `Scene::metadata["vrm"]` stores the source VRMC_vrm and VRMC_springBone payloads
-/// under `avatar` and `springBone`. Numeric references in those fields
-/// are source indices, not indices into the imported scene's arenas. Use
-/// [`Self::node_id`], [`Self::material_id`], and [`Self::image_id`] to resolve them. Built-in post-processing
+/// `Scene::metadata["vrm"]` stores the source `VRMC_vrm` and `VRMC_springBone` payloads
+/// under `avatar` and `springBone`, with selected nodes' `VRMC_node_constraint`
+/// payloads under `nodeConstraints`. Use [`Self::node_id`], [`Self::material_id`], and
+/// [`Self::image_id`] to resolve source indices to scene IDs. Built-in post-processing
 /// passes maintain these maps when they compact the corresponding arenas. Custom scene
 /// editors that change arena IDs must update the maps to keep the resolutions current.
 /// Unknown properties, extras, and nested extensions remain in the metadata map.
@@ -36,7 +38,9 @@ const SPRING_EXTENSION: &str = "VRMC_springBone";
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VrmMetadata {
+    /// Avatar settings from the root `VRMC_vrm` extension, if present.
     pub avatar: Option<VrmAvatar>,
+    /// Spring chains and colliders from the root `VRMC_springBone` extension, if present.
     pub spring_bone: Option<VrmSpringBone>,
     /// Node constraints keyed by the source index of the constrained node.
     #[serde(default)]
@@ -46,14 +50,23 @@ pub struct VrmMetadata {
 }
 
 /// The avatar profile within a VRM 1.0 asset.
+///
+/// Strict import requires [`Self::meta`] and [`Self::humanoid`].
+/// See the [`VRMC_vrm` schema](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm-1.0/schema/VRMC_vrm.schema.json).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VrmAvatar {
+    /// Authored extension version. The importer accepts `"1.0"`.
     pub spec_version: String,
+    /// Avatar attribution and usage terms.
     pub meta: Option<VrmMeta>,
+    /// Mapping from humanoid bone names to source nodes.
     pub humanoid: Option<VrmHumanoid>,
+    /// Mesh visibility settings for first- and third-person views.
     pub first_person: Option<VrmFirstPerson>,
+    /// Gaze settings for driving eye bones or expressions.
     pub look_at: Option<VrmLookAt>,
+    /// Preset and custom expression bindings.
     pub expressions: Option<VrmExpressions>,
 }
 

@@ -10,37 +10,34 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 
 pub(super) const FALLBACK_NORMAL: [f32; 3] = [0.0, 1.0, 0.0];
 
+/// How generated normals are shared across triangle faces.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NormalMode {
     /// Generate one normal per face.
     Flat,
     /// Generate area-weighted corner normals across coincident positions.
-    Smooth { max_angle_radians: f32 },
+    Smooth {
+        /// Maximum crease angle across which normals can blend, in radians in `[0, π]`.
+        max_angle_radians: f32,
+    },
 }
 
+/// Generates normals for triangle primitives using the chosen smoothing mode.
 #[derive(Debug, Clone, Copy)]
 pub struct GenerateNormals {
+    /// Method for generating normals.
     pub mode: NormalMode,
+    /// Whether to replace authored normals when the primitive has no morph normal data.
     pub overwrite: bool,
 }
 
 impl GenerateNormals {
+    /// Creates a pass that fills in missing normals using `mode`.
     pub const fn new(mode: NormalMode) -> Self {
         Self {
             mode,
             overwrite: false,
         }
-    }
-
-    pub(crate) fn validate_options(&self) -> Result<(), PostProcessError> {
-        if let NormalMode::Smooth { max_angle_radians } = self.mode
-            && !(0.0..=std::f32::consts::PI).contains(&max_angle_radians)
-        {
-            return Err(PostProcessError::invalid(
-                "normal smoothing angle must be in [0, pi]",
-            ));
-        }
-        Ok(())
     }
 
     fn needs_normals(
@@ -260,9 +257,20 @@ impl PostProcessPass for GenerateNormals {
         "generate_normals"
     }
 
+    fn validate(&self, _: &Scene) -> Result<(), PostProcessError> {
+        if let NormalMode::Smooth { max_angle_radians } = self.mode
+            && !(0.0..=std::f32::consts::PI).contains(&max_angle_radians)
+        {
+            return Err(PostProcessError::invalid(
+                "normal smoothing angle must be in [0, pi]",
+            ));
+        }
+        Ok(())
+    }
+
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
-        self.validate_options()?;
+        self.validate(scene)?;
         let min_dot = match self.mode {
             NormalMode::Flat => None,
             NormalMode::Smooth { max_angle_radians } => {

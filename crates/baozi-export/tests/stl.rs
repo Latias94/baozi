@@ -222,6 +222,7 @@ fn ascii_bakes_hierarchy_and_repeated_placements_with_per_solid_names() {
     );
 }
 
+#[cfg(all(feature = "format-obj", feature = "format-ply"))]
 #[test]
 fn flattened_formats_keep_their_rank_two_normal_policies() {
     let mut primitive = triangle();

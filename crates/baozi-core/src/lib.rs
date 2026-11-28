@@ -1,5 +1,10 @@
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 //! Owned 3D scene data, math, and structural validation.
+//!
+//! Build and edit a [`Scene`] using its entity arenas and typed IDs. Declare the
+//! coordinate and unit conventions with [`SceneSpace`], then use [`Scene::validate`]
+//! to check the edited scene or [`Scene::into_validated`] to obtain a read-only wrapper.
 
 mod animation;
 mod attribute;

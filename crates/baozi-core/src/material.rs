@@ -5,7 +5,9 @@ use crate::{MetadataMap, TextureBinding, TextureRole};
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct MaterialVariant {
+    /// Optional display name of the variant.
     pub name: Option<String>,
+    /// Application or source metadata attached to the variant.
     pub metadata: MetadataMap,
 }
 
@@ -20,35 +22,80 @@ impl MaterialVariant {
 }
 
 /// An owned surface definition with independent factor groups and ordered texture bindings.
+///
+/// [`Self::shading_model`] selects the primary shading model. Color factors use
+/// linear values, and each texture binding declares its own sample interpretation.
+///
+/// # Examples
+///
+/// Bind an image to a metallic-roughness material as a base-color texture.
+///
+/// ```
+/// use baozi_core::{
+///     ColorInterpretation, Image, ImageData, Material, PbrMetallicRoughness, Scene, Texture,
+///     TextureBinding, TextureRole,
+/// };
+///
+/// let mut scene = Scene::new();
+/// let image = scene.add_image(Image::new(ImageData::External {
+///     uri: "albedo.png".into(),
+///     media_type: Some("image/png".into()),
+/// }));
+/// let texture = scene.add_texture(Texture::new(image));
+/// let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness::default());
+/// material.bindings.push(TextureBinding::new(TextureRole::BaseColor, texture));
+/// let id = scene.add_material(material);
+///
+/// let binding = scene[id].binding(TextureRole::BaseColor).unwrap();
+/// assert_eq!(binding.color_interpretation, ColorInterpretation::SrgbColor);
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Material {
+    /// Optional display name of the material.
     pub name: Option<String>,
+    /// Primary shading model for the surface.
     pub shading_model: ShadingModel,
+    /// Coverage and blending behavior for the surface's alpha.
     pub alpha_mode: AlphaMode,
+    /// Whether the surface is authored for both front and back faces.
     pub double_sided: bool,
+    /// Optional base color, metallic, and roughness factors.
     pub pbr_metallic_roughness: Option<PbrMetallicRoughness>,
+    /// Optional diffuse, specular, and glossiness factors.
     pub pbr_specular_glossiness: Option<PbrSpecularGlossiness>,
+    /// Optional legacy lighting factors.
     pub legacy: Option<LegacyMaterial>,
+    /// Linear RGB emission with finite, nonnegative components.
     pub emissive: [f32; 3],
+    /// Finite, nonnegative multiplier for the emissive contribution.
     pub emissive_strength: f32,
     /// Finite, nonnegative index of refraction, including the glTF zero sentinel and OBJ `Ni`.
     pub ior: Option<f32>,
+    /// Optional strength and tint of dielectric specular reflection.
     pub specular: Option<SpecularFactors>,
+    /// Optional weight and roughness of the clear coating.
     pub clearcoat: Option<ClearcoatFactors>,
+    /// Optional surface light transmission factor.
     pub transmission: Option<TransmissionFactors>,
+    /// Optional thickness and absorption of the transmitting medium.
     pub volume: Option<VolumeFactors>,
+    /// Optional color and roughness of the sheen layer.
     pub sheen: Option<SheenFactors>,
+    /// Optional strength and direction of anisotropic reflection.
     pub anisotropy: Option<AnisotropyFactors>,
+    /// Optional thin-film interference factors.
     pub iridescence: Option<IridescenceFactors>,
+    /// Optional toon shade, rim, and outline factors.
     pub toon: Option<ToonFactors>,
     /// Application order for texture layers, including repeated roles.
     pub bindings: Vec<TextureBinding>,
+    /// Application or source metadata attached to the material.
     pub metadata: MetadataMap,
 }
 
 impl Material {
-    /// Creates a material with the given metallic-roughness factors.
+    /// Creates an opaque, single-sided metallic-roughness material with the given factors.
     pub fn pbr_metallic_roughness(factors: PbrMetallicRoughness) -> Self {
         Self {
             pbr_metallic_roughness: Some(factors),
@@ -68,7 +115,8 @@ impl Material {
             .filter(move |binding| binding.role == role)
     }
 
-    /// Checks local numeric factors and texture binding parameters.
+    /// Checks each present numeric factor group and the parameters of each texture binding.
+    /// [`Scene::validate`](crate::Scene::validate) also resolves texture IDs in the scene.
     pub fn is_valid(&self) -> bool {
         self.alpha_mode.is_valid()
             && self.emissive.into_iter().all(nonnegative_finite)
@@ -165,12 +213,18 @@ impl Default for Material {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ShadingModel {
+    /// PBR using base color, metalness, and roughness.
     #[default]
     PbrMetallicRoughness,
+    /// PBR using diffuse color, specular color, and glossiness.
     PbrSpecularGlossiness,
+    /// A surface shaded without scene lighting.
     Unlit,
+    /// Legacy Phong-style lighting with an authored shininess exponent.
     LegacyPhong,
+    /// Stylized shading with distinct lit and shaded bands.
     Toon,
+    /// A source- or application-defined shading model identified by name.
     Custom(String),
 }
 
@@ -179,11 +233,15 @@ pub enum ShadingModel {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum AlphaMode {
+    /// Full coverage independent of sampled alpha.
     #[default]
     Opaque,
+    /// Binary coverage determined by an alpha threshold.
     Mask {
+        /// Finite, nonnegative alpha threshold. Alpha at or above this value passes.
         cutoff: f32,
     },
+    /// Translucent coverage with an explicit compositing mode.
     Blend(BlendMode),
 }
 
@@ -204,8 +262,11 @@ pub enum BlendMode {
     /// Source-over with straight alpha.
     #[default]
     Alpha,
+    /// Source-over with color already multiplied by alpha.
     PremultipliedAlpha,
+    /// Adds the source contribution to the background.
     Additive,
+    /// Multiplies the background by the source color.
     Multiply,
 }
 
@@ -213,8 +274,11 @@ pub enum BlendMode {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PbrMetallicRoughness {
+    /// Linear RGBA multiplier for the base color, with each component in `[0, 1]`.
     pub base_color: [f32; 4],
+    /// Metalness in `[0, 1]`, from dielectric to fully metallic.
     pub metallic: f32,
+    /// Roughness in `[0, 1]`, from smooth to rough.
     pub roughness: f32,
 }
 
@@ -232,8 +296,11 @@ impl Default for PbrMetallicRoughness {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PbrSpecularGlossiness {
+    /// Linear diffuse RGBA factor with each component in `[0, 1]`.
     pub diffuse: [f32; 4],
+    /// Linear specular RGB factor with each component in `[0, 1]`.
     pub specular: [f32; 3],
+    /// Glossiness in `[0, 1]`, from rough to smooth.
     pub glossiness: f32,
 }
 
@@ -251,12 +318,19 @@ impl Default for PbrSpecularGlossiness {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LegacyMaterial {
+    /// Ambient reflection color.
     pub ambient: [f32; 3],
+    /// Diffuse reflection color.
     pub diffuse: [f32; 3],
+    /// Specular reflection color.
     pub specular: [f32; 3],
+    /// Emission color from the legacy shading model.
     pub emissive: [f32; 3],
+    /// Finite, nonnegative shininess exponent.
     pub shininess: f32,
+    /// Opacity in `[0, 1]`, from fully transparent to opaque.
     pub opacity: f32,
+    /// Optional positive, finite optical density, as in Wavefront MTL's `Ni`.
     pub optical_density: Option<f32>,
 }
 
@@ -278,7 +352,9 @@ impl Default for LegacyMaterial {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SpecularFactors {
+    /// Strength of the dielectric specular reflection in `[0, 1]`.
     pub factor: f32,
+    /// Linear RGB tint with finite, nonnegative components.
     pub color: [f32; 3],
 }
 
@@ -295,7 +371,9 @@ impl Default for SpecularFactors {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ClearcoatFactors {
+    /// Clearcoat weight in `[0, 1]`.
     pub factor: f32,
+    /// Roughness of the coating in `[0, 1]`.
     pub roughness: f32,
 }
 
@@ -303,6 +381,7 @@ pub struct ClearcoatFactors {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TransmissionFactors {
+    /// Transmission factor in `[0, 1]`.
     pub factor: f32,
 }
 
@@ -314,6 +393,7 @@ pub struct VolumeFactors {
     pub thickness: f32,
     /// Distance in world-space length units. `None` represents infinite distance.
     pub attenuation_distance: Option<f32>,
+    /// Linear RGB transmittance at the attenuation distance, with each component in `[0, 1]`.
     pub attenuation_color: [f32; 3],
 }
 
@@ -331,7 +411,9 @@ impl Default for VolumeFactors {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SheenFactors {
+    /// Linear RGB tint of the sheen layer.
     pub color: [f32; 3],
+    /// Roughness of the sheen layer.
     pub roughness: f32,
 }
 
@@ -339,6 +421,7 @@ pub struct SheenFactors {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AnisotropyFactors {
+    /// Strength in `[0, 1]`. Zero denotes isotropic reflection.
     pub strength: f32,
     /// Counterclockwise tangent-space rotation in radians.
     pub rotation: f32,
@@ -348,7 +431,9 @@ pub struct AnisotropyFactors {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IridescenceFactors {
+    /// Weight of the thin-film effect in `[0, 1]`.
     pub factor: f32,
+    /// Finite index of refraction of the film, at least `1.0`.
     pub ior: f32,
     /// Minimum thin-film thickness in nanometers.
     pub thickness_min: f32,
@@ -374,6 +459,7 @@ impl Default for IridescenceFactors {
 #[cfg_attr(feature = "serde", serde(default))]
 #[non_exhaustive]
 pub struct ToonFactors {
+    /// Color of the shaded band.
     pub shade_color: [f32; 3],
     /// Finite, signed shift of the band boundary.
     pub shading_shift: f32,
@@ -381,6 +467,7 @@ pub struct ToonFactors {
     pub shading_toony: f32,
     /// Linear RGB multiplier for the material capture texture.
     pub matcap_color: [f32; 3],
+    /// Color of the rim lighting contribution.
     pub rim_color: [f32; 3],
     /// Finite, nonnegative exponent of the rim effect.
     pub rim_fresnel_power: f32,
@@ -388,6 +475,7 @@ pub struct ToonFactors {
     pub rim_lift: f32,
     /// Finite, nonnegative outline width.
     pub outline_width: f32,
+    /// Color of the outline.
     pub outline_color: [f32; 3],
 }
 

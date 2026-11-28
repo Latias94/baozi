@@ -11,23 +11,58 @@ use std::collections::BTreeSet;
 use std::io::Write;
 
 use baozi_core::{FrontFaceWinding, MetadataMap, MetadataValue, Scene, SceneSpace, TopologyKind};
-use baozi_postprocess::{ConvertSpace, PassContext, PostProcessPass as _, Triangulate};
+use baozi_postprocess::{
+    ConvertSpace, PassContext, PostProcessError, PostProcessErrorKind, PostProcessPass as _,
+    Triangulate,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 
-use crate::{ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, FormatExporter};
+use crate::{
+    ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, ExportOption, FormatExporter,
+};
 
 /// Buffer storage for `.gltf` output. `.glb` always uses a binary chunk.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum GltfBuffer {
     /// Write self-contained JSON, with the buffer embedded as a data URI.
     Embedded,
-    /// Write JSON and a sibling `.bin` containing geometry and encoded images.
+    /// Write JSON and a sibling `.bin` containing geometry and any embedded images.
     Separate,
     /// Use a sibling buffer with a sink or file, and a data URI with a writer.
     #[default]
     Auto,
 }
+
+impl ExportOption for GltfBuffer {}
+
+/// Controls how encoded images are stored independently of the geometry buffer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GltfImageStorage {
+    /// Store PNG and JPEG images in buffer views.
+    #[default]
+    EmbeddedInBuffer,
+    /// Write PNG, JPEG, WebP, and Basis KTX2 as sibling images referenced by URI.
+    /// Requires a destination with sidecar support when images are present.
+    SeparateFiles,
+}
+
+impl ExportOption for GltfImageStorage {}
+
+/// Geometry encoding for glTF and GLB output.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GltfCompression {
+    /// Preserve attribute precision and store uncompressed buffers.
+    #[default]
+    None,
+    /// Request `KHR_mesh_quantization` output. Encoding support is forthcoming.
+    Quantized,
+    /// Request `EXT_meshopt_compression` output. Encoding support is forthcoming.
+    Meshopt,
+}
+
+impl ExportOption for GltfCompression {}
 
 /// The built-in glTF 2.0 and GLB 2.0 encoder.
 #[derive(Debug, Default, Clone, Copy)]
@@ -48,23 +83,60 @@ impl FormatExporter for GltfExporter {
         ctx: &mut ExportContext<'_>,
         writer: &mut dyn Write,
     ) -> Result<(), ExportError> {
-        let converted = adapt_scene(scene, ctx)?;
-        let scene = converted.as_ref();
-        let glb = ctx
-            .name()
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("glb"));
-        let storage = ctx.option::<GltfBuffer>().copied().unwrap_or_default();
-        let mut builder = Builder::new(ctx);
-        builder.document_metadata(&scene.metadata)?;
-        appearance::write(&mut builder, scene)?;
-        let meshes = geometry::write(&mut builder, scene)?;
-        let mut graph = graph::Graph::write(&mut builder, scene, &meshes)?;
-        animation::write(&mut builder, scene, &graph)?;
-        vrm::write(&mut builder, scene, &mut graph)?;
-        graph.finish(&mut builder, scene)?;
-        builder.finish(glb, storage, writer)
+        let glb = is_glb(ctx.name());
+        let document = build_document(scene, ctx, glb)?;
+        let json = serde_json::to_vec(&document.root).map_err(json_error)?;
+        if glb {
+            write_glb(writer, &json, &document.bin, ctx)
+        } else {
+            write_payload(writer, &json, ctx)
+        }
     }
+
+    fn export_owned(
+        &self,
+        scene: &Scene,
+        ctx: &mut ExportContext<'_>,
+    ) -> Result<Vec<u8>, ExportError> {
+        let glb = is_glb(ctx.name());
+        let document = build_document(scene, ctx, glb)?;
+        if glb {
+            document.into_glb(ctx)
+        } else {
+            serde_json::to_vec(&document.root).map_err(json_error)
+        }
+    }
+}
+
+fn is_glb(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("glb"))
+}
+
+fn build_document(
+    scene: &Scene,
+    ctx: &mut ExportContext<'_>,
+    glb: bool,
+) -> Result<Document, ExportError> {
+    let compression = ctx.option::<GltfCompression>().copied().unwrap_or_default();
+    if compression != GltfCompression::None {
+        return Err(ExportError::unsupported(
+            "gltf.compression",
+            format!("glTF {compression:?} encoding is unavailable"),
+        ));
+    }
+    let converted = adapt_scene(scene, ctx)?;
+    let scene = converted.as_ref();
+    let storage = ctx.option::<GltfBuffer>().copied().unwrap_or_default();
+    let mut builder = Builder::new(ctx);
+    builder.document_metadata(&scene.metadata)?;
+    appearance::write(&mut builder, scene)?;
+    let meshes = geometry::write(&mut builder, scene)?;
+    let mut graph = graph::Graph::write(&mut builder, scene, &meshes)?;
+    animation::write(&mut builder, scene, &graph)?;
+    vrm::write(&mut builder, scene, &mut graph)?;
+    graph.finish(&mut builder, scene)?;
+    builder.finish(glb, storage)
 }
 
 fn adapt_scene<'a>(
@@ -156,22 +228,30 @@ fn adapt_scene<'a>(
             "converted clockwise triangle strips or fans into triangle lists to reverse winding",
         )?;
     }
+    ctx.check_cancelled()?;
     let mut converted = scene.clone();
-    let mut passes = PassContext::default();
+    let mut passes = PassContext::new(Some(ctx.cancellation().as_atomic()));
     if polygons {
-        Triangulate::polygons(&mut converted, &mut passes)
-            .map_err(|err| invalid(err.to_string()))?;
+        Triangulate::polygons(&mut converted, &mut passes).map_err(adaptation_error)?;
     }
     if convert_space {
         ConvertSpace::gltf()
             .run(&mut converted, &mut passes)
-            .map_err(|err| invalid(err.to_string()))?;
+            .map_err(adaptation_error)?;
     }
+    ctx.check_cancelled()?;
     converted.validate().map_err(ExportErrorKind::Validation)?;
     for diagnostic in passes.into_diagnostics() {
         ctx.warn_loss("gltf.adaptation", diagnostic.message)?;
     }
     Ok(Cow::Owned(converted))
+}
+
+fn adaptation_error(error: PostProcessError) -> ExportError {
+    match error.kind() {
+        PostProcessErrorKind::Cancelled => ExportErrorKind::Cancelled.into(),
+        _ => ExportError::invalid_data(error.to_string()),
+    }
 }
 
 struct Builder<'ctx, 'options> {
@@ -278,8 +358,12 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
     }
 
     fn view(&mut self, bytes: &[u8], target: Option<u32>) -> Result<usize, ExportError> {
-        self.write_view(bytes.len(), target, None, |output| {
-            output.extend_from_slice(bytes)
+        self.write_view(bytes.len(), target, None, |output, ctx| {
+            for chunk in bytes.chunks(COPY_CHUNK_BYTES) {
+                ctx.check_cancelled()?;
+                output.extend_from_slice(chunk);
+            }
+            Ok(())
         })
     }
 
@@ -288,8 +372,9 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
         len: usize,
         target: Option<u32>,
         stride: Option<usize>,
-        encode: impl FnOnce(&mut Vec<u8>),
+        encode: impl FnOnce(&mut Vec<u8>, &ExportContext<'_>) -> Result<(), ExportError>,
     ) -> Result<usize, ExportError> {
+        self.ctx.check_cancelled()?;
         let offset = aligned(self.bin.len())?;
         let end = offset
             .checked_add(len)
@@ -299,7 +384,7 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
             .try_reserve(end - self.bin.len())
             .map_err(|error| invalid(format!("could not reserve glTF buffer: {error}")))?;
         self.bin.resize(offset, 0);
-        encode(&mut self.bin);
+        encode(&mut self.bin, self.ctx)?;
         debug_assert_eq!(end, self.bin.len());
         let mut view = json!({"buffer": 0, "byteOffset": offset, "byteLength": len});
         if let Some(target) = target {
@@ -354,23 +439,28 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
         let length = count
             .checked_mul(stride)
             .ok_or_else(|| invalid("glTF accessor byte length overflow"))?;
-        let view = self.write_view(length, target, (stride != width).then_some(stride), |bin| {
-            for row in values.chunks_exact(lanes) {
-                for &value in row {
-                    bin.extend_from_slice(&to_bytes(value));
+        let view = self.write_view(
+            length,
+            target,
+            (stride != width).then_some(stride),
+            |bin, ctx| {
+                for chunk in values.chunks(lanes * 1024) {
+                    ctx.check_cancelled()?;
+                    for row in chunk.chunks_exact(lanes) {
+                        for &value in row {
+                            bin.extend_from_slice(&to_bytes(value));
+                        }
+                        bin.resize(bin.len() + stride - width, 0);
+                    }
                 }
-                bin.resize(bin.len() + stride - width, 0);
-            }
-        })?;
+                Ok(())
+            },
+        )?;
         Ok(json!({"bufferView": view, "componentType": component, "count": count, "type": kind}))
     }
 
-    fn finish(
-        mut self,
-        glb: bool,
-        storage: GltfBuffer,
-        writer: &mut dyn Write,
-    ) -> Result<(), ExportError> {
+    fn finish(mut self, glb: bool, storage: GltfBuffer) -> Result<Document, ExportError> {
+        self.ctx.check_cancelled()?;
         let accessors = std::mem::take(&mut self.accessors);
         self.array("accessors", accessors);
         let views = std::mem::take(&mut self.views);
@@ -385,8 +475,9 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
             "extensionsRequired",
             required.into_iter().map(Value::from).collect(),
         );
-        if !self.bin.is_empty() {
-            let mut buffer = json!({"byteLength": self.bin.len()});
+        let mut bin = std::mem::take(&mut self.bin);
+        if !bin.is_empty() {
+            let mut buffer = json!({"byteLength": bin.len()});
             if !glb {
                 let separate = match storage {
                     GltfBuffer::Auto => self.ctx.supports_sidecars(),
@@ -394,58 +485,147 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
                     GltfBuffer::Embedded => false,
                 };
                 if separate {
-                    let name = format!("{}.bin", self.ctx.sidecar_stem());
-                    self.ctx
-                        .stage_sidecar(&name, || std::mem::take(&mut self.bin))?;
+                    let stem = self.ctx.sidecar_stem().to_owned();
+                    let name = self.ctx.reserve_sidecar_name(&stem, "bin");
+                    self.ctx.stage_sidecar(&name, || std::mem::take(&mut bin))?;
                     buffer["uri"] = Value::from(name);
                 } else {
                     let mut uri = String::from("data:application/octet-stream;base64,");
-                    STANDARD.encode_string(&self.bin, &mut uri);
+                    STANDARD.encode_string(&bin, &mut uri);
+                    bin = Vec::new();
                     buffer["uri"] = Value::String(uri);
                 }
             }
             self.root
                 .insert("buffers".into(), Value::Array(vec![buffer]));
         }
-        let json = serde_json::to_vec(&self.root).map_err(|error| invalid(error.to_string()))?;
-        if glb {
-            write_glb(writer, &json, &self.bin)
-        } else {
-            writer.write_all(&json)?;
-            Ok(())
+        self.ctx.check_cancelled()?;
+        Ok(Document {
+            root: self.root,
+            bin,
+        })
+    }
+}
+
+struct Document {
+    root: Map<String, Value>,
+    bin: Vec<u8>,
+}
+
+impl Document {
+    fn into_glb(self, ctx: &ExportContext<'_>) -> Result<Vec<u8>, ExportError> {
+        ctx.check_cancelled()?;
+        let mut output = self.bin;
+        let bin_size = aligned(output.len())?;
+        let json_start = bin_size
+            .checked_add(GLB_HEADER_SIZE)
+            .ok_or_else(|| invalid("GLB container exceeds 4 GiB"))?;
+        output
+            .try_reserve(json_start - output.len())
+            .map_err(glb_allocation)?;
+        output.resize(json_start, 0);
+        serde_json::to_writer(&mut output, &self.root).map_err(json_error)?;
+        let layout = GlbLayout::new(output.len() - json_start, bin_size)?;
+        output
+            .try_reserve(layout.total as usize - output.len())
+            .map_err(glb_allocation)?;
+        output.resize(json_start + layout.json as usize, b' ');
+        layout.write_header(&mut &mut output[bin_size..json_start])?;
+        if bin_size != 0 {
+            layout.write_bin_header(&mut output)?;
+            ctx.check_cancelled()?;
+            // The JSON and headers precede BIN on disk. Rotate the original buffer in place.
+            output.rotate_left(bin_size);
         }
+        Ok(output)
     }
 }
 
 const VERTEX_BUFFER: u32 = 34962;
 const INDEX_BUFFER: u32 = 34963;
+const COPY_CHUNK_BYTES: usize = 1024 * 1024;
+const GLB_HEADER_SIZE: usize = 20;
+const GLB_BIN_HEADER_SIZE: usize = 8;
 
 fn aligned(size: usize) -> Result<usize, ExportError> {
     size.checked_next_multiple_of(4)
         .ok_or_else(|| invalid("glTF chunk size overflow"))
 }
 
-fn write_glb(writer: &mut dyn Write, json: &[u8], bin: &[u8]) -> Result<(), ExportError> {
-    let json_size = aligned(json.len())?;
-    let bin_size = aligned(bin.len())?;
-    let overhead = if bin.is_empty() { 20 } else { 28 };
-    let len = json_size
-        .checked_add(bin_size)
-        .and_then(|size| size.checked_add(overhead))
-        .and_then(|size| u32::try_from(size).ok())
-        .ok_or_else(|| invalid("GLB container exceeds 4 GiB"))?;
-    writer.write_all(b"glTF")?;
-    writer.write_all(&2u32.to_le_bytes())?;
-    writer.write_all(&len.to_le_bytes())?;
-    writer.write_all(&(json_size as u32).to_le_bytes())?;
-    writer.write_all(b"JSON")?;
-    writer.write_all(json)?;
-    writer.write_all(&[b' '; 3][..json_size - json.len()])?;
-    if !bin.is_empty() {
-        writer.write_all(&(bin_size as u32).to_le_bytes())?;
+struct GlbLayout {
+    total: u32,
+    json: u32,
+    bin: u32,
+}
+
+impl GlbLayout {
+    fn new(json: usize, bin: usize) -> Result<Self, ExportError> {
+        let json = aligned(json)?;
+        let bin = aligned(bin)?;
+        let overhead = GLB_HEADER_SIZE + if bin == 0 { 0 } else { GLB_BIN_HEADER_SIZE };
+        let total = json
+            .checked_add(bin)
+            .and_then(|length| length.checked_add(overhead))
+            .and_then(|length| u32::try_from(length).ok())
+            .ok_or_else(|| invalid("GLB container exceeds 4 GiB"))?;
+        Ok(Self {
+            total,
+            json: json as u32,
+            bin: bin as u32,
+        })
+    }
+
+    fn write_header(&self, writer: &mut dyn Write) -> Result<(), ExportError> {
+        writer.write_all(b"glTF")?;
+        writer.write_all(&2u32.to_le_bytes())?;
+        writer.write_all(&self.total.to_le_bytes())?;
+        writer.write_all(&self.json.to_le_bytes())?;
+        writer.write_all(b"JSON")?;
+        Ok(())
+    }
+
+    fn write_bin_header(&self, writer: &mut dyn Write) -> Result<(), ExportError> {
+        writer.write_all(&self.bin.to_le_bytes())?;
         writer.write_all(b"BIN\0")?;
-        writer.write_all(bin)?;
-        writer.write_all(&[0; 3][..bin_size - bin.len()])?;
+        Ok(())
+    }
+}
+
+fn json_error(error: serde_json::Error) -> ExportError {
+    invalid(error.to_string())
+}
+
+fn glb_allocation(error: std::collections::TryReserveError) -> ExportError {
+    invalid(format!("could not reserve GLB buffer: {error}"))
+}
+
+fn write_glb(
+    writer: &mut dyn Write,
+    json: &[u8],
+    bin: &[u8],
+    ctx: &ExportContext<'_>,
+) -> Result<(), ExportError> {
+    ctx.check_cancelled()?;
+    let layout = GlbLayout::new(json.len(), bin.len())?;
+    layout.write_header(writer)?;
+    write_payload(writer, json, ctx)?;
+    writer.write_all(&[b' '; 3][..layout.json as usize - json.len()])?;
+    if !bin.is_empty() {
+        layout.write_bin_header(writer)?;
+        write_payload(writer, bin, ctx)?;
+        writer.write_all(&[0; 3][..layout.bin as usize - bin.len()])?;
+    }
+    Ok(())
+}
+
+fn write_payload(
+    writer: &mut dyn Write,
+    bytes: &[u8],
+    ctx: &ExportContext<'_>,
+) -> Result<(), ExportError> {
+    for chunk in bytes.chunks(COPY_CHUNK_BYTES) {
+        ctx.check_cancelled()?;
+        writer.write_all(chunk)?;
     }
     Ok(())
 }
@@ -602,4 +782,33 @@ fn unit<const N: usize>(value: [f32; N]) -> bool {
         - 1.0)
         .abs()
         <= 4.0 * f64::from(f32::EPSILON)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ExportOptions;
+
+    #[test]
+    fn owned_glb_reuses_the_bin_allocation_and_matches_streamed_bytes() {
+        let settings = ExportOptions::default();
+        let ctx = ExportContext::new("asset.glb", &settings, false);
+        for length in 0..8 {
+            let root = Map::from_iter([("asset".into(), json!({"version": "2.0"}))]);
+            let mut bin = Vec::with_capacity(128);
+            bin.extend(0..length);
+            let initial = bin.as_ptr();
+            let mut streamed = Vec::new();
+            write_glb(
+                &mut streamed,
+                &serde_json::to_vec(&root).unwrap(),
+                &bin,
+                &ctx,
+            )
+            .unwrap();
+            let owned = Document { root, bin }.into_glb(&ctx).unwrap();
+            assert_eq!(owned, streamed);
+            assert_eq!(owned.as_ptr(), initial);
+        }
+    }
 }

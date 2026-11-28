@@ -1,0 +1,112 @@
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+use crate::{CancellationToken, ImportLimits, ImportMode, ProgressCallback, ProgressEvent};
+
+/// A format-specific setting that a plugin can retrieve by type.
+///
+/// Implement this trait for the option types your format plugin accepts.
+///
+/// ```
+/// use baozi_import::{ImportOption, ImportOptions};
+///
+/// struct SceneIndex(usize);
+/// impl ImportOption for SceneIndex {}
+///
+/// let options = ImportOptions::default().with_option(SceneIndex(2));
+/// assert_eq!(options.option::<SceneIndex>().map(|index| index.0), Some(2));
+/// ```
+pub trait ImportOption: Any + Send + Sync + 'static {}
+
+/// Policy, resource limits, and typed settings for an import operation.
+///
+/// Clones share the cancellation token, progress callback, and existing typed
+/// values. Replacing a setting on a clone leaves the original options intact.
+#[derive(Clone, Default)]
+pub struct ImportOptions {
+    mode: ImportMode,
+    limits: ImportLimits,
+    cancellation: CancellationToken,
+    progress: Option<Arc<ProgressCallback>>,
+    options: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+}
+
+impl fmt::Debug for ImportOptions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ImportOptions")
+            .field("mode", &self.mode)
+            .field("limits", &self.limits)
+            .field("cancellation", &self.cancellation)
+            .field("has_progress_callback", &self.progress.is_some())
+            .field("option_count", &self.options.len())
+            .finish()
+    }
+}
+
+impl ImportOptions {
+    /// Returns the policy for handling recoverable format problems.
+    pub fn mode(&self) -> ImportMode {
+        self.mode
+    }
+
+    /// Returns the configured resource limits.
+    pub fn limits(&self) -> &ImportLimits {
+        &self.limits
+    }
+
+    /// Returns the token used to cancel operations using these options.
+    pub fn cancellation(&self) -> &CancellationToken {
+        &self.cancellation
+    }
+
+    /// Retrieves the setting of type `T`, if configured.
+    pub fn option<T: ImportOption>(&self) -> Option<&T> {
+        self.options.get(&TypeId::of::<T>())?.downcast_ref()
+    }
+
+    /// Returns the configured progress callback, if any.
+    pub fn progress(&self) -> Option<&ProgressCallback> {
+        self.progress.as_deref()
+    }
+
+    /// Clones the shared callback so it can be retained or wrapped by a caller.
+    pub fn shared_progress(&self) -> Option<Arc<ProgressCallback>> {
+        self.progress.clone()
+    }
+
+    /// Sets the policy for handling recoverable format problems.
+    pub fn with_mode(mut self, mode: ImportMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Sets the resource limits.
+    pub fn with_limits(mut self, limits: ImportLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Sets the token used to cancel operations using these options.
+    pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
+        self.cancellation = token;
+        self
+    }
+
+    /// Stores a format setting, replacing any previously configured value of the same type.
+    pub fn with_option<T: ImportOption>(mut self, option: T) -> Self {
+        self.options.insert(TypeId::of::<T>(), Arc::new(option));
+        self
+    }
+
+    /// Sets the callback that observes the operation's progress.
+    pub fn with_progress(
+        mut self,
+        callback: impl Fn(ProgressEvent<'_>) + Send + Sync + 'static,
+    ) -> Self {
+        self.progress = Some(Arc::new(callback));
+        self
+    }
+}

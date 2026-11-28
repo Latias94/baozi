@@ -7,75 +7,134 @@ use crate::{
     TypedAttribute,
 };
 
+/// A structural or numeric error in scene data or an operation on it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ValidationError {
+    /// A typed reference points outside its arena.
     #[error("invalid {arena} ID {id}")]
-    InvalidId { arena: &'static str, id: u32 },
+    InvalidId {
+        /// Name of the referenced arena or entity kind.
+        arena: &'static str,
+        /// Invalid zero-based index.
+        id: u32,
+    },
+    /// The hierarchy contains a cycle. The ID identifies a node unreachable from any root.
     #[error("node hierarchy contains a cycle at {0:?}")]
     CycleDetected(NodeId),
+    /// The node has a missing, repeated, or inconsistent root or parent link.
     #[error("inconsistent parent, child, or root link for {0:?}")]
     InvalidHierarchy(NodeId),
+    /// The node's authored local transform fails [`AuthoredTransform::is_valid`].
     #[error("invalid local transform for {0:?}")]
     InvalidTransform(NodeId),
+    /// The mesh instance is unlinked, linked more than once, or linked by the wrong node.
+    /// The payload is the instance's arena index.
     #[error("mesh instance {0} must belong to exactly one node")]
     InvalidInstance(usize),
+    /// A repeated placement has an invalid local transform.
     #[error("invalid local transform at placement {transform} of mesh instance {instance}")]
-    InvalidInstanceTransform { instance: usize, transform: usize },
+    InvalidInstanceTransform {
+        /// Arena index of the mesh instance.
+        instance: usize,
+        /// Index within the instance's placement transforms.
+        transform: usize,
+    },
+    /// A node lists the same camera attachment more than once.
     #[error("node {node:?} attaches camera {camera:?} more than once")]
-    DuplicateCameraAttachment { node: NodeId, camera: CameraId },
+    DuplicateCameraAttachment {
+        /// Node with the repeated attachment.
+        node: NodeId,
+        /// Repeated camera ID.
+        camera: CameraId,
+    },
+    /// A node lists the same light attachment more than once.
     #[error("node {node:?} attaches light {light:?} more than once")]
-    DuplicateLightAttachment { node: NodeId, light: LightId },
+    DuplicateLightAttachment {
+        /// Node with the repeated attachment.
+        node: NodeId,
+        /// Repeated light ID.
+        light: LightId,
+    },
+    /// A primitive's corner count or polygon face sizes are incompatible with its topology.
     #[error("invalid corner or polygon counts for {topology:?} with {corners} corners")]
     TopologyMismatch {
+        /// Topology used to interpret the corner stream.
         topology: TopologyKind,
+        /// Actual number of entries in the explicit or implicit corner stream.
         corners: usize,
     },
+    /// An attribute payload has the wrong element or scalar count.
     #[error(transparent)]
     AttributeLengthMismatch(Box<AttributeLengthError>),
+    /// A custom attribute has an empty name.
     #[error("custom attribute name must not be empty")]
     EmptyCustomAttributeName,
+    /// A custom attribute specifies zero scalars per element.
     #[error("custom attribute lane count must be greater than zero")]
     ZeroCustomAttributeLanes,
+    /// A signed tangent basis requires a handedness sign of `-1` or `1` in the fourth component.
     #[error("tangent handedness must be -1 or 1")]
     InvalidTangentSign,
+    /// A checked numeric value is NaN or infinite. The payload names the context.
     #[error("non-finite value in {0}")]
     NonFiniteValue(&'static str),
+    /// A corner references a vertex outside the primitive's position stream.
     #[error("vertex index {index} exceeds vertex count {vertices}")]
-    InvalidIndex { index: u32, vertices: usize },
+    InvalidIndex {
+        /// Invalid zero-based vertex index.
+        index: u32,
+        /// Number of positions in the primitive.
+        vertices: usize,
+    },
+    /// A morph weight or delta layout is inconsistent with the mesh's targets or attributes.
     #[error("inconsistent morph targets or deltas")]
     InvalidMorph,
+    /// Vertex influence rows have an invalid layout, weight, or joint palette index.
     #[error("invalid vertex influence rows or joint palette indices")]
     InvalidInfluences,
+    /// A skin has invalid joints or inverse bind matrices. The payload is its arena index.
     #[error("invalid skin {0}")]
     InvalidSkin(usize),
+    /// Palette computation requires one inverse bind matrix per joint.
     #[error("the skin must supply one inverse bind matrix per joint")]
     InvalidSkinPalette,
+    /// A clip has an invalid duration or channel. The payload is its arena index.
     #[error("invalid animation {0}")]
     InvalidAnimation(usize),
+    /// Material factors or binding parameters are invalid. The payload is the material's arena index.
     #[error("invalid material {0}")]
     InvalidMaterial(usize),
+    /// A primitive assigns multiple overrides for the same material variant ID.
     #[error("primitive maps material variant {0:?} more than once")]
     DuplicateMaterialVariantMapping(MaterialVariantId),
+    /// An image has invalid payload dimensions or missing data. The payload is its arena index.
     #[error("invalid image {0}")]
     InvalidImage(usize),
+    /// Camera projection, axes, or optical dimensions are invalid. The payload is its arena index.
     #[error("invalid camera {0}")]
     InvalidCamera(usize),
+    /// Light emission, shape, axes, or attenuation is invalid. The payload is its arena index.
     #[error("invalid light {0}")]
     InvalidLight(usize),
+    /// The declared length scale is invalid, or the up and front axes are on the same axis.
     #[error("invalid scene space")]
     InvalidSpace,
+    /// A primitive supplies invalid extrema or bounds for an empty position stream.
     #[error("invalid primitive bounds")]
     InvalidBounds,
 }
 
-/// An attribute stream whose length differs from the length of its domain.
+/// An attribute stream with an unexpected element or scalar count.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{attribute} has {actual} values, expected {expected}")]
 #[non_exhaustive]
 pub struct AttributeLengthError {
+    /// Name of the attribute or stream being checked.
     pub attribute: &'static str,
+    /// Required count for the declared domain and layout.
     pub expected: usize,
+    /// Count supplied by the payload.
     pub actual: usize,
 }
 
@@ -94,6 +153,15 @@ const _: () = assert!(std::mem::size_of::<ValidationError>() <= 24);
 
 impl Scene {
     /// Checks arena references, hierarchy consistency, and entity payloads.
+    ///
+    /// The root and child lists must reach each node exactly once, and parent and child links
+    /// must agree. Each mesh instance must appear exactly once on its placing node.
+    /// Primitive checks include topology counts, vertex indices, attribute lengths, and numeric
+    /// values. Encoded images are checked for nonempty bytes, and external images for a nonempty URI.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`ValidationError`] encountered.
     pub fn validate(&self) -> Result<(), ValidationError> {
         if self
             .space

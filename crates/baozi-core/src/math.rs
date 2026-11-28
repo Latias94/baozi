@@ -4,38 +4,50 @@ use std::ops::{Add, Mul, Neg, Sub};
 
 macro_rules! define_vector {
     ($name:ident, $len:literal, $($field:ident),+) => {
+        #[doc = concat!("A ", stringify!($len), "-component `f32` vector in axis order.")]
         #[repr(C)]
         #[derive(Debug, Default, Clone, Copy, PartialEq)]
         #[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
         #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
         pub struct $name {
-            $(pub $field: f32),+
+            $(
+                #[doc = concat!("The `", stringify!($field), "` component.")]
+                pub $field: f32
+            ),+
         }
 
         impl $name {
+            /// The vector with all components set to zero.
             pub const ZERO: Self = Self::from_array([0.0; $len]);
+            /// The vector with all components set to one.
             pub const ONE: Self = Self::from_array([1.0; $len]);
 
+            /// Constructs a vector from its components in axis order.
             pub const fn new($($field: f32),+) -> Self {
                 Self { $($field),+ }
             }
 
+            /// Constructs a vector from an array of components in axis order.
             pub const fn from_array([$($field),+]: [f32; $len]) -> Self {
                 Self::new($($field),+)
             }
 
+            /// Returns the components in axis order.
             pub const fn to_array(self) -> [f32; $len] {
                 [$(self.$field),+]
             }
 
+            /// Returns whether every component is finite.
             pub fn is_finite(self) -> bool {
                 self.to_array().into_iter().all(f32::is_finite)
             }
 
+            /// Returns the sum of corresponding component products.
             pub fn dot(self, rhs: Self) -> f32 {
                 [$(self.$field * rhs.$field),+].into_iter().sum()
             }
 
+            /// Returns the Euclidean length, computed in `f64` and rounded to `f32`.
             pub fn length(self) -> f32 {
                 self.length_f64() as f32
             }
@@ -127,6 +139,7 @@ define_vector!(Vec3, 3, x, y, z);
 define_vector!(Vec4, 4, x, y, z, w);
 
 impl Vec3 {
+    /// Returns the right-handed cross product `self × rhs`.
     pub fn cross(self, rhs: Self) -> Self {
         Self::new(
             self.y * rhs.z - self.z * rhs.y,
@@ -142,35 +155,46 @@ impl Vec3 {
 #[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Quat {
+    /// Coefficient of the first imaginary component.
     pub x: f32,
+    /// Coefficient of the second imaginary component.
     pub y: f32,
+    /// Coefficient of the third imaginary component.
     pub z: f32,
+    /// Real scalar component.
     pub w: f32,
 }
 
 impl Quat {
+    /// Unit quaternion representing zero rotation.
     pub const IDENTITY: Self = Self::from_xyzw(0.0, 0.0, 0.0, 1.0);
 
+    /// Stores the given imaginary components and scalar `w` as supplied.
     pub const fn from_xyzw(x: f32, y: f32, z: f32, w: f32) -> Self {
         Self { x, y, z, w }
     }
 
+    /// Constructs a quaternion from components in `[x, y, z, w]` order.
     pub const fn from_array([x, y, z, w]: [f32; 4]) -> Self {
         Self::from_xyzw(x, y, z, w)
     }
 
+    /// Returns the components in `[x, y, z, w]` order.
     pub const fn to_array(self) -> [f32; 4] {
         [self.x, self.y, self.z, self.w]
     }
 
+    /// Returns whether every component is finite.
     pub fn is_finite(self) -> bool {
         self.to_array().into_iter().all(f32::is_finite)
     }
 
+    /// Returns the Euclidean norm, computed in `f64` and rounded to `f32`.
     pub fn length(self) -> f32 {
         self.dot_f64(self).sqrt() as f32
     }
 
+    /// Returns the squared Euclidean norm as `f32`.
     pub fn length_squared(self) -> f32 {
         self.dot(self)
     }
@@ -200,10 +224,12 @@ impl Quat {
         self.normalize().unwrap_or(Self::IDENTITY)
     }
 
+    /// Returns the conjugate by negating the three imaginary components.
     pub const fn conjugate(self) -> Self {
         Self::from_xyzw(-self.x, -self.y, -self.z, self.w)
     }
 
+    /// Returns the component-wise dot product, accumulated in `f64` and rounded to `f32`.
     pub fn dot(self, other: Self) -> f32 {
         self.dot_f64(other) as f32
     }
@@ -330,10 +356,12 @@ impl Neg for Quat {
 #[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Mat4 {
+    /// Matrix entries addressed as `columns[column][row]`.
     pub columns: [[f32; 4]; 4],
 }
 
 impl Mat4 {
+    /// The 4×4 identity matrix.
     pub const IDENTITY: Self = Self::from_cols_array_2d([
         [1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
@@ -341,10 +369,12 @@ impl Mat4 {
         [0.0, 0.0, 0.0, 1.0],
     ]);
 
+    /// Constructs a matrix from four columns in order.
     pub const fn from_cols_array_2d(columns: [[f32; 4]; 4]) -> Self {
         Self { columns }
     }
 
+    /// Returns the four columns in order.
     pub const fn to_cols_array_2d(self) -> [[f32; 4]; 4] {
         self.columns
     }
@@ -401,6 +431,7 @@ impl Mat4 {
         ])
     }
 
+    /// Returns whether all sixteen entries are finite.
     pub fn is_finite(self) -> bool {
         self.columns.into_iter().flatten().all(f32::is_finite)
     }
@@ -767,7 +798,9 @@ fn determinant_with_compensation([[ax, ay, az], [bx, by, bz], [cx, cy, cz]]: [[f
 #[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Aabb {
+    /// Component-wise lower corner.
     pub min: Vec3,
+    /// Component-wise upper corner.
     pub max: Vec3,
 }
 
@@ -777,6 +810,7 @@ impl Aabb {
         Self { min, max }
     }
 
+    /// Checks that both corners are finite and each minimum is at most its maximum.
     pub fn is_valid(self) -> bool {
         self.min.is_finite()
             && self.max.is_finite()
@@ -815,6 +849,7 @@ impl Aabb {
         })
     }
 
+    /// Returns the midpoint between the corners along each axis.
     pub fn center(self) -> Vec3 {
         Vec3::new(
             self.min.x.midpoint(self.max.x),

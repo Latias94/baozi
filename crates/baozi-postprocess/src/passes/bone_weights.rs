@@ -4,8 +4,10 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 
 use super::topology::checkpoint;
 
+/// Keeps each vertex's strongest skin influences and normalizes the remaining weights.
 #[derive(Debug, Clone, Copy)]
 pub struct LimitBoneWeights {
+    /// Positive maximum number of influences per vertex.
     pub max_weights: usize,
 }
 
@@ -15,8 +17,12 @@ impl Default for LimitBoneWeights {
     }
 }
 
-impl LimitBoneWeights {
-    pub(crate) fn validate_options(&self) -> Result<(), PostProcessError> {
+impl PostProcessPass for LimitBoneWeights {
+    fn name(&self) -> &'static str {
+        "limit_bone_weights"
+    }
+
+    fn validate(&self, _: &Scene) -> Result<(), PostProcessError> {
         if self.max_weights == 0 {
             return Err(PostProcessError::invalid(
                 "bone weight limit must be positive",
@@ -24,20 +30,13 @@ impl LimitBoneWeights {
         }
         Ok(())
     }
-}
-
-impl PostProcessPass for LimitBoneWeights {
-    fn name(&self) -> &'static str {
-        "limit_bone_weights"
-    }
-
     fn run(
         &self,
         scene: &mut Scene,
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         context.check_cancelled()?;
-        self.validate_options()?;
+        self.validate(scene)?;
         let mut row = Vec::new();
         for primitive in scene
             .meshes

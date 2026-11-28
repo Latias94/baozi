@@ -42,6 +42,8 @@ jobs:
       - run: cargo nextest run --locked -p baozi --no-default-features
       - run: cargo nextest run --locked -p baozi --no-default-features --features format-obj,postprocess
       - run: cargo nextest run --locked -p baozi-format-gltf --no-default-features
+      - run: cargo test --locked -p baozi-export --no-default-features
+      - run: cargo nextest run --locked -p baozi --no-default-features --features export,format-vrm
       - run: cargo test --locked --doc --workspace --all-features
       - run: cargo deny --locked --all-features check
       - run: cargo deny --locked --all-features --manifest-path fuzz/Cargo.toml check

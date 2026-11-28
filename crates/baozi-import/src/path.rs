@@ -1,21 +1,32 @@
 use std::{borrow::Cow, fmt};
 
+use fluent_uri::{Uri, UriRef};
+
 /// An error in an asset path or its lexical resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum PathError {
+    /// A local path or its normalized form was empty.
     #[error("asset path is empty")]
     Empty,
+    /// The supplied path contains a NUL byte.
     #[error("asset path contains a NUL byte")]
     Nul,
+    /// Dot segments would traverse above the lexical root.
     #[error("asset path traverses above its root")]
     Escape,
+    /// A Windows namespace prefix lacks a required root component.
     #[error("asset path has an incomplete root prefix")]
     IncompleteRoot,
+    /// The normalized path's prefix would conflict with its path type.
     #[error("normalizing the relative asset path would give it a drive or URI prefix")]
     AmbiguousPrefix,
+    /// A local path resolver received a relative reference with a URI origin.
     #[error("resolving a relative reference from a URI requires a custom asset resolver")]
     RelativeToUri,
+    /// The base or reference failed URI parsing or reference resolution.
+    #[error("invalid asset URI or URI reference")]
+    InvalidUri,
 }
 
 /// A UTF-8 asset location. Local paths use `/` separators, are normalized
@@ -28,6 +39,7 @@ pub enum PathError {
 pub struct AssetPath(String);
 
 impl AssetPath {
+    /// Normalizes a local path or stores an opaque URI spelling.
     pub fn new(path: impl AsRef<str>) -> Result<Self, PathError> {
         let path = path.as_ref();
         validate_input(path)?;
@@ -70,6 +82,27 @@ impl AssetPath {
         normalize_components(prefix, &joined, root_depth).map(Self)
     }
 
+    /// Resolves an RFC 3986 reference against this URI using its query and path as the base.
+    /// Resolution discards the base fragment and preserves escapes in the surviving components.
+    pub fn resolve_uri_relative(&self, reference: &str) -> Result<Self, PathError> {
+        if reference.contains('\0') {
+            return Err(PathError::Nul);
+        }
+        if !self.is_uri() {
+            return Err(PathError::InvalidUri);
+        }
+        let base = Uri::parse(self.as_str()).map_err(|_| PathError::InvalidUri)?;
+        let reference = UriRef::parse(reference).map_err(|_| PathError::InvalidUri)?;
+        let resolved = reference
+            .resolve_against(&base.strip_fragment())
+            .map_err(|_| PathError::InvalidUri)?;
+        if !has_uri_scheme(resolved.as_str()) {
+            return Err(PathError::AmbiguousPrefix);
+        }
+        Ok(Self(resolved.into_string()))
+    }
+
+    /// Borrows the stored path or URI spelling.
     pub fn as_str(&self) -> &str {
         &self.0
     }

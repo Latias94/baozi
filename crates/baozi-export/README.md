@@ -1,7 +1,9 @@
 # baozi-export
 
-Export Baozi scenes to GLB, glTF 2.0, STL, OBJ/MTL, and PLY. The default exporter
-registers all four format plugins. Every export validates the input scene.
+Export Baozi scenes to GLB, glTF 2.0, STL, OBJ/MTL, and PLY. The built-in
+plugins are enabled by default through `format-gltf`, `format-stl`, `format-obj`,
+and `format-ply`. With `default-features = false`, the registry starts empty
+and accepts custom plugins. Every export validates the input scene.
 
 ```rust
 use baozi_export::{ExportMode, Exporter};
@@ -11,24 +13,34 @@ let (glb, report) = Exporter::default()
     .export_to_bytes("scene.glb", &scene)?;
 ```
 
-Lenient mode reports format-specific losses. Strict mode rejects them. Use a
-writer or byte buffer for a self-contained asset, or supply an `ExportSink` for
-a primary asset and its sibling resources. The `fs` feature enables file export
-on native targets.
+Lenient mode reports up to 1024 distinct losses by default. Strict mode rejects
+losses as errors. Use a writer or byte buffer for one asset, `export_to_memory`
+for an owned primary asset and its sidecars, or `export_to_sink` to deliver
+them to a destination. A borrowed `BTreeMap<String, Vec<u8>>` or
+`HashMap<String, Vec<u8>>` accepts the owned buffers directly. The `fs` feature
+enables file export on native targets.
 
 GLB stores the binary data inside the container. By default, `.gltf` embeds its
-buffer for writer and byte output and places it alongside the JSON for file or
-sink output. Set `formats::gltf::GltfBuffer` to choose the buffer layout explicitly.
-STL and PLY default to binary. Set `formats::stl::StlEncoding` or
-`formats::ply::PlyEncoding` to select ASCII. OBJ can write an MTL library and
-encoded image sidecars to a file or sink.
+buffer for writer and byte output and places it alongside the JSON when sidecars
+are supported. Set `formats::GltfBuffer` to choose the buffer layout explicitly.
+Set `formats::GltfImageStorage::SeparateFiles` to write images as sibling URIs in
+glTF or GLB. This requires a sidecar-capable output when the scene includes images.
+STL and PLY default to binary. Set `formats::StlEncoding` or `formats::PlyEncoding`
+to select ASCII. OBJ can write an MTL library and encoded image sidecars.
+
+Use `ExportOptions` with a per-call export method to change loss policy, progress,
+or cancellation while reusing a registry. Custom format options implement
+`ExportOption`. Encoders can reserve names with `ExportContext::reserve_sidecar_name`
+and move encoded buffers into the export with `ExportContext::stage_sidecar`.
 
 Native file export writes sibling resources before the primary asset. It can
 reuse an existing sibling with identical contents and reports a conflict if the
 contents differ. If a sibling write or primary replacement fails, the exporter
 attempts to remove only the siblings it created during that call.
 File publication and rollback are serialized within a process. Coordinate separate
-processes that write assets into a shared directory.
+processes that write assets into a shared directory. Cancellation takes effect until
+publication begins. A direct writer can contain partial output after an encoding,
+cancellation, or I/O error.
 
 GLB and glTF preserve Baozi mesh instance metadata in the placing node's
 `extras.baoziInstanceMetadata`. Read that field from the node after importing

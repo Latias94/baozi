@@ -9,6 +9,7 @@ confidence-threshold = 0.8
 exceptions = [
     { allow = ["NCSA"], crate = "libfuzzer-sys@0.4.13" },
     { allow = ["BSD-3-Clause"], crate = "encoding_rs" },
+    { allow = ["MIT-0"], crate = "borrow-or-share" },
     { allow = ["ISC"], crate = "libloading" },
 ]
 

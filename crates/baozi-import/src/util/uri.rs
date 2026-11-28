@@ -1,39 +1,72 @@
-use std::borrow::Cow;
+//! URI decoding helpers for format plugins.
 
+use std::borrow::Cow;
+use std::io::{self, Read};
+
+use base64::{Engine, engine::general_purpose, read::DecoderReader};
 use memchr::memchr;
 
-use crate::{ImportError, ImportErrorKind};
+use crate::limits::try_reserve_exact;
+use crate::{ImportError, ImportLimits, ImportMode};
 
 /// Decodes `%HH` escapes once, leaving literal `+` bytes intact.
 pub fn percent_decode(input: &str) -> Result<Cow<'_, [u8]>, ImportError> {
+    percent_decode_with_capacity(input, input.len())
+}
+
+fn percent_decode_with_capacity(
+    input: &str,
+    capacity: usize,
+) -> Result<Cow<'_, [u8]>, ImportError> {
     let bytes = input.as_bytes();
     let Some(first_escape) = memchr(b'%', bytes) else {
         return Ok(Cow::Borrowed(bytes));
     };
 
     let mut decoded = Vec::new();
-    decoded
-        .try_reserve_exact(bytes.len())
-        .map_err(|_| ImportErrorKind::Allocation {
-            resource: "percent-decoded URI bytes",
-            additional: bytes.len(),
-        })?;
+    try_reserve_exact(&mut decoded, capacity, "percent-decoded URI bytes")?;
     decoded.extend_from_slice(&bytes[..first_escape]);
-    let mut remaining = bytes[first_escape..].iter().copied();
-    while let Some(byte) = remaining.next() {
-        let byte = if byte == b'%' {
-            let high = remaining.next().and_then(hex_digit);
-            let low = remaining.next().and_then(hex_digit);
-            let (high, low) = high
-                .zip(low)
-                .ok_or_else(|| ImportError::invalid_data("invalid percent escape in URI"))?;
-            (high << 4) | low
-        } else {
-            byte
-        };
+    let mut remaining = &bytes[first_escape..];
+    while let Some(byte) = next_percent_byte(&mut remaining)
+        .map_err(|error| ImportError::invalid_data(error.to_string()))?
+    {
         decoded.push(byte);
     }
     Ok(Cow::Owned(decoded))
+}
+
+fn next_percent_byte(bytes: &mut &[u8]) -> io::Result<Option<u8>> {
+    let Some((&first, rest)) = bytes.split_first() else {
+        return Ok(None);
+    };
+    if first != b'%' {
+        *bytes = rest;
+        return Ok(Some(first));
+    }
+    if let [high, low, rest @ ..] = rest
+        && let Some((high, low)) = hex_digit(*high).zip(hex_digit(*low))
+    {
+        *bytes = rest;
+        return Ok(Some((high << 4) | low));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid percent escape in URI",
+    ))
+}
+
+struct PercentReader<'a>(&'a [u8]);
+
+impl Read for PercentReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        for (index, slot) in buffer.iter_mut().enumerate() {
+            let Some(byte) = next_percent_byte(&mut self.0)? else {
+                return Ok(index);
+            };
+            *slot = byte;
+        }
+        Ok(buffer.len())
+    }
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -63,10 +96,7 @@ pub fn normalize_relative_uri(uri: &str) -> Result<Cow<'_, str>, ImportError> {
     let mut path = uri.contains(['%', '\\']).then(String::new);
     if let Some(path) = &mut path {
         path.try_reserve_exact(uri.len())
-            .map_err(|_| ImportErrorKind::Allocation {
-                resource: "relative asset URI bytes",
-                additional: uri.len(),
-            })?;
+            .map_err(|_| ImportError::allocation("relative asset URI bytes", uri.len()))?;
     }
 
     for (index, raw_segment) in uri.split(['/', '\\']).enumerate() {
@@ -127,9 +157,119 @@ pub fn split_data_uri(uri: &str) -> Result<DataUri<'_>, ImportError> {
     })
 }
 
+/// Computes the decoded data URI length without allocating.
+/// This validates percent escapes. The base64 alphabet and padding are checked at decode time.
+pub fn data_uri_byte_len(data: &DataUri<'_>) -> Result<u64, ImportError> {
+    data_uri_lengths(data).map(|(_, decoded)| decoded as u64)
+}
+
+/// Decodes a parsed data URI with a maximum decoded length in bytes.
+/// The encoded and decoded lengths are checked before allocating. Strict mode requires
+/// canonical standard base64 padding. Lenient mode also accepts unpadded base64.
+/// Escaped base64 is decoded in bounded chunks without buffering its unescaped text.
+pub fn decode_data_uri(
+    data: &DataUri<'_>,
+    maximum: u64,
+    mode: ImportMode,
+) -> Result<Vec<u8>, ImportError> {
+    let unescaped_maximum = if data.is_base64 {
+        maximum.div_ceil(3).saturating_mul(4)
+    } else {
+        maximum
+    };
+    ImportLimits::check_bytes(
+        "encoded data URI bytes",
+        data.payload.len() as u64,
+        unescaped_maximum.saturating_mul(3),
+    )?;
+    let (unescaped, decoded) = data_uri_lengths(data)?;
+    ImportLimits::check_bytes("data URI bytes", decoded as u64, maximum)?;
+
+    if !data.is_base64 {
+        return match percent_decode_with_capacity(data.payload, unescaped)? {
+            Cow::Owned(bytes) => Ok(bytes),
+            Cow::Borrowed(bytes) => {
+                let mut owned = Vec::new();
+                try_reserve_exact(&mut owned, decoded, "data URI bytes")?;
+                owned.extend_from_slice(bytes);
+                Ok(owned)
+            }
+        };
+    }
+
+    let engine = if mode == ImportMode::Lenient && strip_base64_padding(data.payload).is_none() {
+        &general_purpose::STANDARD_NO_PAD
+    } else {
+        &general_purpose::STANDARD
+    };
+    let mut bytes = Vec::new();
+    try_reserve_exact(&mut bytes, decoded, "data URI bytes")?;
+    bytes.resize(decoded, 0);
+    if data.payload.contains('%') {
+        let mut reader = DecoderReader::new(PercentReader(data.payload.as_bytes()), engine);
+        let extra = reader
+            .read_exact(&mut bytes)
+            .and_then(|()| reader.read(&mut [0]))
+            .map_err(|error| {
+                ImportError::invalid_data(format!("invalid base64 data URI: {error}"))
+            })?;
+        if extra != 0 {
+            return Err(ImportError::invalid_data("invalid base64 data URI length"));
+        }
+    } else {
+        let written = engine
+            .decode_slice(data.payload.as_bytes(), &mut bytes)
+            .map_err(|error| {
+                ImportError::invalid_data(format!("invalid base64 data URI: {error}"))
+            })?;
+        bytes.truncate(written);
+    }
+    Ok(bytes)
+}
+
+fn strip_base64_padding(payload: &str) -> Option<&str> {
+    payload
+        .strip_suffix('=')
+        .or_else(|| payload.strip_suffix("%3D"))
+        .or_else(|| payload.strip_suffix("%3d"))
+}
+
+fn data_uri_lengths(data: &DataUri<'_>) -> Result<(usize, usize), ImportError> {
+    let mut unpadded = data.payload;
+    let mut padding = 0;
+    if data.is_base64 {
+        for _ in 0..2 {
+            let Some(stripped) = strip_base64_padding(unpadded) else {
+                break;
+            };
+            unpadded = stripped;
+            padding += 1;
+        }
+    }
+    let mut escapes = 0;
+    for tail in unpadded.split('%').skip(1) {
+        if !tail
+            .as_bytes()
+            .get(..2)
+            .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+        {
+            return Err(ImportError::invalid_data("invalid percent escape in URI"));
+        }
+        escapes += 1;
+    }
+    let unescaped = unpadded.len() - 2 * escapes;
+    let decoded = if data.is_base64 {
+        unescaped - unescaped.div_ceil(4)
+    } else {
+        unescaped
+    };
+    Ok((unescaped + padding, decoded))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ImportErrorKind;
 
     #[test]
     fn percent_decoding_borrows_plain_bytes_and_decodes_once() {
@@ -203,5 +343,40 @@ mod tests {
         );
         assert!(split_data_uri("data:text/plain#preview,fixture").is_err());
         assert!(split_data_uri("asset:,fixture").is_err());
+    }
+
+    #[test]
+    fn escaped_base64_preserves_padding_rules_across_chunks() {
+        let payload = format!("{}%5A%67%3d%3D", "%5A%6D%39%76".repeat(4096));
+        let data = DataUri {
+            metadata: "",
+            is_base64: true,
+            payload: &payload,
+        };
+        let expected = "foo".repeat(4096) + "f";
+        let length = expected.len() as u64;
+        assert_eq!(data_uri_byte_len(&data).unwrap(), length);
+        assert_eq!(
+            decode_data_uri(&data, length, ImportMode::Strict).unwrap(),
+            expected.as_bytes()
+        );
+        assert!(matches!(
+            decode_data_uri(&data, length - 1, ImportMode::Strict)
+                .unwrap_err()
+                .kind(),
+            ImportErrorKind::LimitExceeded { .. }
+        ));
+        let unpadded = DataUri {
+            payload: "%5a%67",
+            ..data
+        };
+        assert!(decode_data_uri(&unpadded, 1, ImportMode::Strict).is_err());
+        assert_eq!(
+            decode_data_uri(&unpadded, 1, ImportMode::Lenient).unwrap(),
+            b"f"
+        );
+        for payload in ["%5A%67%3D%3DZg==", "%5A%68%3D%3D", "%5A%21%3D%3D", "%5A"] {
+            assert!(decode_data_uri(&DataUri { payload, ..data }, 8, ImportMode::Strict).is_err());
+        }
     }
 }

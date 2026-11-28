@@ -1,3 +1,5 @@
+//! Text decoding and source-aware line scanning.
+
 use std::borrow::Cow;
 
 use memchr::memchr2;
@@ -10,6 +12,7 @@ pub const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 /// A line of decoded text without its terminator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextLine<'a> {
+    /// Decoded line contents.
     pub text: &'a str,
     /// One-based line number.
     pub number: usize,
@@ -27,6 +30,7 @@ pub struct TextScanner<'a> {
 }
 
 impl<'a> TextScanner<'a> {
+    /// Scans decoded text from the first line, skipping a leading UTF-8 BOM.
     pub fn new(text: &'a str) -> Self {
         let offset = if text.as_bytes().starts_with(UTF8_BOM) {
             UTF8_BOM.len()

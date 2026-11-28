@@ -9,21 +9,23 @@ pub(super) use checked_count as output_corner_count;
 
 pub(super) const CHECK_INTERVAL: usize = 4096;
 
-pub(super) fn checkpoint(
-    ctx: Option<&PassContext<'_>>,
-    index: usize,
-) -> Result<(), PostProcessError> {
+/// Polls the optional context for cancellation at item zero and at regular item intervals.
+/// Pass a zero-based loop index, or pass zero to force a check.
+pub fn checkpoint(ctx: Option<&PassContext<'_>>, index: usize) -> Result<(), PostProcessError> {
     if let Some(ctx) = ctx.filter(|_| index.is_multiple_of(CHECK_INTERVAL)) {
         ctx.check_cancelled()?;
     }
     Ok(())
 }
 
-/// Expands connected line and triangle streams into indexed lists.
-pub(super) fn lower_strips_with_context(
+/// Expands line loops and strips, triangle strips, and triangle fans into indexed lists.
+/// Corner and face attributes follow the expanded topology. If expansion fails, the primitive
+/// is unmodified. Other topologies are accepted as no-ops.
+pub fn lower_strips_with_context(
     p: &mut Primitive,
     ctx: Option<&PassContext<'_>>,
 ) -> Result<(), PostProcessError> {
+    checkpoint(ctx, 0)?;
     let topology = list_topology(p.topology);
     if topology == p.topology {
         return Ok(());
@@ -78,7 +80,12 @@ pub(super) fn checked_count(rows: usize, width: usize) -> Result<usize, PostProc
         .ok_or_else(|| PostProcessError::invalid("output element count overflow"))
 }
 
-pub(super) fn replace_faces(
+/// Replaces connectivity using one source corner per output corner and one source face per
+/// output face. The output indices refer to the original positions. Use `sizes` for polygons.
+///
+/// Corner and face attributes follow the supplied selections. Malformed topology, invalid
+/// selections, and cancellation return an error before the primitive is modified.
+pub fn replace_faces(
     p: &mut Primitive,
     topology: TopologyKind,
     sizes: Option<Vec<u32>>,
@@ -86,6 +93,12 @@ pub(super) fn replace_faces(
     faces: Rows<'_>,
     ctx: Option<&PassContext<'_>>,
 ) -> Result<(), PostProcessError> {
+    let face_count = face_layout(topology, sizes.as_deref(), corners.len(), ctx)?;
+    if faces.checked_len()? != face_count {
+        return Err(PostProcessError::invalid(
+            "face remap length does not match the replacement topology",
+        ));
+    }
     let mut indices = reserved(corners.len())?;
     for (i, &corner) in corners.iter().enumerate() {
         checkpoint(ctx, i)?;
@@ -102,18 +115,34 @@ pub(super) fn replace_faces(
     Ok(())
 }
 
-pub(super) fn validate_topology(
+/// Checks corner counts and polygon face sizes for the primitive's topology.
+/// Use [`checked_vertex`] to validate a corner's vertex index.
+pub fn validate_topology(
     p: &Primitive,
     ctx: Option<&PassContext<'_>>,
 ) -> Result<(), PostProcessError> {
-    let corners = p.corner_count();
+    face_layout(
+        p.topology,
+        p.polygon_face_sizes.as_deref(),
+        p.corner_count(),
+        ctx,
+    )
+    .map(|_| ())
+}
+
+pub(super) fn face_layout(
+    topology: TopologyKind,
+    sizes: Option<&[u32]>,
+    corners: usize,
+    ctx: Option<&PassContext<'_>>,
+) -> Result<usize, PostProcessError> {
+    checkpoint(ctx, 0)?;
     let invalid = || {
         PostProcessError::invalid(format!(
-            "invalid {:?} topology for {corners} corners",
-            p.topology
+            "invalid {topology:?} topology for {corners} corners"
         ))
     };
-    let valid = match (p.topology, &p.polygon_face_sizes) {
+    let count = match (topology, sizes) {
         (TopologyKind::Polygons, Some(sizes)) => {
             let mut total = 0usize;
             for (i, &size) in sizes.iter().enumerate() {
@@ -123,22 +152,25 @@ pub(super) fn validate_topology(
                     .filter(|_| size >= 3)
                     .ok_or_else(invalid)?;
             }
-            total == corners
+            (total == corners).then_some(sizes.len())
         }
-        (TopologyKind::Polygons, None) | (_, Some(_)) => false,
-        (TopologyKind::Points, None) => true,
-        (TopologyKind::Lines, None) => corners.is_multiple_of(2),
-        (TopologyKind::Triangles, None) => corners.is_multiple_of(3),
-        (TopologyKind::LineStrip | TopologyKind::LineLoop, None) => corners == 0 || corners >= 2,
-        (TopologyKind::TriangleStrip | TopologyKind::TriangleFan, None) => {
-            corners == 0 || corners >= 3
+        (TopologyKind::Points, None) => Some(corners),
+        (TopologyKind::Lines, None) if corners.is_multiple_of(2) => Some(corners / 2),
+        (TopologyKind::Triangles, None) if corners.is_multiple_of(3) => Some(corners / 3),
+        (TopologyKind::LineStrip, None) if corners != 1 => Some(corners.saturating_sub(1)),
+        (TopologyKind::LineLoop, None) if corners != 1 => Some(corners),
+        (TopologyKind::TriangleStrip | TopologyKind::TriangleFan, None)
+            if corners == 0 || corners >= 3 =>
+        {
+            Some(corners.saturating_sub(2))
         }
-        _ => false,
+        _ => None,
     };
-    if valid { Ok(()) } else { Err(invalid()) }
+    count.ok_or_else(invalid)
 }
 
-pub(super) fn checked_vertex(p: &Primitive, corner: usize) -> Result<usize, PostProcessError> {
+/// Resolves a source corner to its position index, checking both bounds.
+pub fn checked_vertex(p: &Primitive, corner: usize) -> Result<usize, PostProcessError> {
     if corner >= p.corner_count() {
         return Err(PostProcessError::invalid(format!(
             "corner {corner} is out of bounds"
@@ -163,7 +195,11 @@ pub(super) fn finite_position(p: &Primitive, vertex: usize) -> Result<[f64; 3], 
     Ok(position)
 }
 
-pub(super) fn collinear(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> bool {
+/// Returns whether three finite points lie on a common line, including coincident points.
+pub fn collinear(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> bool {
+    if ![a, b, c].into_iter().flatten().all(f64::is_finite) {
+        return false;
+    }
     // Retry from the other vertices in case a distant origin rounded away a short edge.
     collinear_from(a, b, c) && collinear_from(b, c, a) && collinear_from(c, a, b)
 }

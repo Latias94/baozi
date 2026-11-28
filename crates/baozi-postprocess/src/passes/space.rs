@@ -20,10 +20,12 @@ pub struct ConvertSpace {
 }
 
 impl ConvertSpace {
+    /// Creates a conversion pass with the given target conventions.
     pub const fn new(target: SceneSpace) -> Self {
         Self { target }
     }
 
+    /// Converts to [`SceneSpace::WGPU`].
     pub const fn wgpu() -> Self {
         Self::new(SceneSpace::WGPU)
     }
@@ -38,31 +40,33 @@ impl ConvertSpace {
         Self::new(SceneSpace::OPENGL)
     }
 
+    /// Converts to [`SceneSpace::DIRECTX`].
     pub const fn directx() -> Self {
         Self::new(SceneSpace::DIRECTX)
     }
 
+    /// Converts to [`SceneSpace::UNITY`].
     pub const fn unity() -> Self {
         Self::new(SceneSpace::UNITY)
     }
 
+    /// Converts to [`SceneSpace::UNREAL`].
     pub const fn unreal() -> Self {
         Self::new(SceneSpace::UNREAL)
     }
 
+    /// Converts to [`SceneSpace::GLTF`].
     pub const fn gltf() -> Self {
         Self::new(SceneSpace::GLTF)
     }
 
+    /// Converts to [`SceneSpace::BLENDER`].
     pub const fn blender() -> Self {
         Self::new(SceneSpace::BLENDER)
     }
 
-    pub(crate) fn validate_mapping(&self, source: SceneSpace) -> Result<(), PostProcessError> {
-        SpaceMap::new(source, self.target).map(|_| ())
-    }
-
-    pub(crate) fn changes_front_winding(&self, source: SceneSpace) -> bool {
+    /// Returns whether the source and target specify different front-face winding.
+    pub fn changes_front_winding(&self, source: SceneSpace) -> bool {
         differs(source.front_face_winding, self.target.front_face_winding)
     }
 }
@@ -70,6 +74,10 @@ impl ConvertSpace {
 impl PostProcessPass for ConvertSpace {
     fn name(&self) -> &'static str {
         "convert_space"
+    }
+
+    fn validate(&self, scene: &Scene) -> Result<(), PostProcessError> {
+        SpaceMap::new(scene.space, self.target).map(|_| ())
     }
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {

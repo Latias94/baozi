@@ -1,3 +1,5 @@
+//! Asset handles and pluggable I/O backends.
+
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{Cursor, Error, ErrorKind, Read, Seek};
@@ -22,7 +24,9 @@ impl<T: AsRef<[u8]> + Send> AssetStream for Cursor<T> {
 
 /// An opened asset, backed by shared immutable bytes or a seekable stream.
 pub enum AssetHandle {
+    /// Immutable bytes that can be shared without copying.
     Bytes(Arc<[u8]>),
+    /// An owned, readable, seekable handle.
     Stream(Box<dyn AssetStream>),
 }
 
@@ -40,8 +44,10 @@ impl fmt::Debug for AssetHandle {
 
 /// Opens primary assets and resolves references declared by those assets.
 pub trait AssetIo: Send + Sync {
+    /// Opens data at the given backend path.
     fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError>;
 
+    /// Returns whether the asset is accessible in this backend.
     fn exists(&self, path: &AssetPath) -> bool {
         self.open(path).is_ok()
     }
@@ -54,12 +60,33 @@ pub trait AssetIo: Send + Sync {
 }
 
 /// An in-memory asset namespace that shares payloads with its callers.
+/// References from URI origins use RFC 3986 resolution.
+///
+/// # Examples
+///
+/// ```
+/// use baozi_import::{AssetHandle, AssetIo, AssetPath, MemoryAssetIo};
+///
+/// let origin = AssetPath::new("https://example.org/models/car.obj?v=1")?;
+/// let library = AssetPath::new("https://example.org/materials/car%20paint.mtl")?;
+/// let mut io = MemoryAssetIo::new();
+/// io.insert(library.clone(), b"newmtl paint\n".as_slice());
+///
+/// let resolved = io.resolve(&origin, "../materials/car%20paint.mtl")?;
+/// assert_eq!(resolved, library);
+/// let AssetHandle::Bytes(bytes) = io.open(&resolved)? else {
+///     unreachable!("MemoryAssetIo opens shared bytes");
+/// };
+/// assert_eq!(bytes.as_ref(), b"newmtl paint\n");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct MemoryAssetIo {
     assets: HashMap<AssetPath, Arc<[u8]>>,
 }
 
 impl MemoryAssetIo {
+    /// Creates an empty in-memory namespace.
     pub fn new() -> Self {
         Self::default()
     }
@@ -79,10 +106,12 @@ impl MemoryAssetIo {
         self.assets.remove(path)
     }
 
+    /// Returns the number of stored assets.
     pub fn len(&self) -> usize {
         self.assets.len()
     }
 
+    /// Returns whether the namespace contains any assets.
     pub fn is_empty(&self) -> bool {
         self.assets.is_empty()
     }
@@ -98,6 +127,14 @@ impl AssetIo for MemoryAssetIo {
 
     fn exists(&self, path: &AssetPath) -> bool {
         self.assets.contains_key(path)
+    }
+
+    fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {
+        if origin.is_uri() {
+            Ok(origin.resolve_uri_relative(reference)?)
+        } else {
+            Ok(origin.resolve_from_file(reference)?)
+        }
     }
 }
 

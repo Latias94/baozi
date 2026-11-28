@@ -22,6 +22,9 @@ use crate::{
 
 pub(crate) type Extensions = HashMap<String, Box<RawValue>>;
 
+pub(crate) const BASISU: &str = "KHR_texture_basisu";
+pub(crate) const WEBP: &str = "EXT_texture_webp";
+
 pub(crate) fn has_gltf_asset(header: &[u8]) -> bool {
     #[derive(Deserialize)]
     struct Version {
@@ -149,6 +152,7 @@ enum SupportedExtension {
     DeclarationOnly,
     PunctualLights,
     TextureTransform,
+    TextureSource,
     Meshopt,
     Node,
     Variants,
@@ -163,6 +167,7 @@ impl SupportedExtension {
             "KHR_mesh_quantization" => return Some(Self::DeclarationOnly),
             "KHR_lights_punctual" => return Some(Self::PunctualLights),
             "KHR_texture_transform" => return Some(Self::TextureTransform),
+            BASISU | WEBP => return Some(Self::TextureSource),
             "EXT_meshopt_compression" => return Some(Self::Meshopt),
             "EXT_mesh_gpu_instancing" => return Some(Self::Node),
             "VRMC_node_constraint" if cfg!(feature = "vrm") => return Some(Self::Node),
@@ -201,6 +206,7 @@ impl SupportedExtension {
         match (self, host) {
             (Self::PunctualLights, ExtensionHost::Document | ExtensionHost::Node)
             | (Self::TextureTransform, ExtensionHost::TextureInfo)
+            | (Self::TextureSource, ExtensionHost::Texture)
             | (Self::Meshopt, ExtensionHost::Buffer | ExtensionHost::BufferView)
             | (Self::Node, ExtensionHost::Node)
             | (Self::Variants, ExtensionHost::Document | ExtensionHost::Primitive)
@@ -210,6 +216,7 @@ impl SupportedExtension {
             (Self::DeclarationOnly, _) => Some("only valid in the extension declaration lists"),
             (Self::PunctualLights, _) => Some("expected the document root or a node"),
             (Self::TextureTransform, _) => Some("expected a textureInfo object"),
+            (Self::TextureSource, _) => Some("expected a texture object"),
             (Self::Meshopt, _) => Some("expected a buffer or bufferView"),
             (Self::Node, _) => Some("expected a node"),
             (Self::Variants, _) => Some("expected the document root or a mesh primitive"),
@@ -270,6 +277,7 @@ enum ExtensionHost {
     Buffer,
     BufferView,
     Primitive,
+    Texture,
     TextureInfo,
     Other,
 }
@@ -311,6 +319,7 @@ impl JsonPath<'_> {
             Index(Field(Root, "materials"), _) => ExtensionHost::Material,
             Index(Field(Root, "buffers"), _) => ExtensionHost::Buffer,
             Index(Field(Root, "bufferViews"), _) => ExtensionHost::BufferView,
+            Index(Field(Root, "textures"), _) => ExtensionHost::Texture,
             Index(Field(Index(Field(Root, "meshes"), _), "primitives"), _) => {
                 ExtensionHost::Primitive
             }

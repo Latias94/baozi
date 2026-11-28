@@ -24,8 +24,12 @@ pub struct OptimizeMeshes {
     pub max_vertices: Option<usize>,
 }
 
-impl OptimizeMeshes {
-    pub(crate) fn validate_options(&self) -> Result<(), PostProcessError> {
+impl PostProcessPass for OptimizeMeshes {
+    fn name(&self) -> &'static str {
+        "optimize_meshes"
+    }
+
+    fn validate(&self, _: &Scene) -> Result<(), PostProcessError> {
         if self.max_vertices == Some(0) {
             return Err(PostProcessError::invalid(
                 "mesh optimization vertex limit must be positive",
@@ -33,20 +37,13 @@ impl OptimizeMeshes {
         }
         Ok(())
     }
-}
-
-impl PostProcessPass for OptimizeMeshes {
-    fn name(&self) -> &'static str {
-        "optimize_meshes"
-    }
-
     fn run(
         &self,
         scene: &mut Scene,
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         context.check_cancelled()?;
-        self.validate_options()?;
+        self.validate(scene)?;
         // Validate source rows and IDs before remapping can hide malformed input.
         scene.validate()?;
         if has_pointer_animation(scene) {

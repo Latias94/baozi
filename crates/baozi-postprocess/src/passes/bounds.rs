@@ -4,6 +4,7 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 
 use super::topology::checkpoint;
 
+/// Recomputes the local axis-aligned bounding box of each primitive from its positions.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GenerateBounds;
 

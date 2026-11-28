@@ -2,21 +2,56 @@ use std::{fmt, ops::Range};
 
 use crate::AssetPath;
 
+/// Severity of a diagnostic recorded during an import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Severity {
+    /// Additional information about the import.
     Info,
+    /// A recoverable issue that may affect the result.
     Warning,
+    /// A serious issue reported by the format plugin.
     Error,
 }
 
+/// A source path with optional text coordinates and a byte range.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SourceLocation {
+    /// Asset containing the data, when known.
     pub path: Option<AssetPath>,
+    /// Half-open byte range in the asset, when available.
     pub byte_span: Option<Range<usize>>,
     /// One-based source line, when available.
     pub line: Option<usize>,
     /// One-based source column, when available.
     pub column: Option<usize>,
+}
+
+impl SourceLocation {
+    /// Identifies an asset before any coordinates are known.
+    pub fn new(path: AssetPath) -> Self {
+        Self {
+            path: Some(path),
+            ..Self::default()
+        }
+    }
+
+    /// Adds a one-based line number.
+    pub fn with_line(mut self, line: usize) -> Self {
+        self.line = Some(line);
+        self
+    }
+
+    /// Adds a one-based column number.
+    pub fn with_column(mut self, column: usize) -> Self {
+        self.column = Some(column);
+        self
+    }
+
+    /// Adds a half-open byte range in the asset.
+    pub fn with_byte_span(mut self, span: Range<usize>) -> Self {
+        self.byte_span = Some(span);
+        self
+    }
 }
 
 impl fmt::Display for SourceLocation {
@@ -54,23 +89,31 @@ impl fmt::Display for LocationSuffix<'_> {
     }
 }
 
+/// A structured message reported by a format plugin during import.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
+    /// Severity of the message.
     pub severity: Severity,
+    /// Stable machine-readable identifier chosen by the plugin.
     pub code: &'static str,
+    /// Human-readable message.
     pub message: String,
+    /// Source location relevant to the message, when known.
     pub location: Option<SourceLocation>,
 }
 
 impl Diagnostic {
+    /// Creates an informational diagnostic.
     pub fn info(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(Severity::Info, code, message)
     }
 
+    /// Creates a warning about a recoverable issue.
     pub fn warning(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(Severity::Warning, code, message)
     }
 
+    /// Creates an error diagnostic for the import report.
     pub fn error(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(Severity::Error, code, message)
     }
@@ -84,6 +127,7 @@ impl Diagnostic {
         }
     }
 
+    /// Attaches the source location to this diagnostic.
     pub fn at(mut self, location: SourceLocation) -> Self {
         self.location = Some(location);
         self

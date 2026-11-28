@@ -4,26 +4,38 @@ use crate::{
     SkinId, TangentAttribute, TexcoordChannel, TypedAttribute,
 };
 
+/// How a primitive's ordered corner stream is assembled into faces.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum TopologyKind {
+    /// One point per corner.
     Points,
+    /// Independent line segments, one per pair of corners.
     Lines,
+    /// Segments between consecutive corners, with a closing segment back to the first.
     LineLoop,
+    /// Segments between consecutive corners, forming an open path.
     LineStrip,
+    /// Independent triangles, one per group of three corners.
     #[default]
     Triangles,
+    /// Connected triangles, one per consecutive triple with alternating corner order.
     TriangleStrip,
+    /// Triangles sharing the first corner as an anchor.
     TriangleFan,
+    /// Polygon faces defined by [`Primitive::polygon_face_sizes`].
     Polygons,
 }
 
+/// Mesh-local `[x, y, z]` vertex positions in the scene's length units.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Positions {
+    /// Single-precision coordinates.
     F32(Vec<[f32; 3]>),
+    /// Double-precision coordinates.
     F64(Vec<[f64; 3]>),
 }
 
@@ -46,6 +58,7 @@ impl From<Vec<[f64; 3]>> for Positions {
 }
 
 impl Positions {
+    /// Returns the number of vertices.
     pub fn len(&self) -> usize {
         match self {
             Self::F32(values) => values.len(),
@@ -53,10 +66,12 @@ impl Positions {
         }
     }
 
+    /// Returns whether the stream contains zero vertices.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    /// Borrows the positions if stored as `f32`.
     pub fn as_f32(&self) -> Option<&[[f32; 3]]> {
         match self {
             Self::F32(values) => Some(values),
@@ -64,6 +79,7 @@ impl Positions {
         }
     }
 
+    /// Borrows the positions if stored as `f64`.
     pub fn as_f64(&self) -> Option<&[[f64; 3]]> {
         match self {
             Self::F32(_) => None,
@@ -89,6 +105,7 @@ impl Positions {
         }
     }
 
+    /// Copies positions into an owned vector using unchecked `as f32` casts when needed.
     pub fn to_f32_vec(&self) -> Vec<[f32; 3]> {
         match self {
             Self::F32(values) => values.clone(),
@@ -108,36 +125,86 @@ impl Positions {
     }
 }
 
+/// A drawable part of a [`LogicalMesh`] with one topology and base material assignment.
+///
+/// Positions define the vertex domain. Explicit indices can reuse vertices across corners.
+/// A corner-domain attribute can give those corners distinct values, for example at a UV seam.
+///
+/// # Examples
+///
+/// Two indexed triangles share positions while storing UVs per corner.
+///
+/// ```
+/// use baozi_core::{AttributeDomain, Primitive, TexcoordChannel, TexcoordValues, TopologyKind};
+///
+/// let mut quad = Primitive::new(
+///     TopologyKind::Triangles,
+///     vec![
+///         [0.0_f32, 0.0, 0.0],
+///         [1.0, 0.0, 0.0],
+///         [1.0, 1.0, 0.0],
+///         [0.0, 1.0, 0.0],
+///     ]
+///     .into(),
+/// );
+/// quad.indices = Some(vec![0, 1, 2, 0, 2, 3]);
+/// quad.texcoords.push(TexcoordChannel::new(
+///     AttributeDomain::Corner,
+///     TexcoordValues::Vec2(vec![
+///         [0.0, 0.0], [0.5, 0.0], [0.5, 1.0],
+///         [0.5, 0.0], [1.0, 1.0], [0.5, 1.0],
+///     ]),
+/// ));
+/// assert_eq!(quad.corner_count(), 6);
+/// assert_eq!(quad.try_vertex_index(3), Some(0));
+/// ```
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct Primitive {
+    /// Face assembly rule for the corner stream.
     pub topology: TopologyKind,
+    /// Optional base material ID used when a material variant supplies no override.
     pub material: Option<MaterialId>,
     /// Overrides of `material` keyed by scene variant ID, with at most one per variant.
     #[cfg_attr(feature = "serde", serde(default))]
     pub material_variants: Vec<(MaterialVariantId, MaterialId)>,
+    /// Zero-based vertex index for each corner. `None` uses positions in order.
+    /// An explicit empty list defines zero corners.
     pub indices: Option<Vec<u32>>,
-    /// Number of consecutive corners in each polygon face.
+    /// For [`TopologyKind::Polygons`], the number of consecutive corners per face.
+    /// Each face needs at least three corners and the sizes must cover the corner stream.
+    /// Use `None` for all other topologies.
     pub polygon_face_sizes: Option<Vec<u32>>,
+    /// Authored vertex positions in mesh-local coordinates.
     pub positions: Positions,
+    /// Mesh-local normal directions in the selected attribute domain.
     pub normals: Option<TypedAttribute<[f32; 3]>>,
+    /// Mesh-local tangent directions with an authored basis.
     pub tangents: Option<TangentAttribute>,
+    /// Explicit mesh-local bitangent directions in the selected attribute domain.
     pub bitangents: Option<TypedAttribute<[f32; 3]>>,
+    /// Texture coordinate channels in zero-based UV set order.
     pub texcoords: Vec<TexcoordChannel>,
+    /// Vertex, corner, or face color channels in authored order.
     pub colors: Vec<ColorChannel>,
     /// One group per face. Zero denotes a hard face with no smoothing group.
     pub smoothing_groups: Option<Vec<u32>>,
+    /// Additional named attributes with explicit domains and scalar layouts.
     pub custom_attributes: Vec<CustomAttribute>,
+    /// One skin influence row per vertex, using the placing instance's joint palette.
     pub influences: Option<InfluenceRows>,
     /// Payloads in the order of the owning mesh's morph targets.
     pub morph_deltas: Vec<MorphTargetDeltas>,
+    /// Optional axis-aligned bounds in mesh-local coordinates.
     pub bounds: Option<Aabb>,
+    /// Application or source metadata attached to the primitive.
     pub metadata: MetadataMap,
 }
 
 impl Primitive {
-    /// Creates a primitive with authored positions and the given topology.
+    /// Creates an unindexed primitive with authored positions and the given topology.
+    /// Use [`Scene::validate`](crate::Scene::validate) to check topology and attribute counts.
     pub fn new(topology: TopologyKind, positions: Positions) -> Self {
         Self {
             topology,
@@ -184,6 +251,7 @@ impl Primitive {
         (vertex < self.positions.len()).then_some(vertex)
     }
 
+    /// Returns the expected number of elements for an attribute in the given domain.
     pub fn domain_len(&self, domain: AttributeDomain) -> usize {
         match domain {
             AttributeDomain::Vertex => self.positions.len(),
@@ -258,14 +326,20 @@ impl Primitive {
     }
 }
 
+/// Shareable mesh geometry and morph target definitions. A [`MeshInstance`] supplies placement.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct LogicalMesh {
+    /// Optional display name of the mesh.
     pub name: Option<String>,
+    /// Ordered drawable parts, each with its own positions, topology, and attributes.
     pub primitives: Vec<Primitive>,
+    /// Definitions shared by every primitive. Each primitive supplies one payload per target.
     pub morph_targets: Vec<MorphTargetInfo>,
+    /// One finite default weight per morph target, in target order.
     pub default_morph_weights: Vec<f32>,
+    /// Application or source metadata attached to the mesh.
     pub metadata: MetadataMap,
 }
 
@@ -284,14 +358,20 @@ impl LogicalMesh {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct MeshInstance {
+    /// Placing node, which lists this instance among its mesh attachments.
     pub node: NodeId,
+    /// Mesh geometry used by every placement of this instance.
     pub mesh: MeshId,
     /// `None` places the mesh once at the node. `Some` places it only at the listed transforms,
     /// each local to the node, so an empty list places it zero times.
     #[cfg_attr(feature = "serde", serde(default))]
     pub instance_transforms: Option<Vec<AuthoredTransform>>,
+    /// Joint palette used to interpret the mesh's skin influence rows, when selected.
     pub skin: Option<SkinId>,
+    /// Overrides the mesh's default morph weights with one finite value per target.
+    /// `None` uses the mesh defaults.
     pub morph_weights: Option<Vec<f32>>,
+    /// Application or source metadata attached to the instance.
     pub metadata: MetadataMap,
 }
 

@@ -4,12 +4,12 @@ use std::{
 };
 
 use baozi_core::{
-    AlphaMode, BlendMode, ColorInterpretation, Image, ImageData, ImageId, Material, MetadataValue,
-    Scene, ShadingModel, TextureAddressMode, TextureBinding, TextureBlendOp, TextureChannel,
+    AlphaMode, BlendMode, ColorInterpretation, ImageData, ImageId, Material, MetadataValue, Scene,
+    ShadingModel, TextureAddressMode, TextureBinding, TextureBlendOp, TextureChannel,
     TextureChannelSwizzle, TextureRole, Vec2,
 };
 
-use crate::{ExportContext, ExportError};
+use crate::{ExportContext, ExportError, util::infer_image_extension};
 
 use super::statement_name;
 
@@ -21,11 +21,14 @@ pub(super) struct Library<'a> {
 }
 
 impl Library<'_> {
-    pub(super) fn write_sidecars(&self, ctx: &mut ExportContext<'_>) -> Result<(), ExportError> {
+    pub(super) fn write_sidecars(
+        &mut self,
+        ctx: &mut ExportContext<'_>,
+    ) -> Result<(), ExportError> {
         for (name, bytes) in self.images.values() {
             ctx.write_sidecar(name, bytes)?;
         }
-        ctx.write_sidecar(&self.filename, &self.bytes)
+        ctx.stage_sidecar(&self.filename, || std::mem::take(&mut self.bytes))
     }
 }
 
@@ -55,15 +58,17 @@ pub(super) fn prepare<'a>(
     let stem = ctx.sidecar_stem().to_owned();
     let names = material_names(&scene.materials, ctx)?;
     let mut library = Library {
-        filename: format!("{stem}.mtl"),
+        filename: ctx.reserve_sidecar_name(&stem, "mtl"),
         names,
         bytes: Vec::new(),
         images: BTreeMap::new(),
     };
     for (index, material) in scene.materials.iter().enumerate() {
+        ctx.check_cancelled()?;
         let name = &library.names[index];
         let mut maps = Vec::new();
         for binding in &material.bindings {
+            ctx.check_cancelled()?;
             prepare_maps(scene, material, binding, flip_v, &mut maps, ctx)?;
         }
         if index != 0 {
@@ -73,8 +78,9 @@ pub(super) fn prepare<'a>(
         write_material(&mut library.bytes, material, &mut maps, flip_v, ctx)?;
         for map in maps {
             let (filename, _) = library.images.entry(map.image).or_insert_with(|| {
+                let image_stem = format!("{stem}_image_{}", map.image.index());
                 (
-                    format!("{stem}_image_{}.{}", map.image.index(), map.extension),
+                    ctx.reserve_sidecar_name(&image_stem, map.extension),
                     map.bytes,
                 )
             });
@@ -93,6 +99,7 @@ fn check_unbound_resources(scene: &Scene, ctx: &mut ExportContext<'_>) -> Result
         .iter()
         .flat_map(|material| &material.bindings)
     {
+        ctx.check_cancelled()?;
         let texture = &scene[binding.texture];
         textures[binding.texture.index()] = true;
         images[texture.image.index()] = true;
@@ -121,6 +128,7 @@ fn material_names(
     let mut used = HashSet::new();
     let mut names = Vec::with_capacity(materials.len());
     for material in materials {
+        ctx.check_cancelled()?;
         let name = material
             .name
             .as_deref()
@@ -496,7 +504,7 @@ fn prepare_maps<'a>(
             "MTL texture sidecars require encoded image bytes",
         );
     };
-    let Some(extension) = encoded_extension(image) else {
+    let Some(extension) = infer_image_extension(image) else {
         return ctx.warn_loss(
             "obj.texture_image",
             "MTL texture sidecars need a recognized image format",
@@ -657,81 +665,4 @@ fn map_channel(
         (_, [channel]) => lane(*channel).map(Some),
         _ => None,
     }
-}
-
-const IMAGE_FORMATS: &[(&str, &[&str], &[&str])] = &[
-    ("png", &["png"], &["image/png"]),
-    ("jpg", &["jpg", "jpeg"], &["image/jpeg", "image/jpg"]),
-    ("webp", &["webp"], &["image/webp"]),
-    ("gif", &["gif"], &["image/gif"]),
-    ("bmp", &["bmp"], &["image/bmp"]),
-    ("tiff", &["tif", "tiff"], &["image/tiff"]),
-    ("tga", &["tga"], &["image/x-tga", "image/x-targa"]),
-    ("dds", &["dds"], &["image/vnd-ms.dds", "image/x-dds"]),
-    ("ktx", &["ktx"], &["image/ktx"]),
-    ("ktx2", &["ktx2"], &["image/ktx2"]),
-];
-
-fn encoded_extension(image: &Image) -> Option<&'static str> {
-    let ImageData::Encoded {
-        bytes,
-        media_type,
-        uri,
-    } = &image.data
-    else {
-        return None;
-    };
-    if let Some(media_type) = media_type
-        .as_deref()
-        .filter(|mime| !mime.eq_ignore_ascii_case("application/octet-stream"))
-    {
-        return IMAGE_FORMATS
-            .iter()
-            .find_map(|&(extension, _, media_types)| {
-                media_types
-                    .iter()
-                    .any(|mime| mime.eq_ignore_ascii_case(media_type))
-                    .then_some(extension)
-            });
-    }
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some("png");
-    }
-    if bytes.starts_with(b"\xff\xd8\xff") {
-        return Some("jpg");
-    }
-    if matches!(
-        bytes.as_ref(),
-        [
-            b'R',
-            b'I',
-            b'F',
-            b'F',
-            _,
-            _,
-            _,
-            _,
-            b'W',
-            b'E',
-            b'B',
-            b'P',
-            ..
-        ]
-    ) {
-        return Some("webp");
-    }
-    [uri.as_deref(), image.name.as_deref()]
-        .into_iter()
-        .flatten()
-        .find_map(|name| {
-            let (_, extension) = name.split(['?', '#']).next()?.rsplit_once('.')?;
-            IMAGE_FORMATS
-                .iter()
-                .find_map(|&(canonical, extensions, _)| {
-                    extensions
-                        .iter()
-                        .any(|candidate| candidate.eq_ignore_ascii_case(extension))
-                        .then_some(canonical)
-                })
-        })
 }

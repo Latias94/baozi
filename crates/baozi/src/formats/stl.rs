@@ -1,3 +1,5 @@
+//! Stereolithography triangle geometry.
+
 use std::borrow::Cow;
 use std::ops::Range;
 use std::str::SplitAsciiWhitespace;
@@ -10,7 +12,7 @@ use baozi_import::util::binary::BinaryReader;
 use baozi_import::util::text::{TextLine, TextScanner, UTF8_BOM, decode_text};
 use baozi_import::{
     Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError, ImportErrorKind,
-    ImportLimits, ImportMode, MatchConfidence, SourceLocation, try_reserve,
+    ImportLimits, ImportMode, MatchConfidence, ProbeInput, SourceLocation, try_reserve,
 };
 
 const HEADER_BYTES: usize = 80;
@@ -18,6 +20,7 @@ const PREAMBLE_BYTES: usize = HEADER_BYTES + 4;
 const FACET_BYTES: usize = 50;
 const CHECKPOINT_BYTES: usize = 64 * 1024;
 
+/// Reads binary and ASCII STL geometry.
 #[derive(Default, Debug, Clone, Copy)]
 pub struct StlImporter;
 
@@ -31,13 +34,23 @@ impl FormatImporter for StlImporter {
     }
 
     fn can_read(&self, header: &[u8], extension_hint: Option<&str>) -> MatchConfidence {
+        self.can_read_probe(&ProbeInput {
+            header,
+            extension_hint,
+            total_len: None,
+        })
+    }
+
+    fn can_read_probe(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+        let header = probe.header;
+        let extension_hint = probe.extension_hint;
         let hinted = extension_hint.is_some_and(|ext| ext.eq_ignore_ascii_case("stl"));
         let text = header.strip_prefix(UTF8_BOM).unwrap_or(header);
         let solid = starts_with_solid(text.iter().copied()) || has_utf16_solid_prefix(header);
 
         if let Some((count, end)) = binary_layout(header) {
             let length = header.len() as u64;
-            if end == length {
+            if end == probe.total_len.unwrap_or(length) {
                 return if hinted || solid {
                     MatchConfidence::High
                 } else {

@@ -44,6 +44,7 @@ impl FsAssetIo {
         }
     }
 
+    /// Sets the policy used when resolving references outside the primary asset's directory.
     pub fn with_policy(mut self, policy: ExternalRefPolicy) -> Self {
         self.policy = policy;
         self

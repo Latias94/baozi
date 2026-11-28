@@ -1,20 +1,32 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, Hash};
 
 use baozi_core::{ImageData, Scene};
 
-use crate::{ImportError, ImportErrorKind};
+use crate::ImportError;
 
+/// Resource, scene, and diagnostic limits for one import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImportLimits {
+    /// Maximum admitted length of a single file or embedded resource.
     pub max_file_bytes: u64,
+    /// Maximum cumulative bytes admitted by an import and its decoders.
     pub max_total_bytes: u64,
+    /// Maximum number of files admitted, including the primary asset.
     pub max_files: usize,
+    /// Maximum number of vertices across all mesh primitives.
     pub max_vertices: usize,
+    /// Maximum number of explicit indices across all mesh primitives.
     pub max_indices: usize,
+    /// Maximum number of meshes in the scene.
     pub max_meshes: usize,
+    /// Maximum number of nodes in the scene.
     pub max_nodes: usize,
+    /// Maximum hierarchy depth, where each root has depth one.
     pub max_depth: usize,
+    /// Maximum cumulative size of distinct image payloads in bytes.
     pub max_image_bytes: u64,
+    /// Maximum diagnostics retained in the report.
     pub max_diagnostics: usize,
 }
 
@@ -42,11 +54,25 @@ impl ImportLimits {
         actual: usize,
         maximum: usize,
     ) -> Result<(), ImportError> {
-        check_limit(resource, actual as u64, maximum as u64)
+        Self::check_bytes(resource, actual as u64, maximum as u64)
     }
 
+    /// Checks a byte count against the supplied maximum before reading or allocating.
+    pub fn check_bytes(
+        resource: &'static str,
+        actual: u64,
+        maximum: u64,
+    ) -> Result<(), ImportError> {
+        if actual <= maximum {
+            Ok(())
+        } else {
+            Err(ImportError::limit_exceeded(resource, actual, maximum))
+        }
+    }
+
+    /// Checks the aggregate size of distinct image payloads against the image quota.
     pub fn check_image_bytes(&self, bytes: u64) -> Result<(), ImportError> {
-        check_limit("image bytes", bytes, self.max_image_bytes)
+        Self::check_bytes("image bytes", bytes, self.max_image_bytes)
     }
 
     /// Validates arena structure and applies the import limits to an assembled scene.
@@ -82,12 +108,7 @@ impl ImportLimits {
                 .checked_add(bytes.len() as u64)
                 .ok_or_else(|| ImportError::invalid_data("image byte count overflow"))?;
             self.check_image_bytes(total)?;
-            identities
-                .try_reserve(1)
-                .map_err(|_| ImportErrorKind::Allocation {
-                    resource: "image byte identities",
-                    additional: 1,
-                })?;
+            try_reserve_set(&mut identities, 1, "image byte identities")?;
             identities.insert(identity);
         }
         Ok(())
@@ -109,33 +130,46 @@ impl ImportLimits {
     }
 }
 
+/// Reserves vector capacity with amortized growth and a named allocation error.
 pub fn try_reserve<T>(
     values: &mut Vec<T>,
     additional: usize,
     resource: &'static str,
 ) -> Result<(), ImportError> {
-    values.try_reserve(additional).map_err(|_| {
-        ImportErrorKind::Allocation {
-            resource,
-            additional,
-        }
-        .into()
-    })
+    values
+        .try_reserve(additional)
+        .map_err(|_| ImportError::allocation(resource, additional))
 }
 
-pub(crate) fn check_limit(
+/// Reserves vector capacity for the requested elements without deliberate over-allocation.
+pub fn try_reserve_exact<T>(
+    values: &mut Vec<T>,
+    additional: usize,
     resource: &'static str,
-    actual: u64,
-    maximum: u64,
 ) -> Result<(), ImportError> {
-    if actual <= maximum {
-        Ok(())
-    } else {
-        Err(ImportErrorKind::LimitExceeded {
-            resource,
-            actual,
-            maximum,
-        }
-        .into())
-    }
+    values
+        .try_reserve_exact(additional)
+        .map_err(|_| ImportError::allocation(resource, additional))
+}
+
+/// Reserves capacity for additional map entries with a named allocation error.
+pub fn try_reserve_map<K: Eq + Hash, V, S: BuildHasher>(
+    entries: &mut HashMap<K, V, S>,
+    additional: usize,
+    resource: &'static str,
+) -> Result<(), ImportError> {
+    entries
+        .try_reserve(additional)
+        .map_err(|_| ImportError::allocation(resource, additional))
+}
+
+/// Reserves capacity for additional set entries with a named allocation error.
+pub fn try_reserve_set<T: Eq + Hash, S: BuildHasher>(
+    entries: &mut HashSet<T, S>,
+    additional: usize,
+    resource: &'static str,
+) -> Result<(), ImportError> {
+    entries
+        .try_reserve(additional)
+        .map_err(|_| ImportError::allocation(resource, additional))
 }

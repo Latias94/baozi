@@ -1,5 +1,13 @@
 use baozi_core::*;
-use baozi_postprocess::{GenerateNormals, NormalMode, Pipeline, Triangulate, UnifyAndJoinVertices};
+use baozi_postprocess::util::{
+    references::{VrmProjectionRemap, remap_vrm_projection},
+    remap::{Rows, VertexMap, VertexOrder, replace_corner_face_attributes},
+    topology::replace_faces,
+};
+use baozi_postprocess::{
+    GenerateNormals, NormalMode, PassContext, Pipeline, PostProcessErrorKind, Triangulate,
+    UnifyAndJoinVertices,
+};
 
 fn scene_with(primitives: Vec<Primitive>) -> Scene {
     Scene {
@@ -7,6 +15,198 @@ fn scene_with(primitives: Vec<Primitive>) -> Scene {
         space: SceneSpace::GLTF,
         ..Default::default()
     }
+}
+
+#[test]
+fn public_remaps_reject_malformed_selections_and_face_layouts() {
+    let original = Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F32(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+    );
+    let mut primitive = original.clone();
+    let corners = [0, 1, 2];
+    assert!(
+        replace_faces(
+            &mut primitive,
+            TopologyKind::Polygons,
+            Some(vec![4]),
+            &corners,
+            Rows::range(0..1),
+            None
+        )
+        .is_err()
+    );
+    assert!(
+        replace_faces(
+            &mut primitive,
+            TopologyKind::Triangles,
+            None,
+            &corners,
+            Rows::range(0..0),
+            None
+        )
+        .is_err()
+    );
+    assert!(
+        replace_corner_face_attributes(&mut primitive, &corners, Rows::Contiguous(1, 0), None)
+            .is_err()
+    );
+    assert_eq!(primitive, original);
+
+    let overflow = Rows::TriangleCorners(&[usize::MAX]);
+    assert_eq!(overflow.iter().next(), Some(usize::MAX));
+    let bad_corners = VertexMap::Separate {
+        vertices: &corners,
+        corners: overflow,
+    };
+    assert!(
+        bad_corners
+            .remap(&primitive, Rows::range(0..1), None)
+            .is_err()
+    );
+    let valid_rows = VertexMap::Separate {
+        vertices: &corners,
+        corners: Rows::Mapped(&corners),
+    };
+    assert!(
+        valid_rows
+            .remap(&primitive, Rows::Mapped(&[1]), None)
+            .is_err()
+    );
+    assert!(
+        valid_rows
+            .remap(&primitive, Rows::range(0..1), Some(vec![0, 1, 3]))
+            .is_err()
+    );
+    assert_eq!(
+        valid_rows
+            .remap(&primitive, Rows::range(0..1), None)
+            .unwrap(),
+        original
+    );
+}
+
+#[test]
+fn vertex_remap_with_context_preserves_deformation_rows_and_honors_cancellation() {
+    let mut source = Primitive::new(TopologyKind::Points, Positions::F32(vec![[0.0; 3]; 3]));
+    source.normals = Some(TypedAttribute {
+        domain: AttributeDomain::Vertex,
+        values: vec![[0.0, 0.0, 1.0]; 3],
+    });
+    source.influences = Some(InfluenceRows::new(
+        vec![0, 1, 1, 3],
+        vec![0, 1, 2],
+        vec![1.0, 0.25, 0.75],
+    ));
+    source.morph_deltas = vec![MorphTargetDeltas {
+        positions: Some(MorphDelta::Dense(vec![[1.0; 3], [2.0; 3], [3.0; 3]])),
+        normals: Some(MorphDelta::Sparse {
+            indices: vec![1, 2],
+            values: vec![[5.0; 3], [6.0; 3]],
+        }),
+        tangents: None,
+    }];
+    let vertices = [2, 0, 2, 1];
+    let rows = Rows::Mapped(&vertices);
+    let map = VertexMap::Separate {
+        vertices: &vertices,
+        corners: rows,
+    };
+    let token = CancellationToken::new();
+    let context = PassContext::default().with_cancellation(token.clone());
+
+    let output = map
+        .remap_with_context(&source, rows, None, Some(&context))
+        .unwrap();
+    assert_eq!(output, map.remap(&source, rows, None).unwrap());
+    assert_eq!(
+        output.influences,
+        Some(InfluenceRows::new(
+            vec![0, 2, 3, 5, 5],
+            vec![1, 2, 0, 1, 2],
+            vec![0.25, 0.75, 1.0, 0.25, 0.75],
+        ))
+    );
+    assert_eq!(
+        output.morph_deltas,
+        [MorphTargetDeltas {
+            positions: Some(MorphDelta::Dense(vec![
+                [3.0; 3], [1.0; 3], [3.0; 3], [2.0; 3]
+            ])),
+            normals: Some(MorphDelta::Sparse {
+                indices: vec![0, 2, 3],
+                values: vec![[6.0; 3], [6.0; 3], [5.0; 3]],
+            }),
+            tangents: None,
+        }]
+    );
+
+    token.cancel();
+    let error = map
+        .remap_with_context(&source, rows, None, Some(&context))
+        .unwrap_err();
+    assert!(matches!(error.kind(), PostProcessErrorKind::Cancelled));
+}
+
+#[test]
+fn vrm_projection_remaps_only_the_selected_arena() {
+    let initial = MetadataValue::Map(MetadataMap::from([
+        ("moved".into(), MetadataValue::Uint(1)),
+        ("removed".into(), MetadataValue::Uint(0)),
+        ("out_of_range".into(), MetadataValue::Uint(u64::MAX)),
+        ("raw".into(), MetadataValue::String("opaque".into())),
+    ]));
+    let projection: MetadataMap = ["nodes", "materials", "images", "other"]
+        .into_iter()
+        .map(|arena| (arena.into(), initial.clone()))
+        .collect();
+    let metadata_with = |projection| {
+        MetadataMap::from([(
+            "vrm".into(),
+            MetadataValue::Map(MetadataMap::from([(
+                "projection".into(),
+                MetadataValue::Map(projection),
+            )])),
+        )])
+    };
+    for (arena, remap) in [
+        ("nodes", VrmProjectionRemap::Nodes(&[None, Some(NodeId(2))])),
+        (
+            "materials",
+            VrmProjectionRemap::Materials(&[None, Some(MaterialId(2))]),
+        ),
+        (
+            "images",
+            VrmProjectionRemap::Images(&[None, Some(ImageId(2))]),
+        ),
+    ] {
+        let mut metadata = metadata_with(projection.clone());
+        remap_vrm_projection(&mut metadata, remap);
+        let mut expected = projection.clone();
+        expected.insert(
+            arena.into(),
+            MetadataValue::Map(MetadataMap::from([
+                ("moved".into(), MetadataValue::Uint(2)),
+                ("raw".into(), MetadataValue::String("opaque".into())),
+            ])),
+        );
+        assert_eq!(metadata, metadata_with(expected));
+    }
+}
+
+#[test]
+fn vertex_order_reuses_released_slots_and_checks_source_bounds() {
+    let mut order = VertexOrder::new(3).unwrap();
+    assert_eq!(order.index(2).unwrap(), 0);
+    assert_eq!(order.index(2).unwrap(), 0);
+    assert_eq!(order.index(1).unwrap(), 1);
+    order.truncate(usize::MAX);
+    assert_eq!(order.vertices(), &[2, 1]);
+    assert!(order.index(3).is_err());
+    order.truncate(1);
+    assert_eq!(order.index(0).unwrap(), 1);
+    assert_eq!(order.index(1).unwrap(), 2);
+    assert_eq!(order.vertices(), &[2, 0, 1]);
 }
 
 #[test]

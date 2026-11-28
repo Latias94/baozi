@@ -1,18 +1,26 @@
 use crate::ColorInterpretation;
 
+/// Which elements of a primitive an attribute is indexed by.
+/// See [`Primitive::domain_len`](crate::Primitive::domain_len) for the expected element count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum AttributeDomain {
+    /// One element per entry in the position stream, in vertex order.
     Vertex,
+    /// One element per entry in the explicit or implicit corner stream.
     Corner,
+    /// One element per face assembled from the corner stream, in topology order.
     Face,
 }
 
+/// A stream of typed values indexed by a primitive's attribute domain.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TypedAttribute<T> {
+    /// The primitive elements addressed by the stream.
     pub domain: AttributeDomain,
+    /// One value per domain element, in domain order.
     pub values: Vec<T>,
 }
 
@@ -23,6 +31,7 @@ impl<T> TypedAttribute<T> {
     }
 }
 
+/// How tangent directions encode the bitangent and, when known, their UV provenance.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -38,11 +47,15 @@ pub enum TangentBasis {
     MikkTSpaceUv(u32),
 }
 
+/// Mesh-local tangent directions with a declared bitangent convention.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TangentAttribute {
+    /// The primitive elements addressed by the tangent stream.
     pub domain: AttributeDomain,
+    /// One `[x, y, z, w]` tuple per domain element. In signed bases, `w` must be `-1` or `1`.
     pub values: Vec<[f32; 4]>,
+    /// Convention for deriving the bitangent and identifying the source UV set.
     pub basis: TangentBasis,
 }
 
@@ -66,15 +79,19 @@ impl TangentAttribute {
     }
 }
 
+/// Texture coordinate values with the authored component count preserved.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum TexcoordValues {
+    /// Two-component `[u, v]` coordinates.
     Vec2(Vec<[f32; 2]>),
+    /// Three-component `[u, v, w]` coordinates.
     Vec3(Vec<[f32; 3]>),
 }
 
 impl TexcoordValues {
+    /// Returns the number of coordinate tuples.
     pub fn len(&self) -> usize {
         match self {
             Self::Vec2(values) => values.len(),
@@ -82,16 +99,21 @@ impl TexcoordValues {
         }
     }
 
+    /// Returns whether the stream contains zero coordinate tuples.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 }
 
+/// One texture coordinate set in the primitive's ordered list of UV channels.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TexcoordChannel {
+    /// Optional display name. Texture bindings select channels by index.
     pub name: Option<String>,
+    /// The primitive elements addressed by the coordinate stream.
     pub domain: AttributeDomain,
+    /// One coordinate per domain element, using the scene's declared UV origin.
     pub values: TexcoordValues,
 }
 
@@ -106,12 +128,17 @@ impl TexcoordChannel {
     }
 }
 
+/// One channel of RGBA color values on a primitive.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ColorChannel {
+    /// Optional display name for the channel.
     pub name: Option<String>,
+    /// The primitive elements addressed by the color stream.
     pub domain: AttributeDomain,
+    /// How to interpret RGB components. Alpha is linear.
     pub color_space: ColorInterpretation,
+    /// One `[r, g, b, a]` value per domain element.
     pub values: Vec<[f32; 4]>,
 }
 
@@ -131,13 +158,18 @@ impl ColorChannel {
     }
 }
 
+/// Flat scalar storage for a [`CustomAttribute`].
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum CustomAttributeData {
+    /// Single-precision floating-point scalars.
     F32(Vec<f32>),
+    /// Double-precision floating-point scalars.
     F64(Vec<f64>),
+    /// Signed 32-bit integer scalars.
     I32(Vec<i32>),
+    /// Unsigned 32-bit integer scalars.
     U32(Vec<u32>),
 }
 
@@ -152,18 +184,23 @@ impl CustomAttributeData {
         }
     }
 
+    /// Returns whether the payload contains zero scalars.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 }
 
+/// A named primitive attribute with a fixed number of scalar lanes per element.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CustomAttribute {
+    /// Nonempty source or application semantic name.
     pub name: String,
+    /// The primitive elements addressed by the attribute.
     pub domain: AttributeDomain,
+    /// Scalar payload with the lanes of each element stored together in domain order.
     pub data: CustomAttributeData,
-    /// Number of consecutive scalars per domain element.
+    /// Positive number of consecutive scalars per domain element.
     pub lanes: usize,
 }
 

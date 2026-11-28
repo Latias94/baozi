@@ -1,0 +1,225 @@
+//! Byte reservations and decode quotas shared by importers and resource readers.
+
+use std::cell::Cell;
+use std::mem::size_of;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use crate::limits::try_reserve_exact;
+use crate::{ImportError, ImportLimits, IoError};
+
+/// A thread-safe total byte limit shared by resource readers and decoders.
+#[derive(Debug, Clone)]
+pub struct SharedByteBudget(Arc<ByteBudget>);
+
+#[derive(Debug)]
+struct ByteBudget {
+    used: Mutex<u64>,
+    maximum: u64,
+}
+
+impl SharedByteBudget {
+    /// Creates an empty budget with the given byte limit.
+    pub fn new(maximum: u64) -> Self {
+        Self(Arc::new(ByteBudget {
+            used: Mutex::new(0),
+            maximum,
+        }))
+    }
+
+    /// Returns the bytes currently reserved or committed across all clones.
+    pub fn used(&self) -> u64 {
+        *self.0.used.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Charges bytes to the budget and returns a guard that can commit or roll back the charge.
+    pub fn reserve(
+        &self,
+        resource: &'static str,
+        length: u64,
+    ) -> Result<ByteReservation, ImportError> {
+        self.reserve_io(resource, length).map_err(import_limit)
+    }
+
+    pub(crate) fn reserve_io(
+        &self,
+        resource: &'static str,
+        length: u64,
+    ) -> Result<ByteReservation, IoError> {
+        let mut used = self.0.used.lock().unwrap_or_else(PoisonError::into_inner);
+        *used = self.checked_total(resource, *used, length)?;
+        Ok(ByteReservation {
+            budget: self.clone(),
+            length,
+        })
+    }
+
+    fn checked_total(
+        &self,
+        resource: &'static str,
+        used: u64,
+        length: u64,
+    ) -> Result<u64, IoError> {
+        let maximum = self.0.maximum;
+        let total = used
+            .checked_add(length)
+            .ok_or_else(|| IoError::LimitExceeded {
+                resource,
+                actual: length,
+                maximum: maximum - used,
+            })?;
+        IoError::check_limit(resource, total, maximum)?;
+        Ok(total)
+    }
+
+    pub(crate) fn release(&self, length: u64) {
+        if length != 0 {
+            *self.0.used.lock().unwrap_or_else(PoisonError::into_inner) -= length;
+        }
+    }
+}
+
+fn import_limit(error: IoError) -> ImportError {
+    ImportError::from_io(error, |source| {
+        crate::ImportErrorKind::Processing(Box::new(source))
+    })
+}
+
+/// An owned reservation that releases its bytes on drop unless committed.
+#[derive(Debug)]
+#[must_use = "an uncommitted byte reservation is rolled back on drop"]
+pub struct ByteReservation {
+    budget: SharedByteBudget,
+    length: u64,
+}
+
+impl ByteReservation {
+    /// Keeps the reserved bytes charged for the lifetime of the shared budget.
+    pub fn commit(mut self) {
+        self.length = 0;
+    }
+}
+
+impl Drop for ByteReservation {
+    fn drop(&mut self) {
+        self.budget.release(self.length);
+    }
+}
+
+/// Per-decoder geometry and image quotas backed by an import's shared byte budget.
+#[derive(Debug)]
+pub struct DecodeBudget {
+    limits: ImportLimits,
+    bytes: SharedByteBudget,
+    resource: &'static str,
+    vertices: Cell<usize>,
+    indices: Cell<usize>,
+    image_bytes: Cell<u64>,
+}
+
+impl DecodeBudget {
+    /// Starts with zero vertices, indices, and image bytes on the supplied ledger.
+    pub fn new(limits: ImportLimits, bytes: SharedByteBudget) -> Self {
+        Self {
+            limits,
+            bytes,
+            resource: "decoded bytes",
+            vertices: Cell::new(0),
+            indices: Cell::new(0),
+            image_bytes: Cell::new(0),
+        }
+    }
+
+    /// Sets the resource label used when decoded bytes exceed the shared limit.
+    pub fn with_resource(mut self, resource: &'static str) -> Self {
+        self.resource = resource;
+        self
+    }
+
+    /// Adds vertex and index counts after both cumulative limits pass.
+    pub fn count_geometry(&self, vertices: usize, indices: usize) -> Result<(), ImportError> {
+        let vertices = self
+            .vertices
+            .get()
+            .checked_add(vertices)
+            .ok_or_else(|| ImportError::invalid_data("vertex count overflow"))?;
+        let indices = self
+            .indices
+            .get()
+            .checked_add(indices)
+            .ok_or_else(|| ImportError::invalid_data("index count overflow"))?;
+        ImportLimits::check_count("vertices", vertices, self.limits.max_vertices)?;
+        ImportLimits::check_count("indices", indices, self.limits.max_indices)?;
+        self.vertices.set(vertices);
+        self.indices.set(indices);
+        Ok(())
+    }
+
+    /// Counts unique image bytes already charged by a resource reader or decoder.
+    pub fn count_image_bytes(&self, length: u64) -> Result<(), ImportError> {
+        self.image_bytes.set(self.checked_image_bytes(length)?);
+        Ok(())
+    }
+
+    /// Checks additional image bytes against the image quota without charging them.
+    pub fn check_image_bytes(&self, length: u64) -> Result<(), ImportError> {
+        self.checked_image_bytes(length).map(|_| ())
+    }
+
+    /// Charges a new image allocation against both the image quota and the shared budget.
+    pub fn charge_image_bytes(&self, length: u64) -> Result<(), ImportError> {
+        let image_total = self.checked_image_bytes(length)?;
+        let charge = self.bytes.reserve(self.resource, length)?;
+        self.image_bytes.set(image_total);
+        charge.commit();
+        Ok(())
+    }
+
+    fn checked_image_bytes(&self, length: u64) -> Result<u64, ImportError> {
+        let total = self
+            .image_bytes
+            .get()
+            .checked_add(length)
+            .ok_or_else(|| ImportError::invalid_data("image byte count overflow"))?;
+        self.limits.check_image_bytes(total)?;
+        Ok(total)
+    }
+
+    /// Charges arrays specified by `(element count, element size in bytes)` pairs.
+    pub fn charge_arrays(&self, arrays: &[(usize, usize)]) -> Result<(), ImportError> {
+        self.bytes
+            .reserve(self.resource, array_bytes(arrays)?)?
+            .commit();
+        Ok(())
+    }
+
+    /// Checks whether an array would fit without reserving any bytes.
+    pub fn check_array<T>(&self, count: usize) -> Result<(), ImportError> {
+        let length = array_bytes(&[(count, size_of::<T>())])?;
+        self.bytes
+            .checked_total(self.resource, self.bytes.used(), length)
+            .map(|_| ())
+            .map_err(import_limit)
+    }
+
+    /// Allocates an empty vector with room for `count` elements and charges its bytes.
+    /// A failed allocation releases the reservation.
+    pub fn array<T>(&self, count: usize, resource: &'static str) -> Result<Vec<T>, ImportError> {
+        let length = array_bytes(&[(count, size_of::<T>())])?;
+        let charge = self.bytes.reserve(self.resource, length)?;
+        let mut array = Vec::new();
+        try_reserve_exact(&mut array, count, resource)?;
+        charge.commit();
+        Ok(array)
+    }
+}
+
+fn array_bytes(arrays: &[(usize, usize)]) -> Result<u64, ImportError> {
+    arrays
+        .iter()
+        .try_fold(0u64, |total, &(count, size)| {
+            (count as u64)
+                .checked_mul(size as u64)
+                .and_then(|bytes| total.checked_add(bytes))
+        })
+        .ok_or_else(|| ImportError::invalid_data("decoded byte count overflow"))
+}

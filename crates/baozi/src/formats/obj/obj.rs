@@ -10,7 +10,7 @@ use baozi_core::{
 };
 use baozi_import::{
     AssetPath, Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode,
-    IoError, MatchConfidence, SourceLocation, try_reserve,
+    IoError, MatchConfidence, PathError, SourceLocation, try_reserve,
     util::text::{TextLine, TextScanner},
 };
 
@@ -65,6 +65,23 @@ pub(super) fn read(
         },
         ..Parser::default()
     };
+    scan_statements(
+        text,
+        has_original_offsets,
+        origin,
+        ctx,
+        |record, location, ctx| parser.parse(record, location, ctx),
+    )?;
+    parser.finish(ctx)
+}
+
+pub(super) fn scan_statements<'a>(
+    text: &str,
+    has_original_offsets: bool,
+    origin: &'a AssetPath,
+    ctx: &mut ImportContext<'_>,
+    mut visit: impl FnMut(&str, Location<'a>, &mut ImportContext<'_>) -> Result<(), ImportError>,
+) -> Result<(), ImportError> {
     let mut joined = String::new();
     let mut pending = None;
     let mut library_quotes = None;
@@ -97,26 +114,26 @@ pub(super) fn read(
                 joined.push(' ');
                 pending = Some(start);
             } else {
-                parser.parse(&joined, start, ctx)?;
+                visit(&joined, start, ctx)?;
                 joined.clear();
                 pending = None;
             }
         } else {
-            parser.parse(piece, location, ctx)?;
+            visit(piece, location, ctx)?;
         }
     }
     ctx.check_cancelled()?;
     if let Some(location) = pending {
         return Err(location.error("unterminated OBJ line continuation"));
     }
-    parser.finish(ctx)
+    Ok(())
 }
 
 fn uncomment(text: &str) -> &str {
     text.split_once('#').map_or(text, |(head, _)| head)
 }
 
-fn statement(text: &str) -> (&str, &str) {
+pub(super) fn statement(text: &str) -> (&str, &str) {
     let text = text.trim_ascii_start();
     let end = text
         .find(|ch: char| ch.is_ascii_whitespace())
@@ -126,8 +143,8 @@ fn statement(text: &str) -> (&str, &str) {
 }
 
 #[derive(Clone, Copy)]
-struct Location<'a> {
-    origin: &'a AssetPath,
+pub(super) struct Location<'a> {
+    pub(super) origin: &'a AssetPath,
     line: usize,
     column: usize,
     byte_span: Option<[usize; 2]>,
@@ -147,7 +164,7 @@ impl<'a> Location<'a> {
         }
     }
 
-    fn source(self) -> SourceLocation {
+    pub(super) fn source(self) -> SourceLocation {
         SourceLocation {
             path: Some(self.origin.clone()),
             line: Some(self.line),
@@ -958,28 +975,9 @@ impl<'a> Materials<'a> {
         at: Location<'_>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
-        if args.is_empty() {
-            return Ok(());
-        }
-        let reference = path_operand(args)
-            .ok_or_else(|| at.error("invalid quoted OBJ material library path"))?;
-        let read = |reference: &str, ctx: &mut ImportContext<'_>| {
-            ImportLimits::check_count("OBJ library path bytes", reference.len(), MAX_NAME_BYTES)?;
-            ctx.read_relative(at.origin, reference)
-        };
-        let acquired = read(reference, ctx);
-        if !args.starts_with('"')
-            && acquired.as_ref().is_err_and(not_found)
-            && reference.split_ascii_whitespace().nth(1).is_some()
-        {
-            for reference in reference.split_ascii_whitespace() {
-                let acquired = read(reference, ctx);
-                self.accept_library(reference, acquired, at, ctx)?;
-            }
-            Ok(())
-        } else {
+        visit_libraries(args, at, ctx, false, |reference, acquired, ctx| {
             self.accept_library(reference, acquired, at, ctx)
-        }
+        })
     }
 
     fn accept_library(
@@ -1076,6 +1074,46 @@ impl<'a> Materials<'a> {
     }
 }
 
-fn library_unavailable(error: &ImportError) -> bool {
+type Library = Result<(AssetPath, Arc<[u8]>), ImportError>;
+
+pub(super) fn visit_libraries(
+    args: &str,
+    at: Location<'_>,
+    ctx: &mut ImportContext<'_>,
+    discovery: bool,
+    mut visit: impl FnMut(&str, Library, &mut ImportContext<'_>) -> Result<(), ImportError>,
+) -> Result<(), ImportError> {
+    if args.is_empty() {
+        return Ok(());
+    }
+    let reference =
+        path_operand(args).ok_or_else(|| at.error("invalid quoted OBJ material library path"))?;
+    let read = |reference: &str, ctx: &mut ImportContext<'_>| {
+        ImportLimits::check_count("OBJ library path bytes", reference.len(), MAX_NAME_BYTES)?;
+        ctx.read_relative(at.origin, reference)
+    };
+    let acquired = read(reference, ctx);
+    if !args.starts_with('"')
+        && acquired.as_ref().is_err_and(|error| match error.kind() {
+            ImportErrorKind::Reference {
+                source: IoError::Path(PathError::InvalidUri),
+                ..
+            } => at.origin.is_uri(),
+            _ if discovery => library_unavailable(error),
+            _ => not_found(error),
+        })
+        && reference.split_ascii_whitespace().nth(1).is_some()
+    {
+        for reference in reference.split_ascii_whitespace() {
+            let acquired = read(reference, ctx);
+            visit(reference, acquired, ctx)?;
+        }
+        Ok(())
+    } else {
+        visit(reference, acquired, ctx)
+    }
+}
+
+pub(super) fn library_unavailable(error: &ImportError) -> bool {
     matches!(error.io_error(), Some(IoError::NoBackend)) || not_found(error)
 }

@@ -12,6 +12,8 @@ pub struct GltfOptions {
     pub draco_decoder: Option<Arc<dyn DracoDecoder>>,
 }
 
+impl baozi_import::ImportOption for GltfOptions {}
+
 impl GltfOptions {
     /// Configures a decoder for `KHR_draco_mesh_compression`.
     #[must_use]
@@ -36,10 +38,12 @@ impl fmt::Debug for GltfOptions {
     }
 }
 
+/// Source scene selection for glTF import.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum GltfSceneSelection {
     /// Selects the document's default scene, or the first scene when permitted by the import mode.
     #[default]
     Default,
+    /// Selects a zero-based index in the document's scene list.
     Index(usize),
 }

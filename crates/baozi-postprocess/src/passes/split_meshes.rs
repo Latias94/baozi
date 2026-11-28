@@ -11,7 +11,9 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 /// Partitions primitives into face-aligned chunks within the same logical mesh.
 #[derive(Debug, Clone, Copy)]
 pub struct SplitLargeMeshes {
+    /// Positive maximum number of vertices per chunk.
     pub max_vertices: usize,
+    /// Positive maximum number of triangles per chunk for triangle topologies.
     pub max_triangles: usize,
 }
 
@@ -29,13 +31,22 @@ impl PostProcessPass for SplitLargeMeshes {
         "split_large_meshes"
     }
 
+    fn validate(&self, _: &Scene) -> Result<(), PostProcessError> {
+        if self.max_vertices == 0 || self.max_triangles == 0 {
+            return Err(PostProcessError::invalid(
+                "mesh split limits must be positive",
+            ));
+        }
+        Ok(())
+    }
+
     fn run(
         &self,
         scene: &mut Scene,
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         context.check_cancelled()?;
-        self.validate_options()?;
+        self.validate(scene)?;
         for mesh in &mut scene.meshes {
             let mut replacements = reserved(mesh.primitives.len())?;
             let mut count = mesh.primitives.len();
@@ -69,15 +80,6 @@ impl PostProcessPass for SplitLargeMeshes {
 }
 
 impl SplitLargeMeshes {
-    pub(crate) fn validate_options(&self) -> Result<(), PostProcessError> {
-        if self.max_vertices == 0 || self.max_triangles == 0 {
-            return Err(PostProcessError::invalid(
-                "mesh split limits must be positive",
-            ));
-        }
-        Ok(())
-    }
-
     fn split(
         &self,
         primitive: &Primitive,
@@ -102,7 +104,9 @@ impl SplitLargeMeshes {
                     if chunk.order.vertices().len() == primitive.positions.len() {
                         return Ok(None);
                     }
-                    return Ok(Some(vec![chunk.finish(primitive, faces, corners)?]));
+                    return Ok(Some(vec![
+                        chunk.finish(primitive, faces, corners, context)?,
+                    ]));
                 }
             }
             let mut lowered = primitive.clone();
@@ -139,7 +143,7 @@ impl SplitLargeMeshes {
                 chunk.order.truncate(vertex_count);
                 chunk.indices.truncate(index_count);
                 output.try_reserve(1)?;
-                output.push(chunk.finish(primitive, face, corner)?);
+                output.push(chunk.finish(primitive, face, corner, context)?);
                 if !chunk.append(primitive, corner..end, self.max_vertices, context)? {
                     return Err(oversized_face(face, self.max_vertices));
                 }
@@ -150,7 +154,7 @@ impl SplitLargeMeshes {
             return Ok(None);
         }
         output.try_reserve(1)?;
-        output.push(chunk.finish(primitive, face_count, corner)?);
+        output.push(chunk.finish(primitive, face_count, corner, context)?);
         Ok(Some(output))
     }
 }
@@ -204,6 +208,7 @@ impl Chunk {
         source: &Primitive,
         face: usize,
         corner: usize,
+        context: &PassContext<'_>,
     ) -> Result<Primitive, PostProcessError> {
         let indices = source
             .indices
@@ -213,7 +218,12 @@ impl Chunk {
             vertices: self.order.vertices(),
             corners: Rows::range(self.first_corner..corner),
         }
-        .remap(source, Rows::range(self.first_face..face), indices)?;
+        .remap_with_context(
+            source,
+            Rows::range(self.first_face..face),
+            indices,
+            Some(context),
+        )?;
         chunk.bounds = None;
         self.order.truncate(0);
         self.first_face = face;

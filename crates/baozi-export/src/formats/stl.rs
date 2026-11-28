@@ -6,7 +6,8 @@ use baozi_core::{
     Primitive, Scene, TopologyKind,
 };
 
-use crate::{ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, FormatExporter};
+use crate::util::{placements, warn_flattened_scene};
+use crate::{ExportContext, ExportError, ExportFormatInfo, ExportOption, FormatExporter};
 
 const BINARY_HEADER: &[u8] = b"Baozi STL";
 const HEADER_BYTES: usize = 80;
@@ -15,10 +16,14 @@ const FACET_BYTES: usize = 50;
 /// Selects the STL representation. Both encodings store single-precision facets.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StlEncoding {
+    /// Write a binary facet table.
     #[default]
     Binary,
+    /// Write text solids and facets.
     Ascii,
 }
+
+impl ExportOption for StlEncoding {}
 
 /// Writes world-space STL facets, with one solid per nonempty placement in ASCII.
 #[derive(Debug, Clone, Copy, Default)]
@@ -39,7 +44,7 @@ impl FormatExporter for StlExporter {
         ctx: &mut ExportContext<'_>,
         writer: &mut dyn Write,
     ) -> Result<(), ExportError> {
-        super::warn_flattened_scene(scene, ctx, |_, _, _| false)?;
+        warn_flattened_scene(scene, ctx, |_, _, _| false)?;
         let encoding = ctx.option::<StlEncoding>().copied().unwrap_or_default();
         let reverse_winding = (scene.space.handedness == Some(Handedness::LeftHanded))
             ^ (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise));
@@ -53,7 +58,8 @@ impl FormatExporter for StlExporter {
         };
 
         let worlds = scene.compute_world_transforms();
-        for placement in scene.placements_with_unplaced(&worlds) {
+        for placement in placements(scene, &worlds) {
+            ctx.check_cancelled()?;
             let mesh = &scene[placement.mesh];
             let count = losses.inspect(mesh);
             if count == 0 {
@@ -95,7 +101,7 @@ impl FormatExporter for StlExporter {
 
         // Validate facets before writing while keeping memory proportional to placements.
         for solid in &solids {
-            solid.for_each_facet(|facet| {
+            solid.for_each_facet(ctx, |facet| {
                 losses.normals |= facet.normal_lost;
                 losses.precision |= facet.position_rounded;
                 Ok(())
@@ -106,9 +112,10 @@ impl FormatExporter for StlExporter {
             ctx.warn_loss("stl.empty", "STL contains no triangle facets")?;
         }
 
+        ctx.check_cancelled()?;
         match encoding {
-            StlEncoding::Binary => write_binary(writer, &solids, binary_count),
-            StlEncoding::Ascii => write_ascii(writer, &solids),
+            StlEncoding::Binary => write_binary(writer, &solids, binary_count, ctx),
+            StlEncoding::Ascii => write_ascii(writer, &solids, ctx),
         }
     }
 }
@@ -265,10 +272,13 @@ struct Solid<'a> {
 impl Solid<'_> {
     fn for_each_facet(
         &self,
+        ctx: &ExportContext<'_>,
         mut visit: impl FnMut(Facet) -> Result<(), ExportError>,
     ) -> Result<(), ExportError> {
         for primitive in &self.mesh.primitives {
+            ctx.check_cancelled()?;
             for_each_triangle(primitive, |face, mut corners| {
+                ctx.check_cancelled()?;
                 if self.transform.reverse_winding {
                     corners.swap(1, 2);
                 }
@@ -425,13 +435,14 @@ fn write_binary(
     writer: &mut dyn Write,
     solids: &[Solid<'_>],
     count: u32,
+    ctx: &ExportContext<'_>,
 ) -> Result<(), ExportError> {
     let mut preamble = [0; HEADER_BYTES + 4];
     preamble[..BINARY_HEADER.len()].copy_from_slice(BINARY_HEADER);
     preamble[HEADER_BYTES..].copy_from_slice(&count.to_le_bytes());
     writer.write_all(&preamble)?;
     for solid in solids {
-        solid.for_each_facet(|facet| {
+        solid.for_each_facet(ctx, |facet| {
             let mut record = [0; FACET_BYTES];
             let (components, _) = record.as_chunks_mut::<4>();
             let [a, b, c] = facet.vertices;
@@ -449,11 +460,16 @@ fn write_binary(
     Ok(())
 }
 
-fn write_ascii(writer: &mut dyn Write, solids: &[Solid<'_>]) -> Result<(), ExportError> {
+fn write_ascii(
+    writer: &mut dyn Write,
+    solids: &[Solid<'_>],
+    ctx: &ExportContext<'_>,
+) -> Result<(), ExportError> {
     if solids.is_empty() {
         writer.write_all(b"solid\nendsolid\n")?;
     }
     for solid in solids {
+        ctx.check_cancelled()?;
         let boundary = |writer: &mut dyn Write, keyword| {
             if solid.name.is_empty() {
                 writeln!(writer, "{keyword}")
@@ -462,7 +478,7 @@ fn write_ascii(writer: &mut dyn Write, solids: &[Solid<'_>]) -> Result<(), Expor
             }
         };
         boundary(writer, "solid")?;
-        solid.for_each_facet(|facet| {
+        solid.for_each_facet(ctx, |facet| {
             let [x, y, z] = facet.normal;
             writeln!(writer, "  facet normal {x} {y} {z}\n    outer loop")?;
             for [x, y, z] in facet.vertices {
@@ -477,5 +493,5 @@ fn write_ascii(writer: &mut dyn Write, solids: &[Solid<'_>]) -> Result<(), Expor
 }
 
 fn invalid(message: &str) -> ExportError {
-    ExportErrorKind::InvalidData(message.into()).into()
+    ExportError::invalid_data(message)
 }

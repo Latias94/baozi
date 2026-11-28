@@ -3,7 +3,7 @@ use baozi_core::{
     TangentAttribute, TexcoordChannel, TexcoordValues, TypedAttribute,
 };
 
-use super::topology::{CHECK_INTERVAL, checked_count, checkpoint};
+use super::topology::{CHECK_INTERVAL, checked_count, checkpoint, validate_topology};
 use super::vertex_map::{Rows, reserved};
 use crate::{PassContext, PostProcessError};
 
@@ -14,10 +14,10 @@ struct Selection<'a> {
 }
 
 impl<'a> Selection<'a> {
-    fn gather(rows: Rows<'a>) -> Self {
+    fn gather(rows: Rows<'a>, source_len: usize) -> Self {
         Self {
             rows: Some(rows),
-            source_len: None,
+            source_len: Some(source_len),
         }
     }
 
@@ -26,16 +26,7 @@ impl<'a> Selection<'a> {
         source_len: usize,
         ctx: Option<&PassContext<'_>>,
     ) -> Result<Self, PostProcessError> {
-        let mut identity = rows.len() == source_len;
-        for (index, row) in rows.iter().enumerate() {
-            checkpoint(ctx, index)?;
-            if row >= source_len {
-                return Err(PostProcessError::invalid(
-                    "corner or face remap is out of bounds",
-                ));
-            }
-            identity &= row == index;
-        }
+        let identity = rows.check(source_len, ctx)?;
         Ok(Self {
             rows: (!identity).then_some(rows),
             source_len: Some(source_len),
@@ -53,7 +44,7 @@ impl<'a> Selection<'a> {
             && (width == 0 || source_len.checked_mul(width) != Some(values.len()))
         {
             return Err(PostProcessError::invalid(
-                "corner or face attribute length does not match its domain",
+                "attribute length does not match its domain",
             ));
         }
         self.rows
@@ -62,12 +53,19 @@ impl<'a> Selection<'a> {
     }
 }
 
-pub(super) fn replace_corner_face_attributes(
+/// Replaces corner and face attribute rows, including smoothing groups, in the supplied order.
+/// This edits attributes only. Update the index stream and topology to match, or use
+/// [`crate::util::topology::replace_faces`] to update connectivity and attributes together.
+///
+/// Invalid rows, malformed attribute lengths, and cancellation return an error before the
+/// destination attributes are modified.
+pub fn replace_corner_face_attributes(
     primitive: &mut Primitive,
     corners: &[usize],
     faces: Rows<'_>,
     ctx: Option<&PassContext<'_>>,
 ) -> Result<(), PostProcessError> {
+    validate_topology(primitive, ctx)?;
     let corners = Selection::checked(Rows::Mapped(corners), primitive.corner_count(), ctx)?;
     let faces = Selection::checked(faces, primitive.face_count(), ctx)?;
     let rows = |domain| match domain {
@@ -112,13 +110,14 @@ pub(super) fn rebuild_attributes<'a>(
     rows: impl Fn(AttributeDomain) -> Result<Rows<'a>, PostProcessError>,
     faces: Rows<'a>,
     promote: bool,
+    ctx: Option<&PassContext<'_>>,
 ) -> Result<Primitive, PostProcessError> {
     project_attributes(
         primitive,
-        |domain| rows(domain).map(Selection::gather),
-        Selection::gather(faces),
+        |domain| rows(domain).map(|rows| Selection::gather(rows, primitive.domain_len(domain))),
+        Selection::gather(faces, primitive.face_count()),
         Projection::Rebuild { promote },
-        None,
+        ctx,
     )
 }
 
@@ -250,8 +249,12 @@ fn replace_optional<T>(target: &mut Option<T>, value: Option<T>) {
     }
 }
 
-pub(super) fn gather<T: Copy>(values: &[T], rows: Rows<'_>) -> Result<Vec<T>, PostProcessError> {
-    gather_lanes(values, rows, 1, None)
+pub(super) fn gather<T: Copy>(
+    values: &[T],
+    rows: Rows<'_>,
+    ctx: Option<&PassContext<'_>>,
+) -> Result<Vec<T>, PostProcessError> {
+    gather_lanes(values, rows, 1, ctx)
 }
 
 fn gather_lanes<T: Copy>(
@@ -260,7 +263,7 @@ fn gather_lanes<T: Copy>(
     width: usize,
     ctx: Option<&PassContext<'_>>,
 ) -> Result<Vec<T>, PostProcessError> {
-    let mut output = reserved(checked_count(rows.len(), width)?)?;
+    let mut output = reserved(checked_count(rows.checked_len()?, width)?)?;
     for (index, row) in rows.iter().enumerate() {
         checkpoint(ctx, index)?;
         let offset = row.checked_mul(width).ok_or_else(invalid_row)?;
@@ -268,16 +271,25 @@ fn gather_lanes<T: Copy>(
             .get(offset..)
             .and_then(|tail| tail.get(..width))
             .ok_or_else(invalid_row)?;
-        if width <= CHECK_INTERVAL || ctx.is_none() {
-            output.extend_from_slice(row);
-        } else {
-            for chunk in row.chunks(CHECK_INTERVAL) {
-                checkpoint(ctx, 0)?;
-                output.extend_from_slice(chunk);
-            }
-        }
+        extend_row(&mut output, row, ctx)?;
     }
     Ok(output)
+}
+
+pub(super) fn extend_row<T: Copy>(
+    output: &mut Vec<T>,
+    row: &[T],
+    ctx: Option<&PassContext<'_>>,
+) -> Result<(), PostProcessError> {
+    if row.len() <= CHECK_INTERVAL || ctx.is_none() {
+        output.extend_from_slice(row);
+    } else {
+        for chunk in row.chunks(CHECK_INTERVAL) {
+            checkpoint(ctx, 0)?;
+            output.extend_from_slice(chunk);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn invalid_row() -> PostProcessError {

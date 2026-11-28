@@ -370,11 +370,18 @@ fn tangents_use_the_baked_normal_uv_when_color_keeps_the_original_set() {
         ..Default::default()
     });
 
+    let mut manual = scene.clone();
+    Pipeline::new()
+        .with(BakeTextureTransforms)
+        .with(GenerateBakedTextureTangents)
+        .run(&mut manual)
+        .unwrap();
     Pipeline::from_flags(
         PostProcessFlags::BAKE_TEXTURE_TRANSFORMS | PostProcessFlags::GENERATE_TANGENTS,
     )
     .run(&mut scene)
     .unwrap();
+    assert_eq!(manual, scene);
 
     let primitive = &scene.meshes[0].primitives[0];
     assert_eq!(scene.materials[0].bindings[1].uv_set, 1);

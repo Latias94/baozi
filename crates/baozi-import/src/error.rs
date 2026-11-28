@@ -3,27 +3,39 @@ use std::{error::Error, fmt, sync::Arc};
 use crate::{AssetPath, PathError, SourceLocation, diagnostic::LocationSuffix};
 use baozi_core::ValidationError;
 
+/// A failure returned by an asset I/O backend.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum IoError {
+    /// An underlying stream or filesystem error.
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    /// A lexical asset path error.
     #[error("{0}")]
     Path(#[from] PathError),
+    /// The import has no backend for opening external assets.
     #[error("no asset I/O backend is configured")]
     NoBackend,
+    /// A backend policy explicitly denies external references.
     #[error("external asset references are disabled")]
     ExternalDenied,
+    /// The resolved asset is outside the backend's root.
     #[error("asset is outside the filesystem root")]
     OutsideRoot,
+    /// The backend cannot handle this type of path.
     #[error("path is unsupported by this asset backend")]
     UnsupportedPath,
+    /// The operation observed a cancellation request.
     #[error("import cancelled")]
     Cancelled,
+    /// The backend's resource limit was exceeded.
     #[error("{resource} limit exceeded ({actual} > {maximum})")]
     LimitExceeded {
+        /// Name of the resource being limited.
         resource: &'static str,
+        /// Configured limit for the resource.
         maximum: u64,
+        /// Requested resource count or size.
         actual: u64,
     },
 }
@@ -46,52 +58,78 @@ impl IoError {
     }
 }
 
+/// The cause and details of a failed import operation.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ImportErrorKind {
+    /// The asset contains malformed data or violates a format requirement.
     #[error("{message}{}", LocationSuffix(.location.as_ref()))]
     InvalidData {
+        /// Human-readable explanation of the failure.
         message: String,
+        /// Location of the offending data, when known.
         location: Option<SourceLocation>,
     },
+    /// An asset could not be opened or read.
     #[error("could not open or read {path}: {source}")]
     Asset {
+        /// Path of the asset being opened or read.
         path: AssetPath,
+        /// Underlying I/O error.
         #[source]
         source: IoError,
     },
+    /// A declared reference could not be resolved.
     #[error("could not resolve {reference:?} from {origin}: {source}")]
     Reference {
+        /// Asset containing the reference.
         origin: AssetPath,
+        /// Reference as passed to the resolver.
         reference: String,
+        /// Underlying resolver error.
         #[source]
         source: IoError,
     },
+    /// A supplied asset path was invalid.
     #[error("{0}")]
     Path(#[from] PathError),
+    /// The operation observed a cancellation request.
     #[error("import cancelled")]
     Cancelled,
+    /// The import or a backend exceeded a configured resource limit.
     #[error("{resource} limit exceeded ({actual} > {maximum})")]
     LimitExceeded {
+        /// Name of the resource being limited.
         resource: &'static str,
+        /// Limit for the resource.
         maximum: u64,
+        /// Requested resource count or size.
         actual: u64,
     },
+    /// A fallible capacity reservation could not be fulfilled.
     #[error("could not reserve {additional} additional elements for {resource}")]
     Allocation {
+        /// Name of the collection or allocation.
         resource: &'static str,
+        /// Additional elements requested by the caller.
         additional: usize,
     },
+    /// No registered format recognized the asset.
     #[error("no registered format recognized {0}")]
     UnknownFormat(AssetPath),
+    /// Multiple registered formats matched with the highest confidence.
     #[error("more than one format matched: {0:?}")]
     AmbiguousFormat(Vec<&'static str>),
+    /// The registry already contains the given format ID.
     #[error("format ID {0} is already registered")]
     DuplicateFormat(&'static str),
+    /// A plugin already took ownership of the primary stream.
     #[error("the primary stream has already been taken")]
     StreamTaken,
+    /// The assembled scene failed structural validation.
     #[error("invalid imported scene: {0}")]
     Validation(#[from] ValidationError),
+    /// A component reported a processing failure.
     #[error("{0}")]
     Processing(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
@@ -106,6 +144,7 @@ pub struct ImportError {
 const _: () = assert!(std::mem::size_of::<ImportError>() <= 24);
 
 impl ImportError {
+    /// Borrows the error kind and its details.
     pub fn kind(&self) -> &ImportErrorKind {
         &self.kind
     }
@@ -139,6 +178,12 @@ impl ImportError {
         }
     }
 
+    /// Returns whether the underlying I/O error reports a missing asset.
+    pub fn is_not_found(&self) -> bool {
+        matches!(self.io_error(), Some(IoError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound)
+    }
+
+    /// Creates a malformed-data error without a known source location.
     pub fn invalid_data(message: impl Into<String>) -> Self {
         ImportErrorKind::InvalidData {
             message: message.into(),
@@ -147,10 +192,30 @@ impl ImportError {
         .into()
     }
 
+    /// Creates a malformed-data error at the given source location.
     pub fn invalid_at(message: impl Into<String>, location: SourceLocation) -> Self {
         ImportErrorKind::InvalidData {
             message: message.into(),
             location: Some(location),
+        }
+        .into()
+    }
+
+    /// Creates a limit error with the requested count followed by its maximum.
+    pub fn limit_exceeded(resource: &'static str, actual: u64, maximum: u64) -> Self {
+        ImportErrorKind::LimitExceeded {
+            resource,
+            actual,
+            maximum,
+        }
+        .into()
+    }
+
+    /// Creates an allocation error for a failed reservation of additional elements.
+    pub fn allocation(resource: &'static str, additional: usize) -> Self {
+        ImportErrorKind::Allocation {
+            resource,
+            additional,
         }
         .into()
     }
@@ -171,7 +236,7 @@ impl ImportError {
         })
     }
 
-    fn from_io(source: IoError, wrap: impl FnOnce(IoError) -> ImportErrorKind) -> Self {
+    pub(crate) fn from_io(source: IoError, wrap: impl FnOnce(IoError) -> ImportErrorKind) -> Self {
         match source {
             IoError::Cancelled => ImportErrorKind::Cancelled,
             IoError::LimitExceeded {
