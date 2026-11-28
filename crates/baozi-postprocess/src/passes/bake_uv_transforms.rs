@@ -2,12 +2,13 @@ use std::collections::{HashMap, hash_map::Entry};
 
 use baozi_core::{
     Material, MaterialId, MetadataValue, Primitive, Scene, TangentBasis, TexcoordChannel,
-    TexcoordValues, TextureBinding, TextureRole, TextureTransform,
+    TexcoordValues, TextureBinding, TextureRole, TextureTransform, TopologyKind,
 };
 
 use super::{
     float_scale::canonical_f64_bits,
     scene_references::{has_pointer_animation, metadata_map, vrm_referenced},
+    tangents::{TANGENT_SPACE_TEXTURE_ROLES, has_untextured_anisotropy},
     topology::checkpoint,
     vertex_map::{filled, reserved},
 };
@@ -17,7 +18,7 @@ const NAME: &str = "bake_texture_transforms";
 
 /// Bakes static texture transforms into their UV streams while preserving attribute domains.
 /// Shared or variant materials are specialized for each distinct binding layout as necessary.
-/// Animated or view-space bindings and transforms that would invalidate an authored tangent
+/// Animated or view-space bindings and transforms that would invalidate a required tangent
 /// frame remain on the material, with a diagnostic.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BakeTextureTransforms;
@@ -136,59 +137,14 @@ fn bake_primitive(
     }
 
     let mut uvs = UvEdits::new(&primitive.texcoords)?;
+    let tangent_uvs = TangentUvRequirements::new(primitive, &ids, materials, animated);
     let mut changed = Vec::new();
-    let authored_frame = primitive.tangents.is_some() || primitive.bitangents.is_some();
-    let tangent_uv = primitive
-        .tangents
-        .as_ref()
-        .and_then(|tangents| match tangents.basis {
-            TangentBasis::MikkTSpace => Some(0),
-            TangentBasis::MikkTSpaceUv(set) => Some(set),
-            _ => None,
-        });
-    let shared_tangent_uv = tangent_uv.and_then(|uv_set| {
-        let mut first = None;
-        for id in &ids {
-            for binding in &materials.get(id.index())?.bindings {
-                if binding.uv_set == uv_set
-                    && (animated[id.index()]
-                        || binding.role == TextureRole::Matcap
-                        || *first.get_or_insert(binding.transform) != binding.transform)
-                {
-                    return Some(uv_set);
-                }
-            }
-        }
-        None
-    });
-    // A material without an anisotropy texture can rely on the default UV set for its frame.
-    let untextured_anisotropy =
-        ids.iter()
-            .filter_map(|id| materials.get(id.index()))
-            .any(|material| {
-                material
-                    .anisotropy
-                    .is_some_and(|factors| factors.strength > 0.0)
-                    && !material
-                        .bindings
-                        .iter()
-                        .any(|binding| binding.role == TextureRole::Anisotropy)
-            });
     for id in ids {
         let material = materials.get(id.index()).ok_or_else(invalid_material)?;
         let mut bindings = Vec::new();
         for (index, binding) in material.bindings.iter().enumerate() {
             checkpoint(Some(context), index)?;
-            let tangent_source = tangent_uv == Some(binding.uv_set)
-                || (untextured_anisotropy && binding.uv_set == 0);
-            if let Some(edit) = uvs.request(
-                binding,
-                animated[id.index()],
-                authored_frame,
-                shared_tangent_uv == Some(binding.uv_set),
-                tangent_source,
-                context,
-            )? {
+            if let Some(edit) = uvs.request(binding, animated[id.index()], &tangent_uvs, context)? {
                 bindings.try_reserve(1)?;
                 bindings.push((index, edit));
             }
@@ -219,6 +175,83 @@ fn bake_primitive(
         extra_channels,
         materials: materials_for_primitive,
     }))
+}
+
+struct TangentUvRequirements {
+    authored_frame: bool,
+    authored_uv: Option<u32>,
+    shared_authored_uv: Option<u32>,
+    uses_default_uv: bool,
+    conflicting_generated_uvs: bool,
+}
+
+impl TangentUvRequirements {
+    fn new(
+        primitive: &Primitive,
+        ids: &[MaterialId],
+        materials: &[Material],
+        animated: &[bool],
+    ) -> Self {
+        let mut used_materials = ids
+            .iter()
+            .filter_map(|id| Some((materials.get(id.index())?, animated[id.index()])));
+        let bindings = used_materials.clone().flat_map(|(material, animated)| {
+            material
+                .bindings
+                .iter()
+                .map(move |binding| (binding, animated))
+        });
+        let authored_frame = primitive.tangents.is_some() || primitive.bitangents.is_some();
+        let authored_uv = primitive
+            .tangents
+            .as_ref()
+            .and_then(|tangents| match tangents.basis {
+                TangentBasis::MikkTSpace => Some(0),
+                TangentBasis::MikkTSpaceUv(set) => Some(set),
+                _ => None,
+            });
+        let shared_authored_uv = authored_uv.filter(|&uv_set| {
+            let mut first = None;
+            bindings.clone().any(|(binding, animated)| {
+                binding.uv_set == uv_set
+                    && (animated
+                        || binding.role == TextureRole::Matcap
+                        || *first.get_or_insert(binding.transform) != binding.transform)
+            })
+        });
+        let mut uses_default_uv =
+            used_materials.any(|(material, _)| has_untextured_anisotropy(material));
+        let mut conflicting_generated_uvs = false;
+        // Tangent generation can replace a bitangent-only frame.
+        if primitive.tangents.is_none()
+            && primitive.topology == TopologyKind::Triangles
+            && primitive.corner_count() != 0
+        {
+            let mut tangent_bindings =
+                bindings.filter(|(binding, _)| TANGENT_SPACE_TEXTURE_ROLES.contains(&binding.role));
+            if let Some((first, animated)) = tangent_bindings.next() {
+                // An axis change can use one generated frame only if all tangent-space
+                // bindings can share the same projected channel.
+                let first_affine = UvAffine::from_transform(first.transform).key();
+                conflicting_generated_uvs = uses_default_uv
+                    || animated
+                    || tangent_bindings.any(|(binding, animated)| {
+                        animated
+                            || binding.uv_set != first.uv_set
+                            || UvAffine::from_transform(binding.transform).key() != first_affine
+                    });
+            } else {
+                uses_default_uv = true;
+            }
+        }
+        Self {
+            authored_frame,
+            authored_uv,
+            shared_authored_uv,
+            uses_default_uv,
+            conflicting_generated_uvs,
+        }
+    }
 }
 
 struct PrimitiveEdit {
@@ -280,9 +313,7 @@ impl<'a> UvEdits<'a> {
         &mut self,
         binding: &TextureBinding,
         animated: bool,
-        authored_frame: bool,
-        shared_tangent_uv: bool,
-        tangent_source: bool,
+        tangent_uvs: &TangentUvRequirements,
         context: &mut PassContext<'_>,
     ) -> Result<Option<usize>, PostProcessError> {
         let source = binding.uv_set as usize;
@@ -304,18 +335,24 @@ impl<'a> UvEdits<'a> {
         };
         let affine = UvAffine::from_transform(binding.transform);
         let changes_tangent_axes = affine.changes_tangent_axes();
+        let uses_tangent_space = TANGENT_SPACE_TEXTURE_ROLES.contains(&binding.role);
         let preserve = if animated {
             Some("retained an animated material's texture transform")
         } else if binding.role == TextureRole::Matcap {
             Some("retained a view-space texture transform")
-        } else if matches!(
-            binding.role,
-            TextureRole::Normal | TextureRole::ClearcoatNormal | TextureRole::Anisotropy
-        ) && (binding.transform.scale.x == 0.0
-            || binding.transform.scale.y == 0.0
-            || (authored_frame && (changes_tangent_axes || shared_tangent_uv)))
+        } else if uses_tangent_space
+            && (binding.transform.scale.x == 0.0
+                || binding.transform.scale.y == 0.0
+                || (tangent_uvs.authored_frame
+                    && (changes_tangent_axes
+                        || tangent_uvs.shared_authored_uv == Some(binding.uv_set))))
         {
             Some("retained a texture transform to preserve tangent-space sampling")
+        } else if uses_tangent_space
+            && changes_tangent_axes
+            && tangent_uvs.conflicting_generated_uvs
+        {
+            Some("retained a texture transform due to conflicting tangent-space UV requirements")
         } else {
             None
         };
@@ -324,6 +361,8 @@ impl<'a> UvEdits<'a> {
             context.warn(NAME, message);
             return Ok(None);
         }
+        let tangent_source = tangent_uvs.authored_uv == Some(binding.uv_set)
+            || (tangent_uvs.uses_default_uv && binding.uv_set == 0);
         if tangent_source && changes_tangent_axes {
             self.keep_source[source] = true;
         }

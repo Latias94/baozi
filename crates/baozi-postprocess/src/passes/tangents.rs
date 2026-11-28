@@ -11,6 +11,12 @@ use super::space::invert_cross_sign;
 use super::topology::checkpoint;
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
+pub(super) const TANGENT_SPACE_TEXTURE_ROLES: [TextureRole; 3] = [
+    TextureRole::Normal,
+    TextureRole::ClearcoatNormal,
+    TextureRole::Anisotropy,
+];
+
 /// Generate corner tangents from the selected texture coordinates and existing normals.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GenerateTangents {
@@ -132,18 +138,28 @@ impl GenerateTangents {
     }
 }
 
+pub(super) fn has_untextured_anisotropy(material: &Material) -> bool {
+    material
+        .anisotropy
+        .is_some_and(|factors| factors.strength > 0.0)
+        && !material
+            .bindings
+            .iter()
+            .any(|binding| binding.role == TextureRole::Anisotropy)
+}
+
 fn tangent_uv_set(primitive: &Primitive, materials: &[Material]) -> Option<usize> {
-    primitive
+    let mut used_materials = primitive
         .material
         .iter()
         .chain(primitive.material_variants.iter().map(|(_, id)| id))
-        .filter_map(|id| materials.get(id.index()))
-        .find_map(|material| {
-            [
-                TextureRole::Normal,
-                TextureRole::ClearcoatNormal,
-                TextureRole::Anisotropy,
-            ]
+        .filter_map(|id| materials.get(id.index()));
+    // Untextured anisotropy uses the default UV frame for generated tangents.
+    if used_materials.clone().any(has_untextured_anisotropy) {
+        return Some(0);
+    }
+    used_materials.find_map(|material| {
+        TANGENT_SPACE_TEXTURE_ROLES
             .into_iter()
             .find_map(|role| {
                 material
@@ -152,7 +168,7 @@ fn tangent_uv_set(primitive: &Primitive, materials: &[Material]) -> Option<usize
                     .find(|binding| binding.role == role)
             })
             .map(|binding| binding.uv_set as usize)
-        })
+    })
 }
 
 #[derive(Clone, Copy, Default)]

@@ -31,6 +31,36 @@ fn binding(transform: TextureTransform) -> TextureBinding {
     }
 }
 
+fn tangent_binding(role: TextureRole, transform: TextureTransform) -> TextureBinding {
+    TextureBinding {
+        role,
+        color_interpretation: ColorInterpretation::Data,
+        ..binding(transform)
+    }
+}
+
+fn authored_bitangents() -> TypedAttribute<[f32; 3]> {
+    TypedAttribute {
+        domain: AttributeDomain::Vertex,
+        values: vec![[0.0, 1.0, 0.0]; 3],
+    }
+}
+
+fn assert_tangents(primitive: &Primitive, uv_set: u32, expected: [f32; 4]) {
+    let tangents = primitive.tangents.as_ref().unwrap();
+    assert_eq!(tangents.basis, TangentBasis::MikkTSpaceUv(uv_set));
+    assert!(!tangents.values.is_empty());
+    for tangent in &tangents.values {
+        assert!(
+            tangent
+                .iter()
+                .zip(expected)
+                .all(|(actual, expected)| (actual - expected).abs() < 1e-6),
+            "expected {expected:?}, got {tangent:?}"
+        );
+    }
+}
+
 fn image(name: &str) -> Image {
     Image {
         name: Some(name.into()),
@@ -312,14 +342,13 @@ fn tangents_use_the_baked_normal_uv_when_color_keeps_the_original_set() {
     });
     let mut scene = scene_with(primitive);
     add_texture(&mut scene, "tile");
-    let normal = TextureBinding {
-        role: TextureRole::Normal,
-        color_interpretation: ColorInterpretation::Data,
-        ..binding(TextureTransform {
+    let normal = tangent_binding(
+        TextureRole::Normal,
+        TextureTransform {
             rotation: std::f32::consts::FRAC_PI_2,
             ..Default::default()
-        })
-    };
+        },
+    );
     scene.materials.push(Material {
         bindings: vec![binding(TextureTransform::IDENTITY), normal],
         ..Default::default()
@@ -333,12 +362,7 @@ fn tangents_use_the_baked_normal_uv_when_color_keeps_the_original_set() {
 
     let primitive = &scene.meshes[0].primitives[0];
     assert_eq!(scene.materials[0].bindings[1].uv_set, 1);
-    let tangents = primitive.tangents.as_ref().unwrap();
-    assert_eq!(tangents.basis, TangentBasis::MikkTSpaceUv(1));
-    for &[x, y, z, sign] in &tangents.values {
-        assert!(x.abs() < 1e-6 && (y + 1.0).abs() < 1e-6 && z.abs() < 1e-6);
-        assert_eq!(sign, 1.0);
-    }
+    assert_tangents(primitive, 1, [0.0, -1.0, 0.0, 1.0]);
 
     scene.materials[0].bindings[1] = normal;
     let authored_frame = primitive.tangents.clone();
@@ -353,6 +377,204 @@ fn tangents_use_the_baked_normal_uv_when_color_keeps_the_original_set() {
             .iter()
             .any(|diagnostic| diagnostic.message.contains("tangent-space sampling"))
     );
+}
+
+#[test]
+fn max_quality_keeps_uv0_for_untextured_anisotropy_in_a_variant() {
+    let rotated = TextureTransform {
+        rotation: std::f32::consts::FRAC_PI_2,
+        ..Default::default()
+    };
+    let mirrored = TextureTransform {
+        scale: Vec2::new(-1.0, 1.0),
+        ..Default::default()
+    };
+    for (transform, uv_set, bitangents_only) in [
+        (rotated, 0, false),
+        (mirrored, 1, false),
+        (mirrored, 1, true),
+    ] {
+        let mut primitive = Primitive {
+            material_variants: vec![(MaterialVariantId(0), MaterialId(1))],
+            bitangents: bitangents_only.then(authored_bitangents),
+            ..triangle()
+        };
+        if uv_set == 1 {
+            primitive.texcoords.push(TexcoordChannel {
+                name: Some("TEXCOORD_1".into()),
+                domain: AttributeDomain::Corner,
+                values: TexcoordValues::Vec2(vec![[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]]),
+            });
+        }
+        let channel_count = primitive.texcoords.len();
+        let mut scene = scene_with(primitive);
+        add_texture(&mut scene, "normal");
+        scene.material_variants.push(MaterialVariant::default());
+        let normal = TextureBinding {
+            uv_set,
+            ..tangent_binding(TextureRole::Normal, transform)
+        };
+        scene.materials = vec![
+            Material {
+                bindings: vec![normal],
+                ..Default::default()
+            },
+            Material {
+                anisotropy: Some(AnisotropyFactors {
+                    strength: 0.5,
+                    rotation: 0.25,
+                }),
+                ..Default::default()
+            },
+        ];
+
+        let diagnostics = Pipeline::max_quality().run(&mut scene).unwrap();
+
+        let primitive = &scene.meshes[0].primitives[0];
+        assert_eq!(scene[primitive.material.unwrap()].bindings, [normal]);
+        assert_eq!(primitive.texcoords.len(), channel_count);
+        assert_tangents(primitive, 0, [1.0, 0.0, 0.0, 1.0]);
+        assert!(primitive.bitangents.is_none());
+        let expected_diagnostic = if bitangents_only {
+            "preserve tangent-space sampling"
+        } else {
+            "conflicting tangent-space UV"
+        };
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.pass == "bake_texture_transforms"
+                && diagnostic.message.contains(expected_diagnostic)
+        }));
+    }
+}
+
+#[test]
+fn max_quality_only_bakes_a_shared_tangent_space_transform_across_variants() {
+    let rotated = TextureTransform {
+        rotation: std::f32::consts::FRAC_PI_2,
+        ..Default::default()
+    };
+    let mirrored = TextureTransform {
+        scale: Vec2::new(-1.0, 1.0),
+        ..Default::default()
+    };
+    let shifted = TextureTransform {
+        offset: Vec2::new(0.25, 0.5),
+        ..rotated
+    };
+    for (variant_transform, conflicts) in [(mirrored, true), (shifted, true), (rotated, false)] {
+        let mut primitive = triangle();
+        primitive.material_variants = vec![(MaterialVariantId(0), MaterialId(1))];
+        let mut scene = scene_with(primitive);
+        add_texture(&mut scene, "normal");
+        scene.material_variants.push(MaterialVariant::default());
+        let normal = tangent_binding(TextureRole::Normal, rotated);
+        let clearcoat = tangent_binding(TextureRole::ClearcoatNormal, variant_transform);
+        let anisotropy = tangent_binding(TextureRole::Anisotropy, variant_transform);
+        scene.materials = vec![
+            Material {
+                bindings: vec![normal, binding(TextureTransform::IDENTITY)],
+                ..Default::default()
+            },
+            Material {
+                bindings: vec![clearcoat, anisotropy],
+                clearcoat: Some(ClearcoatFactors {
+                    factor: 1.0,
+                    roughness: 0.2,
+                }),
+                anisotropy: Some(AnisotropyFactors {
+                    strength: 0.5,
+                    rotation: 0.25,
+                }),
+                ..Default::default()
+            },
+        ];
+
+        let diagnostics = Pipeline::max_quality().run(&mut scene).unwrap();
+
+        let primitive = &scene.meshes[0].primitives[0];
+        let base = &scene[primitive.material.unwrap()].bindings;
+        let variant = &scene[primitive.material_variants[0].1].bindings;
+        if conflicts {
+            assert_eq!(base[0], normal);
+            assert_eq!(variant, &[clearcoat, anisotropy]);
+            assert_eq!(primitive.texcoords.len(), 1);
+            assert_tangents(primitive, 0, [1.0, 0.0, 0.0, 1.0]);
+        } else {
+            assert_eq!(primitive.texcoords.len(), 2);
+            for binding in std::iter::once(&base[0]).chain(variant) {
+                assert_eq!(binding.uv_set, 1);
+                assert_eq!(binding.transform, TextureTransform::IDENTITY);
+            }
+            assert_tangents(primitive, 1, [0.0, -1.0, 0.0, 1.0]);
+        }
+        assert_eq!(base[1].uv_set, 0);
+        assert_eq!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.pass == "bake_texture_transforms"
+                    && diagnostic.message.contains("conflicting tangent-space UV")
+            }),
+            conflicts
+        );
+    }
+}
+
+#[test]
+fn max_quality_bakes_color_without_changing_the_default_tangent_uv() {
+    let rotated = TextureTransform {
+        rotation: std::f32::consts::FRAC_PI_2,
+        ..Default::default()
+    };
+    let collapsed = TextureTransform {
+        scale: Vec2::new(0.0, 1.0),
+        ..Default::default()
+    };
+    let rotated_uvs = [[0.0, 0.0, 0.1], [0.0, 1.0, 0.2], [-1.0, 0.0, 0.3]];
+    let collapsed_uvs = [[0.0, 0.0, 0.1], [0.0, 0.0, 0.2], [0.0, 1.0, 0.3]];
+    for (transform, expected_uvs, bitangents_only) in [
+        (rotated, rotated_uvs, false),
+        (collapsed, collapsed_uvs, false),
+        (rotated, rotated_uvs, true),
+        (collapsed, collapsed_uvs, true),
+    ] {
+        let primitive = Primitive {
+            bitangents: bitangents_only.then(authored_bitangents),
+            ..triangle()
+        };
+        let original_uvs = primitive.texcoords[0].values.clone();
+        let mut scene = scene_with(primitive);
+        add_texture(&mut scene, "color");
+        scene.materials.push(Material {
+            bindings: vec![binding(transform)],
+            ..Default::default()
+        });
+
+        let diagnostics = Pipeline::max_quality().run(&mut scene).unwrap();
+
+        let primitive = &scene.meshes[0].primitives[0];
+        let color = &scene[primitive.material.unwrap()].bindings[0];
+        assert_eq!(color.uv_set, 1);
+        assert_eq!(color.transform, TextureTransform::IDENTITY);
+        assert_eq!(primitive.texcoords.len(), 2);
+        assert_eq!(primitive.texcoords[0].values, original_uvs);
+        let TexcoordValues::Vec3(baked_uvs) = &primitive.texcoords[1].values else {
+            panic!("3D UVs narrowed");
+        };
+        for (actual, expected) in baked_uvs.iter().zip(expected_uvs) {
+            assert!(
+                actual
+                    .iter()
+                    .zip(expected)
+                    .all(|(actual, expected)| (actual - expected).abs() < 1e-6)
+            );
+        }
+        assert_tangents(primitive, 0, [1.0, 0.0, 0.0, 1.0]);
+        assert!(primitive.bitangents.is_none());
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.pass != "generate_tangents")
+        );
+    }
 }
 
 #[test]
