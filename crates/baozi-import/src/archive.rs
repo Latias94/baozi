@@ -1,6 +1,8 @@
 use std::collections::{HashMap, hash_map::Entry};
 use std::fmt;
 use std::io::{self, Cursor, Read, SeekFrom};
+use std::mem::size_of;
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
 use flate2::read::DeflateDecoder;
@@ -51,6 +53,12 @@ enum ArchiveEntry {
     },
 }
 
+struct StoredMember {
+    header_offset: u64,
+    data_end: u64,
+    descriptor: Option<(u32, u64)>,
+}
+
 impl ZipAssetIo {
     /// Indexes an opened archive. A stream is read in place and must keep its contents
     /// stable for the lifetime of the adapter.
@@ -97,6 +105,162 @@ impl ZipAssetIo {
             ArchiveEntry::Directory => None,
             ArchiveEntry::File { wayfinder, .. } => Some(wayfinder.uncompressed_size_hint()),
         }
+    }
+
+    /// Validates an unencrypted Stored ZIP and returns its first file in physical order.
+    /// Each file's data offset must be a multiple of `alignment` from the start of the ZIP.
+    /// Directory records are checked and skipped when selecting the root.
+    ///
+    /// The local records must cover the data area from offset zero to the central directory.
+    /// Header fields and any data descriptors must agree with the central directory. This
+    /// checks the archive layout without opening its files. Payload checksums are verified
+    /// by [`AssetIo::open`] when an entry is read.
+    pub fn aligned_stored_root(&self, alignment: NonZeroU64) -> Result<&AssetPath, ImportError> {
+        let source = self.archive.get_ref();
+        let cancellation = &source.cancellation;
+        crate::control::check_cancelled(cancellation)?;
+        let directory_offset = self.archive.directory_offset();
+        let directory_capacity = self
+            .archive
+            .eocd_offset()
+            .saturating_sub(directory_offset)
+            .min(rawzip::MAX_CENTRAL_DIRECTORY_RECORD_SIZE as u64);
+        // Two u16 lengths bound the name and extra fields in a local header.
+        let local_capacity = directory_offset.min(2 * u64::from(u16::MAX));
+        let member_capacity = (self.index.len() as u64)
+            .checked_mul(size_of::<StoredMember>() as u64)
+            .ok_or_else(|| invalid_archive("member storage size overflow"))?;
+        let scratch_capacity = directory_capacity + local_capacity;
+        let _scratch_charge = self
+            .budget
+            .reserve("ZIP layout scratch bytes", scratch_capacity)?;
+        let _member_charge = self
+            .budget
+            .reserve("ZIP layout member bytes", member_capacity)?;
+        let mut scratch = Vec::new();
+        try_reserve_exact(
+            &mut scratch,
+            scratch_capacity as usize,
+            "ZIP layout scratch",
+        )?;
+        scratch.resize(scratch_capacity as usize, 0);
+        let (directory_scratch, local_scratch) = scratch.split_at_mut(directory_capacity as usize);
+        let mut members = Vec::new();
+        try_reserve_exact(&mut members, self.index.len(), "ZIP layout members")?;
+
+        let mut root = None;
+        let mut records = self.archive.entries(directory_scratch);
+        for _ in 0..self.index.len() {
+            let record = source
+                .checked_read(records.next_entry())?
+                .ok_or_else(|| invalid_archive("central directory entry count does not match"))?;
+            let name = record.file_path();
+            let name = std::str::from_utf8(name.as_ref())
+                .map_err(|_| invalid_archive("entry name is not UTF-8"))?;
+            let directory = is_directory(&record, name)?;
+            let member = self.stored_member(&record, local_scratch, directory, alignment)?;
+            if !directory && root.is_none_or(|(offset, _)| member.header_offset < offset) {
+                root = Some((member.header_offset, record.wayfinder()));
+            }
+            members.push(member);
+        }
+        if source.checked_read(records.next_entry())?.is_some() {
+            return Err(invalid_archive(
+                "central directory entry count does not match",
+            ));
+        }
+        let (_, root) = root.ok_or_else(|| invalid_archive("archive contains no files"))?;
+
+        members.sort_unstable_by_key(|member| member.header_offset);
+        let next_offsets = members
+            .iter()
+            .skip(1)
+            .map(|member| member.header_offset)
+            .chain(std::iter::once(directory_offset));
+        if members[0].header_offset != 0 {
+            return Err(invalid_archive(
+                "first local entry does not start at offset zero",
+            ));
+        }
+        for (member, next_offset) in members.iter().zip(next_offsets) {
+            crate::control::check_cancelled(cancellation)?;
+            if member.data_end > next_offset {
+                return Err(invalid_archive("overlapping local entries"));
+            }
+            if let Some((crc, size)) = member.descriptor {
+                source.check_data_descriptor(member.data_end, next_offset, crc, size)?;
+            } else if member.data_end != next_offset {
+                return Err(invalid_archive("unindexed bytes in the ZIP data area"));
+            }
+        }
+
+        for (path, entry) in &self.index {
+            crate::control::check_cancelled(cancellation)?;
+            if matches!(entry, ArchiveEntry::File { wayfinder, .. } if *wayfinder == root) {
+                return Ok(path);
+            }
+        }
+        Err(invalid_archive("first file is missing from the ZIP index"))
+    }
+
+    fn stored_member(
+        &self,
+        record: &ZipFileHeaderRecord<'_>,
+        scratch: &mut [u8],
+        directory: bool,
+        alignment: NonZeroU64,
+    ) -> Result<StoredMember, ImportError> {
+        let size = record.compressed_size_hint();
+        let crc = record.crc32();
+        if record.compression_method() != CompressionMethod::STORE {
+            return Err(invalid_archive(
+                "aligned ZIP entries must use Stored compression",
+            ));
+        }
+        if size != record.uncompressed_size_hint() {
+            return Err(invalid_archive("stored ZIP entry sizes do not match"));
+        }
+        if directory && (size != 0 || crc != 0) {
+            return Err(invalid_archive("directory entry has file data"));
+        }
+
+        let source = self.archive.get_ref();
+        let entry = source.checked_read(self.archive.get_entry(record.wayfinder()))?;
+        let (data_start, data_end) = entry.compressed_data_range();
+        if data_end > self.archive.directory_offset() {
+            return Err(invalid_archive(
+                "entry data extends beyond the ZIP data area",
+            ));
+        }
+        if !directory && data_start % alignment != 0 {
+            return Err(invalid_archive(format_args!(
+                "file data offset {data_start} is not aligned to {alignment} bytes"
+            )));
+        }
+        let local = source.checked_read(entry.local_header(scratch))?;
+        if local.file_path().as_ref() != record.file_path().as_ref()
+            || local.flags() != record.flags()
+            || local.compression_method() != record.compression_method()
+        {
+            return Err(invalid_archive("local and central entry headers disagree"));
+        }
+        let descriptor = record.flags().has_data_descriptor().then_some((crc, size));
+        let local_fields = (
+            local.crc32(),
+            local.compressed_size_hint(),
+            local.uncompressed_size_hint(),
+        );
+        if local_fields != (crc, size, size) && !(descriptor.is_some() && local_fields == (0, 0, 0))
+        {
+            return Err(invalid_archive(
+                "local and central entry sizes or CRC disagree",
+            ));
+        }
+        Ok(StoredMember {
+            header_offset: record.local_header_offset(),
+            data_end,
+            descriptor,
+        })
     }
 
     /// Indexes an archive whose backing bytes have already been charged to `budget`.
@@ -291,6 +455,48 @@ struct ArchiveSource {
     cancellation: CancellationToken,
 }
 
+impl ArchiveSource {
+    fn checked_read<T>(&self, result: Result<T, impl fmt::Display>) -> Result<T, ImportError> {
+        crate::control::check_cancelled(&self.cancellation)?;
+        result.map_err(invalid_archive)
+    }
+
+    fn check_data_descriptor(
+        &self,
+        start: u64,
+        end: u64,
+        crc: u32,
+        size: u64,
+    ) -> Result<(), ImportError> {
+        // The next record bounds the descriptor and disambiguates both its optional
+        // signature and its 32-bit or ZIP64 size fields.
+        let mut descriptor = [0; 24];
+        let length = match end - start {
+            length @ (12 | 16 | 20 | 24) => length as usize,
+            _ => return Err(invalid_archive("invalid data descriptor extent")),
+        };
+        self.checked_read(self.read_exact_at(&mut descriptor[..length], start))?;
+        let mut bytes = &descriptor[..length];
+        if matches!(length, 16 | 24) {
+            bytes = bytes
+                .strip_prefix(b"PK\x07\x08")
+                .ok_or_else(|| invalid_archive("invalid data descriptor signature"))?;
+        }
+        let width = (bytes.len() - 4) / 2;
+        let size_bytes = size.to_le_bytes();
+        if bytes[..4] != crc.to_le_bytes()
+            || (width == 4 && size > u64::from(u32::MAX))
+            || bytes[4..4 + width] != size_bytes[..width]
+            || bytes[4 + width..] != size_bytes[..width]
+        {
+            return Err(invalid_archive(
+                "data descriptor disagrees with the central directory",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl ReaderAt for ArchiveSource {
     fn read_at(&self, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
         check_cancelled(&self.cancellation).map_err(io::Error::other)?;
@@ -413,21 +619,41 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use flate2::{Compression, write::DeflateEncoder};
-    use rawzip::{ZipArchiveWriter, path::EntryPath};
+    use rawzip::{Header, ZipArchiveWriter, extra_fields::ExtraFieldId, path::EntryPath};
 
     use super::*;
 
     fn zip(dirs: &[&str], files: &[(&str, &[u8], CompressionMethod)]) -> Arc<[u8]> {
+        zip_bytes(dirs, files, None).into()
+    }
+
+    fn zip_bytes(
+        dirs: &[&str],
+        files: &[(&str, &[u8], CompressionMethod)],
+        alignment: Option<u64>,
+    ) -> Vec<u8> {
         let mut writer = ZipArchiveWriter::new(Vec::new());
         for dir in dirs {
             writer.new_dir(*dir).create().unwrap();
         }
         for &(path, contents, method) in files {
-            let (mut entry, config) = writer
+            let offset = writer.stream_offset() + 30 + path.len() as u64;
+            let mut file = writer
                 .new_file(EntryPath::verbatim(path.as_bytes()))
-                .compression_method(method)
-                .start()
-                .unwrap();
+                .compression_method(method);
+            if let Some(alignment) = alignment
+                && !offset.is_multiple_of(alignment)
+            {
+                let padding = (alignment - (offset + 4) % alignment) % alignment;
+                file = file
+                    .extra_field(
+                        ExtraFieldId::new(0x1986),
+                        &[0; 64][..padding as usize],
+                        Header::LOCAL,
+                    )
+                    .unwrap();
+            }
+            let (mut entry, config) = file.start().unwrap();
             let descriptor = if method == CompressionMethod::DEFLATE {
                 let mut data = config.wrap(DeflateEncoder::new(&mut entry, Compression::fast()));
                 data.write_all(contents).unwrap();
@@ -441,7 +667,7 @@ mod tests {
             };
             entry.finish(descriptor).unwrap();
         }
-        writer.finish().unwrap().into()
+        writer.finish().unwrap()
     }
 
     fn open_bytes(archive: &ZipAssetIo, path: &AssetPath) -> Arc<[u8]> {
@@ -449,6 +675,148 @@ mod tests {
             panic!("ZIP entries should return shared bytes");
         };
         bytes
+    }
+
+    const ALIGNMENT: NonZeroU64 = NonZeroU64::new(64).unwrap();
+    const STORED: CompressionMethod = CompressionMethod::STORE;
+
+    fn aligned_zip(files: &[(&str, &[u8], CompressionMethod)]) -> Vec<u8> {
+        zip_bytes(&[], files, Some(ALIGNMENT.get()))
+    }
+
+    #[test]
+    fn aligned_stored_root_follows_local_headers_and_skips_directories() {
+        let mut bytes = zip_bytes(
+            &["assets/"],
+            &[
+                ("z.usda", b"#usda 1.0\n", STORED),
+                ("a.usda", b"#usda 1.0\n", STORED),
+                ("zero.bin", b"", STORED),
+            ],
+            Some(ALIGNMENT.get()),
+        );
+        let directory = bytes
+            .windows(4)
+            .position(|sig| sig == b"PK\x01\x02")
+            .unwrap();
+        let first_file = directory + 46 + "assets/".len();
+        let file_record_size = 46 + "z.usda".len();
+        bytes[first_file..first_file + 2 * file_record_size].rotate_left(file_record_size);
+
+        let archive = ZipAssetIo::from_bytes(bytes.into(), &ImportLimits::default()).unwrap();
+        let root = archive.aligned_stored_root(ALIGNMENT).unwrap();
+        assert_eq!(root.as_str(), "z.usda");
+        assert_eq!(open_bytes(&archive, root).as_ref(), b"#usda 1.0\n");
+        assert!(open_bytes(&archive, &AssetPath::new("zero.bin").unwrap()).is_empty());
+    }
+
+    #[test]
+    fn stored_profile_checks_alignment_and_compression_beyond_the_root() {
+        let root = ("root.usda", b"#usda 1.0\n".as_slice(), STORED);
+        let deflated = aligned_zip(&[root, ("image.png", b"image", CompressionMethod::DEFLATE)]);
+        let mut unaligned = aligned_zip(&[root, ("image.png", b"image", STORED)]);
+        // Decrease the second local extra field's length without touching the root.
+        let second = 64 + root.1.len() + 16;
+        unaligned[second + 28] -= 1;
+
+        for (bytes, expected) in [
+            (deflated, "must use Stored compression"),
+            (unaligned, "is not aligned"),
+        ] {
+            let archive = ZipAssetIo::from_bytes(bytes.into(), &ImportLimits::default()).unwrap();
+            let root = AssetPath::new("root.usda").unwrap();
+            assert_eq!(open_bytes(&archive, &root).as_ref(), b"#usda 1.0\n");
+            let error = archive.aligned_stored_root(ALIGNMENT).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn stored_profile_checks_local_headers_and_data_descriptors() {
+        let valid = aligned_zip(&[("root.usda", b"#usda 1.0\n", STORED)]);
+        let descriptor = 64 + b"#usda 1.0\n".len();
+        for offset in [6, 8, 14, 18, 22, 30, descriptor, descriptor + 4] {
+            let mut bytes = valid.clone();
+            bytes[offset] ^= 1;
+            let archive = ZipAssetIo::from_bytes(bytes.into(), &ImportLimits::default()).unwrap();
+            assert!(matches!(
+                archive.aligned_stored_root(ALIGNMENT).unwrap_err().kind(),
+                ImportErrorKind::InvalidData { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn stored_profile_rejects_overlapping_local_members() {
+        let root = b"#usda 1.0\n";
+        let mut bytes =
+            aligned_zip(&[("root.usda", root, STORED), ("image.png", b"image", STORED)]);
+        let directory = bytes
+            .windows(4)
+            .position(|sig| sig == b"PK\x01\x02")
+            .unwrap();
+        // Make the first payload cross into the following local file header.
+        let size = (root.len() as u32 + 17).to_le_bytes();
+        bytes[directory + 20..directory + 24].copy_from_slice(&size);
+        bytes[directory + 24..directory + 28].copy_from_slice(&size);
+        let archive = ZipAssetIo::from_bytes(bytes.into(), &ImportLimits::default()).unwrap();
+        let error = archive.aligned_stored_root(ALIGNMENT).unwrap_err();
+        assert!(error.to_string().contains("overlapping local entries"));
+    }
+
+    #[test]
+    fn stored_profile_rejects_unindexed_first_local_member() {
+        let mut bytes = aligned_zip(&[
+            ("preview.png", b"preview", STORED),
+            ("root.usda", b"#usda 1.0\n", STORED),
+        ]);
+        let directory = bytes
+            .windows(4)
+            .position(|sig| sig == b"PK\x01\x02")
+            .unwrap();
+        bytes.drain(directory..directory + 46 + "preview.png".len());
+        let eocd = bytes.len() - 22;
+        bytes[eocd + 8..eocd + 10].copy_from_slice(&1u16.to_le_bytes());
+        bytes[eocd + 10..eocd + 12].copy_from_slice(&1u16.to_le_bytes());
+        bytes[eocd + 12..eocd + 16].copy_from_slice(&((eocd - directory) as u32).to_le_bytes());
+
+        let archive = ZipAssetIo::from_bytes(bytes.into(), &ImportLimits::default()).unwrap();
+        assert_eq!(archive.entries().count(), 1);
+        let error = archive.aligned_stored_root(ALIGNMENT).unwrap_err();
+        assert!(error.to_string().contains("first local entry"));
+    }
+
+    #[test]
+    fn stored_profile_reserves_and_releases_shared_working_bytes() {
+        let backing: Arc<[u8]> = aligned_zip(&[("root.usda", b"#usda 1.0\n", STORED)]).into();
+        let backing_len = backing.len() as u64;
+        let limits = ImportLimits::default();
+        let budget = SharedByteBudget::new(limits.max_total_bytes);
+        budget
+            .reserve("archive backing", backing_len)
+            .unwrap()
+            .commit();
+        let archive = ZipAssetIo::with_budget(
+            AssetHandle::Bytes(backing),
+            &limits,
+            CancellationToken::new(),
+            budget.clone(),
+        )
+        .unwrap();
+        let occupied = budget
+            .reserve("decoder scratch", limits.max_total_bytes - backing_len)
+            .unwrap();
+        let error = archive.aligned_stored_root(ALIGNMENT).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded { .. }
+        ));
+        drop(occupied);
+        assert_eq!(
+            archive.aligned_stored_root(ALIGNMENT).unwrap().as_str(),
+            "root.usda"
+        );
+        assert_eq!(budget.used(), backing_len);
     }
 
     #[test]
@@ -733,6 +1101,28 @@ mod tests {
     }
 
     impl AssetStream for CountingStream {}
+
+    #[test]
+    fn stored_profile_cancels_during_local_header_read_and_releases_working_bytes() {
+        let bytes = aligned_zip(&[("root.usda", b"#usda 1.0\n", STORED)]);
+        let backing_len = bytes.len() as u64;
+        let cancellation = CancellationToken::new();
+        let stream = CountingStream {
+            cursor: Cursor::new(bytes.into()),
+            bytes_read: Arc::default(),
+            // The local variable-length header is first read during profile validation.
+            cancel_on_read: Some((30, 1, cancellation.clone())),
+        };
+        let archive = ZipAssetIo::from_handle_with_cancellation(
+            AssetHandle::Stream(Box::new(stream)),
+            &ImportLimits::default(),
+            cancellation,
+        )
+        .unwrap();
+        let error = archive.aligned_stored_root(ALIGNMENT).unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+        assert_eq!(archive.budget.used(), backing_len);
+    }
 
     #[test]
     fn cancellation_during_directory_indexing_is_reported_as_cancelled() {
