@@ -88,6 +88,10 @@ faces. `UnifyAndJoinVertices` produces indexed vertex-domain buffers while prese
 influences and morph deltas. Run `Scene::validate()` after editing the public fields.
 [Scene guide](docs/model/scene-ir.md) · [Reading animation](docs/model/reading-animation.md)
 
+Optional `eval-derive` and `image-codec` features add derived GPU vertex layouts and PNG
+transcoding for in-memory textures. [Engine integration](docs/guides/engine-integration.md) ·
+[Browser viewer](docs/guides/wasm-browser-viewer.md) · [Game archive plugin](docs/guides/proprietary-game-format.md)
+
 Add an importer with the three-method `FormatImporter` trait. Build custom geometry operations with
 `PostProcessPass`. Both are available through the facade and as standalone library interfaces.
 Use `GltfOptions` and `GltfExportExtensions` to register custom extensions on the built-in glTF codec.

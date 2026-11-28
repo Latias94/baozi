@@ -1,0 +1,22 @@
+[package]
+name = "baozi-eval-derive"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-eval-derive"
+authors.workspace = true
+description = "Derive tight vertex layouts for Baozi's mesh packer"
+readme = "README.md"
+keywords = ["3d", "mesh", "derive", "vertex"]
+categories = ["graphics", "game-development"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro-crate = "3"
+proc-macro2 = "1"
+quote = "1"
+syn = "3"

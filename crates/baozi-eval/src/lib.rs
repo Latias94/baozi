@@ -2,6 +2,9 @@
 #![deny(missing_docs)]
 //! Evaluates authored Baozi scenes and packs mesh streams for runtime use.
 
+#[cfg(feature = "derive")]
+extern crate self as baozi_eval;
+
 mod animation;
 #[cfg(feature = "vrm")]
 mod constraints;
@@ -11,7 +14,13 @@ pub mod pack;
 mod pose;
 mod spatial;
 
+#[cfg(feature = "derive")]
+pub use baozi_eval_derive::VertexLayout;
 pub use deform::EvaluatedPrimitive;
 pub use error::EvalError;
 pub use pose::{SceneEvaluator, ScenePose};
 pub use spatial::{WorldCameraFrame, WorldLightFrame, world_camera_frame, world_light_frame};
+
+#[cfg(all(doctest, feature = "derive"))]
+#[doc = include_str!("../tests/vertex_layout_derive_ui.md")]
+mod vertex_layout_derive_ui {}

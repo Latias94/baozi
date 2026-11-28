@@ -24,4 +24,37 @@ vertex-domain attributes and chooses 16- or 32-bit indices. Enable the `vrm` fea
 construct a `SceneEvaluator` with `with_vrm_constraints` to apply the imported VRM node
 constraints in their authored coordinate basis.
 
+## Deriving a vertex layout
+
+Enable `eval-derive` on `baozi` to use the derive from the facade. With a direct dependency on
+`baozi-eval`, enable `derive` and use `#[derive(baozi_eval::VertexLayout)]`.
+
+```rust
+#[repr(C)]
+#[derive(baozi::eval::VertexLayout)]
+struct Vertex {
+    #[baozi(position)]
+    position: [f32; 3],
+    #[baozi(uv(1))]
+    uv: [f32; 2],
+    #[baozi(color)]
+    color: [u8; 4],
+}
+
+let layout = Vertex::vertex_layout();
+assert_eq!(Vertex::VERTEX_OFFSETS, [0, 12, 20]);
+assert_eq!(Vertex::VERTEX_STRIDE, 24);
+assert_eq!(layout.stride().unwrap(), Vertex::VERTEX_STRIDE);
+```
+
+Pass `&layout` to `pack::pack_primitive`. `VERTEX_ATTRIBUTES` and `VERTEX_OFFSETS` follow field
+declaration order. The derive checks field offsets and stride against the packer's tight layout
+at compile time. The packer writes little-endian scalars.
+
+Use a nonempty, non-generic `#[repr(C)]` struct with named fields. Each field declares one semantic.
+`position` and `normal` take `[f32; 3]`, `tangent` takes `[f32; 4]`, and `uv` takes `[f32; 2]`.
+`color` and `weights` take `[f32; 4]` or `[u8; 4]` (UNORM), and `joints` takes `[u8; 4]` or `[u16; 4]`.
+Type aliases for these arrays work. Texture coordinates, colors, joints, and weights accept a
+zero-based set index and default to set zero. Each semantic and set pair must be unique.
+
 Licensed under MIT or Apache-2.0.

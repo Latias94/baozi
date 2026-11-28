@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/baozi-core",
     "crates/baozi-eval",
+    "crates/baozi-eval-derive",
+    "crates/baozi-image-codec",
     "crates/baozi-import",
     "crates/baozi-postprocess",
     "crates/baozi-format-gltf",
@@ -40,6 +42,8 @@ baozi-export = { path = "crates/baozi-export", version = "0.1.0", default-featur
 criterion = { version = "0.8", default-features = false }
 baozi-core = { path = "crates/baozi-core", version = "0.1.0" }
 baozi-eval = { path = "crates/baozi-eval", version = "0.1.0", default-features = false }
+baozi-eval-derive = { path = "crates/baozi-eval-derive", version = "0.1.0" }
+baozi-image-codec = { path = "crates/baozi-image-codec", version = "0.1.0" }
 baozi-import = { path = "crates/baozi-import", version = "0.1.0", default-features = false }
 thiserror = "2"
 bytemuck = { version = "1", features = ["derive"] }

@@ -52,7 +52,7 @@ jobs:
       - run: cargo deny --locked --all-features check
       - run: cargo deny --locked --all-features --manifest-path fuzz/Cargo.toml check
       - run: cargo check --locked -p baozi --no-default-features --features all-formats,postprocess,archive,export,eval --target wasm32-unknown-unknown
-      - run: cargo package --locked --all-features -p baozi-core -p baozi-eval -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd -p baozi-export -p baozi -p baozi-cli
+      - run: cargo package --locked --all-features -p baozi-core -p baozi-eval-derive -p baozi-eval -p baozi-image-codec -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd -p baozi-export -p baozi -p baozi-cli
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.88.0
@@ -60,7 +60,7 @@ jobs:
       - run: cargo +1.88.0 check --locked --workspace --all-targets --all-features
       - run: cargo +1.88.0 check --locked -p baozi-eval --no-default-features --target wasm32-unknown-unknown
       - run: cargo +1.88.0 check --locked -p baozi-import --no-default-features --features xml --target wasm32-unknown-unknown
-      - run: cargo +1.88.0 check --locked -p baozi --no-default-features --features all-formats,postprocess,archive,export,eval --target wasm32-unknown-unknown
+      - run: cargo +1.88.0 check --locked -p baozi --no-default-features --features all-formats,postprocess,archive,export,eval-derive,image-codec --target wasm32-unknown-unknown
       - run: cargo +1.88.0 check --locked -p baozi --no-default-features --features parallel --target wasm32-unknown-unknown
 
   native:
@@ -81,7 +81,7 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo check --locked --workspace --all-targets --all-features
-      - run: cargo nextest run --locked --all-features -p baozi-core -p baozi-eval -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd -p baozi-export -p baozi -p baozi-cli
+      - run: cargo nextest run --locked --all-features -p baozi-core -p baozi-eval -p baozi-image-codec -p baozi-import -p baozi-postprocess -p baozi-format-gltf -p baozi-format-3mf -p baozi-format-fbx -p baozi-format-collada -p baozi-format-usd -p baozi-export -p baozi -p baozi-cli
 
   isolated-feature:
     name: Facade feature ${{ matrix.feature }}
@@ -90,7 +90,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        feature: [format-stl, format-obj, format-ply, format-gltf, format-3mf, format-fbx, format-collada, format-usd, format-vrm, archive, fs, postprocess, parallel, export, eval]
+        feature: [format-stl, format-obj, format-ply, format-gltf, format-3mf, format-fbx, format-collada, format-usd, format-vrm, archive, fs, postprocess, parallel, export, eval, eval-derive, image-codec]
     env:
       BAOZI_FEATURE: ${{ matrix.feature }}
     steps:

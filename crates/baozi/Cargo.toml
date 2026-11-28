@@ -33,6 +33,8 @@ postprocess = ["dep:baozi-postprocess"]
 parallel = ["postprocess", "baozi-postprocess/parallel"]
 export = ["dep:baozi-export", "baozi-export/meshopt", "baozi-export/format-stl", "baozi-export/format-obj", "baozi-export/format-ply"]
 eval = ["dep:baozi-eval"]
+eval-derive = ["eval", "baozi-eval/derive"]
+image-codec = ["postprocess", "dep:baozi-image-codec"]
 tracing = ["baozi-import/tracing", "baozi-postprocess?/tracing"]
 mint = ["baozi-core/mint"]
 glam = ["baozi-core/glam"]
@@ -42,6 +44,7 @@ serde = ["baozi-core/serde"]
 [dependencies]
 baozi-core.workspace = true
 baozi-eval = { workspace = true, optional = true }
+baozi-image-codec = { workspace = true, optional = true }
 baozi-import.workspace = true
 baozi-postprocess = { workspace = true, optional = true }
 baozi-export = { workspace = true, optional = true }
@@ -85,6 +88,15 @@ required-features = ["format-obj", "export"]
 [[example]]
 name = "wasm_memory_io"
 required-features = ["format-gltf", "export"]
+
+[[example]]
+name = "engine_vertex_layout"
+required-features = ["eval-derive", "format-obj", "postprocess"]
+
+[[example]]
+name = "retro_archive"
+required-features = ["image-codec", "format-obj", "format-gltf", "export"]
+test = true
 
 [[example]]
 name = "gltf_scenes_and_vrm"

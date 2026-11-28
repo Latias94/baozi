@@ -1,0 +1,20 @@
+[package]
+name = "baozi-image-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-image-codec"
+authors.workspace = true
+description = "Optional in-memory image transcoding for Baozi scenes"
+readme = "README.md"
+keywords = ["image", "texture", "png", "dds", "gltf"]
+categories = ["multimedia::images", "rendering::data-formats"]
+
+[dependencies]
+baozi-core.workspace = true
+baozi-postprocess.workspace = true
+image = { version = "0.25.8", default-features = false, features = ["bmp", "jpeg", "tga", "webp"] }
+png = { version = "0.18", default-features = false }
+rusty_dds = { version = "0.11.6", default-features = false, features = ["decode"] }

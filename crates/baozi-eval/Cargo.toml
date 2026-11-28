@@ -18,7 +18,9 @@ all-features = true
 
 [features]
 default = []
+derive = ["dep:baozi-eval-derive"]
 vrm = []
 
 [dependencies]
 baozi-core.workspace = true
+baozi-eval-derive = { workspace = true, optional = true }

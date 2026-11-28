@@ -18,6 +18,8 @@ pub use baozi_export::{
     ExportError, ExportErrorKind, ExportMode, ExportOption, ExportOptions, ExportReport,
     ExportSink, ExportedAssets, Exporter,
 };
+#[cfg(feature = "image-codec")]
+pub use baozi_image_codec as image_codec;
 pub use baozi_import as import;
 #[cfg(feature = "archive")]
 pub use baozi_import::ZipAssetIo;
