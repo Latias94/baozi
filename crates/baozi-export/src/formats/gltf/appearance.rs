@@ -228,12 +228,17 @@ fn png_or_jpeg(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     }
 }
 
+const KTX2_MAGIC: &[u8; 12] = b"\xabKTX 20\xbb\r\n\x1a\n";
+
 // Keep these container checks aligned with baozi-format-gltf's texture extension reader.
 fn basis_ktx2_header(bytes: &[u8]) -> Option<()> {
+    const UNCOMPRESSED: u32 = 0;
+    const BASIS_LZ: u32 = 1;
+    const ZSTANDARD: u32 = 2;
     let header = bytes.get(..80)?;
     let width = little_u32(header, 20)?;
     let height = little_u32(header, 24)?;
-    if !header.starts_with(b"\xabKTX 20\xbb\r\n\x1a\n")
+    if !header.starts_with(KTX2_MAGIC)
         || little_u32(header, 12)? != 0 // vkFormat is undefined for Basis Universal.
         || little_u32(header, 16)? != 1
         || width == 0
@@ -247,31 +252,133 @@ fn basis_ktx2_header(bytes: &[u8]) -> Option<()> {
         return None;
     }
     let levels = usize::try_from(little_u32(header, 40)?).ok()?;
-    let index_end = 80usize.checked_add(levels.checked_mul(24)?)?;
-    let offset = usize::try_from(little_u32(header, 48)?).ok()?;
-    let length = usize::try_from(little_u32(header, 52)?).ok()?;
-    if levels == 0 || levels > width.max(height).ilog2() as usize + 1 || offset < index_end {
+    if levels == 0 || levels > width.max(height).ilog2() as usize + 1 {
         return None;
     }
-    let descriptor_end = offset.checked_add(length)?;
-    let descriptor = bytes.get(offset..descriptor_end)?;
-    // Khronos DFD color models ETC1S and UASTC with their allowed supercompression schemes.
-    let model = *descriptor.get(12)?;
-    if !matches!((model, little_u32(header, 44)?), (163, 1) | (166, 0 | 2)) {
+    let scheme = little_u32(header, 44)?;
+    let index_end = 80 + levels * 24;
+    let level_index = bytes.get(80..index_end)?;
+
+    let dfd_offset = usize::try_from(little_u32(header, 48)?).ok()?;
+    let dfd_length = little_u32(header, 52)?;
+    if dfd_offset != index_end || dfd_length < 44 || !dfd_length.is_multiple_of(4) {
+        return None;
+    }
+    let mut end = dfd_offset.checked_add(usize::try_from(dfd_length).ok()?)?;
+    let dfd = bytes.get(dfd_offset..end)?;
+    let block_header = little_u32(dfd, 8)?;
+    let block_length = (block_header >> 16) as usize;
+    let sample_bytes = block_length.checked_sub(24)?;
+    // Texel block dimensions are stored as dimensions minus one.
+    if little_u32(dfd, 0)? != dfd_length
+        || little_u32(dfd, 4)? != 0 // Khronos basic descriptor.
+        || block_header & 0xffff != 2
+        || block_length > dfd.len() - 4
+        || !sample_bytes.is_multiple_of(16)
+        || dfd[16..20] != [3, 3, 0, 0]
+    {
+        return None;
+    }
+    // Khronos DFD color models ETC1S and UASTC, with their schemes and sample counts.
+    let samples = sample_bytes / 16;
+    if !matches!(
+        (dfd[12], scheme, samples),
+        (163, BASIS_LZ, 1 | 2) | (166, UNCOMPRESSED | ZSTANDARD, 1)
+    ) {
         return None;
     }
 
-    // The mip data is stored smallest first, in reverse level index order.
-    let mut end = descriptor_end;
-    for level in bytes.get(80..index_end)?.rchunks_exact(24) {
-        let offset = usize::try_from(u64::from_le_bytes(level[..8].try_into().ok()?)).ok()?;
-        let length = usize::try_from(u64::from_le_bytes(level[8..16].try_into().ok()?)).ok()?;
-        if offset < end || length == 0 {
+    let kvd_offset = usize::try_from(little_u32(header, 56)?).ok()?;
+    let kvd_length = usize::try_from(little_u32(header, 60)?).ok()?;
+    if kvd_length != 0 {
+        if kvd_offset != end || kvd_length < 8 || !kvd_length.is_multiple_of(4) {
             return None;
         }
-        end = offset.checked_add(length)?;
+        end = kvd_offset.checked_add(kvd_length)?;
+        bytes.get(..end)?;
+    } else if kvd_offset != 0 {
+        return None;
+    }
+
+    let sgd_offset = usize::try_from(little_u64(header, 64)?).ok()?;
+    let sgd_length = usize::try_from(little_u64(header, 72)?).ok()?;
+    let basis_images = if scheme == BASIS_LZ {
+        if sgd_length == 0 {
+            return None;
+        }
+        check_section_start(bytes, end, sgd_offset, 8)?;
+        end = sgd_offset.checked_add(sgd_length)?;
+        Some(basis_lz_images(bytes.get(sgd_offset..end)?, levels)?)
+    } else {
+        if sgd_offset != 0 || sgd_length != 0 {
+            return None;
+        }
+        None
+    };
+
+    // Mip data is stored smallest first, in reverse level index order.
+    let alignment = if scheme == UNCOMPRESSED { 16 } else { 1 };
+    for (mip, level) in level_index.as_chunks::<24>().0.iter().enumerate().rev() {
+        let offset = usize::try_from(little_u64(level, 0)?).ok()?;
+        let length = little_u64(level, 8)?;
+        let uncompressed = little_u64(level, 16)?;
+        if length == 0 {
+            return None;
+        }
+        check_section_start(bytes, end, offset, alignment)?;
+        if let Some(images) = basis_images {
+            if uncompressed != 0 {
+                return None;
+            }
+            check_basis_lz_slices(&images[mip * 20..][..20], length, samples)?;
+        } else {
+            // UASTC uses a 16-byte block even for mip dimensions smaller than 4×4.
+            let blocks = |dimension: u32| u64::from((dimension >> mip).max(1).div_ceil(4));
+            let expected = blocks(width).checked_mul(blocks(height))?.checked_mul(16)?;
+            if uncompressed != expected || (scheme == UNCOMPRESSED && length != uncompressed) {
+                return None;
+            }
+        }
+        end = offset.checked_add(usize::try_from(length).ok()?)?;
     }
     alignment_tail(bytes, end)
+}
+
+fn check_section_start(bytes: &[u8], end: usize, offset: usize, alignment: usize) -> Option<()> {
+    if offset != end.checked_next_multiple_of(alignment)? {
+        return None;
+    }
+    bytes
+        .get(end..offset)?
+        .iter()
+        .all(|&byte| byte == 0)
+        .then_some(())
+}
+
+fn basis_lz_images(sgd: &[u8], levels: usize) -> Option<&[u8]> {
+    // For a 2D texture, each level contributes one 20-byte image descriptor.
+    let images_end = 20 + levels * 20;
+    let endpoints = u64::from(little_u32(sgd, 4)?);
+    let selectors = u64::from(little_u32(sgd, 8)?);
+    let tables = u64::from(little_u32(sgd, 12)?);
+    let expected = images_end as u64 + endpoints + selectors + tables;
+    if little_u32(sgd, 16)? != 0 || sgd.len() as u64 != expected {
+        return None;
+    }
+    sgd.get(20..images_end)
+}
+
+fn check_basis_lz_slices(image: &[u8], level_length: u64, samples: usize) -> Option<()> {
+    let rgb_offset = u64::from(little_u32(image, 4)?);
+    let rgb_length = u64::from(little_u32(image, 8)?);
+    let alpha_offset = u64::from(little_u32(image, 12)?);
+    let alpha_length = u64::from(little_u32(image, 16)?);
+    let alpha_valid = if samples == 2 {
+        alpha_length != 0 && alpha_offset + alpha_length <= level_length
+    } else {
+        alpha_offset == 0 && alpha_length == 0
+    };
+    (rgb_length != 0 && rgb_offset + rgb_length <= level_length && alpha_valid).then_some(())
 }
 
 fn webp_header(bytes: &[u8]) -> Option<()> {
@@ -307,6 +414,12 @@ fn alignment_tail(bytes: &[u8], end: usize) -> Option<()> {
 fn little_u32(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(
         bytes.get(offset..offset + 4)?.try_into().ok()?,
+    ))
+}
+
+fn little_u64(bytes: &[u8], offset: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(
+        bytes.get(offset..offset + 8)?.try_into().ok()?,
     ))
 }
 

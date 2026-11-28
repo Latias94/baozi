@@ -7,10 +7,11 @@ use baozi_core::{
 use serde_json::{Value, json};
 
 use super::{
-    Builder, GltfExtensionTarget as Target, bounds,
+    Builder, CHECK_ROWS, GltfExtensionTarget as Target, any_in_chunks, bounds,
     graph::{Graph, rotation_array},
+    map_in_chunks,
 };
-use crate::ExportError;
+use crate::{ExportContext, ExportError};
 
 pub(super) fn write<'scene>(
     builder: &mut Builder<'scene, '_>,
@@ -133,25 +134,26 @@ fn write_sampler(
             "glTF clamps animation outside the authored key interval",
         )?;
     }
-    let times: Vec<_> = channel
-        .timestamps
-        .iter()
-        .map(|&time| [time as f32])
-        .collect();
-    if times.iter().any(|[time]| !time.is_finite())
-        || times.windows(2).any(|pair| pair[0][0] >= pair[1][0])
-    {
-        builder.ctx.warn_loss(
-            "gltf.animation_time_range",
-            "omitted animation keys that exceed or collide in the glTF float timestamp range",
-        )?;
-        return Ok(None);
+    let mut times = Vec::with_capacity(channel.timestamps.len());
+    let mut previous = f32::NEG_INFINITY;
+    let mut rounded = false;
+    for chunk in channel.timestamps.chunks(CHECK_ROWS) {
+        builder.ctx.check_cancelled()?;
+        for &source in chunk {
+            let time = source as f32;
+            if !time.is_finite() || time <= previous {
+                builder.ctx.warn_loss(
+                    "gltf.animation_time_range",
+                    "omitted animation keys that exceed or collide in the glTF float timestamp range",
+                )?;
+                return Ok(None);
+            }
+            rounded |= f64::from(time) != source;
+            times.push([time]);
+            previous = time;
+        }
     }
-    if times
-        .iter()
-        .zip(&channel.timestamps)
-        .any(|(&[time], &source)| f64::from(time) != source)
-    {
+    if rounded {
         builder.ctx.warn_loss(
             "gltf.animation_time_precision",
             "glTF animation inputs store 32-bit timestamps",
@@ -164,29 +166,39 @@ fn write_sampler(
     let only_samples = source_cubic && interpolation != "CUBICSPLINE";
     let output = match &channel.values {
         AnimationValues::Vec3(rows) => {
-            builder.vector_rows(&samples(rows, only_samples), "VEC3", None)?
+            let values = samples(builder.ctx, rows, only_samples)?;
+            builder.vector_rows(&values, "VEC3", None)?
         }
         AnimationValues::Quat(rows) => {
-            let mut values = samples(rows, only_samples);
+            let mut values = samples(builder.ctx, rows, only_samples)?;
             let cubic = interpolation == "CUBICSPLINE";
             let stride = if cubic { 3 } else { 1 };
-            if values
-                .iter()
-                .skip(usize::from(cubic))
-                .step_by(stride)
-                .any(|&value| !super::unit(value))
-            {
+            let sample_offset = usize::from(cubic);
+            let chunk_size = stride * CHECK_ROWS;
+            if any_in_chunks(builder.ctx, &values, chunk_size, |chunk| {
+                chunk
+                    .iter()
+                    .skip(sample_offset)
+                    .step_by(stride)
+                    .any(|&value| !super::unit(value))
+            })? {
                 builder.ctx.warn_loss(
                     "gltf.animation_rotation",
                     "glTF animation expects unit quaternions; normalized rotation samples",
                 )?;
-                for value in values
-                    .to_mut()
-                    .iter_mut()
-                    .skip(usize::from(cubic))
-                    .step_by(stride)
-                {
-                    *value = rotation_array(Quat::from(*value));
+                if let Cow::Borrowed(rows) = values {
+                    let mut copy = Vec::with_capacity(rows.len());
+                    for chunk in rows.chunks(chunk_size) {
+                        builder.ctx.check_cancelled()?;
+                        copy.extend_from_slice(chunk);
+                    }
+                    values = Cow::Owned(copy);
+                }
+                for chunk in values.to_mut().chunks_mut(chunk_size) {
+                    builder.ctx.check_cancelled()?;
+                    for value in chunk.iter_mut().skip(sample_offset).step_by(stride) {
+                        *value = rotation_array(Quat::from(*value));
+                    }
                 }
             }
             builder.animation_rotation_rows(&values, cubic)?
@@ -196,15 +208,15 @@ fn write_sampler(
             values,
         } => {
             let values = if only_samples {
-                Cow::Owned(
-                    values
-                        .chunks_exact(*target_count)
-                        .skip(1)
-                        .step_by(3)
-                        .flatten()
-                        .copied()
-                        .collect(),
-                )
+                let mut samples = Vec::with_capacity(values.len() / 3);
+                let keys_per_chunk = (CHECK_ROWS / target_count).max(1);
+                for chunk in values.chunks(3 * target_count * keys_per_chunk) {
+                    builder.ctx.check_cancelled()?;
+                    for sample in chunk.chunks_exact(*target_count).skip(1).step_by(3) {
+                        samples.extend_from_slice(sample);
+                    }
+                }
+                Cow::Owned(samples)
             } else {
                 Cow::Borrowed(values.as_slice())
             };
@@ -219,17 +231,22 @@ fn write_sampler(
         }
     };
     let mut input = builder.f32_rows(&times, "SCALAR", None)?;
-    bounds(&mut input, &times, false);
+    bounds(builder.ctx, &mut input, &times, false)?;
     let input = builder.accessor(input);
     Ok(Some(
         json!({"input": input, "output": builder.accessor(output), "interpolation": interpolation}),
     ))
 }
 
-fn samples<T: Copy>(rows: &[T], only_samples: bool) -> Cow<'_, [T]> {
+fn samples<'a, T: Copy>(
+    ctx: &ExportContext<'_>,
+    rows: &'a [T],
+    only_samples: bool,
+) -> Result<Cow<'a, [T]>, ExportError> {
     if only_samples {
-        Cow::Owned(rows.iter().skip(1).step_by(3).copied().collect())
+        let selected = map_in_chunks(ctx, rows.iter().skip(1).step_by(3), CHECK_ROWS, |&row| row)?;
+        Ok(Cow::Owned(selected))
     } else {
-        Cow::Borrowed(rows)
+        Ok(Cow::Borrowed(rows))
     }
 }

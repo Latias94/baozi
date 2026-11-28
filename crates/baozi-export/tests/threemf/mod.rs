@@ -2,7 +2,7 @@ use baozi_core::{
     AlphaMode, AnimationClip, AttributeDomain, AuthoredTransform, BlendMode, Camera, ColorChannel,
     ColorInterpretation, FrontFaceWinding, Handedness, Image, ImageData, Light, LightKind,
     LogicalMesh, Mat4, Material, MetadataValue, MipmapFilter, MorphTargetDeltas, MorphTargetInfo,
-    Node, PbrMetallicRoughness, Primitive, Sampler, Scene, SceneSpace, Skin, TexcoordChannel,
+    Node, PbrMetallicRoughness, Primitive, Quat, Sampler, Scene, SceneSpace, Skin, TexcoordChannel,
     TexcoordValues, TexelFilter, Texture, TextureAddressMode, TextureBinding, TextureRole,
     TopologyKind, Vec3,
 };
@@ -12,6 +12,7 @@ use baozi_format_3mf::ThreeMfImporter;
 use baozi_import::{
     AssetHandle, AssetIo, AssetPath, FormatRegistry, ImportLimits, ImportMode, Importer, ZipAssetIo,
 };
+use quick_xml::{Reader, events::Event};
 
 const TRIANGLE: [[f64; 3]; 3] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
 const PNG: &[u8] = &[
@@ -142,6 +143,56 @@ fn shared_geometry_and_row_vector_placements_roundtrip_in_native_units() {
 }
 
 #[test]
+fn open_mesh_reuses_one_surface_object_across_requested_roles() {
+    for roles in [
+        ["model", "surface"],
+        ["surface", "model"],
+        ["model", "solidsupport"],
+    ] {
+        let mut scene = native(vec![triangle()]);
+        let mesh = scene.meshes_iter().next().unwrap().0;
+        for (role, transform) in roles.into_iter().zip([
+            AuthoredTransform::IDENTITY,
+            AuthoredTransform::Trs {
+                translation: Vec3::new(1., 0., 0.),
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            },
+        ]) {
+            let mut node = Node::new();
+            node.transform = transform;
+            node.metadata
+                .insert("3mf:type".into(), MetadataValue::String(role.into()));
+            let node = scene.add_root_node(node);
+            scene.add_mesh_instance(node, mesh).unwrap();
+        }
+
+        let (bytes, report) = exporter(ExportMode::Lenient)
+            .export_to_bytes("roles.3mf", &scene)
+            .unwrap();
+        assert_eq!(model_xml(&bytes).matches("<mesh>").count(), 1, "{roles:?}");
+        let codes: Vec<_> = report.diagnostics.iter().map(|loss| loss.code).collect();
+        assert_eq!(codes, ["3mf.object_type"], "{roles:?}");
+
+        let after = import(&bytes);
+        assert_eq!(after.meshes.len(), 1);
+        assert_eq!(after.mesh_instances.len(), 2);
+        assert!(after.mesh_instances.iter().all(|item| item.mesh == mesh));
+        assert_eq!(
+            after.compute_world_transforms(),
+            scene.compute_world_transforms()
+        );
+        for &node in &after.roots {
+            assert_eq!(
+                after[node].metadata["3mf:type"],
+                MetadataValue::String("surface".into())
+            );
+        }
+        assert_strict_loss(&scene, "3mf.object_type");
+    }
+}
+
+#[test]
 fn unsupported_topology_fails_before_a_write_and_lenient_preserves_the_triangles() {
     let lines = Primitive::new(TopologyKind::Lines, TRIANGLE[..2].to_vec().into());
     let scene = native(vec![triangle(), lines]);
@@ -160,6 +211,59 @@ fn unsupported_topology_fails_before_a_write_and_lenient_preserves_the_triangles
     assert_eq!(
         after.meshes[0].primitives[0].positions.as_f64().unwrap(),
         TRIANGLE
+    );
+}
+
+#[test]
+fn nonuniform_corner_properties_write_both_indices_and_roundtrip() {
+    let mut colored = Primitive::new(
+        TopologyKind::Triangles,
+        [TRIANGLE[0], TRIANGLE[1], TRIANGLE[2], [0., 0., 1.]]
+            .to_vec()
+            .into(),
+    );
+    colored.indices = Some(vec![0, 1, 2, 0, 2, 3, 0, 3, 1]);
+    let red = [1., 0., 0., 1.];
+    let blue = [0., 0., 1., 1.];
+    let colors = [[red, red, blue], [red, blue, red], [blue; 3]].concat();
+    colored.colors.push(ColorChannel::new(
+        AttributeDomain::Corner,
+        ColorInterpretation::LinearColor,
+        colors.clone(),
+    ));
+    let scene = native(vec![colored]);
+    let (bytes, report) = exporter(ExportMode::Strict)
+        .export_to_bytes("corners.3mf", &scene)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(
+        import(&bytes).meshes[0].primitives[0].colors[0].values,
+        colors
+    );
+
+    let model = model_xml(&bytes);
+    let mut xml = Reader::from_str(&model);
+    let mut indices = Vec::new();
+    loop {
+        match xml.read_event().unwrap() {
+            Event::Start(tag) | Event::Empty(tag) if tag.name().as_ref() == "triangle" => {
+                indices.push(["p1", "p2", "p3"].map(|key| {
+                    tag.try_get_attribute(key)
+                        .unwrap()
+                        .map(|attr| attr.value.parse::<u32>().unwrap())
+                }));
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    assert_eq!(
+        indices,
+        [
+            [Some(0), Some(0), Some(1)],
+            [Some(0), Some(1), Some(0)],
+            [Some(1), None, None],
+        ]
     );
 }
 

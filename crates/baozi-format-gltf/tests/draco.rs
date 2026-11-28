@@ -5,7 +5,7 @@ use baozi_core::{Positions, TexcoordValues, TopologyKind};
 use baozi_format_gltf::{
     DracoAccessorShape, DracoComponentType, DracoDecodeRequest, DracoDecodedAccessor,
     DracoDecodedPrimitive, DracoDecoder, GltfExtensionContext, GltfExtensionHost,
-    GltfExtensionSite, GltfImportExtension, GltfImporter, GltfOptions,
+    GltfExtensionSite, GltfImportExtension, GltfImporter, GltfOptions, GltfSceneSelection,
 };
 use baozi_import::{
     FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport, Importer,
@@ -146,7 +146,7 @@ fn decoded(request: DracoDecodeRequest<'_>) -> DracoDecodedPrimitive {
 
 #[test]
 fn extension_accessors_distinguish_draco_data_from_plain_accessors() {
-    struct Extension;
+    struct Extension(usize);
     impl GltfImportExtension for Extension {
         fn name(&self) -> &'static str {
             "VENDOR_accessor"
@@ -164,29 +164,53 @@ fn extension_accessors_distinguish_draco_data_from_plain_accessors() {
                 ctx.read_accessor::<2>(2, 3)?,
                 TEXCOORDS.map(|row| row.map(f64::from))
             );
-            assert_eq!(
-                ctx.scene().meshes[0].primitives[0].positions,
-                Positions::F32(POSITIONS.into())
-            );
-            ctx.read_accessor::<3>(0, 3)?;
+            if let Some(mesh) = ctx.mesh_id(0) {
+                assert_eq!(
+                    ctx.scene()[mesh].primitives[0].positions,
+                    Positions::F32(POSITIONS.into())
+                );
+            }
+            match self.0 {
+                0 => {
+                    ctx.read_accessor::<3>(0, 3)?;
+                }
+                1 => {
+                    ctx.read_accessor::<1>(1, 3)?;
+                }
+                _ => unreachable!(),
+            }
             Ok(None)
         }
     }
     let mut source = document(true);
+    add_fallback(&mut source);
     source["extensionsUsed"] = json!([DRACO, "VENDOR_accessor"]);
     source["extensions"] = json!({"VENDOR_accessor": {}});
-    let importer = importer().with_option(
-        GltfOptions::default()
-            .with_draco_decoder(Arc::new(Decoder(|request: DracoDecodeRequest<'_>| {
-                Ok(decoded(request))
-            })))
-            .with_extension(Arc::new(Extension)),
-    );
-    let error = read(&importer, &source).unwrap_err();
-    assert!(
-        error.to_string().contains("Draco-mapped accessors"),
-        "{error}"
-    );
+    source["scenes"] = json!([{"nodes":[0]}, {"nodes":[1]}]);
+    source["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"plain"}));
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        for (scene, accessor) in [(0, 0), (1, 0), (1, 1)] {
+            let importer = importer().with_mode(mode).with_option(
+                GltfOptions {
+                    scene_selection: GltfSceneSelection::Index(scene),
+                    ..GltfOptions::default()
+                }
+                .with_draco_decoder(Arc::new(Decoder(move |request: DracoDecodeRequest<'_>| {
+                    assert_eq!(scene, 0, "the unselected mesh must never be decoded");
+                    Ok(decoded(request))
+                })))
+                .with_extension(Arc::new(Extension(accessor))),
+            );
+            let error = read(&importer, &source).unwrap_err();
+            assert!(
+                error.to_string().contains("Draco-mapped accessors"),
+                "{error}"
+            );
+        }
+    }
 }
 
 #[test]

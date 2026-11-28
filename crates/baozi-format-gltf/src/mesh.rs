@@ -20,7 +20,7 @@ use crate::budget::{DecodeBudget, decoded_array};
 use crate::draco::DracoDecodedPrimitive;
 use crate::integer::{self, Integer};
 use crate::resources::Resources;
-use crate::schema::{Document, Extensions, extension, id, item, metadata};
+use crate::schema::{Document, Extensions, extension, id, item};
 
 const VERTEX: AttributeDomain = AttributeDomain::Vertex;
 const FLOAT_ROUNDING: f64 = 4.0 * f32::EPSILON as f64;
@@ -147,7 +147,7 @@ pub(crate) fn read_mesh(
 
     let mut mesh = LogicalMesh::default();
     mesh.name = raw.name.clone();
-    mesh.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+    mesh.metadata = document.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
     if let Some(weights) = &raw.weights
         && (weights.len() != target_count || weights.iter().any(|weight| !weight.is_finite()))
     {
@@ -454,7 +454,9 @@ impl MeshReader<'_, '_> {
             result.influences = Some(self.influences(&joints, &weights, ctx)?);
         }
         result.morph_deltas = self.morphs(raw, target_count, ctx)?;
-        result.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+        result.metadata = self
+            .document
+            .metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
         Ok(result)
     }
 

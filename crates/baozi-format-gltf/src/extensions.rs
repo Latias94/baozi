@@ -1,4 +1,5 @@
 use std::{
+    cell::OnceCell,
     collections::{HashMap, HashSet},
     sync::Arc,
 };
@@ -122,6 +123,7 @@ pub trait GltfImportExtension: Send + Sync {
     /// textureInfo it is stored in the material's nested texture-slot metadata. `None` consumes
     /// the payload without retaining data. Source objects outside the selected scene do not
     /// invoke the handler. Charge any copies or additional retained allocations to the context.
+    /// Strict mode validates the JSON throughout the payload and treats `extras` as opaque.
     fn read(
         &self,
         site: GltfExtensionSite,
@@ -136,7 +138,7 @@ pub struct GltfExtensionContext<'a, 'io> {
     resources: &'a Resources<'a>,
     scene: &'a Scene,
     projection: &'a Projection<'a>,
-    draco_accessors: &'a HashSet<usize>,
+    draco_accessors: &'a OnceCell<Result<HashSet<usize>, ImportError>>,
     import: &'a mut ImportContext<'io>,
 }
 
@@ -231,13 +233,20 @@ impl GltfExtensionContext<'_, '_> {
 
     /// Decodes a source accessor under the same byte budget as geometry. Returns normalized
     /// numeric lanes, with sparse patches applied. `max_rows` is the extension's count limit.
-    /// Draco geometry is available through [`Self::scene`] rather than through this reader.
+    /// With a Draco decoder configured, Draco-mapped accessor IDs anywhere in the document are
+    /// unavailable here. Use [`Self::scene`] to access decoded geometry for selected meshes.
     pub fn read_accessor<const N: usize>(
         &mut self,
         index: usize,
         max_rows: usize,
     ) -> Result<Vec<[f64; N]>, ImportError> {
-        if self.draco_accessors.contains(&index) {
+        self.check_cancelled()?;
+        let draco_accessors = self
+            .draco_accessors
+            .get_or_init(|| collect_draco_accessors(self.doc, self.import))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        if draco_accessors.contains(&index) {
             return Err(ImportError::invalid_data(
                 "Draco-mapped accessors cannot be read by a glTF extension",
             ));
@@ -358,7 +367,7 @@ impl ImportExtensions {
 pub(crate) struct PendingExtension<'a> {
     pub name: &'static str,
     pub site: GltfExtensionSite,
-    pub payload: Option<&'a RawValue>,
+    pub payload: &'a RawValue,
 }
 
 pub(crate) struct Projection<'a> {
@@ -405,7 +414,6 @@ impl Projection<'_> {
 }
 
 pub(crate) fn read<'a>(
-    extensions: &ImportExtensions,
     events: Vec<PendingExtension<'_>>,
     doc: &'a Document,
     resources: &Resources<'a>,
@@ -420,104 +428,83 @@ pub(crate) fn read<'a>(
     scene
         .validate()
         .map_err(baozi_import::ImportErrorKind::Validation)?;
-    let mut draco_accessors = HashSet::new();
-    if import
-        .option::<GltfOptions>()
-        .is_some_and(GltfOptions::has_draco_decoder)
-    {
-        for mesh in projection
-            .graph
-            .meshes
-            .keys()
-            .map(|&source| &doc.meshes[source])
-        {
-            import.check_cancelled()?;
-            for primitive in &mesh.primitives {
-                import.check_cancelled()?;
-                for id in primitive.draco_accessor_ids()? {
-                    if !draco_accessors.contains(&id) {
-                        let charge = import
-                            .reserve_bytes("glTF Draco accessor IDs", size_of::<usize>() as u64)?;
-                        try_reserve_set(&mut draco_accessors, 1, "glTF Draco accessor IDs")?;
-                        draco_accessors.insert(id);
-                        charge.commit();
-                    }
-                }
-            }
-        }
-    }
+    let draco_accessors = OnceCell::new();
     for event in events {
         import.check_cancelled()?;
         if projection.metadata(scene, event.site).is_none() {
             continue;
         }
-        let value = if let Some(payload) = event.payload {
-            let handler = &extensions
-                .get(event.name)
-                .expect("registered extension event")
-                .handler;
-            let mut ctx = GltfExtensionContext {
-                doc,
-                resources,
-                scene,
-                projection: &projection,
-                draco_accessors: &draco_accessors,
-                import,
-            };
-            handler.read(event.site, payload, &mut ctx)?
-        } else {
-            None
+        let handler = &doc
+            .registered_extensions
+            .get(event.name)
+            .expect("registered extension event")
+            .handler;
+        let mut ctx = GltfExtensionContext {
+            doc,
+            resources,
+            scene,
+            projection: &projection,
+            draco_accessors: &draco_accessors,
+            import,
         };
+        let value = handler.read(event.site, event.payload, &mut ctx)?;
         import.check_cancelled()?;
+        let Some(value) = value else { continue };
         let metadata = projection
             .metadata(scene, event.site)
             .expect("retained extension host");
-        if let GltfExtensionSite::TextureInfo { group, field, .. } = event.site {
-            let metadata = if let Some(group) = group {
-                nested_metadata(metadata, group, value.is_some())
-            } else {
-                Some(metadata)
-            };
-            if let Some(details) =
-                metadata.and_then(|metadata| nested_metadata(metadata, field, value.is_some()))
-            {
-                store(details, event.name, value);
+        let metadata = match event.site {
+            GltfExtensionSite::TextureInfo { group, field, .. } => {
+                let group = match group {
+                    Some(group) => nested_metadata(metadata, group),
+                    None => Some(metadata),
+                };
+                group.and_then(|metadata| nested_metadata(metadata, field))
             }
-        } else {
-            store(metadata, event.name, value);
+            _ => Some(metadata),
+        };
+        if let Some(metadata) = metadata {
+            metadata.insert(event.name.into(), value);
         }
     }
     Ok(())
 }
 
-fn nested_metadata<'a>(
-    metadata: &'a mut MetadataMap,
-    key: &str,
-    create: bool,
-) -> Option<&'a mut MetadataMap> {
-    let value = if create {
-        metadata
-            .entry(key.to_owned())
-            .or_insert_with(|| MetadataValue::Map(MetadataMap::new()))
-    } else {
-        metadata.get_mut(key)?
-    };
-    match value {
-        MetadataValue::Map(items) => Some(items),
-        _ => None,
+fn collect_draco_accessors(
+    doc: &Document,
+    import: &ImportContext<'_>,
+) -> Result<HashSet<usize>, ImportError> {
+    let mut accessors = HashSet::new();
+    if !import
+        .option::<GltfOptions>()
+        .is_some_and(GltfOptions::has_draco_decoder)
+    {
+        return Ok(accessors);
     }
-}
-
-fn store(metadata: &mut MetadataMap, name: &str, value: Option<MetadataValue>) {
-    if let Some(MetadataValue::Map(extensions)) = metadata.get_mut("extensions") {
-        extensions.remove(name);
-        if extensions.is_empty() {
-            metadata.remove("extensions");
+    for mesh in &doc.meshes {
+        import.check_cancelled()?;
+        for primitive in &mesh.primitives {
+            import.check_cancelled()?;
+            for id in primitive.draco_accessor_ids()? {
+                if !accessors.contains(&id) {
+                    let charge = import
+                        .reserve_bytes("glTF Draco accessor IDs", size_of::<usize>() as u64)?;
+                    try_reserve_set(&mut accessors, 1, "glTF Draco accessor IDs")?;
+                    accessors.insert(id);
+                    charge.commit();
+                }
+            }
         }
     }
-    if let Some(value) = value {
-        metadata.insert(name.to_owned(), value);
-    } else {
-        metadata.remove(name);
+    Ok(accessors)
+}
+
+fn nested_metadata<'a>(metadata: &'a mut MetadataMap, key: &str) -> Option<&'a mut MetadataMap> {
+    match metadata
+        .entry(key.into())
+        .or_insert_with(|| MetadataValue::Map(MetadataMap::new()))
+    {
+        MetadataValue::Map(items) => Some(items),
+        _ => None,
     }
 }

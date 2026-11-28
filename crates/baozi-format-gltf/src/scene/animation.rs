@@ -15,7 +15,7 @@ use crate::accessor::{AccessorData, Component, Shape};
 use crate::budget::DecodeBudget;
 use crate::integer;
 use crate::resources::Resources;
-use crate::schema::{Document, Extensions, item, metadata};
+use crate::schema::{Document, Extensions, item};
 
 #[derive(Deserialize)]
 pub(crate) struct RawAnimation {
@@ -87,7 +87,7 @@ pub(super) fn read_animations(
 
         let mut clip = AnimationClip::new(0.0, Vec::new());
         clip.name = raw.name.clone();
-        clip.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+        clip.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
         try_reserve(&mut clip.channels, retained, "glTF animation channels")?;
         let mut targets = HashSet::new();
         for channel in &raw.channels {

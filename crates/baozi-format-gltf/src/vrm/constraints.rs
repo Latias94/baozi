@@ -156,8 +156,13 @@ impl Constraints {
             if selected.is_none() {
                 continue;
             }
-            let Some((constraint, metadata)) =
-                read_payload::<VrmNodeConstraint>(node.extensions.as_ref(), NAME, budget, ctx)?
+            let Some((constraint, metadata)) = read_payload::<VrmNodeConstraint>(
+                node.extensions.as_ref(),
+                NAME,
+                &doc.registered_extensions,
+                budget,
+                ctx,
+            )?
             else {
                 continue;
             };

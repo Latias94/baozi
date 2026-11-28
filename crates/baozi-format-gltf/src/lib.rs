@@ -113,20 +113,27 @@ impl FormatImporter for GltfImporter {
         )
         .map_err(|error| match error {
             InspectionError::Json(error) => json_error(ctx, error),
+            InspectionError::PayloadJson {
+                message,
+                line,
+                column,
+            } => json_error_at(ctx, message, line, column),
             InspectionError::Import(error) => error,
         })?;
-        let doc: Document = serde_json::from_slice(json).map_err(|error| json_error(ctx, error))?;
+        let mut doc: Document =
+            serde_json::from_slice(json).map_err(|error| json_error(ctx, error))?;
+        doc.registered_extensions = extensions;
         ctx.check_cancelled()?;
         check_version(&doc.asset.version, doc.asset.min_version.as_deref())?;
         ImportLimits::check_count("nodes", doc.nodes.len(), ctx.limits().max_nodes)?;
         ImportLimits::check_count("meshes", doc.meshes.len(), ctx.limits().max_meshes)?;
         let mut scene = Scene {
             space: SceneSpace::GLTF,
-            metadata: schema::metadata(doc.extras.as_deref(), doc.extensions.as_ref())?,
+            metadata: doc.metadata(doc.extras.as_deref(), doc.extensions.as_ref())?,
             ..Default::default()
         };
         let events = std::mem::take(&mut inspection.custom);
-        check_extensions(&doc, inspection, &extensions, &events, &mut scene, ctx)?;
+        check_extensions(&doc, inspection, &events, &mut scene, ctx)?;
         if let Some(generator) = &doc.asset.generator {
             scene.metadata.insert(
                 "asset.generator".into(),
@@ -140,7 +147,7 @@ impl FormatImporter for GltfImporter {
             );
         }
         for (key, value) in
-            schema::metadata(doc.asset.extras.as_deref(), doc.asset.extensions.as_ref())?
+            doc.metadata(doc.asset.extras.as_deref(), doc.asset.extensions.as_ref())?
         {
             scene.metadata.insert(format!("asset.{key}"), value);
         }
@@ -180,15 +187,7 @@ impl FormatImporter for GltfImporter {
             appearance: &appearance,
             images: &images,
         };
-        extensions::read(
-            &extensions,
-            events,
-            &doc,
-            &resources,
-            projection,
-            &mut scene,
-            ctx,
-        )?;
+        extensions::read(events, &doc, &resources, projection, &mut scene, ctx)?;
         Ok(scene)
     }
 }
@@ -206,12 +205,21 @@ fn json_payload<'a>(bytes: &'a [u8], ctx: &mut ImportContext<'_>) -> Result<&'a 
 }
 
 fn json_error(ctx: &ImportContext<'_>, error: serde_json::Error) -> ImportError {
+    json_error_at(ctx, error.to_string(), error.line(), error.column())
+}
+
+fn json_error_at(
+    ctx: &ImportContext<'_>,
+    message: String,
+    line: usize,
+    column: usize,
+) -> ImportError {
     ImportError::invalid_at(
-        error.to_string(),
+        message,
         SourceLocation {
             path: Some(ctx.source_path().clone()),
-            line: Some(error.line()),
-            column: Some(error.column()),
+            line: Some(line),
+            column: Some(column),
             ..Default::default()
         },
     )
@@ -229,7 +237,6 @@ fn check_version(version: &str, min_version: Option<&str>) -> Result<(), ImportE
 fn check_extensions(
     doc: &Document,
     inspection: ExtensionInspection<'_>,
-    custom: &ImportExtensions,
     events: &[extensions::PendingExtension<'_>],
     scene: &mut Scene,
     ctx: &mut ImportContext<'_>,
@@ -241,6 +248,7 @@ fn check_extensions(
         misplaced_custom,
         ..
     } = inspection;
+    let custom = &doc.registered_extensions;
     let strict = ctx.mode() == ImportMode::Strict;
     let used = doc.extensions_used.iter().flatten();
     let required = doc.extensions_required.iter().flatten();
@@ -290,7 +298,7 @@ fn check_extensions(
     if !custom.is_empty() {
         let mut payloads = HashSet::new();
         for event in events {
-            if event.payload.is_some() && !payloads.contains(event.name) {
+            if !payloads.contains(event.name) {
                 baozi_import::try_reserve_set(&mut payloads, 1, "glTF extension declarations")?;
                 payloads.insert(event.name);
             }

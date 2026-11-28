@@ -11,6 +11,14 @@ use crate::{ExportErrorKind, ExportMode, ExportReport, Exporter, formats::GltfIm
 
 const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=";
+// A 4×4 solid-color image encoded with toktx --encode uastc.
+const UASTC_KTX2: &str = concat!(
+    "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAAAAAAAAAAAAQAAAAEAAAAAAAAAaAAAACwAAACUAAAAfAAA",
+    "AAAAAAAAAAAAAAAAAAAAAAAQAQAAAAAAABAAAAAAAAAAEAAAAAAAAAAsAAAAAAAAAAIAKACmAQIAAwMAABAA",
+    "AAAAAAAAAAB/AAAAAAAAAAAA/////xIAAABLVFhvcmllbnRhdGlvbgByZAAAACcAAABLVFh3cml0ZXIAdG9r",
+    "dHggdjQuNC4yIC8gbGlia3R4IHY0LjQuMgAAMwAAAEtUWHdyaXRlclNjUGFyYW1zAC0tZW5jb2RlIHVhc3Rj",
+    "IC0tdWFzdGNfcXVhbGl0eSAwAAC3Ioz1PxqsAgAAAAAAAAAA",
+);
 const MTOON: &str = "VRMC_materials_mtoon";
 const TRANSFORM: &str = "KHR_texture_transform";
 
@@ -82,22 +90,14 @@ fn separate_images_are_owned_sidecars_for_gltf_and_glb() {
 
 #[test]
 fn separate_modern_textures_route_through_their_required_extensions() {
-    // A 4×4 solid-color image encoded as WebP and as UASTC with toktx.
     let webp = "UklGRh4AAABXRUJQVlA4TBEAAAAvA8AAAAfQsFaUtf+BiOh/AAA=";
-    let ktx2 = concat!(
-        "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAAAAAAAAAAAAQAAAAEAAAAAAAAAaAAAACwAAACUAAAAfAAA",
-        "AAAAAAAAAAAAAAAAAAAAAAAQAQAAAAAAABAAAAAAAAAAEAAAAAAAAAAsAAAAAAAAAAIAKACmAQIAAwMAABAA",
-        "AAAAAAAAAAB/AAAAAAAAAAAA/////xIAAABLVFhvcmllbnRhdGlvbgByZAAAACcAAABLVFh3cml0ZXIAdG9r",
-        "dHggdjQuNC4yIC8gbGlia3R4IHY0LjQuMgAAMwAAAEtUWHdyaXRlclNjUGFyYW1zAC0tZW5jb2RlIHVhc3Rj",
-        "IC0tdWFzdGNfcXVhbGl0eSAwAAC3Ioz1PxqsAgAAAAAAAAAA",
-    );
     let mut scene = texture_scene();
     let exporter = Exporter::default()
         .with_mode(ExportMode::Strict)
         .with_option(GltfImageStorage::SeparateFiles);
     for (input, suffix, extension) in [
         (webp, "webp", "EXT_texture_webp"),
-        (ktx2, "ktx2", "KHR_texture_basisu"),
+        (UASTC_KTX2, "ktx2", "KHR_texture_basisu"),
     ] {
         let bytes = STANDARD.decode(input).unwrap();
         scene.images[0].data = ImageData::Encoded {
@@ -119,7 +119,7 @@ fn separate_modern_textures_route_through_their_required_extensions() {
         assert_eq!(doc["extensionsRequired"], json!([extension]));
     }
 
-    let mut non_basis = STANDARD.decode(ktx2).unwrap();
+    let mut non_basis = STANDARD.decode(UASTC_KTX2).unwrap();
     non_basis[12..16].copy_from_slice(&37u32.to_le_bytes());
     scene.images[0].data = ImageData::Encoded {
         bytes: non_basis.into(),
@@ -136,6 +136,63 @@ fn separate_modern_textures_route_through_their_required_extensions() {
             ..
         }
     ));
+}
+
+#[test]
+fn malformed_ktx2_sections_are_reported_as_image_losses() {
+    let bytes = STANDARD.decode(UASTC_KTX2).unwrap();
+    let mut scene = texture_scene();
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    for (label, offset, replacement) in [
+        ("short DFD", 52, 16u32.to_le_bytes().to_vec()),
+        (
+            "inconsistent DFD total size",
+            104,
+            40u32.to_le_bytes().to_vec(),
+        ),
+        (
+            "KVD overlapping mip data",
+            60,
+            136u32.to_le_bytes().to_vec(),
+        ),
+        (
+            "unexpected SGD",
+            64,
+            [272u64.to_le_bytes(), 8u64.to_le_bytes()].concat(),
+        ),
+        ("mismatched UASTC length", 96, 32u64.to_le_bytes().to_vec()),
+    ] {
+        let mut image = bytes.clone();
+        image[offset..offset + replacement.len()].copy_from_slice(&replacement);
+        scene.images[0].data = ImageData::Encoded {
+            bytes: image.into(),
+            media_type: Some("image/ktx2".into()),
+            uri: None,
+        };
+        let error = strict
+            .export_to_bytes("texture.glb", &scene)
+            .err()
+            .unwrap_or_else(|| panic!("exported {label}"));
+        assert!(
+            matches!(
+                error.kind(),
+                ExportErrorKind::UnsupportedFeature {
+                    code: "gltf.image",
+                    ..
+                }
+            ),
+            "{label}: {error}"
+        );
+
+        let (doc, report) = export(&scene, ExportMode::Lenient);
+        assert!(doc.get("images").is_none() && doc.get("textures").is_none());
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "gltf.image")
+        );
+    }
 }
 
 #[test]

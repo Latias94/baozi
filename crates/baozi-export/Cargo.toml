@@ -18,7 +18,7 @@ all-features = true
 
 [features]
 default = ["fs", "format-gltf", "format-stl", "format-obj", "format-ply", "format-3mf", "meshopt"]
-fs = ["dep:tempfile"]
+fs = ["dep:tempfile", "dep:libc", "dep:same-file"]
 format-gltf = ["dep:baozi-postprocess", "dep:base64", "dep:bytemuck", "dep:glam", "dep:serde_json"]
 format-stl = []
 format-obj = []
@@ -44,6 +44,12 @@ baozi-import.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tempfile = { version = "3", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+same-file = { version = "1", optional = true }
 
 [[test]]
 name = "stl"

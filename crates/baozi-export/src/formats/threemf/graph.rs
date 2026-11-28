@@ -33,6 +33,20 @@ impl Kind {
     }
 }
 
+#[derive(Clone, Default)]
+struct MeshObjects {
+    objects: Vec<(Kind, u32)>,
+    open: bool,
+}
+
+impl MeshObjects {
+    fn get(&self, kind: Kind) -> Option<u32> {
+        self.objects
+            .iter()
+            .find_map(|&(output_kind, object)| (output_kind == kind).then_some(object))
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ObjectAttrs<'a> {
     name: Option<&'a str>,
@@ -87,7 +101,7 @@ impl<'a> Graph<'a> {
             uses[instance.mesh.index()] += 1;
         }
         let mut placements: Vec<Option<Placement>> = (0..scene.nodes.len()).map(|_| None).collect();
-        let mut mesh_objects = vec![Vec::new(); scene.meshes.len()];
+        let mut mesh_objects = vec![MeshObjects::default(); scene.meshes.len()];
         for id in order.into_iter().rev() {
             ctx.check_cancelled()?;
             let node = &scene[id];
@@ -221,36 +235,42 @@ impl<'a> Graph<'a> {
         id: MeshId,
         mesh: &Mesh<'a>,
         mut attrs: ObjectAttrs<'a>,
-        cache: &mut Vec<(Kind, u32)>,
+        cache: &mut MeshObjects,
         ids: &mut ResourceIds,
         ctx: &mut ExportContext<'_>,
     ) -> Result<u32, ExportError> {
         // A scene without a manufacturing type can contain an arbitrary triangle surface.
-        let kind = attrs.kind.unwrap_or(Kind::Surface);
-        if let Some(&(_, object)) = cache.iter().find(|&&(previous, _)| previous == kind) {
+        let mut output_kind = attrs.kind.unwrap_or(Kind::Surface);
+        if output_kind.solid() && cache.open {
+            output_kind = Kind::Surface;
+        }
+        if let Some(object) = cache.get(output_kind) {
             return Ok(object);
         }
-        if !cache.is_empty() {
-            ctx.warn_loss(
-                "3mf.mesh_sharing",
-                format!("mesh {id}: different manufacturing roles require separate 3MF objects"),
-            )?;
-        }
         let count = Surface::check_counts(&mesh.surfaces)?;
-        let mut output_kind = kind;
-        let welded = if kind.solid() {
+        let welded = if output_kind.solid() {
             match Surface::solid_topology(&mesh.surfaces, count, ctx)? {
                 SolidTopology::Closed => None,
                 SolidTopology::Welded(vertices) => Some(vertices),
                 SolidTopology::Open => {
                     ctx.warn_loss("3mf.object_type", format!("mesh {id}: 3MF solids require at least four triangles and paired, oppositely oriented edges, so the mesh is exported as a surface"))?;
+                    cache.open = true;
                     output_kind = Kind::Surface;
+                    if let Some(object) = cache.get(output_kind) {
+                        return Ok(object);
+                    }
                     None
                 }
             }
         } else {
             None
         };
+        if !cache.objects.is_empty() {
+            ctx.warn_loss(
+                "3mf.mesh_sharing",
+                format!("mesh {id}: different manufacturing roles require separate 3MF objects"),
+            )?;
+        }
         attrs.kind = Some(output_kind);
         let style_runs: Vec<_> = mesh
             .surfaces
@@ -298,7 +318,7 @@ impl<'a> Graph<'a> {
                 self.add_object(attrs, Shape::Components(components), ids)?
             }
         };
-        cache.push((kind, object));
+        cache.objects.push((output_kind, object));
         Ok(object)
     }
 

@@ -21,7 +21,7 @@ use crate::budget::{DecodeBudget, decoded_array};
 use crate::integer;
 use crate::mesh::read_mesh;
 use crate::resources::Resources;
-use crate::schema::{Document, Extensions, id, item, metadata};
+use crate::schema::{Document, Extensions, id, item};
 
 pub(crate) use animation::RawAnimation;
 use attachment::Attachments;
@@ -98,7 +98,7 @@ pub(crate) fn read_scene(
     let mut inferred_roots = Vec::new();
     let roots = if let Some(selected) = selected {
         scene.name.clone_from(&selected.name);
-        let properties = metadata(selected.extras.as_deref(), selected.extensions.as_ref())?;
+        let properties = doc.metadata(selected.extras.as_deref(), selected.extensions.as_ref())?;
         if !properties.is_empty() {
             scene
                 .metadata
@@ -146,7 +146,7 @@ pub(crate) fn read_scene(
             .filter_map(|&child| nodes[child])
             .collect();
         node.transform = transform(raw, index, ctx)?;
-        node.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+        node.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
         let gpu_instancing = raw
             .extensions
             .as_ref()
@@ -442,7 +442,7 @@ fn read_skin(
     let mut skin = Skin::new(joints, inverse_bind_matrices);
     skin.name = raw.name.clone();
     skin.skeleton = skeleton;
-    skin.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+    skin.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
     Ok(skin)
 }
 

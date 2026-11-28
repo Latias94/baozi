@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::budget::DecodeBudget;
-use crate::schema::{Document, Extensions, extension, metadata};
+use crate::schema::{Document, Extensions, extension};
 
 pub(crate) const NAME: &str = "KHR_materials_variants";
 
@@ -38,7 +38,7 @@ pub(crate) fn read(
         let mut material_variant = MaterialVariant::default();
         material_variant.name = Some(variant.name);
         material_variant.metadata =
-            metadata(variant.extras.as_deref(), variant.extensions.as_ref())?;
+            doc.metadata(variant.extras.as_deref(), variant.extensions.as_ref())?;
         variants.push(material_variant);
     }
     scene.material_variants = variants;

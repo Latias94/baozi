@@ -393,20 +393,19 @@ impl Triangle {
         let Some(property) = self.property else {
             return xml.empty("triangle", &attrs[..3]);
         };
+        let [p1, p2, p3] = property.indices;
         let group = property.group.to_string();
-        let [first, second, third] = property.indices.map(|index| index.to_string());
+        let first = p1.to_string();
         attrs[3] = ("pid", &group);
         attrs[4] = ("p1", &first);
-        let mut len = 5;
-        if property.indices[1] != property.indices[0] {
-            attrs[len] = ("p2", &second);
-            len += 1;
+        if p1 == p2 && p1 == p3 {
+            return xml.empty("triangle", &attrs[..5]);
         }
-        if property.indices[2] != property.indices[0] {
-            attrs[len] = ("p3", &third);
-            len += 1;
-        }
-        xml.empty("triangle", &attrs[..len])
+        let second = p2.to_string();
+        let third = p3.to_string();
+        attrs[5] = ("p2", &second);
+        attrs[6] = ("p3", &third);
+        xml.empty("triangle", &attrs)
     }
 }
 

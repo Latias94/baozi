@@ -524,7 +524,7 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
             target,
             (stride != width).then_some(stride),
             |bin, ctx| {
-                for chunk in values.chunks(lanes * 1024) {
+                for chunk in values.chunks(lanes * CHECK_ROWS) {
                     ctx.check_cancelled()?;
                     for row in chunk.chunks_exact(lanes) {
                         for &value in row {
@@ -666,6 +666,7 @@ impl Document {
 
 const VERTEX_BUFFER: u32 = 34962;
 const INDEX_BUFFER: u32 = 34963;
+const CHECK_ROWS: usize = 1024;
 const COPY_CHUNK_BYTES: usize = 1024 * 1024;
 const GLB_HEADER_SIZE: usize = 20;
 const GLB_BIN_HEADER_SIZE: usize = 8;
@@ -867,24 +868,61 @@ fn invalid(message: impl Into<String>) -> ExportError {
     ExportErrorKind::InvalidData(message.into()).into()
 }
 
-fn bounds<const N: usize>(accessor: &mut Value, rows: &[[f32; N]], include_zero: bool) {
-    let Some(first) = rows
-        .first()
-        .copied()
-        .or_else(|| include_zero.then_some([0.0; N]))
-    else {
-        return;
+fn any_in_chunks<T>(
+    ctx: &ExportContext<'_>,
+    values: &[T],
+    chunk_size: usize,
+    mut predicate: impl FnMut(&[T]) -> bool,
+) -> Result<bool, ExportError> {
+    for chunk in values.chunks(chunk_size) {
+        ctx.check_cancelled()?;
+        if predicate(chunk) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn map_in_chunks<T, U>(
+    ctx: &ExportContext<'_>,
+    mut source: impl ExactSizeIterator<Item = T>,
+    chunk_size: usize,
+    mut map: impl FnMut(T) -> U,
+) -> Result<Vec<U>, ExportError> {
+    let mut values = Vec::with_capacity(source.len());
+    for _ in (0..source.len()).step_by(chunk_size) {
+        ctx.check_cancelled()?;
+        values.extend(source.by_ref().take(chunk_size).map(&mut map));
+    }
+    Ok(values)
+}
+
+fn bounds<const N: usize>(
+    ctx: &ExportContext<'_>,
+    accessor: &mut Value,
+    rows: &[[f32; N]],
+    include_zero: bool,
+) -> Result<(), ExportError> {
+    let mut low = if include_zero {
+        [0.0; N]
+    } else if let Some(&first) = rows.first() {
+        first
+    } else {
+        return Ok(());
     };
-    let mut low = if include_zero { [0.0; N] } else { first };
     let mut high = low;
-    for row in rows {
-        for (lane, &value) in row.iter().enumerate() {
-            low[lane] = low[lane].min(value);
-            high[lane] = high[lane].max(value);
+    for chunk in rows.chunks(CHECK_ROWS) {
+        ctx.check_cancelled()?;
+        for row in chunk {
+            for (lane, &value) in row.iter().enumerate() {
+                low[lane] = low[lane].min(value);
+                high[lane] = high[lane].max(value);
+            }
         }
     }
     accessor["min"] = json!(low.as_slice());
     accessor["max"] = json!(high.as_slice());
+    Ok(())
 }
 
 fn unit<const N: usize>(value: [f32; N]) -> bool {
@@ -902,6 +940,21 @@ fn unit<const N: usize>(value: [f32; N]) -> bool {
 mod tests {
     use super::*;
     use crate::ExportOptions;
+
+    #[test]
+    fn preprocessing_scan_stops_before_next_chunk() {
+        let options = ExportOptions::new();
+        let ctx = ExportContext::new("asset.glb", &options, false);
+        let rows = [(); CHECK_ROWS + 1];
+
+        let error = any_in_chunks(&ctx, &rows, CHECK_ROWS, |chunk| {
+            assert_eq!(chunk.len(), CHECK_ROWS);
+            options.cancellation().cancel();
+            false
+        })
+        .unwrap_err();
+        assert!(matches!(error.kind(), ExportErrorKind::Cancelled));
+    }
 
     #[test]
     fn owned_glb_reuses_the_bin_allocation_and_matches_streamed_bytes() {

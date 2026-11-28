@@ -14,7 +14,7 @@ use serde_json::value::RawValue;
 use crate::appearance::{selected, update_ids};
 use crate::budget::DecodeBudget;
 use crate::integer;
-use crate::schema::{Document, Extensions, extension, id, item, metadata};
+use crate::schema::{Document, Extensions, extension, id, item};
 use texture_extensions::{ImageFormat, TextureSources};
 
 #[derive(Deserialize)]
@@ -93,8 +93,8 @@ macro_rules! appearance_properties {
             }
 
             impl $name {
-                fn metadata(&self) -> Result<MetadataMap, ImportError> {
-                    metadata(self.extras.as_deref(), self.extensions.as_ref())
+                fn metadata(&self, doc: &Document) -> Result<MetadataMap, ImportError> {
+                    doc.metadata(self.extras.as_deref(), self.extensions.as_ref())
                 }
             }
         )*
@@ -222,7 +222,7 @@ pub(crate) fn read_appearance(
         "glTF materials",
     )?;
     let texture_table = TextureTable {
-        rows: &doc.textures,
+        doc,
         #[cfg(feature = "vrm")]
         budget: _budget,
     };
@@ -272,9 +272,15 @@ pub(crate) fn read_appearance(
             .map(|index| id(index).map(SamplerId))
             .transpose()?;
         texture.name = raw.name.clone();
-        texture.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+        texture.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
         if let Some(format) = format {
-            texture_extensions::preserve_alternates(raw, format, &mut texture.metadata);
+            texture_extensions::preserve_alternates(
+                raw,
+                format,
+                &mut texture.metadata,
+                &doc.registered_extensions,
+                ctx,
+            )?;
             if format == ImageFormat::CoreFallback {
                 ctx.warn(Diagnostic::warning(
                     "gltf-texture-fallback",
@@ -304,7 +310,7 @@ pub(crate) fn read_appearance(
             continue;
         }
         ctx.check_cancelled()?;
-        scene.samplers.push(read_sampler(raw)?);
+        scene.samplers.push(read_sampler(raw, doc)?);
     }
     ctx.check_cancelled()?;
     let texture_ids = update_ids(scene, &material_ids, &textures, &samplers)?;
@@ -319,7 +325,7 @@ fn selected_count(selected: &[bool]) -> usize {
     selected.iter().filter(|&&keep| keep).count()
 }
 
-fn read_sampler(raw: &RawSampler) -> Result<Sampler, ImportError> {
+fn read_sampler(raw: &RawSampler, doc: &Document) -> Result<Sampler, ImportError> {
     use TexelFilter::{Linear, Nearest};
 
     let magnification = match raw.mag_filter.unwrap_or(9729) {
@@ -343,7 +349,7 @@ fn read_sampler(raw: &RawSampler) -> Result<Sampler, ImportError> {
     sampler.mipmap = mipmap;
     sampler.address_u = read_wrap("wrapS", raw.wrap_s)?;
     sampler.address_v = read_wrap("wrapT", raw.wrap_t)?;
-    sampler.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+    sampler.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
     Ok(sampler)
 }
 
@@ -367,6 +373,7 @@ fn read_material(
 ) -> Result<Material, ImportError> {
     use TextureRole::*;
 
+    let doc = textures.doc;
     let emissive = raw.emissive_factor.unwrap_or_default();
     check_color_factor(&emissive, "emissiveFactor", ctx.mode())?;
     if raw
@@ -388,7 +395,7 @@ fn read_material(
         },
         double_sided: raw.double_sided.unwrap_or_default(),
         emissive: emissive.map(|channel| channel as f32),
-        metadata: metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
+        metadata: doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?,
         ..Material::default()
     };
     if let Some(pbr) = &raw.pbr_metallic_roughness {
@@ -399,7 +406,7 @@ fn read_material(
         });
         textures.bind(
             &mut material,
-            Some(("pbrMetallicRoughness", pbr.metadata()?)),
+            Some(("pbrMetallicRoughness", pbr.metadata(doc)?)),
             &[
                 (BaseColor, pbr.base_color_texture.as_ref()),
                 (MetallicRoughness, pbr.metallic_roughness_texture.as_ref()),
@@ -439,10 +446,11 @@ fn read_extensions(
 ) -> Result<(), ImportError> {
     use TextureRole::*;
 
+    let doc = textures.doc;
     let name = "KHR_materials_emissive_strength";
     if let Some(raw) = extension::<RawEmissiveStrength>(extensions, name)? {
         material.emissive_strength = raw.emissive_strength.unwrap_or(1.0);
-        keep_metadata(&mut material.metadata, name, raw.metadata()?);
+        keep_metadata(&mut material.metadata, name, raw.metadata(doc)?);
     }
     let name = "KHR_materials_ior";
     if let Some(raw) = extension::<RawIor>(extensions, name)? {
@@ -453,7 +461,7 @@ fn read_extensions(
             ));
         }
         material.ior = Some(ior);
-        keep_metadata(&mut material.metadata, name, raw.metadata()?);
+        keep_metadata(&mut material.metadata, name, raw.metadata(doc)?);
     }
     let name = "KHR_materials_clearcoat";
     if let Some(raw) = extension::<RawClearcoat>(extensions, name)? {
@@ -463,7 +471,7 @@ fn read_extensions(
         });
         textures.bind(
             material,
-            Some((name, raw.metadata()?)),
+            Some((name, raw.metadata(doc)?)),
             &[
                 (Clearcoat, raw.clearcoat_texture.as_ref()),
                 (ClearcoatRoughness, raw.clearcoat_roughness_texture.as_ref()),
@@ -488,7 +496,7 @@ fn read_extensions(
         });
         textures.bind(
             material,
-            Some((name, raw.metadata()?)),
+            Some((name, raw.metadata(doc)?)),
             &[
                 (SheenColor, raw.sheen_color_texture.as_ref()),
                 (SheenRoughness, raw.sheen_roughness_texture.as_ref()),
@@ -503,7 +511,7 @@ fn read_extensions(
         });
         textures.bind(
             material,
-            Some((name, raw.metadata()?)),
+            Some((name, raw.metadata(doc)?)),
             &[
                 (SpecularFactor, raw.specular_texture.as_ref()),
                 (SpecularColor, raw.specular_color_texture.as_ref()),
@@ -517,7 +525,7 @@ fn read_extensions(
         });
         textures.bind(
             material,
-            Some((name, raw.metadata()?)),
+            Some((name, raw.metadata(doc)?)),
             &[(Transmission, raw.transmission_texture.as_ref())],
         )?;
     }
@@ -530,7 +538,7 @@ fn read_extensions(
         });
         textures.bind(
             material,
-            Some((name, raw.metadata()?)),
+            Some((name, raw.metadata(doc)?)),
             &[(Thickness, raw.thickness_texture.as_ref())],
         )?;
     }
@@ -542,7 +550,7 @@ fn read_extensions(
         });
         textures.bind(
             material,
-            Some((name, raw.metadata()?)),
+            Some((name, raw.metadata(doc)?)),
             &[(Anisotropy, raw.anisotropy_texture.as_ref())],
         )?;
     }
@@ -561,7 +569,7 @@ fn read_extensions(
         });
         textures.bind(
             material,
-            Some((name, raw.metadata()?)),
+            Some((name, raw.metadata(doc)?)),
             &[
                 (Iridescence, raw.iridescence_texture.as_ref()),
                 (
@@ -581,7 +589,7 @@ fn read_extensions(
         });
         textures.bind(
             material,
-            Some((name, raw.metadata()?)),
+            Some((name, raw.metadata(doc)?)),
             &[
                 (Diffuse, raw.diffuse_texture.as_ref()),
                 (SpecularGlossiness, raw.specular_glossiness_texture.as_ref()),
@@ -591,7 +599,7 @@ fn read_extensions(
     let name = "KHR_materials_unlit";
     if let Some(raw) = extension::<RawUnlit>(extensions, name)? {
         material.shading_model = ShadingModel::Unlit;
-        let details = raw.metadata()?;
+        let details = raw.metadata(doc)?;
         if extensions.is_some_and(|extensions| extensions.contains_key("VRMC_materials_mtoon")) {
             material
                 .metadata
@@ -651,8 +659,13 @@ fn read_mtoon(
     use baozi_core::ToonFactors;
 
     const NAME: &str = "VRMC_materials_mtoon";
-    let Some((raw, metadata)) =
-        crate::vrm::read_payload::<RawMtoon>(extensions, NAME, textures.budget, ctx)?
+    let Some((raw, metadata)) = crate::vrm::read_payload::<RawMtoon>(
+        extensions,
+        NAME,
+        &textures.doc.registered_extensions,
+        textures.budget,
+        ctx,
+    )?
     else {
         return Ok(());
     };
@@ -686,7 +699,7 @@ fn read_mtoon(
 }
 
 struct TextureTable<'a> {
-    rows: &'a [RawTexture],
+    doc: &'a Document,
     #[cfg(feature = "vrm")]
     budget: &'a DecodeBudget,
 }
@@ -706,19 +719,21 @@ impl TextureTable<'_> {
         try_reserve(&mut material.bindings, count, "glTF texture bindings")?;
         for &(role, info) in slots {
             let Some(info) = info else { continue };
-            item(self.rows, info.index, "texture")?;
+            item(&self.doc.textures, info.index, "texture")?;
             let texture = TextureId(id(info.index)?);
             let (key, swizzle) = binding_layout(role)?;
             let mut binding = TextureBinding::new(role, texture);
             if let Some(swizzle) = swizzle {
                 binding.swizzle = swizzle;
             }
-            let mut details = metadata(info.extras.as_deref(), info.extensions.as_ref())?;
+            let mut details = self
+                .doc
+                .metadata(info.extras.as_deref(), info.extensions.as_ref())?;
             binding.uv_set = info.tex_coord.unwrap_or_default();
             let name = "KHR_texture_transform";
             if let Some(raw) = extension::<RawTextureTransform>(info.extensions.as_ref(), name)? {
                 binding.uv_set = raw.tex_coord.unwrap_or(binding.uv_set);
-                keep_metadata(&mut details, name, raw.metadata()?);
+                keep_metadata(&mut details, name, raw.metadata(self.doc)?);
                 binding.transform = TextureTransform {
                     offset: raw.offset.map_or(Vec2::ZERO, Vec2::from),
                     rotation: raw.rotation.unwrap_or_default(),

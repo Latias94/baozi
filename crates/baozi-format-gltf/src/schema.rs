@@ -1,3 +1,5 @@
+mod alternate_metadata;
+
 use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap, HashSet},
@@ -13,6 +15,8 @@ use serde::{
     de::{self, DeserializeSeed},
 };
 use serde_json::value::RawValue;
+
+pub(crate) use alternate_metadata::texture_alternate_metadata;
 
 use crate::{
     accessor::Accessor,
@@ -95,6 +99,8 @@ pub(crate) struct Document {
     pub extensions_required: Option<Vec<String>>,
     pub extensions: Option<Extensions>,
     pub extras: Option<Box<RawValue>>,
+    #[serde(skip)]
+    pub registered_extensions: ImportExtensions,
 }
 
 fn optional_vec<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -267,13 +273,23 @@ pub(crate) struct ExtensionInspection<'a> {
     pub invalid_hosts: Vec<String>,
     pub custom: Vec<PendingExtension<'a>>,
     pub misplaced_custom: HashSet<&'static str>,
-    import_error: Option<ImportError>,
+    failure: Option<InspectionFailure<'a>>,
     visits: usize,
+}
+
+enum InspectionFailure<'a> {
+    Import(ImportError),
+    Payload(&'a RawValue, serde_json::Error),
 }
 
 #[derive(Debug)]
 pub(crate) enum InspectionError {
     Json(serde_json::Error),
+    PayloadJson {
+        message: String,
+        line: usize,
+        column: usize,
+    },
     Import(ImportError),
 }
 
@@ -288,12 +304,12 @@ pub(crate) fn inspect_json<'a>(
     const EXTENSIONS_KEY: &[u8] = b"\"extensions\"";
     let strict = mode == ImportMode::Strict;
     let mut inspection = ExtensionInspection::default();
-    if !json.contains(&b'\\')
-        && !json
+    let needs_inspection = json.contains(&b'\\')
+        || json
             .windows(EXTENSIONS_KEY.len())
             .any(|key| key == EXTENSIONS_KEY)
-        && !(strict && json.windows(4).any(|token| token == b"null"))
-    {
+        || (strict && json.windows(4).any(|token| token == b"null"));
+    if !needs_inspection {
         return Ok(inspection);
     }
     let mut input = serde_json::Deserializer::from_slice(json);
@@ -307,13 +323,54 @@ pub(crate) fn inspect_json<'a>(
         cancellation,
     }
     .deserialize(&mut input);
-    if let Some(error) = inspection.import_error.take() {
-        return Err(InspectionError::Import(error));
+    if let Some(failure) = inspection.failure.take() {
+        return Err(match failure {
+            InspectionFailure::Import(error) => InspectionError::Import(error),
+            InspectionFailure::Payload(payload, error) => {
+                payload_json_error(json, payload, error, cancellation)
+            }
+        });
     }
     result
         .and_then(|()| input.end())
         .map_err(InspectionError::Json)?;
     Ok(inspection)
+}
+
+fn payload_json_error(
+    json: &[u8],
+    payload: &RawValue,
+    error: serde_json::Error,
+    cancellation: &CancellationToken,
+) -> InspectionError {
+    let payload_offset = payload.get().as_ptr().addr() - json.as_ptr().addr();
+    let mut line = error.line();
+    let mut prefix_column = 0;
+    // The borrowed payload starts at its opening brace. serde_json counts byte columns.
+    for chunk in json[..payload_offset].chunks(64 * 1024) {
+        if cancellation.is_cancelled() {
+            return InspectionError::Import(ImportErrorKind::Cancelled.into());
+        }
+        for &byte in chunk {
+            if byte == b'\n' {
+                line += 1;
+                prefix_column = 0;
+            } else {
+                prefix_column += 1;
+            }
+        }
+    }
+    let column = error.column() + if error.line() == 1 { prefix_column } else { 0 };
+    let mut message = error.to_string();
+    let local_position = format!(" at line {} column {}", error.line(), error.column());
+    if message.ends_with(&local_position) {
+        message.truncate(message.len() - local_position.len());
+    }
+    InspectionError::PayloadJson {
+        message,
+        line,
+        column,
+    }
 }
 
 #[derive(Deserialize)]
@@ -328,7 +385,7 @@ enum ExtensionHost {
 }
 
 #[derive(Clone, Copy)]
-enum JsonPath<'a> {
+pub(crate) enum JsonPath<'a> {
     Root,
     Field(&'a Self, &'a str),
     Index(&'a Self, usize),
@@ -347,13 +404,17 @@ impl JsonPath<'_> {
             )
     }
 
-    fn extensions_parent(self) -> Option<Self> {
+    pub(crate) fn extensions_parent(self) -> Option<Self> {
         match self {
             Self::Field(parent, "extensions") if !parent.is_vrm_custom_expressions() => {
                 Some(*parent)
             }
             _ => None,
         }
+    }
+
+    pub(crate) fn is_extras(self) -> bool {
+        matches!(self, Self::Field(parent, "extras") if !parent.is_vrm_custom_expressions())
     }
 
     fn extension_site(self) -> Option<GltfExtensionSite> {
@@ -451,10 +512,13 @@ impl<'de> JsonCheck<'_, 'de> {
         }
     }
 
+    const CHECKPOINT_INTERVAL: usize = 1024;
+
     fn checkpoint<E: de::Error>(&mut self) -> Result<(), E> {
         let visits = &mut self.inspection.visits;
-        if visits.is_multiple_of(1024) && self.cancellation.is_cancelled() {
-            self.inspection.import_error = Some(ImportErrorKind::Cancelled.into());
+        if visits.is_multiple_of(Self::CHECKPOINT_INTERVAL) && self.cancellation.is_cancelled() {
+            self.inspection.failure =
+                Some(InspectionFailure::Import(ImportErrorKind::Cancelled.into()));
             return Err(E::custom("glTF extension inspection was cancelled"));
         }
         *visits += 1;
@@ -480,8 +544,8 @@ impl<'de> JsonCheck<'_, 'de> {
     }
 
     fn capture(&mut self, event: PendingExtension<'de>) -> Result<(), ImportError> {
-        // The typed document and the host metadata can hold separate copies of the payload.
-        let bytes = (event.payload.map_or(0, |payload| payload.get().len()) as u64)
+        // Typed hosts and their enclosing extension objects can own separate copies.
+        let bytes = (event.payload.get().len() as u64)
             .checked_mul(2)
             .and_then(|bytes| bytes.checked_add(size_of::<PendingExtension<'_>>() as u64))
             .ok_or_else(|| {
@@ -593,16 +657,13 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
                         }
                     }
                 } else if let Some(registered) = self.registry.get(&name) {
-                    let allowed = site.is_some_and(|site| registered.hosts.contains(&site.host()));
-                    let payload = if allowed {
-                        let payload = entries.next_value::<&'de RawValue>()?;
-                        if !payload.get().starts_with('{') {
-                            return Err(de::Error::custom(format!(
-                                "expected a JSON object for glTF extension at {entry_path}"
-                            )));
-                        }
-                        Some(payload)
-                    } else {
+                    if site.is_some() && !seen_custom.insert(registered.name) {
+                        return Err(de::Error::custom(format!(
+                            "duplicate glTF extension at {entry_path}"
+                        )));
+                    }
+                    let Some(site) = site.filter(|site| registered.hosts.contains(&site.host()))
+                    else {
                         self.invalid_host(
                             entry_path,
                             &name,
@@ -610,21 +671,29 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
                         )?;
                         self.inspection.misplaced_custom.insert(registered.name);
                         entries.next_value::<de::IgnoredAny>()?;
-                        None
+                        continue;
                     };
-                    let Some(site) = site else { continue };
-                    if seen_custom.contains(registered.name) {
+                    let payload = entries.next_value::<&'de RawValue>()?;
+                    if !payload.get().starts_with('{') {
                         return Err(de::Error::custom(format!(
-                            "duplicate glTF extension at {entry_path}"
+                            "expected a JSON object for glTF extension at {entry_path}"
                         )));
                     }
-                    seen_custom.insert(registered.name);
+                    if self.strict {
+                        let mut input = serde_json::Deserializer::from_str(payload.get());
+                        if let Err(error) = self.child(entry_path).deserialize(&mut input) {
+                            self.inspection
+                                .failure
+                                .get_or_insert(InspectionFailure::Payload(payload, error));
+                            return Err(de::Error::custom("invalid glTF extension payload"));
+                        }
+                    }
                     if let Err(error) = self.capture(PendingExtension {
                         name: registered.name,
                         site,
                         payload,
                     }) {
-                        self.inspection.import_error = Some(error);
+                        self.inspection.failure = Some(InspectionFailure::Import(error));
                         return Err(de::Error::custom(
                             "glTF extension site exceeds the import budget",
                         ));
@@ -638,12 +707,12 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
                 }
             }
         } else {
-            let custom_names = path.is_vrm_custom_expressions();
             while let Some(JsonKey(name)) = entries.next_key()? {
-                if name == "extras" && !custom_names {
+                let child = JsonPath::Field(&path, &name);
+                if child.is_extras() {
                     entries.next_value::<de::IgnoredAny>()?;
                 } else {
-                    entries.next_value_seed(self.child(JsonPath::Field(&path, &name)))?;
+                    entries.next_value_seed(self.child(child))?;
                 }
             }
         }
@@ -651,23 +720,25 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
     }
 }
 
-pub(crate) fn metadata(
-    extras: Option<&RawValue>,
-    extensions: Option<&Extensions>,
-) -> Result<MetadataMap, ImportError> {
-    let mut metadata = MetadataMap::new();
-    if let Some(raw) = extras {
-        let parsed = serde_json::from_str(raw.get()).map_err(json_error)?;
-        metadata.insert("extras".into(), metadata_value(parsed));
-    }
-    if let Some(extensions) = extensions {
-        for (name, raw) in extensions {
-            if !supports_extension(name) {
+impl Document {
+    pub(crate) fn metadata(
+        &self,
+        extras: Option<&RawValue>,
+        extensions: Option<&Extensions>,
+    ) -> Result<MetadataMap, ImportError> {
+        let mut metadata = MetadataMap::new();
+        if let Some(raw) = extras {
+            let parsed = serde_json::from_str(raw.get()).map_err(json_error)?;
+            metadata.insert("extras".into(), metadata_value(parsed));
+        }
+        // Registered payloads enter the scene only through their handler's return value.
+        for (name, raw) in extensions.into_iter().flatten() {
+            if !supports_extension(name) && !self.registered_extensions.contains(name) {
                 metadata.insert(name.clone(), MetadataValue::String(raw.get().to_owned()));
             }
         }
+        Ok(metadata)
     }
-    Ok(metadata)
 }
 
 pub(crate) fn extension<T: serde::de::DeserializeOwned>(
@@ -738,6 +809,62 @@ pub(crate) fn id(index: usize) -> Result<u32, ImportError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{GltfImportExtension, GltfOptions, extensions::GltfExtensionContext};
+    use std::sync::Arc;
+
+    #[test]
+    fn strict_custom_payload_inspection_observes_a_cancellation_checkpoint() {
+        struct Registered;
+        impl GltfImportExtension for Registered {
+            fn name(&self) -> &'static str {
+                "VENDOR_test"
+            }
+
+            fn hosts(&self) -> &'static [GltfExtensionHost] {
+                &[GltfExtensionHost::Document]
+            }
+
+            fn read(
+                &self,
+                _: GltfExtensionSite,
+                _: &RawValue,
+                _: &mut GltfExtensionContext<'_, '_>,
+            ) -> Result<Option<MetadataValue>, ImportError> {
+                unreachable!("only inspecting the JSON")
+            }
+        }
+
+        let budget = SharedByteBudget::new(u64::MAX);
+        let registry = ImportExtensions::new(Some(
+            &GltfOptions::default().with_extension(Arc::new(Registered)),
+        ))
+        .unwrap();
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        // Arrange for the next poll to fall inside the nested payload.
+        let mut inspection = ExtensionInspection {
+            visits: JsonCheck::CHECKPOINT_INTERVAL - 6,
+            ..Default::default()
+        };
+        let mut input = serde_json::Deserializer::from_str(
+            r#"{"extensions":{"VENDOR_test":{"nested":[{"items":[1,2,3]}]}}}"#,
+        );
+        let result = JsonCheck {
+            strict: true,
+            max_diagnostics: 0,
+            inspection: &mut inspection,
+            path: JsonPath::Root,
+            registry: &registry,
+            budget: &budget,
+            cancellation: &cancellation,
+        }
+        .deserialize(&mut input);
+        assert!(result.is_err());
+        assert!(matches!(
+            inspection.failure,
+            Some(InspectionFailure::Import(error)) if matches!(error.kind(), ImportErrorKind::Cancelled)
+        ));
+    }
 
     #[test]
     fn wrong_host_records_respect_scan_diagnostic_budget() {

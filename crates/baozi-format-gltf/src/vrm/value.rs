@@ -9,7 +9,8 @@ use serde::{
 
 use crate::{
     budget::DecodeBudget,
-    schema::{Extensions, JsonKey},
+    extensions::ImportExtensions,
+    schema::{Extensions, JsonKey, JsonPath, supports_extension},
 };
 
 #[derive(Deserialize)]
@@ -81,6 +82,7 @@ fn ranged_f32<'de, D: Deserializer<'de>>(
 pub(crate) fn read_payload<T: de::DeserializeOwned>(
     extensions: Option<&Extensions>,
     name: &str,
+    registry: &ImportExtensions,
     budget: &DecodeBudget,
     ctx: &ImportContext<'_>,
 ) -> Result<Option<(T, MetadataValue)>, ImportError> {
@@ -89,14 +91,18 @@ pub(crate) fn read_payload<T: de::DeserializeOwned>(
     };
     let json_error =
         |error: serde_json::Error| ImportError::invalid_data(format!("{name}: {error}"));
-    let mut reader = Reader {
+    let mut failure = None;
+    let extensions_path = JsonPath::Field(&JsonPath::Root, "extensions");
+    let value = Reader {
         budget,
         ctx,
-        failure: None,
-    };
-    let value = (&mut reader)
-        .deserialize(&mut serde_json::Deserializer::from_str(raw.get()))
-        .map_err(|error| reader.failure.unwrap_or_else(|| json_error(error)))?;
+        registry,
+        path: (!registry.is_empty()).then_some(JsonPath::Field(&extensions_path, name)),
+        failure: &mut failure,
+    }
+    .deserialize(&mut serde_json::Deserializer::from_str(raw.get()))
+    .map_err(|error| failure.unwrap_or_else(|| json_error(error)))?
+    .expect("the built-in payload remains after filtering its extension maps");
     let typed = serde_json::from_str(raw.get()).map_err(json_error)?;
     Ok(Some((typed, value)))
 }
@@ -104,14 +110,27 @@ pub(crate) fn read_payload<T: de::DeserializeOwned>(
 struct Reader<'a, 'ctx> {
     budget: &'a DecodeBudget,
     ctx: &'a ImportContext<'ctx>,
-    failure: Option<ImportError>,
+    registry: &'a ImportExtensions,
+    // Extras and unrecognized extension payloads are opaque to extension filtering.
+    path: Option<JsonPath<'a>>,
+    failure: &'a mut Option<ImportError>,
 }
 
-impl Reader<'_, '_> {
+impl<'ctx> Reader<'_, 'ctx> {
+    fn child<'a>(&'a mut self, path: Option<JsonPath<'a>>) -> Reader<'a, 'ctx> {
+        Reader {
+            budget: self.budget,
+            ctx: self.ctx,
+            registry: self.registry,
+            path,
+            failure: self.failure,
+        }
+    }
+
     fn guard<E: de::Error>(&mut self, result: Result<(), ImportError>) -> Result<(), E> {
         result.map_err(|error| {
             let detail = E::custom(&error);
-            self.failure = Some(error);
+            *self.failure = Some(error);
             detail
         })
     }
@@ -121,56 +140,77 @@ impl Reader<'_, '_> {
     }
 }
 
-impl<'de> DeserializeSeed<'de> for &mut Reader<'_, '_> {
-    type Value = MetadataValue;
+impl<'de> DeserializeSeed<'de> for Reader<'_, '_> {
+    type Value = Option<MetadataValue>;
 
-    fn deserialize<D: de::Deserializer<'de>>(self, input: D) -> Result<Self::Value, D::Error> {
+    fn deserialize<D: de::Deserializer<'de>>(mut self, input: D) -> Result<Self::Value, D::Error> {
         self.guard(self.ctx.check_cancelled())?;
         self.charge(&[(1, size_of::<MetadataValue>())])?;
         input.deserialize_any(self)
     }
 }
 
-impl<'de> de::Visitor<'de> for &mut Reader<'_, '_> {
-    type Value = MetadataValue;
+impl<'de> de::Visitor<'de> for Reader<'_, '_> {
+    type Value = Option<MetadataValue>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("a JSON value")
     }
 
     fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-        Ok(MetadataValue::Null)
+        Ok(Some(MetadataValue::Null))
     }
     fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
-        Ok(MetadataValue::Bool(value))
+        Ok(Some(MetadataValue::Bool(value)))
     }
     fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
-        Ok(MetadataValue::Int(value))
+        Ok(Some(MetadataValue::Int(value)))
     }
     fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
-        Ok(MetadataValue::Uint(value))
+        Ok(Some(MetadataValue::Uint(value)))
     }
     fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
-        Ok(MetadataValue::Float(value))
+        Ok(Some(MetadataValue::Float(value)))
     }
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+    fn visit_str<E: de::Error>(mut self, value: &str) -> Result<Self::Value, E> {
         self.charge(&[(value.len(), 1)])?;
-        Ok(MetadataValue::String(value.to_owned()))
+        Ok(Some(MetadataValue::String(value.to_owned())))
     }
-    fn visit_seq<S: de::SeqAccess<'de>>(self, mut seq: S) -> Result<Self::Value, S::Error> {
+    fn visit_seq<S: de::SeqAccess<'de>>(mut self, mut seq: S) -> Result<Self::Value, S::Error> {
         let mut values = Vec::new();
-        while let Some(value) = seq.next_element_seed(&mut *self)? {
+        let path = self.path;
+        for index in 0.. {
+            let Some(value) = seq
+                .next_element_seed(self.child(path.as_ref().map(|p| JsonPath::Index(p, index))))?
+            else {
+                break;
+            };
             self.guard(try_reserve(&mut values, 1, "VRM metadata array"))?;
-            values.push(value);
+            values.push(value.expect("only a filtered extension map can be absent"));
         }
-        Ok(MetadataValue::Array(values))
+        Ok(Some(MetadataValue::Array(values)))
     }
-    fn visit_map<M: de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+    fn visit_map<M: de::MapAccess<'de>>(mut self, mut map: M) -> Result<Self::Value, M::Error> {
         let mut values = MetadataMap::new();
+        let path = self.path;
+        let is_extensions = path.is_some_and(|path| path.extensions_parent().is_some());
+        let mut filtered = false;
         while let Some(JsonKey(key)) = map.next_key()? {
+            if is_extensions && self.registry.contains(&key) {
+                self.guard(self.ctx.check_cancelled())?;
+                map.next_value::<de::IgnoredAny>()?;
+                filtered = true;
+                continue;
+            }
             self.charge(&[(1, size_of::<String>()), (key.len(), 1)])?;
-            values.insert(key.into_owned(), map.next_value_seed(&mut *self)?);
+            let child = path
+                .as_ref()
+                .map(|p| JsonPath::Field(p, &key))
+                .filter(|p| !p.is_extras() && (!is_extensions || supports_extension(&key)));
+            if let Some(value) = map.next_value_seed(self.child(child))? {
+                values.insert(key.into_owned(), value);
+            }
         }
-        Ok(MetadataValue::Map(values))
+        Ok((!filtered || !values.is_empty()).then_some(MetadataValue::Map(values)))
     }
 }

@@ -13,7 +13,7 @@ use baozi_import::{
     ImportMode, try_reserve, try_reserve_exact, try_reserve_map, try_reserve_set, util::uri,
 };
 
-use crate::schema::{Document, item, metadata};
+use crate::schema::{Document, item};
 
 type Bytes = Arc<[u8]>;
 type UriData = (Bytes, Option<String>);
@@ -247,7 +247,9 @@ impl<'a> Resources<'a> {
             };
             let mut decoded = Image::new(data);
             decoded.name = image.name.clone();
-            decoded.metadata = metadata(image.extras.as_deref(), image.extensions.as_ref())?;
+            decoded.metadata = self
+                .doc
+                .metadata(image.extras.as_deref(), image.extensions.as_ref())?;
             scene.images.push(decoded);
         }
         Ok(selected)

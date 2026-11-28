@@ -206,8 +206,10 @@ pub(crate) fn read_metadata(
     ctx: &ImportContext<'_>,
 ) -> Result<Option<usize>, ImportError> {
     let extensions = doc.extensions.as_ref();
-    let avatar = read_payload::<VrmAvatar>(extensions, AVATAR_EXTENSION, budget, ctx)?;
-    let spring_bone = read_payload::<VrmSpringBone>(extensions, SPRING_EXTENSION, budget, ctx)?;
+    let registry = &doc.registered_extensions;
+    let avatar = read_payload::<VrmAvatar>(extensions, AVATAR_EXTENSION, registry, budget, ctx)?;
+    let spring_bone =
+        read_payload::<VrmSpringBone>(extensions, SPRING_EXTENSION, registry, budget, ctx)?;
     let constraints = constraints::Constraints::read(doc, node_map, budget, ctx)?;
     if avatar.is_none() && spring_bone.is_none() && constraints.is_empty() {
         return Ok(None);

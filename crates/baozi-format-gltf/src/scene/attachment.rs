@@ -10,7 +10,7 @@ use serde_json::value::RawValue;
 
 use super::{RawNode, read_once};
 use crate::integer;
-use crate::schema::{Document, Extensions, extension, item, metadata};
+use crate::schema::{Document, Extensions, extension, item};
 
 const PUNCTUAL_LIGHTS: &str = "KHR_lights_punctual";
 
@@ -115,7 +115,7 @@ impl Attachments {
             })?;
             let source = reference.light;
             let light = read_once(source, &mut self.lights, &mut scene.lights, LightId, || {
-                read_light(definitions, source)
+                read_light(doc, definitions, source)
             })?;
             node.lights.push(light);
         }
@@ -158,7 +158,7 @@ fn read_camera(doc: &Document, index: usize) -> Result<Camera, ImportError> {
     let mut camera = Camera::new(projection);
     camera.name = raw.name;
     camera.local_axes = local_axes;
-    camera.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+    camera.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
     if !camera.is_valid() {
         return Err(ImportError::invalid_data(format!(
             "camera {index} has invalid projection parameters"
@@ -167,7 +167,11 @@ fn read_camera(doc: &Document, index: usize) -> Result<Camera, ImportError> {
     Ok(camera)
 }
 
-fn read_light(definitions: &LightDefinitions, index: usize) -> Result<Light, ImportError> {
+fn read_light(
+    doc: &Document,
+    definitions: &LightDefinitions,
+    index: usize,
+) -> Result<Light, ImportError> {
     let raw = item(&definitions.lights, index, "light")?;
     let raw: LightDefinition = serde_json::from_str(raw.get())
         .map_err(|error| ImportError::invalid_data(format!("light {index}: {error}")))?;
@@ -200,7 +204,7 @@ fn read_light(definitions: &LightDefinitions, index: usize) -> Result<Light, Imp
         raw.intensity.unwrap_or(1.0),
     );
     light.name = raw.name;
-    light.metadata = metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+    light.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
     if !light.is_valid() || light.color.iter().any(|&channel| channel > 1.0) {
         return Err(ImportError::invalid_data(format!(
             "light {index} has invalid emission, range, or cone parameters"

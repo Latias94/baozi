@@ -672,7 +672,43 @@ impl Write for StagedPrimary<'_> {
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 enum SidecarChange {
     Created,
-    Replaced(tempfile::TempDir),
+    Replaced(SidecarBackup),
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+struct SidecarBackup {
+    directory: tempfile::TempDir,
+    path: std::path::PathBuf,
+    #[cfg(windows)]
+    clear_readonly: bool,
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+impl SidecarBackup {
+    fn keep(&mut self) {
+        self.directory.disable_cleanup(true);
+        #[cfg(windows)]
+        {
+            self.clear_readonly = false;
+        }
+    }
+}
+
+#[cfg(all(feature = "fs", windows))]
+impl Drop for SidecarBackup {
+    #[allow(clippy::permissions_set_readonly_false)] // This implementation is Windows-only.
+    fn drop(&mut self) {
+        if self.clear_readonly
+            && let Ok(metadata) = fs::symlink_metadata(&self.path)
+            && check_regular_sidecar(&metadata).is_ok()
+        {
+            let mut permissions = metadata.permissions();
+            if permissions.readonly() {
+                permissions.set_readonly(false);
+                let _ = fs::set_permissions(&self.path, permissions);
+            }
+        }
+    }
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
@@ -718,10 +754,10 @@ fn publish_files(
                 SidecarChange::Created => {
                     let _ = fs::remove_file(path);
                 }
-                SidecarChange::Replaced(backup) => {
-                    if fs::rename(backup.path().join(name), path).is_err() {
+                SidecarChange::Replaced(mut backup) => {
+                    if fs::rename(&backup.path, path).is_err() {
                         // Retain the original for recovery if the restore fails.
-                        let _ = backup.keep();
+                        backup.keep();
                     }
                 }
             }
@@ -790,11 +826,7 @@ fn sidecar_matches(
     checkpoint: &dyn Fn() -> Result<(), ExportError>,
 ) -> Result<bool, ExportError> {
     let read_error = |source| asset_error(name, source);
-    let mut file = fs::File::open(path).map_err(read_error)?;
-    let metadata = file.metadata().map_err(read_error)?;
-    if !metadata.is_file() {
-        return Err(read_error(io::ErrorKind::AlreadyExists.into()));
-    }
+    let (mut file, metadata) = open_regular_sidecar(path, true).map_err(read_error)?;
     if metadata.len() != bytes.len() as u64 {
         return Ok(false);
     }
@@ -816,13 +848,58 @@ fn sidecar_matches(
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+fn open_regular_sidecar(path: &Path, read_contents: bool) -> io::Result<(fs::File, fs::Metadata)> {
+    let mut options = fs::OpenOptions::new();
+    options.read(read_contents);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        if !read_contents {
+            options.access_mode(0);
+        }
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    check_regular_sidecar(&metadata)?;
+    Ok((file, metadata))
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+fn check_regular_sidecar(metadata: &fs::Metadata) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+    }
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
 fn backup_sidecar(
     directory: &Path,
     path: &Path,
     name: &str,
     checkpoint: &dyn Fn() -> Result<(), ExportError>,
-) -> Result<tempfile::TempDir, ExportError> {
+) -> Result<SidecarBackup, ExportError> {
     let backup_error = |source| asset_error(name, source);
+    let metadata = path.symlink_metadata().map_err(backup_error)?;
+    check_regular_sidecar(&metadata).map_err(backup_error)?;
     let mut builder = tempfile::Builder::new();
     builder.prefix(".baozi-sidecar-");
     #[cfg(unix)]
@@ -831,29 +908,58 @@ fn backup_sidecar(
 
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
-    let backup = builder.tempdir_in(directory).map_err(backup_error)?;
-    let saved_path = backup.path().join(name);
-    // Keep the original inode when the filesystem permits hard links.
-    if fs::hard_link(path, &saved_path).is_err() {
-        let mut original = fs::File::open(path).map_err(backup_error)?;
-        let metadata = original.metadata().map_err(backup_error)?;
-        if !metadata.is_file() {
+    let directory = builder.tempdir_in(directory).map_err(backup_error)?;
+    let backup = SidecarBackup {
+        path: directory.path().join(name),
+        directory,
+        #[cfg(windows)]
+        clear_readonly: false,
+    };
+    #[cfg(unix)]
+    if fs::hard_link(path, &backup.path).is_ok() {
+        use std::os::unix::fs::MetadataExt;
+
+        let saved = fs::symlink_metadata(&backup.path).map_err(backup_error)?;
+        check_regular_sidecar(&saved).map_err(backup_error)?;
+        if saved.dev() != metadata.dev() || saved.ino() != metadata.ino() {
             return Err(backup_error(io::ErrorKind::AlreadyExists.into()));
         }
-        let mut saved = fs::File::create_new(saved_path).map_err(backup_error)?;
-        let chunk_bytes = FILE_CHUNK_BYTES as u64;
-        loop {
-            checkpoint()?;
-            let copied = io::copy(&mut (&mut original).take(chunk_bytes), &mut saved)
-                .map_err(backup_error)?;
-            if copied < chunk_bytes {
-                break;
-            }
-        }
-        saved
-            .set_permissions(metadata.permissions())
-            .map_err(backup_error)?;
+        return Ok(backup);
     }
+    #[cfg(windows)]
+    if !metadata.permissions().readonly() {
+        let (original, actual) = open_regular_sidecar(path, false).map_err(backup_error)?;
+        if !actual.permissions().readonly() && fs::hard_link(path, &backup.path).is_ok() {
+            let (saved, _) = open_regular_sidecar(&backup.path, false).map_err(backup_error)?;
+            let original = same_file::Handle::from_file(original).map_err(backup_error)?;
+            let saved = same_file::Handle::from_file(saved).map_err(backup_error)?;
+            if original != saved {
+                return Err(backup_error(io::ErrorKind::AlreadyExists.into()));
+            }
+            return Ok(backup);
+        }
+    }
+
+    let (mut original, metadata) = open_regular_sidecar(path, true).map_err(backup_error)?;
+    #[cfg(windows)]
+    let mut backup = backup;
+    let mut saved = fs::File::create_new(&backup.path).map_err(backup_error)?;
+    let chunk_bytes = FILE_CHUNK_BYTES as u64;
+    loop {
+        checkpoint()?;
+        let copied =
+            io::copy(&mut (&mut original).take(chunk_bytes), &mut saved).map_err(backup_error)?;
+        if copied < chunk_bytes {
+            break;
+        }
+    }
+    let permissions = metadata.permissions();
+    #[cfg(windows)]
+    {
+        // Only an independent backup may have its readonly bit cleared during cleanup.
+        backup.clear_readonly = permissions.readonly();
+    }
+    saved.set_permissions(permissions).map_err(backup_error)?;
     Ok(backup)
 }
 
@@ -865,6 +971,111 @@ mod tests {
         CancellationToken, ExportErrorKind, SidecarChange, SidecarPolicy, persist_sibling,
         publish_files,
     };
+
+    #[cfg(unix)]
+    #[test]
+    fn the_sidecar_readers_reject_symlinks_at_open_time() {
+        use std::os::unix::fs::symlink;
+
+        use super::{backup_sidecar, sidecar_matches};
+
+        let folder = tempfile::tempdir().unwrap();
+        let target = folder.path().join("target.bin");
+        let sidecar = folder.path().join("sidecar.bin");
+        fs::write(&target, b"original").unwrap();
+        symlink(&target, &sidecar).unwrap();
+
+        let checkpoint = || Ok(());
+        assert!(sidecar_matches(&sidecar, "sidecar.bin", b"original", &checkpoint).is_err());
+        assert!(backup_sidecar(folder.path(), &sidecar, "sidecar.bin", &checkpoint).is_err());
+        assert_eq!(folder.path().read_dir().unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overwrites_an_unreadable_sidecar_when_its_size_differs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("sidecar.bin");
+        fs::write(&path, b"original").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
+
+        assert!(matches!(
+            persist_sibling(
+                folder.path(),
+                "sidecar.bin",
+                b"new",
+                SidecarPolicy::Overwrite,
+                &|| Ok(()),
+            )
+            .unwrap(),
+            Some(SidecarChange::Replaced(_))
+        ));
+        assert_eq!(fs::read(path).unwrap(), b"new");
+        assert_eq!(folder.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn readonly_backup_cleanup_keeps_the_original_readonly() {
+        use super::backup_sidecar;
+
+        let folder = tempfile::tempdir().unwrap();
+        let original = folder.path().join("sidecar.bin");
+        fs::write(&original, b"original").unwrap();
+        let original_permissions = fs::metadata(&original).unwrap().permissions();
+        let mut permissions = original_permissions.clone();
+        permissions.set_readonly(true);
+        fs::set_permissions(&original, permissions).unwrap();
+
+        let backup = backup_sidecar(folder.path(), &original, "sidecar.bin", &|| Ok(())).unwrap();
+        drop(backup);
+        let readonly = fs::metadata(&original).unwrap().permissions().readonly();
+        fs::set_permissions(&original, original_permissions).unwrap();
+        assert!(readonly);
+        assert_eq!(folder.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rollback_restores_the_original_file_and_its_alternate_stream() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("sidecar.bin");
+        let stream = folder.path().join("sidecar.bin:retained");
+        fs::write(&path, b"original").unwrap();
+        if let Err(error) = fs::write(&stream, b"alternate stream") {
+            // The test directory can be on a filesystem without named streams.
+            if matches!(error.raw_os_error(), Some(1 | 50 | 87 | 123)) {
+                return;
+            }
+            panic!("could not create alternate stream: {error}");
+        }
+
+        let error = publish_files(
+            folder.path(),
+            &[("sidecar.bin".into(), b"new".to_vec())],
+            &CancellationToken::new(),
+            |name, bytes, checkpoint| {
+                persist_sibling(
+                    folder.path(),
+                    name,
+                    bytes,
+                    SidecarPolicy::Overwrite,
+                    checkpoint,
+                )
+            },
+            || {
+                assert_eq!(fs::read(&path).unwrap(), b"new");
+                Err(io::Error::other("primary commit failed").into())
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("primary commit failed"));
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        assert_eq!(fs::read(stream).unwrap(), b"alternate stream");
+        assert_eq!(folder.path().read_dir().unwrap().count(), 1);
+    }
 
     #[test]
     fn cancellation_after_reusing_sidecar_preserves_existing_files() {

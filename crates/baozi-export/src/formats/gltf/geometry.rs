@@ -10,10 +10,10 @@ use baozi_postprocess::{PassContext, PostProcessPass, UnifyAndJoinVertices};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Builder, GltfExtensionTarget as Target, VERTEX_BUFFER, adaptation_error, bounds, extension,
-    invalid, object_extras, unit,
+    Builder, CHECK_ROWS, GltfExtensionTarget as Target, VERTEX_BUFFER, adaptation_error,
+    any_in_chunks, bounds, extension, invalid, map_in_chunks, object_extras, unit,
 };
-use crate::ExportError;
+use crate::{ExportContext, ExportError};
 
 const VARIANTS: &str = "KHR_materials_variants";
 
@@ -231,7 +231,7 @@ fn write_primitive(
     let mut attributes = Map::new();
     let positions = positions(builder, &primitive.positions)?;
     let mut accessor = builder.vector_rows(&positions, "VEC3", Some(VERTEX_BUFFER))?;
-    bounds(&mut accessor, &positions, false);
+    bounds(builder.ctx, &mut accessor, &positions, false)?;
     attributes.insert("POSITION".into(), json!(builder.accessor(accessor)));
 
     let mut normals = None;
@@ -352,7 +352,7 @@ fn write_primitive(
             // A glTF morph target object must specify at least one attribute.
             let mut zeros =
                 json!({"componentType": 5126, "count": positions.len(), "type": "VEC3"});
-            bounds::<3>(&mut zeros, &[], true);
+            bounds::<3>(builder.ctx, &mut zeros, &[], true)?;
             attributes.insert("POSITION".into(), json!(builder.accessor(zeros)));
         }
         targets.push(Value::Object(attributes));
@@ -472,15 +472,12 @@ fn positions<'a>(
         _ => "converted an unsupported position encoding to the glTF 32-bit float range",
     };
     builder.ctx.warn_loss("gltf.position_precision", message)?;
-    Ok(Cow::Owned(
-        (0..positions.len())
-            .map(|index| {
-                positions.get_f64(index).map(|component| {
-                    component.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32
-                })
-            })
-            .collect(),
-    ))
+    let converted = map_in_chunks(builder.ctx, 0..positions.len(), CHECK_ROWS, |index| {
+        positions
+            .get_f64(index)
+            .map(|component| component.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32)
+    })?;
+    Ok(Cow::Owned(converted))
 }
 
 fn directions<'a>(
@@ -489,19 +486,19 @@ fn directions<'a>(
     code: &'static str,
     fallback: [f32; 3],
 ) -> Result<Cow<'a, [[f32; 3]]>, ExportError> {
-    if values.iter().all(|&value| unit(value)) {
+    if !any_in_chunks(builder.ctx, values, CHECK_ROWS, |chunk| {
+        chunk.iter().any(|&value| !unit(value))
+    })? {
         return Ok(Cow::Borrowed(values));
     }
     builder.ctx.warn_loss(
         code,
         "glTF directions must have unit length; non-unit directions were normalized or replaced",
     )?;
-    Ok(Cow::Owned(
-        values
-            .iter()
-            .map(|&value| normalized(value, fallback))
-            .collect(),
-    ))
+    let converted = map_in_chunks(builder.ctx, values.iter(), CHECK_ROWS, |&value| {
+        normalized(value, fallback)
+    })?;
+    Ok(Cow::Owned(converted))
 }
 
 fn normalized(value: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
@@ -535,11 +532,11 @@ fn tangents_for(
     };
     let bitangents = primitive.bitangents.as_ref();
     let mut repaired = false;
-    let results = attribute
-        .values
-        .iter()
-        .enumerate()
-        .map(|(row, &[x, y, z, w])| {
+    let results = map_in_chunks(
+        builder.ctx,
+        attribute.values.iter().enumerate(),
+        CHECK_ROWS,
+        |(row, &[x, y, z, w])| {
             let vector = [x, y, z];
             let normal = baozi_core::Vec3::from(normals[row]);
             let axis = if normal.x.abs() < 0.9 {
@@ -568,8 +565,8 @@ fn tangents_for(
                 };
             }
             [xyz[0], xyz[1], xyz[2], sign]
-        })
-        .collect();
+        },
+    )?;
     if repaired {
         builder.ctx.warn_loss(
             "gltf.tangent_basis",
@@ -588,13 +585,20 @@ fn write_uvs(
         let values = match &channel.values {
             TexcoordValues::Vec2(values) => Cow::Borrowed(values.as_slice()),
             TexcoordValues::Vec3(values) => {
-                if values.iter().any(|value| value[2] != 0.0) {
+                if any_in_chunks(builder.ctx, values, CHECK_ROWS, |chunk| {
+                    chunk.iter().any(|value| value[2] != 0.0)
+                })? {
                     builder.ctx.warn_loss(
                         "gltf.texcoord_lanes",
                         "glTF texture coordinates omit the third component",
                     )?;
                 }
-                Cow::Owned(values.iter().map(|&[u, v, _]| [u, v]).collect())
+                Cow::Owned(map_in_chunks(
+                    builder.ctx,
+                    values.iter(),
+                    CHECK_ROWS,
+                    |&[u, v, _]| [u, v],
+                )?)
             }
             _ => {
                 builder.ctx.warn_loss(
@@ -619,20 +623,18 @@ fn write_colors(
         if !matches!(
             channel.color_space,
             ColorInterpretation::LinearColor | ColorInterpretation::SrgbColor
-        ) || channel
-            .values
-            .iter()
-            .flatten()
-            .any(|value| !(0.0..=1.0).contains(value))
-        {
+        ) || any_in_chunks(builder.ctx, &channel.values, CHECK_ROWS, |chunk| {
+            chunk
+                .iter()
+                .flatten()
+                .any(|value| !(0.0..=1.0).contains(value))
+        })? {
             builder
                 .ctx
                 .warn_loss("gltf.color", "glTF vertex colors are linear RGBA in [0, 1]")?;
         }
-        let values: Vec<_> = channel
-            .values
-            .iter()
-            .map(|sample| {
+        let values: Vec<[f32; 4]> =
+            map_in_chunks(builder.ctx, channel.values.iter(), CHECK_ROWS, |sample| {
                 std::array::from_fn(|lane| {
                     let value = sample[lane].clamp(0.0, 1.0);
                     if lane < 3 && channel.color_space == ColorInterpretation::SrgbColor {
@@ -641,8 +643,7 @@ fn write_colors(
                         value
                     }
                 })
-            })
-            .collect::<Vec<[f32; 4]>>();
+            })?;
         let accessor = builder.unorm_rows(&values, "VEC4", Some("vertex colors"))?;
         attributes.insert(format!("COLOR_{set}"), json!(builder.accessor(accessor)));
     }
@@ -682,44 +683,37 @@ fn custom(
         }
     };
     let lanes = attribute.lanes;
+    let chunk_size = lanes * CHECK_ROWS;
     let vertex = Some(VERTEX_BUFFER);
-    let mut rounded = false;
-    let mut floats = |values: &mut dyn Iterator<Item = f64>| {
-        values
-            .map(|source| {
-                let value = source.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
-                rounded |= f64::from(value) != source;
-                value
-            })
-            .collect::<Vec<_>>()
-    };
     let accessor = match &attribute.data {
         CustomAttributeData::F32(values) => {
             builder.rows(values, lanes, kind, 5126, vertex, f32::to_le_bytes)?
         }
         CustomAttributeData::I32(values)
-            if lanes <= 4 && values.iter().all(|&x| i16::try_from(x).is_ok()) =>
+            if lanes <= 4
+                && !any_in_chunks(builder.ctx, values, chunk_size, |chunk| {
+                    chunk.iter().any(|&value| i16::try_from(value).is_err())
+                })? =>
         {
             builder.rows(values, lanes, kind, 5122, vertex, |value| {
                 (value as i16).to_le_bytes()
             })?
         }
         CustomAttributeData::U32(values)
-            if lanes <= 4 && values.iter().all(|&x| u16::try_from(x).is_ok()) =>
+            if lanes <= 4
+                && !any_in_chunks(builder.ctx, values, chunk_size, |chunk| {
+                    chunk.iter().any(|&value| u16::try_from(value).is_err())
+                })? =>
         {
             builder.rows(values, lanes, kind, 5123, vertex, |value| {
                 (value as u16).to_le_bytes()
             })?
         }
         data => {
-            let values = match data {
-                CustomAttributeData::F64(values) => floats(&mut values.iter().copied()),
-                CustomAttributeData::I32(values) => {
-                    floats(&mut values.iter().copied().map(f64::from))
-                }
-                CustomAttributeData::U32(values) => {
-                    floats(&mut values.iter().copied().map(f64::from))
-                }
+            let (values, rounded) = match data {
+                CustomAttributeData::F64(values) => custom_floats(builder.ctx, values, chunk_size)?,
+                CustomAttributeData::I32(values) => custom_floats(builder.ctx, values, chunk_size)?,
+                CustomAttributeData::U32(values) => custom_floats(builder.ctx, values, chunk_size)?,
                 CustomAttributeData::F32(_) => unreachable!(),
                 _ => {
                     builder.ctx.warn_loss(
@@ -745,6 +739,21 @@ fn custom(
         }
     };
     Ok(Some(accessor))
+}
+
+fn custom_floats<T: Copy + Into<f64>>(
+    ctx: &ExportContext<'_>,
+    values: &[T],
+    chunk_size: usize,
+) -> Result<(Vec<f32>, bool), ExportError> {
+    let mut rounded = false;
+    let converted = map_in_chunks(ctx, values.iter(), chunk_size, |&source| {
+        let source = source.into();
+        let value = source.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
+        rounded |= f64::from(value) != source;
+        value
+    })?;
+    Ok((converted, rounded))
 }
 
 fn write_weights(
@@ -889,17 +898,16 @@ fn write_morph(
             let values = if !absolute {
                 Cow::Borrowed(values.as_slice())
             } else {
-                Cow::Owned(
-                    values
-                        .iter()
-                        .enumerate()
-                        .map(|(index, &value)| relative(index, value))
-                        .collect(),
-                )
+                Cow::Owned(map_in_chunks(
+                    builder.ctx,
+                    values.iter().enumerate(),
+                    CHECK_ROWS,
+                    |(index, &value)| relative(index, value),
+                )?)
             };
             let mut accessor = builder.f32_rows(&values, "VEC3", Some(VERTEX_BUFFER))?;
             if with_bounds {
-                bounds(&mut accessor, &values, false);
+                bounds(builder.ctx, &mut accessor, &values, false)?;
             }
             accessor
         }
@@ -908,13 +916,12 @@ fn write_morph(
             let values = if !absolute {
                 Cow::Borrowed(values.as_slice())
             } else {
-                Cow::Owned(
-                    indices
-                        .iter()
-                        .zip(values)
-                        .map(|(&index, &value)| relative(index as usize, value))
-                        .collect(),
-                )
+                Cow::Owned(map_in_chunks(
+                    builder.ctx,
+                    indices.iter().zip(values),
+                    CHECK_ROWS,
+                    |(&index, &value)| relative(index as usize, value),
+                )?)
             };
             if !indices.is_empty() {
                 let index_bytes = builder.write_view(
@@ -925,7 +932,7 @@ fn write_morph(
                     None,
                     None,
                     |output, ctx| {
-                        for chunk in indices.chunks(1024) {
+                        for chunk in indices.chunks(CHECK_ROWS) {
                             ctx.check_cancelled()?;
                             for index in chunk {
                                 output.extend_from_slice(&index.to_le_bytes());
@@ -938,7 +945,12 @@ fn write_morph(
                 accessor["sparse"] = json!({"count": indices.len(), "indices": {"bufferView": index_bytes, "componentType": 5125}, "values": {"bufferView": value_accessor["bufferView"]}});
             }
             if with_bounds {
-                bounds(&mut accessor, &values, indices.len() < vertices);
+                bounds(
+                    builder.ctx,
+                    &mut accessor,
+                    &values,
+                    indices.len() < vertices,
+                )?;
             }
             accessor
         }
@@ -958,7 +970,48 @@ fn write_morph(
     }
     // An all-zero target uses the implicit zero initialization of an accessor.
     if with_bounds && accessor.get("min").is_none() {
-        bounds::<3>(&mut accessor, &[], true);
+        bounds::<3>(builder.ctx, &mut accessor, &[], true)?;
     }
     Ok(Some(builder.accessor(accessor)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{GltfCompression, RegisteredExtensions};
+    use super::*;
+    use crate::{ExportErrorKind, ExportOptions};
+
+    #[test]
+    fn absolute_morph_preprocessing_stops_before_next_chunk() {
+        let options = ExportOptions::new();
+        let mut ctx = ExportContext::new("morph.glb", &options, false);
+        let mut builder = Builder::new(
+            &mut ctx,
+            GltfCompression::None,
+            RegisteredExtensions::default(),
+        );
+        let vertices = CHECK_ROWS + 1;
+        let delta = MorphDelta::Dense(vec![[1.0, 0.0, 0.0]; vertices]);
+
+        let error = write_morph(
+            &mut builder,
+            &delta,
+            vertices,
+            MorphMode::Absolute,
+            |index| {
+                assert!(
+                    index < CHECK_ROWS,
+                    "conversion continued past the cancelled chunk"
+                );
+                if index == 0 {
+                    options.cancellation().cancel();
+                }
+                [0.0; 3]
+            },
+            true,
+        )
+        .unwrap_err();
+        assert!(matches!(error.kind(), ExportErrorKind::Cancelled));
+        assert!(builder.bin.is_empty());
+    }
 }

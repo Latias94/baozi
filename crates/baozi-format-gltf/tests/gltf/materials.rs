@@ -1,12 +1,41 @@
 use baozi_core::{
-    AlphaMode, BlendMode, ColorInterpretation, ImageId, MetadataMap, MetadataValue, MipmapFilter,
-    PbrMetallicRoughness, SamplerId, ShadingModel, TexelFilter, TextureAddressMode, TextureChannel,
-    TextureChannelSwizzle as Swizzle, TextureId, TextureRole, Vec2,
+    AlphaMode, BlendMode, ColorInterpretation, ImageData, ImageId, MetadataMap, MetadataValue,
+    MipmapFilter, PbrMetallicRoughness, SamplerId, ShadingModel, TexelFilter, TextureAddressMode,
+    TextureChannel, TextureChannelSwizzle as Swizzle, TextureId, TextureRole, Vec2,
 };
 use baozi_import::ImportMode;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 use super::{importer, point_document, read};
+
+const BASISU: &str = "KHR_texture_basisu";
+const WEBP: &str = "EXT_texture_webp";
+const WEBP_IMAGE: &str = "UklGRh4AAABXRUJQVlA4TBEAAAAvA8AAAAfQsFaUtf+BiOh/AAA=";
+// A 4×4 texture encoded with toktx --encode uastc.
+const BASISU_IMAGE: &str = concat!(
+    "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAAAAAAAAAAAAQAAAAEAAAAAAAAAaAAAACwAAACUAAAAfAAA",
+    "AAAAAAAAAAAAAAAAAAAAAAAQAQAAAAAAABAAAAAAAAAAEAAAAAAAAAAsAAAAAAAAAAIAKACmAQIAAwMAABAA",
+    "AAAAAAAAAAB/AAAAAAAAAAAA/////xIAAABLVFhvcmllbnRhdGlvbgByZAAAACcAAABLVFh3cml0ZXIAdG9r",
+    "dHggdjQuNC4yIC8gbGlia3R4IHY0LjQuMgAAMwAAAEtUWHdyaXRlclNjUGFyYW1zAC0tZW5jb2RlIHVhc3Rj",
+    "IC0tdWFzdGNfcXVhbGl0eSAwAAC3Ioz1PxqsAgAAAAAAAAAA",
+);
+// Two 4×4 RGB textures encoded by toktx 4.4.2 with ETC1S and with UASTC + Zstandard.
+const ETC1S_IMAGE: &str = concat!(
+    "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAAAAAAAAAAAAQAAAAEAAAABAAAAaAAAACwAAACUAAAAbAAAAAAB",
+    "AAAAAAAAgwAAAAAAAACDAQAAAAAAAAEAAAAAAAAAAAAAAAAAAAAsAAAAAAAAAAIAKACjAQIAAwMAAAgAAAAAAAAA",
+    "AAA/AAAAAAAAAAAA/////xIAAABLVFhvcmllbnRhdGlvbgByZAAAACcAAABLVFh3cml0ZXIAdG9rdHggdjQuNC4y",
+    "IC8gbGlia3R4IHY0LjQuMgAAIQAAAEtUWHdyaXRlclNjUGFyYW1zAC0tZW5jb2RlIGV0YzFzAAAAAAEAAQArAAAA",
+    "BQAAACsAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAABwAQAAAAAAADCA5gSAAAAAACCDphtBAATAAAAAAAAiABg",
+    "AgAAAAAAAEEG/P///wcAwUQAAAAAAADyXy0AmAAAAAAAAEAIABMAAgAAAACIAcAEAAAAAAAAAggAAA==",
+);
+const UASTC_ZSTD_IMAGE: &str = concat!(
+    "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAAAAAAAAAAAAQAAAAEAAAACAAAAaAAAACwAAACUAAAAhAAAAAAAA",
+    "AAAAAAAAAAAAAAAAAAYAQAAAAAAABkAAAAAAAAAEAAAAAAAAAAsAAAAAAAAAAIAKACmAQIAAwMAABAAAAAAAAAA",
+    "AAB/AAAAAAAAAAAA/////xIAAABLVFhvcmllbnRhdGlvbgByZAAAACcAAABLVFh3cml0ZXIAdG9rdHggdjQuNC4y",
+    "IC8gbGlia3R4IHY0LjQuMgAAPAAAAEtUWHdyaXRlclNjUGFyYW1zAC0tZW5jb2RlIHVhc3RjIC0tdWFzdGNfcXVh",
+    "bGl0eSAwIC0temNtcCAzACi1L/0gEIEAAHd9buc/5O4AAAAAAAAAAAA=",
+);
 
 #[test]
 fn alpha_cutoff_must_be_nonnegative_even_when_unused() {
@@ -314,6 +343,323 @@ fn optional_texture_extension_uses_fallback_and_retains_raw_metadata() {
     doc["textures"][0]["source"] = json!(2);
     let error = read(&importer(), &doc).unwrap_err();
     assert!(error.to_string().contains("image index 2 is out of range"));
+}
+
+#[test]
+fn core_texture_rejects_modern_image_magic_independently_of_mime() {
+    let strict = importer().with_mode(ImportMode::Strict);
+    for image in [BASISU_IMAGE, WEBP_IMAGE] {
+        for mime in ["", "application/octet-stream", "image/png"] {
+            let doc = texture_document(json!([{"source": 0}]), json!([data_image(mime, image)]));
+            let error = read(&strict, &doc).expect_err("accepted modern image as core");
+            assert!(
+                error
+                    .to_string()
+                    .contains("requires its glTF texture extension")
+            );
+            let report = read(&importer(), &doc).unwrap();
+            assert!(
+                report
+                    .diagnostics
+                    .iter()
+                    .any(|diag| diag.code == "gltf-image-mime")
+            );
+        }
+    }
+}
+
+#[test]
+fn shared_image_validation_is_independent_of_texture_order() {
+    let strict = importer().with_mode(ImportMode::Strict);
+    let core = json!({"source": 0});
+    let modern = json!({"extensions": {(WEBP): {"source": 0}}});
+    for textures in [json!([core, modern]), json!([modern, core])] {
+        let mut doc = texture_document(textures, json!([data_image("", WEBP_IMAGE)]));
+        doc["extensionsUsed"] = json!([WEBP]);
+        doc["extensionsRequired"] = json!([WEBP]);
+        let error = read(&strict, &doc).expect_err("accepted a core reference to shared WebP");
+        assert!(
+            error
+                .to_string()
+                .contains("requires its glTF texture extension")
+        );
+
+        let report = read(&importer(), &doc).unwrap();
+        assert_eq!(report.scene.images.len(), 1);
+        assert!(
+            report
+                .scene
+                .textures
+                .iter()
+                .all(|texture| texture.image == ImageId(0))
+        );
+        let ImageData::Encoded { media_type, .. } = &report.scene.images[0].data else {
+            panic!("expected an encoded image");
+        };
+        assert_eq!(media_type.as_deref(), Some("image/webp"));
+        assert_eq!(
+            report
+                .diagnostics
+                .iter()
+                .filter(|diag| diag.code == "gltf-image-mime")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn core_fallback_repairs_a_mismatched_mime_in_lenient_mode() {
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=";
+    let mut doc = texture_document(
+        json!([{"source": 0, "extensions": {(WEBP): {"source": 1}}}]),
+        json!([data_image("image/webp", png), {"uri": "unused.webp"}]),
+    );
+    doc["extensionsUsed"] = json!([WEBP]);
+    let error = read(&importer().with_mode(ImportMode::Strict), &doc).unwrap_err();
+    assert!(
+        error.to_string().contains("its header is image/png"),
+        "{error}"
+    );
+
+    let report = read(&importer(), &doc).unwrap();
+    assert_eq!(report.scene.images.len(), 1);
+    let ImageData::Encoded {
+        bytes, media_type, ..
+    } = &report.scene.images[0].data
+    else {
+        panic!("expected an encoded image");
+    };
+    assert_eq!(bytes.as_ref(), STANDARD.decode(png).unwrap());
+    assert_eq!(media_type.as_deref(), Some("image/png"));
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == "gltf-image-mime")
+    );
+
+    let fallback = doc["textures"][0].clone();
+    let core = json!({"source": 0});
+    for textures in [json!([core, fallback]), json!([fallback, core])] {
+        let mut shared = texture_document(textures, doc["images"].clone());
+        shared["extensionsUsed"] = json!([WEBP]);
+        let report = read(&importer(), &shared).unwrap();
+        let diagnostics: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|diag| diag.code == "gltf-image-mime")
+            .collect();
+        assert_eq!(diagnostics.len(), 2);
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diag| diag.message.contains("requires its glTF texture extension"))
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diag| diag.message.contains("its header is image/png"))
+        );
+        assert_eq!(
+            report.scene.images[0].data,
+            ImageData::Encoded {
+                bytes: STANDARD.decode(png).unwrap().into(),
+                media_type: Some("image/png".into()),
+                uri: None,
+            }
+        );
+    }
+}
+
+#[test]
+fn invalid_optional_source_recovers_when_the_other_extension_is_required() {
+    let strict = importer().with_mode(ImportMode::Strict);
+    for (required, optional, mime, image) in [
+        (BASISU, WEBP, "image/ktx2", BASISU_IMAGE),
+        (WEBP, BASISU, "image/webp", WEBP_IMAGE),
+    ] {
+        let mut doc = texture_document(
+            json!([{"extensions": {(required): {"source": 0}, (optional): {"source": 1}}}]),
+            json!([data_image(mime, image)]),
+        );
+        doc["extensionsUsed"] = json!([BASISU, WEBP]);
+        doc["extensionsRequired"] = json!([required]);
+
+        let error = read(&strict, &doc).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("optional {optional} source")),
+            "{error}"
+        );
+        let report = read(&importer(), &doc).unwrap();
+        assert_eq!(report.scene.images.len(), 1);
+        assert_eq!(report.scene.textures[0].image, ImageId(0));
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|diag| diag.code == "gltf-texture-source")
+        );
+        assert!(!report.scene.textures[0].metadata.contains_key(required));
+        assert!(report.scene.textures[0].metadata.contains_key(optional));
+
+        doc["textures"][0]["extensions"][required]["source"] = json!(1);
+        doc["textures"][0]["extensions"][optional]["source"] = json!(0);
+        let error = read(&importer(), &doc).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("{required}: image index 1")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn required_basisu_enforces_ktx2_descriptor_and_level_bounds() {
+    check_basisu_header(
+        BASISU_IMAGE,
+        [
+            ("short DFD", 52, 16u32.to_le_bytes().to_vec()),
+            (
+                "inconsistent DFD total size",
+                104,
+                40u32.to_le_bytes().to_vec(),
+            ),
+            ("overlapping KVD", 56, 144u32.to_le_bytes().to_vec()),
+            (
+                "KVD outside the container",
+                60,
+                256u32.to_le_bytes().to_vec(),
+            ),
+            (
+                "KVD overlapping mip data",
+                60,
+                136u32.to_le_bytes().to_vec(),
+            ),
+            ("KVD offset without length", 60, 0u32.to_le_bytes().to_vec()),
+            (
+                "SGD without BasisLZ",
+                64,
+                [272u64.to_le_bytes(), 8u64.to_le_bytes()].concat(),
+            ),
+            (
+                "SGD offset without length",
+                64,
+                272u64.to_le_bytes().to_vec(),
+            ),
+            (
+                "uncompressed UASTC length",
+                96,
+                32u64.to_le_bytes().to_vec(),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn required_basisu_distinguishes_etc1s_and_zstd_level_lengths() {
+    check_basisu_header(
+        ETC1S_IMAGE,
+        [
+            ("missing BasisLZ global data", 64, vec![0; 16]),
+            (
+                "SGD outside the container",
+                72,
+                200u64.to_le_bytes().to_vec(),
+            ),
+            ("overlapping SGD", 64, 248u64.to_le_bytes().to_vec()),
+            ("short BasisLZ codebook", 72, 130u64.to_le_bytes().to_vec()),
+            (
+                "RGB slice outside the level",
+                284,
+                2u32.to_le_bytes().to_vec(),
+            ),
+            (
+                "nonzero BasisLZ uncompressed length",
+                96,
+                1u64.to_le_bytes().to_vec(),
+            ),
+        ],
+    );
+    check_basisu_header(
+        UASTC_ZSTD_IMAGE,
+        [
+            ("missing inflated length", 96, 0u64.to_le_bytes().to_vec()),
+            (
+                "invalid inflated UASTC block size",
+                96,
+                32u64.to_le_bytes().to_vec(),
+            ),
+            (
+                "unexpected Zstandard global data",
+                64,
+                [280u64.to_le_bytes(), 8u64.to_le_bytes()].concat(),
+            ),
+        ],
+    );
+}
+
+fn check_basisu_header(
+    image: &str,
+    edits: impl IntoIterator<Item = (&'static str, usize, Vec<u8>)>,
+) {
+    let strict = importer().with_mode(ImportMode::Strict);
+    let mut doc = texture_document(
+        json!([{"extensions": {(BASISU): {"source": 0}}}]),
+        json!([data_image("image/ktx2", image)]),
+    );
+    doc["extensionsUsed"] = json!([BASISU]);
+    doc["extensionsRequired"] = json!([BASISU]);
+    let report = read(&strict, &doc).expect("accepted Khronos toktx fixture");
+    assert!(report.diagnostics.is_empty());
+
+    let original = STANDARD.decode(image).unwrap();
+    for (label, offset, replacement) in edits {
+        let mut bytes = original.clone();
+        bytes[offset..offset + replacement.len()].copy_from_slice(&replacement);
+        doc["images"][0] = data_image("image/ktx2", &STANDARD.encode(&bytes));
+        let error = read(&strict, &doc)
+            .err()
+            .unwrap_or_else(|| panic!("accepted {label}"));
+        assert!(
+            error.to_string().contains("invalid Basis KTX2 header"),
+            "{label}: {error}"
+        );
+        let report = read(&importer(), &doc).unwrap();
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|diag| diag.code == "gltf-image-header"),
+            "{label}"
+        );
+    }
+}
+
+fn texture_document(textures: Value, images: Value) -> Value {
+    let mut doc = point_document();
+    doc["scene"] = json!(0);
+    let primitive = &mut doc["meshes"][0]["primitives"][0];
+    primitive["material"] = json!(0);
+    primitive["attributes"]["TEXCOORD_0"] = json!(1);
+    doc["accessors"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type": "VEC2", "componentType": 5126, "count": 1}));
+    doc["materials"] = json!([{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]);
+    if textures.as_array().unwrap().len() == 2 {
+        doc["materials"][0]["emissiveTexture"] = json!({"index": 1});
+    }
+    doc["textures"] = textures;
+    doc["images"] = images;
+    doc
+}
+
+fn data_image(mime: &str, encoded: &str) -> Value {
+    json!({"uri": format!("data:{mime};base64,{encoded}")})
 }
 
 fn nested_metadata<'a>(map: &'a MetadataMap, key: &str) -> &'a MetadataMap {
