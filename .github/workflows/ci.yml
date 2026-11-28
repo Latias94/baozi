@@ -13,6 +13,31 @@ permissions:
   contents: read
 
 jobs:
+  semver:
+    name: Canonical patch compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: baseline
+        run: python3 scripts/check_semver.py --baseline >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.baseline.outputs.version != ''
+      - uses: taiki-e/install-action@v2
+        if: steps.baseline.outputs.version != ''
+        with:
+          tool: cargo-semver-checks@0.51.0
+      - name: Check the published library baseline
+        if: steps.baseline.outputs.version != ''
+        env:
+          BASELINE: ${{ steps.baseline.outputs.version }}
+        run: python3 scripts/check_semver.py --check "$BASELINE"
+      - name: Run the downstream vertex layout example
+        if: steps.baseline.outputs.version != ''
+        run: cargo run --locked -p baozi --example engine_vertex_layout --no-default-features --features eval-derive,format-obj,postprocess
+
   rust:
     name: Rust checks
     runs-on: ubuntu-latest
@@ -56,6 +81,7 @@ jobs:
         with:
           toolchain: 1.88.0
           targets: wasm32-unknown-unknown
+      - run: python3 scripts/check_packaged_consumer.py target/package
       - run: cargo +1.88.0 check --locked --workspace --all-targets --all-features
       - run: cargo +1.88.0 check --locked -p baozi-eval --no-default-features --target wasm32-unknown-unknown
       - run: cargo +1.88.0 check --locked -p baozi-import --no-default-features --features xml --target wasm32-unknown-unknown

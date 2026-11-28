@@ -1,10 +1,9 @@
 # Baozi Roadmap
 
-> **Active Architecture Charter (2026-11-26 Reset)**: Baozi is undergoing a pre-release v2
-> architecture reset governed by [ADR 0049](adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md)
-> and executed through the [Fearless Architecture Reset Plan](plans/2026-11-26-fearless-architecture-reset-plan.md).
-> Because the workspace is unreleased (`0.1.0`), breaking changes and removal of superseded crates,
-> modules, and compatibility shims are explicitly authorized.
+Baozi's architecture reset defines the first canonical `0.1.0` release. The next delivery
+gate is qualification of the release archives and the native CLI. Once a canonical `0.x`
+version is published, patches on its minor line preserve compatibility.
+[Architecture charter](adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md) · [Release policy](contributing/release-policy.md)
 
 ## Product Direction
 
@@ -24,12 +23,11 @@ foundations:
   `UnifyAndJoinVertices`, MikkTSpace tangents, `earcut` triangulation, crease-angle smooth normals,
   `ConvertSpace` + `FlipUVs`, `LimitBoneWeights`, `PreTransformVertices`, `SplitLargeMeshes`,
   `OptimizeVertexCache`, `GenerateBounds`).
-- **Security strictness separated from format tolerance**: bounds, checked arithmetic, cycle/depth
-  limits, and zero-panic/zero-UB invariants are always enforced; real-world exporter quirks are
-  degraded gracefully with structured `Diagnostic` warnings in default `Lenient` mode, with an
-  opt-in `Strict` validation mode.
+- **Security boundaries independent of format tolerance**. Both modes apply resource and
+  scene checks. The default `Lenient` mode can recover from selected format deviations and
+  report diagnostics. `Strict` rejects those recoveries.
 
-## v2 Foundation
+## `0.1.0` Foundation
 
 The default importer covers glTF/GLB, VRM 1.0, FBX, COLLADA, OpenUSD runtime assets, 3MF,
 OBJ/MTL, PLY, and STL.
@@ -37,22 +35,16 @@ The optional `export` feature writes GLB/glTF, STL, OBJ/MTL, PLY, and 3MF. The i
 lists scenes and external dependencies before decoding geometry. The `archive` feature exposes
 the bounded ZIP namespace used by the 3MF importer.
 
-The consumer tests check pinned Khronos and Assimp assets, Strict GLB round trips, and indexed
-GPU readback of the original and exported scenes. Optional reference roots extend the corpus to
-official VRM samples and larger glTF extension assets.
-[Architecture plan](plans/2026-11-26-fearless-architecture-reset-plan.md) · [Ecosystem plan](plans/2026-11-27-wave1-wave2-hardening-and-ecosystem-plan.md) · [Verification](testing/behavior-gates.md)
+The consumer tests check Khronos and Assimp assets, pinned ufbx and Pixar reference results,
+Strict GLB round trips, and indexed GPU readback. Optional reference roots extend the corpus.
+The scale harness measures time and peak resident memory at up to one million triangles and
+checks that serial and parallel exports are byte-identical.
+[Verification](testing/behavior-gates.md) · [Scale benchmarks](testing/benchmarks.md) · [Release rehearsal](release/registry-rehearsal.md)
 
-## Post-Reset Format & Ecosystem Priorities
+## After `0.1.0`
 
-| Priority | Deliverable | Role |
-| --- | --- | --- |
-| **P0** | glTF 2.0 / GLB, OBJ/MTL, PLY, STL | Core verified built-in baseline delivered through M0–M7 |
-| **P1** | VRM 1.0 and 3MF | Avatar metadata, MToon, and 3MF package and production assemblies are implemented |
-| **P1** | COLLADA | Bounded XML import with instancing, skinning, morphs, and animation |
-| **P1** | FBX 7.x | Binary and ASCII asset import with geometry, transforms, and animation |
-| **P1** | glTF compression | Pure Rust meshopt encoding and decoding, attribute quantization, and a configurable Draco decoder |
-| **P2** | `baozi-eval` | Samples animation, skinning, morphs, and VRM node constraints and packs vertex and index streams for GPU use |
-| **P2** | Asset conditioning | QEM simplification, opaque overdraw optimization, and first-use vertex layout |
-| **P2** | Exporter and CLI | Native mesh writers, scene and dependency listings, semantic `diff`, and static pose baking |
-| **P1** | OpenUSD | Bounded USDA, USDC, and USDZ with preview materials and sampled linear skinning |
-| **P2** | BVH / PMX | Demand-driven motion-capture and avatar profiles |
+- Extend existing profiles using real assets and recorded parity checks before advertising new
+  capabilities. Start with cases that have a clear runtime consumer and a reference implementation.
+- Profile importer and conditioning working sets separately. The measured USDA import and PLY
+  conditioning peaks identify useful targets without assuming their bottlenecks are the same.
+- Consider BVH and PMX when a concrete motion-capture or avatar use case justifies each profile.

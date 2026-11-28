@@ -1,0 +1,117 @@
+name: Native CLI release artifacts
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-cli-${{ github.event.release.tag_name || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            binary: baozi
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            binary: baozi
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            binary: baozi.exe
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --locked --release -p baozi-cli --target "${{ matrix.target }}"
+      - name: Package and checksum the native CLI
+        shell: bash
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+        run: python3 scripts/package_cli.py --tag "$TAG" archive dist "$TARGET" "target/$TARGET/release/$BINARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  bundle:
+    name: Verify all archive checksums
+    runs-on: ubuntu-24.04
+    needs: build
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: cli-*
+          merge-multiple: true
+          path: dist
+      - name: Verify the three archives
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: python3 scripts/package_cli.py --tag "$TAG" verify dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: checksummed-native-cli
+          path: dist/*
+          if-no-files-found: error
+
+  attach:
+    name: Attach archives to the published release
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    needs: bundle
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: checksummed-native-cli
+          path: dist
+      - name: Attach the checksummed assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        shell: bash
+        run: |
+          assets=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets")
+          missing=()
+          for file in dist/*.tar.gz dist/*.zip dist/SHA256SUMS; do
+            name=${file##*/}
+            digest="sha256:$(sha256sum "$file" | cut -d ' ' -f 1)"
+            remote=$(jq -r --arg name "$name" \
+              '.[][] | select(.name == $name) | "\(.state) \(.digest // "")"' <<< "$assets")
+            if [[ -z "$remote" ]]; then
+              missing+=("$file")
+            elif [[ "$remote" != "uploaded $digest" ]]; then
+              echo "Release asset differs or is incomplete: $name" >&2
+              exit 1
+            fi
+          done
+          for file in "${missing[@]}"; do
+            gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY"
+          done

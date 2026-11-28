@@ -33,3 +33,8 @@ The hygiene check uses Python 3.11 or newer. It checks Cargo version declaration
 files, source-level lint roots, the module size ceiling with explicit exceptions, and both
 coverage and SHA-256 hashes of tracked fixture manifests. Stage new fixtures and their manifest
 entries before running the parity check locally.
+
+The Rust job packages the release unit with Cargo, then runs a separate Rust 1.88 consumer
+against the extracted archives. The patch compatibility job checks the latest eligible
+registry baseline and uses the vertex layout consumer to cover the derive crate.
+[Release policy](release-policy.md)

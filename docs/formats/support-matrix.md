@@ -1,8 +1,10 @@
 # Format Support
 
-All formats and profiles below are enabled by `all-formats`, included by default in `baozi`.
-`ImportMode::Lenient` is the default. Set `ImportMode::Strict` for formats and pipelines that
-require specification-conforming input and complete resources.
+All import profiles in the `0.1.0` candidate are enabled by `all-formats`, included by default
+in `baozi`. These are bounded runtime profiles, not complete implementations of every source
+format. `ImportMode::Lenient` is the default. `ImportMode::Strict` rejects recoverable deviations
+within a supported profile. Neither mode bypasses resource limits or backend authorization.
+[Parser boundaries](../security/parser-threat-model.md)
 
 | Format | Feature | Profile | Details |
 | --- | --- | --- | --- |
@@ -32,9 +34,11 @@ requires both `export` and `format-3mf`. [Standalone exporter features](../../cr
 | 3MF | Self-contained 3MF package with shared triangles, component and build transforms, base materials, corner colors, and PNG/JPEG textures. |
 
 3MF and VRM 1.0 scenes can be converted to GLB. GLB retains supported VRM payloads and MToon
-extensions.
+extensions. Importing a feature does not imply that every writer can preserve it. The output
+mode controls how each writer handles its representation losses.
 [Exporter options](../../crates/baozi-export/README.md)
 
 The `baozi` CLI exposes compression, glTF scene selection, resource placement, and import limits
 alongside its geometry processing presets. `list-scenes` and `list-deps` report the source
-structure without decoding geometry. [CLI usage](../../crates/baozi-cli/README.md)
+structure before a full geometry import. `diff --pose-at` compares sampled poses, and
+`convert --bake-frame` writes a sampled static pose. [CLI usage](../../crates/baozi-cli/README.md)

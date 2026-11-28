@@ -26,6 +26,13 @@ The Crate decoder tests include `pixar-lbs-0.8.usdc`, a binary encoding of Pixar
 It retains its upstream Tomorrow Open Source Technology License 1.0 and notice.
 [License](crates/baozi-format-usd/src/usdc/fixtures/OpenUSD-LICENSE.txt) · [Notice](crates/baozi-format-usd/src/usdc/fixtures/OpenUSD-NOTICE.txt)
 
+## ufbx
+
+The development-only FBX consumer compares against checked-in numerical results generated with
+ufbx at commit `5955c5c0b042ac2dc6f32955ab206aaec0620cfc`. Neither ufbx source nor its upstream Maya
+sample files are distributed by Baozi.
+[Reference provenance and regeneration](tools/consumers/fbx-conformance/README.md)
+
 ## gltf-rs
 
 The former gltf-rs `gltf` and `gltf-json` 1.4.1 decoder used release revision
@@ -62,6 +69,14 @@ original MikkTSpace implementation by Morten S. Mikkelsen.
 The optional `parallel` feature uses Rayon for post-processing work on a host-supplied pool.
 Rayon and rayon-core ship under `MIT OR Apache-2.0` and include both license texts.
 [Rayon](https://github.com/rayon-rs/rayon)
+
+## Optional image codecs
+
+`baozi-image-codec` uses the Rust `image` and `image-webp` crates for selected image formats,
+`png` for PNG decoding and encoding, and `rusty_dds` for DDS decoding. `image`, `image-webp`
+and `png` are licensed `MIT OR Apache-2.0`. `rusty_dds` is licensed `MIT`. Their published source
+packages carry the applicable notices. The default facade does not enable `image-codec`.
+[Supported image profiles](crates/baozi-image-codec/README.md)
 
 ## Khronos glTF Sample Assets
 

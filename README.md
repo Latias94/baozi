@@ -3,7 +3,9 @@
 Baozi loads 3D models into an owned Rust `Scene`. Load files or bytes with the built-in formats,
 compose geometry passes, and export the scene to a file or an application-provided sink.
 
-To try the development version, clone this repository and add the facade as a path dependency.
+Baozi is preparing its first canonical release, `0.1.0`. To try the current API, clone this
+repository and add the facade as a path dependency. The registry placeholder `0.0.1` does not
+expose this API.
 
 ```toml
 [dependencies]
@@ -43,15 +45,17 @@ loads self-contained assets. Implement `baozi::import::AssetIo` for application 
 
 Default features enable `fs`, `all-formats`, and `postprocess`. With `default-features = false`,
 choose only the formats and operations you use. On WebAssembly, use bytes or application IO.
-The optional `archive` feature adds `baozi::import::ZipAssetIo` for assets stored inside a ZIP.
-`format-3mf` uses the same ZIP layer with no native filesystem or compression dependency.
+The optional `archive` feature exposes `baozi::ZipAssetIo` for assets stored inside a ZIP.
+`format-3mf` uses the same ZIP reader with Rust DEFLATE support and needs neither a native
+filesystem nor a native compression library.
 The optional `mint`, `glam`, `bytemuck`, and `serde` features connect the scene model to common Rust libraries.
 [Format details](docs/formats/support-matrix.md) · [CI and portability](docs/contributing/ci.md)
 
 Lenient mode is the default for real-world exporter quirks and returns structured diagnostics.
-Use `Importer::default().with_mode(baozi::ImportMode::Strict)` to reject format deviations. Both modes
-apply import limits and validate the assembled scene. `FsAssetIo` resolves sidecars under the model's
-directory by default. Its root checks assume a stable directory tree.
+Use `Importer::default().with_mode(baozi::ImportMode::Strict)` to reject recoverable deviations
+within the supported format profiles. Both modes apply import limits and validate the assembled
+scene. `FsAssetIo` resolves sidecars under the model's directory by default. Its root checks
+assume a stable directory tree.
 [Asset IO and parser boundaries](docs/security/parser-threat-model.md)
 
 Enable `parallel` and pass a host-owned Rayon pool through `PassContext::with_thread_pool` to
@@ -78,6 +82,9 @@ cargo run --locked -p baozi-cli -- validate model.gltf --strict
 cargo run --locked -p baozi-cli -- convert model.obj model.glb --preset quality
 ```
 
+`convert --strict` controls import validation. Set `--loss-policy strict` separately when the
+output must represent the input scene without a reported loss.
+
 [CLI usage](crates/baozi-cli/README.md)
 
 ## Scene data and extensions
@@ -92,13 +99,13 @@ Optional `eval-derive` and `image-codec` features add derived GPU vertex layouts
 transcoding for in-memory textures. [Engine integration](docs/guides/engine-integration.md) ·
 [Browser viewer](docs/guides/wasm-browser-viewer.md) · [Game archive plugin](docs/guides/proprietary-game-format.md)
 
-Add an importer with the three-method `FormatImporter` trait. Build custom geometry operations with
+Add an importer with the `FormatImporter` trait. Build custom geometry operations with
 `PostProcessPass`. Both are available through the facade and as standalone library interfaces.
 Use `GltfOptions` and `GltfExportExtensions` to register custom extensions on the built-in glTF codec.
 [Format onboarding](docs/contributing/format-onboarding.md) · [Custom plugin example](crates/baozi/examples/custom_format.rs)
 
-The workspace targets Rust 1.88 and the 2024 edition. Baozi is in pre-release development under
-[ADR 0049](docs/adr/0049-fearless-architecture-reset-and-ecosystem-foundation.md).
+The workspace targets Rust 1.88 and the 2024 edition. The libraries and CLI share one version.
+Once `0.1.0` ships, patches preserve compatibility within a `0.x` minor line.
 [Roadmap](docs/roadmap.md) · [Release policy](docs/contributing/release-policy.md)
 
 Licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).
