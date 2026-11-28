@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-28
 authors:
   - Codex
@@ -11,10 +11,20 @@ depends_on:
 
 # ADR 0050: Ecosystem Extensibility and API Stability Contract
 
-ADR 0049 establishes an owned, editable scene and a plugin architecture. The public API needs
-stable construction and extension points before Baozi can commit to 1.0 compatibility. The
-public API is exercised by an integration test implementing all three plugin traits outside their
-defining crates.
+ADR 0049 establishes an owned, editable scene and a plugin architecture. This decision defines
+how consumers construct and extend the scene and implement operation plugins in Rust.
+
+## Release Baseline
+
+The first canonical release establishes `0.1.0` as the baseline for these contracts. Before
+publication, evolve draft contracts in place and update their callers, documentation, and tests
+together. The release-unit crates share one workspace version and advance in lockstep through
+`0.x`.
+
+For published `0.x` versions, preserve source compatibility in patch releases. Ship intentional
+user-visible breaks in a lockstep minor release and document them in the changelog. Plugin APIs
+follow their assigned stability tiers. Stronger compatibility promises require explicit
+promotion under the release policy. [ADR 0006](0006-public-api-versioning-and-crate-stability-policy.md)
 
 ## Core Types
 
@@ -30,11 +40,10 @@ boundary. Exporters apply their loss policies where the target cannot represent 
 Callers construct them through `new` or `Default` and edit their public fields as needed.
 
 `Scene` and `Material` intentionally support literals with `..Default::default()`. They are the
-main assembly records for importers and consumers. Their field sets become part of the source
-compatibility contract at 1.0. Additional semantics can extend a nested extensible entity or
-use metadata where a format owns the interpretation. Adding a field to either record after 1.0
-requires a compatible representation or a major version. The public field sets of fixed scalar
-and vertex storage records carry the same source compatibility cost.
+main assembly records for importers and consumers. Their public fields and those of fixed scalar
+and vertex storage records form part of the `0.1.0` source API. Adding a field can break downstream
+literals and patterns that enumerate every field. Extend a nested extensible entity or use metadata
+for semantics owned by a format when either preserves the existing contract.
 
 `Vec2`, `Vec3`, `Vec4`, `Quat`, `Mat4`, and `Aabb` retain their C layouts. `LocalAxes` and
 `SceneSpace` are exhaustive Rust value types. `Mat4` stores columns and the normal cofactor
@@ -68,6 +77,7 @@ Each operation context owns its diagnostics and lifecycle.
 
 ## Integration Evidence
 
-The public workflow is exercised by [`ecosystem_dx.rs`](../../crates/baozi/tests/ecosystem_dx.rs).
-The [onboarding guide](../contributing/format-onboarding.md) describes how a format plugin shares
-budgets, discovers dependencies, and participates in the host lifecycle.
+The facade integration test implements a custom importer, postprocess pass, and exporter outside
+their defining crates and exercises the shared workflow. The onboarding guide describes how a
+format plugin shares budgets, discovers dependencies, and participates in the host lifecycle.
+[Ecosystem integration test](../../crates/baozi/tests/ecosystem_dx.rs) · [Format onboarding](../contributing/format-onboarding.md)

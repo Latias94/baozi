@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-28
 authors:
   - Codex
@@ -10,42 +10,43 @@ related:
   - docs/adr/0031-animation-skin-morph-and-deformer-contract.md
   - docs/adr/0037-archive-and-container-security.md
   - docs/adr/0050-ecosystem-extensibility-and-api-stability-contract.md
+evidence:
+  - docs/testing/usd-oracle.md
 ---
 
 # ADR 0051: OpenUSD Runtime Profile Boundary
 
-Wave 4 targets one Baozi runtime import profile for USDA, USDC, and USDZ. A library that opens
-all three may still allocate independently of `ImportLimits` or discard data before Baozi can map
-it to a `Scene`.
+Baozi defines one bounded runtime import profile for USDA 1.0, USDC Crate 0.8.0, and USDZ. A
+library that opens all three may still allocate independently of `ImportLimits` or discard data
+before Baozi can map it to a `Scene`.
 
-## Proposed Decision
+## Decision
 
-Own the import path in `baozi-format-usd` under `format-usd`. Use `baozi-import` for IO,
-resource admission, and cancellation. Decode USDA 1.0 and Crate 0.8.0 into the same private layer
-model. That model needs prim paths, typed authored values, relationship targets, metadata, sample
-times, and the declaring layer of asset references. Discovery and import read this same model.
-Apply the bounded composition rules below before projecting to `baozi_core::Scene`. Keep parser
-and archive implementation types private.
+The `baozi/format-usd` feature registers `UsdImporter` from `baozi-format-usd`. The reader uses
+`baozi-import` for IO, resource admission, and cancellation. Discovery and import share a private
+layer model for prim paths, typed authored values, relationship targets, metadata, and sample times.
+Asset references resolve against their declaring layers. Import applies bounded composition before
+projecting to `baozi_core::Scene`. The plugin keeps its parser and package implementation private.
 
-Reuse `ZipAssetIo` for the USDZ namespace, entry reads, integrity checks, caching, and shared byte
-accounting. Own the Crate compression path, including Pixar's block framing, LZ4 block decoding,
-and integer coding. Compile the reader with `#![forbid(unsafe_code)]` and poll cancellation inside
-each block. Use Pixar OpenUSD as an offline oracle and use existing
-Rust readers as comparison implementations. The screened releases provide no drop-in parser with
-both Baozi's memory accounting and cooperative cancellation.
+The reader reuses `ZipAssetIo` for the USDZ namespace, entry reads, integrity checks, caching, and
+shared byte accounting. It owns the Crate compression path, including Pixar's block framing, LZ4
+block decoding, and integer coding. It compiles with `#![forbid(unsafe_code)]` and polls
+cancellation inside each block. Pixar OpenUSD serves as an offline oracle. The screened Rust
+readers serve as comparison implementations and lack the required resource or cancellation hooks.
 
 ## Input and Resource Boundaries
 
-| Input | Proposed contract |
+| Input | Contract |
 | --- | --- |
 | `.usda` | USDA 1.0 from bounded UTF-8 bytes. A borrowing tokenizer and typed parser check input work, allocation, and nesting while reading prims, properties, arrays, dictionaries, and samples. Skip valid unsupported constructs only at known grammar boundaries. |
 | `.usdc` | Crate 0.8.0 (`PXR-USDC` and version bytes). Validate the bootstrap and TOC, then decode `TOKENS`, `STRINGS`, `FIELDS`, `FIELDSETS`, `PATHS`, and `SPECS`. Validate table links, counts, ranges, and typed value representations before use. Keep authored child order and emit parents before descendants. Reject other versions explicitly. |
-| `.usdz` | Stored, unencrypted ZIP. Every file's data starts on a 64-byte boundary. The first file in physical package order is the root USD layer. Require matching headers for `.usda` and `.usdc`, and detect the encoding of a generic `.usd` root from its header. The package has a closed namespace. Follow the spec's member-type rules and apply the runtime profile when a member is used. |
+| `.usdz` | Stored, unencrypted ZIP in a closed namespace. Every file's data starts on a 64-byte boundary. The first file in physical package order is the root USD layer. Require matching headers for `.usda` and `.usdc`, and detect the encoding of a generic `.usd` root from its header. Validate the type of each member before reading the root. |
 
 `ZipAssetIo::aligned_stored_root` validates the local member order, compression, payload alignment,
-local and central header agreement, and disjoint ranges before selecting the root. Each opened
-entry shares the caller's byte budget and is CRC-verified.
-[USDZ specification](https://openusd.org/release/spec_usdz.html) · [Current ZIP adapter](../../crates/baozi-import/src/archive.rs)
+local and central header agreement, and disjoint ranges before selecting the root. The importer
+admits USD layers and members with PNG, JPEG, OpenEXR, AVIF, M4A, MP3, or WAV extensions. Each
+opened entry shares the caller's byte budget and is CRC-verified.
+[USDZ specification](https://openusd.org/release/spec_usdz.html) · [ZIP adapter](../../crates/baozi-import/src/archive.rs) · [USD importer](../../crates/baozi-format-usd/src/lib.rs)
 
 Use one `SharedByteBudget` for the admitted assets, ZIP entry buffers, decoded tables and strings,
 scratch storage, and scene allocations. Check spans and sizes in `u64` before narrowing to `usize`,
@@ -73,42 +74,39 @@ block sizes.
 
 ## Runtime Semantics
 
-The three encodings share this target profile. Strict import fails when a reachable unsupported
-opinion is needed to preserve the result. Lenient import diagnoses the source location and skips
-the affected opinion, arc, or object only when the remaining scene is valid. A dropped semantic
-must be visible in diagnostics.
+The three encodings share this profile. Strict import fails when a reachable unsupported opinion
+is needed to preserve the result. Lenient import reports the loss in diagnostics and may skip or
+approximate the affected opinion, arc, or object when the resulting scene is valid.
 
-| Area | Target mapping and limits |
+| Area | Mapping and limits |
 | --- | --- |
-| Placement and space | Compose `Xform` ops in `xformOpOrder`, including supported translate, rotate, scale, and matrix ops, in the documented USD matrix convention. Respect stack resets. Map `upAxis` and `metersPerUnit` to `SceneSpace` with stock Pixar defaults (Y-up, 0.01 m per unit) for absent metadata. Handle `Mesh.orientation` per mesh and keep any face-varying data aligned with its corners. |
+| Placement and space | Compose `Xform` ops in `xformOpOrder`, including supported translate, rotate, scale, quaternion, and matrix ops, in the documented USD matrix convention. Respect inverse ops and stack resets. Map `upAxis` and `metersPerUnit` to `SceneSpace` with stock Pixar defaults (Y-up, 0.01 m per unit) for absent metadata. Handle `Mesh.orientation` per mesh and keep any face-varying data aligned with its corners. |
 | Mesh | Decode polygon counts, indices, points, normals, `primvars:st` and named texture coordinates, and `primvars:displayColor`. Validate the declared interpolation domain and indexed primvar indirection. Preserve face material assignments through `GeomSubset`. Render a control cage in Lenient mode only with a diagnostic when the authored subdivision surface is unsupported. |
-| Shading | Resolve `UsdShade` material bindings and the `UsdPreviewSurface` network with `UsdUVTexture`, `UsdPrimvarReader_float2`, and `UsdTransform2d`. Verify UV set, transform order, selected output channels, wrap mode, and color interpretation against the spec. Apply the loss policy to unrepresentable shader inputs or connections. |
-| Animation and skin | Map representable node and skeletal `timeSamples` to `AnimationClip` in seconds using USD's time-code rate and interpolation. Preserve clip range and the source time origin where representable. Resolve `SkelRoot`, `Skeleton`, `SkelAnimation`, and `SkelBindingAPI`, including inherited bindings, joint order/remapping, rest and bind transforms, `geomBindTransform`, and joint influences. Verify linear-blend palettes against Pixar at authored and intermediate frames. Animated matrix shear, unsupported animated attributes, and dual-quaternion skinning require explicit loss handling. |
-| Camera and lights | Map centered perspective and orthographic `Camera` data, ideal directional `DistantLight`, `SphereLight` with `treatAsPoint`, and rectangular `RectLight` where their emission is representable. The current IR lacks finite spherical and disk emitter shapes and distant-light angular extent. Exact coverage of those forms requires an IR decision. Until then, apply the loss policy to the unsupported emission semantics. [Current light model](../../crates/baozi-core/src/light.rs) · [UsdLux schema](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usdLux/schema.usda) |
+| Shading | Resolve direct and inherited `UsdShade` material bindings, including `strongerThanDescendants`. Project `UsdPreviewSurface` networks with `UsdUVTexture`, `UsdPrimvarReader_float2`, and `UsdTransform2d`, retaining representable UV sets, transforms, texture channels, address modes, and color interpretation. Apply the loss policy to unrepresentable shader inputs or connections. |
+| Animation and skin | Map representable node and skeletal `timeSamples` to `AnimationClip` in seconds using USD's effective time-code rate. Rebase samples to the clip start and derive the duration from the authored range and retained samples. Resolve `SkelRoot`, `Skeleton`, `SkelAnimation`, and `SkelBindingAPI` for linear-blend skinning, including inherited bindings, joint remapping, rest and bind transforms, `geomBindTransform`, and joint influences. Apply the loss policy to animated matrix ops, unsupported animated attributes, USD blend shapes, and dual-quaternion skinning. |
+| Camera and lights | Map centered perspective and orthographic `Camera` data, ideal directional `DistantLight`, `SphereLight` with `treatAsPoint` or zero radius, and rectangular `RectLight` where their emission is representable. Apply the loss policy to authored distant-light angular extent and finite spherical and disk shapes. Lenient mode can approximate finite spherical and disk emitters with point lights. [Current light model](../../crates/baozi-core/src/light.rs) · [UsdLux schema](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usdLux/schema.usda) |
 
-For references and payloads, the initial contract is a single unambiguous arc at a prim to an
-explicit prim path or the target layer's `defaultPrim`. Support the same layer or one adjacent
-layer in the caller's asset root or the same USDZ namespace. Use the declaring layer's path as
-the base. Bound and check cycles, namespace remapping, and projected size. Honor the authored
-variant selection when its opinions stay within this profile. Dynamic variant switching, general
-layer-stack composition, nested packages, arbitrary lists of arcs and time remapping, Hydra and
-procedurals, NURBS, `BasisCurves`, `Points`, and volumes are outside this profile. Required
-out-of-profile arcs use the same Strict/Lenient rules. [Pixar transform rules](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usdGeom/xformable.h) · [Preview Surface spec](https://openusd.org/release/spec_usdpreviewsurface.html) · [Skinning queries](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usdSkel/skeletonQuery.h)
+Each prim can project one unambiguous reference or payload to an explicit prim path or the target
+layer's `defaultPrim`. An external arc resolves relative to its declaring layer in the caller's
+asset root or the same USDZ namespace. Projection bounds composition depth and size, checks cycles,
+and remaps the namespace. Nonidentity layer offsets and differing effective time-code rates use
+the loss policy. Dynamic variant switching, general layer-stack composition, nested packages,
+arbitrary lists of arcs, Hydra and procedurals, NURBS, `BasisCurves`, `Points`, and volumes are
+outside this profile. [Pixar transform rules](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usdGeom/xformable.h) · [Preview Surface spec](https://openusd.org/release/spec_usdpreviewsurface.html) · [Skinning queries](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usdSkel/skeletonQuery.h)
 
-The initial Crate implementation applies one locally declared and selected variant per prim
-when the selected body contributes disjoint children and properties. Overlap with local opinions,
-composition on the same host prim, multiple sets, and metadata on the variant body retain
-composition diagnostics. A selected child can use the stage's single-arc projection. Ordinary
-relationship and attribute connection fields carry typed paths. The reader applies combined list
-edits from one Crate spec in Pixar order over an empty weaker list. Merging target opinions
-across layers and reading separate authored target or mapper specs remain outside the reader
-boundary. [Pixar list operation ordering](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/sdf/listOp.cpp)
+USDA and USDC apply one locally declared and selected variant per prim when its body contributes
+disjoint children and properties. Overlap with local opinions, composition on the same host prim,
+multiple sets, and metadata on the variant body use the loss policy. A selected child can use the
+stage's single-arc projection. Ordinary relationship and attribute connection fields carry typed
+paths. The reader applies combined list edits from one Crate spec in Pixar order over an empty
+weaker list. Merging target opinions across layers and reading separate authored target or mapper
+specs remain outside the reader boundary. [Pixar list operation ordering](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/sdf/listOp.cpp)
 
-`list_dependencies` reports authored external layer and asset paths, including texture paths in
-USDA and USDC. Read only fields required for discovery. Use `AssetIo`'s resolver and keep the
-declaring layer path through composition. Scope USDZ members to its package, without advertising
-them as host-side prefetch paths. Open sidecars only via the caller's `AssetIo` or `ZipAssetIo`.
-[Baozi discovery contract](../../crates/baozi-import/src/format.rs)
+`list_dependencies` reports distinct authored external layer and asset paths from the standalone
+primary layer, including texture paths in USDA and USDC. It uses `AssetIo` to resolve paths without
+opening dependencies. USDZ discovery leaves member paths in the package namespace. During import,
+sidecars open through the caller's `AssetIo` or the package's `ZipAssetIo`.
+[Baozi discovery contract](../../crates/baozi-import/src/format.rs) · [USDZ and discovery tests](../../crates/baozi-format-usd/tests/usdz.rs)
 
 ## Dependency Evidence
 
@@ -135,8 +133,7 @@ use of `unsafe`, and Baozi resource hooks independently of compilation.
   Pixar's stage reader reported the same ten prims and 30 skeletal rotation sample times at
   24 time codes per second in all three encodings. `openusd` 0.6.0, `oxideav-usdz` 0.0.5, and
   `cadmpeg-codec-usd` 0.6.12 opened all three at their public reader or codec entry points.
-  This smoke check covered layer readability. Deformation and material equivalence remain
-  W4.3 gates. [Pixar skinning fixture](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usdSkel/testenv/testUsdSkelBakeSkinning/lbs.usda)
+  [Pixar skinning fixture](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usdSkel/testenv/testUsdSkelBakeSkinning/lbs.usda)
 - On that 0.8.0 Crate, `lz4_flex::block::decompress_into` decoded the Pixar `TOKENS` block
   into 829 bytes with 73 NUL-terminated tokens. A destination one byte too short was rejected.
   A separate probe against Baozi's `SharedByteBudget` and `CancellationToken` passed on Rust 1.88
@@ -149,8 +146,8 @@ use of `unsafe`, and Baozi resource hooks independently of compilation.
   member. The fixture demonstrates why the package profile needs its own root selection.
   [Pixar package tests](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usd/testenv/testUsdUsdzFileFormat.py)
 - The dependency extractor's checked-in `crate.usdc` has version **0.7.0**. `openusd` and
-  `cadmpeg-codec-usd` read it. `oxideav-usdz` rejected the `PATHS` counts. Keep it as a
-  version-boundary case for Baozi. [Pixar dependency fixture](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usdUtils/testenv/testUsdUtilsDependencyExtractor/crate.usdc)
+  `cadmpeg-codec-usd` read it. `oxideav-usdz` rejected the `PATHS` counts. This fixture is an
+  out-of-profile version case for Baozi. [Pixar dependency fixture](https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/pxr/usd/usdUtils/testenv/testUsdUtilsDependencyExtractor/crate.usdc)
 
 ### Compiler Reproduction
 
@@ -174,17 +171,12 @@ The older `openusd` checks resolved `zip` 8.6.0 for 0.6.0 and 0.2.0, with `lz4_f
 0.14.2 and 0.13.2 respectively. `oxideav-usdz` resolved `compcol` 0.6.11. The `cadmpeg`
 probe used `zip` 9.7.3. Treat these as probe resolutions. ADR 0049 governs runtime version ranges.
 
-## Bounded USDA and USDZ Slice
+## Implementation Evidence
 
-The text/package work can land as an independently tested slice. It must import a USDA 1.0
-layer with static `Xform`, polygon `Mesh` with `subdivisionScheme = "none"`, authored space,
-and bounded normals, UVs, and display colors. The same layer as the first member of a conforming
-USDZ must produce equivalent scene data in Strict mode. Check standalone asset-path discovery
-with a separate fixture and keep packaged member resolution inside the archive. Include refusal
-tests for malformed text, depth and allocation limits, cancellation, and a ZIP with incorrect
-compression, payload alignment, or root order. An out-of-profile scene feature must produce
-the mode-specific result defined above. This slice establishes USDA and USDA-in-USDZ profile
-conformance for these features. A Crate-rooted package requires the binary reader.
+The reader tests cover malformed text, depth and allocation limits, cancellation inside token
+scans and compressed blocks, Crate table ranges and version checks, and invalid USDZ compression,
+alignment, and root order. The package tests also cover standalone dependency discovery and
+package-local resolution. [USDA tests](../../crates/baozi-format-usd/src/usda/tests.rs) · [Crate tests](../../crates/baozi-format-usd/src/usdc/tests.rs) · [Crate compression tests](../../crates/baozi-format-usd/src/usdc/compression.rs) · [USDZ tests](../../crates/baozi-format-usd/tests/usdz.rs)
 
 The local `usdcat`, `usdchecker`, and `usdzip` from Apple USD Tools 0.25.11 verified a Z-up,
 scaled, translated quad with normals, indexed face-varying UVs, and display color. All three files
@@ -201,23 +193,24 @@ usdcat --flatten --skipSourceFileComment runtime-slice.usdz -o oracle-package.us
 cmp oracle-standalone.usda oracle-package.usda
 ```
 
-The Crate 0.8.0 fixtures exercise the same layer interface. Strict projection compares the
-textured Preview Surface scene across USDA and USDC, and the shared importer tests compare
-mesh and skeletal animation across USDA, USDC, and USDZ at three time points. Apple `usdcat`
-provides the oracle for the selected variant, property list editing, and simple local and external
-arcs. The pinned Pixar skeletal fixture additionally checks binary `quatf[]` and `half3[]` samples
-and `matrix4d[]` bind transforms. Scalar `matrix4d` samples also decode through the layer API.
-Matrix animation projection is a separate Stage capability. All generated Crate fixtures check
-the 0.8.0 bootstrap because Pixar can raise the version for newer constructs.
-[Crate reader fixtures](../../crates/baozi-format-usd/src/usdc/fixtures) · [Shared importer checks](../../crates/baozi-format-usd/tests/usd.rs)
+Strict tests compare textured Preview Surface and inherited material bindings across USDA and
+USDC. Pixar-generated fixtures exercise selected variants, typed property list edits, and simple
+local and external arcs. The Crate reader tests assert binary `quatf[]` and `half3[]` samples and
+`matrix4d[]` bind transforms. The shared importer tests compare scene data and animated bounds
+for mesh and skeletal motion across USDA, USDC, and USDZ.
+[Crate tests](../../crates/baozi-format-usd/src/usdc/tests.rs) · [Material binding tests](../../crates/baozi-format-usd/tests/material_inheritance.rs) · [Cross-encoding tests](../../crates/baozi-format-usd/tests/usd.rs)
 
-## W4.3 Completion
+The pinned Pixar OpenUSD v25.11 `lbs.usda` comparison ran in Strict mode after removing the four
+out-of-profile prims from the fixture. Each encoding matched 384 world-space positions across
+three meshes and six poses, including the default pose and two between-sample poses. The maximum
+absolute component error was `1.21e-7` in stage units. A checked-in regression uses the original
+Crate fixture to verify the Strict failure and the Lenient diagnostics and retained skinning.
+[Reproduction and results](../testing/usd-oracle.md) · [Pinned Crate regression](../../crates/baozi-format-usd/tests/skel.rs)
 
-Keep W4.3 open until all three paths import the shared profile, including Preview Surface,
-skinning, and time samples. Pin Pixar-authored or Pixar-generated fixtures and check geometry,
-materials, and default variant/arc selection against the oracle. Compare static and multi-frame
-`baozi-eval` and `render-wgpu` outputs, and exercise standalone dependency discovery with the same
-inputs. Register `format-usd` and document the admitted profile alongside the `usd_import` fuzz
-target. Cover malformed ZIP/Crate ranges, aliasing, oversized declared counts, expansion limits,
-and cancellation during reading, decoding, and assembly. Re-run Rust 1.88 and WASM checks for
-the actual feature graph after integration.
+The headless renderer checks draw IDs and shaded pixels through Strict GLB readback at three
+times for `moving_mesh.usda` and `animated_skin.usdz`. The test clears materials to isolate
+geometry and deformation. The `usd_import` fuzz target exercises both import modes.
+[Renderer regression](../../tools/consumers/render-wgpu/tests/render_usd.rs) · [Fuzz target](../../fuzz/fuzz_targets/usd_import.rs)
+
+Wave 5 tracks the expanded default-CI conformance baseline, including broader pinned-fixture
+rendering comparisons and sidecar and discovery fuzz coverage.
