@@ -158,7 +158,7 @@ fn write_sampler(
     let only_samples = source_cubic && interpolation != "CUBICSPLINE";
     let output = match &channel.values {
         AnimationValues::Vec3(rows) => {
-            builder.f32_rows(&samples(rows, only_samples), "VEC3", None)?
+            builder.vector_rows(&samples(rows, only_samples), "VEC3", None)?
         }
         AnimationValues::Quat(rows) => {
             let mut values = samples(rows, only_samples);
@@ -183,7 +183,7 @@ fn write_sampler(
                     *value = rotation_array(Quat::from(*value));
                 }
             }
-            builder.f32_rows(&values, "VEC4", None)?
+            builder.animation_rotation_rows(&values, cubic)?
         }
         AnimationValues::MorphWeights {
             target_count,

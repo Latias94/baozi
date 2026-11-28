@@ -11,7 +11,7 @@ assets directly from their source checkouts.
 
 | Environment variable | Checkout revision | Assets |
 | --- | --- | --- |
-| `BAOZI_KHRONOS_DIR` | `8f492390ddc7a2ae221a1369ef560589cf8c70fb` | `DragonAttenuation` (`glTF-Meshopt-EXT`), `MaterialsVariantsShoe` (`glTF-Binary`) |
+| `BAOZI_KHRONOS_DIR` | `8f492390ddc7a2ae221a1369ef560589cf8c70fb` | `DragonAttenuation` (`glTF-Meshopt-EXT`), `MaterialsVariantsShoe` and `DamagedHelmet` (`glTF-Binary`) |
 | `BAOZI_VRM_DIR` | `94e82dd346fa6cf0337c4421728640e5252dd38e` | Five VRM 1.0 assets from the official `samples` directory |
 
 Both values point to the root of the source repository. The tests open the upstream
@@ -24,6 +24,7 @@ then run the extra corpus test from the workspace.
 
 ```sh
 cargo nextest run --locked -p baozi-asset-consumer --test assets --run-ignored only
+cargo nextest run --locked -p baozi-render-wgpu --test render_compression --run-ignored only
 ```
 
 [Khronos sample assets](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/8f492390ddc7a2ae221a1369ef560589cf8c70fb) · [VRM samples](https://github.com/vrm-c/vrm-specification/tree/94e82dd346fa6cf0337c4421728640e5252dd38e/samples)

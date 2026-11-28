@@ -10,8 +10,7 @@ use baozi_postprocess::{PassContext, PostProcessPass, UnifyAndJoinVertices};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Builder, INDEX_BUFFER, VERTEX_BUFFER, adaptation_error, bounds, extension, invalid,
-    object_extras, unit,
+    Builder, VERTEX_BUFFER, adaptation_error, bounds, extension, invalid, object_extras, unit,
 };
 use crate::ExportError;
 
@@ -214,14 +213,14 @@ fn write_primitive(
     }
     let mut attributes = Map::new();
     let positions = positions(builder, &primitive.positions)?;
-    let mut accessor = builder.f32_rows(&positions, "VEC3", Some(VERTEX_BUFFER))?;
+    let mut accessor = builder.vector_rows(&positions, "VEC3", Some(VERTEX_BUFFER))?;
     bounds(&mut accessor, &positions, false);
     attributes.insert("POSITION".into(), json!(builder.accessor(accessor)));
 
     let mut normals = None;
     if let Some(attribute) = &primitive.normals {
         let values = directions(builder, &attribute.values, "gltf.normal", [0.0, 0.0, 1.0])?;
-        let accessor = builder.f32_rows(&values, "VEC3", Some(VERTEX_BUFFER))?;
+        let accessor = builder.direction_rows(&values, "VEC3")?;
         attributes.insert("NORMAL".into(), json!(builder.accessor(accessor)));
         normals = Some(values);
     }
@@ -229,7 +228,7 @@ fn write_primitive(
     if primitive.tangents.is_some() {
         if let Some(normals) = &normals {
             if let Some(values) = tangents_for(builder, primitive, normals)? {
-                let accessor = builder.f32_rows(&values, "VEC4", Some(VERTEX_BUFFER))?;
+                let accessor = builder.direction_rows(&values, "VEC4")?;
                 attributes.insert("TANGENT".into(), json!(builder.accessor(accessor)));
                 tangents = Some(values);
             }
@@ -282,30 +281,7 @@ fn write_primitive(
         output.insert("mode".into(), json!(mode));
     }
     if let Some(indices) = &primitive.indices {
-        let max = indices.iter().copied().max().unwrap_or_default();
-        let accessor = match max {
-            0..=254 => builder.rows(indices, 1, "SCALAR", 5121, Some(INDEX_BUFFER), |index| {
-                (index as u8).to_le_bytes()
-            })?,
-            255..=65_534 => {
-                builder.rows(indices, 1, "SCALAR", 5123, Some(INDEX_BUFFER), |index| {
-                    (index as u16).to_le_bytes()
-                })?
-            }
-            u32::MAX => {
-                return Err(invalid(
-                    "glTF reserves the maximum component value for primitive restart",
-                ));
-            }
-            _ => builder.rows(
-                indices,
-                1,
-                "SCALAR",
-                5125,
-                Some(INDEX_BUFFER),
-                u32::to_le_bytes,
-            )?,
-        };
+        let accessor = builder.index_rows(indices, mode == 4)?;
         output.insert("indices".into(), json!(builder.accessor(accessor)));
     }
     if let Some(material) = primitive.material_for_variant(None) {
@@ -608,7 +584,7 @@ fn write_uvs(
                 return Ok(set);
             }
         };
-        let accessor = builder.f32_rows(&values, "VEC2", Some(VERTEX_BUFFER))?;
+        let accessor = builder.unorm_rows(&values, "VEC2", None)?;
         attributes.insert(format!("TEXCOORD_{set}"), json!(builder.accessor(accessor)));
     }
     Ok(primitive.texcoords.len())
@@ -647,7 +623,7 @@ fn write_colors(
                 })
             })
             .collect::<Vec<[f32; 4]>>();
-        let accessor = builder.f32_rows(&values, "VEC4", Some(VERTEX_BUFFER))?;
+        let accessor = builder.unorm_rows(&values, "VEC4", Some("vertex colors"))?;
         attributes.insert(format!("COLOR_{set}"), json!(builder.accessor(accessor)));
     }
     Ok(())

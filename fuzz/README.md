@@ -58,6 +58,7 @@ cancelled normal pass.
 | 3 | `0` writes GLB, `1` writes glTF with an embedded buffer. |
 | 4 | `0` imports in Lenient mode, `1` imports in Strict mode. |
 | 5 | `0` exports in Lenient mode, `1` exports in Strict mode. |
+| 6–7 | `00` and `11` write uncompressed buffers, `01` selects Quantized, and `10` selects Meshopt. Existing seeds use `00`. |
 
 The source uses the parser limits. Readback allows up to 1 MiB for the output file and 2 MiB
 for decoded data. Policy rejections and readback budget errors end the iteration. A successful

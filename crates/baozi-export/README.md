@@ -25,6 +25,18 @@ buffer for writer and byte output and places it alongside the JSON when sidecars
 are supported. Set `formats::GltfBuffer` to choose the buffer layout explicitly.
 Set `formats::GltfImageStorage::SeparateFiles` to write images as sibling URIs in
 glTF or GLB. This requires a sidecar-capable output when the scene includes images.
+Both image layouts support PNG, JPEG, WebP, and Basis KTX2. WebP and Basis KTX2
+textures declare their corresponding glTF extensions.
+
+`formats::GltfCompression::Quantized` writes normals and tangents as normalized
+16-bit integers, with `KHR_mesh_quantization`, and uses core glTF normalized
+integers for colors and UV streams that retain their exact values.
+`GltfCompression::Meshopt` also compresses eligible geometry and animation views and
+adds `EXT_meshopt_compression` when used. It requires the default `meshopt` feature.
+Both options preserve binary32 positions, UVs, and authored animation keys during
+compression. `gltf.quantization` reports changes to directions or colors. Strict
+export rejects those changes.
+
 STL and PLY default to binary. Set `formats::StlEncoding` or `formats::PlyEncoding`
 to select ASCII. OBJ can write an MTL library and encoded image sidecars.
 

@@ -2,8 +2,11 @@
 
 mod animation;
 mod appearance;
+mod compression;
 mod geometry;
 mod graph;
+#[cfg(feature = "meshopt")]
+mod meshopt;
 mod vrm;
 
 use std::borrow::Cow;
@@ -39,7 +42,7 @@ impl ExportOption for GltfBuffer {}
 /// Controls how encoded images are stored independently of the geometry buffer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum GltfImageStorage {
-    /// Store PNG and JPEG images in buffer views.
+    /// Store PNG, JPEG, WebP, and Basis KTX2 images in buffer views.
     #[default]
     EmbeddedInBuffer,
     /// Write PNG, JPEG, WebP, and Basis KTX2 as sibling images referenced by URI.
@@ -56,9 +59,11 @@ pub enum GltfCompression {
     /// Preserve attribute precision and store uncompressed buffers.
     #[default]
     None,
-    /// Request `KHR_mesh_quantization` output. Encoding support is forthcoming.
+    /// Use normalized integer encodings for normals, tangents, colors, and exactly
+    /// representable UV streams.
     Quantized,
-    /// Request `EXT_meshopt_compression` output. Encoding support is forthcoming.
+    /// Use `EXT_meshopt_compression` for geometry and animation, with compact integer
+    /// encodings for supported directions and rotations. Requires the `meshopt` feature.
     Meshopt,
 }
 
@@ -119,16 +124,16 @@ fn build_document(
     glb: bool,
 ) -> Result<Document, ExportError> {
     let compression = ctx.option::<GltfCompression>().copied().unwrap_or_default();
-    if compression != GltfCompression::None {
+    if compression == GltfCompression::Meshopt && !cfg!(feature = "meshopt") {
         return Err(ExportError::unsupported(
             "gltf.compression",
-            format!("glTF {compression:?} encoding is unavailable"),
+            "meshopt export requires the meshopt feature",
         ));
     }
     let converted = adapt_scene(scene, ctx)?;
     let scene = converted.as_ref();
     let storage = ctx.option::<GltfBuffer>().copied().unwrap_or_default();
-    let mut builder = Builder::new(ctx);
+    let mut builder = Builder::new(ctx, compression);
     builder.document_metadata(&scene.metadata)?;
     appearance::write(&mut builder, scene)?;
     let meshes = geometry::write(&mut builder, scene)?;
@@ -257,23 +262,29 @@ fn adaptation_error(error: PostProcessError) -> ExportError {
 struct Builder<'ctx, 'options> {
     root: Map<String, Value>,
     ctx: &'ctx mut ExportContext<'options>,
+    compression: GltfCompression,
     image_ids: Vec<Option<usize>>,
     accessors: Vec<Value>,
     views: Vec<Value>,
     bin: Vec<u8>,
+    #[cfg(feature = "meshopt")]
+    fallback_len: usize,
     used: BTreeSet<&'static str>,
     required: BTreeSet<&'static str>,
 }
 
 impl<'ctx, 'options> Builder<'ctx, 'options> {
-    fn new(ctx: &'ctx mut ExportContext<'options>) -> Self {
+    fn new(ctx: &'ctx mut ExportContext<'options>, compression: GltfCompression) -> Self {
         Self {
             root: Map::new(),
             ctx,
+            compression,
             image_ids: Vec::new(),
             accessors: Vec::new(),
             views: Vec::new(),
             bin: Vec::new(),
+            #[cfg(feature = "meshopt")]
+            fallback_len: 0,
             used: BTreeSet::new(),
             required: BTreeSet::new(),
         }
@@ -374,6 +385,15 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
         stride: Option<usize>,
         encode: impl FnOnce(&mut Vec<u8>, &ExportContext<'_>) -> Result<(), ExportError>,
     ) -> Result<usize, ExportError> {
+        let offset = self.reserve_bin(len)?;
+        encode(&mut self.bin, self.ctx)?;
+        debug_assert_eq!(offset + len, self.bin.len());
+        let index = self.views.len();
+        self.views.push(buffer_view(0, offset, len, target, stride));
+        Ok(index)
+    }
+
+    fn reserve_bin(&mut self, len: usize) -> Result<usize, ExportError> {
         self.ctx.check_cancelled()?;
         let offset = aligned(self.bin.len())?;
         let end = offset
@@ -384,18 +404,7 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
             .try_reserve(end - self.bin.len())
             .map_err(|error| invalid(format!("could not reserve glTF buffer: {error}")))?;
         self.bin.resize(offset, 0);
-        encode(&mut self.bin, self.ctx)?;
-        debug_assert_eq!(end, self.bin.len());
-        let mut view = json!({"buffer": 0, "byteOffset": offset, "byteLength": len});
-        if let Some(target) = target {
-            view["target"] = json!(target);
-        }
-        if let Some(stride) = stride {
-            view["byteStride"] = json!(stride);
-        }
-        let index = self.views.len();
-        self.views.push(view);
-        Ok(index)
+        Ok(offset)
     }
 
     fn accessor(&mut self, value: Value) -> usize {
@@ -412,9 +421,9 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
     ) -> Result<Value, ExportError> {
         if cfg!(target_endian = "little") {
             let view = self.view(bytemuck::cast_slice(rows.as_flattened()), target)?;
-            Ok(
-                json!({"bufferView": view, "componentType": 5126, "count": rows.len(), "type": kind}),
-            )
+            #[cfg(feature = "meshopt")]
+            self.compress_attributes(view, rows.len(), size_of::<[f32; N]>())?;
+            Ok(accessor_value(view, rows.len(), kind, 5126, false))
         } else {
             self.rows(rows.as_flattened(), N, kind, 5126, target, f32::to_le_bytes)
         }
@@ -456,7 +465,11 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
                 Ok(())
             },
         )?;
-        Ok(json!({"bufferView": view, "componentType": component, "count": count, "type": kind}))
+        #[cfg(feature = "meshopt")]
+        if target != Some(INDEX_BUFFER) {
+            self.compress_attributes(view, count, stride)?;
+        }
+        Ok(accessor_value(view, count, kind, component, false))
     }
 
     fn finish(mut self, glb: bool, storage: GltfBuffer) -> Result<Document, ExportError> {
@@ -496,8 +509,10 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
                     buffer["uri"] = Value::String(uri);
                 }
             }
-            self.root
-                .insert("buffers".into(), Value::Array(vec![buffer]));
+            let buffers = vec![buffer];
+            #[cfg(feature = "meshopt")]
+            let buffers = self.with_fallback(buffers);
+            self.array("buffers", buffers);
         }
         self.ctx.check_cancelled()?;
         Ok(Document {
@@ -505,6 +520,38 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
             bin,
         })
     }
+}
+
+fn buffer_view(
+    buffer: usize,
+    offset: usize,
+    len: usize,
+    target: Option<u32>,
+    stride: Option<usize>,
+) -> Value {
+    let mut view = json!({"buffer": buffer, "byteOffset": offset, "byteLength": len});
+    if let Some(target) = target {
+        view["target"] = json!(target);
+    }
+    if let Some(stride) = stride {
+        view["byteStride"] = json!(stride);
+    }
+    view
+}
+
+fn accessor_value(
+    view: usize,
+    count: usize,
+    kind: &str,
+    component: u32,
+    normalized: bool,
+) -> Value {
+    let mut accessor =
+        json!({"bufferView": view, "componentType": component, "count": count, "type": kind});
+    if normalized {
+        accessor["normalized"] = json!(true);
+    }
+    accessor
 }
 
 struct Document {

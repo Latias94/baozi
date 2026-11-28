@@ -15,6 +15,8 @@ use crate::{ExportContext, ExportError};
 
 type JsonObject = Map<String, Value>;
 
+const CORE_FALLBACK_METADATA: &str = "gltf.texture.core_fallback";
+
 pub(super) fn write(builder: &mut Builder<'_, '_>, scene: &Scene) -> Result<(), ExportError> {
     let storage = builder
         .ctx
@@ -45,6 +47,13 @@ pub(super) fn write(builder: &mut Builder<'_, '_>, scene: &Scene) -> Result<(), 
     let mut texture_ids = Vec::with_capacity(scene.textures.len());
     for (index, texture) in scene.textures.iter().enumerate() {
         builder.ctx.check_cancelled()?;
+        let core_fallback = texture.metadata.get(CORE_FALLBACK_METADATA);
+        if let Some(MetadataValue::Uint(source)) = core_fallback {
+            builder.ctx.warn_loss(
+                "gltf.texture_fallback",
+                format!("texture {index} cannot restore its authored core fallback image {source}"),
+            )?;
+        }
         let Some((source, format)) = image_ids[texture.image.index()] else {
             texture_ids.push(None);
             continue;
@@ -54,7 +63,10 @@ pub(super) fn write(builder: &mut Builder<'_, '_>, scene: &Scene) -> Result<(), 
             texture.name.as_deref(),
             &texture.metadata,
             &format!("texture {index}"),
-            |_| false,
+            |key| {
+                key == CORE_FALLBACK_METADATA
+                    && matches!(core_fallback, Some(MetadataValue::Uint(_)))
+            },
         )?;
         if let Some(name) = format.texture_extension {
             extension(&mut row, name, json!({"source": source}));
@@ -110,16 +122,10 @@ fn write_image(
             .warn_loss("gltf.image", format!("{location} {detail}"))?;
         return Ok(None);
     };
-    let separate = storage == GltfImageStorage::SeparateFiles;
-    let Some(format) = image_format(bytes, separate) else {
-        let supported = if separate {
-            "PNG, JPEG, WebP, or Basis KTX2"
-        } else {
-            "PNG or JPEG"
-        };
+    let Some(format) = image_format(bytes) else {
         builder.ctx.warn_loss(
             "gltf.image",
-            format!("{location} does not have a supported {supported} payload"),
+            format!("{location} does not have a supported PNG, JPEG, WebP, or Basis KTX2 payload"),
         )?;
         return Ok(None);
     };
@@ -141,17 +147,17 @@ fn write_image(
         &location,
         |_| false,
     )?;
-    if separate {
+    if storage == GltfImageStorage::SeparateFiles {
         let stem = format!("{}_image_{index}", builder.ctx.sidecar_stem());
         let name = builder.ctx.reserve_sidecar_name(&stem, format.extension);
         builder.ctx.write_sidecar(&name, bytes)?;
         row.insert("uri".into(), Value::String(name));
-        if let Some(name) = format.texture_extension {
-            builder.extend(name);
-        }
     } else {
         row.insert("bufferView".into(), json!(builder.view(bytes, None)?));
         row.insert("mimeType".into(), json!(mime));
+    }
+    if let Some(name) = format.texture_extension {
+        builder.extend(name);
     }
     Ok(Some((row, format)))
 }
@@ -163,13 +169,13 @@ struct ImageFormat {
     texture_extension: Option<&'static str>,
 }
 
-fn image_format(bytes: &[u8], separate: bool) -> Option<ImageFormat> {
+fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
     let (media_type, extension, texture_extension) =
         if let Some((media_type, extension)) = png_or_jpeg(bytes) {
             (media_type, extension, None)
-        } else if separate && webp_header(bytes).is_some() {
+        } else if webp_header(bytes).is_some() {
             ("image/webp", "webp", Some("EXT_texture_webp"))
-        } else if separate && basis_ktx2_header(bytes).is_some() {
+        } else if basis_ktx2_header(bytes).is_some() {
             ("image/ktx2", "ktx2", Some("KHR_texture_basisu"))
         } else {
             return None;
@@ -199,45 +205,80 @@ fn png_or_jpeg(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn webp_header(bytes: &[u8]) -> Option<()> {
-    if bytes.get(..4)? != b"RIFF"
-        || bytes.get(8..12)? != b"WEBP"
-        || !matches!(bytes.get(12..16)?, b"VP8 " | b"VP8L" | b"VP8X")
-        || little_u32(bytes, 4)? as usize != bytes.len().checked_sub(8)?
-    {
-        return None;
-    }
-    let first_chunk = little_u32(bytes, 16)? as usize;
-    (first_chunk > 0 && first_chunk <= bytes.len().checked_sub(20)?).then_some(())
-}
-
+// Keep these container checks aligned with baozi-format-gltf's texture extension reader.
 fn basis_ktx2_header(bytes: &[u8]) -> Option<()> {
     let header = bytes.get(..80)?;
     let width = little_u32(header, 20)?;
     let height = little_u32(header, 24)?;
-    let levels = little_u32(header, 40)? as usize;
     if !header.starts_with(b"\xabKTX 20\xbb\r\n\x1a\n")
         || little_u32(header, 12)? != 0 // vkFormat is undefined for Basis Universal.
         || little_u32(header, 16)? != 1
-        || width == 0 || height == 0 || width % 4 != 0 || height % 4 != 0
+        || width == 0
+        || height == 0
+        || !width.is_multiple_of(4)
+        || !height.is_multiple_of(4)
         || little_u32(header, 28)? != 0
         || little_u32(header, 32)? != 0
         || little_u32(header, 36)? != 1
-        || levels == 0
     {
         return None;
     }
+    let levels = usize::try_from(little_u32(header, 40)?).ok()?;
     let index_end = 80usize.checked_add(levels.checked_mul(24)?)?;
-    let offset = little_u32(header, 48)? as usize;
-    let len = little_u32(header, 52)? as usize;
-    if offset < index_end {
+    let offset = usize::try_from(little_u32(header, 48)?).ok()?;
+    let length = usize::try_from(little_u32(header, 52)?).ok()?;
+    if levels == 0 || levels > width.max(height).ilog2() as usize + 1 || offset < index_end {
         return None;
     }
-    let descriptor = bytes.get(offset..offset.checked_add(len)?)?;
-    // Khronos data format color models ETC1S and UASTC, with their allowed supercompression.
+    let descriptor_end = offset.checked_add(length)?;
+    let descriptor = bytes.get(offset..descriptor_end)?;
+    // Khronos DFD color models ETC1S and UASTC with their allowed supercompression schemes.
     let model = *descriptor.get(12)?;
-    let supercompression = little_u32(header, 44)?;
-    matches!((model, supercompression), (163, 1) | (166, 0 | 2)).then_some(())
+    if !matches!((model, little_u32(header, 44)?), (163, 1) | (166, 0 | 2)) {
+        return None;
+    }
+
+    // The mip data is stored smallest first, in reverse level index order.
+    let mut end = descriptor_end;
+    for level in bytes.get(80..index_end)?.rchunks_exact(24) {
+        let offset = usize::try_from(u64::from_le_bytes(level[..8].try_into().ok()?)).ok()?;
+        let length = usize::try_from(u64::from_le_bytes(level[8..16].try_into().ok()?)).ok()?;
+        if offset < end || length == 0 {
+            return None;
+        }
+        end = offset.checked_add(length)?;
+    }
+    alignment_tail(bytes, end)
+}
+
+fn webp_header(bytes: &[u8]) -> Option<()> {
+    if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WEBP" {
+        return None;
+    }
+    let end = usize::try_from(little_u32(bytes, 4)?)
+        .ok()?
+        .checked_add(8)?;
+    alignment_tail(bytes, end)?;
+    let mut chunks = bytes.get(12..end)?;
+    if !matches!(chunks.get(..4)?, b"VP8 " | b"VP8L" | b"VP8X") || little_u32(chunks, 4)? == 0 {
+        return None;
+    }
+    while !chunks.is_empty() {
+        let length = usize::try_from(little_u32(chunks, 4)?).ok()?;
+        let data_end = 8usize.checked_add(length)?;
+        let padding = length % 2;
+        if padding != 0 && *chunks.get(data_end)? != 0 {
+            return None;
+        }
+        chunks = chunks.get(data_end.checked_add(padding)?..)?;
+    }
+    Some(())
+}
+
+fn alignment_tail(bytes: &[u8], end: usize) -> Option<()> {
+    // Allow the same three-byte alignment convention as the glTF writer's core images.
+    let tail = bytes.get(end..)?;
+    (tail.len() <= 3 && tail.iter().all(|&byte| byte == 0)).then_some(())
 }
 
 fn little_u32(bytes: &[u8], offset: usize) -> Option<u32> {

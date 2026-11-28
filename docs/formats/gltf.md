@@ -22,7 +22,8 @@ Supported extensions include `KHR_mesh_quantization`, `KHR_lights_punctual`,
 `KHR_materials_clearcoat`, `KHR_materials_sheen`, `KHR_materials_ior`, `KHR_materials_specular`,
 `KHR_materials_transmission`, `KHR_materials_volume`, `KHR_materials_anisotropy`,
 `KHR_materials_iridescence`, `KHR_materials_pbrSpecularGlossiness`,
-`EXT_mesh_gpu_instancing`, and `KHR_materials_variants`.
+`EXT_mesh_gpu_instancing`, `KHR_materials_variants`, `KHR_texture_basisu`, and
+`EXT_texture_webp`. WebP and Basis KTX2 are retained as encoded image bytes.
 
 Instance transforms are attached to the mesh placement and contribute to scene bounds.
 Custom instance accessors participate in layout and count validation and emit a diagnostic
@@ -54,19 +55,22 @@ and authored node constraints. The metadata stores source coordinates and indice
 Use `node_id`, `material_id` and `image_id` to resolve references in the imported scene. Built-in
 optimization passes update these mappings when they compact the arenas. Embedded thumbnails
 can be retained without opening a new external dependency. Required extensions report an error when the selected
-scene omits their node or material references. Runtime constraint and SpringBone evaluation
-belong to the consumer.
+scene omits their node or material references. `baozi-eval` can apply the node constraints in
+their authored basis. SpringBone simulation belongs to the consumer.
 
 ## Export
 
 The `export` feature supports GLB and `.gltf`. GLB writes aligned JSON and binary chunks, and
 `.gltf` can embed the binary payload or use a sibling `.bin`. The exporter converts scene space
 to glTF conventions, triangulates polygons, and promotes corner and face streams to vertex
-attributes where needed. Geometry is written as uncompressed accessors.
+attributes where needed. Geometry defaults to uncompressed accessors. Choose `GltfCompression`
+to quantize eligible attributes or write meshopt-compressed buffer views and a virtual fallback
+buffer. Positions and animation key times keep their binary32 representation. Quantization
+loss is reported as `gltf.quantization`.
 
 Supported scene data includes skins with normalized joint sets, dense and sparse morphs, core
 animation interpolation modes, cameras, punctual lights, PBR materials, variants, GPU instances,
-encoded PNG/JPEG images, extras, and supported VRM extensions. Strict reports unsupported
+encoded PNG, JPEG, WebP, and Basis KTX2 images, extras, and supported VRM extensions. Strict reports unsupported
 representation as an error, including F64 position narrowing and animation features without a
 glTF 2.0 mapping. [Exporter options](../../crates/baozi-export/README.md)
 

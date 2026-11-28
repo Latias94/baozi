@@ -16,6 +16,7 @@ pub(super) enum ImageFormat {
 
 const EXTENSIONS: [(&str, ImageFormat); 2] =
     [(BASISU, ImageFormat::Basisu), (WEBP, ImageFormat::Webp)];
+const CORE_FALLBACK_METADATA: &str = "gltf.texture.core_fallback";
 
 pub(super) struct TextureSources<'a> {
     images: &'a [RawImage],
@@ -43,7 +44,14 @@ impl<'a> TextureSources<'a> {
     ) -> Result<(usize, Option<ImageFormat>), ImportError> {
         let core = raw.source;
         if let Some(source) = core {
-            item(self.images, source, "image")?;
+            item(self.images, source, "image").map_err(|error| {
+                let role = if has_modern_source(raw) {
+                    " core fallback"
+                } else {
+                    ""
+                };
+                ImportError::invalid_data(format!("texture {texture}{role}: {error}"))
+            })?;
         }
         let mut modern = false;
         let mut selected = None;
@@ -106,7 +114,16 @@ pub(super) fn has_modern_source(raw: &RawTexture) -> bool {
 }
 
 pub(super) fn preserve_alternates(raw: &RawTexture, used: ImageFormat, metadata: &mut MetadataMap) {
-    // The scene stores one image per texture. Keep unused extension declarations as loss metadata.
+    // The scene stores one image per texture. Record discarded sources for the exporter.
+    if used != ImageFormat::CoreFallback
+        && let Some(source) = raw.source
+    {
+        // This is the authored glTF index, independent of the projected image arena.
+        metadata.insert(
+            CORE_FALLBACK_METADATA.into(),
+            MetadataValue::Uint(source as u64),
+        );
+    }
     if let Some(extensions) = &raw.extensions {
         for (name, format) in EXTENSIONS {
             if used != format
@@ -140,10 +157,31 @@ pub(super) fn validate_images(
     checks: Vec<(usize, ImageFormat)>,
     ctx: &mut ImportContext<'_>,
 ) -> Result<(), ImportError> {
-    for (texture, format) in checks {
+    let mut checks = checks.into_iter().peekable();
+    for (texture, row) in scene.textures.iter().enumerate() {
         ctx.check_cancelled()?;
-        let image = scene.textures[texture].image.index();
+        let image = row.image.index();
         let data = &mut scene.images[image].data;
+        let Some((_, format)) = checks.next_if(|(index, _)| *index == texture) else {
+            let mime = match data {
+                ImageData::Encoded { media_type, .. } | ImageData::External { media_type, .. } => {
+                    media_type.as_deref()
+                }
+                _ => None,
+            };
+            if mime.is_some_and(|name| {
+                ["image/ktx2", "image/webp"]
+                    .iter()
+                    .any(|expected| name.eq_ignore_ascii_case(expected))
+            }) {
+                ctx.recover(
+                    "gltf-image-mime",
+                    format!("texture image {image} requires its glTF texture extension"),
+                    None,
+                )?;
+            }
+            continue;
+        };
         let (expected, header) = match format {
             ImageFormat::Basisu => (Some("image/ktx2"), "Basis KTX2"),
             ImageFormat::Webp => (Some("image/webp"), "WebP"),
@@ -194,11 +232,21 @@ pub(super) fn validate_images(
     Ok(())
 }
 
+// Keep these container checks aligned with baozi-export's glTF writer.
 fn basis_ktx2_header(bytes: &[u8]) -> Option<()> {
     let header = bytes.get(..80)?;
+    let width = little_u32(header, 20)?;
+    let height = little_u32(header, 24)?;
     if !header.starts_with(b"\xabKTX 20\xbb\r\n\x1a\n")
-        || little_u32(header, 12)? != 0
+        || little_u32(header, 12)? != 0 // vkFormat is undefined for Basis Universal.
         || little_u32(header, 16)? != 1
+        || width == 0
+        || height == 0
+        || !width.is_multiple_of(4)
+        || !height.is_multiple_of(4)
+        || little_u32(header, 28)? != 0
+        || little_u32(header, 32)? != 0
+        || little_u32(header, 36)? != 1
     {
         return None;
     }
@@ -206,26 +254,58 @@ fn basis_ktx2_header(bytes: &[u8]) -> Option<()> {
     let index_end = 80usize.checked_add(levels.checked_mul(24)?)?;
     let offset = usize::try_from(little_u32(header, 48)?).ok()?;
     let length = usize::try_from(little_u32(header, 52)?).ok()?;
-    if levels == 0 || offset < index_end {
+    if levels == 0 || levels > width.max(height).ilog2() as usize + 1 || offset < index_end {
         return None;
     }
-    let descriptor = bytes.get(offset..offset.checked_add(length)?)?;
+    let descriptor_end = offset.checked_add(length)?;
+    let descriptor = bytes.get(offset..descriptor_end)?;
     // Khronos DFD color models ETC1S and UASTC with their allowed supercompression schemes.
     let model = *descriptor.get(12)?;
-    matches!((model, little_u32(header, 44)?), (163, 1) | (166, 0 | 2)).then_some(())
+    if !matches!((model, little_u32(header, 44)?), (163, 1) | (166, 0 | 2)) {
+        return None;
+    }
+
+    // The mip data is stored smallest first, in reverse level index order.
+    let mut end = descriptor_end;
+    for level in bytes.get(80..index_end)?.rchunks_exact(24) {
+        let offset = usize::try_from(u64::from_le_bytes(level[..8].try_into().ok()?)).ok()?;
+        let length = usize::try_from(u64::from_le_bytes(level[8..16].try_into().ok()?)).ok()?;
+        if offset < end || length == 0 {
+            return None;
+        }
+        end = offset.checked_add(length)?;
+    }
+    alignment_tail(bytes, end)
 }
 
 fn webp_header(bytes: &[u8]) -> Option<()> {
-    if bytes.get(..4)? != b"RIFF"
-        || bytes.get(8..12)? != b"WEBP"
-        || !matches!(bytes.get(12..16)?, b"VP8 " | b"VP8L" | b"VP8X")
-        || usize::try_from(little_u32(bytes, 4)?).ok()? != bytes.len().checked_sub(8)?
-    {
+    if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WEBP" {
         return None;
     }
-    let length = usize::try_from(little_u32(bytes, 16)?).ok()?;
-    let padded_length = length.checked_add(length % 2)?;
-    (length > 0 && padded_length <= bytes.len().checked_sub(20)?).then_some(())
+    let end = usize::try_from(little_u32(bytes, 4)?)
+        .ok()?
+        .checked_add(8)?;
+    alignment_tail(bytes, end)?;
+    let mut chunks = bytes.get(12..end)?;
+    if !matches!(chunks.get(..4)?, b"VP8 " | b"VP8L" | b"VP8X") || little_u32(chunks, 4)? == 0 {
+        return None;
+    }
+    while !chunks.is_empty() {
+        let length = usize::try_from(little_u32(chunks, 4)?).ok()?;
+        let data_end = 8usize.checked_add(length)?;
+        let padding = length % 2;
+        if padding != 0 && *chunks.get(data_end)? != 0 {
+            return None;
+        }
+        chunks = chunks.get(data_end.checked_add(padding)?..)?;
+    }
+    Some(())
+}
+
+fn alignment_tail(bytes: &[u8], end: usize) -> Option<()> {
+    // Allow the same three-byte alignment convention as the glTF writer's core images.
+    let tail = bytes.get(end..)?;
+    (tail.len() <= 3 && tail.iter().all(|&byte| byte == 0)).then_some(())
 }
 
 fn little_u32(bytes: &[u8], offset: usize) -> Option<u32> {

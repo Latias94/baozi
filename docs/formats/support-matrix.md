@@ -6,7 +6,7 @@ require specification-conforming input and complete resources.
 
 | Format | Feature | Profile | Details |
 | --- | --- | --- | --- |
-| glTF 2.0 / GLB | `format-gltf` | Sparse and quantized geometry, skin/morph animation, PBR, variants, instancing, meshopt, pluggable Draco | [glTF](gltf.md) |
+| glTF 2.0 / GLB | `format-gltf` | Sparse and quantized geometry, skin/morph animation, PBR, variants, instancing, meshopt, WebP and Basis KTX2, pluggable Draco | [glTF](gltf.md) |
 | VRM 1.0 | `format-vrm` | GLB avatar, MToon, humanoid, expressions, SpringBone | [VRM](gltf.md#vrm-10) |
 | 3MF | `format-3mf` | Production assemblies, shared indexed geometry, base materials, corner colors and UVs | [3MF](threemf.md) |
 | OBJ / MTL | `format-obj` | Polygon, line and point geometry, Wavefront materials, sidecar textures | [OBJ](obj.md) |
@@ -21,7 +21,7 @@ losses, and Lenient returns diagnostics for the changes it applies.
 
 | Output | Encoding and scene data |
 | --- | --- |
-| GLB / glTF | GLB 2.0, JSON with an embedded buffer, or JSON with a sibling `.bin`. Preserves supported scene hierarchy, deformation and appearance. Writes uncompressed geometry. |
+| GLB / glTF | GLB 2.0, JSON with an embedded buffer, or JSON with a sibling `.bin`. Supports uncompressed, quantized, and meshopt-compressed geometry, plus embedded and separate PNG, JPEG, WebP, and Basis KTX2 images. |
 | OBJ / MTL | Polygon, line and point geometry, corner streams and smoothing groups. A file or sink can receive MTL and image sidecars. |
 | PLY | Binary little-endian or ASCII 1.0 with double coordinates, polygons, colors and custom scalar properties. |
 | STL | Binary or ASCII F32 triangles and facet normals. Lenient triangulates polygon fans and reports geometry or attribute loss. |

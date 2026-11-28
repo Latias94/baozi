@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use baozi::{
     ImportLimits, ImportMode, Importer,
-    export::{ExportErrorKind, ExportMode, Exporter},
+    export::{ExportErrorKind, ExportMode, Exporter, formats::GltfCompression},
     formats::gltf::GltfImporter,
     import::ImportErrorKind,
 };
@@ -46,17 +46,12 @@ pub fn run(data: &[u8]) -> bool {
     };
     assert_scene_reads(&report.scene);
 
-    static EXPORTERS: OnceLock<[Exporter; 2]> = OnceLock::new();
-    let exporters = EXPORTERS.get_or_init(|| {
-        [ExportMode::Lenient, ExportMode::Strict].map(|mode| Exporter::default().with_mode(mode))
-    });
-    let exporter = &exporters[usize::from(control & 0x20 != 0)];
     let name = if control & 8 == 0 {
         "roundtrip.glb"
     } else {
         "roundtrip.gltf"
     };
-    let bytes = match exporter.export_to_bytes(name, &report.scene) {
+    let bytes = match exporter(control).export_to_bytes(name, &report.scene) {
         Ok((bytes, _)) => bytes,
         Err(error) => {
             assert!(
@@ -75,9 +70,26 @@ pub fn run(data: &[u8]) -> bool {
         Err(error) if matches!(error.kind(), ImportErrorKind::LimitExceeded { .. }) => {
             return false;
         }
-        Err(error) => panic!("could not read exported {name}: {error}"),
+        Err(error) => panic!("could not read exported {name} with control {control:#04x}: {error}"),
     }
     true
+}
+
+fn exporter(control: u8) -> &'static Exporter {
+    static EXPORTERS: OnceLock<[[Exporter; 2]; 3]> = OnceLock::new();
+    let exporters = EXPORTERS.get_or_init(|| {
+        [
+            GltfCompression::None,
+            GltfCompression::Quantized,
+            GltfCompression::Meshopt,
+        ]
+        .map(|compression| {
+            [ExportMode::Lenient, ExportMode::Strict]
+                .map(|mode| Exporter::default().with_mode(mode).with_option(compression))
+        })
+    });
+    let compression = usize::from((control >> 6) % 3);
+    &exporters[compression][usize::from(control & 0x20 != 0)]
 }
 
 #[cfg(test)]
@@ -100,6 +112,43 @@ fn corpus_reaches_both_export_writers_and_strict_readback() {
         let mut input = vec![0x30];
         input.extend_from_slice(seed);
         assert!(run(&input));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn each_compression_reaches_strict_readback() {
+    // A float normal of [0.6, 0.0, 0.8] loses precision in a normalized short.
+    let source = br#"{
+        "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1}}]}],
+        "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+            {"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"}
+        ],
+        "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36}],
+        "buffers":[{"byteLength":72,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAmpkZPwAAAADNzEw/mpkZPwAAAADNzEw/mpkZPwAAAADNzEw/"}]
+    }"#;
+    let mut input = vec![0];
+    input.extend_from_slice(source);
+    for writer in [0, 0x08] {
+        for (bits, compression, strict_success) in [
+            (0, GltfCompression::None, true),
+            (0x40, GltfCompression::Quantized, false),
+            (0x80, GltfCompression::Meshopt, false),
+            (0xc0, GltfCompression::None, true),
+        ] {
+            input[0] = 0x10 | writer | bits;
+            assert_eq!(exporter(input[0]).option(), Some(&compression));
+            assert!(run(&input), "control byte {:#04x}", input[0]);
+            input[0] |= 0x20;
+            assert_eq!(
+                run(&input),
+                strict_success,
+                "control byte {:#04x}",
+                input[0]
+            );
+        }
     }
 }
 

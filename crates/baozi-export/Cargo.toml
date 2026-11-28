@@ -17,12 +17,13 @@ publish = true
 all-features = true
 
 [features]
-default = ["fs", "format-gltf", "format-stl", "format-obj", "format-ply"]
+default = ["fs", "format-gltf", "format-stl", "format-obj", "format-ply", "meshopt"]
 fs = ["dep:tempfile"]
 format-gltf = ["dep:baozi-postprocess", "dep:base64", "dep:bytemuck", "dep:glam", "dep:serde_json"]
 format-stl = []
 format-obj = []
 format-ply = []
+meshopt = ["format-gltf"]
 
 [dependencies]
 baozi-core.workspace = true
