@@ -19,12 +19,13 @@ all-features = true
 default = ["fs", "all-formats", "postprocess"]
 fs = ["baozi-import/fs", "baozi-export?/fs"]
 archive = ["baozi-import/archive"]
-all-formats = ["format-stl", "format-obj", "format-ply", "format-gltf", "format-3mf", "format-vrm"]
+all-formats = ["format-stl", "format-obj", "format-ply", "format-gltf", "format-3mf", "format-vrm", "format-fbx"]
 format-stl = ["baozi-import/encoding_rs"]
 format-obj = ["baozi-import/encoding_rs"]
 format-ply = []
 format-gltf = ["dep:baozi-format-gltf"]
 format-3mf = ["dep:baozi-format-3mf"]
+format-fbx = ["dep:baozi-format-fbx"]
 format-vrm = ["format-gltf", "baozi-format-gltf/vrm", "baozi-eval?/vrm"]
 postprocess = ["dep:baozi-postprocess"]
 export = ["dep:baozi-export", "baozi-export/meshopt", "baozi-export/format-stl", "baozi-export/format-obj", "baozi-export/format-ply"]
@@ -43,6 +44,7 @@ baozi-postprocess = { workspace = true, optional = true }
 baozi-export = { workspace = true, optional = true }
 baozi-format-gltf = { workspace = true, optional = true }
 baozi-format-3mf = { workspace = true, optional = true }
+baozi-format-fbx = { workspace = true, optional = true }
 
 [dev-dependencies]
 base64.workspace = true

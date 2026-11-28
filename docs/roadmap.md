@@ -31,8 +31,8 @@ foundations:
 
 ## v2 Foundation
 
-The workspace contains eight library crates and an installable `baozi` CLI. The default
-importer covers glTF/GLB, VRM 1.0, 3MF, OBJ/MTL, PLY, and STL. The optional `export` feature
+The workspace contains nine library crates and an installable `baozi` CLI. The default
+importer covers glTF/GLB, VRM 1.0, FBX, 3MF, OBJ/MTL, PLY, and STL. The optional `export` feature
 writes GLB/glTF, STL, OBJ/MTL, and PLY. Discovery lists glTF scenes and external dependencies
 without decoding geometry. The `archive` feature exposes the bounded ZIP namespace used by the
 3MF importer.
@@ -49,7 +49,7 @@ official VRM samples and larger glTF extension assets.
 | **P0** | glTF 2.0 / GLB, OBJ/MTL, PLY, STL | Core verified built-in baseline delivered through M0–M7 |
 | **P1** | VRM 1.0 and 3MF | Avatar metadata, MToon, and 3MF package and production assemblies are implemented |
 | **P1** | Collada | Streaming XML import through `FormatImporter` |
-| **P1** | Binary FBX 7.x | Optional format crate (`baozi-format-fbx`) behind `FormatImporter` |
+| **P1** | FBX 7.x | Binary and ASCII asset import with geometry, transforms, and animation |
 | **P1** | glTF compression | Pure Rust meshopt encoding and decoding, attribute quantization, and a configurable Draco decoder |
 | **P2** | `baozi-eval` | Samples animation, skinning, morphs, and VRM node constraints and packs vertex and index streams for GPU use |
 | **P2** | Asset conditioning | QEM simplification, opaque overdraw optimization, and first-use vertex layout |

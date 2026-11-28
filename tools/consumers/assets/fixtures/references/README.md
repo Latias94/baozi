@@ -4,7 +4,8 @@ The Assimp fixtures in `assimp/` retain their upstream bytes and accompanying li
 They come from the `test/models/` directory at commit
 [`6bf4b3a4f0d1750c4a4cdc5a3dd0fef4ec0a666d`](https://github.com/assimp/assimp/tree/6bf4b3a4f0d1750c4a4cdc5a3dd0fef4ec0a666d/test/models).
 They cover no-final-newline OBJ, a concave OBJ face with MTL, a PLY binary body that starts
-with a newline byte, multi-solid STL with omitted end names, and 3MF production assemblies.
+with a newline byte, multi-solid STL with omitted end names, 3MF production assemblies, and FBX
+geometry with compressed arrays and mirrored pivots.
 
 Two optional roots let the qualification test open larger and separately licensed
 assets directly from their source checkouts.

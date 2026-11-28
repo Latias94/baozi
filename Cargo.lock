@@ -88,6 +88,7 @@ dependencies = [
  "baozi-eval",
  "baozi-export",
  "baozi-format-3mf",
+ "baozi-format-fbx",
  "baozi-format-gltf",
  "baozi-import",
  "baozi-postprocess",
@@ -153,6 +154,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "baozi-fbx-conformance-consumer"
+version = "0.0.0"
+dependencies = [
+ "baozi",
+ "tempfile",
+]
+
+[[package]]
 name = "baozi-format-3mf"
 version = "0.1.0"
 dependencies = [
@@ -161,6 +170,16 @@ dependencies = [
  "flate2",
  "quick-xml",
  "rawzip",
+]
+
+[[package]]
+name = "baozi-format-fbx"
+version = "0.1.0"
+dependencies = [
+ "baozi-core",
+ "baozi-import",
+ "base64",
+ "flate2",
 ]
 
 [[package]]

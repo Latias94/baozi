@@ -2,6 +2,8 @@
 
 #[cfg(feature = "format-3mf")]
 pub use baozi_format_3mf as threemf;
+#[cfg(feature = "format-fbx")]
+pub use baozi_format_fbx as fbx;
 #[cfg(feature = "format-gltf")]
 pub use baozi_format_gltf as gltf;
 #[cfg(feature = "format-obj")]
@@ -32,5 +34,9 @@ pub(crate) fn register(registry: &mut baozi_import::FormatRegistry) {
     #[cfg(feature = "format-3mf")]
     registry
         .register(threemf::ThreeMfImporter)
+        .expect("unique built-in format ID");
+    #[cfg(feature = "format-fbx")]
+    registry
+        .register(fbx::FbxImporter)
         .expect("unique built-in format ID");
 }

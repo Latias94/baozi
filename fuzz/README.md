@@ -1,6 +1,6 @@
 # Baozi fuzz targets
 
-The eight cargo-fuzz targets exercise the public Baozi v2 APIs. Each format target registers its own
+The nine cargo-fuzz targets exercise the public Baozi v2 APIs. Each format target registers its own
 `FormatImporter` in a `baozi::Importer`. The lifecycle target also runs `Pipeline` steps on the
 owned `Scene`. The round-trip target exports imported scenes and reads the result back in Strict
 mode. The targets share their input drivers with the deterministic regressions.
@@ -12,6 +12,7 @@ mode. The targets share their input drivers with the deterministic regressions.
 | `ply_import` | Raw ASCII or binary PLY. |
 | `gltf_import` | Raw GLB starting with `glTF`, or JSON glTF optionally followed by a NUL and the bytes of `buffer.bin`. |
 | `threemf_import` | Raw ZIP input starting with `PK`, or an XML model payload wrapped in a checksummed 3MF package. |
+| `fbx_import` | Raw FBX 7.x ASCII or binary, including zlib-compressed property arrays. |
 | `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic format plugins exercise highest confidence, ties, unknown formats, case-insensitive extensions and the 4,096-byte probe boundary. The target checks the result on repeated reads in both registration orders. |
 | `edit_lifecycle` | A four-byte header and an OBJ, PLY, or self-contained glTF/GLB payload up to 8,192 bytes. |
 | `export_roundtrip` | A one-byte control prefix and a bounded input asset. The target exports admitted scenes to GLB or embedded glTF and reads successful exports with the Strict glTF importer. |
@@ -54,7 +55,7 @@ cancelled normal pass.
 
 | Control bits | Meaning |
 | --- | --- |
-| 0–2 | The value modulo five selects the input driver in this order: glTF/GLB, OBJ, PLY, STL, 3MF. The 3MF driver expects a ZIP package. |
+| 0–2 | The value modulo six selects glTF/GLB, OBJ, PLY, STL, 3MF, or FBX in that order. The 3MF driver expects a ZIP package. |
 | 3 | `0` writes GLB, `1` writes glTF with an embedded buffer. |
 | 4 | `0` imports in Lenient mode, `1` imports in Strict mode. |
 | 5 | `0` exports in Lenient mode, `1` exports in Strict mode. |
@@ -76,7 +77,8 @@ original geometry.
 The parser regressions verify OBJ and PLY topology, OBJ material and sidecar diagnostics, and
 ASCII and binary STL facet normals. 3MF regressions verify cube geometry, shared component meshes,
 an open triangle from a model XML seed wrapped in a 3MF package, rejection of malformed XML, and
-decompression limits. glTF regressions check scene selection, authored material and light factors,
+decompression limits. FBX regressions compare triangle geometry from ASCII and deflated binary
+arrays and exercise Strict GLB readback. glTF regressions check scene selection, authored material and light factors,
 strided quantization, implicit positive zero and alpha, and equivalent triangle geometry from
 GLB, embedded buffers and an external sidecar. Extension seeds cover GPU instancing, material
 variants, VRM expressions and spring joints, and meshopt index sequences and filters. Lenient recovery preserves valid geometry with
@@ -89,7 +91,7 @@ Verify the checked-in seed bytes with `shasum -a 256 -c --quiet SHA256SUMS` from
 ## Serial validation and retained campaigns
 
 Refresh the standalone lockfile after dependency changes, then run the seed suite and build the
-eight fuzz binaries from the repository root.
+nine fuzz binaries from the repository root.
 
 ```text
 cargo +1.88.0 test --locked --manifest-path fuzz/Cargo.toml
@@ -111,7 +113,7 @@ with the same target and scratch directory resumes from the saved corpus.
 Retain the exit status, logs, source revision and dirty diff, `rustc -Vv`, cargo-fuzz version,
 arguments, resulting corpus and any crashes.
 
-The scheduled workflow uploads corpus and logs for all eight targets. A manual run can set
+The scheduled workflow uploads corpus and logs for all nine targets. A manual run can set
 `resume_run_id` to a previous **Scheduled Fuzz** run in this repository. Each matrix job restores
 its own `corpus/<target>/` entries from the corresponding artifact and records the run ID in
 `environment.log`. A missing artifact or empty corpus fails that job.

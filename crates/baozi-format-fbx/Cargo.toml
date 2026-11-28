@@ -1,0 +1,22 @@
+[package]
+name = "baozi-format-fbx"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-format-fbx"
+authors.workspace = true
+description = "Binary and ASCII FBX importer for Baozi"
+readme = "README.md"
+keywords = ["3d", "fbx", "mesh", "animation", "import"]
+categories = ["parser-implementations", "rendering::data-formats"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+baozi-core.workspace = true
+baozi-import.workspace = true
+base64.workspace = true
+flate2.workspace = true

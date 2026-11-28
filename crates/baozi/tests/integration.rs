@@ -18,6 +18,8 @@ fn default_importer_lists_only_enabled_formats() {
         "gltf",
         #[cfg(feature = "format-3mf")]
         "3mf",
+        #[cfg(feature = "format-fbx")]
+        "fbx",
     ];
     let importer = Importer::default().with_mode(ImportMode::Lenient);
     let ids: Vec<_> = importer

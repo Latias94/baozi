@@ -61,6 +61,14 @@ doc = false
 bench = false
 
 [[bin]]
+name = "fbx_import"
+path = "fuzz_targets/fbx_import.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "registry_detection"
 path = "fuzz_targets/registry_detection.rs"
 required-features = ["fuzzing"]

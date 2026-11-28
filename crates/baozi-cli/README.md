@@ -1,7 +1,7 @@
 # Baozi CLI
 
 `baozi` inspects, validates, compares, and converts 3D assets. It reads STL, OBJ, PLY, 3MF, glTF,
-GLB, and VRM.
+GLB, VRM, and FBX.
 
 Install a published version with `cargo install --locked baozi-cli`. Use the source checkout to
 install the development version.

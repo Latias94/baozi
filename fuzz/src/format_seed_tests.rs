@@ -7,11 +7,30 @@ use baozi::{
 };
 
 use crate::support::{
-    PARSER_LIMITS, assert_loaded_assets, importer, only_primitive, package_xml, read_3mf, read_obj,
-    read_ply, read_stl, read_with_sidecar,
+    PARSER_LIMITS, assert_loaded_assets, importer, only_primitive, package_xml, read_3mf, read_fbx,
+    read_obj, read_ply, read_stl, read_with_sidecar,
 };
 
 const TRIANGLE: [[f32; 3]; 3] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+
+#[test]
+fn fbx_seeds_cover_ascii_and_deflated_binary_arrays() {
+    for seed in [
+        &include_bytes!("../corpus/fbx_import/ascii_mesh.fbx")[..],
+        &include_bytes!("../corpus/fbx_import/binary_mesh.fbx")[..],
+    ] {
+        for mode in [ImportMode::Lenient, ImportMode::Strict] {
+            let scene = read_fbx(seed, mode).unwrap().scene;
+            let primitive = only_primitive(&scene);
+            assert_eq!(primitive.topology, TopologyKind::Triangles);
+            assert_eq!(
+                primitive.positions.as_f64().unwrap(),
+                TRIANGLE.map(|position| position.map(f64::from))
+            );
+            assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2][..]));
+        }
+    }
+}
 
 #[test]
 fn threemf_seeds_preserve_cube_and_instances_and_reject_damaged_parts() {

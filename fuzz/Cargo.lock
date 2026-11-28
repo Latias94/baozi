@@ -28,6 +28,7 @@ dependencies = [
  "baozi-eval",
  "baozi-export",
  "baozi-format-3mf",
+ "baozi-format-fbx",
  "baozi-format-gltf",
  "baozi-import",
  "baozi-postprocess",
@@ -67,6 +68,16 @@ dependencies = [
  "baozi-core",
  "baozi-import",
  "quick-xml",
+]
+
+[[package]]
+name = "baozi-format-fbx"
+version = "0.1.0"
+dependencies = [
+ "baozi-core",
+ "baozi-import",
+ "base64",
+ "flate2",
 ]
 
 [[package]]

@@ -1,0 +1,85 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: {
+    FBXHeaderVersion: 1003
+    FBXVersion: 7400
+}
+GlobalSettings: {
+    Properties70: {
+        P: "UpAxis", "int", "Integer", "", 1
+        P: "UpAxisSign", "int", "Integer", "", 1
+        P: "FrontAxis", "int", "Integer", "", 2
+        P: "FrontAxisSign", "int", "Integer", "", 1
+        P: "CoordAxis", "int", "Integer", "", 0
+        P: "CoordAxisSign", "int", "Integer", "", 1
+        P: "UnitScaleFactor", "double", "Number", "", 100
+    }
+}
+Objects: {
+    Geometry: 10, "Geometry::Tetrahedron", "Mesh" {
+        Vertices: *12 { a: 0,0,0, 1.75,0,0, 0,1.3,0, 0,0,1 }
+        PolygonVertexIndex: *12 { a: 0,2,-2, 0,1,-4, 1,2,-4, 2,0,-4 }
+    }
+    Model: 11, "Model::Animated", "Mesh" {
+        Properties70: {
+            P: "Lcl Translation", "Lcl Translation", "", "A", 0,0.25,0
+            P: "Lcl Rotation", "Lcl Rotation", "", "A", 0,0,20
+            P: "RotationActive", "bool", "", "", 1
+            P: "RotationPivot", "Vector3D", "Vector", "", 0.25,0.1,0
+            P: "PreRotation", "Vector3D", "Vector", "", 0,0,10
+        }
+    }
+    AnimationStack: 20, "AnimStack::Linear", "" {
+        Properties70: {
+            P: "LocalStart", "KTime", "Time", "", 0
+            P: "LocalStop", "KTime", "Time", "", 92372316000
+        }
+    }
+    AnimationLayer: 21, "AnimLayer::BaseLayer", "" {}
+    AnimationCurveNode: 22, "AnimCurveNode::T", "" {
+        Properties70: {
+            P: "d|X", "Number", "", "A", 0
+            P: "d|Y", "Number", "", "A", 0.25
+            P: "d|Z", "Number", "", "A", 0
+        }
+    }
+    AnimationCurveNode: 23, "AnimCurveNode::R", "" {
+        Properties70: {
+            P: "d|X", "Number", "", "A", 0
+            P: "d|Y", "Number", "", "A", 0
+            P: "d|Z", "Number", "", "A", 20
+        }
+    }
+    AnimationCurve: 24, "AnimCurve::TX", "" {
+        Default: 0
+        KeyVer: 4009
+        KeyTime: *2 { a: 0,92372316000 }
+        KeyValueFloat: *2 { a: 0,2 }
+        KeyAttrFlags: *1 { a: 4 }
+        KeyAttrDataFloat: *4 { a: 0,0,0,0 }
+        KeyAttrRefCount: *1 { a: 2 }
+    }
+    AnimationCurve: 25, "AnimCurve::RZ", "" {
+        Default: 20
+        KeyVer: 4009
+        KeyTime: *2 { a: 0,92372316000 }
+        KeyValueFloat: *2 { a: 20,100 }
+        KeyAttrFlags: *1 { a: 4 }
+        KeyAttrDataFloat: *4 { a: 0,0,0,0 }
+        KeyAttrRefCount: *1 { a: 2 }
+    }
+}
+Connections: {
+    C: "OO", 11,0
+    C: "OO", 10,11
+    C: "OO", 21,20
+    C: "OO", 22,21
+    C: "OO", 23,21
+    C: "OP", 22,11,"Lcl Translation"
+    C: "OP", 23,11,"Lcl Rotation"
+    C: "OP", 24,22,"d|X"
+    C: "OP", 25,23,"d|Z"
+}
+Takes: {
+    Current: "Linear"
+    Take: "Linear" { LocalTime: 0,92372316000 }
+}

@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use baozi::{
     AssetPath, ImportError, ImportLimits, ImportMode, ImportReport, Importer, MemoryAssetIo, Scene,
     formats::{
-        gltf::GltfImporter, obj::ObjImporter, ply::PlyImporter, stl::StlImporter,
+        fbx::FbxImporter, gltf::GltfImporter, obj::ObjImporter, ply::PlyImporter, stl::StlImporter,
         threemf::ThreeMfImporter,
     },
     import::{FormatImporter, FormatRegistry},
@@ -84,6 +84,11 @@ pub fn read_3mf(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportErr
             .map(|mode| importer(ThreeMfImporter, limits).with_mode(mode))
     });
     importers[usize::from(mode == ImportMode::Strict)].read_bytes("fuzz.3mf", data)
+}
+
+pub fn read_fbx(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
+    static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
+    for_mode(&IMPORTERS, FbxImporter, mode).read_bytes("fuzz.fbx", data)
 }
 
 /// Wraps a raw model XML input in the minimal 3MF package used by the fuzzer.
