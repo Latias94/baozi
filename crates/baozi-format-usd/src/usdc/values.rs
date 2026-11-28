@@ -1,17 +1,19 @@
 //! Typed Crate 0.8.0 values. Type IDs follow Pixar v25.11 `sdf/crateDataTypes.h`.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use baozi_import::{
-    DecodeBudget, ImportContext, ImportError, ImportLimits, try_reserve_map, try_reserve_set,
+use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits, try_reserve_set};
+
+use crate::layer::{
+    Field, ListOp, Name, Reference, Value,
+    paths::{self, PathEdits},
+    push,
 };
-
-use crate::layer::{Field, ListOp, Name, Reference, Value, push};
 
 use super::compression::integers;
 use super::structure::Tables;
-use super::{Reader, Scratch, checkpoint, hash_bytes, invalid, owned_name, size};
+use super::{Reader, checkpoint, hash_bytes, invalid, owned_name, size};
 
 const STRING: u8 = 10;
 const ASSET: u8 = 12;
@@ -232,102 +234,23 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
             groups[i] = ids;
         }
 
-        // SdfListOp applies Delete, Add, Prepend, Append, then Reorder. A single authored
-        // spec has an empty weaker list. Appended items move to the end even if already present.
         let [_, added, prepended, appended, _, ordered] = groups;
-        let source = prepended.iter().chain(added).chain(appended);
-        let front = prepended.len() + added.len();
-        let count = front + appended.len();
-        let capacity = count.max(ordered.len());
-        let _map = self.ctx.reserve_bytes(
-            "USDC property path order",
-            hash_bytes::<(u32, usize)>(capacity)?,
-        )?;
-        let mut positions = HashMap::new();
-        try_reserve_map(&mut positions, capacity, "USDC property path order")?;
-        for (i, &id) in source.clone().enumerate() {
-            checkpoint(self.ctx, i)?;
-            let id = u32::from_le_bytes(id);
-            if i < front {
-                positions.entry(id).or_insert(i);
-            } else {
-                positions.insert(id, i);
-            }
-        }
-        let mut paths = Scratch::new(
-            positions.len(),
-            "USDC effective property path indices",
+        paths::combine(
+            PathEdits {
+                added,
+                prepended,
+                appended,
+                ordered,
+            },
+            |&id| id,
+            |&id| {
+                self.tables
+                    .path(u32::from_le_bytes(id), self.ctx)
+                    .map(Value::Path)
+            },
+            self.budget,
             self.ctx,
-        )?;
-        for (i, &id) in source.enumerate() {
-            checkpoint(self.ctx, i)?;
-            let id = u32::from_le_bytes(id);
-            if positions.get(&id) == Some(&i) {
-                paths.rows.push(id);
-            }
-        }
-        let mut output = self.budget.array(paths.rows.len(), "USDC property paths")?;
-        if ordered.is_empty() {
-            self.extend_paths(&paths.rows, &mut output)?;
-        } else {
-            self.reorder_paths(&paths.rows, ordered, &mut positions, &mut output)?;
-        }
-        Ok(Value::Array(output))
-    }
-
-    fn reorder_paths(
-        &self,
-        paths: &[u32],
-        ordered: &[[u8; 4]],
-        positions: &mut HashMap<u32, usize>,
-        output: &mut Vec<Value<'a>>,
-    ) -> Result<(), ImportError> {
-        positions.clear();
-        for (i, &id) in ordered.iter().enumerate() {
-            checkpoint(self.ctx, i)?;
-            positions.entry(u32::from_le_bytes(id)).or_insert(i);
-        }
-        // Each ordered path moves together with the following unlisted paths. The prefix
-        // before the first ordered path keeps its original position.
-        let mut runs = Scratch::filled(
-            ordered.len(),
-            None::<(usize, usize)>,
-            "USDC property path order runs",
-            self.ctx,
-        )?;
-        let mut previous = None;
-        let mut start = 0;
-        for (i, id) in paths.iter().enumerate() {
-            checkpoint(self.ctx, i)?;
-            if let Some(&next) = positions.get(id) {
-                if let Some(row) = previous {
-                    runs.rows[row] = Some((start, i));
-                } else {
-                    self.extend_paths(&paths[..i], output)?;
-                }
-                previous = Some(next);
-                start = i;
-            }
-        }
-        let Some(row) = previous else {
-            return self.extend_paths(paths, output);
-        };
-        runs.rows[row] = Some((start, paths.len()));
-        for (i, run) in runs.rows.into_iter().enumerate() {
-            checkpoint(self.ctx, i)?;
-            if let Some((start, end)) = run {
-                self.extend_paths(&paths[start..end], output)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn extend_paths(&self, paths: &[u32], output: &mut Vec<Value<'a>>) -> Result<(), ImportError> {
-        for (i, &id) in paths.iter().enumerate() {
-            checkpoint(self.ctx, i)?;
-            output.push(Value::Path(self.tables.path(id, self.ctx)?));
-        }
-        Ok(())
+        )
     }
 
     pub(super) fn token_vector(
@@ -645,6 +568,7 @@ impl<'t, 'a, 'io> Values<'t, 'a, 'io> {
                     }
                     Value::Path(path)
                 }
+                // Asset arrays encode StringIndex entries; inline scalar assets use TokenIndex.
                 ASSET => Value::Asset(self.name(STRING, index)?),
                 STRING | Self::TOKEN => Value::Text(self.name(kind, index)?),
                 _ => return Err(invalid("invalid USDC indexed array type")),
@@ -889,7 +813,7 @@ fn attribute_rep(rep: Rep, name: &str) -> Result<(), ImportError> {
         "uint64" => 6,
         "half" => 7,
         "float" => 8,
-        "double" => 9,
+        "double" | "timecode" => Number::DOUBLE_KIND,
         "string" => STRING,
         "token" => Rep::TOKEN,
         "asset" => ASSET,

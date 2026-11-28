@@ -41,16 +41,12 @@ pub(super) fn read<'a, 'data>(
     budget: &DecodeBudget,
     context: &mut ImportContext<'_>,
 ) -> Result<Vec<Group<'a>>, ImportError> {
+    let binding = material_binding(prim, context)?;
     let base = Binding {
-        target: binding(prim, context)?,
+        target: binding.map(|binding| binding.target),
         subset: None,
     };
-    let mesh_owns_binding = base.target.is_some()
-        && prim
-            .property("material:binding")
-            .and_then(|property| field(&property.fields, "bindMaterialAs"))
-            .and_then(Value::text)
-            == Some("strongerThanDescendants");
+    let mesh_owns_binding = binding.is_some_and(|binding| binding.stronger);
     let partition = match value(prim, "subsetFamily:materialBind:familyType", context)? {
         None => false,
         Some(Value::Text(family_type)) if family_type == "partition" => true,
@@ -93,7 +89,7 @@ pub(super) fn read<'a, 'data>(
             continue;
         }
         check_animation(subset, context)?;
-        let target = binding(subset, context)?;
+        let target = material_binding(subset, context)?.map(|binding| binding.target);
         if !matches!(value(subset, "familyName", context)?, Some(Value::Text(family)) if family == "materialBind")
         {
             if target.is_some() {
@@ -227,10 +223,16 @@ pub(super) fn read<'a, 'data>(
     Ok(groups)
 }
 
-fn binding<'a>(
+#[derive(Clone, Copy)]
+pub(crate) struct MaterialBinding<'a> {
+    pub(crate) target: &'a str,
+    pub(crate) stronger: bool,
+}
+
+pub(crate) fn material_binding<'a>(
     prim: &'a Prim<'_>,
     context: &mut ImportContext<'_>,
-) -> Result<Option<&'a str>, ImportError> {
+) -> Result<Option<MaterialBinding<'a>>, ImportError> {
     for (row, property) in prim.properties.iter().enumerate() {
         checkpoint(row, context)?;
         if property.name.starts_with("material:binding:")
@@ -261,23 +263,31 @@ fn binding<'a>(
         .value
         .as_ref()
         .or_else(|| field(&property.fields, "targetPaths"));
-    match value {
-        None | Some(Value::None) => return Ok(None),
-        Some(Value::Path(target)) if !target.is_empty() => return Ok(Some(target)),
+    let target = match value {
         Some(Value::Array(targets)) => match targets.as_slice() {
             [] => return Ok(None),
-            [Value::Path(target)] if !target.is_empty() => return Ok(Some(target)),
-            _ => {}
+            [target @ Value::Path(_)] => Some(target),
+            _ => value,
         },
-        _ => {}
+        _ => value,
+    };
+    match target {
+        None | Some(Value::None) => Ok(None),
+        Some(Value::Path(target)) if !target.is_empty() => Ok(Some(MaterialBinding {
+            target,
+            stronger: field(&property.fields, "bindMaterialAs").and_then(Value::text)
+                == Some("strongerThanDescendants"),
+        })),
+        _ => {
+            recover(
+                prim,
+                "usd.material_binding",
+                "direct material relationship must have one prim target",
+                context,
+            )?;
+            Ok(None)
+        }
     }
-    recover(
-        prim,
-        "usd.material_binding",
-        "direct material relationship must have one prim target",
-        context,
-    )?;
-    Ok(None)
 }
 
 fn holes(

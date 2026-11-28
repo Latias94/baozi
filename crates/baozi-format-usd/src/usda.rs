@@ -1,6 +1,7 @@
 //! Borrowing USDA 1.0 reader for the internal layer model.
 
 mod lexer;
+mod paths;
 #[cfg(test)]
 mod tests;
 mod value;
@@ -136,6 +137,7 @@ impl<'a> Parser<'a, '_, '_> {
         depth: usize,
         mut selection: Option<Selection>,
     ) -> Result<(), ImportError> {
+        let first_property = layer.prims[index].properties.len();
         let mut variant_count = 0;
         let mut body = None;
         while !self.eat(b'}')? {
@@ -168,6 +170,13 @@ impl<'a> Parser<'a, '_, '_> {
             }
             self.statement_end(Some(b'}'))?;
         }
+        paths::merge_properties(
+            &mut layer.prims,
+            index,
+            first_property,
+            self.budget,
+            self.ctx,
+        )?;
         if variant_count == 1
             && let (Some(selection), Some((marker, body))) = (selection, body)
         {

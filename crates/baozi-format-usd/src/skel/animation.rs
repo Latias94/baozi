@@ -313,16 +313,6 @@ impl Pose<'_, '_, '_> {
         } else {
             animation.first
         };
-        let vec_interpolation = if timeline.held {
-            AnimationInterpolation::Step
-        } else {
-            AnimationInterpolation::Linear
-        };
-        let quat_interpolation = if timeline.held {
-            AnimationInterpolation::Step
-        } else {
-            AnimationInterpolation::Slerp
-        };
         for (track, target) in [
             (
                 &animation.translation,
@@ -333,7 +323,7 @@ impl Pose<'_, '_, '_> {
             if let Some(samples) = track.values(self.column, constant_time, vector, budget, ctx)? {
                 let channel = AnimationChannel::new(
                     target,
-                    vec_interpolation,
+                    AnimationInterpolation::Linear,
                     samples.times,
                     AnimationValues::Vec3(samples.values),
                 );
@@ -347,7 +337,7 @@ impl Pose<'_, '_, '_> {
         {
             let channel = AnimationChannel::new(
                 AnimationTarget::NodeRotation(node),
-                quat_interpolation,
+                AnimationInterpolation::Slerp,
                 samples.times,
                 AnimationValues::Quat(samples.values),
             );

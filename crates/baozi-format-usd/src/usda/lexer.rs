@@ -108,7 +108,7 @@ impl<'a, 'b, 'ctx> Lexer<'a, 'b, 'ctx> {
                 self.path()?;
                 Kind::Path
             }
-            Some(b'-' | b'0'..=b'9') => {
+            Some(b'+' | b'-' | b'0'..=b'9') => {
                 self.number()?;
                 Kind::Number
             }
@@ -144,7 +144,14 @@ impl<'a, 'b, 'ctx> Lexer<'a, 'b, 'ctx> {
     }
 
     pub(super) fn raw(&self, token: Token) -> &'a [u8] {
-        &self.bytes[token.start..token.end]
+        let bytes = &self.bytes[token.start..token.end];
+        // The integer range check uses the unsigned spelling for positive values.
+        // Keep the sign in the token span for diagnostics.
+        if token.kind == Kind::Number {
+            bytes.strip_prefix(b"+").unwrap_or(bytes)
+        } else {
+            bytes
+        }
     }
 
     pub(super) fn subrange(&self, start: usize, end: usize) -> Self {
@@ -370,9 +377,9 @@ impl<'a, 'b, 'ctx> Lexer<'a, 'b, 'ctx> {
 
     fn number(&mut self) -> Result<(), ImportError> {
         let start = self.at;
-        if self.byte() == Some(b'-') {
+        if matches!(self.byte(), Some(b'+' | b'-')) {
             self.advance(1)?;
-            if self.rest().starts_with(b"inf") {
+            if matches!(self.rest().get(..3), Some(b"inf" | b"nan")) {
                 return self.advance(3);
             }
         }

@@ -4,7 +4,15 @@ The reference is Pixar OpenUSD `v25.11` at commit `363a7c8da8d1937072a5f0989e91f
 
 ## Generate the inputs and reference points
 
-Use the Python bindings from `usd-core==25.11` and `usdzip` from OpenUSD 25.11. Run the Python block with the desired output directory as its sole argument. It retains the original Skeleton, SkelAnimation, and three Mesh prims. It removes the BasisCurves, Sphere, Cube, and Cylinder siblings so the result enters Baozi's Strict mesh profile. [OpenUSD runtime profile](../adr/0051-usd-runtime-profile.md)
+Use the Python bindings from `usd-core==25.11` and `usdzip` from OpenUSD 25.11. Install the
+bindings in a virtual environment created with Python 3.13 using `python3.13 -m venv .venv-usd`
+and `.venv-usd/bin/python -m pip install usd-core==25.11`. Use that environment's interpreter
+to run the Python block with the desired output directory as its sole argument. The OpenUSD
+wheel includes native code tied to the Python version used to install it.
+
+The script retains the original Skeleton, SkelAnimation, and three Mesh prims. It removes the
+BasisCurves, Sphere, Cube, and Cylinder siblings so the result enters Baozi's Strict mesh
+profile. [OpenUSD runtime profile](../adr/0051-usd-runtime-profile.md)
 
 ```python
 import hashlib

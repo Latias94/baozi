@@ -28,6 +28,9 @@ const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 const USDZ_ALIGNMENT: NonZeroU64 = NonZeroU64::new(64).unwrap();
 
 /// Imports a bounded OpenUSD stage from a USDA or USDC layer or a USDZ package.
+///
+/// After format selection, a ZIP signature can identify a package when the path
+/// has no concrete USD encoding suffix.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UsdImporter;
 
@@ -90,11 +93,7 @@ fn primary<T>(
     budget: &DecodeBudget,
     visit: impl FnOnce(&Layer<'_>, &Files<'_>, &mut ImportContext<'_>) -> Result<T, ImportError>,
 ) -> Result<T, ImportError> {
-    let origin = context.source_path().clone();
-    if origin
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("usdz"))
-    {
+    if primary_is_package(context)? {
         let zip = context.open_primary_zip()?;
         let root = zip.aligned_stored_root(USDZ_ALIGNMENT)?;
         for entry in zip.entries() {
@@ -123,6 +122,7 @@ fn primary<T>(
         let bytes = zip_bytes(&zip, root)?;
         visit(&decode(&bytes, root, budget, context)?, &files, context)
     } else {
+        let origin = context.source_path().clone();
         let files = Files {
             origin: &origin,
             zip: None,
@@ -130,6 +130,24 @@ fn primary<T>(
         let bytes = context.read_primary()?;
         visit(&decode(&bytes, &origin, budget, context)?, &files, context)
     }
+}
+
+fn primary_is_package(context: &mut ImportContext<'_>) -> Result<bool, ImportError> {
+    if let Some(extension) = context.source_path().extension() {
+        if extension.eq_ignore_ascii_case("usdz") {
+            return Ok(true);
+        }
+        if extension.eq_ignore_ascii_case("usda") || extension.eq_ignore_ascii_case("usdc") {
+            return Ok(false);
+        }
+    }
+
+    let mut header = [0; ZIP_MAGIC.len()];
+    if context.primary_len() < header.len() as u64 {
+        return Ok(false);
+    }
+    context.read_primary_exact_at(0, &mut header)?;
+    Ok(header.as_slice() == ZIP_MAGIC)
 }
 
 pub(crate) fn decode<'a>(

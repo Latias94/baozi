@@ -9,7 +9,11 @@ use crate::{
     layer::{Layer, ListOp, Specifier, Value, field},
 };
 
-use super::read;
+use super::{
+    Reader,
+    structure::{Sections, Tables},
+    values::{Rep, Values},
+};
 
 // Apple USD Tools 0.25.11: USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0
 // usdcat runtime-slice.usda -o runtime-slice.usdc
@@ -17,6 +21,9 @@ const STATIC: &[u8] = include_bytes!("fixtures/runtime-slice.usdc");
 const PREVIEW: &[u8] = include_bytes!("fixtures/preview.usdc");
 const ARCS: &[u8] = include_bytes!("fixtures/arcs.usdc");
 const VARIANTS: &[u8] = include_bytes!("fixtures/variants.usdc");
+// Apple USD Tools 0.25.11: USD_WRITE_NEW_USDC_FILES_AS_VERSION=0.8.0
+// usdcat asset-array.usda -o asset-array.usdc
+const ASSET_ARRAY: &[u8] = include_bytes!("fixtures/asset-array.usdc");
 
 // Exported with usd-core 25.11 (same version setting as above), from the Pixar skinning test inputs:
 // https://github.com/PixarAnimationStudios/OpenUSD/blob/363a7c8da8d1937072a5f0989e91faf72eb1fa76/pxr/usd/usdSkel/testenv/testUsdSkelBakeSkinning/lbs.usda
@@ -27,27 +34,34 @@ struct Probe<F>(F);
 
 impl<F> FormatImporter for Probe<F>
 where
-    F: Fn(&Layer<'_>) + Send + Sync + 'static,
+    F: Fn(&[u8], &DecodeBudget, &ImportContext<'_>) -> Result<(), ImportError>
+        + Send
+        + Sync
+        + 'static,
 {
     fn info(&self) -> FormatInfo {
         FormatInfo {
             id: "usdc-reader-test",
             name: "USDC reader test",
-            extensions: &["usdc"],
+            extensions: &["usda", "usdc"],
         }
     }
 
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
         let bytes = ctx.read_primary()?;
         let budget = DecodeBudget::new(*ctx.limits(), ctx.budget());
-        let layer = read(&bytes, &budget, ctx)?;
-        self.0(&layer);
+        self.0(&bytes, &budget, ctx)?;
         Ok(Scene::default())
     }
 }
 
 fn importer(check: impl Fn(&Layer<'_>) + Send + Sync + 'static) -> Importer {
-    Importer::new(FormatRegistry::new()).with_format(Probe(check))
+    Importer::new(FormatRegistry::new()).with_format(Probe(
+        move |bytes: &[u8], budget: &DecodeBudget, ctx: &ImportContext<'_>| {
+            check(&crate::decode(bytes, ctx.source_path(), budget, ctx)?);
+            Ok(())
+        },
+    ))
 }
 
 fn numbers(value: &Value<'_>) -> Vec<f64> {
@@ -57,6 +71,216 @@ fn numbers(value: &Value<'_>) -> Vec<f64> {
         .iter()
         .map(|item| item.number().unwrap())
         .collect()
+}
+
+#[test]
+fn pixar_asset_arrays_preserve_path_strings_and_scalar_assets() {
+    let importer = importer(|layer| {
+        let prim = &layer.prims[0];
+        let assets = prim.property("assets").unwrap();
+        assert_eq!(assets.type_name, "asset[]");
+        assert!(matches!(
+            assets.value.as_ref().and_then(Value::sequence),
+            Some([Value::Asset(base), Value::Asset(normal), Value::Asset(empty)])
+                if base == "textures/base color.png" && normal == "./normal.png" && empty.is_empty()
+        ));
+        assert!(
+            matches!(prim.value("scalar"), Some(Value::Asset(path)) if path == "./roughness.png")
+        );
+        assert!(matches!(
+            prim.value("strings").and_then(Value::sequence),
+            Some([Value::Text(a), Value::Text(b)]) if a == "unrelated string" && b == "another string"
+        ));
+        assert!(matches!(
+            prim.value("tokens").and_then(Value::sequence),
+            Some([Value::Text(a), Value::Text(b)]) if a == "unrelatedToken" && b == "anotherToken"
+        ));
+    });
+    importer.read_bytes("assets.usdc", ASSET_ARRAY).unwrap();
+    importer
+        .read_bytes("assets.usda", include_bytes!("fixtures/asset-array.usda"))
+        .unwrap();
+}
+
+#[test]
+fn reads_double_backed_timecode_values_in_crate_08() {
+    // Native SdfTimeCode uses Crate 0.9. These reps exercise the 0.8 double representation.
+    Importer::new(FormatRegistry::new())
+        .with_format(Probe(
+            |bytes: &[u8], budget: &DecodeBudget, ctx: &ImportContext<'_>| {
+                let (sections, body) = Sections::read(bytes, ctx)?;
+                let tables = Tables::read(sections, body, ctx)?;
+                let values = Values::new(&tables, body.len(), budget, ctx);
+                let double = (1u64 << 62) | (9 << 48) | u64::from(2.5f32.to_bits());
+                let rep = Rep::read(&mut Reader::new(&double.to_le_bytes()), body.len())?;
+                assert!(matches!(values.attribute(rep, "timecode")?, Value::Float(2.5)));
+                let array = (1u64 << 63) | (9 << 48);
+                let rep = Rep::read(&mut Reader::new(&array.to_le_bytes()), body.len())?;
+                assert!(matches!(values.attribute(rep, "timecode[]")?, Value::Array(items) if items.is_empty()));
+                assert!(values.attribute(rep, "timecode").is_err());
+                Ok(())
+            },
+        ))
+        .read_bytes("static.usdc", STATIC)
+        .unwrap();
+}
+
+#[test]
+fn usda_accepts_signed_numbers_and_special_values() {
+    let source = br#"#usda 1.0
+def "Values" {
+    int count = +1
+    timecode clock = +1.0
+    timecode[] times = [+.5, +1e+2, +inf, -nan, -0]
+    timecode clock.timeSamples = {+1: +2.0}
+}
+"#;
+    importer(|layer| {
+        let prim = &layer.prims[0];
+        assert!(matches!(prim.value("count"), Some(Value::Integer(1))));
+        assert!(matches!(prim.value("clock"), Some(Value::Float(1.0))));
+        let items = numbers(prim.value("times").unwrap());
+        assert_eq!(&items[..3], &[0.5, 100.0, f64::INFINITY]);
+        assert!(items[3].is_nan() && items[3].is_sign_negative());
+        assert_eq!(items[4].to_bits(), (-0.0f64).to_bits());
+        assert!(matches!(
+            prim.value("clock.timeSamples"),
+            Some(Value::Dictionary(samples)) if matches!(samples.as_slice(), [(Value::Float(1.0), Value::Float(2.0))])
+        ));
+    })
+    .read_bytes("numbers.usda", source)
+    .unwrap();
+
+    let out_of_range = b"#usda 1.0\ndef \"Values\" { int count = +9223372036854775808 }\n";
+    let error = importer(|_| panic!("out-of-range integer parsed as a float"))
+        .read_bytes("overflow.usda", out_of_range)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("outside the signed 64-bit layer range")
+    );
+}
+
+#[test]
+fn usda_combines_canonical_relationships_and_connections() {
+    let source = br#"#usda 1.0
+def "Root" {
+    rel material:binding (
+        bindMaterialAs = "strongerThanDescendants"
+    )
+    delete rel material:binding = </Old>
+    prepend rel material:binding = [</New>]
+    rel metadataOnly (documentation = "declared")
+    delete rel deleted = </Old>
+    reorder rel reordered = </Old>
+
+    delete token outputs:surface.connect = </Old.outputs:surface>
+    token outputs:surface = "fallback"
+    prepend token outputs:surface.connect = </New.outputs:surface>
+    delete token outputs:old.connect = </Old.outputs:surface>
+
+    prepend rel replaced = </Earlier>
+    rel replaced = </Explicit>
+    append rel replaced = </Replaced>
+    append rel replaced = </Kept>
+    prepend rel cleared = </Earlier>
+    rel cleared = None
+}
+"#;
+    importer(|layer| {
+        let prim = &layer.prims[0];
+        let binding = prim.property("material:binding").unwrap();
+        assert_eq!(binding.type_name, "rel");
+        assert_eq!(
+            field(&binding.fields, "bindMaterialAs").and_then(Value::text),
+            Some("strongerThanDescendants")
+        );
+        assert!(field(&binding.fields, "targetPaths").is_none());
+        assert!(matches!(
+            binding.value.as_ref().and_then(Value::sequence),
+            Some([Value::Path(path)]) if path == "/New"
+        ));
+        let metadata = prim.property("metadataOnly").unwrap();
+        assert!(metadata.value.is_none());
+        assert_eq!(
+            field(&metadata.fields, "documentation").and_then(Value::text),
+            Some("declared")
+        );
+
+        for (name, field_name, operation) in [
+            ("deleted", "targetPaths", ListOp::Delete),
+            ("reordered", "targetPaths", ListOp::Reorder),
+            ("outputs:old.connect", "connectionPaths", ListOp::Delete),
+        ] {
+            let single = prim.property(name).unwrap();
+            assert_eq!(
+                (&*single.fields[0].name, single.fields[0].operation),
+                (field_name, Some(operation))
+            );
+        }
+        let output = prim.property("outputs:surface.connect").unwrap();
+        assert!(field(&output.fields, "connectionPaths").is_none());
+        assert!(matches!(
+            output.value.as_ref().and_then(Value::sequence),
+            Some([Value::Path(path)]) if path == "/New.outputs:surface"
+        ));
+        assert_eq!(
+            prim.value("outputs:surface").and_then(Value::text),
+            Some("fallback")
+        );
+        assert_eq!(prim.value("replaced").and_then(Value::text), Some("/Kept"));
+        assert_eq!(
+            prim.property("replaced").unwrap().fields[0].operation,
+            Some(ListOp::Append)
+        );
+        assert!(matches!(prim.value("cleared"), Some(Value::None)));
+        for name in [
+            "material:binding",
+            "outputs:surface.connect",
+            "replaced",
+            "cleared",
+        ] {
+            assert_eq!(
+                prim.properties
+                    .iter()
+                    .filter(|prop| prop.name == name)
+                    .count(),
+                1
+            );
+        }
+    })
+    .read_bytes("list-ops.usda", source)
+    .unwrap();
+}
+
+#[test]
+fn usda_path_edits_compare_relative_and_absolute_targets() {
+    let source = br#"#usda 1.0
+def "World" {
+    def "Alias" {
+        prepend rel target = [<../Looks>, <Mesh>]
+        append rel target = </World/Looks>
+        reorder rel target = [<../Looks>, </World/Alias/Mesh>]
+        prepend token outputs:test.connect = <.outputs:local>
+        append token outputs:test.connect = </World/Alias.outputs:local>
+    }
+}
+"#;
+    importer(|layer| {
+        let prim = &layer.prims[1];
+        assert!(matches!(
+            prim.value("target").and_then(Value::sequence),
+            Some([Value::Path(looks), Value::Path(mesh)])
+                if looks == "/World/Looks" && mesh == "/World/Alias/Mesh"
+        ));
+        assert!(matches!(
+            prim.value("outputs:test.connect").and_then(Value::sequence),
+            Some([Value::Path(path)]) if path == "/World/Alias.outputs:local"
+        ));
+    })
+    .read_bytes("relative.usda", source)
+    .unwrap();
 }
 
 #[test]
@@ -329,7 +553,7 @@ fn rejects_other_versions_and_invalid_indirect_offsets() {
 
 #[test]
 fn disjoint_authored_variant_precedes_local_opinions_and_overlap_stays_visible() {
-    importer(|layer| {
+    let importer = importer(|layer| {
         let Value::Array(sublayers) = field(&layer.fields, "subLayers").unwrap() else {
             panic!("missing sublayers");
         };
@@ -402,7 +626,9 @@ fn disjoint_authored_variant_precedes_local_opinions_and_overlap_stays_visible()
             (selections[0].0.text(), selections[0].1.text()),
             (Some("look"), Some("red"))
         );
-    })
-    .read_bytes("variants.usdc", VARIANTS)
-    .unwrap();
+    });
+    importer.read_bytes("variants.usdc", VARIANTS).unwrap();
+    importer
+        .read_bytes("variants.usda", include_bytes!("fixtures/variants.usda"))
+        .unwrap();
 }

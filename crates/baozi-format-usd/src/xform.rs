@@ -41,7 +41,6 @@ impl Motion {
         node: NodeId,
         first: f64,
         rate: f64,
-        held: bool,
     ) -> Result<AnimationChannel, ImportError> {
         let Self { mut times, values } = self;
         times
@@ -76,16 +75,7 @@ impl Motion {
                 AnimationInterpolation::Slerp,
             ),
         };
-        Ok(AnimationChannel::new(
-            target,
-            if held {
-                AnimationInterpolation::Step
-            } else {
-                interp
-            },
-            times,
-            values,
-        ))
+        Ok(AnimationChannel::new(target, interp, times, values))
     }
 }
 
@@ -272,7 +262,6 @@ pub(crate) fn read(
     prim: &Prim<'_>,
     budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
-    held: bool,
 ) -> Result<Transform, ImportError> {
     let mut transform = Transform {
         reset: false,
@@ -348,9 +337,7 @@ pub(crate) fn read(
             continue;
         };
         if !samples.is_empty() {
-            if matches!(op, Op::Transform)
-                || invert && !held && matches!(op, Op::Scale | Op::AxisScale(_))
-            {
+            if matches!(op, Op::Transform) || invert && matches!(op, Op::Scale | Op::AxisScale(_)) {
                 ctx.recover(
                     "usd.xform_animation",
                     format!("operation {name:?} has interpolation that the scene cannot represent"),

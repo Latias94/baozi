@@ -15,6 +15,10 @@ use crate::{
     visuals, xform,
 };
 
+use self::material_bindings::MaterialAncestors;
+
+mod material_bindings;
+
 pub(crate) struct Index<'a, 'data> {
     layer: &'a Layer<'data>,
     paths: Vec<String>,
@@ -223,11 +227,12 @@ struct Projection<'a> {
     budget: &'a DecodeBudget,
 }
 
-struct MeshScope<'a> {
+struct MeshScope<'a, 'layer> {
     files: &'a Files<'a>,
     nodes: &'a [Option<NodeId>],
     start: usize,
     skeletons: Skeletons,
+    material_ancestors: MaterialAncestors<'layer>,
 }
 
 impl Projection<'_> {
@@ -295,7 +300,7 @@ impl Projection<'_> {
             let mut transform_steps = if row == start && scope.skip_root_transform {
                 Vec::new()
             } else {
-                let xform = xform::read(prim, self.budget, ctx, self.timeline.held)?;
+                let xform = xform::read(prim, self.budget, ctx)?;
                 if xform.reset {
                     parent = None;
                 }
@@ -341,6 +346,7 @@ impl Projection<'_> {
             nodes: &nodes,
             start,
             skeletons: Skeletons::default(),
+            material_ancestors: MaterialAncestors::default(),
         };
         for (row, node, formulation, arc) in attachments {
             ctx.check_cancelled()?;
@@ -375,12 +381,12 @@ impl Projection<'_> {
         Ok(())
     }
 
-    fn mesh(
+    fn mesh<'layer>(
         &mut self,
-        index: &Index<'_, '_>,
+        index: &Index<'layer, '_>,
         row: usize,
         node: NodeId,
-        scope: &mut MeshScope<'_>,
+        scope: &mut MeshScope<'_, 'layer>,
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
         ImportLimits::check_count(
@@ -415,10 +421,12 @@ impl Projection<'_> {
             self.budget,
             ctx,
         )?;
-        let inherited = index
-            .parent(row)
-            .and_then(|parent| index.inherited(parent, "material:binding"))
-            .and_then(|(owner, value)| value.text().map(|value| (index.path(owner), value)));
+        let inherited = scope
+            .material_ancestors
+            .resolve(index, row, self.budget, ctx)?;
+        let inherited_target =
+            inherited.map(|(owner, binding)| (index.path(owner), binding.target));
+        let strong_ancestor = inherited.is_some_and(|(_, binding)| binding.stronger);
         for ((primitive, binding), owner) in geometry
             .mesh
             .primitives
@@ -427,6 +435,8 @@ impl Projection<'_> {
             .zip(geometry.binding_owners)
         {
             ctx.check_cancelled()?;
+            let binding = binding.filter(|_| !strong_ancestor);
+            let owner = owner.filter(|_| binding.is_some());
             let path = index.path(row);
             let mut subset_path = String::new();
             let _reservation = if let Some(subset) = owner {
@@ -443,9 +453,10 @@ impl Projection<'_> {
             } else {
                 None
             };
-            let owner_path = if owner.is_some() { &subset_path } else { path };
-            if let Some((owner_path, binding)) =
-                binding.map(|binding| (owner_path, binding)).or(inherited)
+            let owner_path = owner.map_or(path, |_| subset_path.as_str());
+            if let Some((owner_path, binding)) = binding
+                .map(|binding| (owner_path, binding))
+                .or(inherited_target)
             {
                 primitive.material = self.materials.resolve(
                     binding,
@@ -506,9 +517,7 @@ impl Projection<'_> {
                 );
             }
             let referenced = decode(&bytes, &path, self.budget, ctx)?;
-            if field(&referenced.fields, "timeCodesPerSecond")
-                .is_some_and(|rate| rate.number() != Some(self.timeline.rate))
-            {
+            if time_code_rate(&referenced.fields)? != self.timeline.rate {
                 ctx.recover(
                     "usd.reference_time",
                     "referenced layer has a different time-code rate",
@@ -726,9 +735,19 @@ pub(crate) struct Timeline {
     start: Option<f64>,
     end: Option<f64>,
     rate: f64,
-    pub(crate) held: bool,
     motions: Vec<(NodeId, xform::Motion)>,
     raw_channels: Vec<AnimationChannel>,
+}
+
+fn time_code_rate(fields: &[Field<'_>]) -> Result<f64, ImportError> {
+    let read = |name| field(fields, name).map(xform::scalar).transpose();
+    let rate = read("timeCodesPerSecond")?
+        .or(read("framesPerSecond")?)
+        .unwrap_or(24.0);
+    if rate <= 0.0 {
+        return Err(invalid("invalid stage animation rate"));
+    }
+    Ok(rate)
 }
 
 impl Timeline {
@@ -736,17 +755,14 @@ impl Timeline {
         let value = |name| field(&layer.fields, name).map(xform::scalar).transpose();
         let start = value("startTimeCode")?;
         let end = value("endTimeCode")?;
-        let rate = value("timeCodesPerSecond")?
-            .or(value("framesPerSecond")?)
-            .unwrap_or(24.0);
-        if rate <= 0.0 || start.zip(end).is_some_and(|(start, end)| start > end) {
-            return Err(invalid("invalid stage animation rate or time range"));
+        let rate = time_code_rate(&layer.fields)?;
+        if start.zip(end).is_some_and(|(start, end)| start > end) {
+            return Err(invalid("invalid stage animation time range"));
         }
         Ok(Self {
             start,
             end,
             rate,
-            held: false,
             motions: Vec::new(),
             raw_channels: Vec::new(),
         })
@@ -806,7 +822,7 @@ impl Timeline {
         for (node, motion) in self.motions {
             push(
                 &mut channels,
-                motion.channel(node, first, self.rate, self.held)?,
+                motion.channel(node, first, self.rate)?,
                 budget,
             )?;
         }

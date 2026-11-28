@@ -3,6 +3,8 @@ use std::mem::size_of;
 
 use baozi_import::{DecodeBudget, ImportError, try_reserve_exact};
 
+pub(crate) mod paths;
+
 pub(crate) type Name<'a> = Cow<'a, str>;
 
 #[derive(Debug, Default)]

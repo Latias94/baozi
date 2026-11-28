@@ -1,0 +1,9 @@
+#usda 1.0
+
+def "Values"
+{
+    asset[] assets = [@textures/base color.png@, @./normal.png@, @@]
+    asset scalar = @./roughness.png@
+    string[] strings = ["unrelated string", "another string"]
+    token[] tokens = ["unrelatedToken", "anotherToken"]
+}
