@@ -3,7 +3,8 @@ mod animated_roundtrip;
 #[allow(dead_code)]
 mod common;
 
-use baozi::{ImportMode, Importer};
+use baozi::scene::AuthoredTransform;
+use baozi::{ExportMode, ImportMode, Importer, Quat, Vec3};
 use baozi_render_wgpu::{CameraInput, RenderSettings};
 
 #[test]
@@ -38,4 +39,81 @@ fn usd_time_samples_and_skinning_match_strict_glb_frames() {
             settings,
         );
     }
+}
+
+#[test]
+fn pixar_crate_skin_and_inherited_materials_match_glb_frames() {
+    let strict = Importer::default().with_mode(ImportMode::Strict);
+    let pixar = Importer::default()
+        .read_bytes(
+            "pixar-lbs-0.8.usdc",
+            include_bytes!(
+                "../../../../crates/baozi-format-usd/src/usdc/fixtures/pixar-lbs-0.8.usdc"
+            ),
+        )
+        .unwrap();
+    assert_eq!(pixar.diagnostics.len(), 4);
+    assert!(
+        pixar
+            .diagnostics
+            .iter()
+            .all(|entry| entry.code == "usd.prim_type")
+    );
+    assert_eq!(pixar.scene.skins.len(), 1);
+    assert_eq!(pixar.scene.mesh_instances.len(), 3);
+    let duration = pixar.scene.animations[0].duration;
+    let settings = RenderSettings {
+        width: 160,
+        height: 128,
+        ..Default::default()
+    };
+    animated_roundtrip::verify_readback(
+        pixar.scene,
+        &strict,
+        Some(0),
+        &[0.0, 0.37 * duration, 0.73 * duration],
+        settings,
+    );
+
+    let mut binary = strict
+        .read_bytes(
+            "inherited_material.usdc",
+            include_bytes!(
+                "../../../../crates/baozi-format-usd/tests/fixtures/inherited_material.usdc"
+            ),
+        )
+        .unwrap();
+    assert!(binary.diagnostics.is_empty());
+    let assigned: std::collections::BTreeSet<_> = binary
+        .scene
+        .meshes
+        .iter()
+        .flat_map(|mesh| {
+            mesh.primitives
+                .iter()
+                .filter_map(|primitive| primitive.material)
+        })
+        .collect();
+    assert!(assigned.len() > 1);
+    let placements: Vec<_> = binary
+        .scene
+        .mesh_instances_iter()
+        .map(|(_, draw)| draw.node)
+        .collect();
+    for (slot, node) in placements.into_iter().enumerate() {
+        // Spread the originally coincident triangles so each material reaches readback.
+        binary.scene[node].transform = AuthoredTransform::Trs {
+            translation: Vec3::new((slot % 2) as f32 * 1.4, (slot / 2) as f32 * 1.4, 0.0),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        };
+    }
+    animated_roundtrip::verify_with_materials(
+        binary.scene,
+        &strict,
+        None,
+        &[],
+        settings,
+        ExportMode::Lenient,
+    );
 }

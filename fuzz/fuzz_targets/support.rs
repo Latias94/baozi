@@ -1,13 +1,13 @@
 use std::sync::OnceLock;
 
 use baozi::{
-    AssetDependency, AssetPath, ImportError, ImportLimits, ImportMode, ImportReport, Importer,
-    MemoryAssetIo, Scene, SceneSummary,
+    AssetDependency, AssetIo, AssetPath, ImportError, ImportLimits, ImportMode, ImportReport,
+    Importer, MemoryAssetIo, Scene, SceneSummary,
     formats::{
         collada::ColladaImporter, fbx::FbxImporter, gltf::GltfImporter, obj::ObjImporter,
         ply::PlyImporter, stl::StlImporter, threemf::ThreeMfImporter, usd::UsdImporter,
     },
-    import::{FormatImporter, FormatRegistry},
+    import::{AssetHandle, FormatImporter, FormatRegistry, IoError, PathError},
 };
 
 const MAX_INPUT_BYTES: usize = 16 * 1024;
@@ -24,11 +24,11 @@ pub(crate) const PARSER_LIMITS: ImportLimits = ImportLimits {
     max_diagnostics: 16,
 };
 
-pub(crate) type ImportWithDiscovery = (
-    ImportReport,
-    Result<Vec<SceneSummary>, ImportError>,
-    Result<Vec<AssetDependency>, ImportError>,
-);
+pub(crate) struct ImportWithDiscovery {
+    pub(crate) report: Result<ImportReport, ImportError>,
+    pub(crate) scenes: Result<Vec<SceneSummary>, ImportError>,
+    pub(crate) dependencies: Result<Vec<AssetDependency>, ImportError>,
+}
 
 pub(crate) fn importer(format: impl FormatImporter, limits: ImportLimits) -> Importer {
     let mut importer = Importer::new(FormatRegistry::new()).with_limits(limits);
@@ -94,7 +94,7 @@ pub fn read_3mf(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportErr
 }
 
 pub fn read_fbx(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
-    read_fbx_with_discovery(data, mode).map(|(report, _, _)| report)
+    read_fbx_with_discovery(data, mode)?.report
 }
 
 pub(crate) fn read_fbx_with_discovery(
@@ -102,11 +102,15 @@ pub(crate) fn read_fbx_with_discovery(
     mode: ImportMode,
 ) -> Result<ImportWithDiscovery, ImportError> {
     static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
-    read_with_texture(for_mode(&IMPORTERS, FbxImporter, mode), "fuzz.fbx", data)
+    Ok(read_with_discovery(
+        for_mode(&IMPORTERS, FbxImporter, mode),
+        "fuzz.fbx",
+        FramedInput::parse(data, false)?,
+    ))
 }
 
 pub fn read_collada(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
-    read_collada_with_discovery(data, mode).map(|(report, _, _)| report)
+    read_collada_with_discovery(data, mode)?.report
 }
 
 pub(crate) fn read_collada_with_discovery(
@@ -122,14 +126,21 @@ pub(crate) fn read_collada_with_discovery(
         [ImportMode::Lenient, ImportMode::Strict]
             .map(|mode| importer(ColladaImporter, limits).with_mode(mode))
     });
-    read_with_texture(
+    Ok(read_with_discovery(
         &importers[usize::from(mode == ImportMode::Strict)],
         "fuzz.dae",
-        data,
-    )
+        FramedInput::parse(data, false)?,
+    ))
 }
 
 pub fn read_usd(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
+    read_usd_with_discovery(data, mode)?.report
+}
+
+pub(crate) fn read_usd_with_discovery(
+    data: &[u8],
+    mode: ImportMode,
+) -> Result<ImportWithDiscovery, ImportError> {
     static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
     let importers = IMPORTERS.get_or_init(|| {
         let limits = ImportLimits {
@@ -139,12 +150,17 @@ pub fn read_usd(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportErr
         [ImportMode::Lenient, ImportMode::Strict]
             .map(|mode| importer(UsdImporter, limits).with_mode(mode))
     });
-    let name = if data.starts_with(b"PK") {
+    let input = FramedInput::parse(data, true)?;
+    let name = if input.primary.starts_with(b"PK") {
         "fuzz.usdz"
     } else {
         "fuzz.usd"
     };
-    importers[usize::from(mode == ImportMode::Strict)].read_bytes(name, data)
+    Ok(read_with_discovery(
+        &importers[usize::from(mode == ImportMode::Strict)],
+        name,
+        input,
+    ))
 }
 
 /// Wraps a raw model XML input in the minimal 3MF package used by the fuzzer.
@@ -209,38 +225,163 @@ pub(crate) fn read_with_sidecar(
     importer.read_asset(&io, &path)
 }
 
-fn read_with_texture(
-    importer: &Importer,
-    name: &str,
-    data: &[u8],
-) -> Result<ImportWithDiscovery, ImportError> {
-    ImportLimits::check_count("fuzz input bytes", data.len(), MAX_INPUT_BYTES)?;
-    // The marker cannot start UTF-8 text or a raw FBX binary header.
-    let (primary, sidecar) = if let Some(frame) = data.strip_prefix(b"\xffBZ") {
-        let (length, payload) = frame
-            .split_first_chunk::<2>()
-            .ok_or_else(|| ImportError::invalid_data("truncated fuzz texture frame header"))?;
-        let (primary, sidecar) = payload
-            .split_at_checked(usize::from(u16::from_le_bytes(*length)))
-            .ok_or_else(|| ImportError::invalid_data("truncated primary in fuzz texture frame"))?;
-        (primary, Some(sidecar))
-    } else {
-        (data, None)
-    };
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReferencePolicy {
+    Memory,
+    Deny,
+    SameRoot,
+}
 
-    let path = AssetPath::new(name).expect("valid fuzz asset path");
-    let mut io = MemoryAssetIo::new();
-    io.insert(path.clone(), primary);
-    if let Some(sidecar) = sidecar {
-        let path = AssetPath::new("textures/pixel.png").expect("valid fuzz texture path");
-        io.insert(path, sidecar);
+struct FramedInput<'a> {
+    primary: &'a [u8],
+    texture: Option<&'a [u8]>,
+    layer: Option<&'a [u8]>,
+    policy: ReferencePolicy,
+}
+
+impl<'a> FramedInput<'a> {
+    fn parse(data: &'a [u8], has_layer_slot: bool) -> Result<Self, ImportError> {
+        ImportLimits::check_count("fuzz input bytes", data.len(), MAX_INPUT_BYTES)?;
+        let mut input = Self {
+            primary: data,
+            texture: None,
+            layer: None,
+            policy: ReferencePolicy::Memory,
+        };
+
+        if let Some(frame) = data.strip_prefix(b"\xffBS") {
+            let (&flags, frame) = frame
+                .split_first()
+                .ok_or_else(|| ImportError::invalid_data("truncated fuzz sidecar flags"))?;
+            input.policy = match flags & 3 {
+                0 => ReferencePolicy::Memory,
+                1 => ReferencePolicy::Deny,
+                _ => ReferencePolicy::SameRoot,
+            };
+            let (primary, tail) = take_payload(frame, "fuzz sidecar primary")?;
+            input.primary = primary;
+            let texture = if has_layer_slot {
+                let (layer, texture) = take_payload(tail, "fuzz sidecar layer")?;
+                input.layer = (!layer.is_empty()).then_some(layer);
+                texture
+            } else {
+                tail
+            };
+            input.texture = (!texture.is_empty()).then_some(texture);
+        } else if !has_layer_slot && let Some(frame) = data.strip_prefix(b"\xffBZ") {
+            let (primary, texture) = take_payload(frame, "fuzz texture frame")?;
+            input.primary = primary;
+            input.texture = Some(texture);
+        }
+        Ok(input)
+    }
+}
+
+fn take_payload<'a>(data: &'a [u8], resource: &str) -> Result<(&'a [u8], &'a [u8]), ImportError> {
+    let (length, tail) = data
+        .split_first_chunk::<2>()
+        .ok_or_else(|| ImportError::invalid_data(format!("truncated {resource} length")))?;
+    tail.split_at_checked(usize::from(u16::from_le_bytes(*length)))
+        .ok_or_else(|| ImportError::invalid_data(format!("truncated {resource} payload")))
+}
+
+struct PolicyIo<'a> {
+    assets: MemoryAssetIo,
+    primary: &'a AssetPath,
+    policy: ReferencePolicy,
+}
+
+impl AssetIo for PolicyIo<'_> {
+    fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+        if self.policy == ReferencePolicy::Deny && path != self.primary {
+            return Err(IoError::ExternalDenied);
+        }
+        self.assets.open(path)
     }
 
+    fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {
+        if self.policy == ReferencePolicy::Deny {
+            return Err(IoError::ExternalDenied);
+        }
+        let resolved = self.assets.resolve(origin, reference);
+        if self.policy == ReferencePolicy::SameRoot {
+            match resolved {
+                Err(IoError::Path(PathError::Escape)) => return Err(IoError::OutsideRoot),
+                Ok(ref path) if !within_root(path) => return Err(IoError::OutsideRoot),
+                _ => {}
+            }
+        }
+        resolved
+    }
+}
+
+fn within_root(path: &AssetPath) -> bool {
+    !path.as_str().starts_with('/') && !path.as_str().contains(':')
+}
+
+fn read_with_discovery(
+    importer: &Importer,
+    name: &str,
+    input: FramedInput<'_>,
+) -> ImportWithDiscovery {
+    let path = AssetPath::new(name).expect("valid fuzz asset path");
+    let mut assets = MemoryAssetIo::new();
+    assets.insert(path.clone(), input.primary);
+    for (name, bytes) in [
+        ("textures/pixel.png", input.texture),
+        ("parts/panel.usda", input.layer),
+    ] {
+        if let Some(bytes) = bytes {
+            assets.insert(
+                AssetPath::new(name).expect("valid fuzz sidecar path"),
+                bytes,
+            );
+        }
+    }
+    let io = PolicyIo {
+        assets,
+        primary: &path,
+        policy: input.policy,
+    };
+
     // Each discovery attempt has its own result and budget.
-    let scenes = importer.list_scenes_asset(&io, &path);
-    let dependencies = importer.list_dependencies_asset(&io, &path);
-    let report = importer.read_asset(&io, &path)?;
-    Ok((report, scenes, dependencies))
+    let result = ImportWithDiscovery {
+        scenes: importer.list_scenes_asset(&io, &path),
+        dependencies: importer.list_dependencies_asset(&io, &path),
+        report: importer.read_asset(&io, &path),
+    };
+    if let Ok(scenes) = &result.scenes {
+        assert!(
+            scenes
+                .iter()
+                .enumerate()
+                .all(|(index, scene)| scene.index == index)
+        );
+        assert!(
+            scenes
+                .iter()
+                .filter(|scene| scene.is_default)
+                .nth(1)
+                .is_none()
+        );
+    }
+    if input.policy != ReferencePolicy::Memory
+        && let Ok(dependencies) = &result.dependencies
+    {
+        for path in dependencies
+            .iter()
+            .filter_map(|entry| entry.resolved.as_ref())
+        {
+            assert!(input.policy == ReferencePolicy::SameRoot && within_root(path));
+        }
+    }
+    if let Ok(report) = &result.report {
+        assert_eq!(report.loaded_assets.first(), Some(&path));
+        if input.policy == ReferencePolicy::Deny {
+            assert_eq!(report.loaded_assets.len(), 1);
+        }
+    }
+    result
 }
 
 /// Exercise indexed and unindexed geometry reads with fixed traversal bounds.

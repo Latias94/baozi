@@ -1,17 +1,17 @@
-//! Round-trip bounded imported scenes through the glTF, GLB, and 3MF exporters.
+//! Round-trip bounded imported scenes and their sidecars through the built-in writers.
 
 use std::sync::OnceLock;
 
 use baozi::{
-    ImportLimits, ImportMode, Importer,
-    export::{ExportErrorKind, ExportMode, Exporter, formats::GltfCompression},
-    formats::{gltf::GltfImporter, threemf::ThreeMfImporter},
-    import::ImportErrorKind,
+    AssetPath, ExportError, ExportErrorKind, ExportMode, ExportOptions, ExportReport,
+    ExportedAssets, Exporter, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport,
+    Importer, MemoryAssetIo, Scene,
+    export::formats::{GltfBuffer, GltfCompression, PlyEncoding, StlEncoding},
 };
 
 use crate::support::{
-    PARSER_LIMITS, assert_scene_reads, importer, read_3mf, read_collada, read_fbx, read_gltf,
-    read_obj, read_ply, read_stl, read_usd,
+    PARSER_LIMITS, assert_scene_reads, read_3mf, read_collada, read_fbx, read_gltf, read_obj,
+    read_ply, read_stl, read_usd,
 };
 
 const READBACK_LIMITS: ImportLimits = ImportLimits {
@@ -28,85 +28,247 @@ const READBACK_LIMITS: ImportLimits = ImportLimits {
 };
 
 pub fn run(data: &[u8]) -> bool {
-    let Some((&control, source)) = data.split_first() else {
-        return false;
-    };
-    let import_mode = if control & 0x10 == 0 {
-        ImportMode::Lenient
-    } else {
-        ImportMode::Strict
-    };
-    let report = match control & 7 {
-        0 => read_gltf(source, import_mode),
-        1 => read_obj(source, import_mode),
-        2 => read_ply(source, import_mode),
-        3 => read_stl(source, import_mode),
-        4 => read_3mf(source, import_mode),
-        5 => read_fbx(source, import_mode),
-        6 => read_collada(source, import_mode),
-        _ => read_usd(source, import_mode),
-    };
-    let Ok(report) = report else {
-        return false;
-    };
-    assert_scene_reads(&report.scene);
-
-    let name = match (control >> 6, control & 8) {
-        (3, _) => "roundtrip.3mf",
-        (_, 0) => "roundtrip.glb",
-        _ => "roundtrip.gltf",
-    };
-    let bytes = match exporter(control).export_to_bytes(name, &report.scene) {
-        Ok((bytes, _)) => bytes,
-        Err(error) => {
-            assert!(
-                !matches!(error.kind(), ExportErrorKind::Validation(_)),
-                "export violated scene invariants: {error}"
-            );
-            return false;
-        }
-    };
-
-    static GLTF_READBACK: OnceLock<Importer> = OnceLock::new();
-    static THREE_MF_READBACK: OnceLock<Importer> = OnceLock::new();
-    let readback = if control >> 6 == 3 {
-        THREE_MF_READBACK.get_or_init(|| {
-            importer(ThreeMfImporter, READBACK_LIMITS).with_mode(ImportMode::Strict)
-        })
-    } else {
-        GLTF_READBACK
-            .get_or_init(|| importer(GltfImporter, READBACK_LIMITS).with_mode(ImportMode::Strict))
-    };
-    match readback.read_bytes(name, &bytes) {
-        Ok(report) => assert_scene_reads(&report.scene),
-        Err(error) if matches!(error.kind(), ImportErrorKind::LimitExceeded { .. }) => {
-            return false;
-        }
-        Err(error) => panic!("could not read exported {name} with control {control:#04x}: {error}"),
-    }
-    true
+    roundtrip(data).is_some()
 }
 
-fn exporter(control: u8) -> &'static Exporter {
-    static EXPORTERS: OnceLock<[[Exporter; 2]; 3]> = OnceLock::new();
-    let exporters = EXPORTERS.get_or_init(|| {
-        [
+fn roundtrip(data: &[u8]) -> Option<(ExportReport, ImportReport)> {
+    let input = Input::decode(data)?;
+    let report = input.read_source().ok()?;
+    assert_scene_reads(&report.scene);
+
+    let (assets, export) = match input.write(&report.scene) {
+        Ok(output) => output,
+        Err(error) => match error.kind() {
+            ExportErrorKind::UnsupportedFeature { .. } | ExportErrorKind::InvalidData(_) => {
+                return None;
+            }
+            _ => panic!(
+                "unexpected export error for {}: {error}",
+                input.writer.name()
+            ),
+        },
+    };
+    assert_eq!(assets.primary_name, input.writer.name());
+    assert_eq!(export.format.id, input.writer.format());
+    assert!(input.export_mode() != ExportMode::Strict || export.diagnostics.is_empty());
+    assert!(
+        export
+            .written_sidecars
+            .iter()
+            .map(String::as_str)
+            .eq(assets.sidecars.iter().map(|(name, _)| name.as_str()))
+    );
+
+    let (path, io) = readback_assets(assets)?;
+    static READBACK: OnceLock<Importer> = OnceLock::new();
+    let reader = READBACK.get_or_init(|| {
+        Importer::default()
+            .with_limits(READBACK_LIMITS)
+            .with_mode(ImportMode::Strict)
+    });
+    let readback = match reader.read_asset(&io, &path) {
+        Err(error)
+            if matches!(input.writer, Writer::Stl(_))
+                && input.export_mode() == ExportMode::Lenient
+                && export
+                    .diagnostics
+                    .iter()
+                    .any(|warning| warning.code == "stl.empty")
+                && matches!(error.kind(), ImportErrorKind::InvalidData { message, .. }
+                    if message == "STL contains no facets") =>
+        {
+            let options = reader.options().clone().with_mode(ImportMode::Lenient);
+            let empty = reader
+                .read_asset_with(&io, &path, &options)
+                .expect("Lenient STL reader should accept a complete empty solid");
+            assert!(empty.scene.meshes.is_empty());
+            assert!(
+                empty
+                    .diagnostics
+                    .iter()
+                    .any(|warning| warning.code == "stl-empty-solid")
+            );
+            empty
+        }
+        Err(error) if matches!(error.kind(), ImportErrorKind::LimitExceeded { .. }) => {
+            return None;
+        }
+        Err(error) => panic!("could not read exported {path}: {error}"),
+        Ok(report) => report,
+    };
+    assert_eq!(readback.format.id, export.format.id);
+    assert_eq!(readback.loaded_assets.first(), Some(&path));
+    assert_scene_reads(&readback.scene);
+    Some((export, readback))
+}
+
+fn readback_assets(assets: ExportedAssets) -> Option<(AssetPath, MemoryAssetIo)> {
+    if assets.sidecars.len() >= READBACK_LIMITS.max_files {
+        return None;
+    }
+    let mut total = 0;
+    for bytes in
+        std::iter::once(&assets.primary).chain(assets.sidecars.iter().map(|(_, bytes)| bytes))
+    {
+        let size = bytes.len() as u64;
+        total += size;
+        if size > READBACK_LIMITS.max_file_bytes || total > READBACK_LIMITS.max_total_bytes {
+            return None;
+        }
+    }
+
+    let path = AssetPath::new(&assets.primary_name).expect("valid round-trip primary name");
+    let mut io = MemoryAssetIo::new();
+    io.insert(path.clone(), assets.primary);
+    for (name, bytes) in assets.sidecars {
+        assert!(!name.contains(['/', '\\', ':']));
+        let sidecar = AssetPath::new(&name).expect("valid exported sidecar name");
+        assert!(
+            io.get(&sidecar).is_none(),
+            "duplicate output asset {sidecar}"
+        );
+        io.insert(sidecar, bytes);
+    }
+    Some((path, io))
+}
+
+struct Input<'a> {
+    control: u8,
+    writer: Writer,
+    source: &'a [u8],
+}
+
+impl<'a> Input<'a> {
+    fn decode(data: &'a [u8]) -> Option<Self> {
+        if let Some(frame) = data.strip_prefix(b"\xffBZ") {
+            let (&[control, writer], source) = frame.split_first_chunk::<2>()?;
+            return Some(Self {
+                control,
+                writer: Writer::decode(writer),
+                source,
+            });
+        }
+        let (&control, source) = data.split_first()?;
+        let writer = match (control >> 6, control & 8) {
+            (3, _) => Writer::ThreeMf,
+            (_, 0) => Writer::Glb,
+            _ => Writer::Gltf(GltfBuffer::Embedded),
+        };
+        Some(Self {
+            control,
+            writer,
+            source,
+        })
+    }
+
+    fn read_source(&self) -> Result<ImportReport, ImportError> {
+        let mode = if self.control & 0x10 == 0 {
+            ImportMode::Lenient
+        } else {
+            ImportMode::Strict
+        };
+        match self.control & 7 {
+            0 => read_gltf(self.source, mode),
+            1 => read_obj(self.source, mode),
+            2 => read_ply(self.source, mode),
+            3 => read_stl(self.source, mode),
+            4 => read_3mf(self.source, mode),
+            5 => read_fbx(self.source, mode),
+            6 => read_collada(self.source, mode),
+            _ => read_usd(self.source, mode),
+        }
+    }
+
+    fn export_mode(&self) -> ExportMode {
+        if self.control & 0x20 == 0 {
+            ExportMode::Lenient
+        } else {
+            ExportMode::Strict
+        }
+    }
+
+    fn export_options(&self) -> ExportOptions {
+        let compression = [
             GltfCompression::None,
             GltfCompression::Quantized,
             GltfCompression::Meshopt,
-        ]
-        .map(|compression| {
-            [ExportMode::Lenient, ExportMode::Strict]
-                .map(|mode| Exporter::default().with_mode(mode).with_option(compression))
-        })
-    });
-    let compression = usize::from((control >> 6) % 3);
-    &exporters[compression][usize::from(control & 0x20 != 0)]
+            GltfCompression::None,
+        ][usize::from(self.control >> 6)];
+        let options = ExportOptions::new().with_mode(self.export_mode());
+        match self.writer {
+            Writer::Glb => options.with_option(compression),
+            Writer::Gltf(buffer) => options.with_option(buffer).with_option(compression),
+            Writer::Ply(encoding) => options.with_option(encoding),
+            Writer::Stl(encoding) => options.with_option(encoding),
+            Writer::Obj | Writer::ThreeMf => options,
+        }
+    }
+
+    fn write(&self, scene: &Scene) -> Result<(ExportedAssets, ExportReport), ExportError> {
+        static EXPORTER: OnceLock<Exporter> = OnceLock::new();
+        EXPORTER
+            .get_or_init(Exporter::default)
+            .export_to_memory_with(self.writer.name(), scene, &self.export_options())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Writer {
+    Glb,
+    Gltf(GltfBuffer),
+    Obj,
+    Ply(PlyEncoding),
+    Stl(StlEncoding),
+    ThreeMf,
+}
+
+impl Writer {
+    fn decode(control: u8) -> Self {
+        let ascii = control & 8 != 0;
+        match control & 7 {
+            0 => Self::Glb,
+            1 => Self::Gltf(GltfBuffer::Embedded),
+            2 => Self::Gltf(GltfBuffer::Separate),
+            3 => Self::Obj,
+            4 => Self::Ply(if ascii {
+                PlyEncoding::Ascii
+            } else {
+                PlyEncoding::BinaryLittleEndian
+            }),
+            5 => Self::Stl(if ascii {
+                StlEncoding::Ascii
+            } else {
+                StlEncoding::Binary
+            }),
+            _ => Self::ThreeMf,
+        }
+    }
+
+    fn format(self) -> &'static str {
+        match self {
+            Self::Glb | Self::Gltf(_) => "gltf",
+            Self::Obj => "obj",
+            Self::Ply(_) => "ply",
+            Self::Stl(_) => "stl",
+            Self::ThreeMf => "3mf",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Glb => "roundtrip.glb",
+            Self::Gltf(_) => "roundtrip.gltf",
+            Self::Obj => "roundtrip.obj",
+            Self::Ply(_) => "roundtrip.ply",
+            Self::Stl(_) => "roundtrip.stl",
+            Self::ThreeMf => "roundtrip.3mf",
+        }
+    }
 }
 
 #[cfg(test)]
 #[test]
-fn corpus_reaches_each_export_writer_and_strict_readback() {
+fn legacy_roundtrip_seeds_still_reach_strict_readback() {
     for seed in [
         include_bytes!("../corpus/export_roundtrip/skinned_glb.bin").as_slice(),
         include_bytes!("../corpus/export_roundtrip/triangle_obj.bin").as_slice(),
@@ -133,6 +295,141 @@ fn corpus_reaches_each_export_writer_and_strict_readback() {
 
 #[cfg(test)]
 #[test]
+fn writer_seeds_reach_strict_readback_in_both_export_modes() {
+    use crate::support::{assert_loaded_assets, only_primitive};
+
+    for (seed, control_offset, format, paths) in [
+        (
+            include_bytes!("../corpus/export_roundtrip/gltf_separate_triangle.bin").as_slice(),
+            3,
+            "gltf",
+            &["roundtrip.gltf", "roundtrip.bin"][..],
+        ),
+        (
+            include_bytes!("../corpus/export_roundtrip/obj_mtl_triangle.bin").as_slice(),
+            3,
+            "obj",
+            &["roundtrip.obj", "roundtrip.mtl"][..],
+        ),
+        (
+            include_bytes!("../corpus/export_roundtrip/ply_triangle.bin").as_slice(),
+            3,
+            "ply",
+            &["roundtrip.ply"][..],
+        ),
+        (
+            include_bytes!("../corpus/export_roundtrip/stl_triangle.bin").as_slice(),
+            3,
+            "stl",
+            &["roundtrip.stl"][..],
+        ),
+        (
+            include_bytes!("../corpus/export_roundtrip/assembly_threemf.bin").as_slice(),
+            0,
+            "3mf",
+            &["roundtrip.3mf"][..],
+        ),
+    ] {
+        let mut data = seed.to_vec();
+        for export_bit in [0, 0x20] {
+            data[control_offset] = (seed[control_offset] & !0x20) | export_bit;
+            let has_encoding_bit = matches!(format, "ply" | "stl");
+            let encoding_bits: &[u8] = if has_encoding_bit { &[0, 8] } else { &[0] };
+            for &encoding_bit in encoding_bits {
+                if has_encoding_bit {
+                    data[4] = seed[4] | encoding_bit;
+                }
+                let (export, readback) = roundtrip(&data).unwrap_or_else(|| {
+                    panic!("{format} seed rejected for export bit {export_bit:#04x}")
+                });
+                assert_eq!(export.format.id, format);
+                assert!(export.diagnostics.is_empty());
+                assert_eq!(export.written_sidecars, &paths[1..]);
+                assert_loaded_assets(&readback, paths);
+                assert!(readback.diagnostics.is_empty());
+                if format == "3mf" {
+                    assert_eq!(readback.scene.meshes.len(), 1);
+                    assert_eq!(readback.scene.mesh_instances.len(), 2);
+                    continue;
+                }
+                let primitive = only_primitive(&readback.scene);
+                assert_eq!(primitive.face_count(), 1);
+                assert_eq!(primitive.positions.len(), 3);
+                assert_eq!(
+                    [0, 1, 2]
+                        .map(|corner| primitive.positions.get_f64(primitive.vertex_index(corner))),
+                    [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+                );
+                if format == "obj" {
+                    let material = &readback.scene[primitive.material.unwrap()];
+                    assert_eq!(material.name.as_deref(), Some("brick"));
+                    assert_eq!(material.legacy.unwrap().diffuse, [0.75, 0.25, 0.125]);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn non_gltf_writers_reject_deformation_in_strict_and_report_it_in_lenient() {
+    let source = &include_bytes!("../corpus/export_roundtrip/skinned_glb.bin")[1..];
+    for (writer, code) in [
+        (3, "export.deformation"),
+        (4, "export.deformation"),
+        (5, "export.deformation"),
+        (6, "3mf.animations"),
+    ] {
+        let mut data = [b"\xffBZ".as_slice(), &[0x30, writer], source].concat();
+        let input = Input::decode(&data).unwrap();
+        let report = input.read_source().unwrap();
+        let error = input.write(&report.scene).unwrap_err();
+        assert!(
+            matches!(error.kind(), ExportErrorKind::UnsupportedFeature { code: actual, .. } if *actual == code),
+            "{error}"
+        );
+        assert!(!run(&data));
+
+        data[3] = 0x10;
+        let (export, readback) = roundtrip(&data).unwrap();
+        assert!(
+            export
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == code)
+        );
+        assert!(readback.scene.animations.is_empty());
+        assert!(readback.scene.skins.is_empty());
+        assert!(!readback.scene.meshes.is_empty());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn empty_stl_emits_the_explicit_loss_and_reads_in_lenient() {
+    for writer in [5, 13] {
+        let mut data = [b"\xffBZ".as_slice(), &[0x11, writer], b"v 0 0 0\np 1\n"].concat();
+        let (export, readback) = roundtrip(&data).unwrap();
+        assert!(
+            export
+                .diagnostics
+                .iter()
+                .any(|warning| warning.code == "stl.empty")
+        );
+        assert!(readback.scene.meshes.is_empty());
+        assert!(
+            readback
+                .diagnostics
+                .iter()
+                .any(|warning| warning.code == "stl-empty-solid")
+        );
+        data[3] |= 0x20;
+        assert!(!run(&data));
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn each_compression_reaches_strict_readback() {
     // A float normal of [0.6, 0.0, 0.8] loses precision in a normalized short.
     let source = br#"{
@@ -154,9 +451,27 @@ fn each_compression_reaches_strict_readback() {
             (0x80, GltfCompression::Meshopt, false),
         ] {
             input[0] = 0x10 | writer | bits;
-            assert_eq!(exporter(input[0]).option(), Some(&compression));
+            assert_eq!(
+                Input::decode(&input).unwrap().export_options().option(),
+                Some(&compression)
+            );
             assert!(run(&input), "control byte {:#04x}", input[0]);
             input[0] |= 0x20;
+            if !strict_success {
+                let request = Input::decode(&input).unwrap();
+                let report = request.read_source().unwrap();
+                let error = request.write(&report.scene).unwrap_err();
+                assert!(
+                    matches!(
+                        error.kind(),
+                        ExportErrorKind::UnsupportedFeature {
+                            code: "gltf.quantization",
+                            ..
+                        }
+                    ),
+                    "{error}"
+                );
+            }
             assert_eq!(
                 run(&input),
                 strict_success,

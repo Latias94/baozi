@@ -17,6 +17,7 @@ members = [
     "crates/baozi-cli",
     "tools/consumers/gltf-conformance",
     "tools/consumers/fbx-conformance",
+    "tools/consumers/collada-conformance",
     "tools/consumers/assets",
     "tools/consumers/render-wgpu",
 ]

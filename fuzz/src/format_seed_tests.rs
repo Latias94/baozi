@@ -10,10 +10,16 @@ use baozi::{
 use crate::support::{
     PARSER_LIMITS, assert_loaded_assets, importer, only_primitive, package_xml, read_3mf,
     read_collada, read_collada_with_discovery, read_fbx, read_fbx_with_discovery, read_obj,
-    read_ply, read_stl, read_usd, read_with_sidecar,
+    read_ply, read_stl, read_usd, read_usd_with_discovery, read_with_sidecar,
 };
 
 const TRIANGLE: [[f32; 3]; 3] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+const FBX_SIDECAR: &[u8] = include_bytes!("../corpus/fbx_import/confined_texture.bin");
+const COLLADA_SIDECAR: &[u8] = include_bytes!("../corpus/collada_import/confined_texture.bin");
+const USD_SIDECARS: &[u8] = include_bytes!("../corpus/usd_import/layer_texture.bin");
+const FBX_REFERENCE: &str = r"textures\.\pixel.png";
+const COLLADA_REFERENCE: &str = "./textures/nested/../pixel.png";
+const USD_LAYER_REFERENCE: &str = "./parts/panel.usda";
 
 #[test]
 fn usd_seeds_cover_text_crate_and_aligned_package() {
@@ -112,11 +118,24 @@ fn textured_fbx_and_collada_seeds_discover_and_load_relative_pngs() {
             "fuzz.dae",
             "./textures/pixel.png",
         ),
+        (
+            FBX_SIDECAR,
+            read_fbx_with_discovery,
+            "fuzz.fbx",
+            FBX_REFERENCE,
+        ),
+        (
+            COLLADA_SIDECAR,
+            read_collada_with_discovery,
+            "fuzz.dae",
+            COLLADA_REFERENCE,
+        ),
     ] {
         for mode in [Lenient, ImportMode::Strict] {
-            let (report, scenes, dependencies) = read(seed, mode).unwrap();
+            let outcome = read(seed, mode).unwrap();
+            let report = outcome.report.unwrap();
             assert_eq!(
-                scenes.unwrap(),
+                outcome.scenes.unwrap(),
                 [SceneSummary {
                     index: 0,
                     name: Some("Textured Triangle".into()),
@@ -124,7 +143,7 @@ fn textured_fbx_and_collada_seeds_discover_and_load_relative_pngs() {
                 }]
             );
             assert_eq!(
-                dependencies.unwrap(),
+                outcome.dependencies.unwrap(),
                 [AssetDependency {
                     reference: reference.into(),
                     resolved: Some(AssetPath::new(image_path).unwrap()),
@@ -135,38 +154,171 @@ fn textured_fbx_and_collada_seeds_discover_and_load_relative_pngs() {
             assert_loaded_assets(&report, &[primary, image_path]);
             assert!(report.diagnostics.is_empty());
 
-            let primitive = only_primitive(&report.scene);
-            assert_eq!(primitive.topology, TopologyKind::Triangles);
-            let material = &report.scene[primitive.material.unwrap()];
-            let binding = material.binding(TextureRole::Diffuse).unwrap();
-            assert_eq!(binding.uv_set, 0);
-            assert!(primitive.texcoord(binding.uv_set).is_some());
-            let image = &report.scene[report.scene[binding.texture].image];
-            let ImageData::Encoded {
-                bytes,
-                media_type,
-                uri,
-            } = &image.data
-            else {
-                panic!("expected a loaded PNG for {primary}");
-            };
-            assert_eq!(bytes.as_ref(), seed.last_chunk::<70>().unwrap());
-            assert_eq!(media_type.as_deref(), Some("image/png"));
-            assert_eq!(uri.as_deref(), Some(reference));
+            assert_loaded_png(&report, TextureRole::Diffuse, seed, reference);
         }
     }
 }
 
 #[test]
-fn texture_frames_check_the_primary_length_and_total_input_budget() {
+fn usd_sidecar_seed_resolves_the_layer_and_its_parent_relative_texture() {
+    for mode in [Lenient, ImportMode::Strict] {
+        let outcome = read_usd_with_discovery(USD_SIDECARS, mode).unwrap();
+        assert_eq!(
+            outcome.scenes.unwrap(),
+            [SceneSummary {
+                index: 0,
+                name: Some("Assembly".into()),
+                is_default: true,
+            }]
+        );
+        assert_eq!(
+            outcome.dependencies.unwrap(),
+            [
+                AssetDependency {
+                    reference: USD_LAYER_REFERENCE.into(),
+                    resolved: Some(AssetPath::new("parts/panel.usda").unwrap()),
+                    kind: DependencyKind::ModelPart,
+                    required: true,
+                },
+                AssetDependency {
+                    reference: "textures/pixel.png".into(),
+                    resolved: Some(AssetPath::new("textures/pixel.png").unwrap()),
+                    kind: DependencyKind::Image,
+                    required: false,
+                },
+            ]
+        );
+        let report = outcome.report.unwrap();
+        assert_loaded_assets(
+            &report,
+            &["fuzz.usd", "parts/panel.usda", "textures/pixel.png"],
+        );
+        assert!(report.diagnostics.is_empty());
+        assert_loaded_png(
+            &report,
+            TextureRole::BaseColor,
+            USD_SIDECARS,
+            "../textures/pixel.png",
+        );
+    }
+}
+
+fn assert_loaded_png(report: &ImportReport, role: TextureRole, seed: &[u8], reference: &str) {
+    let primitive = only_primitive(&report.scene);
+    assert_eq!(primitive.topology, TopologyKind::Triangles);
+    let material = &report.scene[primitive.material.unwrap()];
+    let binding = material.binding(role).unwrap();
+    assert_eq!(binding.uv_set, 0);
+    assert!(primitive.texcoord(binding.uv_set).is_some());
+    let image = &report.scene[report.scene[binding.texture].image];
+    let ImageData::Encoded {
+        bytes,
+        media_type,
+        uri,
+    } = &image.data
+    else {
+        panic!("expected a loaded PNG for {}", report.format.id);
+    };
+    assert_eq!(bytes.as_ref(), seed.last_chunk::<70>().unwrap());
+    assert_eq!(media_type.as_deref(), Some("image/png"));
+    assert_eq!(uri.as_deref(), Some(reference));
+}
+
+#[test]
+fn sidecar_policies_reject_denied_and_out_of_root_references_in_both_modes() {
+    for (seed, read, reference, escape) in [
+        (
+            FBX_SIDECAR,
+            read_fbx_with_discovery as fn(&[u8], ImportMode) -> _,
+            FBX_REFERENCE,
+            "../textures/pixel.png",
+        ),
+        (
+            COLLADA_SIDECAR,
+            read_collada_with_discovery,
+            COLLADA_REFERENCE,
+            "%2e%2e/textures/pixel.png",
+        ),
+        (
+            USD_SIDECARS,
+            read_usd_with_discovery,
+            USD_LAYER_REFERENCE,
+            "../parts/panel.usda",
+        ),
+    ] {
+        let mut denied = seed.to_vec();
+        denied[3] = 1;
+        let outside = replace_primary_reference(seed, reference, escape);
+        for mode in [Lenient, ImportMode::Strict] {
+            let outcome = read(&denied, mode).unwrap();
+            assert!(outcome.scenes.unwrap()[0].is_default);
+            let dependencies = outcome.dependencies.unwrap();
+            assert!(
+                dependencies
+                    .iter()
+                    .any(|entry| entry.reference == reference)
+            );
+            assert!(dependencies.iter().all(|entry| entry.resolved.is_none()));
+            let error = outcome.report.unwrap_err();
+            assert!(
+                matches!(error.io_error(), Some(IoError::ExternalDenied)),
+                "{error}"
+            );
+
+            let outcome = read(&outside, mode).unwrap();
+            assert!(outcome.scenes.unwrap()[0].is_default);
+            assert!(
+                outcome
+                    .dependencies
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry.reference == escape && entry.resolved.is_none())
+            );
+            let error = outcome.report.unwrap_err();
+            assert!(
+                matches!(error.io_error(), Some(IoError::OutsideRoot)),
+                "{error}"
+            );
+        }
+    }
+}
+
+fn replace_primary_reference(seed: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let length = usize::from(u16::from_le_bytes(seed[4..6].try_into().unwrap()));
+    let primary = str::from_utf8(&seed[6..6 + length]).unwrap();
+    assert!(primary.contains(from));
+    let primary = primary.replace(from, to);
+    let length_bytes = u16::try_from(primary.len()).unwrap().to_le_bytes();
+    [
+        &seed[..4],
+        &length_bytes,
+        primary.as_bytes(),
+        &seed[6 + length..],
+    ]
+    .concat()
+}
+
+#[test]
+fn sidecar_frames_check_payload_lengths_and_total_input_budget() {
     for frame in [b"\xffBZ\x01".as_slice(), b"\xffBZ\x01\x00".as_slice()] {
         assert_invalid(read_fbx(frame, Lenient).unwrap_err(), "fuzz texture frame");
     }
+    for (frame, detail) in [
+        (b"\xffBS".as_slice(), "sidecar flags"),
+        (b"\xffBS\x02\x01\x00".as_slice(), "sidecar primary payload"),
+        (b"\xffBS\x02\x00\x00\x01".as_slice(), "sidecar layer length"),
+        (
+            b"\xffBS\x02\x00\x00\x01\x00".as_slice(),
+            "sidecar layer payload",
+        ),
+    ] {
+        assert_invalid(read_usd(frame, Lenient).unwrap_err(), detail);
+    }
 
     let limit = PARSER_LIMITS.max_file_bytes;
-    let mut oversized = include_bytes!("../corpus/fbx_import/textured_triangle.bin").to_vec();
+    let mut oversized = USD_SIDECARS.to_vec();
     oversized.resize(limit as usize + 1, 0);
-    let error = read_fbx(&oversized, Lenient).unwrap_err();
+    let error = read_usd(&oversized, Lenient).unwrap_err();
     assert!(matches!(
         error.kind(),
         ImportErrorKind::LimitExceeded { resource: "fuzz input bytes", maximum, actual }

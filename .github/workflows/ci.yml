@@ -35,6 +35,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: shasum -a 256 -c --quiet SHA256SUMS
         working-directory: crates/baozi-format-usd
+      - run: shasum -a 256 -c --quiet SHA256SUMS
+        working-directory: tools/consumers/assets/fixtures
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: python3 -m unittest discover -s scripts/tests
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers

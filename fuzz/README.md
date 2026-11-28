@@ -2,8 +2,8 @@
 
 The eleven cargo-fuzz targets exercise the public Baozi v2 APIs. Each format target registers its own
 `FormatImporter` in a `baozi::Importer`. The lifecycle target also runs `Pipeline` steps on the
-owned `Scene`. The round-trip target exports imported scenes and reads the result back in Strict
-mode. The targets share their input drivers with the deterministic regressions.
+owned `Scene`. The round-trip target writes asset bundles in memory and reimports the primary and
+its sidecars. The targets share their input drivers with the deterministic regressions.
 
 | Target | Input and coverage |
 | --- | --- |
@@ -12,12 +12,12 @@ mode. The targets share their input drivers with the deterministic regressions.
 | `ply_import` | Raw ASCII or binary PLY. |
 | `gltf_import` | Raw GLB starting with `glTF`, or JSON glTF optionally followed by a NUL and the bytes of `buffer.bin`. |
 | `threemf_import` | Raw ZIP input starting with `PK`, or an XML model payload wrapped in a checksummed 3MF package. |
-| `fbx_import` | Raw FBX 7.x ASCII or binary, including zlib-compressed property arrays, or a framed FBX with a texture sidecar. |
-| `collada_import` | Raw COLLADA 1.4 or 1.5 XML, including indexed geometry, node instances, skinning, and animation, or a framed COLLADA with a texture sidecar. |
-| `usd_import` | USDA 1.0, USDC Crate 0.8.0, and aligned USDZ packages, including Mesh primvars and sampled UsdSkel. |
+| `fbx_import` | Raw FBX 7.x ASCII or binary, including zlib-compressed arrays, or an asset frame with a texture sidecar and a reference policy. |
+| `collada_import` | Raw COLLADA 1.4 or 1.5 XML, including node instances, skinning, and animation, or an asset frame with a texture sidecar and a reference policy. |
+| `usd_import` | Raw USDA 1.0, USDC Crate 0.8.0, or aligned USDZ, or an asset frame with relative layer and texture sidecars. |
 | `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic format plugins exercise highest confidence, ties, unknown formats, case-insensitive extensions and the 4,096-byte probe boundary. The target checks the result on repeated reads in both registration orders. |
 | `edit_lifecycle` | A four-byte header and an OBJ, PLY, or self-contained glTF/GLB payload up to 8,192 bytes. |
-| `export_roundtrip` | A one-byte control prefix and a bounded input asset. The target exports admitted scenes to GLB, embedded glTF, or 3MF and reads successful exports in Strict mode. |
+| `export_roundtrip` | A legacy one-byte control or an extended writer selector plus a bounded input asset. Outputs include GLB, glTF, OBJ/MTL, PLY, STL, and 3MF. |
 
 The parser targets use memory-only IO, run both `Strict` and `Lenient`, and assert that any
 `Strict` success also succeeds in `Lenient`. Each input is capped at 16 KiB
@@ -28,19 +28,31 @@ hierarchy depth at 32, vertices at 1,024, corner indices at 3,072 and diagnostic
 imports sample up to 16 primitives, 16 corners per primitive, 16 roots and 16 mesh instances via
 the typed scene API.
 
-## FBX and COLLADA texture inputs
+## FBX, COLLADA, and OpenUSD sidecar inputs
 
-The frame starts with the three bytes `ff 42 5a` followed by a little-endian `u16` primary length.
-That many bytes supply the primary asset. The remaining bytes supply `textures/pixel.png` in
-`MemoryAssetIo`, including an empty image if the remainder is empty. Unframed inputs supply the
-entire primary asset byte for byte, including NULs. The 16 KiB input cap includes the frame header
-and both payloads.
+Unframed inputs supply the complete primary file byte for byte, including NULs. The FBX, COLLADA,
+and OpenUSD primary paths are `fuzz.fbx`, `fuzz.dae`, and `fuzz.usd`. OpenUSD uses `fuzz.usdz` when
+the primary starts with `PK`.
 
-The drivers use `fuzz.fbx` and `fuzz.dae` as the primary paths and independently call
-`list_scenes_asset`, `list_dependencies_asset`, and `read_asset`. Each corpus has a
-`textured_triangle.bin` seed with an independently authored UV-mapped triangle and the same
-synthetic 1×1 RGBA PNG. The regressions check the default scene, the resolved image dependency,
-and the texture bound to the imported mesh in both modes.
+The sidecar frame begins with `ff 42 53`, then one policy byte. A little-endian `u16` primary
+length precedes the primary bytes. OpenUSD then reads a little-endian `u16` layer length and that
+many bytes for `parts/panel.usda`. The remainder is `textures/pixel.png`. Zero-length layer or
+texture slots leave the corresponding file absent. The full encoded input is capped at 16 KiB.
+
+| Policy byte bits 0–1 | Reference policy |
+| --- | --- |
+| `00` | Use `MemoryAssetIo` resolution. |
+| `01` | Deny external resolution and opens with `ExternalDenied`. The primary can still open. |
+| `10` or `11` | Resolve relative paths within the virtual root. References that escape the root or resolve to rooted or URI paths return `OutsideRoot`. |
+
+FBX and COLLADA also accept their original `ff 42 5a` frame, a little-endian `u16` primary length,
+the primary bytes, and the PNG bytes. That frame uses memory resolution and supplies a PNG slot
+even when the remainder is empty.
+
+Each mode independently calls `list_scenes_asset`, `list_dependencies_asset`, and `read_asset` in
+the same memory namespace. The regressions cover resolved images in FBX and COLLADA and a USD layer
+that loads a texture relative to the declaring layer. They also check unresolved dependencies and
+structured errors for denied references or paths that escape the virtual root in both modes.
 
 ## Edit lifecycle input
 
@@ -70,17 +82,30 @@ cancelled normal pass.
 
 ## Export round-trip input
 
-| Control bits | Meaning |
+The legacy encoding starts with one control byte. The extended encoding starts with `ff 42 5a`,
+then the control byte and a writer byte. The input asset follows immediately in either encoding
+and can use the applicable sidecar frame. The 3MF source must be a ZIP package.
+
+| Control bits | Meaning in both encodings |
 | --- | --- |
-| 0–2 | Values 0–7 select glTF/GLB, OBJ, PLY, STL, 3MF, FBX, COLLADA, and OpenUSD in order. The 3MF driver expects a ZIP package. |
-| 3 | `0` writes GLB, `1` writes glTF with an embedded buffer. Ignored for 3MF output. |
+| 0–2 | Values 0–7 select glTF/GLB, OBJ, PLY, STL, 3MF, FBX, COLLADA, and OpenUSD in order. |
 | 4 | `0` imports in Lenient mode, `1` imports in Strict mode. |
 | 5 | `0` exports in Lenient mode, `1` exports in Strict mode. |
-| 6–7 | `00` writes uncompressed glTF buffers, `01` selects Quantized, `10` selects Meshopt, and `11` writes 3MF. |
+| 6–7 | `00` writes uncompressed glTF buffers, `01` selects Quantized, and `10` selects Meshopt. `11` selects 3MF in the legacy encoding and uncompressed buffers for glTF writers in the extended encoding. |
 
-The source uses the parser limits. Readback allows up to 1 MiB for the output file and 2 MiB
-for decoded data. Policy rejections and readback budget errors end the iteration. A successful
-export rejected by the Strict reader for any other reason fails the target.
+Legacy control bit 3 selects GLB (`0`) or embedded glTF (`1`) for glTF output. The extended encoding
+uses writer bits 0–2, with values 0–7 selecting GLB, embedded glTF, glTF with a separate `.bin`,
+OBJ/MTL, PLY, STL, and 3MF for values 6 and 7. Writer bit 3 selects ASCII (`1`) or binary (`0`) for
+PLY and STL. The extended encoding ignores control bit 3 and writer bits 4–7.
+
+The target uses `export_to_memory` with the selected options and checks that the report names the
+emitted sidecars. Strict exports also require an empty diagnostic list. Readback uses a fresh
+`MemoryAssetIo` that contains the primary and the emitted sidecars. It allows up to 64 files,
+1 MiB per file, and a 2 MiB total-byte budget. Unsupported export features, invalid export data,
+and readback limit errors end the iteration. An export validation error fails the target. Every
+successful export within budget must pass Strict readback, with one STL exception. When Lenient
+export reports `stl.empty` and Strict readback rejects the empty STL, Lenient readback must return
+an empty scene with the corresponding diagnostic.
 
 ## Seed regressions
 
@@ -125,8 +150,10 @@ it exists. LibFuzzer writes newly found inputs to the first directory.
 cargo +nightly-2026-10-28 fuzz run --features fuzzing --sanitizer address edit_lifecycle <scratch-corpus> fuzz/corpus/edit_lifecycle -- -runs=256 -max_len=8196
 ```
 
-CI caps inputs at 8,196 bytes. For broader local format coverage, the parser drivers admit up to
-16,384 bytes. The registry driver admits up to 4,107 bytes.
+The weekly campaign runs FBX, COLLADA, OpenUSD, and export round-trip for 600 seconds each. Its
+input limits are 16,384 bytes for the three parsers and 16,389 bytes for round-trip, including its
+extended header. The other targets retain a 120-second campaign and an 8,196-byte maximum. The
+registry driver admits up to 4,107 bytes.
 For a time-bounded run, replace `-runs=256` with `-max_total_time=1800`. A subsequent invocation
 with the same target and scratch directory resumes from the saved corpus.
 Retain the exit status, logs, source revision and dirty diff, `rustc -Vv`, cargo-fuzz version,

@@ -127,6 +127,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "baozi-collada-conformance-consumer"
+version = "0.0.0"
+dependencies = [
+ "baozi",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "baozi-core"
 version = "0.1.0"
 dependencies = [
@@ -182,7 +191,8 @@ name = "baozi-fbx-conformance-consumer"
 version = "0.0.0"
 dependencies = [
  "baozi",
- "tempfile",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

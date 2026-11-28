@@ -26,7 +26,7 @@ jobs:
   fuzz:
     name: ${{ matrix.target }} scheduled fuzz
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -42,6 +42,19 @@ jobs:
           - registry_detection
           - edit_lifecycle
           - export_roundtrip
+        include:
+          - target: fbx_import
+            seconds: 600
+            max_len: 16384
+          - target: collada_import
+            seconds: 600
+            max_len: 16384
+          - target: usd_import
+            seconds: 600
+            max_len: 16384
+          - target: export_roundtrip
+            seconds: 600
+            max_len: 16389
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -101,7 +114,12 @@ jobs:
           cargo metadata --locked --all-features --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
           cargo fuzz check --features fuzzing "${{ matrix.target }}"
 
-      - name: Check edit lifecycle seed regressions
+      - name: Verify checked-in corpus checksums
+        if: matrix.target == 'edit_lifecycle'
+        working-directory: fuzz/corpus
+        run: sha256sum --check --quiet SHA256SUMS
+
+      - name: Check corpus seed regressions
         if: matrix.target == 'edit_lifecycle'
         run: cargo test --locked --manifest-path fuzz/Cargo.toml --lib --jobs 1
 
@@ -128,9 +146,11 @@ jobs:
       - name: Run scheduled fuzz
         env:
           FUZZ_TARGET: ${{ matrix.target }}
+          FUZZ_SECONDS: ${{ matrix.seconds || 120 }}
+          FUZZ_MAX_LEN: ${{ matrix.max_len || 8196 }}
         run: |
           mkdir -p "fuzz/artifacts/$FUZZ_TARGET" "fuzz/corpus/$FUZZ_TARGET"
-          fuzzer_args=(-max_total_time=120 -max_len=8196)
+          fuzzer_args=("-max_total_time=$FUZZ_SECONDS" "-max_len=$FUZZ_MAX_LEN")
           printf 'cargo fuzz run --features fuzzing --sanitizer address %s -- %s\n' "$FUZZ_TARGET" "${fuzzer_args[*]}" >> "fuzz/artifacts/$FUZZ_TARGET/environment.log"
           set -o pipefail
           cargo fuzz run --features fuzzing --sanitizer address "$FUZZ_TARGET" -- "${fuzzer_args[@]}" 2>&1 | tee "fuzz/artifacts/$FUZZ_TARGET/fuzz.log"
