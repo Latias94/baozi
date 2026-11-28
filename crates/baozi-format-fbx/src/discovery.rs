@@ -1,7 +1,7 @@
 use baozi_import::{AssetDependency, DependencyKind, ImportContext, ImportError, SceneSummary};
 
 use crate::copy_string;
-use crate::document::Document;
+use crate::document::{Document, Object};
 use crate::tree::{FbxNode, FbxProperty, push};
 
 pub(crate) fn scenes(
@@ -11,8 +11,10 @@ pub(crate) fn scenes(
     let current = doc
         .root("Takes")
         .and_then(|root| root.child("Current"))
-        .and_then(|node| node.text(0));
+        .and_then(|node| node.text(0))
+        .filter(|name| !name.is_empty());
     let mut results = Vec::new();
+    let mut selected = None;
     for stack in doc.objects("AnimationStack") {
         context.check_cancelled()?;
         let index = results.len();
@@ -20,15 +22,15 @@ pub(crate) fn scenes(
             .name()
             .map(|name| copy_string(name, context))
             .transpose()?;
-        let is_default = current
-            .filter(|name| !name.is_empty())
-            .map_or(index == 0, |current| name.as_deref() == Some(current));
+        if selected.is_none() && current.is_some_and(|current| name.as_deref() == Some(current)) {
+            selected = Some(index);
+        }
         push(
             &mut results,
             SceneSummary {
                 index,
                 name,
-                is_default,
+                is_default: false,
             },
             context,
         )?;
@@ -50,6 +52,8 @@ pub(crate) fn scenes(
             },
             context,
         )?;
+    } else {
+        results[selected.unwrap_or(0)].is_default = true;
     }
     Ok(results)
 }
@@ -59,20 +63,51 @@ pub(crate) fn dependencies(
     context: &ImportContext<'_>,
 ) -> Result<Vec<AssetDependency>, ImportError> {
     let mut references = Vec::new();
-    for object in doc.objects("Video").chain(doc.objects("Texture")) {
+    for texture in doc.objects("Texture") {
         context.check_cancelled()?;
-        if embedded(object.element).is_some()
-            || (object.kind() == "Texture"
-                && doc.incoming(object.id).any(|link| {
-                    doc.object(link.source)
-                        .is_some_and(|source| source.kind() == "Video")
-                }))
+        let mut video = None;
+        for link in doc.incoming(texture.id) {
+            context.check_cancelled()?;
+            if link.property.is_none()
+                && let Some(source) = doc
+                    .object(link.source)
+                    .filter(|source| source.kind() == "Video")
+            {
+                video = Some(source);
+                break;
+            }
+        }
+        let sources = [video, Some(texture)];
+        if sources
+            .into_iter()
+            .flatten()
+            .any(|source| embedded(source.element).is_some())
         {
             continue;
         }
-        let Some(reference) = reference(object.element) else {
+        if let Some((_, reference)) = relative_source(sources) {
+            push(&mut references, reference, context)?;
+        }
+    }
+    // Standalone videos still advertise their authored references, even unresolved ones.
+    'videos: for video in doc.objects("Video") {
+        context.check_cancelled()?;
+        let Some(reference) = reference(video.element) else {
             continue;
         };
+        if embedded(video.element).is_some() {
+            continue;
+        }
+        for link in doc.outgoing(video.id) {
+            context.check_cancelled()?;
+            if link.property.is_none()
+                && doc
+                    .object(link.target)
+                    .is_some_and(|target| target.kind() == "Texture")
+            {
+                continue 'videos;
+            }
+        }
         push(&mut references, reference, context)?;
     }
     references.sort_unstable();
@@ -108,6 +143,15 @@ pub(crate) fn dependencies(
     Ok(result)
 }
 
+pub(crate) fn relative_source<'tree, 'source>(
+    sources: [Option<Object<'tree, 'source>>; 2],
+) -> Option<(Object<'tree, 'source>, &'tree str)> {
+    sources.into_iter().flatten().find_map(|source| {
+        let path = reference(source.element)?;
+        relative(path).then_some((source, path))
+    })
+}
+
 pub(crate) fn reference<'a>(element: &'a FbxNode<'_>) -> Option<&'a str> {
     let paths = [
         "RelativeFilename",
@@ -124,7 +168,7 @@ pub(crate) fn reference<'a>(element: &'a FbxNode<'_>) -> Option<&'a str> {
         .or_else(|| paths.into_iter().next())
 }
 
-pub(crate) fn relative(reference: &str) -> bool {
+fn relative(reference: &str) -> bool {
     !reference.starts_with(['/', '\\'])
         && !reference.contains('\0')
         && reference

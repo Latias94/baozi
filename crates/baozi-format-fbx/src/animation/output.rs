@@ -1,6 +1,6 @@
 use baozi_core::{
-    AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, AuthoredTransform,
-    MeshId, MeshInstanceId, Scene,
+    AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, MeshId,
+    MeshInstanceId, Scene,
 };
 use baozi_import::{DecodeBudget, ImportContext, ImportError};
 
@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     TimeRange,
-    connections::{Binding, BoundStack, Component, Effect, Layer, Target},
+    connections::{Binding, Component, Effect, Layer, Target},
     rotation::Rotation,
     signal::{Shape, Signal, narrow, union},
 };
@@ -40,54 +40,12 @@ pub(super) fn mesh_instances(
     Ok(instances)
 }
 
-pub(super) fn channels(
-    scene: &Scene,
-    models: &Models,
-    instances: &[(MeshId, MeshInstanceId)],
-    stack: &BoundStack<'_, '_, '_>,
-    budget: &DecodeBudget,
-    context: &mut ImportContext<'_>,
-) -> Result<Vec<AnimationChannel>, ImportError> {
-    let mut project = Projection {
-        range: stack.range,
-        layers: &stack.layers,
-        budget,
-        context,
-        channels: Vec::new(),
-    };
-    let mut remaining = stack.bindings.as_slice();
-    while let Some(first) = remaining.first() {
-        project.context.check_cancelled()?;
-        match first.target {
-            Target::Node(source, component) => {
-                let len = remaining.partition_point(|binding| binding.target == first.target);
-                let model = models
-                    .get(source)
-                    .ok_or_else(|| invalid("missing animated model projection"))?;
-                project.node(scene, model, component, &remaining[..len])?;
-                remaining = &remaining[len..];
-            }
-            Target::Morph(mesh, _) => {
-                let len = remaining.partition_point(|binding| matches!(binding.target, Target::Morph(target_mesh, _) if target_mesh == mesh));
-                let first = instances.partition_point(|(id, _)| *id < mesh);
-                let count = instances[first..].partition_point(|(id, _)| *id == mesh);
-                for &(_, id) in &instances[first..first + count] {
-                    project.context.check_cancelled()?;
-                    project.morph(scene, id, &remaining[..len])?;
-                }
-                remaining = &remaining[len..];
-            }
-        }
-    }
-    Ok(project.channels)
-}
-
-struct Projection<'a, 'io> {
+pub(super) struct Projection<'a, 'io> {
     range: TimeRange,
     layers: &'a [Layer],
     budget: &'a DecodeBudget,
     context: &'a mut ImportContext<'io>,
-    channels: Vec<AnimationChannel>,
+    pub(super) channels: Vec<AnimationChannel>,
 }
 
 struct Timeline {
@@ -95,18 +53,80 @@ struct Timeline {
     times: Vec<f64>,
 }
 
-impl Projection<'_, '_> {
-    fn node(
+impl<'a, 'io> Projection<'a, 'io> {
+    pub(super) fn new(
+        layers: &'a [Layer],
+        range: TimeRange,
+        budget: &'a DecodeBudget,
+        context: &'a mut ImportContext<'io>,
+        channels: Vec<AnimationChannel>,
+    ) -> Self {
+        Self {
+            range,
+            layers,
+            budget,
+            context,
+            channels,
+        }
+    }
+
+    pub(super) fn nodes(
+        &mut self,
+        scene: &mut Scene,
+        models: &mut Models,
+        mut bindings: &Bindings<'_, '_, '_>,
+    ) -> Result<(), ImportError> {
+        while let Some(first) = bindings.first() {
+            self.context.check_cancelled()?;
+            let Target::Node(source, component) = first.target else {
+                return Err(invalid("expected a model animation binding"));
+            };
+            let len = bindings.partition_point(|binding| binding.target == first.target);
+            let model = models
+                .get_mut(source)
+                .ok_or_else(|| invalid("missing animated model projection"))?;
+            self.node(scene, model, component, &bindings[..len])?;
+            bindings = &bindings[len..];
+        }
+        Ok(())
+    }
+
+    pub(super) fn morphs(
         &mut self,
         scene: &Scene,
-        model: &Model,
+        instances: &[(MeshId, MeshInstanceId)],
+        mut bindings: &Bindings<'_, '_, '_>,
+    ) -> Result<(), ImportError> {
+        while let Some(first) = bindings.first() {
+            self.context.check_cancelled()?;
+            let Target::Morph(mesh, _) = first.target else {
+                return Err(invalid("expected a morph animation binding"));
+            };
+            let len = bindings.partition_point(
+                |binding| matches!(binding.target, Target::Morph(target, _) if target == mesh),
+            );
+            let first = instances.partition_point(|(id, _)| *id < mesh);
+            let count = instances[first..].partition_point(|(id, _)| *id == mesh);
+            for &(_, id) in &instances[first..first + count] {
+                self.context.check_cancelled()?;
+                self.morph(scene, id, &bindings[..len])?;
+            }
+            bindings = &bindings[len..];
+        }
+        Ok(())
+    }
+
+    fn node(
+        &mut self,
+        scene: &mut Scene,
+        model: &mut Model,
         component: Component,
         bindings: &Bindings<'_, '_, '_>,
     ) -> Result<(), ImportError> {
-        let (index, authored, offset) = match component {
-            Component::Translation => (0, model.transform.translation, model.translation_offset),
-            Component::Rotation => (1, model.transform.rotation_degrees, baozi_core::Vec3::ZERO),
-            Component::Scale => (2, model.transform.scale, baozi_core::Vec3::ZERO),
+        let (index, authored) = match component {
+            Component::Translation => (0, model.transform.translation),
+            Component::Rotation => (1, model.transform.rotation_degrees),
+            Component::Scale => (2, model.transform.scale),
         };
         let properties = [["d|X", "X"], ["d|Y", "Y"], ["d|Z", "Z"]];
         let defaults = authored.to_array().map(f64::from);
@@ -127,13 +147,6 @@ impl Projection<'_, '_> {
         {
             return Ok(());
         }
-        let node = model.targets[index];
-        if !matches!(scene[node].transform, AuthoredTransform::Trs { .. }) {
-            return self.loss(
-                bindings[0].target,
-                "target transform cannot be animated as TRS",
-            );
-        }
         let interpolation = match self.shape(&signals)? {
             Ok(mode) => mode,
             Err(reason) => return self.loss(bindings[0].target, reason),
@@ -141,6 +154,8 @@ impl Projection<'_, '_> {
         let Some(Timeline { ticks, times }) = self.timeline(&signals, bindings[0].target)? else {
             return Ok(());
         };
+        model.animate(component, scene, self.context)?;
+        let node = model.targets[index];
         if component == Component::Rotation {
             let rotation = Rotation {
                 node,
@@ -162,7 +177,11 @@ impl Projection<'_, '_> {
             },
             Component::Scale => AnimationTarget::NodeScale(node),
         };
-        let offset = offset.to_array().map(f64::from);
+        let offset = if component == Component::Translation {
+            model.translation_offset
+        } else {
+            [0.0; 3]
+        };
         let stride = stride(interpolation);
         let mut rows = self.budget.array(
             product(ticks.len(), stride)?,
@@ -330,10 +349,10 @@ impl Projection<'_, '_> {
         }
     }
 
-    fn active_bindings<'b, 'a, 'tree, 'src>(
+    fn active_bindings<'b, 'curve, 'tree, 'src>(
         &mut self,
-        bindings: &'b Bindings<'a, 'tree, 'src>,
-    ) -> Result<Option<&'b Bindings<'a, 'tree, 'src>>, ImportError> {
+        bindings: &'b Bindings<'curve, 'tree, 'src>,
+    ) -> Result<Option<&'b Bindings<'curve, 'tree, 'src>>, ImportError> {
         let replacement = bindings
             .iter()
             .rfind(|entry| matches!(self.effect(entry), Effect::Replace))

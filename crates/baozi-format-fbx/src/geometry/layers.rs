@@ -146,14 +146,14 @@ impl<'a> Layers<'a> {
             match kind {
                 Kind::Normal => {
                     if let Some(layer) = recoverable(node, context, |context| {
-                        Vectors::read(node, fields, &source, context)
+                        Vectors::read(node, index, fields, &source, context)
                     })? {
                         layers.normals.push(layer);
                     }
                 }
                 Kind::Tangent => {
                     if let Some(mut layer) = recoverable(node, context, |context| {
-                        Vectors::read(node, fields, &source, context)
+                        Vectors::read(node, index, fields, &source, context)
                     })? {
                         layer.read_w(node, budget, context)?;
                         layers.tangents.push(layer);
@@ -161,21 +161,21 @@ impl<'a> Layers<'a> {
                 }
                 Kind::Binormal => {
                     if let Some(layer) = recoverable(node, context, |context| {
-                        Vectors::read(node, fields, &source, context)
+                        Vectors::read(node, index, fields, &source, context)
                     })? {
                         layers.bitangents.push(layer);
                     }
                 }
                 Kind::Uv => {
                     if let Some(layer) = recoverable(node, context, |context| {
-                        Vectors::read(node, fields, &source, context)
+                        Vectors::read(node, index, fields, &source, context)
                     })? {
                         layers.texcoords.push(layer);
                     }
                 }
                 Kind::Color => {
                     if let Some(layer) = recoverable(node, context, |context| {
-                        Vectors::read(node, fields, &source, context)
+                        Vectors::read(node, index, fields, &source, context)
                     })? {
                         layers.colors.push(layer);
                     }
@@ -218,11 +218,11 @@ impl<'a> Layers<'a> {
                 }
             }
         }
-        layers.normals.sort_unstable_by_key(|layer| layer.id);
-        layers.tangents.sort_unstable_by_key(|layer| layer.id);
-        layers.bitangents.sort_unstable_by_key(|layer| layer.id);
-        layers.texcoords.sort_unstable_by_key(|layer| layer.id);
-        layers.colors.sort_unstable_by_key(|layer| layer.id);
+        layers.normals.sort_unstable_by_key(Vectors::sort_key);
+        layers.tangents.sort_unstable_by_key(Vectors::sort_key);
+        layers.bitangents.sort_unstable_by_key(Vectors::sort_key);
+        layers.texcoords.sort_unstable_by_key(Vectors::sort_key);
+        layers.colors.sort_unstable_by_key(Vectors::sort_key);
         let uv = layers.texcoords.first();
         let (tangent, bitangent) = axis_references(geometry, uv.map(|uv| uv.id), context)?;
         layers.primary_tangent = tangent.select(&layers.tangents, uv);
@@ -238,7 +238,7 @@ impl<'a> Layers<'a> {
         context: &mut ImportContext<'_>,
     ) -> Result<Option<usize>, ImportError> {
         let Some(materials) = &self.materials else {
-            return Ok(None);
+            return Ok(Some(0));
         };
         if matches!(materials.mapping(), Mapping::Face | Mapping::Constant) {
             let slot = materials.at(Sample {
@@ -262,7 +262,8 @@ impl<'a> Layers<'a> {
             *warned = true;
             context.recover("fbx.geometry.material", format!("LayerElementMaterial polygon {face} has no single material slot across its corners"), None)?;
         }
-        Ok(slot.and_then(|slot| usize::try_from(slot).ok()))
+        // Retain the default slot after recovery. An authored -1 still has no slot.
+        Ok(slot.map_or(Some(0), |slot| usize::try_from(slot).ok()))
     }
 
     pub(super) fn project(

@@ -17,11 +17,28 @@ pub(crate) struct Model {
     pub(crate) node: NodeId,
     pub(crate) transform: ModelTransform,
     pub(crate) targets: [NodeId; 3],
-    pub(crate) translation_offset: Vec3,
+    pub(crate) translation_offset: [f64; 3],
     anchor: NodeId,
     animated: bool,
     rotation_animated: bool,
     scale_animated: bool,
+}
+
+impl Model {
+    pub(crate) fn animate(
+        &mut self,
+        component: animation::Component,
+        scene: &mut Scene,
+        context: &ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        if !self.animated && self.transform.has_pivot_chain() {
+            expand_animated_pivots(self, scene, context)?;
+        }
+        self.animated = true;
+        self.rotation_animated |= component == animation::Component::Rotation;
+        self.scale_animated |= component == animation::Component::Scale;
+        Ok(())
+    }
 }
 
 pub(crate) struct Models {
@@ -31,11 +48,19 @@ pub(crate) struct Models {
 
 impl Models {
     pub(crate) fn get(&self, source: i64) -> Option<&Model> {
-        let index = self
+        self.index(source).map(|index| &self.entries[index])
+    }
+
+    pub(crate) fn get_mut(&mut self, source: i64) -> Option<&mut Model> {
+        self.index(source).map(|index| &mut self.entries[index])
+    }
+
+    fn index(&self, source: i64) -> Option<usize> {
+        let position = self
             .by_source
             .binary_search_by_key(&source, |&i| self.entries[i].source)
             .ok()?;
-        Some(&self.entries[self.by_source[index]])
+        Some(self.by_source[position])
     }
 }
 
@@ -61,14 +86,18 @@ pub(crate) fn read(
         .filter(|name| !name.is_empty())
         .map(|name| copy_string(name, context))
         .transpose()?;
-    let models = read_models(doc, &mut scene, budget, context)?;
+    let mut models = read_models(doc, &mut scene, budget, context)?;
+    let animation = animation::Source::read(doc, budget, context)?;
+    let stacks = animation.prepare(&mut models, &mut scene, budget, context)?;
+    place_models(doc, &models, &mut scene, budget, context)?;
     let materials = materials::read(doc, &mut scene, budget, context)?;
-    let mut meshes = read_attachments(doc, &mut scene, &models, &materials, budget, context)?;
+    let mut meshes = read_attachments(doc, &mut scene, &models, &materials.ids, budget, context)?;
     for geometry in doc.objects("Geometry") {
         if geometry.subtype() == "Mesh" && !meshes.variants.contains_key(&geometry.id) {
             meshes.mesh(geometry, &[], &mut scene, budget, context)?;
         }
     }
+    materials.resolve_uv_sets(&mut scene, context)?;
     let morphs = deform::read(
         doc,
         &models,
@@ -77,7 +106,7 @@ pub(crate) fn read(
         budget,
         context,
     )?;
-    animation::read(doc, &models, &morphs, &mut scene, budget, context)?;
+    animation::finish(stacks, &morphs, &mut scene, budget, context)?;
     check_depth(&scene, budget, context)?;
     Ok(scene)
 }
@@ -113,49 +142,24 @@ fn read_models(
             node: id,
             transform,
             targets: [id; 3],
-            translation_offset: Vec3::ZERO,
+            translation_offset: [0.0; 3],
             anchor: id,
             animated: false,
             rotation_animated: false,
             scale_animated: false,
         });
     }
-    for model in &mut entries {
-        context.check_cancelled()?;
-        for link in doc.incoming(model.source) {
-            context.check_cancelled()?;
-            if !doc
-                .object(link.source)
-                .is_some_and(|object| object.kind() == "AnimationCurveNode")
-            {
-                continue;
-            }
-            if matches!(
-                link.property,
-                Some("Lcl Translation" | "Lcl Rotation" | "Lcl Scaling")
-            ) {
-                model.animated = true;
-            }
-            if matches!(link.property, Some("Lcl Rotation" | "Lcl Scaling")) {
-                let keyed = doc.incoming(link.source).any(|link| {
-                    doc.object(link.source).is_some_and(|object| {
-                        object.kind() == "AnimationCurve"
-                            && object
-                                .element
-                                .child("KeyTime")
-                                .is_some_and(|times| times.numeric_len() != 0)
-                    })
-                });
-                model.rotation_animated |= link.property == Some("Lcl Rotation") && keyed;
-                model.scale_animated |= link.property == Some("Lcl Scaling") && keyed;
-            }
-        }
-        if model.animated && model.transform.has_pivot_chain() {
-            expand_animated_pivots(model, scene, context)?;
-        }
-    }
     by_source.sort_unstable_by_key(|&i| entries[i].source);
-    let models = Models { entries, by_source };
+    Ok(Models { entries, by_source })
+}
+
+fn place_models(
+    doc: &Document<'_, '_>,
+    models: &Models,
+    scene: &mut Scene,
+    budget: &DecodeBudget,
+    context: &mut ImportContext<'_>,
+) -> Result<(), ImportError> {
     for model in &models.entries {
         context.check_cancelled()?;
         let mut parent = None;
@@ -187,8 +191,7 @@ fn read_models(
             push(&mut scene.roots, model.anchor, context)?;
         }
     }
-    resolve_inheritance(scene, &models, budget, context)?;
-    Ok(models)
+    resolve_inheritance(scene, models, budget, context)
 }
 
 fn resolve_inheritance(
@@ -208,7 +211,7 @@ fn resolve_inheritance(
     while let Some((anchor, inherited)) = stack.pop() {
         context.check_cancelled()?;
         let model = &models.entries[anchor.index()];
-        let (local, scale, animated_compensation) = model.transform.resolve_inheritance(
+        let (local, mut scale, animated_compensation) = model.transform.resolve_inheritance(
             inherited,
             model.rotation_animated,
             model.scale_animated,
@@ -224,6 +227,10 @@ fn resolve_inheritance(
                 ),
                 None,
             )?;
+            if model.animated || !compensated {
+                // Descendants inherit the authored scale when no compensation is applied.
+                scale = model.transform.uncompensated_scale(model.scale_animated);
+            }
         }
         if !model.animated && compensated {
             scene[anchor].transform = local;
@@ -257,12 +264,31 @@ fn expand_animated_pivots(
 
     let transform = &model.transform;
     let base = model.anchor;
-    let offset = transform.rotation_offset + transform.rotation_pivot;
-    scene[base].transform = trs(
-        transform.translation + offset,
-        transform.pre_rotation,
-        Vec3::ONE,
-    );
+    let wide = |value: Vec3| value.to_array().map(f64::from);
+    let translation = wide(transform.translation);
+    let rotation_offset = wide(transform.rotation_offset);
+    let rotation_pivot = wide(transform.rotation_pivot);
+    let scaling_offset = wide(transform.scaling_offset);
+    let scaling_pivot = wide(transform.scaling_pivot);
+    let offset = std::array::from_fn(|axis| rotation_offset[axis] + rotation_pivot[axis]);
+    let base_translation = Vec3::from_array(std::array::from_fn(|axis| {
+        (translation[axis] + offset[axis]) as f32
+    }));
+    let scaling_translation = Vec3::from_array(std::array::from_fn(|axis| {
+        (-rotation_pivot[axis] + scaling_offset[axis] + scaling_pivot[axis]) as f32
+    }));
+    let base_transform = trs(base_translation, transform.pre_rotation, Vec3::ONE);
+    let scale_transform = trs(scaling_translation, Quat::IDENTITY, transform.scale);
+    if ![base_transform, scale_transform]
+        .into_iter()
+        .all(|transform| transform.is_valid() && transform.to_matrix().is_finite())
+    {
+        return Err(invalid(format_args!(
+            "animated pivot transform for model {} exceeds the supported finite range",
+            model.source
+        )));
+    }
+    scene[base].transform = base_transform;
     let angles = transform.rotation_degrees.to_array().map(f32::to_radians);
     let rotation = child_node(
         scene,
@@ -280,14 +306,7 @@ fn expand_animated_pivots(
             context,
         )?
     };
-    let scaling_offset =
-        -transform.rotation_pivot + transform.scaling_offset + transform.scaling_pivot;
-    let scale = child_node(
-        scene,
-        post,
-        trs(scaling_offset, Quat::IDENTITY, transform.scale),
-        context,
-    )?;
+    let scale = child_node(scene, post, scale_transform, context)?;
     let host = if transform.scaling_pivot == Vec3::ZERO {
         scale
     } else {
@@ -464,8 +483,8 @@ impl Meshes {
         let mut points = budget.array(geometry.parts.len(), "FBX control point projections")?;
         for part in geometry.parts {
             let mut primitive = part.primitive;
-            primitive.material = slots.get(part.material_slot.unwrap_or(0)).copied();
-            if !slots.is_empty() && primitive.material.is_none() {
+            primitive.material = part.material_slot.and_then(|slot| slots.get(slot).copied());
+            if !slots.is_empty() && part.material_slot.is_some() && primitive.material.is_none() {
                 context.recover(
                     "fbx.material_slot",
                     format!(

@@ -22,6 +22,7 @@ pub(crate) struct Geometry {
 
 pub(crate) struct Part {
     pub(crate) primitive: Primitive,
+    // The default slot is zero. Explicitly unassigned faces have no slot.
     pub(crate) material_slot: Option<usize>,
     // Indexed in the same order as the part's positions.
     pub(crate) control_points: Vec<u32>,
@@ -314,7 +315,7 @@ impl MeshSource {
         layers.project(&projection, &mut primitive, budget, context)?;
         Ok(Part {
             primitive,
-            material_slot: faces.first().and_then(|face| face.material_slot),
+            material_slot: faces.first().map_or(Some(0), |face| face.material_slot),
             control_points,
         })
     }

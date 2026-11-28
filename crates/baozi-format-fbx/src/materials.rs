@@ -15,28 +15,74 @@ use crate::{copy_string, invalid};
 
 mod slots;
 mod textures;
+mod uv_sets;
 
 use slots::{PropertyName, TextureSlot};
+use uv_sets::NamedUvSets;
 
-pub(crate) fn read(
-    doc: &Document<'_, '_>,
+#[derive(Default)]
+pub(crate) struct Materials<'tree> {
+    pub(crate) ids: HashMap<i64, MaterialId>,
+    named_uv_sets: HashMap<MaterialId, (i64, NamedUvSets<'tree>)>,
+}
+
+impl Materials<'_> {
+    pub(crate) fn resolve_uv_sets(
+        mut self,
+        scene: &mut Scene,
+        context: &mut ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        if self.named_uv_sets.is_empty() {
+            return Ok(());
+        }
+        for (mesh_index, mesh) in scene.meshes.iter().enumerate() {
+            context.check_cancelled()?;
+            for primitive in &mesh.primitives {
+                context.check_cancelled()?;
+                let Some((source, sets)) = primitive
+                    .material
+                    .and_then(|id| self.named_uv_sets.get_mut(&id))
+                else {
+                    continue;
+                };
+                sets.observe(primitive, *source, mesh_index, context)?;
+            }
+        }
+        for (id, (_, sets)) in self.named_uv_sets {
+            sets.apply(&mut scene[id], context)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn read<'tree>(
+    doc: &Document<'tree, '_>,
     scene: &mut Scene,
     budget: &DecodeBudget,
     context: &mut ImportContext<'_>,
-) -> Result<HashMap<i64, MaterialId>, ImportError> {
-    let mut ids = HashMap::new();
+) -> Result<Materials<'tree>, ImportError> {
+    let mut materials = Materials::default();
     let mut textures = textures::Textures::default();
     for object in doc.objects("Material") {
         context.check_cancelled()?;
-        let material = read_material(doc, object, &mut textures, scene, budget, context)?;
+        let (material, uv_sets) =
+            read_material(doc, object, &mut textures, scene, budget, context)?;
         let id = MaterialId::try_from(scene.materials.len())
             .map_err(|_| invalid("material ID exceeds u32"))?;
         reserve_one(&mut scene.materials, context)?;
-        reserve_map(&mut ids, budget, "FBX material IDs")?;
+        reserve_map(&mut materials.ids, budget, "FBX material IDs")?;
         scene.materials.push(material);
-        ids.insert(object.id, id);
+        materials.ids.insert(object.id, id);
+        if !uv_sets.is_empty() {
+            reserve_map(
+                &mut materials.named_uv_sets,
+                budget,
+                "FBX named UV materials",
+            )?;
+            materials.named_uv_sets.insert(id, (object.id, uv_sets));
+        }
     }
-    Ok(ids)
+    Ok(materials)
 }
 
 fn read_material<'tree>(
@@ -46,7 +92,7 @@ fn read_material<'tree>(
     scene: &mut Scene,
     budget: &DecodeBudget,
     context: &mut ImportContext<'_>,
-) -> Result<Material, ImportError> {
+) -> Result<(Material, NamedUvSets<'tree>), ImportError> {
     let model = object
         .element
         .child("ShadingModel")
@@ -135,7 +181,7 @@ fn read_material<'tree>(
             .is_some_and(|value| value != 0),
         ..Material::default()
     };
-    let mut uv_sets = HashMap::new();
+    let mut uv_sets = NamedUvSets::default();
     for (source, slot) in slots {
         let role = slot.role(pbr);
         let Some(texture) = textures.load(doc, source, scene, budget, context)? else {
@@ -144,14 +190,7 @@ fn read_material<'tree>(
         let mut binding = TextureBinding::new(role, texture.id);
         binding.transform = texture.transform;
         if let Some(name) = texture.uv_set {
-            binding.uv_set = if let Some(&index) = uv_sets.get(name) {
-                index
-            } else {
-                let index = textures::uv_set(doc, object.id, name, context)?;
-                reserve_map(&mut uv_sets, budget, "FBX material UV set lookup")?;
-                uv_sets.insert(name, index);
-                index
-            };
+            uv_sets.add(name, material.bindings.len(), budget, context)?;
         }
         binding.strength = match role {
             TextureRole::Normal => {
@@ -162,7 +201,11 @@ fn read_material<'tree>(
             }
             TextureRole::Height => narrow(props.number("BumpFactor")?.unwrap_or(1.0))?,
             TextureRole::Displacement => {
-                narrow(props.number("DisplacementFactor")?.unwrap_or(1.0))?
+                let strength = match inputs.number(PbrField::DisplacementStrength)? {
+                    Some(value) => value,
+                    None => props.number("DisplacementFactor")?.unwrap_or(1.0),
+                };
+                narrow(strength)?
             }
             _ => 1.0,
         };
@@ -241,7 +284,15 @@ fn read_material<'tree>(
     };
     material.emissive = emission;
     let alpha = if pbr {
-        apply_pbr(&mut material, &inputs, legacy, blender, blender_metallic)?
+        let use_glossiness = props.integer("3dsMax|main|useGlossiness")? == Some(1);
+        apply_pbr(
+            &mut material,
+            &inputs,
+            legacy,
+            blender,
+            blender_metallic,
+            use_glossiness,
+        )?
     } else {
         material.shading_model = ShadingModel::LegacyPhong;
         material.legacy = Some(legacy);
@@ -256,7 +307,7 @@ fn read_material<'tree>(
     } else {
         AlphaMode::Opaque
     };
-    Ok(material)
+    Ok((material, uv_sets))
 }
 
 fn apply_pbr(
@@ -265,6 +316,7 @@ fn apply_pbr(
     legacy: LegacyMaterial,
     blender: bool,
     blender_metallic: Option<f64>,
+    use_glossiness: bool,
 ) -> Result<f32, ImportError> {
     use PbrField::*;
 
@@ -285,6 +337,7 @@ fn apply_pbr(
     );
     let roughness = inputs
         .number(Roughness)?
+        .map(|value| if use_glossiness { 1.0 - value } else { value })
         .or_else(|| blender.then(|| 1.0 - f64::from(legacy.shininess).sqrt() * 0.1));
     material.pbr_metallic_roughness = Some(PbrMetallicRoughness {
         base_color: [r, g, b, alpha],
@@ -401,6 +454,7 @@ enum PbrField {
     Metallic,
     Roughness,
     NormalStrength,
+    DisplacementStrength,
     Emissive,
     EmissiveStrength,
     Coat,
@@ -419,6 +473,10 @@ impl PbrField {
 
     fn read(key: &str) -> Option<Self> {
         use PbrField::*;
+        if key == "3dsMax|main|glossiness" {
+            // 3ds Max uses glossiness for its specular workflow and roughness for metalness.
+            return Some(Roughness);
+        }
         if matches!(
             key,
             "Emissive"
@@ -436,6 +494,7 @@ impl PbrField {
             b"metallic" | b"metalness" => Metallic,
             b"roughness" | b"specularroughness" => Roughness,
             b"normalstrength" | b"normalscale" | b"bumpmapamt" => NormalStrength,
+            b"displacementamt" => DisplacementStrength,
             b"emissive" | b"emissivecolor" | b"emissioncolor" | b"emitcolor" => Emissive,
             b"emissiveintensity" | b"emissivestrength" | b"emissionstrength" | b"emission" => {
                 EmissiveStrength
@@ -468,7 +527,7 @@ impl<'tree, 'source> PbrInputs<'tree, 'source> {
         let mut fields = Self([None; PbrField::COUNT]);
         for (table, tag, start) in [("Properties70", "P", 4), ("Properties60", "Property", 3)] {
             if let Some(table) = object.child(table) {
-                for row in table.children_named(tag) {
+                for row in table.children.iter().rev().filter(|row| row.name == tag) {
                     context.check_cancelled()?;
                     if matches!(row.text(1), Some("Reference" | "object"))
                         && row.properties.len() == start

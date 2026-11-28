@@ -19,24 +19,26 @@ impl<'tree, 'source> Object<'tree, 'source> {
     }
 
     pub(crate) fn name(self) -> Option<&'tree str> {
-        self.element.text(1).map(|name| {
-            if let Some((name, _)) = name.split_once("\0\u{1}") {
-                name
-            } else if let Some((class, name)) = name.split_once("::")
-                && (class == self.kind()
-                    || matches!(
-                        (class, self.kind()),
-                        ("AnimStack", "AnimationStack")
-                            | ("AnimLayer", "AnimationLayer")
-                            | ("AnimCurve", "AnimationCurve")
-                            | ("AnimCurveNode", "AnimationCurveNode")
-                    ))
-            {
-                name
-            } else {
-                name
-            }
-        })
+        let name = self.element.text(1)?;
+        let kind = self.kind();
+        let stripped = if let Some((name, _)) = name.split_once("\0\u{1}") {
+            name
+        } else if let Some((class, name)) = name.split_once("::")
+            && (class == kind
+                || matches!(
+                    (class, kind),
+                    ("AnimStack", "AnimationStack")
+                        | ("AnimLayer", "AnimationLayer")
+                        | ("AnimCurve", "AnimationCurve")
+                        | ("AnimCurveNode", "AnimationCurveNode")
+                        | ("SubDeformer", "Deformer")
+                ))
+        {
+            name
+        } else {
+            return Some(name);
+        };
+        (!stripped.is_empty()).then_some(stripped)
     }
 }
 
@@ -54,6 +56,7 @@ struct Template<'tree, 'source> {
 }
 
 pub(crate) struct Document<'tree, 'source> {
+    pub(crate) version: u32,
     nodes: &'tree [FbxNode<'source>],
     objects: Vec<Object<'tree, 'source>>,
     objects_by_id: Vec<usize>,
@@ -152,6 +155,7 @@ impl<'tree, 'source> Document<'tree, 'source> {
             templates.sort_unstable_by(|a, b| (a.kind, a.name).cmp(&(b.kind, b.name)));
         }
         let doc = Self {
+            version: parsed.version,
             nodes: &parsed.nodes,
             objects,
             objects_by_id,

@@ -13,7 +13,7 @@ use crate::{
 use super::{TimeRange, curve::Curve};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Component {
+pub(crate) enum Component {
     Translation,
     Rotation,
     Scale,
@@ -83,32 +83,38 @@ impl Layer {
     }
 }
 
-pub(super) struct Binding<'a, 'tree, 'src> {
-    pub(super) target: Target,
+pub(super) struct Binding<'a, 'tree, 'src, T = Target> {
+    pub(super) target: T,
     pub(super) layer: usize,
     pub(super) props: PropertySet<'tree, 'src>,
     pub(super) curves: [Option<&'a Curve>; 3],
     id: i64,
 }
 
-pub(super) struct BoundStack<'a, 'tree, 'src> {
-    pub(super) layers: Vec<Layer>,
-    pub(super) bindings: Vec<Binding<'a, 'tree, 'src>>,
-    pub(super) range: TimeRange,
+pub(super) struct MorphSource {
+    channel: i64,
+    keyed: bool,
+    invalid_lane: bool,
 }
 
-pub(super) struct Data<'a, 'tree, 'src> {
+pub(super) struct BoundStack<'a, 'tree, 'src> {
+    pub(super) layers: Vec<Layer>,
+    pub(super) nodes: Vec<Binding<'a, 'tree, 'src>>,
+    pub(super) morphs: Vec<Binding<'a, 'tree, 'src, MorphSource>>,
+    pub(super) range: TimeRange,
+    pub(super) layer_switches: bool,
+}
+
+pub(crate) struct Source<'a, 'tree, 'src> {
     doc: &'a Document<'tree, 'src>,
     curves: Vec<(i64, Curve)>,
     takes: Vec<(&'tree str, &'tree FbxNode<'src>)>,
-    morphs: Vec<&'a MorphBinding>,
     ticks_per_second: f64,
 }
 
-impl<'a, 'tree, 'src> Data<'a, 'tree, 'src> {
-    pub(super) fn read(
+impl<'a, 'tree, 'src> Source<'a, 'tree, 'src> {
+    pub(crate) fn read(
         doc: &'a Document<'tree, 'src>,
-        morphs: &'a [MorphBinding],
         budget: &DecodeBudget,
         context: &ImportContext<'_>,
     ) -> Result<Self, ImportError> {
@@ -131,39 +137,42 @@ impl<'a, 'tree, 'src> Data<'a, 'tree, 'src> {
         };
 
         let mut curves = Vec::new();
-        for object in doc.objects("AnimationCurve") {
-            context.check_cancelled()?;
-            let curve = Curve::read(
-                object.element,
-                number("FBXVersion"),
-                ticks_per_second,
-                budget,
-                context,
-            )?;
-            push(&mut curves, (object.id, curve), context)?;
-        }
-        curves.sort_unstable_by_key(|entry| entry.0);
-        context.check_cancelled()?;
         let mut takes = Vec::new();
-        if let Some(root) = doc.root("Takes") {
-            for take in root.children_named("Take") {
-                if let Some(name) = take.text(0) {
-                    push(&mut takes, (name, take), context)?;
+        if doc.objects("AnimationStack").next().is_some() {
+            for object in doc.objects("AnimationCurve") {
+                context.check_cancelled()?;
+                let curve = Curve::read(
+                    object.element,
+                    doc.version,
+                    ticks_per_second,
+                    budget,
+                    context,
+                )?;
+                push(&mut curves, (object.id, curve), context)?;
+            }
+            curves.sort_unstable_by_key(|entry| entry.0);
+            context.check_cancelled()?;
+            if let Some(root) = doc.root("Takes") {
+                for take in root.children_named("Take") {
+                    context.check_cancelled()?;
+                    if let Some(name) = take.text(0) {
+                        push(&mut takes, (name, take), context)?;
+                    }
                 }
             }
+            takes.sort_unstable_by_key(|&(name, _)| name);
         }
-        takes.sort_unstable_by_key(|&(name, _)| name);
-        let mut by_source = budget.array(morphs.len(), "FBX animation morph bindings")?;
-        by_source.extend(morphs);
-        by_source.sort_unstable_by_key(|binding| binding.source);
         context.check_cancelled()?;
         Ok(Self {
             doc,
             curves,
             takes,
-            morphs: by_source,
             ticks_per_second,
         })
+    }
+
+    pub(super) fn stacks(&self) -> impl Iterator<Item = Object<'tree, 'src>> + '_ {
+        self.doc.objects("AnimationStack")
     }
 
     pub(super) fn bind<'b>(
@@ -194,7 +203,8 @@ impl<'a, 'tree, 'src> Data<'a, 'tree, 'src> {
 
         let mut inferred: Option<[i64; 2]> = None;
         let mut layers = Vec::new();
-        let mut bindings = Vec::new();
+        let mut nodes = Vec::new();
+        let mut morphs = Vec::new();
         let mut layer_switches = false;
         let curve_template = self
             .doc
@@ -258,7 +268,7 @@ impl<'a, 'tree, 'src> Data<'a, 'tree, 'src> {
                             continue;
                         }
                         push(
-                            &mut bindings,
+                            &mut nodes,
                             Binding {
                                 target: Target::Node(link.target, component),
                                 layer: index,
@@ -269,39 +279,21 @@ impl<'a, 'tree, 'src> Data<'a, 'tree, 'src> {
                             context,
                         )?;
                     } else if property == "DeformPercent" {
-                        let first = self
-                            .morphs
-                            .partition_point(|binding| binding.source < link.target);
-                        let len = self.morphs[first..]
-                            .partition_point(|binding| binding.source == link.target);
-                        if len == 0 && curves.keyed {
-                            recover_binding(
-                                context,
-                                value.id,
-                                "blend shape channel has no matching morph target",
-                            )?;
-                        } else if curves.invalid_scalar {
-                            recover_binding(
-                                context,
-                                value.id,
-                                "unexpected blend shape curve lane",
-                            )?;
-                        } else {
-                            for morph in &self.morphs[first..first + len] {
-                                context.check_cancelled()?;
-                                push(
-                                    &mut bindings,
-                                    Binding {
-                                        target: Target::Morph(morph.mesh, morph.target_index),
-                                        layer: index,
-                                        props,
-                                        curves: [curves.scalar, None, None],
-                                        id: value.id,
-                                    },
-                                    context,
-                                )?;
-                            }
-                        }
+                        push(
+                            &mut morphs,
+                            Binding {
+                                target: MorphSource {
+                                    channel: link.target,
+                                    keyed: curves.keyed,
+                                    invalid_lane: curves.invalid_scalar,
+                                },
+                                layer: index,
+                                props,
+                                curves: [curves.scalar, None, None],
+                                id: value.id,
+                            },
+                            context,
+                        )?;
                     } else if curves.keyed
                         && !(property == "Weight"
                             && self
@@ -315,24 +307,14 @@ impl<'a, 'tree, 'src> Data<'a, 'tree, 'src> {
             }
         }
         let range = self.range(stack, inferred, context)?;
-        if layer_switches && !bindings.is_empty() {
-            context.recover(
-                "fbx.animation_layer",
-                format!(
-                    "FBX animation stack {} uses muted or solo layers; omitted its channels",
-                    stack.id
-                ),
-                None,
-            )?;
-            bindings.clear();
-        }
-        bindings.sort_unstable_by_key(|binding| (binding.target, binding.layer, binding.id));
-        bindings.dedup_by_key(|binding| (binding.target, binding.layer, binding.id));
+        order_bindings(&mut nodes);
         context.check_cancelled()?;
         Ok(BoundStack {
             layers,
-            bindings,
+            nodes,
+            morphs,
             range,
+            layer_switches,
         })
     }
 
@@ -398,13 +380,11 @@ impl<'a, 'tree, 'src> Data<'a, 'tree, 'src> {
                 .map(|&(_, node)| node)
         });
         let props = PropertySet::new(stack.element, None);
-        let mut declared = None;
+        let mut declared = [None; 2];
         for (start, end, record) in [
             ("LocalStart", "LocalStop", "LocalTime"),
             ("ReferenceStart", "ReferenceStop", "ReferenceTime"),
         ] {
-            let start = props.integer(start)?;
-            let end = props.integer(end)?;
             let take = take.and_then(|node| node.child(record));
             let take_start = take.and_then(|node| node.integer(0));
             let take_end = take.and_then(|node| node.integer(1));
@@ -413,15 +393,23 @@ impl<'a, 'tree, 'src> Data<'a, 'tree, 'src> {
                     "FBX take time span must contain two signed tick times",
                 ));
             }
-            if start.is_some() || end.is_some() || take.is_some() {
-                declared = Some([
-                    start.or(take_start).unwrap_or(0),
-                    end.or(take_end).unwrap_or(0),
-                ]);
+            for (tick, (property, take_tick)) in declared
+                .iter_mut()
+                .zip([(start, take_start), (end, take_end)])
+            {
+                if tick.is_none() {
+                    *tick = props.integer(property)?.or(take_tick);
+                }
+            }
+            if declared.iter().all(Option::is_some) {
                 break;
             }
         }
-        let [mut start, mut end] = declared.or(inferred).unwrap_or([0, 0]);
+        let [mut start, mut end] = if declared == [None; 2] {
+            inferred.unwrap_or([0, 0])
+        } else {
+            declared.map(|tick| tick.unwrap_or(0))
+        };
         if start > end {
             context.recover(
                 "fbx.animation_range",
@@ -439,6 +427,52 @@ impl<'a, 'tree, 'src> Data<'a, 'tree, 'src> {
             ticks_per_second: self.ticks_per_second,
         })
     }
+}
+
+pub(super) fn bind_morphs<'a, 'tree, 'src>(
+    sources: Vec<Binding<'a, 'tree, 'src, MorphSource>>,
+    morphs: &[&MorphBinding],
+    context: &mut ImportContext<'_>,
+) -> Result<Vec<Binding<'a, 'tree, 'src>>, ImportError> {
+    let mut bindings = Vec::new();
+    for source in sources {
+        context.check_cancelled()?;
+        let id = source.target.channel;
+        let first = morphs.partition_point(|binding| binding.source < id);
+        let len = morphs[first..].partition_point(|binding| binding.source == id);
+        if len == 0 && source.target.keyed {
+            recover_binding(
+                context,
+                source.id,
+                "blend shape channel has no matching morph target",
+            )?;
+        } else if source.target.invalid_lane {
+            recover_binding(context, source.id, "unexpected blend shape curve lane")?;
+        } else {
+            for morph in &morphs[first..first + len] {
+                context.check_cancelled()?;
+                push(
+                    &mut bindings,
+                    Binding {
+                        target: Target::Morph(morph.mesh, morph.target_index),
+                        layer: source.layer,
+                        props: source.props,
+                        curves: source.curves,
+                        id: source.id,
+                    },
+                    context,
+                )?;
+            }
+        }
+    }
+    order_bindings(&mut bindings);
+    context.check_cancelled()?;
+    Ok(bindings)
+}
+
+fn order_bindings(bindings: &mut Vec<Binding<'_, '_, '_>>) {
+    bindings.sort_unstable_by_key(|binding| (binding.target, binding.layer, binding.id));
+    bindings.dedup_by_key(|binding| (binding.target, binding.layer, binding.id));
 }
 
 #[derive(Default)]

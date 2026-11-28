@@ -378,6 +378,134 @@ fn nonstandard_inheritance_compensates_the_parent_basis_and_keeps_translation() 
     }
 }
 
+fn with_animation(body: &str, objects: &str, connections: &str) -> String {
+    body.replace("Objects: {", &format!("Objects: {{\n{objects}"))
+        .replace("Connections: {", &format!("Connections: {{\n{connections}"))
+}
+
+#[test]
+fn orphan_curves_leave_pivots_and_inheritance_static() {
+    let body = INHERITANCE.replace(
+        r#"P: "Lcl Rotation", "Lcl Rotation", "", "A", 0,0,35"#,
+        r#"P: "Lcl Rotation", "Lcl Rotation", "", "A", 0,0,35
+            P: "RotationPivot", "Vector3D", "", "", 1,2,0"#,
+    );
+    let body = with_animation(
+        &body,
+        r#"    AnimationStack: 20, "AnimStack::Empty", "" {}
+    AnimationLayer: 21, "AnimLayer::Unattached", "" {}
+    AnimationCurveNode: 22, "AnimCurveNode::R", "" {}
+    AnimationCurve: 23, "AnimCurve::Z", "" {
+        KeyTime: *2 { a: 0,46186158000 }
+        KeyValueFloat: *2 { a: 35,45 }
+    }"#,
+        r#"    C: "OP", 21,20,"Unrelated"
+    C: "OO", 22,21
+    C: "OP", 23,22,"d|Z"
+    C: "OP", 22,12,"Lcl Rotation""#,
+    );
+    let scene = read(&body);
+    assert!(scene.animations.is_empty());
+    assert_eq!(scene.nodes.len(), 3);
+    let child = scene
+        .nodes_iter()
+        .find(|(_, node)| node.name.as_deref() == Some("Child"))
+        .unwrap()
+        .0;
+    let angle = 35.0_f64.to_radians();
+    close_vec(
+        scene.compute_world_transforms()[child].transform_vector3(Vec3::new(1.0, 0.0, 0.0)),
+        [2.0 * angle.cos(), 2.0 * angle.sin(), 0.0],
+    );
+}
+
+#[test]
+fn reachable_constant_rotation_from_a_template_requires_inheritance_compensation() {
+    let body = INHERITANCE.replace(
+        "Objects:",
+        r#"Definitions: {
+    ObjectType: "AnimationCurveNode" {
+        PropertyTemplate: "FbxAnimCurveNode" {
+            Properties70: { P: "Z", "Number", "", "A", 45 }
+        }
+    }
+}
+Objects:"#,
+    );
+    let body = with_animation(
+        &body,
+        r#"    AnimationStack: 20, "AnimStack::Constant", "" {}
+    AnimationLayer: 21, "AnimLayer::Base", "" {}
+    AnimationCurveNode: 22, "AnimCurveNode::R", "" {}"#,
+        r#"    C: "OO", 21,20
+    C: "OO", 22,21
+    C: "OP", 22,11,"Lcl Rotation""#,
+    );
+    let input = format!("{HEADER}{body}");
+    let error = importer(ImportMode::Strict)
+        .read_bytes("constant-inherit.fbx", input.as_bytes())
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("FBX model 11 requires dynamic"),
+        "{error}"
+    );
+    let report = importer(ImportMode::Lenient)
+        .read_bytes("constant-inherit.fbx", input.as_bytes())
+        .unwrap();
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "fbx.animated_inheritance")
+    );
+    assert_eq!(report.scene.animations[0].channels.len(), 1);
+}
+
+#[test]
+fn descendants_inherit_the_authored_scale_after_compensation_is_skipped() {
+    let body = INHERITANCE
+        .replace(
+            r#"P: "Lcl Scaling", "Lcl Scaling", "", "A", 1,2,3"#,
+            r#"P: "Lcl Scaling", "Lcl Scaling", "", "A", 1,2,3
+            P: "Lcl Rotation", "Lcl Rotation", "", "A", 0,0,30"#,
+        )
+        .replace(
+            r#"P: "InheritType", "enum", "", "", 0
+            P: "Lcl Rotation""#,
+            r#"P: "InheritType", "enum", "", "", 2
+            P: "Lcl Rotation""#,
+        );
+    let body = with_animation(
+        &body,
+        r#"    AnimationStack: 20, "AnimStack::Constant", "" {}
+    AnimationLayer: 21, "AnimLayer::Base", "" {}
+    AnimationCurveNode: 22, "AnimCurveNode::T", "" {
+        Properties70: { P: "d|X", "Number", "", "A", 9 }
+    }"#,
+        r#"    C: "OO", 21,20
+    C: "OO", 22,21
+    C: "OP", 22,11,"Lcl Translation""#,
+    );
+    let input = format!("{HEADER}{body}");
+    let report = importer(ImportMode::Lenient)
+        .read_bytes("fallback-inherit.fbx", input.as_bytes())
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "fbx.animated_inheritance");
+    let scene = report.scene;
+    assert_eq!(scene.animations[0].channels.len(), 1);
+    let child = scene
+        .nodes_iter()
+        .find(|(_, node)| node.name.as_deref() == Some("Child"))
+        .unwrap()
+        .0;
+    let angle = 65.0_f64.to_radians();
+    close_vec(
+        scene.compute_world_transforms()[child].transform_vector3(Vec3::new(1.0, 0.0, 0.0)),
+        [2.0 * angle.cos(), 3.0 * angle.sin(), 0.0],
+    );
+}
+
 #[test]
 fn a_collapsed_parent_axis_reports_inheritance_that_cannot_be_compensated() {
     let body = INHERITANCE.replace("2,3,4", "0,3,4");

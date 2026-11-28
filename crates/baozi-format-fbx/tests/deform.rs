@@ -195,6 +195,65 @@ fn normalize_reuses_control_point_weights_and_applies_each_geometric_transform()
 }
 
 #[test]
+fn repeated_cluster_weights_merge_into_one_influence_per_joint() {
+    let skin = SKIN
+        .replace("Indexes: *2 { a: 0,2 }", "Indexes: *3 { a: 0,0,2 }")
+        .replace("Weights: *2 { a: 2,1 }", "Weights: *3 { a: 0.5,1.5,1 }");
+    let scene = importer(ImportMode::Strict)
+        .read_bytes("duplicates.fbx", fixture(&skin, SKIN_LINKS).as_bytes())
+        .unwrap()
+        .scene;
+    let primitive = &scene.meshes[0].primitives[0];
+    assert_eq!(
+        primitive.influences.as_ref().unwrap().row(0).unwrap(),
+        (&[0, 1][..], &[0.25, 0.75][..])
+    );
+    assert_eq!(skinned_x(&scene, MeshInstanceId(0), 0, 0), 7.0);
+}
+
+#[test]
+fn total_one_accepts_one_f32_ulp_of_rounding() {
+    let importer = importer(ImportMode::Strict);
+    for (second, valid) in [
+        (0.5_f32 + f32::EPSILON, true),
+        (0.5_f32 + 2.0 * f32::EPSILON, false),
+    ] {
+        let second = f64::from(second);
+        let skin = SKIN
+            .replace(
+                "SkinningType: \"Linear\"",
+                "LinkMode: \"TotalOne\"\n        SkinningType: \"Linear\"",
+            )
+            .replace("Weights: *2 { a: 2,1 }", "Weights: *2 { a: 0.5,0.5 }")
+            .replace(
+                "Weights: *3 { a: 6,1,9 }",
+                &format!("Weights: *3 {{ a: {second},0.5,1 }}"),
+            );
+        let result = importer.read_bytes("rounding.fbx", fixture(&skin, SKIN_LINKS).as_bytes());
+        if valid {
+            let report = result.unwrap();
+            assert!(report.diagnostics.is_empty());
+            let rows = report.scene.meshes[0].primitives[0]
+                .influences
+                .as_ref()
+                .unwrap();
+            assert_eq!(
+                rows.row(0).unwrap(),
+                (&[0, 1][..], &[0.5, second as f32][..])
+            );
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("TotalOne weights greater than one"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn missing_relative_bind_uses_the_link_matrix_and_mesh_placement() {
     let skin = SKIN.replace(
         "2,0,0,0,0,1,0,0,0,0,1,0,-7,0,0,1",

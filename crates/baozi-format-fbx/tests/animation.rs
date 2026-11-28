@@ -3,9 +3,22 @@ use baozi_core::{
     Quat, Vec3,
 };
 use baozi_format_fbx::FbxImporter;
-use baozi_import::{FormatRegistry, ImportMode, Importer};
+use baozi_import::{FormatRegistry, ImportErrorKind, ImportMode, Importer};
 
 const TICKS: i64 = 46_186_158_000;
+
+const TRANSLATION_OBJECTS: &str = r#"
+    AnimationStack: 2, "AnimStack::Move", "" {}
+    AnimationLayer: 3, "AnimLayer::Base", "" {}
+    AnimationCurveNode: 4, "AnimCurveNode::T", "" {}
+"#;
+
+const TRANSLATION_LINKS: &str = r#"
+    C: "OO", 3,2
+    C: "OO", 4,3
+    C: "OP", 4,1,"Lcl Translation"
+    C: "OP", 5,4,"d|X"
+"#;
 
 fn importer(mode: ImportMode) -> Importer {
     let mut registry = FormatRegistry::new();
@@ -121,6 +134,101 @@ fn clips_use_named_take_bounds_and_clamp_authored_lanes() {
 }
 
 #[test]
+fn completes_partial_local_bounds_from_the_reference_bounds() {
+    let x = curve(5, &[-2 * TICKS, 4 * TICKS], &[-4.0, 8.0], &[4], &[], &[2]);
+    for (local, expected) in [("LocalStart", [2.0, 6.0]), ("LocalStop", [-2.0, 2.0])] {
+        let source = fixture(
+            "",
+            &format!(
+                r#"AnimationStack: 2, "AnimStack::Move", "" {{
+                    {local}: {TICKS}
+                    ReferenceStart: {}
+                    ReferenceStop: {}
+                }}
+                AnimationLayer: 3, "AnimLayer::Base", "" {{}}
+                AnimationCurveNode: 4, "AnimCurveNode::T", "" {{}}
+                {x}"#,
+                -TICKS,
+                3 * TICKS,
+            ),
+            TRANSLATION_LINKS,
+            "",
+        );
+        let scene = importer(ImportMode::Strict)
+            .read_bytes("partial-range.fbx", source.as_bytes())
+            .unwrap()
+            .scene;
+        let clip = &scene.animations[0];
+        assert_eq!(clip.duration, f64::from(expected[1] - expected[0]) / 2.0);
+        assert_eq!(
+            clip.channels[0].values,
+            AnimationValues::Vec3(expected.map(|x| [x, 0.0, 0.0]).to_vec())
+        );
+    }
+}
+
+#[test]
+fn reads_float_tangents_in_banner_only_fbx_71() {
+    let source = fixture(
+        "",
+        &format!(
+            r#"{TRANSLATION_OBJECTS}
+            AnimationCurve: 5, "AnimCurve::", "" {{
+                KeyTime: *2 {{ a: 0,{TICKS} }}
+                KeyValueFloat: *2 {{ a: 1,5 }}
+                KeyAttrFlags: *2 {{ a: 1032,4 }}
+                KeyAttrDataFloat: *8 {{ a: 1.5,3.25,0,0,0,0,0,0 }}
+            }}"#
+        ),
+        TRANSLATION_LINKS,
+        "",
+    )
+    .replacen(
+        "; FBX 7.4.0 project file\nFBXHeaderExtension: { FBXVersion: 7400 }",
+        "; FBX 7.1.0 project file",
+        1,
+    );
+    let scene = importer(ImportMode::Strict)
+        .read_bytes("banner.fbx", source.as_bytes())
+        .unwrap()
+        .scene;
+    let track = &scene.animations[0].channels[0];
+    assert_eq!(track.interpolation, AnimationInterpolation::CubicSpline);
+    let AnimationValues::Vec3(rows) = &track.values else {
+        panic!("expected translation rows");
+    };
+    assert_eq!([rows[2][0], rows[3][0]], [1.5, 3.25]);
+}
+
+#[test]
+fn tcb_tangents_ignore_weight_flags_on_their_bias_bits() {
+    let x = curve(
+        5,
+        &[0, TICKS],
+        &[0.0, 8.0],
+        &[0x0300_0208, 4],
+        &[[0.0, 0.5, 0.1, 0.0], [0.0; 4]],
+        &[],
+    );
+    let source = fixture(
+        "",
+        &format!("{TRANSLATION_OBJECTS}{x}"),
+        TRANSLATION_LINKS,
+        "",
+    );
+    let scene = importer(ImportMode::Strict)
+        .read_bytes("tcb.fbx", source.as_bytes())
+        .unwrap()
+        .scene;
+    let track = &scene.animations[0].channels[0];
+    assert_eq!(track.interpolation, AnimationInterpolation::CubicSpline);
+    let AnimationValues::Vec3(rows) = &track.values else {
+        panic!("expected translation rows");
+    };
+    near(f64::from(rows[2][0]), 3.6);
+}
+
+#[test]
 fn combines_affine_layers_on_the_union_of_linear_and_cubic_keys() {
     let base = curve(5, &[0, 2 * TICKS], &[2.0, 6.0], &[4], &[[0.0; 4]], &[2]);
     let add = curve(
@@ -183,6 +291,35 @@ fn combines_affine_layers_on_the_union_of_linear_and_cubic_keys() {
             - u * fraction * fraction * d;
         near(value, position);
     }
+}
+
+#[test]
+fn a_later_override_to_the_rest_value_leaves_pivots_static() {
+    let source = fixture(
+        r#"P: "RotationPivot", "Vector3D", "", "", 1,2,3"#,
+        r#"AnimationStack: 2, "AnimStack::Layered", "" {}
+        AnimationLayer: 3, "AnimLayer::Base", "" {}
+        AnimationLayer: 6, "AnimLayer::Override", "" {
+            Properties70: { P: "BlendMode", "enum", "", "", 1 }
+        }
+        AnimationCurveNode: 4, "AnimCurveNode::R", "" {
+            Properties70: { P: "d|Z", "Number", "", "A", 45 }
+        }
+        AnimationCurveNode: 7, "AnimCurveNode::R", "" {}"#,
+        r#"C: "OO", 3,2
+        C: "OO", 6,2
+        C: "OO", 4,3
+        C: "OO", 7,6
+        C: "OP", 4,1,"Lcl Rotation"
+        C: "OP", 7,1,"Lcl Rotation""#,
+        "",
+    );
+    let scene = importer(ImportMode::Strict)
+        .read_bytes("rest-override.fbx", source.as_bytes())
+        .unwrap()
+        .scene;
+    assert!(scene.animations.is_empty());
+    assert_eq!(scene.nodes.len(), 1);
 }
 
 #[test]
@@ -253,6 +390,70 @@ fn samples_shared_fixture_at_pivoted_world_coordinates() {
             f64::from(points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min)),
             expected[1],
         );
+    }
+}
+
+#[test]
+fn expands_pivots_when_large_translations_cancel() {
+    let x = curve(5, &[0, TICKS], &[-2.2e38, -1.8e38], &[4], &[], &[2]);
+    let source = fixture(
+        r#"P: "Lcl Translation", "Lcl Translation", "", "A", -2e38,0,0
+        P: "RotationOffset", "Vector3D", "", "", 2e38,0,0
+        P: "RotationPivot", "Vector3D", "", "", 2e38,0,0
+        P: "ScalingOffset", "Vector3D", "", "", -2e38,0,0
+        P: "ScalingPivot", "Vector3D", "", "", 2e38,0,0"#,
+        &format!("{TRANSLATION_OBJECTS}{x}"),
+        TRANSLATION_LINKS,
+        "",
+    );
+    let scene = importer(ImportMode::Strict)
+        .read_bytes("wide-pivot.fbx", source.as_bytes())
+        .unwrap()
+        .scene;
+    let (node, _) = scene
+        .nodes_iter()
+        .find(|(_, node)| node.name.as_deref() == Some("Rig"))
+        .unwrap();
+    let origin = scene.compute_world_transforms()[node].transform_point3(Vec3::ZERO);
+    near(f64::from(origin.x) / 1e38, -2.0);
+
+    let channel = &scene.animations[0].channels[0];
+    assert_eq!(
+        channel.target,
+        AnimationTarget::NodeTranslation(scene.roots[0])
+    );
+    let AnimationValues::Vec3(rows) = &channel.values else {
+        panic!("expected pivot base translations");
+    };
+    assert_eq!(rows.len(), 2);
+    near(f64::from(rows[0][0]) / 1e38, 1.8);
+    near(f64::from(rows[1][0]) / 1e38, 2.2);
+}
+
+#[test]
+fn rejects_unrepresentable_animated_pivot_transforms_during_import() {
+    let x = curve(5, &[0, TICKS], &[0.0, 1.0], &[4], &[], &[2]);
+    for props in [
+        r#"P: "Lcl Translation", "Lcl Translation", "", "A", 2e38,0,0
+        P: "RotationPivot", "Vector3D", "", "", 2e38,0,0"#,
+        r#"P: "RotationPivot", "Vector3D", "", "", -2e38,0,0
+        P: "ScalingOffset", "Vector3D", "", "", 2e38,0,0"#,
+    ] {
+        let source = fixture(
+            props,
+            &format!("{TRANSLATION_OBJECTS}{x}"),
+            TRANSLATION_LINKS,
+            "",
+        );
+        for mode in [ImportMode::Strict, ImportMode::Lenient] {
+            let error = importer(mode)
+                .read_bytes("overflow-pivot.fbx", source.as_bytes())
+                .unwrap_err();
+            assert!(
+                matches!(error.kind(), ImportErrorKind::InvalidData { .. }),
+                "{error}"
+            );
+        }
     }
 }
 

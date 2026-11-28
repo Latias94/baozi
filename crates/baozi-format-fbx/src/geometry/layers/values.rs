@@ -231,11 +231,13 @@ pub(super) struct Vectors<'a, const N: usize> {
     pub(super) w: Option<Vec<f64>>,
     pub(super) name: Option<&'a str>,
     pub(super) id: u32,
+    original_index: usize,
 }
 
 impl<'a, const N: usize> Vectors<'a, N> {
     pub(super) fn read(
         node: &'a FbxNode<'_>,
+        original_index: usize,
         fields: Fields,
         source: &LayerSource<'_>,
         context: &ImportContext<'_>,
@@ -271,7 +273,12 @@ impl<'a, const N: usize> Vectors<'a, N> {
             w: None,
             name,
             id,
+            original_index,
         })
+    }
+
+    pub(super) fn sort_key(&self) -> (u32, usize) {
+        (self.id, self.original_index)
     }
 
     pub(super) fn mapping(&self) -> Mapping {

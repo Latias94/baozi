@@ -24,6 +24,7 @@ struct Joint {
     bind: BindMatrix,
 }
 
+#[derive(Clone, Copy)]
 struct Weight {
     point: u32,
     joint: u32,
@@ -251,37 +252,52 @@ impl SkinData {
         weights.sort_unstable_by_key(|weight| (weight.point, weight.joint));
         context.check_cancelled()?;
         let mut rows = Vec::new();
-        let mut end = 0usize;
         let mode = mode.unwrap_or(LinkMode::Normalize);
         let normalize = mode == LinkMode::Normalize;
-        for row in weights.chunk_by_mut(|a, b| a.point == b.point) {
+        let mut read = 0;
+        let mut written = 0;
+        while let Some(&first) = weights.get(read) {
             let mut maximum = 0.0_f64;
-            for (index, weight) in row.iter().enumerate() {
-                checkpoint(index, context)?;
+            let mut end = read;
+            while let Some(weight) = weights
+                .get(end)
+                .filter(|weight| weight.point == first.point)
+            {
+                checkpoint(end, context)?;
                 maximum = maximum.max(weight.value);
+                end += 1;
             }
             // Ratios remain finite even when a sum of large source weights would overflow.
             let mut sum = 0.0;
-            for (index, weight) in row.iter_mut().enumerate() {
+            let start = written;
+            for index in read..end {
                 checkpoint(index, context)?;
+                let mut weight = weights[index];
                 if normalize {
                     weight.value /= maximum;
                 }
                 sum += weight.value;
+                if written > start && weights[written - 1].joint == weight.joint {
+                    weights[written - 1].value += weight.value;
+                } else {
+                    weights[written] = weight;
+                    written += 1;
+                }
             }
-            if !normalize && (sum as f32) > 1.0 {
+            // Authored binary32 weights can exceed one by one representable step.
+            if !normalize && sum > f64::from(1.0_f32.next_up()) {
                 context.recover(
                     "fbx.skin_total_one",
                     format!(
                         "FBX skin {} has TotalOne weights greater than one at control point {}",
-                        skin.id, row[0].point
+                        skin.id, first.point
                     ),
                     None,
                 )?;
                 return Ok(None);
             }
             let remainder = if normalize {
-                for (index, cell) in row.iter_mut().enumerate() {
+                for (index, cell) in weights[start..written].iter_mut().enumerate() {
                     checkpoint(index, context)?;
                     cell.value /= sum;
                 }
@@ -289,19 +305,19 @@ impl SkinData {
             } else {
                 (1.0 - sum).max(0.0) as f32
             };
-            let start = end;
-            end += row.len();
             push(
                 &mut rows,
                 ControlRow {
-                    point: row[0].point,
+                    point: first.point,
                     start,
-                    end,
+                    end: written,
                     remainder,
                 },
                 context,
             )?;
+            read = end;
         }
+        weights.truncate(written);
         Ok(Some(Self {
             joints,
             weights,

@@ -12,8 +12,8 @@ mode. The targets share their input drivers with the deterministic regressions.
 | `ply_import` | Raw ASCII or binary PLY. |
 | `gltf_import` | Raw GLB starting with `glTF`, or JSON glTF optionally followed by a NUL and the bytes of `buffer.bin`. |
 | `threemf_import` | Raw ZIP input starting with `PK`, or an XML model payload wrapped in a checksummed 3MF package. |
-| `fbx_import` | Raw FBX 7.x ASCII or binary, including zlib-compressed property arrays. |
-| `collada_import` | Raw COLLADA 1.4 or 1.5 XML, including indexed geometry, node instances, skinning, and animation. |
+| `fbx_import` | Raw FBX 7.x ASCII or binary, including zlib-compressed property arrays, or a framed FBX with a texture sidecar. |
+| `collada_import` | Raw COLLADA 1.4 or 1.5 XML, including indexed geometry, node instances, skinning, and animation, or a framed COLLADA with a texture sidecar. |
 | `usd_import` | USDA 1.0, USDC Crate 0.8.0, and aligned USDZ packages, including Mesh primvars and sampled UsdSkel. |
 | `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic format plugins exercise highest confidence, ties, unknown formats, case-insensitive extensions and the 4,096-byte probe boundary. The target checks the result on repeated reads in both registration orders. |
 | `edit_lifecycle` | A four-byte header and an OBJ, PLY, or self-contained glTF/GLB payload up to 8,192 bytes. |
@@ -27,6 +27,20 @@ files at four (five entries for 3MF), meshes at 32, nodes at 128,
 hierarchy depth at 32, vertices at 1,024, corner indices at 3,072 and diagnostics at 16. Successful
 imports sample up to 16 primitives, 16 corners per primitive, 16 roots and 16 mesh instances via
 the typed scene API.
+
+## FBX and COLLADA texture inputs
+
+The frame starts with the three bytes `ff 42 5a` followed by a little-endian `u16` primary length.
+That many bytes supply the primary asset. The remaining bytes supply `textures/pixel.png` in
+`MemoryAssetIo`, including an empty image if the remainder is empty. Unframed inputs supply the
+entire primary asset byte for byte, including NULs. The 16 KiB input cap includes the frame header
+and both payloads.
+
+The drivers use `fuzz.fbx` and `fuzz.dae` as the primary paths and independently call
+`list_scenes_asset`, `list_dependencies_asset`, and `read_asset`. Each corpus has a
+`textured_triangle.bin` seed with an independently authored UV-mapped triangle and the same
+synthetic 1×1 RGBA PNG. The regressions check the default scene, the resolved image dependency,
+and the texture bound to the imported mesh in both modes.
 
 ## Edit lifecycle input
 

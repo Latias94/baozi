@@ -122,6 +122,15 @@ impl ModelTransform {
             || self.scaling_pivot != Vec3::ZERO
     }
 
+    pub(crate) fn uncompensated_scale(&self, animated: bool) -> InheritanceScale {
+        InheritanceScale {
+            effective: wide(self.scale),
+            inherited: [1.0; 3],
+            effective_animated: animated,
+            inherited_animated: false,
+        }
+    }
+
     // Resolves FBX's static inherit mode into a local transform that Baozi can
     // compose by ordinary parent matrix multiplication.
     pub(crate) fn resolve_inheritance(
@@ -131,17 +140,8 @@ impl ModelTransform {
         scale_animated: bool,
         context: &mut ImportContext<'_>,
     ) -> Result<(AuthoredTransform, InheritanceScale, bool), ImportError> {
-        let scale = self.scale.to_array().map(f64::from);
-        let unchanged = (
-            self.local,
-            InheritanceScale {
-                effective: scale,
-                inherited: [1.0; 3],
-                effective_animated: scale_animated,
-                inherited_animated: false,
-            },
-            false,
-        );
+        let authored = self.uncompensated_scale(scale_animated);
+        let unchanged = (self.local, authored, false);
         let Some(parent) = parent else {
             return Ok(unchanged);
         };
@@ -170,7 +170,7 @@ impl ModelTransform {
                 (parent.inherited, parent.inherited_animated, dynamic, "Rrs")
             }
         };
-        let effective = std::array::from_fn(|axis| scale[axis] * inherited[axis]);
+        let effective = std::array::from_fn(|axis| authored.effective[axis] * inherited[axis]);
         if !effective.into_iter().all(f64::is_finite) {
             return Err(invalid(
                 "inherited model scale exceeds the supported finite range",

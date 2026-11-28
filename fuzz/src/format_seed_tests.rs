@@ -1,6 +1,7 @@
 use baozi::ImportMode::Lenient;
 use baozi::{
-    ImportError, ImportMode, ImportReport,
+    AssetDependency, AssetPath, DependencyKind, ImportError, ImportMode, ImportReport,
+    SceneSummary,
     formats::{obj::ObjImporter, ply::PlyImporter, stl::StlImporter},
     import::{ImportErrorKind, IoError},
     scene::{AttributeDomain, ImageData, MetadataValue, Primitive, TextureRole, TopologyKind},
@@ -8,7 +9,8 @@ use baozi::{
 
 use crate::support::{
     PARSER_LIMITS, assert_loaded_assets, importer, only_primitive, package_xml, read_3mf,
-    read_collada, read_fbx, read_obj, read_ply, read_stl, read_usd, read_with_sidecar,
+    read_collada, read_collada_with_discovery, read_fbx, read_fbx_with_discovery, read_obj,
+    read_ply, read_stl, read_usd, read_with_sidecar,
 };
 
 const TRIANGLE: [[f32; 3]; 3] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
@@ -81,8 +83,9 @@ fn fbx_seeds_cover_ascii_and_deflated_binary_arrays() {
         &include_bytes!("../corpus/fbx_import/binary_mesh.fbx")[..],
     ] {
         for mode in [ImportMode::Lenient, ImportMode::Strict] {
-            let scene = read_fbx(seed, mode).unwrap().scene;
-            let primitive = only_primitive(&scene);
+            let report = read_fbx(seed, mode).unwrap();
+            assert_loaded_assets(&report, &["fuzz.fbx"]);
+            let primitive = only_primitive(&report.scene);
             assert_eq!(primitive.topology, TopologyKind::Triangles);
             assert_eq!(
                 primitive.positions.as_f64().unwrap(),
@@ -91,6 +94,84 @@ fn fbx_seeds_cover_ascii_and_deflated_binary_arrays() {
             assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2][..]));
         }
     }
+}
+
+#[test]
+fn textured_fbx_and_collada_seeds_discover_and_load_relative_pngs() {
+    let image_path = "textures/pixel.png";
+    for (seed, read, primary, reference) in [
+        (
+            include_bytes!("../corpus/fbx_import/textured_triangle.bin").as_slice(),
+            read_fbx_with_discovery as fn(&[u8], ImportMode) -> _,
+            "fuzz.fbx",
+            r"textures\pixel.png",
+        ),
+        (
+            include_bytes!("../corpus/collada_import/textured_triangle.bin").as_slice(),
+            read_collada_with_discovery,
+            "fuzz.dae",
+            "./textures/pixel.png",
+        ),
+    ] {
+        for mode in [Lenient, ImportMode::Strict] {
+            let (report, scenes, dependencies) = read(seed, mode).unwrap();
+            assert_eq!(
+                scenes.unwrap(),
+                [SceneSummary {
+                    index: 0,
+                    name: Some("Textured Triangle".into()),
+                    is_default: true,
+                }]
+            );
+            assert_eq!(
+                dependencies.unwrap(),
+                [AssetDependency {
+                    reference: reference.into(),
+                    resolved: Some(AssetPath::new(image_path).unwrap()),
+                    kind: DependencyKind::Image,
+                    required: false,
+                }]
+            );
+            assert_loaded_assets(&report, &[primary, image_path]);
+            assert!(report.diagnostics.is_empty());
+
+            let primitive = only_primitive(&report.scene);
+            assert_eq!(primitive.topology, TopologyKind::Triangles);
+            let material = &report.scene[primitive.material.unwrap()];
+            let binding = material.binding(TextureRole::Diffuse).unwrap();
+            assert_eq!(binding.uv_set, 0);
+            assert!(primitive.texcoord(binding.uv_set).is_some());
+            let image = &report.scene[report.scene[binding.texture].image];
+            let ImageData::Encoded {
+                bytes,
+                media_type,
+                uri,
+            } = &image.data
+            else {
+                panic!("expected a loaded PNG for {primary}");
+            };
+            assert_eq!(bytes.as_ref(), seed.last_chunk::<70>().unwrap());
+            assert_eq!(media_type.as_deref(), Some("image/png"));
+            assert_eq!(uri.as_deref(), Some(reference));
+        }
+    }
+}
+
+#[test]
+fn texture_frames_check_the_primary_length_and_total_input_budget() {
+    for frame in [b"\xffBZ\x01".as_slice(), b"\xffBZ\x01\x00".as_slice()] {
+        assert_invalid(read_fbx(frame, Lenient).unwrap_err(), "fuzz texture frame");
+    }
+
+    let limit = PARSER_LIMITS.max_file_bytes;
+    let mut oversized = include_bytes!("../corpus/fbx_import/textured_triangle.bin").to_vec();
+    oversized.resize(limit as usize + 1, 0);
+    let error = read_fbx(&oversized, Lenient).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded { resource: "fuzz input bytes", maximum, actual }
+            if *maximum == limit && *actual == limit + 1
+    ));
 }
 
 #[test]

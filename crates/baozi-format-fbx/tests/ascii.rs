@@ -49,6 +49,54 @@ fn imports_quoted_triangle_with_wrapped_numeric_arrays() {
 }
 
 #[test]
+fn empty_class_qualified_model_names_are_absent() {
+    let source = format!(
+        r#"{HEADER}
+        Objects: {{
+            Model: 1, "Model::", "Null" {{}}
+            Model: 2, "Model::Rig::Joint", "Null" {{}}
+        }}"#,
+    );
+    let scene = importer()
+        .read_bytes("names.fbx", source.as_bytes())
+        .unwrap()
+        .scene;
+    assert_eq!(scene.nodes[0].name, None);
+    assert_eq!(scene.nodes[1].name.as_deref(), Some("Rig::Joint"));
+}
+
+#[test]
+fn imported_skin_names_drop_the_subdeformer_class_prefix() {
+    let body = TRIANGLE
+        .replace(
+            "Objects: {",
+            r#"Objects: {
+    Model: 100, "Model::Joint", "LimbNode" {}
+    Deformer: 101, "SubDeformer::Skin", "Skin" {}
+    Deformer: 102, "SubDeformer::Cluster", "Cluster" {
+        Indexes: *1 { a: 0 }
+        Weights: *1 { a: 1 }
+        Transform: *16 { a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 }
+        TransformLink: *16 { a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 }
+    }"#,
+        )
+        .replace(
+            "Connections: {",
+            r#"Connections: {
+    C: "OO", 101,941
+    C: "OO", 102,101
+    C: "OO", 100,102
+    "#,
+        );
+    let source = format!("{HEADER}{body}");
+    let scene = importer()
+        .read_bytes("subdeformer.fbx", source.as_bytes())
+        .unwrap()
+        .scene;
+    assert_eq!(scene.skins[0].name.as_deref(), Some("Skin"));
+}
+
+#[test]
 fn preserves_backslashes_for_dependency_path_policy() {
     let objects = r#"
 Objects: {

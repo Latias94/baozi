@@ -3,6 +3,7 @@ use baozi_core::{
 };
 use baozi_format_fbx::FbxImporter;
 use baozi_import::{ImportErrorKind, ImportLimits, ImportMode, Importer};
+use std::fmt::Write as _;
 
 const POSITIONS: &str = "0.0000000000001,0,0,1,0,0,1,1,0,0,1,0,0,-1,0";
 
@@ -257,6 +258,79 @@ fn colors_without_color_indices_are_direct_and_empty_channels_are_ignored() {
 }
 
 #[test]
+fn uv_layers_with_the_same_id_keep_their_authored_order() {
+    let mut layers = String::new();
+    let ids = (0..40).map(|index| index * 7 % 5).collect::<Vec<_>>();
+    for (index, id) in ids.iter().enumerate() {
+        writeln!(
+            layers,
+            r#"LayerElementUV: {id} {{
+                Name: "UV{index}"
+                MappingInformationType: "AllSame"
+                ReferenceInformationType: "Direct"
+                UV: *2 {{ a: 0,0 }}
+            }}"#,
+        )
+        .unwrap();
+    }
+    let input = mesh("0,1,-3", 3, &layers);
+    let report = importer(ImportMode::Strict)
+        .read_bytes("ties.fbx", input.as_bytes())
+        .unwrap();
+    let primitive = &report.scene.meshes[0].primitives[0];
+    let expected = (0..5)
+        .flat_map(|id| {
+            ids.iter()
+                .enumerate()
+                .filter(move |&(_, value)| *value == id)
+        })
+        .map(|(index, _)| format!("UV{index}"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        primitive
+            .texcoords
+            .iter()
+            .map(|channel| channel.name.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
+#[test]
+fn unassigned_faces_stay_unbound_and_missing_layers_use_the_first_slot() {
+    let importer = importer(ImportMode::Strict);
+    let input = mesh(
+        "0,1,-3,0,2,-4",
+        6,
+        r#"
+        LayerElementMaterial: 0 {
+            MappingInformationType: "ByPolygon"
+            ReferenceInformationType: "IndexToDirect"
+            Materials: *2 { a: -1,0 }
+        }
+        "#,
+    );
+    let report = importer.read_bytes("slots.fbx", input.as_bytes()).unwrap();
+    let scene = &report.scene;
+    let [unbound, first_slot] = scene.meshes[0].primitives.as_slice() else {
+        panic!("expected two face groups");
+    };
+    assert_eq!(unbound.material, None);
+    assert_eq!(unbound.face_count(), 1);
+    assert_eq!(
+        scene[first_slot.material.unwrap()].name.as_deref(),
+        Some("First")
+    );
+    assert_eq!(first_slot.face_count(), 1);
+
+    let input = mesh("0,1,-3", 3, "");
+    let report = importer.read_bytes("slots.fbx", input.as_bytes()).unwrap();
+    let scene = &report.scene;
+    let first_slot = scene.meshes[0].primitives[0].material.unwrap();
+    assert_eq!(scene[first_slot].name.as_deref(), Some("First"));
+}
+
+#[test]
 fn tangent_w_is_indexed_with_xyz_without_an_explicit_bitangent() {
     let input = mesh(
         "0,1,-3",
@@ -429,7 +503,13 @@ fn material_values_that_vary_within_a_polygon_require_recovery() {
     let report = importer(ImportMode::Lenient)
         .read_bytes("material.fbx", input.as_bytes())
         .unwrap();
-    assert_eq!(report.scene.meshes[0].primitives[0].face_count(), 1);
+    let scene = &report.scene;
+    let primitive = &scene.meshes[0].primitives[0];
+    assert_eq!(primitive.face_count(), 1);
+    assert_eq!(
+        scene[primitive.material.unwrap()].name.as_deref(),
+        Some("First")
+    );
     assert!(
         report
             .diagnostics

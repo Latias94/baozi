@@ -136,6 +136,88 @@ fn discovers_texture_paths_only_within_the_asset_io_namespace() {
 }
 
 #[test]
+fn texture_dependencies_follow_video_and_texture_source_precedence() {
+    let source = TRIANGLE
+        .replace(
+            "Objects: {",
+            r#"Objects: {
+        Texture: 40, "Texture::Fallback", "" { RelativeFilename: "fallback.png" }
+        Video: 41, "Video::Absolute", "Clip" { Filename: "D:\Artist\absolute.png" }
+        Texture: 42, "Texture::PreferVideo", "" { FileName: "shadowed.png" }
+        Video: 43, "Video::Relative", "Clip" { RelativeFilename: "video.png" }
+        Texture: 44, "Texture::Embedded", "" { Content: , "iVBORw0KGgo=" }
+        Video: 45, "Video::HiddenByContent", "Clip" { RelativeFilename: "hidden.png" }
+        Texture: 46, "Texture::PropertyLink", "" { FileName: "property-linked.png" }
+        Video: 47, "Video::PropertyLink", "Clip" { Content: , "iVBORw0KGgo=" }
+        Texture: 48, "Texture::EmbeddedVideo", "" { FileName: "embedded-video.png" }
+        Video: 49, "Video::Embedded", "Clip" { Content: , "iVBORw0KGgo=" }
+        Texture: 50, "Texture::EmptyVideo", "" { FileName: "missing-video-path.png" }
+        Video: 51, "Video::Unspecified", "Clip" {}
+        "#,
+        )
+        .replace(
+            "Connections: {",
+            r#"Connections: {
+        C: "OO",41,40
+        C: "OO",43,42
+        C: "OO",45,44
+        C: "OP",47,46,"UnrelatedProperty"
+        C: "OO",49,48
+        C: "OO",51,50
+        "#,
+        );
+    let dependencies = importer()
+        .list_dependencies_bytes("assets/mesh.fbx", source.as_bytes())
+        .unwrap();
+    let paths = dependencies
+        .iter()
+        .map(|dependency| {
+            (
+                dependency.reference.as_str(),
+                dependency.resolved.as_ref().map(|path| path.as_str()),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        [
+            ("fallback.png", Some("assets/fallback.png")),
+            (
+                "missing-video-path.png",
+                Some("assets/missing-video-path.png")
+            ),
+            ("property-linked.png", Some("assets/property-linked.png")),
+            ("video.png", Some("assets/video.png")),
+        ]
+    );
+}
+
+#[test]
+fn scene_discovery_selects_one_default_for_duplicate_or_unknown_take_names() {
+    let source = TRIANGLE.replace(
+        "Objects: {",
+        r#"Objects: {
+        AnimationStack: 41, "AnimStack::First", "" {}
+        AnimationStack: 42, "AnimStack::Selected", "" {}
+        AnimationStack: 43, "AnimStack::Selected", "" {}
+        "#,
+    );
+    for (current, expected) in [("Selected", 1), ("Unlisted", 0), ("", 0)] {
+        let source = format!("{source}\nTakes: {{ Current: \"{current}\" }}");
+        let scenes = importer()
+            .list_scenes_bytes("takes.fbx", source.as_bytes())
+            .unwrap();
+        assert_eq!(scenes.len(), 3);
+        let defaults = scenes
+            .iter()
+            .filter(|summary| summary.is_default)
+            .map(|summary| summary.index)
+            .collect::<Vec<_>>();
+        assert_eq!(defaults, [expected]);
+    }
+}
+
+#[test]
 fn animated_scale_inheritance_is_checked_when_rest_scales_are_identity() {
     let source = include_str!("fixtures/animation_linear.fbx")
         .replace(

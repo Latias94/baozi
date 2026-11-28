@@ -106,6 +106,47 @@ fn legacy_and_authored_pbr_factors_are_preserved() {
 }
 
 #[test]
+fn max_pbr_roughness_mode_and_displacement_use_the_last_property_rows() {
+    let input = ascii(
+        r#"
+        Material: 1, "Material::MetalGloss", "" {
+            Properties70: {
+                P: "3dsMax|main|roughness", "Float", "", "A", 0.25
+                P: "3dsMax|main|roughness", "Float", "", "A", 0.875
+                P: "3dsMax|main|useGlossiness", "Integer", "", "A", 2
+                P: "3dsMax|main|useGlossiness", "Integer", "", "A", 1
+                P: "3dsMax|main|displacement_amt", "Float", "", "A", 0.25
+                P: "3dsMax|main|displacement_amt", "Float", "", "A", 0.75
+            }
+        }
+        Material: 2, "Material::SpecRough", "" {
+            Properties70: {
+                P: "3dsMax|main|glossiness", "Float", "", "A", 0.625
+                P: "3dsMax|main|useGlossiness", "Integer", "", "A", 2
+            }
+        }
+        Texture: 3, "Texture::Displacement", "" { Content: , "iVBORw0KGgo=" }
+        "#,
+        r#"C: "OP",3,1,"3dsMax|main|displacement_map""#,
+    );
+    let report = importer(ImportMode::Strict)
+        .read_bytes("max.fbx", input.as_bytes())
+        .unwrap();
+    let [metal_gloss, spec_rough] = report.scene.materials.as_slice() else {
+        panic!("expected two materials");
+    };
+    assert_eq!(metal_gloss.pbr_metallic_roughness.unwrap().roughness, 0.125);
+    assert_eq!(
+        metal_gloss
+            .binding(TextureRole::Displacement)
+            .unwrap()
+            .strength,
+        0.75
+    );
+    assert_eq!(spec_rough.pbr_metallic_roughness.unwrap().roughness, 0.625);
+}
+
+#[test]
 fn blender_phong_properties_retain_principled_texture_roles() {
     let input = ascii(
         r#"
@@ -375,6 +416,12 @@ fn named_uv_binding_uses_the_imported_mesh_channel_index() {
                 ReferenceInformationType: "Direct"
                 UV: *6 { a: 1,1,0,1,1,0 }
             }
+            LayerElementUV: 1 {
+                Name: "Unpopulated"
+                MappingInformationType: "ByPolygonVertex"
+                ReferenceInformationType: "Direct"
+                UV: *0 { a: }
+            }
         }
         Material: 3, "Material::Surface", "" {}
         Texture: 4, "Texture::File", "" {
@@ -401,6 +448,99 @@ fn named_uv_binding_uses_the_imported_mesh_channel_index() {
         primitive.texcoords[binding.uv_set as usize].name.as_deref(),
         Some("Special")
     );
+
+    let missing = input.replace(
+        r#""KString", "", "", "Special""#,
+        r#""KString", "", "", "Unpopulated""#,
+    );
+    let error = importer(ImportMode::Strict)
+        .read_bytes("uv.fbx", missing.as_bytes())
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("absent from a primitive"),
+        "{error}"
+    );
+    let report = importer(ImportMode::Lenient)
+        .read_bytes("uv.fbx", missing.as_bytes())
+        .unwrap();
+    let binding = report.scene.materials[0]
+        .binding(TextureRole::Opacity)
+        .unwrap();
+    assert_eq!(binding.uv_set, 0);
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "fbx.texture_uv_set");
+}
+
+#[test]
+fn named_uv_binding_is_checked_only_on_primitives_using_its_material() {
+    let objects = r#"
+        Model: 1, "Model::Mesh", "Mesh" {}
+        Geometry: 2, "Geometry::Textured", "Mesh" {
+            Vertices: *9 { a: 0,0,0,1,0,0,0,1,0 }
+            PolygonVertexIndex: *3 { a: 0,1,-3 }
+            LayerElementUV: 0 {
+                Name: "Primary"
+                MappingInformationType: "AllSame"
+                ReferenceInformationType: "Direct"
+                UV: *2 { a: 0,0 }
+            }
+            LayerElementUV: 1 {
+                Name: "Special"
+                MappingInformationType: "AllSame"
+                ReferenceInformationType: "Direct"
+                UV: *2 { a: 1,1 }
+            }
+        }
+        Geometry: 3, "Geometry::Untouched", "Mesh" {
+            Vertices: *9 { a: 0,0,0,1,0,0,0,1,0 }
+            PolygonVertexIndex: *3 { a: 0,1,-3 }
+            LayerElementMaterial: 0 {
+                MappingInformationType: "AllSame"
+                ReferenceInformationType: "IndexToDirect"
+                Materials: *1 { a: 1 }
+            }
+            LayerElementUV: 0 {
+                Name: "Special"
+                MappingInformationType: "AllSame"
+                ReferenceInformationType: "Direct"
+                UV: *2 { a: 1,1 }
+            }
+        }
+        Material: 4, "Material::Painted", "" {}
+        Material: 5, "Material::Plain", "" {}
+        Texture: 6, "Texture::File", "" {
+            Properties70: { P: "UVSet", "KString", "", "", "Special" }
+            Content: , "iVBORw0KGgo="
+        }
+        "#;
+    let links = r#"
+        C: "OO",1,0
+        C: "OO",2,1
+        C: "OO",3,1
+        C: "OO",4,1
+        C: "OO",5,1
+        C: "OP",6,4,"DiffuseColor"
+        "#;
+    let report = importer(ImportMode::Strict)
+        .read_bytes("uv.fbx", ascii(objects, links).as_bytes())
+        .unwrap();
+    let material = &report.scene.materials[0];
+    assert_eq!(material.binding(TextureRole::Diffuse).unwrap().uv_set, 1);
+
+    let shared_material = ascii(
+        &objects.replace("Materials: *1 { a: 1 }", "Materials: *1 { a: 0 }"),
+        links,
+    );
+    let error = importer(ImportMode::Strict)
+        .read_bytes("uv.fbx", shared_material.as_bytes())
+        .unwrap_err();
+    assert!(error.to_string().contains("different indices"), "{error}");
+    let report = importer(ImportMode::Lenient)
+        .read_bytes("uv.fbx", shared_material.as_bytes())
+        .unwrap();
+    let material = &report.scene.materials[0];
+    assert_eq!(material.binding(TextureRole::Diffuse).unwrap().uv_set, 0);
+    assert_eq!(report.diagnostics[0].code, "fbx.texture_uv_set");
 }
 
 #[test]
@@ -480,6 +620,45 @@ fn cancelling_a_sidecar_open_is_fatal_in_lenient_mode() {
 }
 
 #[test]
+fn sidecar_policy_errors_remain_structured_in_both_modes() {
+    let input = ascii(
+        r#"
+        Material: 1, "Material::Surface", "" {}
+        Texture: 2, "Texture::File", "" { RelativeFilename: "image.png" }
+        "#,
+        r#"C: "OP",2,1,"DiffuseColor""#,
+    );
+    let model = AssetPath::new("scene.fbx").unwrap();
+    let mut memory = MemoryAssetIo::new();
+    memory.insert(model.clone(), input.into_bytes());
+    let denied = ObservedIo {
+        memory: memory.clone(),
+        deny_references: true,
+        ..ObservedIo::default()
+    };
+    let outside = ObservedIo {
+        memory,
+        outside_sidecar: true,
+        ..ObservedIo::default()
+    };
+    for mode in [ImportMode::Strict, ImportMode::Lenient] {
+        let error = importer(mode).read_asset(&denied, &model).unwrap_err();
+        assert!(
+            matches!(error.kind(), ImportErrorKind::Reference {
+                origin, reference, source: IoError::ExternalDenied,
+            } if origin == &model && reference == "image.png"),
+            "{mode:?}: {error:?}"
+        );
+        let error = importer(mode).read_asset(&outside, &model).unwrap_err();
+        assert!(
+            matches!(error.kind(), ImportErrorKind::Asset { path, source: IoError::OutsideRoot }
+                if path.as_str() == "image.png"),
+            "{mode:?}: {error:?}"
+        );
+    }
+}
+
+#[test]
 fn embedded_decoding_shares_the_total_byte_budget_with_the_document() {
     let image_len = 96 * 1024;
     let encoded = STANDARD.encode(vec![0xA5; image_len]);
@@ -514,10 +693,15 @@ struct ObservedIo {
     memory: MemoryAssetIo,
     resolutions: AtomicUsize,
     cancel_sidecar: Option<CancellationToken>,
+    deny_references: bool,
+    outside_sidecar: bool,
 }
 
 impl AssetIo for ObservedIo {
     fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
+        if path.as_str() == "image.png" && self.outside_sidecar {
+            return Err(IoError::OutsideRoot);
+        }
         if path.as_str() == "image.png"
             && let Some(token) = &self.cancel_sidecar
         {
@@ -528,6 +712,9 @@ impl AssetIo for ObservedIo {
 
     fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {
         self.resolutions.fetch_add(1, Ordering::Relaxed);
+        if self.deny_references {
+            return Err(IoError::ExternalDenied);
+        }
         self.memory.resolve(origin, reference)
     }
 }

@@ -1,7 +1,8 @@
 use std::sync::OnceLock;
 
 use baozi::{
-    AssetPath, ImportError, ImportLimits, ImportMode, ImportReport, Importer, MemoryAssetIo, Scene,
+    AssetDependency, AssetPath, ImportError, ImportLimits, ImportMode, ImportReport, Importer,
+    MemoryAssetIo, Scene, SceneSummary,
     formats::{
         collada::ColladaImporter, fbx::FbxImporter, gltf::GltfImporter, obj::ObjImporter,
         ply::PlyImporter, stl::StlImporter, threemf::ThreeMfImporter, usd::UsdImporter,
@@ -22,6 +23,12 @@ pub(crate) const PARSER_LIMITS: ImportLimits = ImportLimits {
     max_image_bytes: MAX_INPUT_BYTES as u64,
     max_diagnostics: 16,
 };
+
+pub(crate) type ImportWithDiscovery = (
+    ImportReport,
+    Result<Vec<SceneSummary>, ImportError>,
+    Result<Vec<AssetDependency>, ImportError>,
+);
 
 pub(crate) fn importer(format: impl FormatImporter, limits: ImportLimits) -> Importer {
     let mut importer = Importer::new(FormatRegistry::new()).with_limits(limits);
@@ -87,11 +94,25 @@ pub fn read_3mf(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportErr
 }
 
 pub fn read_fbx(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
+    read_fbx_with_discovery(data, mode).map(|(report, _, _)| report)
+}
+
+pub(crate) fn read_fbx_with_discovery(
+    data: &[u8],
+    mode: ImportMode,
+) -> Result<ImportWithDiscovery, ImportError> {
     static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
-    for_mode(&IMPORTERS, FbxImporter, mode).read_bytes("fuzz.fbx", data)
+    read_with_texture(for_mode(&IMPORTERS, FbxImporter, mode), "fuzz.fbx", data)
 }
 
 pub fn read_collada(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
+    read_collada_with_discovery(data, mode).map(|(report, _, _)| report)
+}
+
+pub(crate) fn read_collada_with_discovery(
+    data: &[u8],
+    mode: ImportMode,
+) -> Result<ImportWithDiscovery, ImportError> {
     static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
     let importers = IMPORTERS.get_or_init(|| {
         let limits = ImportLimits {
@@ -101,7 +122,11 @@ pub fn read_collada(data: &[u8], mode: ImportMode) -> Result<ImportReport, Impor
         [ImportMode::Lenient, ImportMode::Strict]
             .map(|mode| importer(ColladaImporter, limits).with_mode(mode))
     });
-    importers[usize::from(mode == ImportMode::Strict)].read_bytes("fuzz.dae", data)
+    read_with_texture(
+        &importers[usize::from(mode == ImportMode::Strict)],
+        "fuzz.dae",
+        data,
+    )
 }
 
 pub fn read_usd(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
@@ -182,6 +207,40 @@ pub(crate) fn read_with_sidecar(
         io.insert(path, sidecar);
     }
     importer.read_asset(&io, &path)
+}
+
+fn read_with_texture(
+    importer: &Importer,
+    name: &str,
+    data: &[u8],
+) -> Result<ImportWithDiscovery, ImportError> {
+    ImportLimits::check_count("fuzz input bytes", data.len(), MAX_INPUT_BYTES)?;
+    // The marker cannot start UTF-8 text or a raw FBX binary header.
+    let (primary, sidecar) = if let Some(frame) = data.strip_prefix(b"\xffBZ") {
+        let (length, payload) = frame
+            .split_first_chunk::<2>()
+            .ok_or_else(|| ImportError::invalid_data("truncated fuzz texture frame header"))?;
+        let (primary, sidecar) = payload
+            .split_at_checked(usize::from(u16::from_le_bytes(*length)))
+            .ok_or_else(|| ImportError::invalid_data("truncated primary in fuzz texture frame"))?;
+        (primary, Some(sidecar))
+    } else {
+        (data, None)
+    };
+
+    let path = AssetPath::new(name).expect("valid fuzz asset path");
+    let mut io = MemoryAssetIo::new();
+    io.insert(path.clone(), primary);
+    if let Some(sidecar) = sidecar {
+        let path = AssetPath::new("textures/pixel.png").expect("valid fuzz texture path");
+        io.insert(path, sidecar);
+    }
+
+    // Each discovery attempt has its own result and budget.
+    let scenes = importer.list_scenes_asset(&io, &path);
+    let dependencies = importer.list_dependencies_asset(&io, &path);
+    let report = importer.read_asset(&io, &path)?;
+    Ok((report, scenes, dependencies))
 }
 
 /// Exercise indexed and unindexed geometry reads with fixed traversal bounds.

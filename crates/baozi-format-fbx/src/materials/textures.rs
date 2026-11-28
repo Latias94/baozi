@@ -6,12 +6,12 @@ use baozi_core::{
     TextureTransform, Vec2,
 };
 use baozi_import::{
-    AssetHandle, DecodeBudget, ImportContext, ImportError, ImportErrorKind, ImportLimits,
+    AssetHandle, DecodeBudget, ImportContext, ImportError, ImportErrorKind, ImportLimits, IoError,
     try_reserve_exact,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 
-use crate::discovery::{embedded, reference, relative};
+use crate::discovery::{embedded, reference, relative_source};
 use crate::document::{Document, Object};
 use crate::properties::PropertySet;
 use crate::scene::reserve_map;
@@ -243,12 +243,12 @@ impl<'tree> Textures<'tree> {
             return Ok(image);
         }
 
-        let paths = sources
-            .into_iter()
-            .flatten()
-            .filter_map(|source| Some((source, reference(source.element)?)));
-        let Some((source, path)) = paths.clone().find(|(_, path)| relative(path)) else {
-            let issue = if paths.into_iter().next().is_some() {
+        let Some((source, path)) = relative_source(sources) else {
+            let issue = if sources
+                .into_iter()
+                .flatten()
+                .any(|source| reference(source.element).is_some())
+            {
                 "uses an absolute or URI authoring path"
             } else {
                 "has no image source"
@@ -275,7 +275,10 @@ impl<'tree> Textures<'tree> {
         let (_, bytes) = match loaded {
             Ok(loaded) => loaded,
             Err(error)
-                if matches!(
+                if !matches!(
+                    error.io_error(),
+                    Some(IoError::ExternalDenied | IoError::OutsideRoot)
+                ) && matches!(
                     error.kind(),
                     ImportErrorKind::InvalidData { .. }
                         | ImportErrorKind::Asset { .. }
@@ -567,74 +570,4 @@ fn uv_vector(
         }
     }
     Ok(template)
-}
-
-pub(super) fn uv_set(
-    doc: &Document<'_, '_>,
-    material: i64,
-    name: &str,
-    context: &mut ImportContext<'_>,
-) -> Result<u32, ImportError> {
-    let mut result = None;
-    for link in doc.outgoing(material) {
-        context.check_cancelled()?;
-        if link.property.is_some()
-            || !doc
-                .object(link.target)
-                .is_some_and(|object| object.kind() == "Model")
-        {
-            continue;
-        }
-        for link in doc.incoming(link.target) {
-            context.check_cancelled()?;
-            let Some(geometry) = doc
-                .object(link.source)
-                .filter(|object| object.kind() == "Geometry" && object.subtype() == "Mesh")
-            else {
-                continue;
-            };
-            if link.property.is_some() {
-                continue;
-            }
-            let mut id = None;
-            for layer in geometry.element.children_named("LayerElementUV") {
-                context.check_cancelled()?;
-                if layer.child("Name").and_then(|child| child.text(0)) == Some(name) {
-                    id = layer.integer(0);
-                    break;
-                }
-            }
-            let Some(id) = id else {
-                context.recover(
-                    "fbx.texture_uv_set",
-                    format!(
-                        "FBX material {material} refers to UV set {:?} absent from mesh {}",
-                        short_name(name),
-                        geometry.id
-                    ),
-                    None,
-                )?;
-                return Ok(0);
-            };
-            let mut index = 0u32;
-            for layer in geometry.element.children_named("LayerElementUV") {
-                context.check_cancelled()?;
-                if layer.integer(0).is_some_and(|other| other < id) {
-                    index = index
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("UV set index exceeds u32"))?;
-                }
-            }
-            if result.is_some_and(|previous| previous != index) {
-                context.recover(
-                    "fbx.texture_uv_set",
-                    format!("FBX material {material} uses UV set {:?} at different indices across meshes", short_name(name)),
-                    None,
-                )?;
-                return Ok(0);
-            }
-            result = Some(index);
-        }
-    }
-    Ok(result.unwrap_or(0))
 }

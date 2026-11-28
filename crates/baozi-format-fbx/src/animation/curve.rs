@@ -46,7 +46,7 @@ pub(super) struct Curve {
 impl Curve {
     pub(super) fn read(
         element: &FbxNode<'_>,
-        ascii_version: Option<i64>,
+        version: u32,
         ticks_per_second: f64,
         budget: &DecodeBudget,
         context: &ImportContext<'_>,
@@ -66,7 +66,7 @@ impl Curve {
                 "animation key arrays must be parallel with strictly increasing KeyTime",
             ));
         }
-        let attrs = Attributes::read(element, ascii_version, times.len(), budget, context)?;
+        let attrs = Attributes::read(element, version, times.len(), budget, context)?;
         let mut keys = budget.array(times.len(), "FBX curve keys")?;
         let mut previous_tangent = Tangent {
             slope: 0.0,
@@ -108,6 +108,7 @@ impl Curve {
                         return Err(invalid("non-finite FBX animation tangent bias"));
                     }
                     [incoming.slope, outgoing.slope] = tcb(before, after, right, next_left, bias);
+                    outgoing.weight = UNWEIGHTED;
                     next.weight = UNWEIGHTED;
                 } else {
                     next.slope = next_left;
@@ -320,7 +321,7 @@ struct Attributes {
 impl Attributes {
     fn read(
         element: &FbxNode<'_>,
-        ascii_version: Option<i64>,
+        version: u32,
         count: usize,
         budget: &DecodeBudget,
         context: &ImportContext<'_>,
@@ -337,7 +338,7 @@ impl Attributes {
             .unwrap_or_default();
         let data = element
             .child("KeyAttrDataFloat")
-            .map(|node| read_data(node, ascii_version, budget, context))
+            .map(|node| read_data(node, version, budget, context))
             .transpose()?
             .unwrap_or_default();
         let mut expanded = 0usize;
@@ -395,7 +396,7 @@ fn as_bits(value: i64) -> Option<u32> {
 
 fn read_data(
     node: &FbxNode<'_>,
-    ascii_version: Option<i64>,
+    version: u32,
     budget: &DecodeBudget,
     context: &ImportContext<'_>,
 ) -> Result<Vec<u32>, ImportError> {
@@ -424,7 +425,7 @@ fn read_data(
             }
         }
         [FbxProperty::Array(Array::Ascii { numbers, .. })] => {
-            let integer_bits = ascii_version.is_none_or(|version| version >= 7200);
+            let integer_bits = version >= 7200;
             for token in numeric_tokens(numbers) {
                 context.check_cancelled()?;
                 if output.len() == count {
