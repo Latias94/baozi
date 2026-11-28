@@ -167,8 +167,13 @@ fn bakes_distinct_transforms_once_across_base_and_variant_materials() {
 
 #[test]
 fn shared_material_is_specialized_only_for_distinct_primitive_layouts() {
-    let mut scene = scene_with(triangle());
-    let mut with_variant = triangle();
+    let mut primitive = triangle();
+    primitive.texcoords.push(TexcoordChannel {
+        name: Some("TEXCOORD_1".into()),
+        ..primitive.texcoords[0].clone()
+    });
+    let mut scene = scene_with(primitive.clone());
+    let mut with_variant = primitive;
     with_variant.material_variants = vec![(MaterialVariantId(0), MaterialId(1))];
     scene.meshes[0]
         .primitives
@@ -182,13 +187,17 @@ fn shared_material_is_specialized_only_for_distinct_primitive_layouts() {
         offset: Vec2::new(0.25, 0.5),
         ..Default::default()
     };
+    let binding_on_uv1 = |transform| TextureBinding {
+        uv_set: 1,
+        ..binding(transform)
+    };
     scene.materials = vec![
         Material {
-            bindings: vec![binding(transform)],
+            bindings: vec![binding_on_uv1(transform)],
             ..Default::default()
         },
         Material {
-            bindings: vec![binding(TextureTransform::IDENTITY)],
+            bindings: vec![binding_on_uv1(TextureTransform::IDENTITY)],
             ..Default::default()
         },
     ];
@@ -202,17 +211,17 @@ fn shared_material_is_specialized_only_for_distinct_primitive_layouts() {
         panic!()
     };
     assert_eq!(scene.materials.len(), 4);
-    assert_eq!(simple.texcoords.len(), 1);
-    assert_eq!(scene[simple.material.unwrap()].bindings[0].uv_set, 0);
-    assert_eq!(variant.texcoords.len(), 2);
-    assert_eq!(scene[variant.material.unwrap()].bindings[0].uv_set, 1);
+    assert_eq!(simple.texcoords.len(), 2);
+    assert_eq!(scene[simple.material.unwrap()].bindings[0].uv_set, 1);
+    assert_eq!(variant.texcoords.len(), 3);
+    assert_eq!(scene[variant.material.unwrap()].bindings[0].uv_set, 2);
     assert_eq!(variant.material, reused.material);
     assert_eq!(missing.material, Some(MaterialId(0)));
     assert_eq!(scene[MaterialId(0)].bindings[0].transform, transform);
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.message.contains("UV set 0"))
+            .any(|diagnostic| diagnostic.message.contains("UV set 1"))
     );
 }
 
@@ -380,7 +389,7 @@ fn tangents_use_the_baked_normal_uv_when_color_keeps_the_original_set() {
 }
 
 #[test]
-fn max_quality_keeps_uv0_for_untextured_anisotropy_in_a_variant() {
+fn max_quality_retains_normal_transform_when_untextured_anisotropy_conflicts() {
     let rotated = TextureTransform {
         rotation: std::f32::consts::FRAC_PI_2,
         ..Default::default()
@@ -389,10 +398,11 @@ fn max_quality_keeps_uv0_for_untextured_anisotropy_in_a_variant() {
         scale: Vec2::new(-1.0, 1.0),
         ..Default::default()
     };
-    for (transform, uv_set, bitangents_only) in [
-        (rotated, 0, false),
-        (mirrored, 1, false),
-        (mirrored, 1, true),
+    for (transform, uv_set, bitangents_only, same_material) in [
+        (rotated, 0, false, false),
+        (mirrored, 1, false, false),
+        (mirrored, 1, true, false),
+        (rotated, 1, false, true),
     ] {
         let mut primitive = Primitive {
             material_variants: vec![(MaterialVariantId(0), MaterialId(1))],
@@ -406,7 +416,7 @@ fn max_quality_keeps_uv0_for_untextured_anisotropy_in_a_variant() {
                 values: TexcoordValues::Vec2(vec![[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]]),
             });
         }
-        let channel_count = primitive.texcoords.len();
+        let original_uvs = primitive.texcoords.clone();
         let mut scene = scene_with(primitive);
         add_texture(&mut scene, "normal");
         scene.material_variants.push(MaterialVariant::default());
@@ -414,16 +424,18 @@ fn max_quality_keeps_uv0_for_untextured_anisotropy_in_a_variant() {
             uv_set,
             ..tangent_binding(TextureRole::Normal, transform)
         };
+        let anisotropy = AnisotropyFactors {
+            strength: 0.5,
+            rotation: 0.25,
+        };
         scene.materials = vec![
             Material {
                 bindings: vec![normal],
+                anisotropy: same_material.then_some(anisotropy),
                 ..Default::default()
             },
             Material {
-                anisotropy: Some(AnisotropyFactors {
-                    strength: 0.5,
-                    rotation: 0.25,
-                }),
+                anisotropy: (!same_material).then_some(anisotropy),
                 ..Default::default()
             },
         ];
@@ -432,8 +444,16 @@ fn max_quality_keeps_uv0_for_untextured_anisotropy_in_a_variant() {
 
         let primitive = &scene.meshes[0].primitives[0];
         assert_eq!(scene[primitive.material.unwrap()].bindings, [normal]);
-        assert_eq!(primitive.texcoords.len(), channel_count);
-        assert_tangents(primitive, 0, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(primitive.texcoords.len(), original_uvs.len());
+        for (channel, original) in primitive.texcoords.iter().zip(original_uvs) {
+            assert_eq!(channel.values, original.values);
+        }
+        let expected = if uv_set == 0 {
+            [1.0, 0.0, 0.0, 1.0]
+        } else {
+            [0.0, 1.0, 0.0, -1.0]
+        };
+        assert_tangents(primitive, uv_set, expected);
         assert!(primitive.bitangents.is_none());
         let expected_diagnostic = if bitangents_only {
             "preserve tangent-space sampling"
@@ -528,11 +548,18 @@ fn max_quality_bakes_color_without_changing_the_default_tangent_uv() {
         scale: Vec2::new(0.0, 1.0),
         ..Default::default()
     };
+    let shift = 16_777_216.0;
+    let shifted = TextureTransform {
+        offset: Vec2::new(shift, 0.0),
+        ..Default::default()
+    };
     let rotated_uvs = [[0.0, 0.0, 0.1], [0.0, 1.0, 0.2], [-1.0, 0.0, 0.3]];
     let collapsed_uvs = [[0.0, 0.0, 0.1], [0.0, 0.0, 0.2], [0.0, 1.0, 0.3]];
+    let shifted_uvs = [[shift, 0.0, 0.1], [shift, 0.0, 0.2], [shift, 1.0, 0.3]];
     for (transform, expected_uvs, bitangents_only) in [
         (rotated, rotated_uvs, false),
         (collapsed, collapsed_uvs, false),
+        (shifted, shifted_uvs, false),
         (rotated, rotated_uvs, true),
         (collapsed, collapsed_uvs, true),
     ] {

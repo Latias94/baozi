@@ -138,37 +138,23 @@ impl GenerateTangents {
     }
 }
 
-pub(super) fn has_untextured_anisotropy(material: &Material) -> bool {
-    material
-        .anisotropy
-        .is_some_and(|factors| factors.strength > 0.0)
-        && !material
-            .bindings
-            .iter()
-            .any(|binding| binding.role == TextureRole::Anisotropy)
-}
-
 fn tangent_uv_set(primitive: &Primitive, materials: &[Material]) -> Option<usize> {
-    let mut used_materials = primitive
+    primitive
         .material
         .iter()
         .chain(primitive.material_variants.iter().map(|(_, id)| id))
-        .filter_map(|id| materials.get(id.index()));
-    // Untextured anisotropy uses the default UV frame for generated tangents.
-    if used_materials.clone().any(has_untextured_anisotropy) {
-        return Some(0);
-    }
-    used_materials.find_map(|material| {
-        TANGENT_SPACE_TEXTURE_ROLES
-            .into_iter()
-            .find_map(|role| {
-                material
-                    .bindings
-                    .iter()
-                    .find(|binding| binding.role == role)
-            })
-            .map(|binding| binding.uv_set as usize)
-    })
+        .filter_map(|id| materials.get(id.index()))
+        .find_map(|material| {
+            TANGENT_SPACE_TEXTURE_ROLES
+                .into_iter()
+                .find_map(|role| {
+                    material
+                        .bindings
+                        .iter()
+                        .find(|binding| binding.role == role)
+                })
+                .map(|binding| binding.uv_set as usize)
+        })
 }
 
 #[derive(Clone, Copy, Default)]

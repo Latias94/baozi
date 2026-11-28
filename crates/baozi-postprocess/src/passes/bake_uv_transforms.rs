@@ -8,7 +8,7 @@ use baozi_core::{
 use super::{
     float_scale::canonical_f64_bits,
     scene_references::{has_pointer_animation, metadata_map, vrm_referenced},
-    tangents::{TANGENT_SPACE_TEXTURE_ROLES, has_untextured_anisotropy},
+    tangents::TANGENT_SPACE_TEXTURE_ROLES,
     topology::checkpoint,
     vertex_map::{filled, reserved},
 };
@@ -85,6 +85,16 @@ fn uses_transform(material: &Material) -> bool {
         .bindings
         .iter()
         .any(|binding| binding.transform != TextureTransform::IDENTITY)
+}
+
+fn has_untextured_anisotropy(material: &Material) -> bool {
+    material
+        .anisotropy
+        .is_some_and(|factors| factors.strength > 0.0)
+        && !material
+            .bindings
+            .iter()
+            .any(|binding| binding.role == TextureRole::Anisotropy)
 }
 
 fn mtoon_animates_uvs(material: &Material) -> bool {
@@ -361,9 +371,10 @@ impl<'a> UvEdits<'a> {
             context.warn(NAME, message);
             return Ok(None);
         }
-        let tangent_source = tangent_uvs.authored_uv == Some(binding.uv_set)
-            || (tangent_uvs.uses_default_uv && binding.uv_set == 0);
-        if tangent_source && changes_tangent_axes {
+        // Even an axis-preserving bake can collapse UV differences after rounding to f32.
+        if (tangent_uvs.uses_default_uv && binding.uv_set == 0)
+            || (tangent_uvs.authored_uv == Some(binding.uv_set) && changes_tangent_axes)
+        {
             self.keep_source[source] = true;
         }
 
