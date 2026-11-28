@@ -1,0 +1,42 @@
+<COLLADA xmlns="http://www.collada.org/2008/03/COLLADASchema" version="1.5.0">
+  <library_geometries><geometry id="Triangle"><mesh>
+    <source id="positions">
+      <float_array id="position-data" count="9">0 0 0  1 0 0  0 1 0</float_array>
+      <technique_common><accessor source="#position-data" count="3" stride="3">
+        <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+      </accessor></technique_common>
+    </source>
+    <vertices id="vertices"><input semantic="POSITION" source="#positions"/></vertices>
+    <triangles count="1"><input semantic="VERTEX" source="#vertices" offset="0"/><p>0 1 2</p></triangles>
+  </mesh></geometry></library_geometries>
+  <library_controllers><controller id="Skin"><skin source="#Triangle">
+    <source id="joints"><SIDREF_array id="joint-data" count="1">Joint</SIDREF_array>
+      <technique_common><accessor source="#joint-data" count="1"><param name="JOINT" type="SIDREF"/></accessor></technique_common>
+    </source>
+    <source id="bind"><float_array id="bind-data" count="16">1 0 0 0  0 1 0 0  0 0 1 0  0 0 0 1</float_array>
+      <technique_common><accessor source="#bind-data" count="1" stride="16"><param name="TRANSFORM" type="float4x4"/></accessor></technique_common>
+    </source>
+    <source id="weights"><float_array id="weight-data" count="1">1</float_array>
+      <technique_common><accessor source="#weight-data" count="1"><param name="WEIGHT" type="float"/></accessor></technique_common>
+    </source>
+    <joints><input semantic="JOINT" source="#joints"/><input semantic="INV_BIND_MATRIX" source="#bind"/></joints>
+    <vertex_weights count="3"><input semantic="JOINT" source="#joints" offset="0"/><input semantic="WEIGHT" source="#weights" offset="1"/>
+      <vcount>1 1 1</vcount><v>0 0  0 0  0 0</v>
+    </vertex_weights>
+  </skin></controller></library_controllers>
+  <library_animations><animation id="Motion">
+    <source id="input"><float_array id="input-data" count="2">0 2</float_array>
+      <technique_common><accessor source="#input-data" count="2"><param name="TIME" type="float"/></accessor></technique_common>
+    </source>
+    <source id="output"><float_array id="output-data" count="2">0 1</float_array>
+      <technique_common><accessor source="#output-data" count="2"><param name="X" type="float"/></accessor></technique_common>
+    </source>
+    <sampler id="sampler"><input semantic="INPUT" source="#input"/><input semantic="OUTPUT" source="#output"/></sampler>
+    <channel source="#sampler" target="Bone/translation.X"/>
+  </animation></library_animations>
+  <library_visual_scenes><visual_scene id="Scene">
+    <node id="Bone" sid="Joint" type="JOINT"><translate sid="translation">0 0 0</translate></node>
+    <node id="Mesh"><instance_controller url="#Skin"><skeleton>#Bone</skeleton></instance_controller></node>
+  </visual_scene></library_visual_scenes>
+  <scene><instance_visual_scene url="#Scene"/></scene>
+</COLLADA>

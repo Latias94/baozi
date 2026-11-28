@@ -32,6 +32,7 @@ loads self-contained assets. Implement `baozi::import::AssetIo` for application 
 | glTF 2.0 / GLB | `format-gltf` | Meshes, material extensions, textures, animation, skins, morphs, cameras, lights |
 | VRM 1.0 | `format-vrm` | Humanoid and expression bindings, SpringBone, node constraints, and MToon |
 | FBX 7.1–7.7 | `format-fbx` | Binary and ASCII meshes, pivots, materials, skinning, blend shapes, and animation |
+| COLLADA 1.4 / 1.5 | `format-collada` | F64 meshes, shared node instances, skinning, position morphs, and animation |
 | 3MF | `format-3mf` | Build assemblies, shared meshes, units, base materials, corner colors and textured UVs |
 | Wavefront OBJ / MTL | `format-obj` | Polygons, corner attributes, smoothing groups, materials, sidecar textures |
 | PLY | `format-ply` | ASCII and binary geometry, F64 positions, colors, corner UVs, custom scalar properties |

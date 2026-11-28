@@ -1,6 +1,6 @@
 # Fuzzing
 
-The `fuzz/` directory is a separate Cargo workspace. It contains six format targets and
+The `fuzz/` directory is a separate Cargo workspace. It contains seven format targets and
 `registry_detection`, `edit_lifecycle`, and `export_roundtrip`. The format targets use bounded in-memory input and
 require every successful Strict import to succeed in Lenient mode, too. The lifecycle target
 exercises all 22 built-in pass flags with OBJ, PLY, glTF, and GLB inputs, including simplification,

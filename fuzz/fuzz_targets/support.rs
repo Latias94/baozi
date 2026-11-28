@@ -3,8 +3,8 @@ use std::sync::OnceLock;
 use baozi::{
     AssetPath, ImportError, ImportLimits, ImportMode, ImportReport, Importer, MemoryAssetIo, Scene,
     formats::{
-        fbx::FbxImporter, gltf::GltfImporter, obj::ObjImporter, ply::PlyImporter, stl::StlImporter,
-        threemf::ThreeMfImporter,
+        collada::ColladaImporter, fbx::FbxImporter, gltf::GltfImporter, obj::ObjImporter,
+        ply::PlyImporter, stl::StlImporter, threemf::ThreeMfImporter,
     },
     import::{FormatImporter, FormatRegistry},
 };
@@ -89,6 +89,19 @@ pub fn read_3mf(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportErr
 pub fn read_fbx(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
     static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
     for_mode(&IMPORTERS, FbxImporter, mode).read_bytes("fuzz.fbx", data)
+}
+
+pub fn read_collada(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
+    static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
+    let importers = IMPORTERS.get_or_init(|| {
+        let limits = ImportLimits {
+            max_total_bytes: 96 * 1024,
+            ..PARSER_LIMITS
+        };
+        [ImportMode::Lenient, ImportMode::Strict]
+            .map(|mode| importer(ColladaImporter, limits).with_mode(mode))
+    });
+    importers[usize::from(mode == ImportMode::Strict)].read_bytes("fuzz.dae", data)
 }
 
 /// Wraps a raw model XML input in the minimal 3MF package used by the fuzzer.

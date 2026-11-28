@@ -3,7 +3,6 @@ mod gltf_corpus;
 
 use std::path::{Path, PathBuf};
 
-use baozi::ImportMode;
 use baozi::eval::{SceneEvaluator, ScenePose};
 use baozi::export::ExportMode;
 use baozi::formats::gltf::VrmMetadata;
@@ -11,6 +10,7 @@ use baozi::formats::gltf::vrm::{
     VrmConstraintKind, VrmExpressionOverride, VrmRollAxis, VrmSourceNodeIndex,
 };
 use baozi::scene::{ImageData, MetadataValue, Scene, ShadingModel, TopologyKind, Vec3};
+use baozi::{ImportMode, Importer, Pipeline, PostProcessFlags, SceneSpace};
 use baozi_asset_consumer::evaluate;
 
 use gltf_corpus::{fixtures, import, import_khronos, near, roundtrip};
@@ -265,6 +265,104 @@ fn assimp_compatibility_assets_export_to_strict_glb() {
             .sum();
         assert_eq!(actual, triangles, "{name}");
     }
+}
+
+#[test]
+fn assimp_collada_assets_match_reference_scene_counts() {
+    let root = fixtures().join("references/assimp/test/models/Collada");
+    // Assimp 6.0.5 with zero postprocess flags and skeleton visualization meshes disabled.
+    let cases = [
+        ("box_nested_animation.dae", 12, 0, 0, 1, 1),
+        ("cameras.dae", 0, 3, 0, 0, 0),
+        ("cube_triangulate.dae", 12, 2, 2, 0, 0),
+        ("cube_tristrips.dae", 12, 2, 2, 0, 0),
+        ("cube_with_2UVs.DAE", 12, 0, 0, 0, 0),
+        ("lights.dae", 0, 0, 5, 0, 0),
+    ];
+    for (name, faces, cameras, lights, joints, clips) in cases {
+        let path = root.join(name);
+        let scene = if name == "cube_tristrips.dae" {
+            let error = Importer::default()
+                .with_mode(ImportMode::Strict)
+                .read_file(&path)
+                .unwrap_err();
+            assert!(error.to_string().contains("XML ID contains whitespace"));
+            let importer = Importer::default().with_mode(ImportMode::Lenient);
+            let error = importer.read_file(&path).unwrap_err();
+            assert!(error.to_string().contains("duplicate XML ID"));
+            let source = std::fs::read_to_string(&path)
+                .unwrap()
+                .replace(r#"<light id="light"/>"#, "")
+                .replace(r#"<light id="pointLightShape1"/>"#, "");
+            let report = importer.read_bytes(name, source.as_bytes()).unwrap();
+            assert_eq!(report.diagnostics[0].code, "collada.xml_id");
+            report.scene
+        } else {
+            import(&path, ImportMode::Strict)
+        };
+        scene.validate().unwrap();
+        assert_eq!(scene.meshes.len(), usize::from(faces > 0), "{name}");
+        let parts = || scene.meshes.iter().flat_map(|mesh| &mesh.primitives);
+        assert_eq!(
+            parts().map(|part| part.face_count()).sum::<usize>(),
+            faces,
+            "{name}"
+        );
+        assert_eq!(scene.cameras.len(), cameras, "{name}");
+        assert_eq!(scene.lights.len(), lights, "{name}");
+        assert_eq!(
+            scene
+                .skins
+                .iter()
+                .map(|skin| skin.joints.len())
+                .sum::<usize>(),
+            joints,
+            "{name}"
+        );
+        assert_eq!(scene.animations.len(), clips, "{name}");
+        if name == "cube_tristrips.dae" {
+            assert!(parts().all(|part| part.topology == TopologyKind::TriangleStrip));
+        }
+        if name == "cube_with_2UVs.DAE" {
+            assert!(parts().all(|part| part.texcoords.len() == 2));
+        }
+    }
+}
+
+#[test]
+fn animated_assimp_collada_skin_survives_strict_glb_readback() {
+    let path = fixtures().join("references/assimp/test/models/Collada/box_nested_animation.dae");
+    let mut scene = import(&path, ImportMode::Strict);
+    Pipeline::from_flags(PostProcessFlags::TRIANGULATE | PostProcessFlags::UNIFY_AND_JOIN_VERTICES)
+        .with_target_space(SceneSpace::GLTF)
+        .run(&mut scene)
+        .unwrap();
+    let (glb, export) = baozi::Exporter::default()
+        .with_mode(ExportMode::Lenient)
+        .export_to_bytes("roundtrip.glb", &scene)
+        .unwrap();
+    assert!(
+        export
+            .diagnostics
+            .iter()
+            .any(|value| value.code == "gltf.shading_model")
+    );
+    let output = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("roundtrip.glb", &glb)
+        .unwrap()
+        .scene;
+    assert_eq!(output.skins.len(), 1);
+    assert_eq!(output.animations.len(), 1);
+    let duration = scene.animations[0].duration;
+    assert!(duration > 0.0);
+    for fraction in [0.0, 0.37, 0.73] {
+        compare_draws(&scene, &output, Some(0), fraction * duration);
+    }
+    assert_ne!(
+        evaluate(&scene, Some(0), 0.0).unwrap().draws[0].positions,
+        evaluate(&scene, Some(0), 0.73 * duration).unwrap().draws[0].positions,
+    );
 }
 
 #[test]

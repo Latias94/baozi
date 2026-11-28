@@ -69,6 +69,14 @@ doc = false
 bench = false
 
 [[bin]]
+name = "collada_import"
+path = "fuzz_targets/collada_import.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "registry_detection"
 path = "fuzz_targets/registry_detection.rs"
 required-features = ["fuzzing"]

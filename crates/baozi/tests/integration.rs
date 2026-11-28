@@ -20,6 +20,8 @@ fn default_importer_lists_only_enabled_formats() {
         "3mf",
         #[cfg(feature = "format-fbx")]
         "fbx",
+        #[cfg(feature = "format-collada")]
+        "collada",
     ];
     let importer = Importer::default().with_mode(ImportMode::Lenient);
     let ids: Vec<_> = importer

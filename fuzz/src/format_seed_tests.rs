@@ -7,11 +7,44 @@ use baozi::{
 };
 
 use crate::support::{
-    PARSER_LIMITS, assert_loaded_assets, importer, only_primitive, package_xml, read_3mf, read_fbx,
-    read_obj, read_ply, read_stl, read_with_sidecar,
+    PARSER_LIMITS, assert_loaded_assets, importer, only_primitive, package_xml, read_3mf,
+    read_collada, read_fbx, read_obj, read_ply, read_stl, read_with_sidecar,
 };
 
 const TRIANGLE: [[f32; 3]; 3] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+
+#[test]
+fn collada_seeds_preserve_geometry_and_deformation_and_reject_node_cycles() {
+    for mode in [ImportMode::Lenient, ImportMode::Strict] {
+        for (seed, deformed) in [
+            (
+                &include_bytes!("../corpus/collada_import/triangle.dae")[..],
+                false,
+            ),
+            (
+                &include_bytes!("../corpus/collada_import/skin_animation.dae")[..],
+                true,
+            ),
+        ] {
+            let report = read_collada(seed, mode).unwrap();
+            let primitive = only_primitive(&report.scene);
+            assert_eq!(primitive.topology, TopologyKind::Triangles);
+            assert_eq!(
+                primitive.positions.as_f64().unwrap(),
+                TRIANGLE.map(|position| position.map(f64::from))
+            );
+            assert_eq!(primitive.indices.as_deref(), Some(&[0, 1, 2][..]));
+            assert_eq!(primitive.influences.is_some(), deformed);
+            assert_eq!(report.scene.skins.len(), usize::from(deformed));
+            assert_eq!(report.scene.animations.len(), usize::from(deformed));
+            assert_loaded_assets(&report, &["fuzz.dae"]);
+        }
+        assert_invalid(
+            read_collada(include_bytes!("../corpus/collada_import/cycle.dae"), mode).unwrap_err(),
+            "instance_node cycle",
+        );
+    }
+}
 
 #[test]
 fn fbx_seeds_cover_ascii_and_deflated_binary_arrays() {

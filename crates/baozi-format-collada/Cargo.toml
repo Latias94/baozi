@@ -1,0 +1,21 @@
+[package]
+name = "baozi-format-collada"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-format-collada"
+authors.workspace = true
+description = "COLLADA 1.4 and 1.5 importer for Baozi"
+readme = "README.md"
+keywords = ["3d", "collada", "dae", "mesh", "import"]
+categories = ["parser-implementations", "rendering::data-formats"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+baozi-core.workspace = true
+baozi-import.workspace = true
+quick-xml.workspace = true

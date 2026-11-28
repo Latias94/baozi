@@ -15,8 +15,9 @@ Add notices here when Baozi includes:
 
 Baozi uses Assimp as a local reference and vendors selected test assets from Assimp's
 `test/models/` directory at commit `6bf4b3a4f0d1750c4a4cdc5a3dd0fef4ec0a666d`.
-The fixtures retain their BSD-3-Clause terms and original Assimp copyright notice.
-[Fixture inventory](tools/consumers/assets/fixtures/references/README.md) · [Assimp license](tools/consumers/assets/fixtures/references/assimp/LICENSE)
+The fixtures retain their upstream license notices. The COLLADA folder includes the SCEA Shared
+Source License 1.0 and its copyright notice for the applicable assets.
+[Fixture inventory](tools/consumers/assets/fixtures/references/README.md) · [Assimp license](tools/consumers/assets/fixtures/references/assimp/LICENSE) · [COLLADA license](tools/consumers/assets/fixtures/references/assimp/test/models/Collada/licence.md)
 
 ## gltf-rs
 

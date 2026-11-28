@@ -88,6 +88,7 @@ dependencies = [
  "baozi-eval",
  "baozi-export",
  "baozi-format-3mf",
+ "baozi-format-collada",
  "baozi-format-fbx",
  "baozi-format-gltf",
  "baozi-import",
@@ -170,6 +171,15 @@ dependencies = [
  "flate2",
  "quick-xml",
  "rawzip",
+]
+
+[[package]]
+name = "baozi-format-collada"
+version = "0.1.0"
+dependencies = [
+ "baozi-core",
+ "baozi-import",
+ "quick-xml",
 ]
 
 [[package]]

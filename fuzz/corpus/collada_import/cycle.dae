@@ -1,0 +1,9 @@
+<COLLADA version="1.4.1">
+  <library_nodes>
+    <node id="A"><instance_node url="#B"/></node>
+    <node id="B"><instance_node url="#A"/></node>
+  </library_nodes>
+  <library_visual_scenes><visual_scene id="Scene">
+    <node id="Root"><instance_node url="#A"/></node>
+  </visual_scene></library_visual_scenes>
+</COLLADA>
