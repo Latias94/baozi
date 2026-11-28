@@ -68,6 +68,9 @@ impl<'package> SurfaceAssets<'package> {
         scene: &mut Scene,
         context: &mut ImportContext<'_>,
     ) -> Result<LogicalMesh, ImportError> {
+        if let Some(name) = &object.name {
+            context.charge_embedded_bytes(name.len() as u64)?;
+        }
         let scale = model.units / self.root_units;
         let mut groups: Vec<Group> = Vec::new();
         let mut lookup = HashMap::new();

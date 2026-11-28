@@ -499,14 +499,23 @@ fn repeated_instances_cannot_amplify_large_authored_names_past_the_byte_limit() 
         + CONTENT_TYPES.len()
         + xml.len()
         + CONTENT_TYPES_RETAINED_BYTES) as u64;
-    let exact_total = parsed_parts_total + 3 * name.len() as u64;
-    importer(ImportMode::Strict)
+    let exact_total = parsed_parts_total + 4 * name.len() as u64;
+    let scene = importer(ImportMode::Strict)
         .with_limits(ImportLimits {
             max_total_bytes: exact_total,
             ..Default::default()
         })
         .read_bytes("names.3mf", &bytes)
-        .unwrap();
+        .unwrap()
+        .scene;
+    assert_eq!(scene.meshes[0].name.as_deref(), Some(name.as_str()));
+    assert_eq!(scene.nodes.len(), 2);
+    assert!(
+        scene
+            .nodes
+            .iter()
+            .all(|node| node.name.as_deref() == Some(name.as_str()))
+    );
     for (total, expected) in [
         (parsed_parts_total, "ZIP total bytes"),
         (exact_total, "total bytes"),
