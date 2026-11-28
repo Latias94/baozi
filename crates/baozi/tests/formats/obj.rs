@@ -1,7 +1,9 @@
 use std::error::Error;
 
 use baozi::formats::obj::{ObjImporter, ObjOptions};
-use baozi::import::{AssetHandle, FormatImporter, ImportErrorKind, IoError, MatchConfidence};
+use baozi::import::{
+    AssetHandle, FormatImporter, ImportErrorKind, IoError, MatchConfidence, ProbeInput,
+};
 use baozi::scene::{
     AttributeDomain, Axis, CustomAttributeData, MaterialId, MeshId, MetadataValue, NodeId,
     TexcoordValues, TopologyKind, UvOrigin,
@@ -501,12 +503,17 @@ fn obj_uses_material_order_from_geometry_and_resolves_late_libraries() {
 fn obj_point_probe_and_source_space_override() {
     let importer = ObjImporter;
     assert_eq!(size_of::<ObjImporter>(), 0);
+    let probe = ProbeInput {
+        header: b"v 0 0 0\np 1\n",
+        extension_hint: None,
+        total_len: None,
+    };
+    assert_eq!(importer.can_read(&probe), MatchConfidence::High);
     assert_eq!(
-        importer.can_read(b"v 0 0 0\np 1\n", None),
-        MatchConfidence::High
-    );
-    assert_eq!(
-        importer.can_read(b"o part\ng shared\ns 1\n", None),
+        importer.can_read(&ProbeInput {
+            header: b"o part\ng shared\ns 1\n",
+            ..probe
+        }),
         MatchConfidence::None
     );
     let space = SceneSpace {

@@ -7,7 +7,7 @@ use std::{collections::HashMap, hash::Hash, mem::size_of};
 use baozi_core::Scene;
 use baozi_import::{
     AssetDependency, DecodeBudget, FormatImporter, FormatInfo, ImportContext, ImportError,
-    MatchConfidence, SceneSummary, try_reserve_exact, try_reserve_map,
+    MatchConfidence, ProbeInput, SceneSummary, try_reserve_exact, try_reserve_map,
 };
 
 mod animation;
@@ -29,14 +29,12 @@ pub struct ColladaImporter;
 
 impl FormatImporter for ColladaImporter {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "collada",
-            name: "COLLADA",
-            extensions: &["dae"],
-        }
+        FormatInfo::new("collada", "COLLADA", &["dae"])
     }
 
-    fn can_read(&self, header: &[u8], extension: Option<&str>) -> MatchConfidence {
+    fn can_read(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+        let header = probe.header;
+        let extension = probe.extension_hint;
         if xml::matches_header(header) {
             MatchConfidence::High
         } else if extension.is_some_and(|path| path.eq_ignore_ascii_case("dae")) {

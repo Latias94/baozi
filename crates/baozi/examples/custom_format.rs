@@ -5,11 +5,7 @@ use baozi::{ImportError, Importer, Pipeline, Scene};
 struct Label;
 impl FormatImporter for Label {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "label",
-            name: "Label scene",
-            extensions: &["label"],
-        }
+        FormatInfo::new("label", "Label scene", &["label"])
     }
 
     fn import(&self, context: &mut ImportContext<'_>) -> Result<Scene, ImportError> {

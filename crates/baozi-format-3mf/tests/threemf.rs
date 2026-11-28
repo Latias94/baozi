@@ -50,29 +50,40 @@ fn zip(files: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
 fn probe_checks_the_zip_entry_range_against_the_source_length() {
     let bytes = zip(&[(MODEL_PATH, b"model")], false);
     let header = &bytes[..30 + MODEL_PATH.len()];
-    for extension_hint in [None, Some("3mf")] {
+    for (extension_hint, expected) in [
+        (None, MatchConfidence::Medium),
+        (Some("3MF"), MatchConfidence::High),
+    ] {
         let probe = ProbeInput {
             header,
             extension_hint,
             total_len: Some(bytes.len() as u64),
         };
-        assert_ne!(
-            ThreeMfImporter.can_read_probe(&probe),
-            MatchConfidence::None
+        assert_eq!(ThreeMfImporter.can_read(&probe), expected);
+        assert_eq!(
+            ThreeMfImporter.can_read(&ProbeInput {
+                total_len: None,
+                ..probe
+            }),
+            expected
         );
         assert_eq!(
-            ThreeMfImporter.can_read_probe(&ProbeInput {
+            ThreeMfImporter.can_read(&ProbeInput {
                 total_len: Some(header.len() as u64),
                 ..probe
             }),
             MatchConfidence::None
         );
     }
+    let error = importer(ImportMode::Strict)
+        .read_bytes("probe.3mf", header)
+        .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::UnknownFormat(_)));
 
     let mut header = header.to_vec();
     header[18..22].copy_from_slice(&4096u32.to_le_bytes());
     assert_eq!(
-        ThreeMfImporter.can_read_probe(&ProbeInput {
+        ThreeMfImporter.can_read(&ProbeInput {
             header: &header,
             extension_hint: Some("3mf"),
             total_len: Some(bytes.len() as u64),

@@ -22,11 +22,7 @@ fn path_normalization_keeps_relative_origins_and_opaque_uris() {
 struct Named;
 impl FormatImporter for Named {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "named",
-            name: "Named scene",
-            extensions: &["toy"],
-        }
+        FormatInfo::new("named", "Named scene", &["toy"])
     }
 
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
@@ -155,11 +151,7 @@ struct DependencyCatalog;
 
 impl FormatImporter for DependencyCatalog {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "dependency-catalog",
-            name: "Dependency catalog",
-            extensions: &["toy"],
-        }
+        FormatInfo::new("dependency-catalog", "Dependency catalog", &["toy"])
     }
 
     fn import(&self, _: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
@@ -245,13 +237,9 @@ impl AssetIo for CountingIo {
 struct Probe(&'static str, MatchConfidence);
 impl FormatImporter for Probe {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: self.0,
-            name: self.0,
-            extensions: &[],
-        }
+        FormatInfo::new(self.0, self.0, &[])
     }
-    fn can_read_probe(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+    fn can_read(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
         assert_eq!(probe.header.len(), 4096);
         assert_eq!(probe.extension_hint, Some("bin"));
         assert_eq!(probe.total_len, Some(128 * 1024));
@@ -361,11 +349,7 @@ fn probing_uses_the_seekable_length_and_ranks_or_rejects_ties() {
 struct Resources;
 impl FormatImporter for Resources {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "resources",
-            name: "Resources",
-            extensions: &["toy"],
-        }
+        FormatInfo::new("resources", "Resources", &["toy"])
     }
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
         let origin = ctx.source_path().clone();

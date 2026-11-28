@@ -19,11 +19,7 @@ struct Bundle {
 
 impl FormatExporter for Bundle {
     fn info(&self) -> ExportFormatInfo {
-        ExportFormatInfo {
-            id: "bundle",
-            name: "Test bundle",
-            extensions: &["bin"],
-        }
+        ExportFormatInfo::new("bundle", "Test bundle", &["bin"])
     }
 
     fn export(
@@ -71,8 +67,9 @@ fn exporter() -> (Exporter, Arc<AtomicUsize>) {
 fn resolves_plugin_by_id_and_moves_owned_assets_to_memory_and_maps() {
     let (exporter, ptr) = exporter();
     let scene = Scene::default();
+    let options = ExportOptions::new().with_format_id("bundle");
     let (bundle, report) = exporter
-        .export_to_memory_as("bundle", "output.data", &scene)
+        .export_to_memory_with("output.data", &scene, &options)
         .unwrap();
     assert_eq!(bundle.primary_name, "output.data");
     assert_eq!(bundle.primary, b"default");
@@ -109,15 +106,35 @@ fn per_call_options_cap_unique_diagnostics_without_altering_defaults() {
     let (exporter, _) = exporter();
     let scene = Scene::default();
     let options = ExportOptions::new()
+        .with_format_id("bundle")
         .with_max_diagnostics(2)
         .with_option(Label("per call"));
     let (assets, report) = exporter
-        .export_to_memory_with("output.bin", &scene, &options)
+        .export_to_memory_with("output.data", &scene, &options)
         .unwrap();
     assert_eq!(assets.primary, b"per call");
     let codes: Vec<_> = report.diagnostics.iter().map(|event| event.code).collect();
     assert_eq!(codes, ["bundle.first", "bundle.second"]);
 
+    let mut written = Vec::new();
+    exporter
+        .export_to_writer_with("output.data", &scene, &mut written, &options)
+        .unwrap();
+    let (bytes, _) = exporter
+        .export_to_bytes_with("output.data", &scene, &options)
+        .unwrap();
+    assert_eq!(bytes, b"per call");
+    assert_eq!(written, bytes);
+
+    let mut sink = BTreeMap::new();
+    exporter
+        .export_to_sink_with("output.data", &scene, &mut sink, &options)
+        .unwrap();
+    assert_eq!(sink["output.data"], b"per call");
+    assert_eq!(sink["output.bin"], [1, 2, 3]);
+
+    let error = exporter.export_to_bytes("output.data", &scene).unwrap_err();
+    assert!(matches!(error.kind(), ExportErrorKind::UnknownFormat(_)));
     let (bytes, report) = exporter.export_to_bytes("output.bin", &scene).unwrap();
     assert_eq!(bytes, b"default");
     assert_eq!(report.diagnostics.len(), 3);
@@ -137,6 +154,26 @@ fn per_call_options_cap_unique_diagnostics_without_altering_defaults() {
     ));
 }
 
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[test]
+fn native_file_export_uses_per_call_format_id_and_options() {
+    let (exporter, _) = exporter();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("output.data");
+    let options = ExportOptions::new()
+        .with_format_id("bundle")
+        .with_option(Label("per file"));
+    let report = exporter
+        .export_to_file_with(&path, &Scene::default(), &options)
+        .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"per file");
+    assert_eq!(
+        std::fs::read(path.with_extension("bin")).unwrap(),
+        [1, 2, 3]
+    );
+    assert_eq!(report.format.id, "bundle");
+}
+
 #[test]
 fn registry_replaces_by_id_and_can_unregister_the_replacement() {
     let (mut exporter, ptr) = exporter();
@@ -149,8 +186,9 @@ fn registry_replaces_by_id_and_can_unregister_the_replacement() {
     assert_eq!(registry.get("bundle").unwrap().info().extensions, &["bin"]);
     assert!(registry.unregister("bundle").is_some());
     assert!(registry.get("bundle").is_none());
+    let options = ExportOptions::new().with_format_id("bundle");
     let error = exporter
-        .export_to_bytes_as("bundle", "output.bin", &Scene::default())
+        .export_to_bytes_with("output.bin", &Scene::default(), &options)
         .unwrap_err();
     assert!(matches!(error.kind(), ExportErrorKind::UnknownFormat(id) if id == "bundle"));
 }

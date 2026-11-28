@@ -35,16 +35,6 @@ impl Exporter {
         self.export_to_file_with(path, scene, &self.options)
     }
 
-    /// Exports native files using the encoder registered under `format_id`.
-    pub fn export_to_file_as(
-        &self,
-        format_id: &str,
-        path: impl AsRef<Path>,
-        scene: &Scene,
-    ) -> Result<ExportReport, ExportError> {
-        self.export_file(path.as_ref(), scene, Some(format_id), &self.options)
-    }
-
     /// Exports native files with the supplied options in place of the defaults.
     pub fn export_to_file_with(
         &self,
@@ -52,16 +42,7 @@ impl Exporter {
         scene: &Scene,
         options: &ExportOptions,
     ) -> Result<ExportReport, ExportError> {
-        self.export_file(path.as_ref(), scene, None, options)
-    }
-
-    fn export_file(
-        &self,
-        path: &Path,
-        scene: &Scene,
-        format_id: Option<&str>,
-        options: &ExportOptions,
-    ) -> Result<ExportReport, ExportError> {
+        let path = path.as_ref();
         let raw_filename = path
             .as_os_str()
             .as_encoded_bytes()
@@ -85,7 +66,7 @@ impl Exporter {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let (format, mut context) = self.prepare(name, scene, true, format_id, options)?;
+        let (format, mut context) = self.prepare(name, scene, true, options)?;
         let mut primary = StagedPrimary {
             path,
             directory,

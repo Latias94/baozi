@@ -1,10 +1,11 @@
 # Adding a Format
 
-Implement `baozi::import::FormatImporter` on a thread-safe type. `info` supplies a stable ID,
-display name and extensions. The default `can_read` checks the extension. Override it for cheap
-signature evidence using the header slice, which is at most 4 KiB. Use `can_read_probe` when
-recognition also depends on the full asset length. Return a `MatchConfidence` that reflects the
-evidence. Callers can resolve an ambiguous match with `read_asset_as` or `read_bytes_as`.
+Implement `baozi::import::FormatImporter` on a thread-safe type. Use
+`FormatInfo::new(id, name, extensions)` to supply a stable ID, display name and extensions.
+The default `can_read` returns `MatchConfidence::ExtensionOnly` for a case-insensitive extension
+match. Override `can_read(&self, probe: &ProbeInput<'_>)` to rank stronger evidence. The probe
+contains up to 4 KiB of the header, an optional extension hint, and the full asset length when
+known. Callers can resolve an ambiguous match with `read_asset_as` or `read_bytes_as`.
 
 In `import`, read the primary asset with `read_primary`, read a bounded section with
 `read_primary_range`, or take its admitted seekable handle once with `open_primary`. Use

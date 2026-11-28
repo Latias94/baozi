@@ -71,11 +71,7 @@ fn validation_options_and_error_chain_are_shared_by_export_entry_points() {
     struct Custom;
     impl FormatExporter for Custom {
         fn info(&self) -> ExportFormatInfo {
-            ExportFormatInfo {
-                id: "test",
-                name: "Test",
-                extensions: &["test"],
-            }
+            ExportFormatInfo::new("test", "Test", &["test"])
         }
 
         fn export(
@@ -243,11 +239,7 @@ fn native_export_keeps_previous_primary_when_a_companion_conflicts() {
     struct Failing;
     impl FormatExporter for Failing {
         fn info(&self) -> ExportFormatInfo {
-            ExportFormatInfo {
-                id: "failing",
-                name: "Failing",
-                extensions: &["gltf"],
-            }
+            ExportFormatInfo::new("failing", "Failing", &["gltf"])
         }
 
         fn export(
@@ -348,11 +340,7 @@ fn native_export_rolls_back_new_sidecars_on_conflict_or_primary_commit_failure()
 
     impl FormatExporter for Bundle {
         fn info(&self) -> ExportFormatInfo {
-            ExportFormatInfo {
-                id: "test",
-                name: "Test",
-                extensions: &["bundle"],
-            }
+            ExportFormatInfo::new("test", "Test", &["bundle"])
         }
 
         fn export(

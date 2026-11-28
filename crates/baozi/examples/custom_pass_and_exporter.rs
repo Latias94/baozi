@@ -28,11 +28,7 @@ struct Summary;
 
 impl FormatExporter for Summary {
     fn info(&self) -> ExportFormatInfo {
-        ExportFormatInfo {
-            id: "summary",
-            name: "Scene summary",
-            extensions: &["summary"],
-        }
+        ExportFormatInfo::new("summary", "Scene summary", &["summary"])
     }
 
     fn export(

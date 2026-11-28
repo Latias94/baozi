@@ -5,7 +5,7 @@
 use baozi_core::Scene;
 use baozi_import::{
     AssetDependency, DecodeBudget, FormatImporter, FormatInfo, ImportContext, ImportError,
-    MatchConfidence, SceneSummary,
+    MatchConfidence, ProbeInput, SceneSummary,
 };
 
 mod animation;
@@ -32,14 +32,12 @@ pub struct FbxImporter;
 
 impl FormatImporter for FbxImporter {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "fbx",
-            name: "Autodesk FBX",
-            extensions: &["fbx"],
-        }
+        FormatInfo::new("fbx", "Autodesk FBX", &["fbx"])
     }
 
-    fn can_read(&self, header: &[u8], extension_hint: Option<&str>) -> MatchConfidence {
+    fn can_read(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+        let header = probe.header;
+        let extension_hint = probe.extension_hint;
         if binary::has_magic(header) || ascii::matches_header(header) {
             MatchConfidence::High
         } else if extension_hint.is_some_and(|ext| ext.eq_ignore_ascii_case("fbx")) {

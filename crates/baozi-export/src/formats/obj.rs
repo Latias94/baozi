@@ -22,11 +22,7 @@ pub struct ObjExporter;
 
 impl FormatExporter for ObjExporter {
     fn info(&self) -> ExportFormatInfo {
-        ExportFormatInfo {
-            id: "obj",
-            name: "Wavefront OBJ",
-            extensions: &["obj"],
-        }
+        ExportFormatInfo::new("obj", "Wavefront OBJ", &["obj"])
     }
 
     fn export(

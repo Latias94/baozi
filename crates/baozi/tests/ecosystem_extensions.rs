@@ -269,11 +269,7 @@ mod archive {
 
     impl FormatImporter for PackedScene {
         fn info(&self) -> FormatInfo {
-            FormatInfo {
-                id: "test.packed-scene",
-                name: "Packed scene",
-                extensions: &["pvx"],
-            }
+            FormatInfo::new("test.packed-scene", "Packed scene", &["pvx"])
         }
 
         fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {

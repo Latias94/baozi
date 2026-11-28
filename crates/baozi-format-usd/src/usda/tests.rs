@@ -22,11 +22,7 @@ where
         + 'static,
 {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "usda-parser-test",
-            name: "USDA parser test",
-            extensions: &["usda"],
-        }
+        FormatInfo::new("usda-parser-test", "USDA parser test", &["usda"])
     }
 
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {

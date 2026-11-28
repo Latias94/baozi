@@ -84,11 +84,7 @@ pub struct GltfExporter;
 
 impl FormatExporter for GltfExporter {
     fn info(&self) -> ExportFormatInfo {
-        ExportFormatInfo {
-            id: "gltf",
-            name: "glTF 2.0",
-            extensions: &["glb", "gltf"],
-        }
+        ExportFormatInfo::new("gltf", "glTF 2.0", &["glb", "gltf"])
     }
 
     fn export(

@@ -1,7 +1,7 @@
 use baozi_format_fbx::FbxImporter;
 use baozi_import::{
     FormatImporter, FormatRegistry, ImportErrorKind, ImportLimits, ImportMode, Importer,
-    MatchConfidence,
+    MatchConfidence, ProbeInput,
 };
 
 const BANNER: &str = "; FBX 7.5.0 project file\n";
@@ -120,10 +120,18 @@ Objects: {
 
 #[test]
 fn probes_document_headers_and_imports_supported_versions() {
+    let probe = ProbeInput {
+        header: BANNER.as_bytes(),
+        extension_hint: None,
+        total_len: None,
+    };
     for version in [7100, 7200, 7300, 7400, 7500, 7600, 7700] {
         let header = format!("; comment\nFBXHeaderExtension: {{ FBXVersion: {version} }}\n");
         assert_ne!(
-            FbxImporter.can_read(header.as_bytes(), None),
+            FbxImporter.can_read(&ProbeInput {
+                header: header.as_bytes(),
+                ..probe
+            }),
             MatchConfidence::None
         );
         let source = format!("{header}{TRIANGLE}");
@@ -134,10 +142,7 @@ fn probes_document_headers_and_imports_supported_versions() {
     }
 
     let source = format!("{BANNER}{TRIANGLE}");
-    assert_ne!(
-        FbxImporter.can_read(BANNER.as_bytes(), None),
-        MatchConfidence::None
-    );
+    assert_ne!(FbxImporter.can_read(&probe), MatchConfidence::None);
     assert_eq!(
         importer()
             .read_bytes("no-extension", source.as_bytes())
@@ -148,7 +153,10 @@ fn probes_document_headers_and_imports_supported_versions() {
         1
     );
     assert_eq!(
-        FbxImporter.can_read(b"; FBX exporter notes\nNotAnFbxFile: 1", None),
+        FbxImporter.can_read(&ProbeInput {
+            header: b"; FBX exporter notes\nNotAnFbxFile: 1",
+            ..probe
+        }),
         MatchConfidence::None
     );
 }

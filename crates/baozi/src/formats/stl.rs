@@ -26,22 +26,10 @@ pub struct StlImporter;
 
 impl FormatImporter for StlImporter {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "stl",
-            name: "STL",
-            extensions: &["stl"],
-        }
+        FormatInfo::new("stl", "STL", &["stl"])
     }
 
-    fn can_read(&self, header: &[u8], extension_hint: Option<&str>) -> MatchConfidence {
-        self.can_read_probe(&ProbeInput {
-            header,
-            extension_hint,
-            total_len: None,
-        })
-    }
-
-    fn can_read_probe(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+    fn can_read(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
         let header = probe.header;
         let extension_hint = probe.extension_hint;
         let hinted = extension_hint.is_some_and(|ext| ext.eq_ignore_ascii_case("stl"));

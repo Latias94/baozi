@@ -96,7 +96,7 @@ impl FormatRegistry {
         let mut winner: Option<&dyn FormatImporter> = None;
         let mut ties = Vec::new();
         for format in &self.formats {
-            let score = format.can_read_probe(&probe);
+            let score = format.can_read(&probe);
             if score > best {
                 best = score;
                 winner = Some(format.as_ref());
@@ -119,6 +119,7 @@ impl FormatRegistry {
 
 /// A validated scene and the information collected during its import.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ImportReport {
     /// The imported scene.
     pub scene: Scene,
@@ -620,11 +621,7 @@ mod tests {
 
     impl FormatImporter for SharedBytesFormat {
         fn info(&self) -> FormatInfo {
-            FormatInfo {
-                id: "shared-bytes",
-                name: "Shared bytes",
-                extensions: &["toy"],
-            }
+            FormatInfo::new("shared-bytes", "Shared bytes", &["toy"])
         }
 
         fn import(&self, context: &mut ImportContext<'_>) -> Result<Scene, ImportError> {

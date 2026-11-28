@@ -15,6 +15,7 @@ use crate::{
 
 /// Identity and recognized filename extensions of a format plugin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ExportFormatInfo {
     /// Stable ID used for explicit format selection.
     pub id: &'static str,
@@ -22,6 +23,21 @@ pub struct ExportFormatInfo {
     pub name: &'static str,
     /// Filename extensions supported by this encoder, without leading dots.
     pub extensions: &'static [&'static str],
+}
+
+impl ExportFormatInfo {
+    /// Describes an encoder with a stable ID and extensions without leading dots.
+    pub const fn new(
+        id: &'static str,
+        name: &'static str,
+        extensions: &'static [&'static str],
+    ) -> Self {
+        Self {
+            id,
+            name,
+            extensions,
+        }
+    }
 }
 
 /// An encoder invoked on a structurally validated scene by [`Exporter`].
@@ -289,7 +305,7 @@ impl Exporter {
         mut writer: impl Write,
         options: &ExportOptions,
     ) -> Result<ExportReport, ExportError> {
-        let (format, context) = self.run(name, scene, false, None, options, &mut writer)?;
+        let (format, context) = self.run(name, scene, false, options, &mut writer)?;
         context.report_progress("complete", Some(1.0));
         Ok(context.into_report(format))
     }
@@ -303,16 +319,6 @@ impl Exporter {
         self.export_to_bytes_with(name, scene, &self.options)
     }
 
-    /// Returns a self-contained asset using the encoder registered under `format_id`.
-    pub fn export_to_bytes_as(
-        &self,
-        format_id: &str,
-        name: &str,
-        scene: &Scene,
-    ) -> Result<(Vec<u8>, ExportReport), ExportError> {
-        self.encode_bytes(name, scene, Some(format_id), &self.options)
-    }
-
     /// Returns a self-contained asset with the supplied options in place of the defaults.
     pub fn export_to_bytes_with(
         &self,
@@ -320,17 +326,7 @@ impl Exporter {
         scene: &Scene,
         options: &ExportOptions,
     ) -> Result<(Vec<u8>, ExportReport), ExportError> {
-        self.encode_bytes(name, scene, None, options)
-    }
-
-    fn encode_bytes(
-        &self,
-        name: &str,
-        scene: &Scene,
-        format_id: Option<&str>,
-        options: &ExportOptions,
-    ) -> Result<(Vec<u8>, ExportReport), ExportError> {
-        let (format, context, bytes) = self.run_owned(name, scene, false, format_id, options)?;
+        let (format, context, bytes) = self.run_owned(name, scene, false, options)?;
         context.report_progress("complete", Some(1.0));
         Ok((bytes, context.into_report(format)))
     }
@@ -344,16 +340,6 @@ impl Exporter {
         self.export_to_memory_with(name, scene, &self.options)
     }
 
-    /// Returns an owned asset bundle using the encoder registered under `format_id`.
-    pub fn export_to_memory_as(
-        &self,
-        format_id: &str,
-        name: &str,
-        scene: &Scene,
-    ) -> Result<(ExportedAssets, ExportReport), ExportError> {
-        self.export_memory(name, scene, Some(format_id), &self.options)
-    }
-
     /// Returns an owned asset bundle using the supplied options in place of the defaults.
     pub fn export_to_memory_with(
         &self,
@@ -361,17 +347,7 @@ impl Exporter {
         scene: &Scene,
         options: &ExportOptions,
     ) -> Result<(ExportedAssets, ExportReport), ExportError> {
-        self.export_memory(name, scene, None, options)
-    }
-
-    fn export_memory(
-        &self,
-        name: &str,
-        scene: &Scene,
-        format_id: Option<&str>,
-        options: &ExportOptions,
-    ) -> Result<(ExportedAssets, ExportReport), ExportError> {
-        let result = self.encode_assets(name, scene, format_id, options)?;
+        let result = self.encode_assets(name, scene, options)?;
         check_cancelled(options.cancellation())?;
         options.report_progress(name, "complete", Some(1.0));
         Ok(result)
@@ -398,7 +374,7 @@ impl Exporter {
         mut sink: impl ExportSink,
         options: &ExportOptions,
     ) -> Result<ExportReport, ExportError> {
-        let (assets, report) = self.encode_assets(name, scene, None, options)?;
+        let (assets, report) = self.encode_assets(name, scene, options)?;
         options.report_progress(name, "publish", None);
         check_cancelled(options.cancellation())?;
         for (name, bytes) in assets.sidecars {
@@ -413,7 +389,6 @@ impl Exporter {
         &self,
         name: &str,
         scene: &Scene,
-        format_id: Option<&str>,
         options: &ExportOptions,
     ) -> Result<(ExportedAssets, ExportReport), ExportError> {
         if !is_output_filename(name) {
@@ -421,7 +396,7 @@ impl Exporter {
                 "expected a sibling output filename",
             ));
         }
-        let (format, context, primary) = self.run_owned(name, scene, true, format_id, options)?;
+        let (format, context, primary) = self.run_owned(name, scene, true, options)?;
         Ok(context.into_assets_and_report(format, primary))
     }
 
@@ -430,11 +405,10 @@ impl Exporter {
         name: &'a str,
         scene: &Scene,
         sidecars: bool,
-        format_id: Option<&str>,
         options: &'a ExportOptions,
         writer: &mut dyn Write,
     ) -> Result<(ExportFormatInfo, ExportContext<'a>), ExportError> {
-        let (exporter, mut context) = self.prepare(name, scene, sidecars, format_id, options)?;
+        let (exporter, mut context) = self.prepare(name, scene, sidecars, options)?;
         exporter.export(scene, &mut context, writer)?;
         context.check_cancelled()?;
         Ok((exporter.info(), context))
@@ -445,10 +419,9 @@ impl Exporter {
         name: &'a str,
         scene: &Scene,
         sidecars: bool,
-        format_id: Option<&str>,
         options: &'a ExportOptions,
     ) -> Result<(ExportFormatInfo, ExportContext<'a>, Vec<u8>), ExportError> {
-        let (exporter, mut context) = self.prepare(name, scene, sidecars, format_id, options)?;
+        let (exporter, mut context) = self.prepare(name, scene, sidecars, options)?;
         let bytes = exporter.export_owned(scene, &mut context)?;
         context.check_cancelled()?;
         Ok((exporter.info(), context, bytes))
@@ -459,7 +432,6 @@ impl Exporter {
         name: &'a str,
         scene: &Scene,
         sidecars: bool,
-        format_id: Option<&str>,
         options: &'a ExportOptions,
     ) -> Result<(&dyn FormatExporter, ExportContext<'a>), ExportError> {
         check_cancelled(options.cancellation())?;
@@ -467,7 +439,7 @@ impl Exporter {
         check_cancelled(options.cancellation())?;
         scene.validate().map_err(ExportErrorKind::Validation)?;
         check_cancelled(options.cancellation())?;
-        let exporter = match format_id {
+        let exporter = match options.format_id() {
             Some(id) => self
                 .registry
                 .get(id)

@@ -52,6 +52,7 @@ pub type ProgressCallback = dyn Fn(ProgressEvent<'_>) + Send + Sync;
 #[derive(Clone)]
 pub struct ExportOptions {
     mode: ExportMode,
+    format_id: Option<String>,
     options: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
     cancellation: CancellationToken,
     progress: Option<Arc<ProgressCallback>>,
@@ -62,6 +63,7 @@ impl Default for ExportOptions {
     fn default() -> Self {
         Self {
             mode: ExportMode::default(),
+            format_id: None,
             options: HashMap::new(),
             cancellation: CancellationToken::new(),
             progress: None,
@@ -75,6 +77,7 @@ impl fmt::Debug for ExportOptions {
         formatter
             .debug_struct("ExportOptions")
             .field("mode", &self.mode)
+            .field("format_id", &self.format_id)
             .field("option_count", &self.options.len())
             .field("cancelled", &self.cancellation.is_cancelled())
             .field("max_diagnostics", &self.max_diagnostics)
@@ -91,6 +94,11 @@ impl ExportOptions {
     /// Returns the configured loss policy.
     pub fn mode(&self) -> ExportMode {
         self.mode
+    }
+
+    /// Returns the explicit encoder ID, or `None` to select by the output extension.
+    pub fn format_id(&self) -> Option<&str> {
+        self.format_id.as_deref()
     }
 
     /// Returns the configured option of type `T`, if supplied.
@@ -111,6 +119,15 @@ impl ExportOptions {
     /// Selects how the encoder handles representation losses.
     pub fn with_mode(mut self, mode: ExportMode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// Selects a registered encoder by ID instead of by the output extension.
+    ///
+    /// The output name is still passed to the encoder. An encoder may use it to
+    /// select an output variant, such as `.glb` versus `.gltf`.
+    pub fn with_format_id(mut self, format_id: impl Into<String>) -> Self {
+        self.format_id = Some(format_id.into());
         self
     }
 

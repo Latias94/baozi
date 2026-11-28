@@ -16,11 +16,7 @@ struct Bundle(&'static [(&'static str, &'static [u8])]);
 
 impl FormatExporter for Bundle {
     fn info(&self) -> ExportFormatInfo {
-        ExportFormatInfo {
-            id: "bundle",
-            name: "Test bundle",
-            extensions: &["bundle"],
-        }
+        ExportFormatInfo::new("bundle", "Test bundle", &["bundle"])
     }
 
     fn export(

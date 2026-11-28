@@ -11,7 +11,7 @@ use baozi_import::util::binary::BinaryReader;
 use baozi_import::util::text::UTF8_BOM;
 use baozi_import::{
     Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError, ImportErrorKind,
-    ImportLimits, ImportMode, MatchConfidence, SourceLocation, try_reserve,
+    ImportLimits, ImportMode, MatchConfidence, ProbeInput, SourceLocation, try_reserve,
 };
 
 const TEXT_CHUNK: usize = 4096;
@@ -23,14 +23,12 @@ pub struct PlyImporter;
 
 impl FormatImporter for PlyImporter {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "ply",
-            name: "PLY",
-            extensions: &["ply"],
-        }
+        FormatInfo::new("ply", "PLY", &["ply"])
     }
 
-    fn can_read(&self, header: &[u8], hint: Option<&str>) -> MatchConfidence {
+    fn can_read(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+        let header = probe.header;
+        let hint = probe.extension_hint;
         let header = header.strip_prefix(UTF8_BOM).unwrap_or(header);
         if header.starts_with(b"ply\n") || header.starts_with(b"ply\r") {
             MatchConfidence::High

@@ -4,6 +4,7 @@ use crate::{AssetPath, ImportContext, ImportError};
 
 /// Identifies a format plugin and the filename extensions it recognizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FormatInfo {
     /// The unique ID used for registry lookups and explicit format selection.
     pub id: &'static str,
@@ -11,6 +12,21 @@ pub struct FormatInfo {
     pub name: &'static str,
     /// The supported filename extensions, without leading dots.
     pub extensions: &'static [&'static str],
+}
+
+impl FormatInfo {
+    /// Creates a descriptor with an ID, display name, and extensions without leading dots.
+    pub const fn new(
+        id: &'static str,
+        name: &'static str,
+        extensions: &'static [&'static str],
+    ) -> Self {
+        Self {
+            id,
+            name,
+            extensions,
+        }
+    }
 }
 
 /// How strongly a format plugin recognizes the primary asset.
@@ -94,9 +110,11 @@ pub trait FormatImporter: Send + Sync + 'static {
     /// Returns this plugin's format identity and supported extensions.
     fn info(&self) -> FormatInfo;
 
-    /// Probes at most the first 4 KiB with an optional lowercase extension hint.
-    fn can_read(&self, _header: &[u8], extension_hint: Option<&str>) -> MatchConfidence {
-        if let Some(ext) = extension_hint
+    /// Ranks the available header, extension, and file length evidence.
+    ///
+    /// The default only checks the extension, ignoring ASCII case.
+    fn can_read(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+        if let Some(ext) = probe.extension_hint
             && self
                 .info()
                 .extensions
@@ -107,11 +125,6 @@ pub trait FormatImporter: Send + Sync + 'static {
         } else {
             MatchConfidence::None
         }
-    }
-
-    /// Ranks a probe. The default forwards the prefix and extension to [`Self::can_read`].
-    fn can_read_probe(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
-        self.can_read(probe.header, probe.extension_hint)
     }
 
     /// Parses the admitted asset and returns a scene for host validation.

@@ -25,6 +25,7 @@ impl fmt::Display for ExportDiagnostic {
 
 /// Format, diagnostics, and companion resources from a successful export.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ExportReport {
     /// The encoder selected for the output.
     pub format: ExportFormatInfo,

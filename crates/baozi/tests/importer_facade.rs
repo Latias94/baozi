@@ -10,11 +10,7 @@ struct Fixture(Arc<[u8]>);
 
 impl FormatImporter for Fixture {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "fixture",
-            name: "Fixture",
-            extensions: &["fixture"],
-        }
+        FormatInfo::new("fixture", "Fixture", &["fixture"])
     }
 
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {

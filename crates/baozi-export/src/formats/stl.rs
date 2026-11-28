@@ -31,11 +31,7 @@ pub struct StlExporter;
 
 impl FormatExporter for StlExporter {
     fn info(&self) -> ExportFormatInfo {
-        ExportFormatInfo {
-            id: "stl",
-            name: "STL",
-            extensions: &["stl"],
-        }
+        ExportFormatInfo::new("stl", "STL", &["stl"])
     }
 
     fn export(

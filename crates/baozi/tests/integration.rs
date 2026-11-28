@@ -49,24 +49,12 @@ fn vrm_feature_adds_the_glb_avatar_extension_to_the_gltf_plugin() {
 #[cfg(feature = "format-gltf")]
 #[test]
 fn unrelated_json_with_asset_metadata_keeps_its_plugin() {
-    use baozi::import::{FormatImporter, FormatInfo, ImportContext, MatchConfidence};
+    use baozi::import::{FormatImporter, FormatInfo, ImportContext};
 
     struct AssetManifest;
     impl FormatImporter for AssetManifest {
         fn info(&self) -> FormatInfo {
-            FormatInfo {
-                id: "asset-manifest",
-                name: "Asset manifest",
-                extensions: &["manifest"],
-            }
-        }
-
-        fn can_read(&self, _header: &[u8], hint: Option<&str>) -> MatchConfidence {
-            if hint == Some("manifest") {
-                MatchConfidence::ExtensionOnly
-            } else {
-                MatchConfidence::None
-            }
+            FormatInfo::new("asset-manifest", "Asset manifest", &["manifest"])
         }
 
         fn import(&self, _ctx: &mut ImportContext<'_>) -> Result<baozi::Scene, baozi::ImportError> {

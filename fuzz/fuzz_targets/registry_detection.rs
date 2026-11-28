@@ -3,7 +3,8 @@
 use baozi::{
     ImportError, ImportLimits, Importer, Scene,
     import::{
-        FormatImporter, FormatInfo, FormatRegistry, ImportContext, ImportErrorKind, MatchConfidence,
+        FormatImporter, FormatInfo, FormatRegistry, ImportContext, ImportErrorKind,
+        MatchConfidence, ProbeInput,
     },
 };
 use libfuzzer_sys::fuzz_target;
@@ -54,11 +55,7 @@ fuzz_target!(|data: &[u8]| {
             let (id, extensions) = DETECTORS[index];
             importer
                 .register(SyntheticImporter {
-                    info: FormatInfo {
-                        id,
-                        extensions,
-                        name: "Fuzz detector",
-                    },
+                    info: FormatInfo::new(id, "Fuzz detector", extensions),
                     plan: plans[index],
                 })
                 .expect("register distinct synthetic formats");
@@ -114,11 +111,12 @@ impl FormatImporter for SyntheticImporter {
         self.info
     }
 
-    fn can_read(&self, header: &[u8], extension_hint: Option<&str>) -> MatchConfidence {
-        assert!(header.len() <= PROBE_BYTES);
-        let extension_matches =
-            extension_hint.is_some_and(|ext| self.info.extensions.contains(&ext));
-        self.plan.score(header, extension_matches)
+    fn can_read(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+        assert!(probe.header.len() <= PROBE_BYTES);
+        let extension_matches = probe
+            .extension_hint
+            .is_some_and(|ext| self.info.extensions.contains(&ext));
+        self.plan.score(probe.header, extension_matches)
     }
 
     fn import(&self, _ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {

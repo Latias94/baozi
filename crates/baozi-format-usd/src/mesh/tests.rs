@@ -18,11 +18,7 @@ where
     F: Fn(&mut ImportContext<'_>) -> Result<LogicalMesh, ImportError> + Send + Sync + 'static,
 {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "mesh-test",
-            name: "USD Mesh test",
-            extensions: &["usda"],
-        }
+        FormatInfo::new("mesh-test", "USD Mesh test", &["usda"])
     }
 
     fn import(&self, context: &mut ImportContext<'_>) -> Result<Scene, ImportError> {

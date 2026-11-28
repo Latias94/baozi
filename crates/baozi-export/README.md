@@ -48,9 +48,13 @@ to select ASCII. OBJ can write an MTL library and encoded image sidecars.
 supported base materials, corner colors, and PNG or JPEG textures.
 
 Use `ExportOptions` with a per-call export method to change loss policy, progress,
-or cancellation while reusing a registry. Custom format options implement
-`ExportOption`. Encoders can reserve names with `ExportContext::reserve_sidecar_name`
-and move encoded buffers into the export with `ExportContext::stage_sidecar`.
+or cancellation while reusing a registry. All destinations accept
+`ExportOptions::with_format_id` to choose a registered encoder without relying on
+the filename extension. The encoder still receives the filename and can use it
+to choose a variant, such as `.glb` versus `.gltf`. Custom format options implement
+`ExportOption`. Encoders identify themselves with `ExportFormatInfo::new`. They can
+reserve names with `ExportContext::reserve_sidecar_name` and move encoded buffers
+into the export with `ExportContext::stage_sidecar`.
 
 Native file export writes sibling resources before the primary asset. It reuses an
 existing sibling with identical contents and reports a conflict if the contents differ.

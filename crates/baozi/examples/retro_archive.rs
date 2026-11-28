@@ -19,11 +19,7 @@ struct RetroModel;
 
 impl FormatImporter for RetroModel {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "example.retro-model",
-            name: "Retro model",
-            extensions: &["rta"],
-        }
+        FormatInfo::new("example.retro-model", "Retro model", &["rta"])
     }
 
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {

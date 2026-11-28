@@ -29,11 +29,7 @@ pub struct ThreeMfExporter;
 
 impl FormatExporter for ThreeMfExporter {
     fn info(&self) -> ExportFormatInfo {
-        ExportFormatInfo {
-            id: "3mf",
-            name: "3D Manufacturing Format",
-            extensions: &["3mf"],
-        }
+        ExportFormatInfo::new("3mf", "3D Manufacturing Format", &["3mf"])
     }
 
     fn export(

@@ -1,6 +1,8 @@
 use baozi_core::{ImageData, LightId, MetadataValue, Vec2};
 use baozi_format_gltf::GltfImporter;
-use baozi_import::{FormatImporter, ImportErrorKind, ImportLimits, ImportMode, MatchConfidence};
+use baozi_import::{
+    FormatImporter, ImportErrorKind, ImportLimits, ImportMode, MatchConfidence, ProbeInput,
+};
 use serde_json::{Value, json};
 
 use super::{glb, importer, point_document, read};
@@ -286,14 +288,25 @@ fn strict_null_check_skips_extras_and_strings_but_not_nonfinal_duplicate_fields(
 
 #[test]
 fn extension_only_sniffing_is_case_insensitive() {
+    let probe = ProbeInput {
+        header: b"",
+        extension_hint: None,
+        total_len: None,
+    };
     for extension in ["gLTF", "GLB"] {
         assert_eq!(
-            GltfImporter.can_read(b"", Some(extension)),
+            GltfImporter.can_read(&ProbeInput {
+                extension_hint: Some(extension),
+                ..probe
+            }),
             MatchConfidence::ExtensionOnly
         );
     }
     assert_eq!(
-        GltfImporter.can_read(b"", Some("OBJ")),
+        GltfImporter.can_read(&ProbeInput {
+            extension_hint: Some("OBJ"),
+            ..probe
+        }),
         MatchConfidence::None
     );
 }

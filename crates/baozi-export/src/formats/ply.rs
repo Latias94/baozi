@@ -31,11 +31,7 @@ pub struct PlyExporter;
 
 impl FormatExporter for PlyExporter {
     fn info(&self) -> ExportFormatInfo {
-        ExportFormatInfo {
-            id: "ply",
-            name: "Stanford PLY",
-            extensions: &["ply"],
-        }
+        ExportFormatInfo::new("ply", "Stanford PLY", &["ply"])
     }
 
     fn export(

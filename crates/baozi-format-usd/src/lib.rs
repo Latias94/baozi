@@ -7,7 +7,8 @@ use std::{num::NonZeroU64, sync::Arc};
 use baozi_core::Scene;
 use baozi_import::{
     AssetDependency, AssetHandle, AssetIo, AssetPath, DecodeBudget, FormatImporter, FormatInfo,
-    ImportContext, ImportError, MatchConfidence, SceneSummary, SourceLocation, ZipAssetIo,
+    ImportContext, ImportError, MatchConfidence, ProbeInput, SceneSummary, SourceLocation,
+    ZipAssetIo,
 };
 
 mod discovery;
@@ -36,14 +37,12 @@ pub struct UsdImporter;
 
 impl FormatImporter for UsdImporter {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "usd",
-            name: "OpenUSD",
-            extensions: &["usd", "usda", "usdc", "usdz"],
-        }
+        FormatInfo::new("usd", "OpenUSD", &["usd", "usda", "usdc", "usdz"])
     }
 
-    fn can_read(&self, header: &[u8], extension: Option<&str>) -> MatchConfidence {
+    fn can_read(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+        let header = probe.header;
+        let extension = probe.extension_hint;
         if text_header(header)
             || header.starts_with(CRATE_MAGIC)
             || header.starts_with(ZIP_MAGIC) && extension == Some("usdz")

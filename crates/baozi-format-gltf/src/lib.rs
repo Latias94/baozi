@@ -39,7 +39,8 @@ use std::collections::HashSet;
 use baozi_core::{MetadataValue, Scene, SceneSpace};
 use baozi_import::{
     AssetDependency, Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError,
-    ImportLimits, ImportMode, MatchConfidence, SceneSummary, SourceLocation, util::text::UTF8_BOM,
+    ImportLimits, ImportMode, MatchConfidence, ProbeInput, SceneSummary, SourceLocation,
+    util::text::UTF8_BOM,
 };
 
 use crate::{
@@ -58,14 +59,12 @@ const EXTENSIONS: &[&str] = &["gltf", "glb", "vrm"];
 
 impl FormatImporter for GltfImporter {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "gltf",
-            name: "glTF 2.0",
-            extensions: EXTENSIONS,
-        }
+        FormatInfo::new("gltf", "glTF 2.0", EXTENSIONS)
     }
 
-    fn can_read(&self, header: &[u8], extension_hint: Option<&str>) -> MatchConfidence {
+    fn can_read(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+        let header = probe.header;
+        let extension_hint = probe.extension_hint;
         if header.starts_with(glb::MAGIC) {
             return MatchConfidence::High;
         }

@@ -22,15 +22,17 @@ pub struct ThreeMfImporter;
 
 impl FormatImporter for ThreeMfImporter {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "3mf",
-            name: "3D Manufacturing Format",
-            extensions: &["3mf"],
-        }
+        FormatInfo::new("3mf", "3D Manufacturing Format", &["3mf"])
     }
 
-    fn can_read(&self, header: &[u8], extension_hint: Option<&str>) -> MatchConfidence {
-        if !header.starts_with(opc::ZIP_MAGIC) {
+    fn can_read(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+        let header = probe.header;
+        let extension_hint = probe.extension_hint;
+        if probe
+            .total_len
+            .is_some_and(|length| !opc::fits_zip_entry(header, length))
+            || !header.starts_with(opc::ZIP_MAGIC)
+        {
             MatchConfidence::None
         } else if extension_hint.is_some_and(|ext| ext.eq_ignore_ascii_case("3mf")) {
             MatchConfidence::High
@@ -39,16 +41,6 @@ impl FormatImporter for ThreeMfImporter {
         } else {
             MatchConfidence::None
         }
-    }
-
-    fn can_read_probe(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
-        if probe
-            .total_len
-            .is_some_and(|length| !opc::fits_zip_entry(probe.header, length))
-        {
-            return MatchConfidence::None;
-        }
-        self.can_read(probe.header, probe.extension_hint)
     }
 
     fn import(&self, context: &mut ImportContext<'_>) -> Result<Scene, ImportError> {

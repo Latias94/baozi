@@ -22,11 +22,7 @@ struct Points;
 
 impl FormatImporter for Points {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "points",
-            name: "Packed points",
-            extensions: &["pts"],
-        }
+        FormatInfo::new("points", "Packed points", &["pts"])
     }
 
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
@@ -96,11 +92,7 @@ struct Summary;
 
 impl FormatExporter for Summary {
     fn info(&self) -> ExportFormatInfo {
-        ExportFormatInfo {
-            id: "point-summary",
-            name: "Point summary",
-            extensions: &["sum"],
-        }
+        ExportFormatInfo::new("point-summary", "Point summary", &["sum"])
     }
 
     fn export(

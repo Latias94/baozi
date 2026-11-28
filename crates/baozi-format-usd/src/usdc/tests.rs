@@ -40,11 +40,7 @@ where
         + 'static,
 {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "usdc-reader-test",
-            name: "USDC reader test",
-            extensions: &["usda", "usdc"],
-        }
+        FormatInfo::new("usdc-reader-test", "USDC reader test", &["usda", "usdc"])
     }
 
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {

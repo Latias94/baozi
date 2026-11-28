@@ -10,7 +10,7 @@ mod mtl;
 use baozi_core::{Scene, SceneSpace, UvOrigin};
 use baozi_import::{
     AssetDependency, AssetPath, Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError,
-    MatchConfidence, SourceLocation, util::text::decode_text,
+    MatchConfidence, ProbeInput, SourceLocation, util::text::decode_text,
 };
 
 /// Optional declarations for the conventions of an OBJ source.
@@ -28,15 +28,12 @@ pub struct ObjImporter;
 
 impl FormatImporter for ObjImporter {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "obj",
-            name: "Wavefront OBJ",
-            extensions: &["obj"],
-        }
+        FormatInfo::new("obj", "Wavefront OBJ", &["obj"])
     }
 
-    fn can_read(&self, header: &[u8], extension_hint: Option<&str>) -> MatchConfidence {
-        let confidence = geometry::probe(header);
+    fn can_read(&self, probe: &ProbeInput<'_>) -> MatchConfidence {
+        let confidence = geometry::probe(probe.header);
+        let extension_hint = probe.extension_hint;
         if extension_hint.is_some_and(|ext| ext.eq_ignore_ascii_case("obj")) {
             confidence.max(MatchConfidence::ExtensionOnly)
         } else {

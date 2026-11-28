@@ -665,11 +665,7 @@ mod tests {
 
         impl FormatImporter for PropertyImporter {
             fn info(&self) -> FormatInfo {
-                FormatInfo {
-                    id: "3mf-properties",
-                    name: "3MF property XML",
-                    extensions: &["xml"],
-                }
+                FormatInfo::new("3mf-properties", "3MF property XML", &["xml"])
             }
 
             fn import(&self, context: &mut ImportContext<'_>) -> Result<Scene, ImportError> {

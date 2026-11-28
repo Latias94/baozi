@@ -19,11 +19,7 @@ where
     F: Fn(&mut ImportContext<'_>) -> Result<(), ImportError> + Send + Sync + 'static,
 {
     fn info(&self) -> FormatInfo {
-        FormatInfo {
-            id: "resources",
-            name: "Resources",
-            extensions: &["toy"],
-        }
+        FormatInfo::new("resources", "Resources", &["toy"])
     }
 
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
