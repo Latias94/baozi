@@ -28,14 +28,14 @@ the typed scene API.
 
 | Byte | Meaning |
 | --- | --- |
-| `0` | Bit 7 selects glTF/GLB. Otherwise bit 0 selects OBJ (`0`) or PLY (`1`). Bits 1–6 select a primitive ordinal modulo the primitive count. |
+| `0` | Bit 7 selects glTF/GLB. Otherwise bit 0 selects OBJ (`0`) or PLY (`1`). For direct masks, bits 1–3 supply flag bits 19–21 and bits 4–5 vary the simplification ratio. Without a flagged pipeline, bits 1–6 select a primitive ordinal modulo the primitive count. |
 | `1` | Bit 7 selects one flagged or preset pipeline. Otherwise bits 0–2 request triangulation, normals, and conversion, in order, and bit 3 combines the first two across the scene. |
 | `2` | For a flagged pipeline, bit 7 selects presets. Otherwise bits 0–6 are flag bits 7–13 and byte 1 supplies flag bits 0–6. Without a flagged pipeline, the low bits select flat normals, overwrite, reflected centimeters, and unknown source conventions. |
 | `3` | The low two bits choose pre-cancellation. Bits 3–7 supply flag bits 14–18 for a direct flag mask. Higher bits also vary mesh splitting and bone limits. |
 | `4..` | Unmodified source-file bytes. |
 
 Presets include fast, quality, and max-quality preparation with optional crease-angle tuning and
-every engine space builder. The flag mask can select any of the 19 built-in flags.
+every engine space builder. The flag mask can select any of the 22 built-in flags.
 The lifecycle runs at most three pipeline calls. Import and edit admission cap the scene at
 four meshes, eight primitives, 128 vertices, 64 faces, 512 corners, 16 attribute streams per
 primitive, 64 total streams and 8,192 custom attribute scalars. Every successful result is

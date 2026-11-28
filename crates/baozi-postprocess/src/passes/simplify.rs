@@ -1,0 +1,228 @@
+use baozi_core::{Aabb, Primitive, Scene, TopologyKind};
+
+use super::vertex_map::reserved;
+use crate::util::{
+    remap::{Rows, VertexMap, VertexOrder},
+    topology::{checkpoint, validate_topology},
+};
+use crate::{PassContext, PostProcessError, PostProcessPass};
+
+mod features;
+mod mesh;
+mod qem;
+
+use features::CoincidentPositions;
+use mesh::{Mesh, Unsupported};
+
+/// Simplifies triangle lists with quadric error metrics in mesh-local space.
+///
+/// Each collapse chooses an existing endpoint and keeps the bounds of referenced positions.
+/// Surviving faces keep their authored attribute domains and face rows. With seam preservation,
+/// corners that move to the receiving endpoint use that chart's authored shading, UV, and color
+/// rows. Custom corner rows follow the surviving face. Edges with differing joint or weight rows
+/// are always protected.
+///
+/// Non-manifold, inconsistently wound, degenerate, and morphed triangle lists are skipped with a
+/// diagnostic. Topology and feature constraints can stop simplification above the target.
+#[derive(Debug, Clone, Copy)]
+pub struct SimplifyMesh {
+    /// Fraction of each primitive's triangles to keep, rounded up. Must be in `(0, 1]`.
+    pub target_ratio: f32,
+    /// Optional triangle target for each primitive, overriding `target_ratio`. A collapse may
+    /// remove two faces, so the result can fall below this target by one triangle.
+    pub target_triangles: Option<usize>,
+    /// Optional maximum distance in mesh-local length units. A conservative cumulative bound
+    /// limits how far any original referenced vertex may end up from its surviving endpoint.
+    /// Must be finite and nonnegative.
+    pub max_error: Option<f32>,
+    /// Keeps open boundary vertices and edges in place.
+    pub lock_borders: bool,
+    /// Keeps authored shading, UV, and color seams and exact coincident vertices on separate
+    /// draws or charts, including material boundaries within a logical mesh.
+    pub preserve_seams: bool,
+}
+
+impl Default for SimplifyMesh {
+    fn default() -> Self {
+        Self {
+            target_ratio: 0.5,
+            target_triangles: None,
+            max_error: None,
+            lock_borders: true,
+            preserve_seams: true,
+        }
+    }
+}
+
+impl PostProcessPass for SimplifyMesh {
+    fn name(&self) -> &'static str {
+        "simplify_mesh"
+    }
+
+    fn validate(&self, _: &Scene) -> Result<(), PostProcessError> {
+        if !(0.0 < self.target_ratio && self.target_ratio <= 1.0) {
+            return Err(PostProcessError::invalid(
+                "simplify target_ratio must be finite and in (0, 1]",
+            ));
+        }
+        if self
+            .max_error
+            .is_some_and(|error| !error.is_finite() || error < 0.0)
+        {
+            return Err(PostProcessError::invalid(
+                "simplify max_error must be finite and nonnegative",
+            ));
+        }
+        Ok(())
+    }
+
+    fn run(
+        &self,
+        scene: &mut Scene,
+        context: &mut PassContext<'_>,
+    ) -> Result<(), PostProcessError> {
+        context.check_cancelled()?;
+        self.validate(scene)?;
+        for (mesh_index, mesh) in scene.meshes.iter_mut().enumerate() {
+            context.check_cancelled()?;
+            let has_morphs = !mesh.morph_targets.is_empty();
+            let coincident = if self.preserve_seams && !has_morphs {
+                let mut needs_features = false;
+                for (index, primitive) in mesh.primitives.iter().enumerate() {
+                    checkpoint(Some(context), index)?;
+                    needs_features |= primitive.topology == TopologyKind::Triangles
+                        && primitive.indices.is_some()
+                        && primitive.morph_deltas.is_empty()
+                        && self.target(primitive.face_count()) < primitive.face_count();
+                }
+                needs_features
+                    .then(|| CoincidentPositions::collect(&mesh.primitives, context))
+                    .transpose()?
+            } else {
+                None
+            };
+
+            for (primitive_index, primitive) in mesh.primitives.iter_mut().enumerate() {
+                context.check_cancelled()?;
+                if let Some((code, message)) =
+                    self.simplify(primitive, has_morphs, coincident.as_ref(), context)?
+                {
+                    context.warn_with_code(
+                        self.name(),
+                        code,
+                        format!("mesh {mesh_index} primitive {primitive_index}: {message}"),
+                    );
+                }
+            }
+        }
+        context.check_cancelled()
+    }
+}
+
+impl SimplifyMesh {
+    fn target(&self, faces: usize) -> usize {
+        self.target_triangles
+            .unwrap_or_else(|| (faces as f64 * f64::from(self.target_ratio)).ceil() as usize)
+    }
+
+    fn simplify(
+        &self,
+        primitive: &mut Primitive,
+        has_morphs: bool,
+        coincident: Option<&CoincidentPositions>,
+        context: &PassContext<'_>,
+    ) -> Result<Option<(&'static str, String)>, PostProcessError> {
+        if primitive.topology != TopologyKind::Triangles {
+            return Ok(Some((
+                "simplify_mesh.unsupported_topology",
+                "simplification requires a triangle list".into(),
+            )));
+        }
+        if has_morphs || !primitive.morph_deltas.is_empty() {
+            return Ok(Some((
+                "simplify_mesh.morph_targets",
+                "skipped triangle simplification to preserve morph targets".into(),
+            )));
+        }
+        validate_topology(primitive, Some(context))?;
+        let original = primitive.face_count();
+        let target = self.target(original);
+        if original <= target {
+            return Ok(None);
+        }
+        if primitive.indices.is_none() {
+            return Ok(Some((
+                "simplify_mesh.target_unreached",
+                "unindexed triangles have no shared topology to collapse".into(),
+            )));
+        }
+        if u32::try_from(primitive.positions.len().saturating_sub(1)).is_err() {
+            return Err(PostProcessError::invalid(
+                "simplify vertex index exceeds u32",
+            ));
+        }
+
+        let mut mesh = match Mesh::new(primitive, coincident, self, context)? {
+            Ok(mesh) => mesh,
+            Err(Unsupported::NonManifold) => {
+                return Ok(Some((
+                    "simplify_mesh.non_manifold",
+                    "skipped non-manifold or inconsistently wound triangles".into(),
+                )));
+            }
+            Err(Unsupported::Degenerate) => {
+                return Ok(Some((
+                    "simplify_mesh.degenerate",
+                    "skipped degenerate or numerically unstable triangles".into(),
+                )));
+            }
+        };
+        mesh.reduce(target, self, context)?;
+        let remaining = mesh.face_count();
+        if remaining < original {
+            *primitive = rebuild(primitive, mesh, context)?;
+        }
+        Ok((remaining > target).then(|| {
+            (
+                "simplify_mesh.target_unreached",
+                format!("stopped at {remaining} triangles above the target of {target}"),
+            )
+        }))
+    }
+}
+
+fn rebuild(
+    source: &Primitive,
+    mesh: Mesh<'_>,
+    context: &PassContext<'_>,
+) -> Result<Primitive, PostProcessError> {
+    let face_count = mesh.face_count();
+    let corner_count = face_count * 3; // Only removes faces from the validated triangle list.
+    let mut faces = reserved(face_count)?;
+    let mut indices = reserved(corner_count)?;
+    let mut order = VertexOrder::new(source.positions.len())?;
+    let [min, max] = mesh.bounds();
+    let (triangles, corner_sources) = mesh.into_faces();
+    for (face, triangle) in triangles.into_iter().enumerate() {
+        checkpoint(Some(context), face)?;
+        if let Some(triangle) = triangle {
+            faces.push(face);
+            for vertex in triangle.vertices {
+                indices.push(order.index(vertex)?);
+            }
+        }
+    }
+    let mut output = VertexMap::Separate {
+        vertices: order.vertices(),
+        corners: Rows::TriangleCorners(&faces),
+    }
+    .remap_with_context(source, Rows::Mapped(&faces), Some(indices), Some(context))?;
+    if let Some(corner_sources) = corner_sources {
+        features::remap_corner_features(source, &mut output, &faces, &corner_sources, context)?;
+    }
+    output.bounds = source
+        .bounds
+        .and_then(|_| Aabb::try_from_f64_extrema(min, max));
+    context.check_cancelled()?;
+    Ok(output)
+}

@@ -93,7 +93,7 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
     assert_evaluation(&scene);
 
     if operations & 0x80 != 0 {
-        let pipeline = flagged_pipeline(operations, policy, cancel);
+        let pipeline = flagged_pipeline(selection, operations, policy, cancel);
         let result = edit(&mut scene, pipeline, None, None, cancel % 4 == 1);
         return Some(LifecycleRun {
             scene,
@@ -194,15 +194,12 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
     })
 }
 
-fn flagged_pipeline(operations: u8, policy: u8, control: u8) -> Pipeline {
+fn flagged_pipeline(selection: u8, operations: u8, policy: u8, control: u8) -> Pipeline {
     let max_mesh_vertices = 3 + usize::from((control >> 2) & 7);
     let max_bone_weights = 1 + usize::from((control >> 5) & 3);
     let max_bones = 1 + usize::from((control >> 2) & 7);
     if policy & 0x80 == 0 {
-        let mask = u32::from(operations & 0x7f)
-            | (u32::from(policy) << 7)
-            | (u32::from(control >> 3) << 14);
-        let flags = PostProcessFlags::from_bits_truncate(mask);
+        let flags = direct_flags(selection, operations, policy, control);
         let mut pipeline = Pipeline::from_flags(flags);
         if flags.contains(PostProcessFlags::SPLIT_LARGE_MESHES) {
             pipeline = pipeline.with_max_mesh_vertices(max_mesh_vertices);
@@ -212,6 +209,10 @@ fn flagged_pipeline(operations: u8, policy: u8, control: u8) -> Pipeline {
         }
         if flags.contains(PostProcessFlags::SPLIT_BY_BONE_COUNT) {
             pipeline = pipeline.with_max_bones(max_bones);
+        }
+        if flags.contains(PostProcessFlags::SIMPLIFY_MESH) {
+            let ratio = 0.25 * f32::from(1 + ((selection >> 4) & 3));
+            pipeline = pipeline.with_simplify_ratio(ratio);
         }
         return pipeline;
     }
@@ -244,6 +245,14 @@ fn flagged_pipeline(operations: u8, policy: u8, control: u8) -> Pipeline {
     }
 }
 
+fn direct_flags(selection: u8, operations: u8, policy: u8, control: u8) -> PostProcessFlags {
+    let mask = u32::from(operations & 0x7f)
+        | (u32::from(policy & 0x7f) << 7)
+        | (u32::from(control >> 3) << 14)
+        | (u32::from((selection >> 1) & 7) << 19);
+    PostProcessFlags::from_bits_truncate(mask)
+}
+
 fn fits_edit_budget(scene: &Scene) -> bool {
     let mut faces = 0;
     let mut streams = 0;
@@ -272,7 +281,12 @@ fn assert_evaluation(scene: &Scene) {
     let evaluator = SceneEvaluator::new();
     let mut pose = ScenePose::default();
     let result = if let Some(clip) = scene.animations.first() {
-        evaluator.evaluate_clip(scene, AnimationClipId::new(0), clip.duration * 0.37, &mut pose)
+        evaluator.evaluate_clip(
+            scene,
+            AnimationClipId::new(0),
+            clip.duration * 0.37,
+            &mut pose,
+        )
     } else {
         evaluator.evaluate_rest(scene, &mut pose)
     };
@@ -284,10 +298,17 @@ fn assert_evaluation(scene: &Scene) {
     let mut out = EvaluatedPrimitive::default();
     for (id, instance) in scene.mesh_instances_iter().take(4) {
         if let Some(primitive) = scene[instance.mesh].primitives.first()
-            && evaluator.deform_primitive(scene, &pose, id, 0, &mut out).is_ok()
+            && evaluator
+                .deform_primitive(scene, &pose, id, 0, &mut out)
+                .is_ok()
         {
             assert_eq!(out.positions.len(), primitive.positions.len());
-            assert!(out.positions.iter().flatten().all(|value| value.is_finite()));
+            assert!(
+                out.positions
+                    .iter()
+                    .flatten()
+                    .all(|value| value.is_finite())
+            );
         }
     }
 }
@@ -371,7 +392,9 @@ fn edit_primitive(
 mod tests {
     use baozi::postprocess::PostProcessPass;
 
-    use super::{PassContext, Pipeline, PostProcessError, Scene, edit};
+    use super::{
+        PassContext, Pipeline, PostProcessError, PostProcessFlags, Scene, direct_flags, edit,
+    };
 
     struct InvalidateSpace;
 
@@ -393,5 +416,25 @@ mod tests {
         scene.validate().unwrap();
         let pipeline = Pipeline::new().with(InvalidateSpace);
         let _ = edit(&mut scene, pipeline, None, None, false);
+    }
+
+    #[test]
+    fn each_builtin_pass_has_a_distinct_direct_flag_bit() {
+        let mut observed = PostProcessFlags::empty();
+        for (byte, bits) in [7u8, 7, 5, 3].into_iter().enumerate() {
+            for bit in 0..bits {
+                let value = 1 << bit;
+                let (selection, operations, policy, control) = match byte {
+                    0 => (0, value, 0, 0),
+                    1 => (0, 0, value, 0),
+                    2 => (0, 0, 0, value << 3),
+                    _ => (value << 1, 0, 0, 0),
+                };
+                let flags = direct_flags(selection, operations, policy, control);
+                assert!(flags.bits().is_power_of_two() && !observed.intersects(flags));
+                observed.insert(flags);
+            }
+        }
+        assert_eq!(observed, PostProcessFlags::all());
     }
 }

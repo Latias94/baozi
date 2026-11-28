@@ -5,9 +5,10 @@ use baozi_core::{Scene, SceneSpace};
 use crate::{
     BakeTextureTransforms, ConvertSpace, FixInfacingNormals, FlipUVs, GenerateBakedTextureTangents,
     GenerateBounds, GenerateNormals, GenerateTangents, LimitBoneWeights, NormalMode, OptimizeGraph,
-    OptimizeMeshes, OptimizeVertexCache, PassContext, PostProcessDiagnostic, PostProcessError,
-    PreTransformVertices, RemoveDegenerates, RemoveRedundantMaterials, SanitizeInvalidData,
-    SplitByBoneCount, SplitLargeMeshes, Triangulate, UnifyAndJoinVertices,
+    OptimizeMeshes, OptimizeOverdraw, OptimizeVertexCache, OptimizeVertexFetch, PassContext,
+    PostProcessDiagnostic, PostProcessError, PreTransformVertices, RemoveDegenerates,
+    RemoveRedundantMaterials, SanitizeInvalidData, SimplifyMesh, SplitByBoneCount,
+    SplitLargeMeshes, Triangulate, UnifyAndJoinVertices,
 };
 
 /// A reusable, thread-safe pass over a scene. Passes may leave partial edits on failure.
@@ -70,6 +71,12 @@ bitflags::bitflags! {
         const OPTIMIZE_GRAPH = 1 << 17;
         /// Merges compatible adjacent triangle draws.
         const OPTIMIZE_MESHES = 1 << 18;
+        /// Reduces the triangle count with quadric error metrics.
+        const SIMPLIFY_MESH = 1 << 19;
+        /// Reorders opaque triangle clusters to reduce overdraw.
+        const OPTIMIZE_OVERDRAW = 1 << 20;
+        /// Lays out vertices in the index stream's first-use order.
+        const OPTIMIZE_VERTEX_FETCH = 1 << 21;
     }
 }
 
@@ -82,7 +89,7 @@ pub enum PassStage {
     SpaceAndTransform,
     /// Triangulation and other topology edits.
     Topology,
-    /// Removal of degenerates and repair of invalid data.
+    /// Removal of degenerates, repair of invalid data, and mesh simplification.
     Cleanup,
     /// Normal generation, UV baking, and tangent generation.
     Attributes,
@@ -90,7 +97,7 @@ pub enum PassStage {
     VertexLayout,
     /// Skin-weight limits and geometry splitting.
     Partitioning,
-    /// Material, graph, mesh, and vertex-cache optimization.
+    /// Material, graph, mesh, overdraw, and vertex access optimization.
     Optimization,
     /// Derived bounds and final custom passes.
     Finalize,
@@ -156,6 +163,7 @@ pub struct Pipeline {
     bone_weights: LimitBoneWeights,
     bone_count: SplitByBoneCount,
     split_meshes: SplitLargeMeshes,
+    simplify: SimplifyMesh,
     passes: Vec<(Placement, Box<dyn PostProcessPass>)>,
 }
 
@@ -256,6 +264,21 @@ impl Pipeline {
     pub fn with_max_mesh_vertices(mut self, max: usize) -> Self {
         self.split_meshes.max_vertices = max;
         self.flags.insert(PostProcessFlags::SPLIT_LARGE_MESHES);
+        self
+    }
+
+    /// Enables mesh simplification with a target ratio in `(0, 1]`.
+    pub fn with_simplify_ratio(mut self, ratio: f32) -> Self {
+        self.simplify.target_ratio = ratio;
+        self.simplify.target_triangles = None;
+        self.flags.insert(PostProcessFlags::SIMPLIFY_MESH);
+        self
+    }
+
+    /// Enables mesh simplification and replaces its configuration.
+    pub fn with_simplify(mut self, simplify: SimplifyMesh) -> Self {
+        self.simplify = simplify;
+        self.flags.insert(PostProcessFlags::SIMPLIFY_MESH);
         self
     }
 
@@ -370,9 +393,11 @@ impl Pipeline {
         };
         let redundant_materials = RemoveRedundantMaterials::default();
         let graph_optimization = OptimizeGraph::default();
+        let overdraw = OptimizeOverdraw::default();
         let steps: &[BuiltIn<'_>] = &[
             (Cleanup, Flags::REMOVE_DEGENERATES, &RemoveDegenerates),
             (Cleanup, Flags::SANITIZE_INVALID_DATA, &SanitizeInvalidData),
+            (Cleanup, Flags::SIMPLIFY_MESH, &self.simplify),
             (Cleanup, Flags::FIX_INFACING_NORMALS, &FixInfacingNormals),
             (Attributes, Flags::GENERATE_NORMALS, &self.normals),
             (
@@ -400,6 +425,12 @@ impl Pipeline {
                 Optimization,
                 Flags::OPTIMIZE_VERTEX_CACHE,
                 &OptimizeVertexCache,
+            ),
+            (Optimization, Flags::OPTIMIZE_OVERDRAW, &overdraw),
+            (
+                Optimization,
+                Flags::OPTIMIZE_VERTEX_FETCH,
+                &OptimizeVertexFetch,
             ),
             (Finalize, Flags::GENERATE_BOUNDS, &GenerateBounds),
         ];
@@ -484,6 +515,7 @@ impl fmt::Debug for Pipeline {
             .field("bone_weights", &self.bone_weights)
             .field("bone_count", &self.bone_count)
             .field("split_meshes", &self.split_meshes)
+            .field("simplify", &self.simplify)
             .field("passes", &passes)
             .finish()
     }

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
-const CACHE_SIZE: usize = 16;
+pub(super) const CACHE_SIZE: usize = 16;
 
 /// Improves triangle cache locality and lays out vertices in first-use order.
 #[derive(Debug, Clone, Copy, Default)]
@@ -203,7 +203,7 @@ fn next_fan_vertex(
         .or_else(|| unvisited.find(|&index| live[index] != 0))
 }
 
-fn cache_misses(
+pub(super) fn cache_misses(
     indices: impl Iterator<Item = u32>,
     context: &PassContext<'_>,
 ) -> Result<usize, PostProcessError> {

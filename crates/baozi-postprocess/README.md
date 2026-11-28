@@ -21,4 +21,9 @@ nodes, and merges compatible adjacent triangle draws. Use `with_max_bones` and
 `with_max_mesh_vertices` to match renderer limits. Run individual passes to configure options
 such as retaining named nodes or keeping unused materials and their resources.
 
+Request a level of detail with `Pipeline::with_simplify_ratio`. The simplifier runs
+after cleanup and before normal and tangent generation. Enable `OPTIMIZE_OVERDRAW`
+and `OPTIMIZE_VERTEX_FETCH` to reorder opaque triangle clusters within the cache
+budget and lay out vertex streams in first-use order before computing bounds.
+
 Licensed under MIT or Apache-2.0.

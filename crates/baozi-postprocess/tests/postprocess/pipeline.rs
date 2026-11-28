@@ -89,6 +89,57 @@ fn preflight_rejects_custom_and_explicit_builtin_passes_before_any_edits_or_prog
 }
 
 #[test]
+fn simplification_options_are_preflighted_before_triangulation() {
+    let original = quad_scene();
+    for ratio in [0.0, 1.5, f32::NAN] {
+        let pipeline = Pipeline::from_flags(Flags::TRIANGULATE).with_simplify_ratio(ratio);
+        let mut scene = original.clone();
+        let error = pipeline.run(&mut scene).unwrap_err();
+        assert!(matches!(error.kind(), PostProcessErrorKind::Invalid(_)));
+        assert_eq!(scene, original);
+    }
+}
+
+#[test]
+fn geometry_optimization_slots_follow_cleanup_and_precede_bounds() {
+    let mut scene = quad_scene();
+    let pipeline = Pipeline::from_flags(
+        Flags::TRIANGULATE
+            | Flags::REMOVE_DEGENERATES
+            | Flags::SANITIZE_INVALID_DATA
+            | Flags::FIX_INFACING_NORMALS
+            | Flags::GENERATE_NORMALS
+            | Flags::OPTIMIZE_VERTEX_CACHE
+            | Flags::OPTIMIZE_OVERDRAW
+            | Flags::OPTIMIZE_VERTEX_FETCH
+            | Flags::GENERATE_BOUNDS,
+    )
+    .with_simplify_ratio(1.0);
+    let events = Mutex::new(Vec::new());
+    let progress =
+        |event: PostProcessProgress<'_>| events.lock().unwrap().push(event.pass.to_owned());
+    let mut context = PassContext::default().with_progress(&progress);
+    pipeline.run_with(&mut scene, &mut context).unwrap();
+    assert_eq!(
+        events.into_inner().unwrap(),
+        [
+            "triangulate",
+            "remove_degenerates",
+            "sanitize_invalid_data",
+            "simplify_mesh",
+            "fix_infacing_normals",
+            "generate_normals",
+            "optimize_vertex_cache",
+            "optimize_overdraw",
+            "optimize_vertex_fetch",
+            "generate_bounds",
+            "complete",
+        ]
+    );
+    assert!(scene.meshes[0].primitives[0].bounds.is_some());
+}
+
+#[test]
 fn stage_and_anchor_order_follows_adaptive_triangulation_and_derived_tangents() {
     let original = quad_scene();
     for (winding, mut expected) in [
