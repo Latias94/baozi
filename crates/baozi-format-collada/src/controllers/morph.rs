@@ -73,7 +73,7 @@ pub(super) fn read<'a>(
                     "morph target {id} does not reference a geometry"
                 ))
             })?;
-        let positions = geometry::read_positions(target, budget, ctx)?;
+        let positions = geometry::read_positions(target, doc, budget, ctx)?;
         if positions.len() != geometry.control_point_count {
             return Err(invalid(
                 "morph target control point count differs from the base",

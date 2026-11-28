@@ -70,15 +70,20 @@ pub(crate) fn dependencies(
     doc: &Document<'_>,
     context: &ImportContext<'_>,
 ) -> Result<Vec<AssetDependency>, ImportError> {
-    let mut paths = Vec::new();
-    for image in doc
+    let libraries = doc.root().children_named("library_images");
+    let inline_scopes = doc
         .root()
-        .children_named("library_images")
-        .flat_map(|library| library.children_named("image"))
-    {
+        .children_named("library_effects")
+        .flat_map(|library| library.children_named("effect"))
+        .flat_map(|effect| materials::EffectScopes::new(effect).elements());
+    let mut paths = Vec::new();
+    for scope in libraries.chain(inline_scopes) {
         context.check_cancelled()?;
-        if let Some(reference) = materials::image_reference(image) {
-            push(&mut paths, reference, context)?;
+        for image in scope.children_named("image") {
+            context.check_cancelled()?;
+            if let Some(reference) = materials::image_reference(image) {
+                push(&mut paths, reference, context)?;
+            }
         }
     }
     paths.sort_unstable();

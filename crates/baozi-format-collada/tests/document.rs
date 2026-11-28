@@ -12,7 +12,7 @@ fn importer(mode: ImportMode) -> Importer {
 fn xml_namespace_version_and_discovery_preserve_authored_values() {
     let source = r##"<?xml version="1.0"?>
 <c:COLLADA xmlns:c="http://www.collada.org/2008/03/COLLADASchema" version="1.5.0">
- <c:asset><c:unit meter="0.01"/><c:up_axis>Z_UP</c:up_axis></c:asset>
+ <c:asset><c:unit meter=" 0.01 "/><c:up_axis>Z_UP</c:up_axis></c:asset>
  <c:library_visual_scenes>
   <c:visual_scene id="Scene1" name="First &amp; Last"/>
   <c:visual_scene id="Scene2" name="Second">
@@ -76,6 +76,40 @@ fn xml_rejects_dtd_duplicate_ids_and_oversize_attributes() {
             ..
         }
     ));
+}
+
+#[test]
+fn xml_honors_the_configured_import_depth() {
+    let input = |children: usize| {
+        format!(
+            "<COLLADA version=\"1.4.1\">{}{}</COLLADA>",
+            "<extra>".repeat(children),
+            "</extra>".repeat(children)
+        )
+    };
+    for maximum in [2, 260] {
+        let limits = ImportLimits {
+            max_depth: maximum,
+            ..ImportLimits::default()
+        };
+        let permitted = input(maximum - 1);
+        let rejected = input(maximum);
+        let importer = importer(ImportMode::Strict).with_limits(limits);
+        importer
+            .read_bytes("nested.dae", permitted.as_bytes())
+            .unwrap();
+        let error = importer
+            .read_bytes("nested.dae", rejected.as_bytes())
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded {
+                resource: "COLLADA XML depth",
+                maximum: depth,
+                actual,
+            } if *depth == maximum as u64 && *actual == *depth + 1
+        ));
+    }
 }
 
 #[test]
@@ -199,7 +233,7 @@ fn ordered_transforms_keep_matrix_translation_and_shear() {
         .scene;
     let worlds = scene.compute_world_transforms();
     let start = worlds[0].transform_point3(Vec3::ZERO);
-    let tip = worlds[0].transform_point3(Vec3::new(0.0, 1.0, 0.0));
+    let tip = worlds[0].transform_point3(Vec3::new(1.0, 0.0, 0.0));
     assert!(
         (start - Vec3::new(1.0, 2.0, 0.0)).length() < 1e-5,
         "{start:?}"

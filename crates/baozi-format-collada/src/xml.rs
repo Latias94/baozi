@@ -117,7 +117,7 @@ impl<'a> Document<'a> {
         let reader = XmlReader::new(
             input,
             XmlOptions {
-                max_depth: context.limits().max_depth.clamp(8, 256),
+                max_depth: context.limits().max_depth,
                 max_attributes: Some(MAX_ATTRIBUTES),
                 require_attribute_namespace: false,
                 ..XmlOptions::default()

@@ -7,7 +7,7 @@ use baozi_import::{DecodeBudget, ImportContext, ImportError};
 use crate::{
     copy_text, fragment, invalid,
     source::{self, Source},
-    xml::Element,
+    xml::{Document, Element},
 };
 
 use super::{UNMAPPED, checkpoint};
@@ -18,11 +18,15 @@ struct Entry<'a> {
     decoded: Option<Source<'a>>,
 }
 
-pub(super) struct Sources<'a>(Vec<Entry<'a>>);
+pub(super) struct Sources<'a> {
+    doc: &'a Document<'a>,
+    entries: Vec<Entry<'a>>,
+}
 
 impl<'a> Sources<'a> {
     pub(super) fn new(
         mesh: Element<'a>,
+        doc: &'a Document<'a>,
         budget: &DecodeBudget,
         ctx: &ImportContext<'_>,
     ) -> Result<Self, ImportError> {
@@ -42,7 +46,7 @@ impl<'a> Sources<'a> {
             });
         }
         entries.sort_unstable_by_key(|entry| entry.id);
-        Ok(Self(entries))
+        Ok(Self { doc, entries })
     }
 
     fn load(
@@ -52,18 +56,21 @@ impl<'a> Sources<'a> {
         ctx: &ImportContext<'_>,
     ) -> Result<usize, ImportError> {
         let index = self
-            .0
+            .entries
             .binary_search_by(|entry| entry.id.cmp(id))
             .map_err(|_| invalid(format_args!("mesh source #{id} does not exist")))?;
-        let entry = &mut self.0[index];
+        let entry = &mut self.entries[index];
         if entry.decoded.is_none() {
-            entry.decoded = Some(source::read(entry.element, budget, ctx)?);
+            let doc = self.doc;
+            entry.decoded = Some(source::read_with(entry.element, budget, ctx, |id| {
+                doc.get(id)
+            })?);
         }
         Ok(index)
     }
 
     fn get(&self, index: usize) -> &Source<'a> {
-        self.0[index]
+        self.entries[index]
             .decoded
             .as_ref()
             .expect("the layout has loaded this source")
@@ -232,7 +239,11 @@ impl Components {
         let mut lanes = [0, 1, 2, 3];
         let mut named = 0;
         for (component, aliases) in names.iter().take(width).enumerate() {
-            if let Some(lane) = aliases.iter().find_map(|name| source.lane(name)) {
+            let mut lane = None;
+            for alias in *aliases {
+                lane = lane.or(source.lane(alias)?);
+            }
+            if let Some(lane) = lane {
                 lanes[component] = lane;
                 named += 1;
             }

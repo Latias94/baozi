@@ -26,7 +26,8 @@ pub const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
 /// Limits and event settings for an XML reader.
 #[derive(Debug, Clone, Copy)]
 pub struct XmlOptions {
-    /// Maximum element depth, with the root at depth one.
+    /// Maximum element depth, with the root at depth one. Namespace scope depth also has a
+    /// representation limit of 65,535 levels.
     pub max_depth: usize,
     /// Maximum attributes per element, including declarations.
     /// With `None`, scratch vector growth is charged against the import's byte limit.
@@ -269,8 +270,8 @@ impl<'input> XmlReader<'input> {
         context: &ImportContext<'_>,
     ) -> Result<StartTag<'input, 'scratch>, ImportError> {
         let depth = self.depth() + 1;
-        let max_depth = self.options.max_depth.min(usize::from(u16::MAX));
-        ImportLimits::check_count("XML depth", depth, max_depth)?;
+        ImportLimits::check_count("XML depth", depth, self.options.max_depth)?;
+        ImportLimits::check_count("XML namespace depth", depth, usize::from(u16::MAX))?;
 
         // Recover the slice reader's source lifetime for both the tag and its attributes.
         let raw = self

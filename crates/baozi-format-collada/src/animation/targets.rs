@@ -61,7 +61,89 @@ pub(super) enum Target<'a> {
     },
 }
 
-type Scope<'a> = HashMap<&'a str, Option<Element<'a>>>;
+struct Scope<'a> {
+    elements: Vec<ScopedElement<'a>>,
+    next_level: usize,
+    sids: HashMap<&'a str, SidMatch>,
+}
+
+#[derive(Clone, Copy)]
+struct ScopedElement<'a> {
+    element: Element<'a>,
+    parent: usize,
+}
+
+struct SidMatch {
+    row: usize,
+    ambiguous: bool,
+}
+
+impl<'a> Scope<'a> {
+    fn new(root: Element<'a>, ctx: &ImportContext<'_>) -> Result<Self, ImportError> {
+        let mut elements = Vec::new();
+        push(
+            &mut elements,
+            ScopedElement {
+                element: root,
+                parent: 0,
+            },
+            ctx,
+        )?;
+        Ok(Self {
+            elements,
+            next_level: 0,
+            sids: HashMap::new(),
+        })
+    }
+
+    fn find(
+        &mut self,
+        doc: &'a Document<'a>,
+        sid: &str,
+        budget: &DecodeBudget,
+        ctx: &ImportContext<'_>,
+    ) -> Result<ScopedElement<'a>, ImportError> {
+        // Finish each level before using its matches. Later lookups reuse the same frontier.
+        while !self.sids.contains_key(sid) && self.next_level < self.elements.len() {
+            let level_start = self.elements.len();
+            for parent in self.next_level..level_start {
+                ctx.check_cancelled()?;
+                for element in self.elements[parent].element.children() {
+                    ctx.check_cancelled()?;
+                    let row = self.elements.len();
+                    push(&mut self.elements, ScopedElement { element, parent }, ctx)?;
+                    let name = element.attr("sid").or_else(|| {
+                        if element.name() == "instance_node" {
+                            instance(doc, element).and_then(|node| node.attr("sid"))
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(name) = name {
+                        if let Some(hit) = self.sids.get_mut(name) {
+                            hit.ambiguous |= hit.row >= level_start;
+                        } else {
+                            reserve_map(&mut self.sids, budget, "COLLADA scoped animation SIDs")?;
+                            self.sids.insert(
+                                name,
+                                SidMatch {
+                                    row,
+                                    ambiguous: false,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            self.next_level = level_start;
+        }
+        match self.sids.get(sid) {
+            Some(hit) if !hit.ambiguous => Ok(self.elements[hit.row]),
+            Some(_) => Err(invalid("animation SID is ambiguous in its scope")),
+            None => Err(invalid("animation SID does not exist in its scope")),
+        }
+    }
+}
 
 pub(super) struct Addresses<'a> {
     doc: &'a Document<'a>,
@@ -127,26 +209,20 @@ impl<'a> Addresses<'a> {
             return Err(invalid("unsupported COLLADA animation target ID type"));
         }
 
-        let mut owner = anchor;
+        let mut scope = anchor;
         let mut steps = Vec::new();
         for sid in components {
-            ctx.check_cancelled()?;
-            ImportLimits::check_count(
-                "COLLADA animation SID path depth",
-                steps.len() + 1,
-                ctx.limits().max_depth,
-            )?;
-            let edge = self.scoped(owner, sid, budget, ctx)?;
-            owner = match edge.name() {
+            let (edge, _) = self.scoped(scope, sid, &mut steps, budget, ctx)?;
+            scope = match edge.name() {
                 "node" => edge,
-                "instance_node" => self
-                    .instance(edge)
+                // Follow the reference once its edge has been selected in the XML scope.
+                "instance_node" => instance(self.doc, edge)
                     .ok_or_else(|| invalid("unresolved animated instance_node"))?,
                 _ => return Err(invalid("animation SID path steps must address nodes")),
             };
-            push(&mut steps, edge.index(), ctx)?;
+            push_edge(&mut steps, edge, ctx)?;
         }
-        let slot = self.scoped(owner, sid, budget, ctx)?;
+        let (slot, owner) = self.scoped(scope, sid, &mut steps, budget, ctx)?;
         if owner.name() != "node"
             || !matches!(slot.name(), "translate" | "scale" | "rotate" | "matrix")
         {
@@ -165,41 +241,50 @@ impl<'a> Addresses<'a> {
         &mut self,
         scope: Element<'a>,
         sid: &str,
+        steps: &mut Vec<usize>,
         budget: &DecodeBudget,
         ctx: &ImportContext<'_>,
-    ) -> Result<Element<'a>, ImportError> {
+    ) -> Result<(Element<'a>, Element<'a>), ImportError> {
+        ctx.check_cancelled()?;
         let index = scope.index();
         if !self.scopes.contains_key(&index) {
-            let mut children = HashMap::new();
-            for child in scope.children() {
-                ctx.check_cancelled()?;
-                let sid = child.attr("sid").or_else(|| {
-                    (child.name() == "instance_node")
-                        .then(|| self.instance(child).and_then(|node| node.attr("sid")))
-                        .flatten()
-                });
-                if let Some(sid) = sid {
-                    reserve_map(&mut children, budget, "COLLADA scoped animation SIDs")?;
-                    children
-                        .entry(sid)
-                        .and_modify(|value| *value = None)
-                        .or_insert(Some(child));
-                }
-            }
             reserve_map(&mut self.scopes, budget, "COLLADA animation SID scopes")?;
-            self.scopes.insert(index, children);
+            self.scopes.insert(index, Scope::new(scope, ctx)?);
         }
-        match self.scopes[&index].get(sid) {
-            Some(Some(element)) => Ok(*element),
-            Some(None) => Err(invalid("animation SID is ambiguous in its scope")),
-            None => Err(invalid("animation SID does not exist in its scope")),
+        let search = self.scopes.get_mut(&index).expect("initialized SID scope");
+        let found = search.find(self.doc, sid, budget, ctx)?;
+        let from = steps.len();
+        let mut parent = found.parent;
+        while parent != 0 {
+            let entry = search.elements[parent];
+            if entry.element.name() != "node" {
+                return Err(invalid("animation SID path steps must address nodes"));
+            }
+            push_edge(steps, entry.element, ctx)?;
+            parent = entry.parent;
         }
+        steps[from..].reverse();
+        Ok((found.element, search.elements[found.parent].element))
     }
+}
 
-    fn instance(&self, edge: Element<'a>) -> Option<Element<'a>> {
-        let id = fragment(edge.attr("url")?).ok()?;
-        self.doc.get(id).filter(|node| node.name() == "node")
-    }
+fn push_edge(
+    steps: &mut Vec<usize>,
+    edge: Element<'_>,
+    ctx: &ImportContext<'_>,
+) -> Result<(), ImportError> {
+    ctx.check_cancelled()?;
+    ImportLimits::check_count(
+        "COLLADA animation SID path depth",
+        steps.len() + 1,
+        ctx.limits().max_depth,
+    )?;
+    push(steps, edge.index(), ctx)
+}
+
+fn instance<'a>(doc: &'a Document<'a>, edge: Element<'a>) -> Option<Element<'a>> {
+    let id = fragment(edge.attr("url")?).ok()?;
+    doc.get(id).filter(|node| node.name() == "node")
 }
 
 fn property_selector(property: &str) -> Result<(&str, Selector), ImportError> {

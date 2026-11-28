@@ -182,6 +182,34 @@ fn surface_sampler_and_instance_uv_bindings_keep_shared_images() {
 }
 
 #[test]
+fn padded_instance_material_symbols_share_the_same_primitive_binding() {
+    let geometry = TRIANGLE.replace(r#"material="surface""#, r#"material=" surface ""#);
+    let clean = textured_node(0, &uv_bind(3));
+    let padded =
+        textured_node(1, &uv_bind(3)).replace(r#"symbol="surface""#, r#"symbol=" surface ""#);
+    let (io, model, _) = textured_asset(&geometry, &format!("{clean}{padded}"));
+    let report = importer(ImportMode::Strict)
+        .read_asset(&io, &model)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let scene = report.scene;
+    scene.validate().unwrap();
+    let first = scene.mesh_instances[0].mesh;
+    let second = scene.mesh_instances[1].mesh;
+    let material = scene[second].primitives[0]
+        .material
+        .expect("padded symbol must bind the material");
+    assert_eq!(first, second);
+    assert_eq!(
+        scene[material]
+            .binding(TextureRole::Diffuse)
+            .unwrap()
+            .uv_set,
+        1
+    );
+}
+
+#[test]
 fn single_authored_uv_set_one_binds_to_first_primitive_channel() {
     let geometry = TRIANGLE
         .lines()
@@ -449,6 +477,91 @@ fn empty_image_sidecar_is_recoverable_only_in_lenient_mode() {
         .read_asset(&io, &model)
         .unwrap_err();
     assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+}
+
+#[test]
+fn dependencies_include_images_at_each_common_effect_scope() {
+    let source = document(
+        "1.4.1",
+        r##"
+          <library_images><image id="library"><init_from>textures/shared.png</init_from></image></library_images>
+          <library_effects><effect id="fx">
+            <image id="effect-image"><init_from>textures/effect%20image.png</init_from></image>
+            <profile_COMMON>
+              <image id="profile-image"><init_from>textures/profile.png</init_from></image>
+              <image id="shared-image"><init_from>textures/shared.png</init_from></image>
+              <technique sid="common">
+                <image id="technique-image"><init_from>textures/technique.png</init_from></image>
+                <image id="embedded"><data>89504e470d0a1a0a</data></image>
+                <phong>
+                  <emission><texture texture="effect-image" texcoord="UV0"/></emission>
+                  <ambient><texture texture="profile-image" texcoord="UV0"/></ambient>
+                  <diffuse><texture texture="technique-image" texcoord="UV0"/></diffuse>
+                  <specular><texture texture="shared-image" texcoord="UV0"/></specular>
+                  <transparent><texture texture="embedded" texcoord="UV0"/></transparent>
+                </phong>
+              </technique>
+            </profile_COMMON>
+            <profile_GLSL><image id="ignored"><init_from>textures/ignored.png</init_from></image></profile_GLSL>
+          </effect></library_effects>
+          <library_materials><material id="mat"><instance_effect url="#fx"/></material></library_materials>"##,
+        r#"<node id="root"/>"#,
+    );
+    let model = AssetPath::new("models/appearance.dae").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(model.clone(), source.into_bytes());
+    let importer = importer(ImportMode::Strict);
+    let deps = importer.list_dependencies_asset(&io, &model).unwrap();
+    let expected = [
+        (
+            "textures/effect%20image.png",
+            "models/textures/effect image.png",
+            TextureRole::Emissive,
+        ),
+        (
+            "textures/profile.png",
+            "models/textures/profile.png",
+            TextureRole::Ambient,
+        ),
+        (
+            "textures/shared.png",
+            "models/textures/shared.png",
+            TextureRole::Specular,
+        ),
+        (
+            "textures/technique.png",
+            "models/textures/technique.png",
+            TextureRole::Diffuse,
+        ),
+    ];
+    assert_eq!(deps.len(), expected.len());
+    for (dependency, (reference, path, _)) in deps.iter().zip(expected) {
+        let path = AssetPath::new(path).unwrap();
+        assert_eq!(dependency.reference, reference);
+        assert_eq!(dependency.resolved.as_ref(), Some(&path));
+        assert_eq!(dependency.kind, DependencyKind::Image);
+        assert!(!dependency.required);
+        io.insert(path, PNG_SIGNATURE);
+    }
+
+    let report = importer.read_asset(&io, &model).unwrap();
+    assert!(report.diagnostics.is_empty());
+    let scene = report.scene;
+    scene.validate().unwrap();
+    let material = &scene.materials[0];
+    for (reference, _, role) in expected {
+        let texture = &scene[material.binding(role).unwrap().texture];
+        let ImageData::Encoded { uri, .. } = &scene[texture.image].data else {
+            panic!("expected encoded image for {role:?}");
+        };
+        assert_eq!(uri.as_deref(), Some(reference));
+    }
+    let texture = &scene[material.binding(TextureRole::Opacity).unwrap().texture];
+    let ImageData::Encoded { bytes, uri, .. } = &scene[texture.image].data else {
+        panic!("expected embedded opacity image");
+    };
+    assert!(uri.is_none());
+    assert_eq!(bytes.as_ref(), PNG_SIGNATURE);
 }
 
 #[test]

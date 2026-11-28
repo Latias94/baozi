@@ -177,7 +177,7 @@ fn read_source<'a>(
 
 fn scalar_lane(source: &Source<'_>, name: &str) -> Result<usize, ImportError> {
     source
-        .lane(name)
+        .lane(name)?
         .or_else(|| (source.width() == 1).then_some(0))
         .ok_or_else(|| invalid(format_args!("source is missing scalar {name} data")))
 }

@@ -3,7 +3,11 @@
 use baozi_core::{Positions, Primitive, TopologyKind};
 use baozi_import::{DecodeBudget, ImportContext, ImportError};
 
-use crate::{invalid, push, source::unique_child, xml::Element};
+use crate::{
+    invalid, push,
+    source::unique_child,
+    xml::{Document, Element},
+};
 
 mod inputs;
 mod topology;
@@ -27,6 +31,7 @@ pub(crate) struct Part<'a> {
 
 pub(crate) fn read<'a>(
     geometry: Element<'a>,
+    doc: &'a Document<'a>,
     budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
 ) -> Result<Geometry<'a>, ImportError> {
@@ -54,7 +59,7 @@ pub(crate) fn read<'a>(
         });
     }
 
-    let mut sources = Sources::new(body, budget, ctx)?;
+    let mut sources = Sources::new(body, doc, budget, ctx)?;
     let vertices =
         unique_child(body, "vertices")?.ok_or_else(|| invalid("mesh has no vertices element"))?;
     let positions = PositionInput::read(vertices, &mut sources, budget, ctx)?;
@@ -162,8 +167,9 @@ pub(crate) fn read<'a>(
 }
 
 /// Reads all POSITION accessor rows in control point order without reading any faces.
-pub(crate) fn read_positions(
-    geometry: Element<'_>,
+pub(crate) fn read_positions<'a>(
+    geometry: Element<'a>,
+    doc: &'a Document<'a>,
     budget: &DecodeBudget,
     ctx: &ImportContext<'_>,
 ) -> Result<Vec<[f64; 3]>, ImportError> {
@@ -174,7 +180,7 @@ pub(crate) fn read_positions(
         unique_child(geometry, "mesh")?.ok_or_else(|| invalid("geometry has no mesh positions"))?;
     let vertices =
         unique_child(mesh, "vertices")?.ok_or_else(|| invalid("mesh has no vertices element"))?;
-    let mut sources = Sources::new(mesh, budget, ctx)?;
+    let mut sources = Sources::new(mesh, doc, budget, ctx)?;
     let input = PositionInput::read(vertices, &mut sources, budget, ctx)?;
     input.all_rows(&sources, budget, ctx)
 }

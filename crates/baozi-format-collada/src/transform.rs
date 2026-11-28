@@ -108,11 +108,15 @@ impl Transform {
                 ]))
             }
             Kind::Skew => {
-                let along =
+                let rotation_axis =
                     unit(triple(1)).ok_or_else(|| invalid("skew rotation axis has zero length"))?;
-                let from = unit(triple(4))
+                let translation_axis = unit(triple(4))
                     .ok_or_else(|| invalid("skew translation axis has zero length"))?;
-                let projection: f64 = along.iter().zip(from).map(|(a, b)| a * b).sum();
+                let projection: f64 = rotation_axis
+                    .iter()
+                    .zip(translation_axis)
+                    .map(|(a, b)| a * b)
+                    .sum();
                 if projection.abs() > 1e-6 || values[0].abs() >= 90.0 {
                     return Err(invalid(
                         "skew requires orthogonal axes and an angle between -90 and 90 degrees",
@@ -120,8 +124,8 @@ impl Transform {
                 }
                 let amount = values[0].to_radians().tan();
                 let mut matrix = Mat4::IDENTITY;
-                for (column, direction) in matrix.columns[..3].iter_mut().zip(from) {
-                    for (coefficient, axis) in column[..3].iter_mut().zip(along) {
+                for (column, direction) in matrix.columns[..3].iter_mut().zip(rotation_axis) {
+                    for (coefficient, axis) in column[..3].iter_mut().zip(translation_axis) {
                         *coefficient += (axis * direction * amount) as f32;
                     }
                 }

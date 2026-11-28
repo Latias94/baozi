@@ -176,18 +176,21 @@ fn idref_joints_resolve_node_ids_even_when_sids_collide() {
     assert_eq!(scene[skin.joints[1]].name.as_deref(), Some("B"));
 }
 
-#[test]
-fn collada_15_sidref_joints_resolve_scoped_paths() {
+fn sidref_fixture(joint_a: &str, joint_b: &str) -> String {
     let skin = SKIN
         .replace("Name_array", "SIDREF_array")
         .replace("type=\"Name\"", "type=\"SIDREF\"")
-        .replace("joint-A", "branch/joint-A")
-        .replace("joint-B", "branch/joint-B");
-    let source = fixture(&skin, "skin", BASE)
-        .replace(
-            "2005/11/COLLADASchema\" version=\"1.4.1",
-            "2008/03/COLLADASchema\" version=\"1.5.0",
-        )
+        .replace("joint-A", joint_a)
+        .replace("joint-B", joint_b);
+    fixture(&skin, "skin", BASE).replace(
+        "2005/11/COLLADASchema\" version=\"1.4.1",
+        "2008/03/COLLADASchema\" version=\"1.5.0",
+    )
+}
+
+#[test]
+fn collada_15_sidref_joints_resolve_scoped_paths() {
+    let source = sidref_fixture("branch/joint-A", "branch/joint-B")
         .replace(
             "<node id=\"rig\">",
             "<node id=\"rig\"><node sid=\"branch\">",
@@ -200,6 +203,25 @@ fn collada_15_sidref_joints_resolve_scoped_paths() {
     let skin = &scene[scene.mesh_instances[0].skin.unwrap()];
     assert_eq!(scene[skin.joints[0]].name.as_deref(), Some("A"));
     assert_eq!(scene[skin.joints[1]].name.as_deref(), Some("B"));
+}
+
+#[test]
+fn collada_15_sidref_child_segments_exclude_the_anchor() {
+    let source = sidref_fixture("rig/joint-A", "rig/joint-B")
+        .replace(r#"<node id="rig">"#, r#"<node id="rig" sid="joint-A">"#);
+    let scene = load(&source);
+    let skin = &scene[scene.mesh_instances[0].skin.unwrap()];
+    assert_eq!(scene[skin.joints[0]].name.as_deref(), Some("A"));
+    assert_eq!(scene[skin.joints[1]].name.as_deref(), Some("B"));
+
+    let source = source.replace(r#"sid="joint-A" name="A""#, r#"sid="unused" name="A""#);
+    let Err(error) = importer().read_bytes("rig.dae", source.as_bytes()) else {
+        panic!("joint path unexpectedly selected its anchor");
+    };
+    assert!(
+        error.to_string().contains("cannot resolve skin joint"),
+        "{error}"
+    );
 }
 
 #[test]

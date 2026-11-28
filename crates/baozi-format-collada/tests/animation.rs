@@ -146,6 +146,71 @@ fn sid_components_bind_only_the_named_instance_edge() {
 }
 
 #[test]
+fn sid_path_skips_intermediate_nodes_at_each_hop() {
+    let libraries = r#"<library_nodes><node id="shared"><node><node name="tip" sid="tip">
+          <translate sid="place">1 2 3</translate>
+        </node></node></node></library_nodes>"#;
+    let nodes = r##"<node id="rig"><node><node sid="branch"><node>
+          <instance_node sid="chosen" url="#shared"/>
+        </node></node></node><node><instance_node sid="other" url="#shared"/></node></node>"##;
+    for address in [
+        "rig/branch/chosen/tip/place.X",
+        "world/branch/chosen/place.X",
+    ] {
+        let motion = animation("motion", address, (2, "0 1"), (1, "1 7"), None, "");
+        let scene = strict(&fixture(&motion, libraries, nodes));
+        let [channel] = scene.animations[0].channels.as_slice() else {
+            panic!("expected a translation channel for a single instance")
+        };
+        let mut chosen = scene.roots[0];
+        for _ in 0..6 {
+            chosen = scene[chosen].children[0];
+        }
+        assert_eq!(scene[chosen].name.as_deref(), Some("tip"));
+        assert_eq!(channel.target, AnimationTarget::NodeTranslation(chosen));
+        assert_eq!(
+            channel.values,
+            AnimationValues::Vec3(vec![[1.0, 2.0, 3.0], [7.0, 2.0, 3.0]])
+        );
+    }
+}
+
+#[test]
+fn descendant_sid_uses_the_unique_match_at_the_nearest_depth() {
+    let motion = animation(
+        "motion",
+        "rig/joint/place.Z",
+        (2, "0 1"),
+        (1, "3 9"),
+        None,
+        "",
+    );
+    let joint = r#"<node sid="joint"><translate sid="place">1 2 3</translate></node>"#;
+    let nodes = format!(
+        r#"<node id="rig" sid="joint"><node><node>{joint}</node></node><node>{joint}</node></node>"#
+    );
+    let scene = strict(&fixture(&motion, "", &nodes));
+    let shallow = scene[scene[scene.roots[0]].children[1]].children[0];
+    assert_eq!(
+        scene.animations[0].channels[0].target,
+        AnimationTarget::NodeTranslation(shallow)
+    );
+
+    let tied = format!(r#"<node id="rig"><node>{joint}</node><node>{joint}</node></node>"#);
+    let tied = fixture(&motion, "", &tied);
+    assert!(
+        load(&tied, ImportMode::Strict)
+            .unwrap_err()
+            .to_string()
+            .contains("animation SID is ambiguous")
+    );
+    let report = load(&tied, ImportMode::Lenient).unwrap();
+    assert!(report.scene.animations.is_empty());
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "collada.animation_target");
+}
+
+#[test]
 fn clips_trim_and_rebase_nested_animations_and_preserve_step_edges() {
     let x = animation(
         "move",
@@ -287,6 +352,52 @@ fn repeated_clips(count: usize) -> String {
 }
 
 #[test]
+fn a_single_key_validates_authored_interpolation() {
+    let motion = animation(
+        "curve",
+        "actor/motion.X",
+        (1, "0"),
+        (1, "7"),
+        Some("BEZIER"),
+        "",
+    );
+    let input = fixture(
+        &motion,
+        "",
+        r#"<node id="actor"><translate sid="motion">0 2 3</translate></node>"#,
+    );
+    let scene = strict(&input);
+    let channel = &scene.animations[0].channels[0];
+    assert_eq!(channel.timestamps, [0.0]);
+    assert_eq!(channel.values, AnimationValues::Vec3(vec![[7.0, 2.0, 3.0]]));
+
+    let unsupported = input.replace(">BEZIER</Name_array>", ">HERMITE</Name_array>");
+    assert!(
+        load(&unsupported, ImportMode::Strict)
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported HERMITE interpolation")
+    );
+    let report = load(&unsupported, ImportMode::Lenient).unwrap();
+    assert!(report.scene.animations.is_empty());
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "collada.animation_curve");
+
+    let missing = input
+        .replace(r#"count="1">BEZIER"#, r#"count="0">"#)
+        .replace(
+            r##"source="#curve-mode-array" count="1""##,
+            r##"source="#curve-mode-array" count="0""##,
+        );
+    assert!(
+        load(&missing, ImportMode::Strict)
+            .unwrap_err()
+            .to_string()
+            .contains("INTERPOLATION does not match INPUT rows")
+    );
+}
+
+#[test]
 fn compatible_bezier_and_async_linear_components_emit_seconds_derivatives() {
     let tangent_in = source(
         "curve-in",
@@ -359,6 +470,55 @@ fn compatible_bezier_and_async_linear_components_emit_seconds_derivatives() {
     assert_eq!(
         report.scene.animations[0].channels[0].values,
         AnimationValues::Vec3(vec![[0.0, 1.0, 9.0], [0.0, 2.0, 9.0], [0.0, 2.5, 9.0]])
+    );
+}
+
+#[test]
+fn multicomponent_bezier_preserves_positional_xy_tangent_pairs() {
+    let pair = r#"<param name="X" type="float"/><param name="Y" type="float"/>"#;
+    let params = pair.repeat(3);
+    let tangent_in = source(
+        "curve-in",
+        "float_array",
+        &params,
+        2,
+        6,
+        "0 1  0 2  0 3   2 3  2 4  2 9",
+    );
+    let tangent_out = source(
+        "curve-out",
+        "float_array",
+        &params,
+        2,
+        6,
+        "1 0  1 3  1 6   3 4  3 8  3 12",
+    );
+    let motion = animation(
+        "curve",
+        "actor/motion",
+        (2, "0 3"),
+        (3, "1 2 3  4 8 12"),
+        Some("BEZIER BEZIER"),
+        &format!("{tangent_in}{tangent_out}"),
+    );
+    let scene = strict(&fixture(
+        &motion,
+        "",
+        r#"<node id="actor"><translate sid="motion">0 0 0</translate></node>"#,
+    ));
+    let channel = &scene.animations[0].channels[0];
+    assert_eq!(channel.interpolation, AnimationInterpolation::CubicSpline);
+    assert_eq!(channel.timestamps, [0.0, 3.0]);
+    assert_eq!(
+        channel.values,
+        AnimationValues::Vec3(vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 3.0],
+            [-1.0, 1.0, 3.0],
+            [1.0, 4.0, 3.0],
+            [4.0, 8.0, 12.0],
+            [0.0, 0.0, 0.0],
+        ])
     );
 }
 

@@ -41,12 +41,19 @@ impl<'a> Source<'a> {
         matches!(&self.data, Data::Floats(_))
     }
 
-    /// First scalar lane of a named parameter within a decoded row.
-    pub(crate) fn lane(&self, name: &str) -> Option<usize> {
-        self.params
-            .binary_search_by(|param| param.name.cmp(name))
-            .ok()
-            .map(|index| self.params[index].lane)
+    /// First scalar lane of a uniquely named parameter within a decoded row.
+    pub(crate) fn lane(&self, name: &str) -> Result<Option<usize>, ImportError> {
+        let first = self.params.partition_point(|param| param.name < name);
+        let mut matches = self.params[first..]
+            .iter()
+            .take_while(|param| param.name == name);
+        let lane = matches.next().map(|param| param.lane);
+        if matches.next().is_some() {
+            return Err(invalid(format_args!(
+                "accessor parameter {name} is ambiguous"
+            )));
+        }
+        Ok(lane)
     }
 
     pub(crate) fn float_row(&self, index: usize) -> Result<&[f64], ImportError> {
@@ -75,16 +82,7 @@ impl<'a> Source<'a> {
     }
 }
 
-/// Resolves an accessor against an array inside its source.
-pub(crate) fn read<'a>(
-    source: Element<'a>,
-    budget: &DecodeBudget,
-    ctx: &ImportContext<'_>,
-) -> Result<Source<'a>, ImportError> {
-    read_with(source, budget, ctx, |_| None)
-}
-
-/// Also accepts an array resolved through the caller's document or local ID index.
+/// Resolves an accessor array within the source or through the caller's ID index.
 pub(crate) fn read_with<'a>(
     source: Element<'a>,
     budget: &DecodeBudget,
@@ -207,13 +205,6 @@ pub(crate) fn read_with<'a>(
         }
     }
     result.params.sort_unstable_by_key(|param| param.name);
-    if result
-        .params
-        .windows(2)
-        .any(|pair| pair[0].name == pair[1].name)
-    {
-        return Err(invalid("accessor has duplicate named parameters"));
-    }
     Ok(result)
 }
 

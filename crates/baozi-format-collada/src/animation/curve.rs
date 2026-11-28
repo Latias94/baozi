@@ -178,14 +178,16 @@ impl<'a> Samplers<'a> {
         values.float_row(0)?;
         let width = values.width();
 
-        let mut segments = budget.array(count - 1, "COLLADA animation segments")?;
+        let segment_count = count - 1;
+        let mut segments = budget.array(segment_count, "COLLADA animation segments")?;
         if let Some(index) = interpolation {
             let source = &self.sources[index];
-            if source.count() != count && source.count() != count - 1 {
+            let rows = segment_count.max(1);
+            if source.count() != count && source.count() != rows {
                 return Err(invalid("animation INTERPOLATION does not match INPUT rows"));
             }
             let lane = scalar_lane(source, "INTERPOLATION")?;
-            for row in 0..count - 1 {
+            for row in 0..rows {
                 ctx.check_cancelled()?;
                 let shape = match source.name_row(row)?[lane] {
                     "LINEAR" => Shape::Linear,
@@ -193,13 +195,15 @@ impl<'a> Samplers<'a> {
                     "BEZIER" => Shape::Cubic,
                     kind => return Err(invalid(format_args!("unsupported {kind} interpolation"))),
                 };
-                segments.push(Segment {
-                    shape,
-                    changes: false,
-                });
+                if row < segment_count {
+                    segments.push(Segment {
+                        shape,
+                        changes: false,
+                    });
+                }
             }
         } else {
-            segments.resize_with(count - 1, || Segment {
+            segments.resize_with(segment_count, || Segment {
                 shape: Shape::Linear,
                 changes: false,
             });
@@ -370,7 +374,7 @@ impl Curve {
 
 fn scalar_lane(source: &Source<'_>, name: &str) -> Result<usize, ImportError> {
     source
-        .lane(name)
+        .lane(name)?
         .or_else(|| (source.width() == 1).then_some(0))
         .ok_or_else(|| {
             invalid(format_args!(

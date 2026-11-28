@@ -62,7 +62,7 @@ pub(super) fn read<'a>(
     }
 
     let matrices = read_source(input(joints, "INV_BIND_MATRIX")?, doc, budget, ctx)?;
-    let matrix_lane = matrices.lane("TRANSFORM").unwrap_or(0);
+    let matrix_lane = matrices.lane("TRANSFORM")?.unwrap_or(0);
     let matrix_end = matrix_lane.saturating_add(16);
     if matrices.count() != count || matrices.width() < matrix_end {
         return Err(invalid(

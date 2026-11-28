@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use baozi_core::{
     AuthoredTransform, CameraId, LightId, LogicalMesh, MeshId, MeshInstanceId, NodeId, Scene, Skin,
@@ -311,7 +311,7 @@ impl<'a> State<'a, '_> {
         } else {
             source
         };
-        let mut parsed = geometry::read(geometry, budget, context)?;
+        let mut parsed = geometry::read(geometry, doc, budget, context)?;
         let deformation = controller
             .map(|controller| controller.apply(&mut parsed, doc, budget, context))
             .transpose()?;
@@ -365,6 +365,7 @@ fn symbols<'a>(
         for instance in common.children_named("instance_material") {
             let symbol = instance
                 .attr("symbol")
+                .map(str::trim)
                 .ok_or_else(|| invalid("instance_material has no symbol"))?;
             let id = fragment(
                 instance
@@ -446,8 +447,11 @@ impl<'a> JointLookup<'a> {
         };
         for child in path {
             let candidates = self.sids.get(child)?;
-            selected =
-                scoped(candidates, std::slice::from_ref(&selected), owner, nodes).unique()?;
+            let [row] = matches_in_range(candidates, (selected + 1)..nodes[selected].subtree_end)
+            else {
+                return None;
+            };
+            selected = *row;
         }
         Some(selected)
     }
@@ -469,15 +473,19 @@ impl Match {
     }
 }
 
+fn matches_in_range(matches: &[usize], range: Range<usize>) -> &[usize] {
+    let start = matches.partition_point(|&node| node < range.start);
+    let end = matches.partition_point(|&node| node < range.end);
+    &matches[start..end]
+}
+
 fn scoped(matches: &[usize], roots: &[usize], owner: usize, nodes: &[NodePlacement<'_>]) -> Match {
     if roots.is_empty() {
         return closest(matches, owner, nodes);
     }
     let mut selected = None;
     for &root in roots {
-        let start = matches.partition_point(|&node| node < root);
-        let end = matches.partition_point(|&node| node < nodes[root].subtree_end);
-        match &matches[start..end] {
+        match matches_in_range(matches, root..nodes[root].subtree_end) {
             [node] if selected.is_none() => selected = Some(*node),
             [] => {}
             _ => return Match::Ambiguous,
@@ -489,9 +497,7 @@ fn scoped(matches: &[usize], roots: &[usize], owner: usize, nodes: &[NodePlaceme
 fn closest(matches: &[usize], owner: usize, nodes: &[NodePlacement<'_>]) -> Match {
     let mut scope = Some(owner);
     while let Some(root) = scope {
-        let start = matches.partition_point(|&node| node < root);
-        let end = matches.partition_point(|&node| node < nodes[root].subtree_end);
-        match &matches[start..end] {
+        match matches_in_range(matches, root..nodes[root].subtree_end) {
             [node] => return Match::Unique(*node),
             [] => scope = nodes[root].parent,
             _ => return Match::Ambiguous,

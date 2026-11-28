@@ -96,6 +96,30 @@ fn material_effect<'a>(
         .ok_or_else(|| invalid("instance_effect does not reference an effect"))
 }
 
+pub(crate) struct EffectScopes<'a> {
+    effect: Element<'a>,
+    profile: Option<Element<'a>>,
+    technique: Option<Element<'a>>,
+}
+
+impl<'a> EffectScopes<'a> {
+    pub(crate) fn new(effect: Element<'a>) -> Self {
+        let profile = effect.child("profile_COMMON");
+        let technique = profile.and_then(|profile| profile.child("technique"));
+        Self {
+            effect,
+            profile,
+            technique,
+        }
+    }
+
+    pub(crate) fn elements(self) -> impl Iterator<Item = Element<'a>> {
+        [Some(self.effect), self.profile, self.technique]
+            .into_iter()
+            .flatten()
+    }
+}
+
 fn read_effect(
     doc: &Document<'_>,
     effect: Element<'_>,
@@ -104,17 +128,19 @@ fn read_effect(
     budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
 ) -> Result<Material, ImportError> {
-    let profile = effect
-        .child("profile_COMMON")
-        .ok_or_else(|| invalid("effect has no profile_COMMON"))?;
-    let technique = profile
-        .child("technique")
-        .ok_or_else(|| invalid("profile_COMMON has no technique"))?;
+    let scopes = EffectScopes::new(effect);
+    let technique = scopes.technique.ok_or_else(|| {
+        if scopes.profile.is_some() {
+            invalid("profile_COMMON has no technique")
+        } else {
+            invalid("effect has no profile_COMMON")
+        }
+    })?;
     let shader = technique
         .children()
         .find(|child| matches!(child.name(), "phong" | "blinn" | "lambert" | "constant"))
         .ok_or_else(|| invalid("profile_COMMON has no supported shading model"))?;
-    let params = Parameters::read([effect, profile, technique], budget, ctx)?;
+    let params = Parameters::read(scopes, budget, ctx)?;
     let constant = shader.name() == "constant";
     let reflected = matches!(shader.name(), "phong" | "blinn");
     let transparency = Transparency::read(shader, &params)?;
@@ -344,12 +370,12 @@ struct Parameters<'a> {
 
 impl<'a> Parameters<'a> {
     fn read(
-        scopes: [Element<'a>; 3],
+        scopes: EffectScopes<'a>,
         budget: &DecodeBudget,
         ctx: &ImportContext<'_>,
     ) -> Result<Self, ImportError> {
         let mut params = Self::default();
-        for scope in scopes {
+        for scope in scopes.elements() {
             for child in scope.children() {
                 ctx.check_cancelled()?;
                 if child.name() == "newparam" {

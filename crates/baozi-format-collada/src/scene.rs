@@ -88,6 +88,7 @@ fn scene_space(root: Element<'_>) -> Result<SceneSpace, ImportError> {
         .and_then(|unit| unit.attr("meter"))
         .map(|value| {
             value
+                .trim()
                 .parse::<f64>()
                 .ok()
                 .filter(|value| value.is_finite() && *value > 0.0)
