@@ -3,6 +3,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Write};
 
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+use std::{io::BufWriter, path::Path};
+
 use baozi_core::Scene;
 
 use crate::formats::{GltfExporter, ObjExporter, PlyExporter, StlExporter};
@@ -353,27 +356,25 @@ impl Exporter {
     }
 
     /// Writes the primary asset and any sibling resources to a native directory.
+    /// The primary is staged on the first nonempty write or after successful empty encoding.
     /// Existing sidecars are reused when their contents are identical.
     /// File publication and rollback are serialized within the process. If publication fails,
     /// the exporter attempts to remove sidecars created by this call.
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     pub fn export_to_file(
         &self,
-        path: impl AsRef<std::path::Path>,
+        path: impl AsRef<Path>,
         scene: &Scene,
     ) -> Result<ExportReport, ExportError> {
-        use std::io::BufWriter;
-        use std::path::Path;
-
         let path = path.as_ref();
-        if path
+        let raw_filename = path
             .as_os_str()
             .as_encoded_bytes()
-            .last()
-            .is_some_and(|&byte| std::path::is_separator(char::from(byte)))
-        {
+            .rsplit(|&byte| std::path::is_separator(char::from(byte)))
+            .next();
+        if matches!(raw_filename, Some(b"" | b".")) {
             return Err(ExportErrorKind::InvalidData(
-                "expected an output filename without a trailing separator".into(),
+                "expected an output filename without a trailing separator or dot component".into(),
             )
             .into());
         }
@@ -393,19 +394,13 @@ impl Exporter {
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let (format, mut context) = self.prepare(name, scene, true)?;
-        if path
-            .symlink_metadata()
-            .is_ok_and(|metadata| metadata.is_dir())
-        {
-            return Err(asset_error(name, io::ErrorKind::IsADirectory.into()));
-        }
-        let file = tempfile::NamedTempFile::new_in(directory)
-            .map_err(|source| asset_error(name, source))?;
-        let mut primary = BufWriter::new(file);
-        format.export(scene, &mut context, &mut primary)?;
-        let primary = primary
-            .into_inner()
-            .map_err(|error| asset_error(name, error.into_error()))?;
+        let mut primary = StagedPrimary {
+            path,
+            directory,
+            file: None,
+        };
+        let encoded = format.export(scene, &mut context, &mut primary);
+        let primary = primary.finish(name, encoded)?;
         publish_files(
             directory,
             context.sidecars.as_deref().unwrap_or_default(),
@@ -520,6 +515,69 @@ fn sidecar_stem(name: &str) -> String {
         stem.insert_str(0, "asset_");
     }
     stem
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+struct StagedPrimary<'a> {
+    path: &'a Path,
+    directory: &'a Path,
+    file: Option<io::Result<BufWriter<tempfile::NamedTempFile>>>,
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+impl StagedPrimary<'_> {
+    fn open(path: &Path, directory: &Path) -> io::Result<BufWriter<tempfile::NamedTempFile>> {
+        if path
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir())
+        {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+        tempfile::NamedTempFile::new_in(directory).map(BufWriter::new)
+    }
+
+    fn finish(
+        self,
+        name: &str,
+        encoded: Result<(), ExportError>,
+    ) -> Result<tempfile::NamedTempFile, ExportError> {
+        let writer = match (encoded, self.file) {
+            (Err(error), Some(Err(source))) if matches!(error.kind(), ExportErrorKind::Io(_)) => {
+                return Err(asset_error(name, source));
+            }
+            (Err(error), _) => return Err(error),
+            (Ok(()), Some(file)) => file,
+            (Ok(()), None) => Self::open(self.path, self.directory),
+        }
+        .map_err(|source| asset_error(name, source))?;
+        writer
+            .into_inner()
+            .map_err(|error| asset_error(name, error.into_error()))
+    }
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+impl Write for StagedPrimary<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        let file = match &mut self.file {
+            Some(file @ Ok(_)) => file,
+            slot => slot.insert(Self::open(self.path, self.directory)),
+        };
+        match file {
+            Ok(writer) => writer.write(bytes),
+            Err(error) => Err(error.kind().into()),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match &mut self.file {
+            Some(Ok(writer)) => writer.flush(),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]

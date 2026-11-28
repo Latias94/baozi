@@ -53,6 +53,13 @@ impl FormatExporter for ObjExporter {
         if scene.name.is_some() {
             ctx.warn_loss("obj.scene_name", "OBJ cannot declare a scene name")?;
         }
+        if scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name.as_deref() == Some(""))
+        {
+            ctx.warn_loss("obj.object_name", "OBJ cannot declare an empty mesh name")?;
+        }
 
         let flip_v = space.uv_origin == Some(UvOrigin::TopLeft);
         let clockwise = space.front_face_winding == Some(FrontFaceWinding::Clockwise);

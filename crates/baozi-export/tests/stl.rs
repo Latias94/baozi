@@ -317,9 +317,24 @@ fn stl_reports_empty_nodes_and_empty_named_meshes_with_other_geometry() {
         let strict = Exporter::default()
             .with_option(encoding)
             .with_mode(ExportMode::Strict);
-        scene.nodes.push(Node::default());
+        scene.nodes.push(Node {
+            name: Some("unplaced node".into()),
+            ..Default::default()
+        });
         scene.roots.push(NodeId(0));
         assert_unsupported(&strict, &scene, "stl.hierarchy");
+        let (_, report) = Exporter::default()
+            .with_option(encoding)
+            .export_to_bytes("part.stl", &scene)
+            .unwrap();
+        assert_eq!(
+            report
+                .diagnostics
+                .iter()
+                .map(|loss| loss.code)
+                .collect::<Vec<_>>(),
+            ["stl.hierarchy", "stl.names"]
+        );
 
         scene.nodes.clear();
         scene.roots.clear();
@@ -343,6 +358,19 @@ fn stl_reports_empty_nodes_and_empty_named_meshes_with_other_geometry() {
             }
         }
         scene.meshes.pop();
+    }
+}
+
+#[test]
+fn stl_reports_an_explicit_empty_mesh_name_in_both_encodings() {
+    let mut scene = scene_with(vec![triangle()]);
+    scene.meshes[0].name = Some(String::new());
+    for encoding in [StlEncoding::Binary, StlEncoding::Ascii] {
+        let exporter = Exporter::default().with_option(encoding);
+        let (_, report) = exporter.export_to_bytes("part.stl", &scene).unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "stl.names");
+        assert_unsupported(&exporter.with_mode(ExportMode::Strict), &scene, "stl.names");
     }
 }
 

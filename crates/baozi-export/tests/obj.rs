@@ -359,6 +359,32 @@ fn strict_rejects_lost_fields_before_writing_and_lenient_keeps_geometry() {
 }
 
 #[test]
+fn obj_reports_an_explicit_empty_mesh_name() {
+    let mut scene = mesh_scene(triangle());
+    scene.meshes[0].name = Some(String::new());
+    let (bytes, report) = Exporter::default()
+        .export_to_bytes("mesh.obj", &scene)
+        .unwrap();
+    assert!(bytes.starts_with(b"o\n"));
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "obj.object_name");
+
+    let mut bytes = Vec::new();
+    let error = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .export_to_writer("mesh.obj", &scene, &mut bytes)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::UnsupportedFeature {
+            code: "obj.object_name",
+            ..
+        }
+    ));
+    assert!(bytes.is_empty());
+}
+
+#[test]
 fn obj_reports_names_of_parent_and_empty_nodes_it_cannot_write() {
     let mut scene = mesh_scene(triangle());
     scene.roots = vec![NodeId(0), NodeId(2)];

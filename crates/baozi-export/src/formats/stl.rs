@@ -48,7 +48,7 @@ impl FormatExporter for StlExporter {
         let mut emitted_meshes = vec![false; scene.meshes.len()];
         let mut binary_count = 0u32;
         let mut losses = Losses {
-            names: scene.name.as_ref().is_some_and(|name| !name.is_empty()),
+            names: scene.name.is_some(),
             ..Losses::default()
         };
 
@@ -65,15 +65,13 @@ impl FormatExporter for StlExporter {
                     .and_then(|count| binary_count.checked_add(count))
                     .ok_or_else(|| invalid("binary STL facet count exceeds u32"))?;
             }
-            let mesh_name = mesh.name.as_deref().filter(|name| !name.is_empty());
-            let name = placement
-                .node
-                .and_then(|node| {
-                    emitted_nodes[node.index()] = true;
-                    scene[node].name.as_deref()
-                })
-                .filter(|name| !name.is_empty())
-                .or(mesh_name);
+            let mesh_name = mesh.name.as_deref();
+            let node_name = placement.node.and_then(|node| {
+                emitted_nodes[node.index()] = true;
+                scene[node].name.as_deref()
+            });
+            losses.names |= mesh_name == Some("") || node_name == Some("");
+            let name = node_name.filter(|name| !name.is_empty()).or(mesh_name);
             losses.names |= mesh_name.zip(name).is_some_and(|(mesh, name)| mesh != name);
             solids.push(Solid {
                 mesh,
@@ -83,6 +81,11 @@ impl FormatExporter for StlExporter {
         }
         losses.hierarchy =
             emitted_nodes.contains(&false) || scene.nodes.iter().any(|node| node.parent.is_some());
+        losses.names |= scene
+            .nodes
+            .iter()
+            .zip(emitted_nodes)
+            .any(|(node, emitted)| !emitted && node.name.is_some());
         losses.names |= scene
             .meshes
             .iter()

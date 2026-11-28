@@ -84,6 +84,7 @@ fn validation_options_and_error_chain_are_shared_by_export_entry_points() {
             context: &mut ExportContext<'_>,
             writer: &mut dyn Write,
         ) -> Result<(), ExportError> {
+            writer.flush()?;
             context.warn_loss("test.loss", "unsupported test field")?;
             writer.write_all(context.option::<&'static str>().unwrap().as_bytes())?;
             Ok(())
@@ -115,6 +116,15 @@ fn validation_options_and_error_chain_are_shared_by_export_entry_points() {
     let (bytes, report) = exporter.export_to_bytes("model.TEST", &scene).unwrap();
     assert_eq!(bytes, b"configured");
     assert_eq!(report.diagnostics[0].code, "test.loss");
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    let exporter = {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model.test");
+        let exporter = exporter.with_option("");
+        exporter.export_to_file(&path, &scene).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"");
+        exporter.with_option("configured")
+    };
     let error = exporter
         .with_mode(ExportMode::Strict)
         .export_to_bytes("model.test", &scene)
@@ -280,14 +290,50 @@ fn native_export_keeps_previous_primary_when_a_companion_conflicts() {
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 #[test]
-fn native_export_rejects_trailing_separator_without_creating_outputs() {
+fn native_export_rejects_trailing_directory_components_without_creating_outputs() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("foo.gltf/");
-    let error = exporter()
-        .export_to_file(path, &triangle_scene(primitive()))
-        .unwrap_err();
-    assert!(matches!(error.kind(), ExportErrorKind::InvalidData(_)));
+    for suffix in ["foo.gltf/", "foo.gltf/."] {
+        let error = exporter()
+            .export_to_file(folder.path().join(suffix), &triangle_scene(primitive()))
+            .unwrap_err();
+        assert!(matches!(error.kind(), ExportErrorKind::InvalidData(_)));
+    }
     assert_eq!(folder.path().read_dir().unwrap().count(), 0);
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[test]
+fn native_export_reports_strict_loss_before_checking_the_destination() {
+    let folder = tempfile::tempdir().unwrap();
+    let missing = folder.path().join("missing/model.gltf");
+    let existing_directory = folder.path().join("directory.gltf");
+    std::fs::create_dir(&existing_directory).unwrap();
+    let mut scene = triangle_scene(primitive());
+    scene.space = SceneSpace::UNKNOWN;
+    for path in [&missing, &existing_directory] {
+        let error = exporter().export_to_file(path, &scene).unwrap_err();
+        assert!(
+            matches!(
+                error.kind(),
+                ExportErrorKind::UnsupportedFeature {
+                    code: "gltf.unknown_space",
+                    ..
+                }
+            ),
+            "{error}"
+        );
+    }
+
+    let error = exporter()
+        .export_to_file(missing, &triangle_scene(primitive()))
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::Asset { name, source }
+            if name == "model.gltf" && source.kind() == std::io::ErrorKind::NotFound
+    ));
+    assert_eq!(folder.path().read_dir().unwrap().count(), 1);
+    assert_eq!(existing_directory.read_dir().unwrap().count(), 0);
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
