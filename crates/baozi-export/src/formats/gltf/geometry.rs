@@ -10,7 +10,8 @@ use baozi_postprocess::{PassContext, PostProcessPass, UnifyAndJoinVertices};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Builder, VERTEX_BUFFER, adaptation_error, bounds, extension, invalid, object_extras, unit,
+    Builder, GltfExtensionTarget as Target, VERTEX_BUFFER, adaptation_error, bounds, extension,
+    invalid, object_extras, unit,
 };
 use crate::ExportError;
 
@@ -18,14 +19,20 @@ const VARIANTS: &str = "KHR_materials_variants";
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct MeshVariants {
-    pub rigid: Option<usize>,
-    pub skinned: Option<usize>,
-    pub placed: bool,
+    rigid: Option<usize>,
+    skinned: Option<usize>,
+    pub(super) placed: bool,
 }
 
-pub(super) fn write(
-    builder: &mut Builder<'_, '_>,
-    scene: &Scene,
+impl MeshVariants {
+    pub(super) fn index(self, skinned: bool) -> Option<usize> {
+        if skinned { self.skinned } else { self.rigid }
+    }
+}
+
+pub(super) fn write<'scene>(
+    builder: &mut Builder<'scene, '_>,
+    scene: &'scene Scene,
 ) -> Result<Vec<MeshVariants>, ExportError> {
     if !scene.material_variants.is_empty() {
         let variants: Vec<_> = scene
@@ -75,28 +82,39 @@ pub(super) fn write(
     Ok(ids)
 }
 
-fn write_mesh(
-    builder: &mut Builder<'_, '_>,
+fn write_mesh<'scene>(
+    builder: &mut Builder<'scene, '_>,
     meshes: &mut Vec<Value>,
     materials: &mut MaterialUses,
-    mesh: &LogicalMesh,
+    mesh: &'scene LogicalMesh,
     skinned: bool,
     has_skin: bool,
 ) -> Result<Option<usize>, ExportError> {
-    let mut output = builder.entity_object(mesh.name.as_deref(), &mesh.metadata, "mesh")?;
+    let id = meshes.len();
+    let target = Target::Mesh(id);
+    let mut output =
+        builder.host_object(Some(target), mesh.name.as_deref(), &mesh.metadata, "mesh")?;
     let mut primitives = Vec::with_capacity(mesh.primitives.len());
     for primitive in &mesh.primitives {
         builder.ctx.check_cancelled()?;
-        if let Some(primitive) =
-            write_primitive(builder, primitive, mesh, materials, skinned, has_skin)?
-        {
+        let target = Target::Primitive {
+            mesh: id,
+            primitive: primitives.len(),
+        };
+        let output = builder.host_object(Some(target), None, &primitive.metadata, "primitive")?;
+        if let Some(primitive) = write_primitive(
+            builder, output, primitive, mesh, materials, skinned, has_skin,
+        )? {
             primitives.push(primitive);
+        } else {
+            builder.omit_extension_host(target)?;
         }
     }
     if primitives.is_empty() {
         builder
             .ctx
             .warn_loss("gltf.empty_mesh", "glTF does not represent empty meshes")?;
+        builder.omit_extension_host(target)?;
         return Ok(None);
     }
     output.insert("primitives".into(), Value::Array(primitives));
@@ -130,7 +148,6 @@ fn write_mesh(
             }
         }
     }
-    let id = meshes.len();
     meshes.push(Value::Object(output));
     Ok(Some(id))
 }
@@ -177,13 +194,13 @@ fn vertex_domains<'a>(
 
 fn write_primitive(
     builder: &mut Builder<'_, '_>,
+    mut output: Map<String, Value>,
     primitive: &Primitive,
     mesh: &LogicalMesh,
     materials: &mut MaterialUses,
     skinned: bool,
     has_skin: bool,
 ) -> Result<Option<Value>, ExportError> {
-    let mut output = builder.entity_object(None, &primitive.metadata, "primitive")?;
     if primitive.corner_count() == 0 {
         builder.ctx.warn_loss(
             "gltf.empty_primitive",
@@ -394,6 +411,9 @@ impl MaterialUses {
             let mut mapped = original.clone();
             omit_unbound_textures(&mut mapped, uv_sets);
             let index = materials.len();
+            builder
+                .deferred_metadata
+                .clone_material(material, index, &mut mapped);
             materials.push(Value::Object(mapped));
             index
         } else {

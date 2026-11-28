@@ -7,21 +7,26 @@ use baozi_core::{
 use serde_json::{Value, json};
 
 use super::{
-    Builder, bounds,
+    Builder, GltfExtensionTarget as Target, bounds,
     graph::{Graph, rotation_array},
 };
 use crate::ExportError;
 
-pub(super) fn write(
-    builder: &mut Builder<'_, '_>,
-    scene: &Scene,
+pub(super) fn write<'scene>(
+    builder: &mut Builder<'scene, '_>,
+    scene: &'scene Scene,
     graph: &Graph,
 ) -> Result<(), ExportError> {
     let mut animations = Vec::with_capacity(scene.animations.len());
     for clip in &scene.animations {
         builder.ctx.check_cancelled()?;
-        let mut animation =
-            builder.entity_object(clip.name.as_deref(), &clip.metadata, "animation")?;
+        let target = Target::Animation(animations.len());
+        let mut animation = builder.host_object(
+            Some(target),
+            clip.name.as_deref(),
+            &clip.metadata,
+            "animation",
+        )?;
         let mut channels = Vec::with_capacity(clip.channels.len());
         let mut samplers = Vec::with_capacity(clip.channels.len());
         let mut last_time = 0.0f64;
@@ -75,6 +80,7 @@ pub(super) fn write(
                 "gltf.empty_animation",
                 "glTF requires at least one supported channel per animation",
             )?;
+            builder.omit_extension_host(target)?;
             continue;
         }
         if last_time != clip.duration {

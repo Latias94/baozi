@@ -1,10 +1,12 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     AuthoredTransform, NodeId, Quat, Scene,
 };
-use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode, try_reserve};
+use baozi_import::{
+    Diagnostic, ImportContext, ImportError, ImportMode, try_reserve, try_reserve_map,
+};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -54,6 +56,7 @@ pub(super) fn read_animations(
     scene: &mut Scene,
     budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
+    mut projection: Option<&mut HashMap<usize, usize>>,
 ) -> Result<(), ImportError> {
     for (index, raw) in doc.animations.iter().enumerate() {
         ctx.check_cancelled()?;
@@ -112,6 +115,10 @@ pub(super) fn read_animations(
             clip.channels.push(channel);
         }
         try_reserve(&mut scene.animations, 1, "glTF animations")?;
+        if let Some(projection) = projection.as_deref_mut() {
+            try_reserve_map(projection, 1, "glTF animation IDs")?;
+            projection.insert(index, scene.animations.len());
+        }
         scene.animations.push(clip);
     }
     Ok(())

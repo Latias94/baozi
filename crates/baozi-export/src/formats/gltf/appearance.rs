@@ -6,18 +6,40 @@ mod tests;
 
 use baozi_core::{
     Image, ImageData, MetadataMap, MetadataValue, MipmapFilter, Sampler, Scene, TexelFilter,
-    TextureAddressMode,
+    TextureAddressMode, TextureRole,
 };
 use serde_json::{Map, Value, json};
 
-use super::{Builder, GltfImageStorage, extension, extension_metadata_key, object_with_metadata};
+use super::{
+    Builder, GltfExtensionTarget as Target, GltfImageStorage, extension, extension_metadata_key,
+    extensions::warn_metadata_loss, object_with_metadata,
+};
 use crate::{ExportContext, ExportError};
 
 type JsonObject = Map<String, Value>;
 
 const CORE_FALLBACK_METADATA: &str = "gltf.texture.core_fallback";
 
-pub(super) fn write(builder: &mut Builder<'_, '_>, scene: &Scene) -> Result<(), ExportError> {
+pub(super) fn texture_info_mut(row: &mut JsonObject, role: TextureRole) -> Option<&mut JsonObject> {
+    let slot = binding::slot(role)?;
+    let group = match slot.group {
+        binding::Group::Material => row,
+        binding::Group::Pbr => row.get_mut(material::PBR)?.as_object_mut()?,
+        binding::Group::Extension(name) => {
+            row.get_mut("extensions")?.get_mut(name)?.as_object_mut()?
+        }
+    };
+    group.get_mut(slot.field)?.as_object_mut()
+}
+
+pub(super) fn texture_info_roles() -> impl Iterator<Item = TextureRole> {
+    binding::roles()
+}
+
+pub(super) fn write<'scene>(
+    builder: &mut Builder<'scene, '_>,
+    scene: &'scene Scene,
+) -> Result<(), ExportError> {
     let storage = builder
         .ctx
         .option::<GltfImageStorage>()
@@ -58,8 +80,9 @@ pub(super) fn write(builder: &mut Builder<'_, '_>, scene: &Scene) -> Result<(), 
             texture_ids.push(None);
             continue;
         };
-        let mut row = appearance_object(
-            builder.ctx,
+        let mut row = appearance_host_object(
+            builder,
+            Target::Texture(textures.len()),
             texture.name.as_deref(),
             &texture.metadata,
             &format!("texture {index}"),
@@ -435,13 +458,34 @@ fn appearance_object(
 ) -> Result<JsonObject, ExportError> {
     for key in metadata.keys() {
         if !child(key) && extension_metadata_key(key) {
-            ctx.warn_loss(
-                "gltf.appearance_extension",
-                format!("{location} has unsupported extension metadata {key:?}"),
-            )?;
+            warn_metadata_loss(ctx, "gltf.appearance_extension", location, key)?;
         }
     }
     object_with_metadata(ctx, name, metadata, |key| {
+        !child(key) && !extension_metadata_key(key)
+    })
+}
+
+fn appearance_host_object<'scene>(
+    builder: &mut Builder<'scene, '_>,
+    target: Target,
+    name: Option<&str>,
+    metadata: &'scene MetadataMap,
+    location: &str,
+    child: impl Fn(&str) -> bool,
+) -> Result<JsonObject, ExportError> {
+    for (key, value) in metadata {
+        if !child(key) && extension_metadata_key(key) {
+            builder.extension_metadata(
+                Some(target),
+                key,
+                value,
+                "gltf.appearance_extension",
+                location,
+            )?;
+        }
+    }
+    object_with_metadata(builder.ctx, name, metadata, |key| {
         !child(key) && !extension_metadata_key(key)
     })
 }

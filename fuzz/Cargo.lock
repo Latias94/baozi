@@ -72,7 +72,6 @@ version = "0.1.0"
 dependencies = [
  "baozi-core",
  "baozi-import",
- "quick-xml",
 ]
 
 [[package]]
@@ -135,6 +134,7 @@ dependencies = [
  "flate2",
  "fluent-uri",
  "memchr",
+ "quick-xml",
  "rawzip",
  "thiserror",
 ]

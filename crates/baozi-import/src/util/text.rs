@@ -9,6 +9,64 @@ use crate::{ImportError, ImportMode};
 /// Prefix formats can check for when choosing how to handle a UTF-8 BOM.
 pub const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
+/// An explicitly selected encoding for a format's text field.
+#[cfg(feature = "encoding_rs")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextEncoding {
+    /// UTF-8.
+    Utf8,
+    /// Windows Latin-1.
+    Windows1252,
+    /// GBK Chinese. The WHATWG GBK decoder also accepts GB18030 sequences.
+    Gbk,
+    /// GB18030 Chinese.
+    Gb18030,
+    /// Shift_JIS Japanese.
+    ShiftJis,
+    /// EUC-KR Korean.
+    EucKr,
+    /// UTF-16 with little-endian code units.
+    Utf16Le,
+    /// UTF-16 with big-endian code units.
+    Utf16Be,
+}
+
+/// Decodes bytes in the specified encoding. Strict mode rejects malformed input and Lenient
+/// mode substitutes the Unicode replacement character. The boolean indicates transcoding or
+/// replacement. A UTF-8 BOM remains in the result, and a matching UTF-16 BOM is consumed.
+#[cfg(feature = "encoding_rs")]
+pub fn decode_text_with(
+    bytes: &[u8],
+    encoding: TextEncoding,
+    mode: ImportMode,
+) -> Result<(Cow<'_, str>, bool), ImportError> {
+    let (encoding, bytes) = match encoding {
+        TextEncoding::Utf8 => return decode_utf8(bytes, mode),
+        TextEncoding::Windows1252 => (encoding_rs::WINDOWS_1252, bytes),
+        TextEncoding::Gbk => (encoding_rs::GBK, bytes),
+        TextEncoding::Gb18030 => (encoding_rs::GB18030, bytes),
+        TextEncoding::ShiftJis => (encoding_rs::SHIFT_JIS, bytes),
+        TextEncoding::EucKr => (encoding_rs::EUC_KR, bytes),
+        TextEncoding::Utf16Le => (
+            encoding_rs::UTF_16LE,
+            bytes.strip_prefix(b"\xff\xfe").unwrap_or(bytes),
+        ),
+        TextEncoding::Utf16Be => (
+            encoding_rs::UTF_16BE,
+            bytes.strip_prefix(b"\xfe\xff").unwrap_or(bytes),
+        ),
+    };
+    if mode == ImportMode::Lenient {
+        Ok((encoding.decode_without_bom_handling(bytes).0, true))
+    } else {
+        encoding
+            .decode_without_bom_handling_and_without_replacement(bytes)
+            .map(|text| (text, true))
+            .ok_or_else(|| ImportError::invalid_data(format!("invalid {} text", encoding.name())))
+    }
+}
+
 /// A line of decoded text without its terminator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextLine<'a> {
@@ -78,22 +136,35 @@ impl<'a> Iterator for TextScanner<'a> {
 /// enabled, a UTF-16 BOM selects transcoding. Without a BOM, malformed UTF-8
 /// falls back to Windows-1252 unless valid non-ASCII bytes outnumber invalid bytes.
 pub fn decode_text(bytes: &[u8], mode: ImportMode) -> Result<(Cow<'_, str>, bool), ImportError> {
+    #[cfg(feature = "encoding_rs")]
+    if mode == ImportMode::Lenient {
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            return Ok((Cow::Borrowed(text), false));
+        }
+        let encoding = match bytes {
+            [0xff, 0xfe, ..] => Some(TextEncoding::Utf16Le),
+            [0xfe, 0xff, ..] => Some(TextEncoding::Utf16Be),
+            _ if !bytes.starts_with(UTF8_BOM) && !is_mostly_utf8(bytes) => {
+                Some(TextEncoding::Windows1252)
+            }
+            _ => None,
+        };
+        if let Some(encoding) = encoding {
+            return decode_text_with(bytes, encoding, mode);
+        }
+        return Ok((String::from_utf8_lossy(bytes), true));
+    }
+    decode_utf8(bytes, mode)
+}
+
+fn decode_utf8(bytes: &[u8], mode: ImportMode) -> Result<(Cow<'_, str>, bool), ImportError> {
     match std::str::from_utf8(bytes) {
         Ok(text) => Ok((Cow::Borrowed(text), false)),
-        Err(error) if mode == ImportMode::Strict => Err(ImportError::invalid_data(format!(
+        Err(_) if mode == ImportMode::Lenient => Ok((String::from_utf8_lossy(bytes), true)),
+        Err(error) => Err(ImportError::invalid_data(format!(
             "invalid UTF-8 text at byte {}",
             error.valid_up_to()
         ))),
-        Err(_) => {
-            #[cfg(feature = "encoding_rs")]
-            if !bytes.starts_with(UTF8_BOM)
-                && (matches!(bytes, [0xff, 0xfe, ..] | [0xfe, 0xff, ..]) || !is_mostly_utf8(bytes))
-            {
-                return Ok((encoding_rs::WINDOWS_1252.decode(bytes).0, true));
-            }
-
-            Ok((String::from_utf8_lossy(bytes), true))
-        }
     }
 }
 
@@ -208,5 +279,27 @@ mod tests {
                 (Some(expected), true)
             );
         }
+    }
+
+    #[cfg(feature = "encoding_rs")]
+    #[test]
+    fn explicit_encoding_decodes_legacy_field_bytes_without_sniffing() {
+        use TextEncoding::*;
+        for (bytes, encoding, expected) in [
+            (&b"\xd7\xf9"[..], Gbk, "\u{5ea7}"),
+            (&b"\x94\x39\xfc\x36"[..], Gb18030, "\u{1f600}"),
+            (&b"\x82\xa0"[..], ShiftJis, "\u{3042}"),
+            (&b"\xb0\xa1"[..], EucKr, "\u{ac00}"),
+            (&b"\xef\xbb\xbf"[..], Windows1252, "\u{ef}\u{bb}\u{bf}"),
+            (&b"\xff\xfe\x34\x12"[..], Utf16Le, "\u{1234}"),
+            (&b"\xfe\xff\x12\x34"[..], Utf16Be, "\u{1234}"),
+        ] {
+            let (text, changed) = decode_text_with(bytes, encoding, ImportMode::Strict).unwrap();
+            assert_eq!((text.as_ref(), changed), (expected, true));
+        }
+        let input = b"valid\x82";
+        assert!(decode_text_with(input, ShiftJis, ImportMode::Strict).is_err());
+        let (text, changed) = decode_text_with(input, ShiftJis, ImportMode::Lenient).unwrap();
+        assert_eq!((text.as_ref(), changed), ("valid\u{fffd}", true));
     }
 }

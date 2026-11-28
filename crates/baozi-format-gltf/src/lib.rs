@@ -7,6 +7,7 @@ mod appearance;
 mod budget;
 mod discovery;
 mod draco;
+mod extensions;
 mod glb;
 mod integer;
 mod materials;
@@ -26,6 +27,9 @@ pub use draco::{
     DracoComponentType, DracoDecodeRequest, DracoDecodedAccessor, DracoDecodedPrimitive,
     DracoDecoder,
 };
+pub use extensions::{
+    GltfExtensionContext, GltfExtensionHost, GltfExtensionSite, GltfImportExtension,
+};
 pub use options::{GltfOptions, GltfSceneSelection};
 #[cfg(feature = "vrm")]
 pub use vrm::VrmMetadata;
@@ -38,7 +42,10 @@ use baozi_import::{
     ImportLimits, ImportMode, MatchConfidence, SceneSummary, SourceLocation, util::text::UTF8_BOM,
 };
 
-use crate::schema::{Document, ExtensionInspection, supports_extension};
+use crate::{
+    extensions::{GltfExtensionSite::Animation, ImportExtensions},
+    schema::{Document, ExtensionInspection, InspectionError, supports_extension},
+};
 
 /// Imports glTF 2.0 documents and binary GLB containers.
 #[derive(Debug, Default, Clone, Copy)]
@@ -95,9 +102,19 @@ impl FormatImporter for GltfImporter {
         let bytes = ctx.read_primary()?;
         let (json, bin) = glb::split(&bytes, ctx)?;
         let json = json_payload(json, ctx)?;
-        let extension_inspection =
-            schema::inspect_json(json, ctx.mode(), ctx.limits().max_diagnostics)
-                .map_err(|error| json_error(ctx, error))?;
+        let extensions = ImportExtensions::new(ctx.option::<GltfOptions>())?;
+        let mut inspection = schema::inspect_json(
+            json,
+            ctx.mode(),
+            ctx.limits().max_diagnostics,
+            &extensions,
+            &ctx.budget(),
+            ctx.cancellation(),
+        )
+        .map_err(|error| match error {
+            InspectionError::Json(error) => json_error(ctx, error),
+            InspectionError::Import(error) => error,
+        })?;
         let doc: Document = serde_json::from_slice(json).map_err(|error| json_error(ctx, error))?;
         ctx.check_cancelled()?;
         check_version(&doc.asset.version, doc.asset.min_version.as_deref())?;
@@ -108,7 +125,8 @@ impl FormatImporter for GltfImporter {
             metadata: schema::metadata(doc.extras.as_deref(), doc.extensions.as_ref())?,
             ..Default::default()
         };
-        check_extensions(&doc, extension_inspection, &mut scene, ctx)?;
+        let events = std::mem::take(&mut inspection.custom);
+        check_extensions(&doc, inspection, &extensions, &events, &mut scene, ctx)?;
         if let Some(generator) = &doc.asset.generator {
             scene.metadata.insert(
                 "asset.generator".into(),
@@ -132,12 +150,22 @@ impl FormatImporter for GltfImporter {
             .option::<GltfOptions>()
             .map(|options| options.scene_selection)
             .unwrap_or_default();
-        let _nodes = scene::read_scene(&doc, &resources, selection, &mut scene, ctx)?;
-        let appearance = materials::read_appearance(&doc, &mut scene, resources.budget(), ctx)?;
+        let project_animations = events
+            .iter()
+            .any(|event| matches!(event.site, Animation(_)));
+        let graph = scene::read_scene(
+            &doc,
+            &resources,
+            selection,
+            &mut scene,
+            ctx,
+            project_animations,
+        )?;
+        let mut appearance = materials::read_appearance(&doc, &mut scene, resources.budget(), ctx)?;
         #[cfg(feature = "vrm")]
         let thumbnail = vrm::read_metadata(
             &doc,
-            &_nodes,
+            &graph.nodes,
             &appearance.material_ids,
             &mut scene,
             resources.budget(),
@@ -145,8 +173,22 @@ impl FormatImporter for GltfImporter {
         )?;
         #[cfg(not(feature = "vrm"))]
         let thumbnail = None;
-        resources.read_images(&mut scene, thumbnail, ctx)?;
+        let images = resources.read_images(&mut scene, thumbnail, ctx)?;
         appearance.validate_images(&mut scene, ctx)?;
+        let projection = extensions::Projection {
+            graph: &graph,
+            appearance: &appearance,
+            images: &images,
+        };
+        extensions::read(
+            &extensions,
+            events,
+            &doc,
+            &resources,
+            projection,
+            &mut scene,
+            ctx,
+        )?;
         Ok(scene)
     }
 }
@@ -186,7 +228,9 @@ fn check_version(version: &str, min_version: Option<&str>) -> Result<(), ImportE
 
 fn check_extensions(
     doc: &Document,
-    inspection: ExtensionInspection,
+    inspection: ExtensionInspection<'_>,
+    custom: &ImportExtensions,
+    events: &[extensions::PendingExtension<'_>],
     scene: &mut Scene,
     ctx: &mut ImportContext<'_>,
 ) -> Result<(), ImportError> {
@@ -194,6 +238,8 @@ fn check_extensions(
         mut unknown,
         present_supported,
         invalid_hosts,
+        misplaced_custom,
+        ..
     } = inspection;
     let strict = ctx.mode() == ImportMode::Strict;
     let used = doc.extensions_used.iter().flatten();
@@ -206,7 +252,7 @@ fn check_extensions(
         HashSet::new()
     };
     for name in required {
-        if !supports_extension(name) {
+        if !supports_extension(name) && !custom.contains(name) {
             return Err(ImportError::invalid_data(format!(
                 "unsupported required glTF extension {name}"
             )));
@@ -228,6 +274,11 @@ fn check_extensions(
                 "required glTF extension {name} is missing from extensionsUsed"
             )));
         }
+        if misplaced_custom.contains(name.as_str()) {
+            return Err(ImportError::invalid_data(format!(
+                "required custom glTF extension {name} has an invalid host"
+            )));
+        }
     }
     for name in present_supported {
         if !used_names.contains(name.as_str()) {
@@ -236,8 +287,34 @@ fn check_extensions(
             )));
         }
     }
+    if !custom.is_empty() {
+        let mut payloads = HashSet::new();
+        for event in events {
+            if event.payload.is_some() && !payloads.contains(event.name) {
+                baozi_import::try_reserve_set(&mut payloads, 1, "glTF extension declarations")?;
+                payloads.insert(event.name);
+            }
+        }
+        for (name, required) in doc
+            .extensions_required
+            .iter()
+            .flatten()
+            .map(|name| (name, true))
+            .chain(used.clone().map(|name| (name, false)))
+        {
+            if custom.contains(name)
+                && !payloads.contains(name.as_str())
+                && !misplaced_custom.contains(name.as_str())
+            {
+                scene
+                    .metadata
+                    .entry(name.clone())
+                    .or_insert(MetadataValue::Bool(required));
+            }
+        }
+    }
     for name in used {
-        if !supports_extension(name) && !unknown.contains(name) {
+        if !supports_extension(name) && !custom.contains(name) && !unknown.contains(name) {
             unknown.insert(name.clone());
             scene
                 .metadata

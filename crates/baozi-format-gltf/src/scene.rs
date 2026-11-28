@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::mem::size_of;
 
 use baozi_core::{
-    AuthoredTransform, Mat4, MeshId, MeshInstance, MeshInstanceId, MetadataValue, Node, NodeId,
-    Quat, Scene, Skin, SkinId,
+    AuthoredTransform, CameraId, LightId, Mat4, MeshId, MeshInstance, MeshInstanceId,
+    MetadataValue, Node, NodeId, Quat, Scene, Skin, SkinId,
 };
 use baozi_import::{
     Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode, try_reserve,
@@ -76,13 +76,23 @@ pub(crate) struct RawSkin {
     extras: Option<Box<RawValue>>,
 }
 
+pub(crate) struct SceneProjection {
+    pub nodes: Vec<Option<NodeId>>,
+    pub meshes: HashMap<usize, MeshId>,
+    pub skins: HashMap<usize, SkinId>,
+    pub cameras: HashMap<usize, CameraId>,
+    pub lights: HashMap<usize, LightId>,
+    pub animations: HashMap<usize, usize>,
+}
+
 pub(crate) fn read_scene(
     doc: &Document,
     resources: &Resources<'_>,
     selection: GltfSceneSelection,
     scene: &mut Scene,
     ctx: &mut ImportContext<'_>,
-) -> Result<Vec<Option<NodeId>>, ImportError> {
+    project_animations: bool,
+) -> Result<SceneProjection, ImportError> {
     let parents = validate_graph(doc, ctx)?;
     let selected = select_scene(doc, selection, ctx)?;
     let mut inferred_roots = Vec::new();
@@ -189,8 +199,24 @@ pub(crate) fn read_scene(
         attachments.read(doc, raw, &mut node, scene)?;
         scene.nodes.push(node);
     }
-    animation::read_animations(doc, resources, &nodes, scene, budget, ctx)?;
-    Ok(nodes)
+    let mut animations = HashMap::new();
+    animation::read_animations(
+        doc,
+        resources,
+        &nodes,
+        scene,
+        budget,
+        ctx,
+        project_animations.then_some(&mut animations),
+    )?;
+    Ok(SceneProjection {
+        nodes,
+        meshes,
+        skins,
+        cameras: attachments.cameras,
+        lights: attachments.lights,
+        animations,
+    })
 }
 
 fn select_scene<'a>(

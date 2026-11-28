@@ -1,6 +1,8 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use baozi_core::{ImageId, MaterialId, MeshId, NodeId, Scene};
+
 use crate::{CancellationToken, PostProcessError, PostProcessErrorKind};
 
 /// A recoverable condition reported by a post-process pass.
@@ -33,13 +35,99 @@ pub struct PostProcessProgress<'a> {
 /// A synchronous observer for [`PostProcessProgress`] events.
 pub type PostProcessProgressCallback<'a> = dyn Fn(PostProcessProgress<'_>) + Send + Sync + 'a;
 
-/// Per-run cancellation, progress, and diagnostics for post-processing.
+/// Maps captured scene IDs through completed built-in arena compactions.
+///
+/// Queries return `None` for an unchanged arena or an ID outside the captured input.
+/// `Some(None)` means the original entry was removed. `Some(Some(id))` gives the current ID.
+/// Multiple original IDs can map to the same entry after a merge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArenaRemap {
+    nodes: ArenaMap<NodeId>,
+    meshes: ArenaMap<MeshId>,
+    materials: ArenaMap<MaterialId>,
+    images: ArenaMap<ImageId>,
+}
+
+impl ArenaRemap {
+    /// Looks up an original node ID.
+    pub fn node(&self, original: NodeId) -> Option<Option<NodeId>> {
+        self.nodes.get(original)
+    }
+
+    /// Looks up an original mesh ID.
+    pub fn mesh(&self, original: MeshId) -> Option<Option<MeshId>> {
+        self.meshes.get(original)
+    }
+
+    /// Looks up an original material ID.
+    pub fn material(&self, original: MaterialId) -> Option<Option<MaterialId>> {
+        self.materials.get(original)
+    }
+
+    /// Looks up an original image ID.
+    pub fn image(&self, original: ImageId) -> Option<Option<ImageId>> {
+        self.images.get(original)
+    }
+
+    fn new(scene: &Scene) -> Self {
+        Self {
+            nodes: ArenaMap::new(scene.nodes.len()),
+            meshes: ArenaMap::new(scene.meshes.len()),
+            materials: ArenaMap::new(scene.materials.len()),
+            images: ArenaMap::new(scene.images.len()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ArenaMap<Id> {
+    input_len: usize,
+    targets: Option<Vec<Option<Id>>>,
+}
+
+impl<Id: Copy + Into<u32>> ArenaMap<Id> {
+    fn new(input_len: usize) -> Self {
+        Self {
+            input_len,
+            targets: None,
+        }
+    }
+
+    fn get(&self, original: Id) -> Option<Option<Id>> {
+        self.targets
+            .as_ref()?
+            .get(original.into() as usize)
+            .copied()
+    }
+
+    fn compose(&mut self, mut next: Vec<Option<Id>>) {
+        if let Some(targets) = &mut self.targets {
+            for target in targets {
+                *target = target.and_then(|id| next.get(id.into() as usize).copied().flatten());
+            }
+        } else if self.input_len != 0 {
+            // Later passes can append entries, but only the original IDs are queried.
+            next.truncate(self.input_len);
+            self.targets = Some(next);
+        }
+    }
+}
+
+pub(crate) enum ArenaEdit {
+    Nodes(Vec<Option<NodeId>>),
+    Meshes(Vec<Option<MeshId>>),
+    Materials(Vec<Option<MaterialId>>),
+    Images(Vec<Option<ImageId>>),
+}
+
+/// Per-run cancellation, progress, diagnostics, and optional arena remapping for post-processing.
 pub struct PassContext<'a> {
     cancel: Option<&'a AtomicBool>,
     cancellation: Option<CancellationToken>,
     progress: Option<&'a PostProcessProgressCallback<'a>>,
     diagnostics: Vec<PostProcessDiagnostic>,
     max_diagnostics: usize,
+    arena_remap: Option<ArenaRemap>,
     #[cfg(feature = "parallel")]
     thread_pool: Option<&'a rayon::ThreadPool>,
 }
@@ -53,6 +141,7 @@ impl<'a> PassContext<'a> {
             progress: None,
             diagnostics: Vec::new(),
             max_diagnostics: 1024,
+            arena_remap: None,
             #[cfg(feature = "parallel")]
             thread_pool: None,
         }
@@ -76,6 +165,37 @@ impl<'a> PassContext<'a> {
     pub fn with_max_diagnostics(mut self, max_diagnostics: usize) -> Self {
         self.max_diagnostics = max_diagnostics;
         self
+    }
+
+    /// Starts a fresh capture of `scene`'s current node, mesh, material, and image IDs.
+    ///
+    /// Compositions accumulate across passes run with this context, including through
+    /// [`crate::Pipeline::run_with`]. Only entries present at the start of capture are queryable.
+    /// Capture covers completed built-in compactions, including those before a later pass fails.
+    pub fn with_arena_remap(mut self, scene: &Scene) -> Self {
+        self.arena_remap = Some(ArenaRemap::new(scene));
+        self
+    }
+
+    /// Borrows the mapping accumulated so far, if capture is enabled.
+    pub fn arena_remap(&self) -> Option<&ArenaRemap> {
+        self.arena_remap.as_ref()
+    }
+
+    /// Takes the accumulated mapping and turns off capture for subsequent passes.
+    pub fn take_arena_remap(&mut self) -> Option<ArenaRemap> {
+        self.arena_remap.take()
+    }
+
+    pub(crate) fn record_arena_edit(&mut self, edit: ArenaEdit) {
+        if let Some(remap) = &mut self.arena_remap {
+            match edit {
+                ArenaEdit::Nodes(next) => remap.nodes.compose(next),
+                ArenaEdit::Meshes(next) => remap.meshes.compose(next),
+                ArenaEdit::Materials(next) => remap.materials.compose(next),
+                ArenaEdit::Images(next) => remap.images.compose(next),
+            }
+        }
     }
 
     /// Borrows a host-owned Rayon pool for independent built-in geometry work.
@@ -146,6 +266,7 @@ impl<'a> PassContext<'a> {
             progress: None,
             diagnostics: Vec::new(),
             max_diagnostics: self.remaining_diagnostics(),
+            arena_remap: None,
             thread_pool: None,
         }
     }

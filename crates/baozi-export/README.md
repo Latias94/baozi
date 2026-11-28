@@ -37,6 +37,11 @@ Both options preserve binary32 positions, UVs, and authored animation keys durin
 compression. `gltf.quantization` reports changes to directions or colors. Strict
 export rejects those changes.
 
+Use `formats::GltfExportExtensions` to install custom glTF extension handlers. A handler can
+emit an extension on an existing glTF object, append aligned binary views, and report loss
+through the selected export mode. Use `baozi_postprocess::TranscodeImages` with a caller-supplied
+codec to prepare images for the destination format before export.
+
 STL and PLY default to binary. Set `formats::StlEncoding` or `formats::PlyEncoding`
 to select ASCII. OBJ can write an MTL library and encoded image sidecars.
 3MF writes a self-contained ZIP package with shared triangle meshes, build components, and

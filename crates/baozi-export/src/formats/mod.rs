@@ -14,7 +14,10 @@ pub mod stl;
 pub mod threemf;
 
 #[cfg(feature = "format-gltf")]
-pub use gltf::{GltfBuffer, GltfCompression, GltfExporter, GltfImageStorage};
+pub use gltf::{
+    GltfBuffer, GltfCompression, GltfExportExtension, GltfExportExtensionContext,
+    GltfExportExtensions, GltfExporter, GltfExtensionTarget, GltfImageStorage,
+};
 #[cfg(feature = "format-obj")]
 pub use obj::ObjExporter;
 #[cfg(feature = "format-ply")]

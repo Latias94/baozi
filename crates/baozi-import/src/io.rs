@@ -1,11 +1,14 @@
 //! Asset handles and pluggable I/O backends.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{Cursor, Error, ErrorKind, Read, Seek};
+use std::mem::size_of;
 use std::sync::Arc;
 
-use crate::{AssetPath, IoError};
+use crate::{AssetPath, CancellationToken, IoError, SharedByteBudget};
+
+const DIRECTORY_LISTING_BYTES: &str = "directory listing bytes";
 
 /// A readable, seekable asset stream.
 pub trait AssetStream: Read + Seek + Send {
@@ -42,7 +45,7 @@ impl fmt::Debug for AssetHandle {
     }
 }
 
-/// Opens primary assets and resolves references declared by those assets.
+/// Opens assets and discovers or resolves their sidecars.
 pub trait AssetIo: Send + Sync {
     /// Opens data at the given backend path.
     fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError>;
@@ -57,10 +60,48 @@ pub trait AssetIo: Send + Sync {
     fn resolve(&self, origin: &AssetPath, reference: &str) -> Result<AssetPath, IoError> {
         Ok(origin.resolve_from_file(reference)?)
     }
+
+    /// Lists distinct direct children in ascending path order, including directories.
+    /// Returned paths are in the backend's namespace. For local namespaces,
+    /// `AssetPath::new(".")` refers to the relative root.
+    /// The default returns [`IoError::Unsupported`].
+    fn list_dir(&self, _dir: &AssetPath) -> Result<Vec<AssetPath>, IoError> {
+        Err(IoError::Unsupported)
+    }
+
+    /// Lists direct children with an entry limit, a shared byte budget, and cooperative
+    /// cancellation. Each result charges its UTF-8 paths and `AssetPath` slots to `budget`.
+    /// The default wraps [`Self::list_dir`] and checks and charges the returned listing.
+    /// Overrides can use [`SharedByteBudget::reserve_io`] before allocating the result.
+    /// That method returns a structured [`IoError::LimitExceeded`] if the bytes exceed the budget.
+    /// Commit the reservation on success to keep the bytes charged for the lifetime of the budget.
+    fn list_dir_bounded(
+        &self,
+        dir: &AssetPath,
+        max_entries: usize,
+        budget: &SharedByteBudget,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<AssetPath>, IoError> {
+        check_cancelled(cancellation)?;
+        let listing = self.list_dir(dir);
+        check_cancelled(cancellation)?;
+        let children = listing?;
+        check_directory_count(children.len(), max_entries)?;
+        let mut bytes = 0;
+        for path in &children {
+            check_cancelled(cancellation)?;
+            bytes = directory_bytes_with_path(bytes, path.as_str().len())?;
+        }
+        let reservation = budget.reserve_io(DIRECTORY_LISTING_BYTES, bytes)?;
+        check_cancelled(cancellation)?;
+        reservation.commit();
+        Ok(children)
+    }
 }
 
 /// An in-memory asset namespace that shares payloads with its callers.
 /// References from URI origins use RFC 3986 resolution.
+/// Directory listings support local paths and infer directories from stored descendants.
 ///
 /// # Examples
 ///
@@ -136,6 +177,123 @@ impl AssetIo for MemoryAssetIo {
             Ok(origin.resolve_from_file(reference)?)
         }
     }
+
+    fn list_dir(&self, dir: &AssetPath) -> Result<Vec<AssetPath>, IoError> {
+        self.list_dir_bounded(
+            dir,
+            usize::MAX,
+            &SharedByteBudget::new(u64::MAX),
+            &CancellationToken::new(),
+        )
+    }
+
+    fn list_dir_bounded(
+        &self,
+        dir: &AssetPath,
+        max_entries: usize,
+        budget: &SharedByteBudget,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<AssetPath>, IoError> {
+        list_indexed_dir(self.assets.keys(), dir, false, max_entries, budget, || {
+            check_cancelled(cancellation)
+        })
+    }
+}
+
+pub(crate) fn check_cancelled(cancellation: &CancellationToken) -> Result<(), IoError> {
+    if cancellation.is_cancelled() {
+        Err(IoError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn check_directory_count(count: usize, max_entries: usize) -> Result<(), IoError> {
+    IoError::check_limit("directory entries", count as u64, max_entries as u64)
+}
+
+/// Checks the running footprint before staging another entry, without charging it.
+pub(crate) fn check_directory_path_bytes(
+    budget: &SharedByteBudget,
+    bytes: u64,
+    path_len: usize,
+) -> Result<u64, IoError> {
+    let bytes = directory_bytes_with_path(bytes, path_len)?;
+    budget.check_io(DIRECTORY_LISTING_BYTES, bytes)?;
+    Ok(bytes)
+}
+
+pub(crate) fn list_indexed_dir<'a>(
+    paths: impl Iterator<Item = &'a AssetPath>,
+    dir: &AssetPath,
+    explicit_directory: bool,
+    max_entries: usize,
+    budget: &SharedByteBudget,
+    checkpoint: impl Fn() -> Result<(), IoError>,
+) -> Result<Vec<AssetPath>, IoError> {
+    checkpoint()?;
+    if dir.is_uri() {
+        return Err(IoError::UnsupportedPath);
+    }
+    let mut has_exact_path = false;
+    let mut children = HashSet::new();
+    let mut bytes = 0;
+    for path in paths {
+        checkpoint()?;
+        has_exact_path |= path == dir;
+        if let Some(child) = path.child_of(dir)
+            && !children.contains(child)
+        {
+            check_directory_count(children.len().saturating_add(1), max_entries)?;
+            bytes = check_directory_path_bytes(budget, bytes, child.len())?;
+            children.try_reserve(1).map_err(Error::other)?;
+            children.insert(child);
+        }
+    }
+    checkpoint()?;
+    if children.is_empty() && !dir.is_relative_root() && !explicit_directory {
+        let kind = if has_exact_path {
+            ErrorKind::NotADirectory
+        } else {
+            ErrorKind::NotFound
+        };
+        return Err(Error::from(kind).into());
+    }
+
+    copy_directory_paths(children.into_iter(), None, budget, bytes, checkpoint)
+}
+
+pub(crate) fn copy_directory_paths<'a>(
+    paths: impl ExactSizeIterator<Item = &'a str>,
+    parent: Option<&AssetPath>,
+    budget: &SharedByteBudget,
+    bytes: u64,
+    checkpoint: impl Fn() -> Result<(), IoError>,
+) -> Result<Vec<AssetPath>, IoError> {
+    let (prefix, separator) = parent.map_or(("", ""), |dir| (dir.as_str(), "/"));
+    checkpoint()?;
+    let reservation = budget.reserve_io(DIRECTORY_LISTING_BYTES, bytes)?;
+    let mut listing = Vec::new();
+    listing
+        .try_reserve_exact(paths.len())
+        .map_err(Error::other)?;
+    for path in paths {
+        checkpoint()?;
+        let path = AssetPath::try_from_normalized_parts(&[prefix, separator, path])
+            .map_err(Error::other)?;
+        listing.push(path);
+    }
+    listing.sort_unstable();
+    checkpoint()?;
+    reservation.commit();
+    Ok(listing)
+}
+
+fn directory_bytes_with_path(bytes: u64, path_len: usize) -> Result<u64, IoError> {
+    bytes
+        .checked_add(path_len as u64)
+        .and_then(|total| total.checked_add(size_of::<AssetPath>() as u64))
+        .ok_or_else(|| Error::other("directory listing byte count overflow").into())
 }
 
 #[cfg(test)]

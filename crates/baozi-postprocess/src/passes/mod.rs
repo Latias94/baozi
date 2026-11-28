@@ -23,6 +23,7 @@ mod split_bones;
 mod split_meshes;
 mod tangents;
 pub(crate) mod topology;
+mod transcode_images;
 pub(crate) mod triangulate;
 mod vertex_fetch;
 pub(crate) mod vertex_map;
@@ -45,5 +46,8 @@ pub use space::{ConvertSpace, FlipUVs};
 pub use split_bones::SplitByBoneCount;
 pub use split_meshes::SplitLargeMeshes;
 pub use tangents::{GenerateBakedTextureTangents, GenerateTangents};
+pub use transcode_images::{
+    ImageTranscodeRequest, ImageTranscoder, TranscodeImages, TranscodedImage,
+};
 pub use triangulate::Triangulate;
 pub use vertex_fetch::OptimizeVertexFetch;

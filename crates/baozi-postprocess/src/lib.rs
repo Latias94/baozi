@@ -15,7 +15,8 @@ pub mod util;
 
 pub use baozi_core::CancellationToken;
 pub use context::{
-    PassContext, PostProcessDiagnostic, PostProcessProgress, PostProcessProgressCallback,
+    ArenaRemap, PassContext, PostProcessDiagnostic, PostProcessProgress,
+    PostProcessProgressCallback,
 };
 pub use error::{PostProcessError, PostProcessErrorKind};
 pub use passes::*;

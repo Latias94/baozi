@@ -7,10 +7,12 @@ use baozi_core::{
 use serde_json::{Value, json};
 
 use super::binding::{self, Group};
-use super::{Builder, JsonObject, appearance_object, metadata_map, mtoon};
+use super::{
+    Builder, JsonObject, Target, appearance_host_object, appearance_object, metadata_map, mtoon,
+};
 use crate::{ExportContext, ExportError};
 
-const PBR: &str = "pbrMetallicRoughness";
+pub(super) const PBR: &str = "pbrMetallicRoughness";
 const UNLIT: &str = "KHR_materials_unlit";
 const EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
 const IOR: &str = "KHR_materials_ior";
@@ -108,15 +110,16 @@ impl MaterialRow {
     }
 }
 
-pub(super) fn write(
-    builder: &mut Builder<'_, '_>,
+pub(super) fn write<'scene>(
+    builder: &mut Builder<'scene, '_>,
     texture_ids: &[Option<usize>],
     index: usize,
-    material: &Material,
+    material: &'scene Material,
 ) -> Result<JsonObject, ExportError> {
     let location = format!("material {index}");
-    let core = appearance_object(
-        builder.ctx,
+    let core = appearance_host_object(
+        builder,
+        Target::Material(index),
         material.name.as_deref(),
         &material.metadata,
         &location,
@@ -207,10 +210,20 @@ pub(super) fn write(
         builder,
         &mut row,
         texture_ids,
-        material,
+        (index, material),
         pbr.unwrap_or_default(),
         &location,
     )?;
+    for &(_, slot) in binding::SLOTS {
+        if !row.has_slot(slot) {
+            binding::warn_omitted_extensions(
+                builder.ctx,
+                slot,
+                slot.metadata(&material.metadata),
+                &location,
+            )?;
+        }
+    }
 
     if row.extensions.contains_key(VOLUME) {
         // A zero transmission factor keeps an otherwise independent volume inactive.
@@ -520,11 +533,11 @@ fn write_lobes(
     Ok(())
 }
 
-fn write_bindings(
-    builder: &mut Builder<'_, '_>,
+fn write_bindings<'scene>(
+    builder: &mut Builder<'scene, '_>,
     row: &mut MaterialRow,
     texture_ids: &[Option<usize>],
-    material: &Material,
+    (material_index, material): (usize, &'scene Material),
     pbr: PbrMetallicRoughness,
     location: &str,
 ) -> Result<(), ExportError> {
@@ -583,11 +596,6 @@ fn write_bindings(
             )?;
             continue;
         };
-        let group = match slot.group {
-            Group::Material => &material.metadata,
-            Group::Pbr => metadata_map(&material.metadata, PBR),
-            Group::Extension(name) => metadata_map(&material.metadata, name),
-        };
         if row.has_slot(slot) {
             builder.ctx.warn_loss(
                 "gltf.texture_duplicate",
@@ -595,8 +603,14 @@ fn write_bindings(
             )?;
             continue;
         }
-        let metadata = metadata_map(group, slot.field);
-        if let Some(info) = binding::write(builder, binding, slot, texture, metadata, &location)? {
+        let metadata = slot.metadata(&material.metadata);
+        let target = Target::TextureInfo {
+            material: material_index,
+            role: binding.role,
+        };
+        if let Some(info) =
+            binding::write(builder, binding, slot, texture, metadata, &location, target)?
+        {
             row.group(slot.group)
                 .insert(slot.field.into(), Value::Object(info));
         }

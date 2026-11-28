@@ -40,7 +40,9 @@ impl SharedByteBudget {
         self.reserve_io(resource, length).map_err(import_limit)
     }
 
-    pub(crate) fn reserve_io(
+    /// Reserves bytes for an asset backend. Exceeding the shared budget returns
+    /// [`IoError::LimitExceeded`]. Dropping the reservation before committing releases its bytes.
+    pub fn reserve_io(
         &self,
         resource: &'static str,
         length: u64,
@@ -51,6 +53,11 @@ impl SharedByteBudget {
             budget: self.clone(),
             length,
         })
+    }
+
+    pub(crate) fn check_io(&self, resource: &'static str, length: u64) -> Result<(), IoError> {
+        self.checked_total(resource, self.used(), length)
+            .map(|_| ())
     }
 
     fn checked_total(

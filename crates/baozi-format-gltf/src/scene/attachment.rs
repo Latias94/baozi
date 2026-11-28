@@ -79,8 +79,8 @@ struct Spot {
 
 #[derive(Default)]
 pub(super) struct Attachments {
-    cameras: HashMap<usize, CameraId>,
-    lights: HashMap<usize, LightId>,
+    pub(super) cameras: HashMap<usize, CameraId>,
+    pub(super) lights: HashMap<usize, LightId>,
     light_definitions: Option<LightDefinitions>,
 }
 

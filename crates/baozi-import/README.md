@@ -20,4 +20,8 @@ Open it from immutable bytes or a seekable `AssetHandle` and use it as a separat
 Archive entries resolve inside the container, never on the host filesystem. Declared and
 decompressed sizes are subject to import limits, and cached reads share bytes.
 
+Use `ImportContext::list_dir` to discover children in filesystem, memory, and ZIP namespaces.
+`util::binary::BinaryReader` reads bounded binary records. The optional `encoding_rs` and
+`xml` features support explicitly encoded text and bounded XML events.
+
 Licensed under MIT or Apache-2.0.

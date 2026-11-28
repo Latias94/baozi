@@ -79,6 +79,35 @@ fn xml_rejects_dtd_duplicate_ids_and_oversize_attributes() {
 }
 
 #[test]
+fn xml_resolves_scoped_namespaces_and_validates_skipped_attributes() {
+    let xml = r#"<c:COLLADA xmlns:c="http://www.collada.org/2005/11/COLLADASchem&#97;" version="1.4.1">
+ <c:extra xmlns:c="urn:vendor" vendor:attribute="ignored"><c:asset><c:up_axis>X_UP</c:up_axis></c:asset></c:extra>
+ <c:asset><c:up_axis>Z_UP</c:up_axis></c:asset>
+</c:COLLADA>"#;
+    let importer = importer(ImportMode::Strict);
+    let scene = importer
+        .read_bytes("namespace.dae", xml.as_bytes())
+        .unwrap()
+        .scene;
+    assert_eq!(scene.space.up_axis, Some(Axis::PosZ));
+
+    for (attribute, expected) in [
+        ("vendor:bad='&unknown;'", "unrecognized entity"),
+        ("xmlns:='urn:vendor'", "invalid qualified XML name"),
+    ] {
+        let malformed = xml.replace("<c:extra", &format!("<c:extra {attribute}"));
+        let error = importer
+            .read_bytes("namespace.dae", malformed.as_bytes())
+            .unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+        let location = error.location().unwrap();
+        assert_eq!(location.path.as_ref().unwrap().as_str(), "namespace.dae");
+        let start = malformed.find("<c:asset>").unwrap();
+        assert_eq!(location.byte_span, Some(start..start));
+    }
+}
+
+#[test]
 fn only_lenient_mode_retains_ids_with_spaces_for_local_references() {
     let source = br##"<COLLADA version="1.4.1">
 <library_nodes><node id="Library node"><translate>1 2 3</translate></node></library_nodes>

@@ -6,8 +6,9 @@ use std::{
 use baozi_core::{
     Mat4, MetadataMap, MetadataValue, MipmapFilter, Sampler, TexelFilter, TextureAddressMode,
 };
-use baozi_import::{AssetPath, ImportContext, ImportError, ImportLimits, ImportMode};
-use quick_xml::events::BytesStart;
+use baozi_import::{
+    AssetPath, ImportContext, ImportError, ImportLimits, ImportMode, util::xml::StartTag,
+};
 
 use crate::{
     invalid,
@@ -204,10 +205,10 @@ impl ModelContext {
     fn resource(
         &self,
         xml: &mut Xml<'_, '_>,
-        start: &BytesStart<'_>,
+        start: &StartTag<'_, '_>,
         counts: &mut ParseCounts,
     ) -> Result<Option<(u32, Resource)>, ImportError> {
-        let name = start.local_name().into_inner();
+        let name = start.local_name();
         let namespace = xml.namespace(start);
         let material_namespace = namespace == Some(MATERIAL);
         let kind = match (namespace, name) {
@@ -292,7 +293,7 @@ impl ModelContext {
     fn object(
         &self,
         xml: &mut Xml<'_, '_>,
-        start: &BytesStart<'_>,
+        start: &StartTag<'_, '_>,
         counts: &mut ParseCounts,
     ) -> Result<Object, ImportError> {
         let [name, kind, part_number, group, index] =
@@ -355,7 +356,7 @@ impl ModelContext {
     fn texture(
         &self,
         xml: &mut Xml<'_, '_>,
-        start: &BytesStart<'_>,
+        start: &StartTag<'_, '_>,
     ) -> Result<TextureDef, ImportError> {
         let [path, media_type, wrap_u, wrap_v, filter] = attrs(
             start,
@@ -500,7 +501,7 @@ fn read_mesh(
     })
 }
 
-fn read_triangle(start: &BytesStart<'_>, mode: ImportMode) -> Result<Triangle, ImportError> {
+fn read_triangle(start: &StartTag<'_, '_>, mode: ImportMode) -> Result<Triangle, ImportError> {
     let [first, second, third, group, prop1, prop2, prop3] =
         attrs(start, ["v1", "v2", "v3", "pid", "p1", "p2", "p3"])?;
     let vertices = [
@@ -526,7 +527,7 @@ fn entries<T>(
     counts: &mut ParseCounts,
     namespace: &str,
     item: &str,
-    mut parse: impl FnMut(&mut Xml<'_, '_>, &BytesStart<'_>) -> Result<T, ImportError>,
+    mut parse: impl FnMut(&mut Xml<'_, '_>, &StartTag<'_, '_>) -> Result<T, ImportError>,
 ) -> Result<Vec<T>, ImportError> {
     let mut values = Vec::new();
     xml.children(|xml, start| {

@@ -8,7 +8,7 @@ pub(crate) fn update_ids(
     materials: &[Option<MaterialId>],
     textures: &[bool],
     samplers: &[bool],
-) -> Result<(), ImportError> {
+) -> Result<Vec<Option<u32>>, ImportError> {
     let textures = compact_id_map(textures)?;
     let samplers = compact_id_map(samplers)?;
     let material_id = |source: MaterialId| {
@@ -30,22 +30,22 @@ pub(crate) fn update_ids(
     }
     for material in &mut scene.materials {
         for binding in &mut material.bindings {
-            binding.texture = TextureId(*item(&textures, binding.texture.index(), "texture")?);
+            binding.texture = TextureId(projected(&textures, binding.texture.index(), "texture")?);
         }
     }
     for texture in &mut scene.textures {
         if let Some(sampler) = &mut texture.sampler {
-            *sampler = SamplerId(*item(&samplers, sampler.index(), "sampler")?);
+            *sampler = SamplerId(projected(&samplers, sampler.index(), "sampler")?);
         }
     }
-    Ok(())
+    Ok(textures)
 }
 
 pub(crate) fn image_projection(
     scene: &mut Scene,
     images: usize,
     thumbnail: Option<usize>,
-) -> Result<Vec<bool>, ImportError> {
+) -> Result<Vec<Option<u32>>, ImportError> {
     let selected = selected(
         images,
         scene
@@ -57,9 +57,9 @@ pub(crate) fn image_projection(
     )?;
     let remap = compact_id_map(&selected)?;
     for texture in &mut scene.textures {
-        texture.image = ImageId(remap[texture.image.index()]);
+        texture.image = ImageId(projected(&remap, texture.image.index(), "image")?);
     }
-    Ok(selected)
+    Ok(remap)
 }
 
 pub(crate) fn selected(
@@ -78,15 +78,21 @@ pub(crate) fn selected(
     Ok(mask)
 }
 
-fn compact_id_map(selected: &[bool]) -> Result<Vec<u32>, ImportError> {
+fn projected(ids: &[Option<u32>], source: usize, kind: &'static str) -> Result<u32, ImportError> {
+    item(ids, source, kind)?
+        .ok_or_else(|| ImportError::invalid_data(format!("unprojected glTF {kind} {source}")))
+}
+
+fn compact_id_map(selected: &[bool]) -> Result<Vec<Option<u32>>, ImportError> {
     let mut remap = Vec::new();
     try_reserve(&mut remap, selected.len(), "glTF appearance IDs")?;
-    remap.resize(selected.len(), 0);
     let mut next = 0;
-    for (index, &keep) in selected.iter().enumerate() {
+    for &keep in selected {
         if keep {
-            remap[index] = id(next)?;
+            remap.push(Some(id(next)?));
             next += 1;
+        } else {
+            remap.push(None);
         }
     }
     Ok(remap)

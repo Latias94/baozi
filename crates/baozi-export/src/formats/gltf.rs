@@ -3,6 +3,7 @@
 mod animation;
 mod appearance;
 mod compression;
+mod extensions;
 mod geometry;
 mod graph;
 #[cfg(feature = "meshopt")]
@@ -23,6 +24,11 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, ExportOption, FormatExporter,
+};
+
+use extensions::{DeferredMetadata, ExtensionLoss, RegisteredExtensions};
+pub use extensions::{
+    GltfExportExtension, GltfExportExtensionContext, GltfExportExtensions, GltfExtensionTarget,
 };
 
 /// Buffer storage for `.gltf` output. `.glb` always uses a binary chunk.
@@ -133,7 +139,8 @@ fn build_document(
     let converted = adapt_scene(scene, ctx)?;
     let scene = converted.as_ref();
     let storage = ctx.option::<GltfBuffer>().copied().unwrap_or_default();
-    let mut builder = Builder::new(ctx, compression);
+    let extensions = RegisteredExtensions::prepare(ctx)?;
+    let mut builder = Builder::new(ctx, compression, extensions);
     builder.document_metadata(&scene.metadata)?;
     appearance::write(&mut builder, scene)?;
     let meshes = geometry::write(&mut builder, scene)?;
@@ -141,6 +148,8 @@ fn build_document(
     animation::write(&mut builder, scene, &graph)?;
     vrm::write(&mut builder, scene, &mut graph)?;
     graph.finish(&mut builder, scene)?;
+    let extensions = std::mem::take(&mut builder.extensions);
+    let builder = extensions.apply(builder, scene, &meshes)?;
     builder.finish(glb, storage)
 }
 
@@ -263,22 +272,30 @@ struct Builder<'ctx, 'options> {
     root: Map<String, Value>,
     ctx: &'ctx mut ExportContext<'options>,
     compression: GltfCompression,
+    extensions: RegisteredExtensions,
+    deferred_metadata: DeferredMetadata<'ctx>,
     image_ids: Vec<Option<usize>>,
     accessors: Vec<Value>,
     views: Vec<Value>,
     bin: Vec<u8>,
     #[cfg(feature = "meshopt")]
     fallback_len: usize,
-    used: BTreeSet<&'static str>,
-    required: BTreeSet<&'static str>,
+    used: BTreeSet<Cow<'static, str>>,
+    required: BTreeSet<Cow<'static, str>>,
 }
 
 impl<'ctx, 'options> Builder<'ctx, 'options> {
-    fn new(ctx: &'ctx mut ExportContext<'options>, compression: GltfCompression) -> Self {
+    fn new(
+        ctx: &'ctx mut ExportContext<'options>,
+        compression: GltfCompression,
+        extensions: RegisteredExtensions,
+    ) -> Self {
         Self {
             root: Map::new(),
             ctx,
             compression,
+            extensions,
+            deferred_metadata: DeferredMetadata::default(),
             image_ids: Vec::new(),
             accessors: Vec::new(),
             views: Vec::new(),
@@ -290,13 +307,19 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
         }
     }
 
-    fn document_metadata(&mut self, metadata: &MetadataMap) -> Result<(), ExportError> {
-        for key in metadata.keys() {
-            let (location, key) = key
+    fn document_metadata(&mut self, metadata: &'ctx MetadataMap) -> Result<(), ExportError> {
+        for (source_key, value) in metadata {
+            let (location, key) = source_key
                 .strip_prefix("asset.")
-                .map_or(("document", key.as_str()), |key| ("asset", key));
+                .map_or(("document", source_key.as_str()), |key| ("asset", key));
             if extension_metadata_key(key) {
-                self.warn_extension_metadata(location, key)?;
+                self.extension_metadata(
+                    (location == "document").then_some(GltfExtensionTarget::Document),
+                    key,
+                    value,
+                    "gltf.extension_metadata",
+                    location,
+                )?;
             }
         }
         let mut asset = Map::from_iter([("version".into(), json!("2.0"))]);
@@ -320,7 +343,10 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
                 | ("gltf.scene", MetadataValue::Map(_))
                 | ("asset.generator" | "asset.copyright", MetadataValue::String(_)) => false,
                 ("vrm", MetadataValue::Map(entries)) if entries.contains_key("projection") => false,
-                _ => !extension_metadata_key(key.strip_prefix("asset.").unwrap_or(key)),
+                _ => {
+                    !extension_metadata_key(key.strip_prefix("asset.").unwrap_or(key))
+                        && !self.extensions.defers_extras(key)
+                }
             });
         insert_extras(self.ctx, &mut self.root, metadata.get("extras"), rest)?;
         self.root.insert("asset".into(), Value::Object(asset));
@@ -328,33 +354,74 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
     }
 
     fn warn_extension_metadata(&mut self, location: &str, key: &str) -> Result<(), ExportError> {
-        self.ctx.warn_loss(
-            "gltf.extension_metadata",
-            format!("{location} has unsupported extension metadata {key:?}"),
-        )
+        extensions::warn_metadata_loss(self.ctx, "gltf.extension_metadata", location, key)
+    }
+
+    fn extension_metadata(
+        &mut self,
+        target: Option<GltfExtensionTarget>,
+        key: &'ctx str,
+        value: &'ctx MetadataValue,
+        code: &'static str,
+        location: &str,
+    ) -> Result<(), ExportError> {
+        if let Some(target) = target
+            && self.extensions.contains(key)
+        {
+            self.deferred_metadata.push(
+                target,
+                ExtensionLoss {
+                    key,
+                    value,
+                    code,
+                    location: location.into(),
+                },
+            );
+            Ok(())
+        } else {
+            extensions::warn_metadata_loss(self.ctx, code, location, key)
+        }
     }
 
     fn entity_object(
         &mut self,
         name: Option<&str>,
-        metadata: &MetadataMap,
+        metadata: &'ctx MetadataMap,
         location: &str,
     ) -> Result<Map<String, Value>, ExportError> {
-        for key in metadata.keys() {
+        self.host_object(None, name, metadata, location)
+    }
+
+    fn host_object(
+        &mut self,
+        target: Option<GltfExtensionTarget>,
+        name: Option<&str>,
+        metadata: &'ctx MetadataMap,
+        location: &str,
+    ) -> Result<Map<String, Value>, ExportError> {
+        for (key, value) in metadata {
             if extension_metadata_key(key) {
-                self.warn_extension_metadata(location, key)?;
+                self.extension_metadata(target, key, value, "gltf.extension_metadata", location)?;
             }
         }
-        object_with_metadata(self.ctx, name, metadata, |key| !extension_metadata_key(key))
+        object_with_metadata(self.ctx, name, metadata, |key| {
+            !(extension_metadata_key(key)
+                || matches!(target, Some(GltfExtensionTarget::Node(_)))
+                    && self.extensions.defers_extras(key))
+        })
+    }
+
+    fn omit_extension_host(&mut self, target: GltfExtensionTarget) -> Result<(), ExportError> {
+        self.deferred_metadata.omit(self.ctx, target)
     }
 
     fn extend(&mut self, name: &'static str) {
-        self.used.insert(name);
+        self.used.insert(Cow::Borrowed(name));
     }
 
     fn require(&mut self, name: &'static str) {
         self.extend(name);
-        self.required.insert(name);
+        self.required.insert(Cow::Borrowed(name));
     }
 
     fn root_extension(&mut self, name: &'static str, value: Value) {
@@ -385,8 +452,12 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
         stride: Option<usize>,
         encode: impl FnOnce(&mut Vec<u8>, &ExportContext<'_>) -> Result<(), ExportError>,
     ) -> Result<usize, ExportError> {
+        let previous_len = self.bin.len();
         let offset = self.reserve_bin(len)?;
-        encode(&mut self.bin, self.ctx)?;
+        if let Err(error) = encode(&mut self.bin, self.ctx) {
+            self.bin.truncate(previous_len);
+            return Err(error);
+        }
         debug_assert_eq!(offset + len, self.bin.len());
         let index = self.views.len();
         self.views.push(buffer_view(0, offset, len, target, stride));
@@ -481,12 +552,17 @@ impl<'ctx, 'options> Builder<'ctx, 'options> {
         let used = std::mem::take(&mut self.used);
         self.array(
             "extensionsUsed",
-            used.into_iter().map(Value::from).collect(),
+            used.into_iter()
+                .map(|name| Value::String(name.into_owned()))
+                .collect(),
         );
         let required = std::mem::take(&mut self.required);
         self.array(
             "extensionsRequired",
-            required.into_iter().map(Value::from).collect(),
+            required
+                .into_iter()
+                .map(|name| Value::String(name.into_owned()))
+                .collect(),
         );
         let mut bin = std::mem::take(&mut self.bin);
         if !bin.is_empty() {
@@ -725,26 +801,17 @@ fn insert_extras<'a>(
     source: Option<&MetadataValue>,
     others: impl Iterator<Item = (&'a String, &'a MetadataValue)>,
 ) -> Result<(), ExportError> {
-    let source = source
-        .map(|source| metadata_value(ctx, source))
-        .transpose()?;
+    if let Some(source) = source {
+        value.insert("extras".into(), metadata_value(ctx, source)?);
+    }
     let mut others = others.peekable();
-    if others.peek().is_none() {
-        if let Some(source) = source {
-            value.insert("extras".into(), source);
-        }
-    } else {
-        let mut extras = match source {
-            Some(Value::Object(map)) => map,
-            Some(other) => Map::from_iter([("extras".into(), other)]),
-            None => Map::new(),
-        };
+    if others.peek().is_some() {
+        let extras = object_extras(value);
         for (key, item) in others {
             if let serde_json::map::Entry::Vacant(entry) = extras.entry(key.clone()) {
                 entry.insert(metadata_value(ctx, item)?);
             }
         }
-        value.insert("extras".into(), Value::Object(extras));
     }
     Ok(())
 }

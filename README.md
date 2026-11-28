@@ -3,9 +3,11 @@
 Baozi loads 3D models into an owned Rust `Scene`. Load files or bytes with the built-in formats,
 compose geometry passes, and export the scene to a file or an application-provided sink.
 
+To try the development version, clone this repository and add the facade as a path dependency.
+
 ```toml
 [dependencies]
-baozi = "0.1"
+baozi = { path = "path/to/baozi/crates/baozi" }
 ```
 
 ```rust
@@ -88,6 +90,7 @@ influences and morph deltas. Run `Scene::validate()` after editing the public fi
 
 Add an importer with the three-method `FormatImporter` trait. Build custom geometry operations with
 `PostProcessPass`. Both are available through the facade and as standalone library interfaces.
+Use `GltfOptions` and `GltfExportExtensions` to register custom extensions on the built-in glTF codec.
 [Format onboarding](docs/contributing/format-onboarding.md) · [Custom plugin example](crates/baozi/examples/custom_format.rs)
 
 The workspace targets Rust 1.88 and the 2024 edition. Baozi is in pre-release development under

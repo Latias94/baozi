@@ -141,7 +141,7 @@ impl<'a> Resources<'a> {
         scene: &mut Scene,
         thumbnail: Option<usize>,
         ctx: &mut ImportContext<'_>,
-    ) -> Result<(), ImportError> {
+    ) -> Result<Vec<Option<u32>>, ImportError> {
         let mut ranges = HashMap::<ImageView, Bytes>::new();
         let mut inline = HashMap::<&str, UriData>::new();
         let mut external = HashSet::new();
@@ -151,17 +151,18 @@ impl<'a> Resources<'a> {
         });
         let selected = crate::appearance::image_projection(scene, self.doc.images.len(), embedded)?;
         #[cfg(feature = "vrm")]
-        if let Some(source) = thumbnail.filter(|&source| selected[source]) {
-            let id = selected[..source].iter().filter(|&&keep| keep).count();
-            crate::vrm::project_thumbnail_image(scene, source, id, &self.budget)?;
+        if let Some((source, id)) =
+            thumbnail.and_then(|source| Some((source, selected.get(source).copied().flatten()?)))
+        {
+            crate::vrm::project_thumbnail_image(scene, source, id as usize, &self.budget)?;
         }
         try_reserve(
             &mut scene.images,
-            selected.iter().filter(|&&keep| keep).count(),
+            selected.iter().flatten().count(),
             "glTF images",
         )?;
-        for (image, keep) in self.doc.images.iter().zip(selected) {
-            if !keep {
+        for (image, id) in self.doc.images.iter().zip(&selected) {
+            if id.is_none() {
                 continue;
             }
             ctx.check_cancelled()?;
@@ -249,7 +250,7 @@ impl<'a> Resources<'a> {
             decoded.metadata = metadata(image.extras.as_deref(), image.extensions.as_ref())?;
             scene.images.push(decoded);
         }
-        Ok(())
+        Ok(selected)
     }
 }
 

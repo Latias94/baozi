@@ -1,0 +1,568 @@
+//! Bounded XML 1.0 events for importers reading UTF-8 assets.
+//!
+//! Read from a slice admitted through [`ImportContext`]. The reader enforces XML event
+//! safeguards and accounts for normalized attribute values. The caller defines the document
+//! shape and source locations.
+
+use std::borrow::Cow;
+
+use quick_xml::{
+    Reader, XmlVersion,
+    escape::resolve_xml_entity,
+    events::{
+        BytesCData, BytesEnd, BytesPI, BytesRef, BytesStart, BytesText, Event as RawEvent,
+        attributes::Attributes,
+    },
+    name::{Namespace, NamespaceResolver, PrefixDeclaration, QName, ResolveResult},
+};
+
+use crate::{ByteReservation, ImportContext, ImportError, ImportLimits, try_reserve};
+
+/// Maximum encoded bytes in an attribute value, including namespace declarations.
+pub const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
+
+/// Limits and event settings for an XML reader.
+#[derive(Debug, Clone, Copy)]
+pub struct XmlOptions {
+    /// Maximum element depth, with the root at depth one.
+    pub max_depth: usize,
+    /// Maximum attributes per element, including declarations.
+    /// `None` relies on the admitted input bound.
+    pub max_attributes: Option<usize>,
+    /// Expose empty elements as consecutive start and end events.
+    pub expand_empty_elements: bool,
+    /// Require prefixes on attributes to be declared. Formats that discard qualified
+    /// attributes may allow an undeclared prefix without exposing it as a plain attribute.
+    pub require_attribute_namespace: bool,
+}
+
+impl Default for XmlOptions {
+    fn default() -> Self {
+        Self {
+            max_depth: ImportLimits::default().max_depth,
+            max_attributes: Some(256),
+            expand_empty_elements: false,
+            require_attribute_namespace: true,
+        }
+    }
+}
+
+/// A checked XML attribute in source order.
+#[derive(Debug)]
+pub struct Attribute<'input> {
+    /// Qualified name, including its prefix when present.
+    pub name: &'input str,
+    value: Cow<'input, str>,
+    _normalized_bytes: Option<ByteReservation>,
+}
+
+impl Attribute<'_> {
+    /// Returns the XML 1.0 normalized value. Plain values borrow the input.
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+}
+
+/// A start tag with checked, normalized attributes in caller-owned scratch space.
+#[derive(Debug)]
+pub struct StartTag<'input, 'scratch> {
+    name: QName<'input>,
+    attributes: &'scratch mut Vec<Attribute<'input>>,
+}
+
+impl<'input> StartTag<'input, '_> {
+    /// Returns the qualified element name.
+    pub fn name(&self) -> &'input str {
+        self.name.into_inner()
+    }
+
+    /// Returns the element name without the namespace prefix.
+    pub fn local_name(&self) -> &'input str {
+        self.name.local_name().into_inner()
+    }
+
+    /// Borrows the normalized attributes, including namespace declarations.
+    pub fn attributes(&self) -> &[Attribute<'input>] {
+        self.attributes
+    }
+
+    /// Moves normalized attributes and their byte reservations out of the tag.
+    pub fn drain_attributes(&mut self) -> impl Iterator<Item = Attribute<'input>> + '_ {
+        self.attributes.drain(..)
+    }
+}
+
+impl Drop for StartTag<'_, '_> {
+    fn drop(&mut self) {
+        self.attributes.clear();
+    }
+}
+
+/// An XML event from a checked reader.
+#[derive(Debug)]
+pub enum Event<'input, 'scratch> {
+    /// An opening element tag.
+    Start(StartTag<'input, 'scratch>),
+    /// A self-closing element tag.
+    Empty(StartTag<'input, 'scratch>),
+    /// A closing tag whose name matches the open element.
+    End(BytesEnd<'input>),
+    /// Character data between markup and references.
+    Text(BytesText<'input>),
+    /// Character data from a CDATA section.
+    CData(BytesCData<'input>),
+    /// A character resolved from a numeric reference or one of the five built-in XML entities.
+    Reference(char),
+    /// An XML 1.0 declaration, with UTF-8 encoding if explicitly declared.
+    Declaration,
+    /// An XML comment.
+    Comment(BytesText<'input>),
+    /// An XML processing instruction.
+    ProcessingInstruction(BytesPI<'input>),
+    /// The end of the input.
+    Eof,
+}
+
+/// Streams guarded events from an admitted UTF-8 slice.
+pub struct XmlReader<'input> {
+    input: &'input str,
+    reader: Reader<&'input [u8]>,
+    namespaces: NamespaceResolver,
+    options: XmlOptions,
+    pending_scope_pop: bool,
+    pending_empty_end: Option<&'input str>,
+    at_start: bool,
+    failed: bool,
+}
+
+impl<'input> XmlReader<'input> {
+    /// Starts reading at the beginning of the slice.
+    pub fn new(input: &'input str, options: XmlOptions) -> Self {
+        let mut reader = Reader::from_str(input);
+        reader.config_mut().check_comments = true;
+        Self {
+            input,
+            reader,
+            namespaces: NamespaceResolver::default(),
+            options,
+            pending_scope_pop: false,
+            pending_empty_end: None,
+            at_start: true,
+            failed: false,
+        }
+    }
+
+    /// Returns the current byte offset in the supplied slice.
+    pub fn position(&self) -> usize {
+        // The slice reader consumes a UTF-8 BOM without advancing its buffer position.
+        self.input.len() - self.reader.get_ref().len()
+    }
+
+    /// Returns the number of elements still open after the most recent event.
+    pub fn depth(&self) -> usize {
+        usize::from(self.namespaces.level()) - usize::from(self.pending_scope_pop)
+    }
+
+    /// Resolves an element name in the current event's scope, including the default namespace.
+    pub fn element_namespace(&self, name: &str) -> Option<&str> {
+        bound_namespace(self.namespaces.resolve_element(QName(name)).0)
+    }
+
+    /// Resolves an attribute name in the current event's scope. Plain attributes have no namespace.
+    pub fn attribute_namespace(&self, name: &str) -> Option<&str> {
+        bound_namespace(self.namespaces.resolve_attribute(QName(name)).0)
+    }
+
+    /// Looks up a named namespace declaration in the current event's scope.
+    pub fn prefix_namespace(&self, prefix: &str) -> Option<&str> {
+        self.namespaces.bindings().find_map(|(name, uri)| {
+            (name == PrefixDeclaration::Named(prefix)).then(|| uri.into_inner())
+        })
+    }
+
+    /// Reads one event, polling cancellation and reusing `attributes` for start tags.
+    ///
+    /// A start tag borrows this scratch vector independently of the reader. This permits nested
+    /// reads with another scratch vector. Dropping the tag clears its scratch values while
+    /// retaining the capacity. Namespace lookups reflect the current event's scope.
+    /// A read error terminates the stream.
+    pub fn read_event<'scratch>(
+        &mut self,
+        attributes: &'scratch mut Vec<Attribute<'input>>,
+        context: &ImportContext<'_>,
+    ) -> Result<Event<'input, 'scratch>, ImportError> {
+        if self.failed {
+            return Err(ImportError::invalid_data(
+                "XML reader has stopped after an error",
+            ));
+        }
+        let result = self.read_next(attributes, context);
+        self.failed = result.is_err();
+        result
+    }
+
+    fn read_next<'scratch>(
+        &mut self,
+        attributes: &'scratch mut Vec<Attribute<'input>>,
+        context: &ImportContext<'_>,
+    ) -> Result<Event<'input, 'scratch>, ImportError> {
+        attributes.clear();
+        context.check_cancelled()?;
+        if std::mem::take(&mut self.pending_scope_pop) {
+            self.namespaces.pop();
+        }
+        if let Some(name) = self.pending_empty_end.take() {
+            self.pending_scope_pop = true;
+            return Ok(Event::End(BytesEnd::new(name)));
+        }
+        let at_start = std::mem::replace(&mut self.at_start, false);
+        match self.reader.read_event().map_err(xml_error)? {
+            RawEvent::Start(raw) => Ok(Event::Start(self.start(&raw, false, attributes, context)?)),
+            RawEvent::Empty(raw) => {
+                let start = self.start(&raw, true, attributes, context)?;
+                if self.options.expand_empty_elements {
+                    self.pending_empty_end = Some(start.name());
+                    Ok(Event::Start(start))
+                } else {
+                    self.pending_scope_pop = true;
+                    Ok(Event::Empty(start))
+                }
+            }
+            RawEvent::End(end) => {
+                self.pending_scope_pop = true;
+                Ok(Event::End(end))
+            }
+            RawEvent::Text(text) => Ok(Event::Text(text)),
+            RawEvent::CData(text) => Ok(Event::CData(text)),
+            RawEvent::GeneralRef(reference) => resolve_reference(&reference).map(Event::Reference),
+            RawEvent::Decl(decl) if at_start => {
+                let encoding = decl.encoding().transpose().map_err(xml_error)?;
+                if decl.version().map_err(xml_error)? != "1.0"
+                    || encoding.is_some_and(|name| !name.eq_ignore_ascii_case("UTF-8"))
+                {
+                    return Err(ImportError::invalid_data("expected UTF-8 XML 1.0"));
+                }
+                Ok(Event::Declaration)
+            }
+            RawEvent::Decl(_) => Err(ImportError::invalid_data("unexpected XML declaration")),
+            RawEvent::DocType(_) => Err(ImportError::invalid_data(
+                "XML document types are not supported",
+            )),
+            RawEvent::Comment(text) => Ok(Event::Comment(text)),
+            RawEvent::PI(instruction) => Ok(Event::ProcessingInstruction(instruction)),
+            RawEvent::Eof if self.depth() != 0 => {
+                Err(ImportError::invalid_data("unclosed XML element"))
+            }
+            RawEvent::Eof => Ok(Event::Eof),
+        }
+    }
+
+    fn start<'scratch>(
+        &mut self,
+        start: &BytesStart<'input>,
+        empty: bool,
+        attributes: &'scratch mut Vec<Attribute<'input>>,
+        context: &ImportContext<'_>,
+    ) -> Result<StartTag<'input, 'scratch>, ImportError> {
+        let depth = self.depth() + 1;
+        let max_depth = self.options.max_depth.min(usize::from(u16::MAX));
+        ImportLimits::check_count("XML depth", depth, max_depth)?;
+
+        // Recover the slice reader's source lifetime for both the tag and its attributes.
+        let raw = self
+            .position()
+            .checked_sub(1 + usize::from(empty))
+            .and_then(|end| {
+                let first = end.checked_sub(start.len())?;
+                self.input.get(first..end)
+            })
+            .ok_or_else(|| ImportError::invalid_data("invalid XML tag span"))?;
+        let name_len = start.name().into_inner().len();
+        let name = QName(
+            raw.get(..name_len)
+                .ok_or_else(|| ImportError::invalid_data("invalid XML element name span"))?,
+        );
+        check_qualified_name(name)?;
+        if name.prefix().is_some_and(|prefix| prefix.is_xmlns()) {
+            return Err(ImportError::invalid_data(
+                "reserved xmlns prefix on XML element",
+            ));
+        }
+        let tag = StartTag { name, attributes };
+        let attributes = &mut *tag.attributes;
+        let max_attributes = self.options.max_attributes.unwrap_or(usize::MAX);
+        for (index, attribute) in Attributes::new(raw, name_len).enumerate() {
+            if index != 0 && index.is_multiple_of(256) {
+                context.check_cancelled()?;
+            }
+            ImportLimits::check_count("XML attributes", index + 1, max_attributes)?;
+            let attribute = attribute.map_err(xml_error)?;
+            check_qualified_name(attribute.key)?;
+            ImportLimits::check_count(
+                "XML attribute bytes",
+                attribute.value.len(),
+                MAX_ATTRIBUTE_BYTES,
+            )?;
+            if attribute.value.contains('<') {
+                return Err(ImportError::invalid_data("unescaped '<' in XML attribute"));
+            }
+            let (value, normalized_bytes) = if attribute.value.contains(['\t', '\r', '\n', '&']) {
+                // quick-xml allocates at the encoded length. XML 1.0 whitespace and
+                // built-in or numeric references cannot expand beyond that length.
+                let bytes = context.reserve_bytes(
+                    "XML normalized attribute bytes",
+                    attribute.value.len() as u64,
+                )?;
+                let value = attribute
+                    .normalized_value_with(XmlVersion::Implicit1_0, 1, resolve_xml_entity)
+                    .map_err(xml_error)?;
+                (value, Some(bytes))
+            } else {
+                (attribute.value, None)
+            };
+            try_reserve(attributes, 1, "XML attributes")?;
+            attributes.push(Attribute {
+                name: attribute.key.into_inner(),
+                value,
+                _normalized_bytes: normalized_bytes,
+            });
+        }
+
+        self.namespaces.set_level(depth as u16);
+        for attribute in attributes.iter() {
+            if let Some(prefix) = QName(attribute.name).as_namespace_binding() {
+                self.namespaces
+                    .add(prefix, Namespace(attribute.value()))
+                    .map_err(xml_error)?;
+            }
+        }
+        if matches!(
+            self.namespaces.resolve_element(name).0,
+            ResolveResult::Unknown(_)
+        ) {
+            return Err(ImportError::invalid_data("undeclared XML namespace prefix"));
+        }
+        if self.options.require_attribute_namespace {
+            for attribute in attributes.iter() {
+                if let Some(prefix) = QName(attribute.name).prefix()
+                    && matches!(
+                        self.namespaces.resolve_prefix(Some(prefix), false),
+                        ResolveResult::Unknown(_)
+                    )
+                {
+                    return Err(ImportError::invalid_data(
+                        "undeclared XML attribute namespace prefix",
+                    ));
+                }
+            }
+        }
+        Ok(tag)
+    }
+}
+
+fn check_qualified_name(name: QName<'_>) -> Result<(), ImportError> {
+    let (local, prefix) = name.decompose();
+    let local = local.into_inner();
+    if local.is_empty()
+        || local.contains(':')
+        || prefix.is_some_and(|prefix| prefix.into_inner().is_empty())
+    {
+        return Err(ImportError::invalid_data("invalid qualified XML name"));
+    }
+    Ok(())
+}
+
+fn bound_namespace(result: ResolveResult<'_>) -> Option<&str> {
+    match result {
+        ResolveResult::Bound(uri) => Some(uri.into_inner()),
+        ResolveResult::Unbound | ResolveResult::Unknown(_) => None,
+    }
+}
+
+fn resolve_reference(reference: &BytesRef<'_>) -> Result<char, ImportError> {
+    reference
+        .resolve_char_ref()
+        .map_err(xml_error)?
+        .or_else(|| resolve_xml_entity(reference).and_then(|text| text.chars().next()))
+        .ok_or_else(|| ImportError::invalid_data("unknown XML entity reference"))
+}
+
+fn xml_error(error: impl std::fmt::Display) -> ImportError {
+    ImportError::invalid_data(format!("invalid XML: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AssetHandle, AssetPath, ImportErrorKind, ImportOptions};
+
+    fn context<'a>(source: &str, options: &'a ImportOptions) -> ImportContext<'a> {
+        ImportContext::new(
+            options,
+            None,
+            &AssetPath::new("fixture.xml").unwrap(),
+            AssetHandle::Bytes(source.as_bytes().into()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn bom_events_keep_offsets_in_the_original_utf8_source() {
+        let source = "\u{feff}<?xml version='1.0'?><élément id='é'><empty/></élément>";
+        let options = ImportOptions::default();
+        let context = context(source, &options);
+        let mut scratch = Vec::new();
+        let mut xml = XmlReader::new(source, XmlOptions::default());
+        assert_eq!(xml.position(), 0);
+        assert!(matches!(
+            xml.read_event(&mut scratch, &context).unwrap(),
+            Event::Declaration
+        ));
+        assert_eq!(xml.position(), source.find("<élément").unwrap());
+        {
+            let Event::Start(start) = xml.read_event(&mut scratch, &context).unwrap() else {
+                panic!("expected a start tag");
+            };
+            assert_eq!(start.name(), "élément");
+            assert_eq!(start.attributes()[0].name, "id");
+            assert_eq!(start.attributes()[0].value(), "é");
+            assert_eq!(xml.position(), source.find("<empty").unwrap());
+        }
+        assert!(matches!(
+            xml.read_event(&mut scratch, &context).unwrap(),
+            Event::Empty(tag) if tag.name() == "empty"
+        ));
+        assert_eq!(xml.position(), source.find("</élément>").unwrap());
+        assert!(matches!(
+            xml.read_event(&mut scratch, &context).unwrap(),
+            Event::End(_)
+        ));
+        assert_eq!(xml.position(), source.len());
+    }
+
+    #[test]
+    fn normalized_attributes_share_the_budget_until_they_are_dropped() {
+        let source = "<root escaped='&amp;' scalar='7'><child escaped='&#49;'/></root>";
+        let input_bytes = source.len() as u64;
+        let options = ImportOptions::default();
+        let context = context(source, &options);
+        let budget = context.budget();
+        let mut outer = Vec::new();
+        let mut inner = Vec::new();
+        let mut xml = XmlReader::new(source, XmlOptions::default());
+
+        let Event::Start(mut root) = xml.read_event(&mut outer, &context).unwrap() else {
+            panic!("expected the root tag");
+        };
+        assert_eq!(budget.used(), input_bytes + 5);
+        {
+            let Event::Empty(child) = xml.read_event(&mut inner, &context).unwrap() else {
+                panic!("expected the empty child tag");
+            };
+            assert_eq!(child.attributes()[0].value(), "1");
+            assert_eq!(budget.used(), input_bytes + 10);
+        }
+        assert_eq!(budget.used(), input_bytes + 5);
+
+        let retained = root.drain_attributes().next().unwrap();
+        drop(root);
+        assert_eq!(retained.value(), "&");
+        assert_eq!(budget.used(), input_bytes + 5);
+        drop(retained);
+        assert_eq!(budget.used(), input_bytes);
+    }
+
+    #[test]
+    fn attribute_budget_is_checked_before_normalization_and_rolled_back_on_error() {
+        let source = "<root first='&amp;' second='&unknown;'/>";
+        let input_bytes = source.len() as u64;
+        let options = ImportOptions::default().with_limits(ImportLimits {
+            max_total_bytes: input_bytes + 13,
+            ..ImportLimits::default()
+        });
+        let context = context(source, &options);
+        let budget = context.budget();
+        let mut scratch = Vec::new();
+        let mut xml = XmlReader::new(source, XmlOptions::default());
+
+        let error = xml.read_event(&mut scratch, &context).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded {
+                resource: "XML normalized attribute bytes",
+                maximum,
+                actual,
+            } if *maximum == input_bytes + 13 && *actual == input_bytes + 14
+        ));
+        assert_eq!(budget.used(), input_bytes);
+    }
+
+    #[test]
+    fn empty_elements_count_towards_depth_in_both_event_modes() {
+        let source = "<root><empty/></root>";
+        let options = ImportOptions::default();
+        let context = context(source, &options);
+        let mut scratch = Vec::new();
+        for expand_empty_elements in [false, true] {
+            let mut xml = XmlReader::new(
+                source,
+                XmlOptions {
+                    max_depth: 1,
+                    expand_empty_elements,
+                    ..XmlOptions::default()
+                },
+            );
+            assert!(matches!(
+                xml.read_event(&mut scratch, &context).unwrap(),
+                Event::Start(_)
+            ));
+            let error = xml.read_event(&mut scratch, &context).unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                ImportErrorKind::LimitExceeded {
+                    resource: "XML depth",
+                    maximum: 1,
+                    actual: 2,
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn namespace_declarations_count_towards_the_tag_attribute_limit() {
+        let source = "<root xmlns:x='urn:example' a='1' b='2'/>";
+        let options = ImportOptions::default();
+        let context = context(source, &options);
+        let mut scratch = Vec::new();
+        let mut xml = XmlReader::new(
+            source,
+            XmlOptions {
+                max_attributes: Some(2),
+                ..XmlOptions::default()
+            },
+        );
+        let error = xml.read_event(&mut scratch, &context).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ImportErrorKind::LimitExceeded {
+                resource: "XML attributes",
+                maximum: 2,
+                actual: 3,
+            }
+        ));
+    }
+
+    #[test]
+    fn observes_cancellation_after_the_stream_has_started() {
+        let source = "<root><empty/></root>";
+        let options = ImportOptions::default();
+        let context = context(source, &options);
+        let mut scratch = Vec::new();
+        let mut xml = XmlReader::new(source, XmlOptions::default());
+        xml.read_event(&mut scratch, &context).unwrap();
+        options.cancellation().cancel();
+        let error = xml.read_event(&mut scratch, &context).unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+        assert_eq!(xml.position(), "<root>".len());
+    }
+}

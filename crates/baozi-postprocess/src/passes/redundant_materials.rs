@@ -9,15 +9,16 @@ use baozi_core::*;
 use super::{
     float_scale::{canonical_f32_bits as f32_bits, canonical_f64_bits as f64_bits},
     scene_references::{
-        VrmProjectionRemap, has_pointer_animation, remap_vrm_projection, vrm_referenced,
+        VrmProjectionRemap, has_pointer_animation, is_pinned, remap_vrm_projection, vrm_referenced,
     },
     topology::checkpoint,
     vertex_map::{filled, reserved},
 };
-use crate::{PassContext, PostProcessError, PostProcessPass};
+use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 
 /// Deduplicates structurally identical materials and optionally compacts unused appearance resources.
 /// Names, metadata, binding order, and independent VRM expression targets are preserved.
+/// Materials and images with `baozi:pin = true` survive pruning. Pinned materials keep distinct IDs.
 #[derive(Debug, Clone, Copy)]
 pub struct RemoveRedundantMaterials {
     /// Whether to remove unused materials and the appearance resources they reference.
@@ -51,8 +52,15 @@ impl PostProcessPass for RemoveRedundantMaterials {
         let mut live = filled(scene.materials.len(), !self.prune_unused)?;
         let mut protected = filled(scene.materials.len(), false)?;
         vrm_referenced(&scene.metadata, "materials", &mut protected);
-        for (used, &protected) in live.iter_mut().zip(&protected) {
-            *used |= protected;
+        for (index, ((used, protected), material)) in live
+            .iter_mut()
+            .zip(&mut protected)
+            .zip(&scene.materials)
+            .enumerate()
+        {
+            checkpoint(Some(context), index)?;
+            *protected |= is_pinned(&material.metadata);
+            *used |= *protected;
         }
         for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
             context.check_cancelled()?;
@@ -108,8 +116,15 @@ impl PostProcessPass for RemoveRedundantMaterials {
             &mut scene.metadata,
             VrmProjectionRemap::Materials(&materials),
         );
+        if retained != materials.len() {
+            context.record_arena_edit(ArenaEdit::Materials(materials));
+        }
         if let Some(resources) = resources {
-            resources.apply(scene);
+            let image_count = scene.images.len();
+            let images = resources.apply(scene);
+            if scene.images.len() != image_count {
+                context.record_arena_edit(ArenaEdit::Images(images));
+            }
         }
         Ok(())
     }
@@ -131,6 +146,10 @@ impl ResourceEdits {
         let mut samplers = filled(scene.samplers.len(), false)?;
         let mut images = filled(scene.images.len(), false)?;
         vrm_referenced(&scene.metadata, "images", &mut images);
+        for (index, (keep, image)) in images.iter_mut().zip(&scene.images).enumerate() {
+            checkpoint(Some(context), index)?;
+            *keep |= is_pinned(&image.metadata);
+        }
         for (material, &keep) in scene.materials.iter().zip(materials) {
             context.check_cancelled()?;
             if keep {
@@ -155,7 +174,7 @@ impl ResourceEdits {
         })
     }
 
-    fn apply(self, scene: &mut Scene) {
+    fn apply(self, scene: &mut Scene) -> Vec<Option<ImageId>> {
         for binding in scene
             .materials
             .iter_mut()
@@ -182,10 +201,8 @@ impl ResourceEdits {
             &mut scene.metadata,
             VrmProjectionRemap::Images(&self.images),
         );
-        retain(
-            &mut scene.images,
-            self.images.into_iter().map(|id| id.is_some()),
-        );
+        retain(&mut scene.images, self.images.iter().map(Option::is_some));
+        self.images
     }
 }
 

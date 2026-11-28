@@ -2,12 +2,7 @@ use std::borrow::Cow;
 
 use baozi_import::{
     AssetPath, ImportContext, ImportError, ImportErrorKind, ImportLimits, SourceLocation,
-};
-use quick_xml::{
-    NsReader, XmlVersion,
-    escape::resolve_xml_entity,
-    events::{BytesRef, BytesStart, Event},
-    name::{PrefixDeclaration, ResolveResult},
+    util::xml::{Attribute, Event, StartTag, XmlOptions, XmlReader},
 };
 
 use crate::{invalid, reserve};
@@ -17,14 +12,11 @@ pub(crate) const MATERIAL: &str = "http://schemas.microsoft.com/3dmanufacturing/
 pub(crate) const PRODUCTION: &str =
     "http://schemas.microsoft.com/3dmanufacturing/production/2015/06";
 
-const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
 const MAX_METADATA_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct Xml<'data, 'import> {
-    reader: NsReader<&'data [u8]>,
+    reader: XmlReader<'data>,
     context: &'data mut ImportContext<'import>,
-    depth: usize,
-    events: usize,
 }
 
 impl<'data, 'import> Xml<'data, 'import> {
@@ -33,29 +25,26 @@ impl<'data, 'import> Xml<'data, 'import> {
         path: &AssetPath,
         context: &'data mut ImportContext<'import>,
         root: (&str, &str),
-        parse_root: impl FnOnce(&mut Self, BytesStart<'data>) -> Result<T, ImportError>,
+        parse_root: impl FnOnce(&mut Self, StartTag<'data, '_>) -> Result<T, ImportError>,
     ) -> Result<T, ImportError> {
         let source = std::str::from_utf8(bytes)
             .map_err(|_| ImportError::invalid_at("3MF XML must be UTF-8", location(path, 0)))?;
-        let mut reader = NsReader::from_str(source);
-        reader.config_mut().expand_empty_elements = true;
-        reader.config_mut().check_comments = true;
-        let mut xml = Self {
-            reader,
-            context,
-            depth: 0,
-            events: 0,
-        };
+        let reader = XmlReader::new(
+            source,
+            XmlOptions {
+                max_depth: context.limits().max_depth.max(8),
+                expand_empty_elements: true,
+                ..XmlOptions::default()
+            },
+        );
+        let mut xml = Self { reader, context };
         xml.document(root, parse_root).map_err(|error| {
             if let ImportErrorKind::InvalidData {
                 message,
                 location: None,
             } = error.kind()
             {
-                ImportError::invalid_at(
-                    message,
-                    location(path, xml.reader.buffer_position() as usize),
-                )
+                ImportError::invalid_at(message, location(path, xml.reader.position()))
             } else {
                 error
             }
@@ -73,133 +62,75 @@ impl<'data, 'import> Xml<'data, 'import> {
     fn document<T>(
         &mut self,
         (namespace, name): (&str, &str),
-        parse_root: impl FnOnce(&mut Self, BytesStart<'data>) -> Result<T, ImportError>,
+        parse_root: impl FnOnce(&mut Self, StartTag<'data, '_>) -> Result<T, ImportError>,
     ) -> Result<T, ImportError> {
+        let mut attributes = Vec::new();
         let start = loop {
-            match self.read()? {
-                Event::Decl(decl) if self.events == 1 => {
-                    let encoding = decl.encoding().transpose().map_err(xml_error)?;
-                    if decl.version().map_err(xml_error)? != "1.0"
-                        || encoding.is_some_and(|name| !name.eq_ignore_ascii_case("UTF-8"))
-                    {
-                        return Err(invalid("expected UTF-8 XML 1.0"));
-                    }
-                }
+            match self.read(&mut attributes)? {
+                Event::Declaration | Event::Comment(_) | Event::ProcessingInstruction(_) => {}
                 Event::Text(text) if text.trim().is_empty() => {}
-                Event::Comment(_) | Event::PI(_) => {}
                 Event::Start(start) if self.is(&start, namespace, name) => break start,
                 _ => return Err(invalid(format!("expected a {name} root element"))),
             }
         };
         let result = parse_root(self, start)?;
         loop {
-            match self.read()? {
+            match self.read(&mut attributes)? {
                 Event::Eof => return Ok(result),
                 Event::Text(text) if text.trim().is_empty() => {}
-                Event::Comment(_) | Event::PI(_) => {}
+                Event::Comment(_) | Event::ProcessingInstruction(_) => {}
                 _ => return Err(invalid("unexpected content after the XML root element")),
             }
         }
     }
 
-    fn read(&mut self) -> Result<Event<'data>, ImportError> {
-        if self.events.is_multiple_of(1024) {
-            self.context.check_cancelled()?;
-        }
-        self.events += 1;
-        let event = self.reader.read_event().map_err(xml_error)?;
-        match &event {
-            Event::Start(start) => {
-                self.depth += 1;
-                ImportLimits::check_count(
-                    "XML depth",
-                    self.depth,
-                    self.context.limits().max_depth.max(8),
-                )?;
-                if matches!(
-                    self.reader.resolver().resolve_element(start.name()).0,
-                    ResolveResult::Unknown(_)
-                ) {
-                    return Err(invalid("undeclared XML namespace prefix"));
-                }
-                for attr in start.attributes() {
-                    let attr = attr.map_err(xml_error)?;
-                    ImportLimits::check_count(
-                        "XML attribute bytes",
-                        attr.value.len(),
-                        MAX_ATTRIBUTE_BYTES,
-                    )?;
-                    if attr.key.into_inner().contains(':')
-                        && matches!(
-                            self.reader.resolver().resolve_attribute(attr.key).0,
-                            ResolveResult::Unknown(_)
-                        )
-                    {
-                        return Err(invalid("undeclared XML attribute namespace prefix"));
-                    }
-                    if attr.value.contains('<') {
-                        return Err(invalid("unescaped '<' in XML attribute"));
-                    }
-                    if attr.value.contains('&') {
-                        attr.normalized_value(XmlVersion::Implicit1_0)
-                            .map_err(xml_error)?;
-                    }
-                }
-            }
-            Event::End(_) => {
-                self.depth = self
-                    .depth
-                    .checked_sub(1)
-                    .ok_or_else(|| invalid("unexpected XML closing element"))?
-            }
-            Event::DocType(_) => return Err(invalid("XML document types are not supported")),
-            Event::Eof if self.depth != 0 => return Err(invalid("unclosed XML element")),
-            _ => {}
-        }
-        Ok(event)
+    fn read<'scratch>(
+        &mut self,
+        attributes: &'scratch mut Vec<Attribute<'data>>,
+    ) -> Result<Event<'data, 'scratch>, ImportError> {
+        self.reader
+            .read_event(attributes, self.context)
+            .map_err(|error| match error.kind() {
+                ImportErrorKind::InvalidData { message, .. } => invalid(message),
+                _ => error,
+            })
     }
 
-    pub(crate) fn is(&self, start: &BytesStart<'_>, namespace: &str, name: &str) -> bool {
-        start.local_name().into_inner() == name && self.namespace(start) == Some(namespace)
+    pub(crate) fn is(&self, start: &StartTag<'_, '_>, namespace: &str, name: &str) -> bool {
+        start.local_name() == name && self.namespace(start) == Some(namespace)
     }
 
-    pub(crate) fn namespace(&self, start: &BytesStart<'_>) -> Option<&str> {
-        match self.reader.resolver().resolve_element(start.name()).0 {
-            ResolveResult::Bound(uri) => Some(uri.into_inner()),
-            _ => None,
-        }
+    pub(crate) fn namespace(&self, start: &StartTag<'_, '_>) -> Option<&str> {
+        self.reader.element_namespace(start.name())
     }
 
     pub(crate) fn extension(&self, prefix: &str) -> Option<&str> {
-        self.reader.resolver().bindings().find_map(|(name, uri)| {
-            (name == PrefixDeclaration::Named(prefix)).then(|| uri.into_inner())
-        })
+        self.reader.prefix_namespace(prefix)
     }
 
     pub(crate) fn children(
         &mut self,
-        mut visit: impl FnMut(&mut Self, BytesStart<'data>) -> Result<(), ImportError>,
+        mut visit: impl FnMut(&mut Self, StartTag<'data, '_>) -> Result<(), ImportError>,
     ) -> Result<(), ImportError> {
+        let mut attributes = Vec::new();
         loop {
-            match self.read()? {
+            match self.read(&mut attributes)? {
                 Event::Start(start) => visit(self, start)?,
                 Event::End(_) => return Ok(()),
                 Event::Text(text) if text.trim().is_empty() => {}
-                Event::Comment(_) | Event::PI(_) => {}
+                Event::Comment(_) | Event::ProcessingInstruction(_) => {}
                 _ => return Err(invalid("unexpected XML content inside an element")),
             }
         }
     }
 
     pub(crate) fn skip(&mut self) -> Result<(), ImportError> {
-        let outer = self.depth;
+        let outer = self.reader.depth();
+        let mut attributes = Vec::new();
         loop {
-            match self.read()? {
-                Event::End(_) if self.depth < outer => return Ok(()),
-                Event::GeneralRef(reference) => {
-                    reference_text(&reference, &mut [0; 4])?;
-                }
-                Event::Decl(_) | Event::Eof => {
+            match self.read(&mut attributes)? {
+                Event::End(_) if self.reader.depth() < outer => return Ok(()),
+                Event::Declaration | Event::Eof => {
                     return Err(invalid("unexpected end of XML element"));
                 }
                 _ => {}
@@ -209,22 +140,21 @@ impl<'data, 'import> Xml<'data, 'import> {
 
     pub(crate) fn metadata_text(&mut self, used: &mut usize) -> Result<String, ImportError> {
         let mut result = String::new();
+        let mut attributes = Vec::new();
         loop {
             let mut character = [0; 4];
-            let content = match self.read()? {
+            let content = match self.read(&mut attributes)? {
                 Event::End(_) => return Ok(result),
                 Event::Text(text) => {
                     check_encoded_text_bytes(text.len())?;
-                    text.xml_content(XmlVersion::Implicit1_0)
+                    text.xml10_content()
                 }
                 Event::CData(text) => {
                     check_encoded_text_bytes(text.len())?;
-                    text.xml_content(XmlVersion::Implicit1_0)
+                    text.xml10_content()
                 }
-                Event::GeneralRef(reference) => {
-                    Cow::Borrowed(reference_text(&reference, &mut character)?)
-                }
-                Event::Comment(_) | Event::PI(_) => continue,
+                Event::Reference(reference) => Cow::Borrowed(reference.encode_utf8(&mut character)),
+                Event::Comment(_) | Event::ProcessingInstruction(_) => continue,
                 _ => return Err(invalid("expected XML text content")),
             };
             charge_metadata_bytes(used, content.len())?;
@@ -237,22 +167,20 @@ impl<'data, 'import> Xml<'data, 'import> {
 
     pub(crate) fn production_path<'element>(
         &self,
-        start: &'element BytesStart<'_>,
+        start: &'element StartTag<'_, '_>,
     ) -> Result<Option<Cow<'element, str>>, ImportError> {
         let mut path = None;
-        for attr in start.attributes().with_checks(false) {
-            let attr = attr.map_err(xml_error)?;
-            let (namespace, name) = self.reader.resolver().resolve_attribute(attr.key);
-            if name.into_inner() == "path"
-                && matches!(namespace, ResolveResult::Bound(uri) if uri.into_inner() == PRODUCTION)
+        for attr in start.attributes() {
+            if attr
+                .name
+                .split_once(':')
+                .is_some_and(|(_, name)| name == "path")
+                && self.reader.attribute_namespace(attr.name) == Some(PRODUCTION)
             {
                 if path.is_some() {
                     return Err(invalid("duplicate Production path attribute"));
                 }
-                path = Some(
-                    attr.normalized_value(XmlVersion::Implicit1_0)
-                        .map_err(xml_error)?,
-                );
+                path = Some(Cow::Borrowed(attr.value()));
             }
         }
         Ok(path)
@@ -260,17 +188,13 @@ impl<'data, 'import> Xml<'data, 'import> {
 }
 
 pub(crate) fn attrs<'element, const N: usize>(
-    start: &'element BytesStart<'_>,
+    start: &'element StartTag<'_, '_>,
     names: [&str; N],
 ) -> Result<[Option<Cow<'element, str>>; N], ImportError> {
     let mut values = [const { None }; N];
-    for attr in start.attributes().with_checks(false) {
-        let attr = attr.map_err(xml_error)?;
-        if let Some(index) = names.iter().position(|&name| name == attr.key.into_inner()) {
-            values[index] = Some(
-                attr.normalized_value(XmlVersion::Implicit1_0)
-                    .map_err(xml_error)?,
-            );
+    for attr in start.attributes() {
+        if let Some(index) = names.iter().position(|&name| name == attr.name) {
+            values[index] = Some(Cow::Borrowed(attr.value()));
         }
     }
     Ok(values)
@@ -299,20 +223,6 @@ fn check_encoded_text_bytes(length: usize) -> Result<(), ImportError> {
         length,
         MAX_METADATA_BYTES * 2,
     )
-}
-
-fn reference_text<'buffer>(
-    reference: &BytesRef<'_>,
-    buffer: &'buffer mut [u8; 4],
-) -> Result<&'buffer str, ImportError> {
-    match reference.resolve_char_ref().map_err(xml_error)? {
-        Some(character) => Ok(character.encode_utf8(buffer)),
-        None => resolve_xml_entity(reference).ok_or_else(|| invalid("unrecognized XML entity")),
-    }
-}
-
-fn xml_error(error: impl std::fmt::Display) -> ImportError {
-    invalid(format!("invalid XML: {error}"))
 }
 
 fn location(path: &AssetPath, offset: usize) -> SourceLocation {

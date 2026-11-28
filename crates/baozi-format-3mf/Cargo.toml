@@ -17,8 +17,7 @@ all-features = true
 
 [dependencies]
 baozi-core.workspace = true
-baozi-import = { workspace = true, features = ["archive"] }
-quick-xml.workspace = true
+baozi-import = { workspace = true, features = ["archive", "xml"] }
 
 [dev-dependencies]
 flate2.workspace = true

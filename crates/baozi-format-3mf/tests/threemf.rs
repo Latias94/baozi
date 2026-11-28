@@ -166,6 +166,33 @@ fn assert_limit(error: &ImportError, resource: &str, actual: u64, maximum: u64) 
 }
 
 #[test]
+fn strict_import_accepts_utf8_bom_in_package_xml_parts() {
+    let xml = model(
+        "meter",
+        "",
+        &mesh(1, "", TRIANGLE),
+        r#"<item objectid="1"/>"#,
+    );
+    let model = format!("\u{feff}{xml}");
+    let rels = relationships(&[("/3D/3dmodel.model", MODEL_REL)]);
+    let rels = format!("\u{feff}{rels}");
+    let types = format!("\u{feff}{CONTENT_TYPES}");
+    let bytes = zip_parts(
+        [
+            (MODEL_PATH, model.as_bytes()),
+            ("_rels/.rels", rels.as_bytes()),
+            (CONTENT_TYPES_PATH, types.as_bytes()),
+        ],
+        false,
+    );
+    let report = importer(ImportMode::Strict)
+        .read_bytes("bom.3mf", &bytes)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.scene.meshes.len(), 1);
+}
+
+#[test]
 fn preserves_units_axes_metadata_and_non_symmetric_affine_placement() {
     let importer = importer(ImportMode::Strict);
     for (unit, expected) in [("millimeter", 0.001), ("inch", 0.0254), ("meter", 1.0)] {
@@ -1051,10 +1078,10 @@ fn bounds_package_content_type_mappings_and_string_bytes() {
 fn bounds_encoded_xml_attributes_in_skipped_elements_before_normalization() {
     let max = 64 * 1024;
     let at_limit = "&amp;".repeat(max / 5) + &"x".repeat(max % 5);
-    let archive = |attribute: &str| {
+    let archive = |key: &str, attribute: &str| {
         let xml = model(
             "meter",
-            &format!(r#"<ignored><nested value="{attribute}"/></ignored>"#),
+            &format!(r#"<ignored><nested {key}="{attribute}"/></ignored>"#),
             &mesh(1, "", TRIANGLE),
             r#"<item objectid="1"/>"#,
         );
@@ -1062,18 +1089,20 @@ fn bounds_encoded_xml_attributes_in_skipped_elements_before_normalization() {
     };
     let importer = importer(ImportMode::Lenient);
     importer
-        .read_bytes("attributes.3mf", &archive(&at_limit))
+        .read_bytes("attributes.3mf", &archive("value", &at_limit))
         .unwrap();
     let over_limit = at_limit + "&unknown;";
-    let error = importer
-        .read_bytes("attributes.3mf", &archive(&over_limit))
-        .unwrap_err();
-    assert_limit(
-        &error,
-        "XML attribute bytes",
-        over_limit.len() as u64,
-        max as u64,
-    );
+    for key in ["value", "xmlns:xml"] {
+        let error = importer
+            .read_bytes("attributes.3mf", &archive(key, &over_limit))
+            .unwrap_err();
+        assert_limit(
+            &error,
+            "XML attribute bytes",
+            over_limit.len() as u64,
+            max as u64,
+        );
+    }
 }
 
 #[test]
@@ -1094,6 +1123,7 @@ fn rejects_invalid_xml_and_bounds_decompression_before_parsing() {
             "</model>",
             "<ignored><tag vendor=broken /></ignored></model>",
         ),
+        valid.replace("</model>", "<ignored vendor='&nbsp;'/></model>"),
         valid.replace("<resources>", "<resources undeclared:vendor=\"value\">"),
     ] {
         assert!(
@@ -1102,6 +1132,19 @@ fn rejects_invalid_xml_and_bounds_decompression_before_parsing() {
                 .is_err()
         );
     }
+    let broken = valid.replace("</model>", "<ignored>&unknown;</ignored></model>");
+    let error = importer(ImportMode::Lenient)
+        .read_bytes("invalid.3mf", &package(&broken, &[], true))
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("unknown XML entity reference"),
+        "{error}"
+    );
+    let location = error.location().unwrap();
+    assert_eq!(location.path.as_ref().unwrap().as_str(), MODEL_PATH);
+    let after_reference = broken.find("</ignored>").unwrap();
+    assert_eq!(location.byte_span, Some(after_reference..after_reference));
+
     let xml = valid.replace(
         "</model>",
         &format!("<!--{}--></model>", "x".repeat(16_384)),

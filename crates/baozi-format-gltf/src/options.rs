@@ -2,6 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::draco::DracoDecoder;
+use crate::extensions::GltfImportExtension;
 
 /// glTF import options.
 #[derive(Default, Clone)]
@@ -10,11 +11,21 @@ pub struct GltfOptions {
     pub scene_selection: GltfSceneSelection,
     /// Optional Draco decoder. No decoder is built into the importer.
     pub draco_decoder: Option<Arc<dyn DracoDecoder>>,
+    /// Additional extension handlers, with one handler per extension name.
+    pub extensions: Vec<Arc<dyn GltfImportExtension>>,
 }
 
 impl baozi_import::ImportOption for GltfOptions {}
 
 impl GltfOptions {
+    /// Registers an additional extension handler. Invalid names, duplicate handlers, and
+    /// attempts to replace built-in extensions are rejected when importing.
+    #[must_use]
+    pub fn with_extension(mut self, extension: Arc<dyn GltfImportExtension>) -> Self {
+        self.extensions.push(extension);
+        self
+    }
+
     /// Configures a decoder for `KHR_draco_mesh_compression`.
     #[must_use]
     pub fn with_draco_decoder(mut self, decoder: Arc<dyn DracoDecoder>) -> Self {
@@ -34,6 +45,7 @@ impl fmt::Debug for GltfOptions {
             .debug_struct("GltfOptions")
             .field("scene_selection", &self.scene_selection)
             .field("has_draco_decoder", &self.has_draco_decoder())
+            .field("extension_count", &self.extensions.len())
             .finish()
     }
 }

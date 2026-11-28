@@ -1,14 +1,18 @@
 use baozi_core::{
-    ColorInterpretation, MetadataMap, TextureBinding, TextureBlendOp,
+    ColorInterpretation, MetadataMap, MetadataValue, TextureBinding, TextureBlendOp,
     TextureChannelSwizzle as Swizzle, TextureRole, TextureTransform, Vec2,
 };
 use serde_json::{Value, json};
 
 use super::material::{
-    ANISOTROPY, CLEARCOAT, IRIDESCENCE, MTOON, SHEEN, SPEC_GLOSS, SPECULAR, TRANSMISSION, VOLUME,
+    ANISOTROPY, CLEARCOAT, IRIDESCENCE, MTOON, PBR, SHEEN, SPEC_GLOSS, SPECULAR, TRANSMISSION,
+    VOLUME,
 };
-use super::{Builder, JsonObject, appearance_object, metadata_map};
-use crate::ExportError;
+use super::{
+    Builder, JsonObject, Target, appearance_host_object, appearance_object, extension_metadata_key,
+    metadata_map, warn_metadata_loss,
+};
+use crate::{ExportContext, ExportError};
 
 const TRANSFORM: &str = "KHR_texture_transform";
 
@@ -53,12 +57,21 @@ impl Slot {
         self.strength = Some(field);
         self
     }
+
+    pub(super) fn metadata(self, material: &MetadataMap) -> &MetadataMap {
+        let group = match self.group {
+            Material => material,
+            Pbr => metadata_map(material, PBR),
+            Ext(name) => metadata_map(material, name),
+        };
+        metadata_map(group, self.field)
+    }
 }
 
 use Group::{Extension as Ext, Material, Pbr};
 use TextureRole::*;
 
-const SLOTS: &[(TextureRole, Slot)] = &[
+pub(super) const SLOTS: &[(TextureRole, Slot)] = &[
     (
         BaseColor,
         Slot::color(Pbr, "baseColorTexture", Swizzle::RGBA),
@@ -171,19 +184,55 @@ pub(super) fn slot(role: TextureRole) -> Option<Slot> {
         .find_map(|&(candidate, slot)| (role == candidate).then_some(slot))
 }
 
+pub(super) fn roles() -> impl Iterator<Item = TextureRole> {
+    SLOTS.iter().map(|(role, _)| *role)
+}
+
 pub(super) fn is_slot_field(group: Group, field: &str) -> bool {
     SLOTS
         .iter()
         .any(|(_, slot)| slot.group == group && slot.field == field)
 }
 
-pub(super) fn write(
-    builder: &mut Builder<'_, '_>,
+pub(super) fn warn_omitted_extensions(
+    ctx: &mut ExportContext<'_>,
+    slot: Slot,
+    metadata: &MetadataMap,
+    location: &str,
+) -> Result<(), ExportError> {
+    let warn = |ctx: &mut ExportContext<'_>, key| {
+        warn_metadata_loss(
+            ctx,
+            "gltf.appearance_extension",
+            &format!("{location} {}", slot.field),
+            key,
+        )
+    };
+    for (key, value) in metadata {
+        ctx.check_cancelled()?;
+        if key == "extensions"
+            && let MetadataValue::Map(extensions) = value
+        {
+            // MToon retains the original glTF extensions object in its slot metadata.
+            for name in extensions.keys() {
+                ctx.check_cancelled()?;
+                warn(ctx, name)?;
+            }
+        } else if extension_metadata_key(key) {
+            warn(ctx, key)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn write<'scene>(
+    builder: &mut Builder<'scene, '_>,
     binding: TextureBinding,
     slot: Slot,
     texture: usize,
-    metadata: &MetadataMap,
+    metadata: &'scene MetadataMap,
     location: &str,
+    target: Target,
 ) -> Result<Option<JsonObject>, ExportError> {
     let problem = if binding.blend_op != TextureBlendOp::Replace {
         Some("uses an unsupported blend operation")
@@ -211,7 +260,7 @@ pub(super) fn write(
     };
 
     let source_mtoon = slot.group == Ext(MTOON);
-    let mut info = appearance_object(builder.ctx, None, metadata, location, |field| {
+    let mut info = appearance_host_object(builder, target, None, metadata, location, |field| {
         field == TRANSFORM
             || source_mtoon && matches!(field, "index" | "texCoord" | "scale" | "extensions")
     })?;
@@ -225,11 +274,24 @@ pub(super) fn write(
 
     let transform_metadata = if source_mtoon {
         let extensions = metadata_map(metadata, "extensions");
-        for key in extensions.keys().filter(|key| key.as_str() != TRANSFORM) {
-            builder.ctx.warn_loss(
-                "gltf.appearance_extension",
-                format!("{location} has unsupported extension {key:?}"),
-            )?;
+        for (key, value) in extensions
+            .iter()
+            .filter(|(key, _)| key.as_str() != TRANSFORM)
+        {
+            if !builder.extensions.contains(key) {
+                builder.ctx.warn_loss(
+                    "gltf.appearance_extension",
+                    format!("{location} has unsupported extension {key:?}"),
+                )?;
+            } else if !metadata.contains_key(key) {
+                builder.extension_metadata(
+                    Some(target),
+                    key,
+                    value,
+                    "gltf.appearance_extension",
+                    location,
+                )?;
+            }
         }
         metadata_map(extensions, TRANSFORM)
     } else {

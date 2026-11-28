@@ -4,13 +4,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use baozi_core::{Positions, TexcoordValues, TopologyKind};
 use baozi_format_gltf::{
     DracoAccessorShape, DracoComponentType, DracoDecodeRequest, DracoDecodedAccessor,
-    DracoDecodedPrimitive, DracoDecoder, GltfImporter, GltfOptions,
+    DracoDecodedPrimitive, DracoDecoder, GltfExtensionContext, GltfExtensionHost,
+    GltfExtensionSite, GltfImportExtension, GltfImporter, GltfOptions,
 };
 use baozi_import::{
     FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport, Importer,
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 const DRACO: &str = "KHR_draco_mesh_compression";
@@ -140,6 +142,51 @@ fn decoded(request: DracoDecodeRequest<'_>) -> DracoDecodedPrimitive {
             bytes: vec![0, 1, 2],
         }),
     }
+}
+
+#[test]
+fn extension_accessors_distinguish_draco_data_from_plain_accessors() {
+    struct Extension;
+    impl GltfImportExtension for Extension {
+        fn name(&self) -> &'static str {
+            "VENDOR_accessor"
+        }
+        fn hosts(&self) -> &'static [GltfExtensionHost] {
+            &[GltfExtensionHost::Document]
+        }
+        fn read(
+            &self,
+            _: GltfExtensionSite,
+            _: &RawValue,
+            ctx: &mut GltfExtensionContext<'_, '_>,
+        ) -> Result<Option<baozi_core::MetadataValue>, ImportError> {
+            assert_eq!(
+                ctx.read_accessor::<2>(2, 3)?,
+                TEXCOORDS.map(|row| row.map(f64::from))
+            );
+            assert_eq!(
+                ctx.scene().meshes[0].primitives[0].positions,
+                Positions::F32(POSITIONS.into())
+            );
+            ctx.read_accessor::<3>(0, 3)?;
+            Ok(None)
+        }
+    }
+    let mut source = document(true);
+    source["extensionsUsed"] = json!([DRACO, "VENDOR_accessor"]);
+    source["extensions"] = json!({"VENDOR_accessor": {}});
+    let importer = importer().with_option(
+        GltfOptions::default()
+            .with_draco_decoder(Arc::new(Decoder(|request: DracoDecodeRequest<'_>| {
+                Ok(decoded(request))
+            })))
+            .with_extension(Arc::new(Extension)),
+    );
+    let error = read(&importer, &source).unwrap_err();
+    assert!(
+        error.to_string().contains("Draco-mapped accessors"),
+        "{error}"
+    );
 }
 
 #[test]

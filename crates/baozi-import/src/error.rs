@@ -25,6 +25,9 @@ pub enum IoError {
     /// The backend cannot handle this type of path.
     #[error("path is unsupported by this asset backend")]
     UnsupportedPath,
+    /// The backend does not implement this operation.
+    #[error("operation is unsupported by this asset backend")]
+    Unsupported,
     /// The operation observed a cancellation request.
     #[error("import cancelled")]
     Cancelled,

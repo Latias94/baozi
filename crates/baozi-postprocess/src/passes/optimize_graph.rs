@@ -3,14 +3,15 @@ use baozi_core::{
 };
 
 use super::scene_references::{
-    VrmProjectionRemap, animated_node_subtrees, has_pointer_animation, remap_vrm_projection,
-    transform_target, vrm_ids,
+    VrmProjectionRemap, animated_node_subtrees, has_pointer_animation, is_pinned,
+    remap_vrm_projection, transform_target, vrm_ids,
 };
 use super::vertex_map::{filled, reserved};
-use crate::{PassContext, PostProcessError, PostProcessPass};
+use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 
 /// Collapses static nodes while preserving base-pose world placement and referenced frames.
 /// A hoisted single placement uses a local instance transform when its offset is non-identity.
+/// Nodes with `baozi:pin = true` keep their authored local transforms and ancestor paths.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OptimizeGraph {
     /// Keep named nodes, including otherwise empty ones. Defaults to `false`.
@@ -40,7 +41,7 @@ impl PostProcessPass for OptimizeGraph {
         let plan = GraphPlan::build(scene, &protected, &dynamic, ctx)?;
         ctx.check_cancelled()?;
         if let Some(plan) = plan {
-            plan.apply(scene);
+            ctx.record_arena_edit(ArenaEdit::Nodes(plan.apply(scene)));
         }
         Ok(())
     }
@@ -91,7 +92,7 @@ fn protected_nodes(
     }
     for (index, node) in scene.nodes.iter().enumerate() {
         ctx.check_cancelled()?;
-        if !node.cameras.is_empty() || !node.lights.is_empty() {
+        if !node.cameras.is_empty() || !node.lights.is_empty() || is_pinned(&node.metadata) {
             protect_path(Some(NodeId(index as u32)))?;
         }
     }
@@ -254,7 +255,7 @@ impl GraphPlan {
         }))
     }
 
-    fn apply(self, scene: &mut Scene) {
+    fn apply(self, scene: &mut Scene) -> Vec<Option<NodeId>> {
         let Self {
             nodes,
             mut roots,
@@ -308,6 +309,7 @@ impl GraphPlan {
             }
         }
         remap_vrm_projection(&mut scene.metadata, VrmProjectionRemap::Nodes(&remap));
+        remap
     }
 }
 

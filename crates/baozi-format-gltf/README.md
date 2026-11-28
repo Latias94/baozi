@@ -10,7 +10,9 @@ The importer also reads GPU instance transforms and material variants. Use `Gltf
 to select a source scene or supply a `DracoDecoder` implementation. The optional `vrm`
 feature adds VRM 1.0 `.vrm` assets, MToon surfaces, and typed avatar and SpringBone metadata.
 
-The default import mode tolerates common exporter quirks and reports structured warnings.
-`ImportMode::Strict` rejects unknown extensions and deviations that the default mode repairs.
+Register custom names and host types with `GltfOptions::with_extension`. A `GltfImportExtension`
+can interpret its JSON payload, read budgeted binary data and resolve source IDs in the selected
+scene. Strict import checks declarations and host placement. The default mode tolerates selected
+exporter quirks and reports structured warnings.
 
 Licensed under MIT or Apache-2.0.

@@ -6,6 +6,17 @@ use baozi_core::{
 use super::{topology::checkpoint, vertex_map::filled};
 use crate::{PassContext, PostProcessError};
 
+/// Metadata key for keeping a node, material, or image during built-in post-processing.
+pub const PIN_METADATA_KEY: &str = "baozi:pin";
+
+/// Returns whether the entity sets [`PIN_METADATA_KEY`] to boolean `true`.
+pub fn is_pinned(metadata: &MetadataMap) -> bool {
+    matches!(
+        metadata.get(PIN_METADATA_KEY),
+        Some(MetadataValue::Bool(true))
+    )
+}
+
 /// Detects opaque animation pointers that can prevent safe arena compaction or reordering.
 pub fn has_pointer_animation(scene: &Scene) -> bool {
     scene

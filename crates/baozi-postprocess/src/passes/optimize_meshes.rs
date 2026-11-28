@@ -10,13 +10,14 @@ use super::{
     topology::checkpoint,
     vertex_map::{filled, index32, reserved},
 };
-use crate::{PassContext, PostProcessError, PostProcessPass};
+use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 
 /// Combines adjacent, compatible triangle draws in their original draw order.
 ///
 /// Consecutive instances with matching placements can also join across singly referenced
 /// static meshes attached to the same node. Blended and transmissive draws keep their boundaries.
 /// Opaque animation pointers prevent rewriting mesh and primitive indices.
+/// Arena remapping points each absorbed mesh ID to the resulting merged mesh.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OptimizeMeshes {
     /// Positive maximum vertex count for a merged primitive. `None` imposes no configured cap.
@@ -378,7 +379,7 @@ struct MeshMerge {
 fn merge_placements(
     scene: &mut Scene,
     rules: &MergeRules<'_>,
-    context: &PassContext<'_>,
+    context: &mut PassContext<'_>,
 ) -> Result<(), PostProcessError> {
     if !scene.nodes.iter().any(|node| node.mesh_instances.len() > 1) {
         return Ok(());
@@ -406,8 +407,8 @@ fn merge_placements(
                 .all(|p| p.influences.is_none() && !rules.ordered_draw(p))
     };
 
-    let mut mesh_ids = filled(scene.meshes.len(), Some(0))?;
-    let mut instance_ids = filled(scene.mesh_instances.len(), Some(0))?;
+    let mut mesh_ids = filled(scene.meshes.len(), Some(MeshId(0)))?;
+    let mut instance_ids = filled(scene.mesh_instances.len(), Some(MeshInstanceId(0)))?;
     let mut merges = Vec::new();
     for (node, animated) in scene.nodes.iter().zip(animated) {
         if animated || node.mesh_instances.len() < 2 {
@@ -501,20 +502,30 @@ fn merge_placements(
         keep,
         absorbed,
         draws,
-        mut output,
-    } in merges
+        output,
+    } in &mut merges
     {
-        let mut retain = apply_draw_merges(draws);
-        for id in std::iter::once(keep).chain(absorbed) {
+        let mut retain = apply_draw_merges(std::mem::take(draws));
+        for id in std::iter::once(*keep).chain(absorbed.iter().copied()) {
             output.extend(
                 std::mem::take(&mut scene[id].primitives)
                     .into_iter()
                     .filter_map(|mut draw| retain(&mut draw).then_some(draw)),
             );
         }
-        scene[keep].primitives = output;
+        scene[*keep].primitives = std::mem::take(output);
     }
     compact_arenas(scene, &mesh_ids, &instance_ids);
+    if context.arena_remap().is_some() {
+        // After compaction, fill the removed slots with their surviving merge destinations.
+        for merge in merges {
+            let destination = mesh_ids[merge.keep.index()];
+            for source in merge.absorbed {
+                mesh_ids[source.index()] = destination;
+            }
+        }
+        context.record_arena_edit(ArenaEdit::Meshes(mesh_ids));
+    }
     Ok(())
 }
 
@@ -542,15 +553,21 @@ fn collect_groups(
     Ok(())
 }
 
-fn assign_ids(ids: &mut [Option<u32>]) -> Result<(), PostProcessError> {
+fn assign_ids<Id: From<u32>>(ids: &mut [Option<Id>]) -> Result<(), PostProcessError> {
     for (index, id) in ids.iter_mut().flatten().enumerate() {
-        *id = u32::try_from(index)
-            .map_err(|_| PostProcessError::invalid("merged mesh arena exceeds u32 indices"))?;
+        *id = Id::from(
+            u32::try_from(index)
+                .map_err(|_| PostProcessError::invalid("merged mesh arena exceeds u32 indices"))?,
+        );
     }
     Ok(())
 }
 
-fn compact_arenas(scene: &mut Scene, mesh_ids: &[Option<u32>], instance_ids: &[Option<u32>]) {
+fn compact_arenas(
+    scene: &mut Scene,
+    mesh_ids: &[Option<MeshId>],
+    instance_ids: &[Option<MeshInstanceId>],
+) {
     let mut meshes = mesh_ids.iter();
     scene
         .meshes
@@ -558,8 +575,7 @@ fn compact_arenas(scene: &mut Scene, mesh_ids: &[Option<u32>], instance_ids: &[O
     let mut instances = instance_ids.iter();
     scene.mesh_instances.retain_mut(|instance| {
         if matches!(instances.next(), Some(Some(_))) {
-            instance.mesh =
-                MeshId(mesh_ids[instance.mesh.index()].expect("surviving instance has a mesh"));
+            instance.mesh = mesh_ids[instance.mesh.index()].expect("surviving instance has a mesh");
             true
         } else {
             false
@@ -568,7 +584,7 @@ fn compact_arenas(scene: &mut Scene, mesh_ids: &[Option<u32>], instance_ids: &[O
     for node in &mut scene.nodes {
         node.mesh_instances.retain_mut(|id| {
             if let Some(mapped) = instance_ids[id.index()] {
-                *id = MeshInstanceId(mapped);
+                *id = mapped;
                 true
             } else {
                 false
@@ -583,8 +599,7 @@ fn compact_arenas(scene: &mut Scene, mesh_ids: &[Option<u32>], instance_ids: &[O
         match &mut channel.target {
             AnimationTarget::MeshInstanceMorphWeights(id)
             | AnimationTarget::SparseMorphWeight { instance: id, .. } => {
-                *id =
-                    MeshInstanceId(instance_ids[id.index()].expect("kept animated morph instance"));
+                *id = instance_ids[id.index()].expect("kept animated morph instance");
             }
             _ => {}
         }

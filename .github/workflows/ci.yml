@@ -44,6 +44,7 @@ jobs:
       - run: cargo nextest run --locked -p baozi --no-default-features
       - run: cargo nextest run --locked -p baozi --no-default-features --features format-obj,postprocess
       - run: cargo nextest run --locked -p baozi-format-gltf --no-default-features
+      - run: cargo nextest run --locked -p baozi-import --no-default-features --features xml
       - run: cargo nextest run --locked -p baozi-eval --no-default-features
       - run: cargo test --locked -p baozi-export --no-default-features
       - run: cargo nextest run --locked -p baozi --no-default-features --features export,format-vrm
@@ -58,6 +59,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - run: cargo +1.88.0 check --locked --workspace --all-targets --all-features
       - run: cargo +1.88.0 check --locked -p baozi-eval --no-default-features --target wasm32-unknown-unknown
+      - run: cargo +1.88.0 check --locked -p baozi-import --no-default-features --features xml --target wasm32-unknown-unknown
       - run: cargo +1.88.0 check --locked -p baozi --no-default-features --features all-formats,postprocess,archive,export,eval --target wasm32-unknown-unknown
       - run: cargo +1.88.0 check --locked -p baozi --no-default-features --features parallel --target wasm32-unknown-unknown
 

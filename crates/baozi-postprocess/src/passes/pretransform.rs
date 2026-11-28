@@ -6,15 +6,16 @@ use baozi_core::{
 };
 
 use super::normals::{to_f32, unit};
-use super::scene_references::vrm_ids;
+use super::scene_references::{is_pinned, vrm_ids};
 use super::space::{map_positions, reverse_winding};
+use super::topology::checkpoint;
 use super::vertex_map::{filled, reserved};
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
 /// Bakes static mesh placements into world-space geometry.
 /// Baked instances keep their IDs and move to an identity root. The authored hierarchy
-/// still supplies placement for cameras, lights, skins, VRM node subtrees, and animated,
-/// morphed, or explicitly instanced meshes.
+/// still supplies placement for cameras, lights, skins, VRM and pinned node subtrees,
+/// and animated, morphed, or explicitly instanced meshes.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PreTransformVertices;
 
@@ -180,12 +181,23 @@ fn protected_nodes(
             .map(NodeId)
             .filter(|id| id.index() < scene.nodes.len()),
     );
+    for (index, node) in scene.nodes.iter().enumerate() {
+        checkpoint(Some(ctx), index)?;
+        if is_pinned(&node.metadata) {
+            pending.try_reserve(1)?;
+            pending.push(
+                NodeId::try_from(index)
+                    .map_err(|_| PostProcessError::invalid("node arena exceeds u32 indices"))?,
+            );
+        }
+    }
     while let Some(id) = pending.pop() {
         ctx.check_cancelled()?;
         let node = scene.node(id).ok_or_else(|| {
             PostProcessError::invalid("protected subtree references an invalid node ID")
         })?;
         if !std::mem::replace(&mut protected[id.index()], true) {
+            pending.try_reserve(node.children.len())?;
             pending.extend_from_slice(&node.children);
         }
     }

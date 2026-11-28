@@ -12,6 +12,7 @@ use rawzip::{
 };
 
 use crate::budget::SharedByteBudget;
+use crate::io::{check_cancelled, list_indexed_dir};
 use crate::limits::{try_reserve_exact, try_reserve_map};
 use crate::{
     AssetHandle, AssetIo, AssetPath, AssetStream, CancellationToken, ImportError, ImportErrorKind,
@@ -23,9 +24,10 @@ use crate::{
 /// Names are UTF-8, normalized as relative [`AssetPath`]s, and compared case-sensitively.
 /// Invalid UTF-8 and duplicate normalized names are rejected instead of being remapped.
 /// Only unencrypted Stored and Deflate entries are supported.
+/// Directory listings include explicit directory records and infer directories from descendants.
 ///
 /// The backing length counts toward both the file and total byte limits. The total also
-/// includes decoded files retained in this adapter's shared cache. When opened through
+/// includes cached decoded files and listings made with [`AssetIo::list_dir`]. When opened through
 /// [`ImportContext::open_primary_zip`](crate::ImportContext::open_primary_zip), the adapter
 /// shares the import's total budget.
 pub struct ZipAssetIo {
@@ -447,6 +449,40 @@ impl AssetIo for ZipAssetIo {
                 error => error.into(),
             })
     }
+
+    fn list_dir(&self, dir: &AssetPath) -> Result<Vec<AssetPath>, IoError> {
+        self.list_dir_bounded(
+            dir,
+            usize::MAX,
+            &self.budget,
+            &self.archive.get_ref().cancellation,
+        )
+    }
+
+    fn list_dir_bounded(
+        &self,
+        dir: &AssetPath,
+        max_entries: usize,
+        budget: &SharedByteBudget,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<AssetPath>, IoError> {
+        let archive_cancellation = &self.archive.get_ref().cancellation;
+        let checkpoint = || {
+            check_cancelled(cancellation)?;
+            check_cancelled(archive_cancellation)
+        };
+        checkpoint()?;
+        validate_relative(dir.as_str())?;
+        let explicit_directory = matches!(self.index.get(dir), Some(ArchiveEntry::Directory));
+        list_indexed_dir(
+            self.index.keys(),
+            dir,
+            explicit_directory,
+            max_entries,
+            budget,
+            checkpoint,
+        )
+    }
 }
 
 struct ArchiveSource {
@@ -543,6 +579,9 @@ fn validate_relative(path: &str) -> Result<(), IoError> {
 
 fn relative_path(path: &str) -> Result<AssetPath, IoError> {
     validate_relative(path)?;
+    if path == "." {
+        return Err(PathError::Empty.into());
+    }
     AssetPath::new(path).map_err(|error| match error {
         PathError::Escape => IoError::OutsideRoot,
         error => error.into(),
@@ -594,14 +633,6 @@ fn read_bounded(
                 .map_err(io::Error::other)?;
         }
         bytes.extend_from_slice(&scratch[..read]);
-    }
-}
-
-fn check_cancelled(cancellation: &CancellationToken) -> Result<(), IoError> {
-    if cancellation.is_cancelled() {
-        Err(IoError::Cancelled)
-    } else {
-        Ok(())
     }
 }
 

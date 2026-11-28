@@ -5,7 +5,9 @@ use std::{
 };
 
 use baozi_core::{MetadataMap, MetadataValue};
-use baozi_import::{ImportError, ImportMode};
+use baozi_import::{
+    CancellationToken, ImportError, ImportErrorKind, ImportMode, SharedByteBudget, try_reserve,
+};
 use serde::{
     Deserialize, Deserializer,
     de::{self, DeserializeSeed},
@@ -14,6 +16,7 @@ use serde_json::value::RawValue;
 
 use crate::{
     accessor::Accessor,
+    extensions::{GltfExtensionHost, GltfExtensionSite, ImportExtensions, PendingExtension},
     integer,
     materials::{RawMaterial, RawSampler, RawTexture},
     mesh::RawMesh,
@@ -158,61 +161,87 @@ enum SupportedExtension {
     Variants,
     Draco,
     Root,
-    Material(&'static [&'static str]),
+    Material(&'static str, &'static [&'static str]),
 }
+
+const MATERIAL_EXTENSIONS: &[(&str, &[&str])] = &[
+    #[cfg(feature = "vrm")]
+    (
+        "VRMC_materials_mtoon",
+        &[
+            "shadeMultiplyTexture",
+            "shadingShiftTexture",
+            "matcapTexture",
+            "rimMultiplyTexture",
+            "outlineWidthMultiplyTexture",
+            "uvAnimationMaskTexture",
+        ],
+    ),
+    ("KHR_materials_unlit", &[]),
+    ("KHR_materials_emissive_strength", &[]),
+    ("KHR_materials_ior", &[]),
+    (
+        "KHR_materials_clearcoat",
+        &[
+            "clearcoatTexture",
+            "clearcoatRoughnessTexture",
+            "clearcoatNormalTexture",
+        ],
+    ),
+    (
+        "KHR_materials_sheen",
+        &["sheenColorTexture", "sheenRoughnessTexture"],
+    ),
+    (
+        "KHR_materials_specular",
+        &["specularTexture", "specularColorTexture"],
+    ),
+    ("KHR_materials_transmission", &["transmissionTexture"]),
+    ("KHR_materials_volume", &["thicknessTexture"]),
+    ("KHR_materials_anisotropy", &["anisotropyTexture"]),
+    (
+        "KHR_materials_iridescence",
+        &["iridescenceTexture", "iridescenceThicknessTexture"],
+    ),
+    (
+        "KHR_materials_pbrSpecularGlossiness",
+        &["diffuseTexture", "specularGlossinessTexture"],
+    ),
+];
 
 impl SupportedExtension {
     fn named(name: &str) -> Option<Self> {
-        let texture_fields: &[_] = match name {
-            "KHR_mesh_quantization" => return Some(Self::DeclarationOnly),
-            "KHR_lights_punctual" => return Some(Self::PunctualLights),
-            "KHR_texture_transform" => return Some(Self::TextureTransform),
-            BASISU | WEBP => return Some(Self::TextureSource),
-            "EXT_meshopt_compression" => return Some(Self::Meshopt),
-            "EXT_mesh_gpu_instancing" => return Some(Self::Node),
-            "VRMC_node_constraint" if cfg!(feature = "vrm") => return Some(Self::Node),
-            crate::variants::NAME => return Some(Self::Variants),
-            crate::draco::EXTENSION => return Some(Self::Draco),
-            "VRMC_vrm" | "VRMC_springBone" if cfg!(feature = "vrm") => return Some(Self::Root),
-            "VRMC_materials_mtoon" if cfg!(feature = "vrm") => &[
-                "shadeMultiplyTexture",
-                "shadingShiftTexture",
-                "matcapTexture",
-                "rimMultiplyTexture",
-                "outlineWidthMultiplyTexture",
-                "uvAnimationMaskTexture",
-            ],
-            "KHR_materials_unlit" | "KHR_materials_emissive_strength" | "KHR_materials_ior" => &[],
-            "KHR_materials_clearcoat" => &[
-                "clearcoatTexture",
-                "clearcoatRoughnessTexture",
-                "clearcoatNormalTexture",
-            ],
-            "KHR_materials_sheen" => &["sheenColorTexture", "sheenRoughnessTexture"],
-            "KHR_materials_specular" => &["specularTexture", "specularColorTexture"],
-            "KHR_materials_transmission" => &["transmissionTexture"],
-            "KHR_materials_volume" => &["thicknessTexture"],
-            "KHR_materials_anisotropy" => &["anisotropyTexture"],
-            "KHR_materials_iridescence" => &["iridescenceTexture", "iridescenceThicknessTexture"],
-            "KHR_materials_pbrSpecularGlossiness" => {
-                &["diffuseTexture", "specularGlossinessTexture"]
+        Some(match name {
+            "KHR_mesh_quantization" => Self::DeclarationOnly,
+            "KHR_lights_punctual" => Self::PunctualLights,
+            "KHR_texture_transform" => Self::TextureTransform,
+            BASISU | WEBP => Self::TextureSource,
+            "EXT_meshopt_compression" => Self::Meshopt,
+            "EXT_mesh_gpu_instancing" => Self::Node,
+            "VRMC_node_constraint" if cfg!(feature = "vrm") => Self::Node,
+            crate::variants::NAME => Self::Variants,
+            crate::draco::EXTENSION => Self::Draco,
+            "VRMC_vrm" | "VRMC_springBone" if cfg!(feature = "vrm") => Self::Root,
+            _ => {
+                let &(name, fields) = MATERIAL_EXTENSIONS.iter().find(|&&(key, _)| key == name)?;
+                Self::Material(name, fields)
             }
-            _ => return None,
-        };
-        Some(Self::Material(texture_fields))
+        })
     }
 
     fn host_problem(self, host: ExtensionHost) -> Option<&'static str> {
+        use ExtensionHost::Entity;
+        use GltfExtensionHost::*;
         match (self, host) {
-            (Self::PunctualLights, ExtensionHost::Document | ExtensionHost::Node)
-            | (Self::TextureTransform, ExtensionHost::TextureInfo)
-            | (Self::TextureSource, ExtensionHost::Texture)
+            (Self::PunctualLights, Entity(Document | Node))
+            | (Self::TextureTransform, Entity(TextureInfo))
+            | (Self::TextureSource, Entity(Texture))
             | (Self::Meshopt, ExtensionHost::Buffer | ExtensionHost::BufferView)
-            | (Self::Node, ExtensionHost::Node)
-            | (Self::Variants, ExtensionHost::Document | ExtensionHost::Primitive)
-            | (Self::Draco, ExtensionHost::Primitive)
-            | (Self::Root, ExtensionHost::Document)
-            | (Self::Material(_), ExtensionHost::Material) => None,
+            | (Self::Node, Entity(Node))
+            | (Self::Variants, Entity(Document | Primitive))
+            | (Self::Draco, Entity(Primitive))
+            | (Self::Root, Entity(Document))
+            | (Self::Material(..), Entity(Material)) => None,
             (Self::DeclarationOnly, _) => Some("only valid in the extension declaration lists"),
             (Self::PunctualLights, _) => Some("expected the document root or a node"),
             (Self::TextureTransform, _) => Some("expected a textureInfo object"),
@@ -222,7 +251,7 @@ impl SupportedExtension {
             (Self::Variants, _) => Some("expected the document root or a mesh primitive"),
             (Self::Draco, _) => Some("expected a mesh primitive"),
             (Self::Root, _) => Some("expected the document root"),
-            (Self::Material(_), _) => Some("expected a material"),
+            (Self::Material(..), _) => Some("expected a material"),
         }
     }
 }
@@ -232,17 +261,30 @@ pub(crate) fn supports_extension(name: &str) -> bool {
 }
 
 #[derive(Default)]
-pub(crate) struct ExtensionInspection {
+pub(crate) struct ExtensionInspection<'a> {
     pub unknown: HashSet<String>,
     pub present_supported: BTreeSet<String>,
     pub invalid_hosts: Vec<String>,
+    pub custom: Vec<PendingExtension<'a>>,
+    pub misplaced_custom: HashSet<&'static str>,
+    import_error: Option<ImportError>,
+    visits: usize,
 }
 
-pub(crate) fn inspect_json(
-    json: &[u8],
+#[derive(Debug)]
+pub(crate) enum InspectionError {
+    Json(serde_json::Error),
+    Import(ImportError),
+}
+
+pub(crate) fn inspect_json<'a>(
+    json: &'a [u8],
     mode: ImportMode,
     max_diagnostics: usize,
-) -> Result<ExtensionInspection, serde_json::Error> {
+    registry: &ImportExtensions,
+    budget: &SharedByteBudget,
+    cancellation: &CancellationToken,
+) -> Result<ExtensionInspection<'a>, InspectionError> {
     const EXTENSIONS_KEY: &[u8] = b"\"extensions\"";
     let strict = mode == ImportMode::Strict;
     let mut inspection = ExtensionInspection::default();
@@ -255,14 +297,22 @@ pub(crate) fn inspect_json(
         return Ok(inspection);
     }
     let mut input = serde_json::Deserializer::from_slice(json);
-    JsonCheck {
+    let result = JsonCheck {
         strict,
         max_diagnostics,
         inspection: &mut inspection,
         path: JsonPath::Root,
+        registry,
+        budget,
+        cancellation,
     }
-    .deserialize(&mut input)?;
-    input.end()?;
+    .deserialize(&mut input);
+    if let Some(error) = inspection.import_error.take() {
+        return Err(InspectionError::Import(error));
+    }
+    result
+        .and_then(|()| input.end())
+        .map_err(InspectionError::Json)?;
     Ok(inspection)
 }
 
@@ -271,14 +321,9 @@ pub(crate) struct JsonKey<'a>(#[serde(borrow)] pub(crate) Cow<'a, str>);
 
 #[derive(Clone, Copy)]
 enum ExtensionHost {
-    Document,
-    Node,
-    Material,
+    Entity(GltfExtensionHost),
     Buffer,
     BufferView,
-    Primitive,
-    Texture,
-    TextureInfo,
     Other,
 }
 
@@ -311,45 +356,62 @@ impl JsonPath<'_> {
         }
     }
 
-    fn extension_host(self) -> ExtensionHost {
+    fn extension_site(self) -> Option<GltfExtensionSite> {
+        use GltfExtensionSite::*;
         use JsonPath::{Field, Index, Root};
-        match self {
-            Root => ExtensionHost::Document,
-            Index(Field(Root, "nodes"), _) => ExtensionHost::Node,
-            Index(Field(Root, "materials"), _) => ExtensionHost::Material,
-            Index(Field(Root, "buffers"), _) => ExtensionHost::Buffer,
-            Index(Field(Root, "bufferViews"), _) => ExtensionHost::BufferView,
-            Index(Field(Root, "textures"), _) => ExtensionHost::Texture,
-            Index(Field(Index(Field(Root, "meshes"), _), "primitives"), _) => {
-                ExtensionHost::Primitive
+        Some(match self {
+            Root => Document,
+            Index(Field(Root, "nodes"), index) => Node(index),
+            Index(Field(Root, "meshes"), index) => Mesh(index),
+            Index(Field(Root, "materials"), index) => Material(index),
+            Index(Field(Root, "textures"), index) => Texture(index),
+            Index(Field(Root, "cameras"), index) => Camera(index),
+            Index(Field(Root, "skins"), index) => Skin(index),
+            Index(Field(Root, "animations"), index) => Animation(index),
+            Index(
+                Field(Field(Field(Root, "extensions"), "KHR_lights_punctual"), "lights"),
+                index,
+            ) => Light(index),
+            Index(Field(Index(Field(Root, "meshes"), mesh), "primitives"), primitive) => {
+                Primitive {
+                    mesh: *mesh,
+                    primitive,
+                }
             }
-            Field(parent, field) if parent.is_texture_info_field(field) => {
-                ExtensionHost::TextureInfo
-            }
-            _ => ExtensionHost::Other,
-        }
+            Field(parent, field) => parent.texture_info(field)?,
+            _ => return None,
+        })
     }
 
-    fn is_texture_info_field(self, field: &str) -> bool {
+    fn texture_info(self, field: &str) -> Option<GltfExtensionSite> {
         use JsonPath::{Field, Index, Root};
-        match self {
-            Index(Field(Root, "materials"), _) => {
-                matches!(
-                    field,
-                    "normalTexture" | "occlusionTexture" | "emissiveTexture"
-                )
+        let (material, group, slots): (_, _, &[_]) = match self {
+            Index(Field(Root, "materials"), material) => (
+                material,
+                None,
+                &["normalTexture", "occlusionTexture", "emissiveTexture"],
+            ),
+            Field(Index(Field(Root, "materials"), material), "pbrMetallicRoughness") => (
+                *material,
+                Some("pbrMetallicRoughness"),
+                &["baseColorTexture", "metallicRoughnessTexture"],
+            ),
+            Field(Field(Index(Field(Root, "materials"), material), "extensions"), extension) => {
+                let SupportedExtension::Material(name, slots) =
+                    SupportedExtension::named(extension)?
+                else {
+                    return None;
+                };
+                (*material, Some(name), slots)
             }
-            Field(Index(Field(Root, "materials"), _), "pbrMetallicRoughness") => {
-                matches!(field, "baseColorTexture" | "metallicRoughnessTexture")
-            }
-            Field(Field(Index(Field(Root, "materials"), _), "extensions"), extension) => {
-                matches!(
-                    SupportedExtension::named(extension),
-                    Some(SupportedExtension::Material(fields)) if fields.contains(&field)
-                )
-            }
-            _ => false,
-        }
+            _ => return None,
+        };
+        let field = slots.iter().copied().find(|&name| name == field)?;
+        Some(GltfExtensionSite::TextureInfo {
+            material,
+            group,
+            field,
+        })
     }
 }
 
@@ -366,28 +428,80 @@ impl fmt::Display for JsonPath<'_> {
     }
 }
 
-struct JsonCheck<'a> {
+struct JsonCheck<'a, 'de> {
     strict: bool,
     max_diagnostics: usize,
-    inspection: &'a mut ExtensionInspection,
+    inspection: &'a mut ExtensionInspection<'de>,
     path: JsonPath<'a>,
+    registry: &'a ImportExtensions,
+    budget: &'a SharedByteBudget,
+    cancellation: &'a CancellationToken,
 }
 
-impl JsonCheck<'_> {
-    fn child<'child>(&'child mut self, path: JsonPath<'child>) -> JsonCheck<'child> {
+impl<'de> JsonCheck<'_, 'de> {
+    fn child<'child>(&'child mut self, path: JsonPath<'child>) -> JsonCheck<'child, 'de> {
         JsonCheck {
             strict: self.strict,
             max_diagnostics: self.max_diagnostics,
             inspection: self.inspection,
             path,
+            registry: self.registry,
+            budget: self.budget,
+            cancellation: self.cancellation,
         }
+    }
+
+    fn checkpoint<E: de::Error>(&mut self) -> Result<(), E> {
+        let visits = &mut self.inspection.visits;
+        if visits.is_multiple_of(1024) && self.cancellation.is_cancelled() {
+            self.inspection.import_error = Some(ImportErrorKind::Cancelled.into());
+            return Err(E::custom("glTF extension inspection was cancelled"));
+        }
+        *visits += 1;
+        Ok(())
+    }
+
+    fn invalid_host<E: de::Error>(
+        &mut self,
+        path: JsonPath<'_>,
+        name: &str,
+        problem: &str,
+    ) -> Result<(), E> {
+        if self.strict || self.inspection.invalid_hosts.len() < self.max_diagnostics {
+            let action = if self.strict { "" } else { "ignored " };
+            let message =
+                format!("{action}glTF extension {name} has an invalid host at {path} ({problem})");
+            if self.strict {
+                return Err(E::custom(message));
+            }
+            self.inspection.invalid_hosts.push(message);
+        }
+        Ok(())
+    }
+
+    fn capture(&mut self, event: PendingExtension<'de>) -> Result<(), ImportError> {
+        // The typed document and the host metadata can hold separate copies of the payload.
+        let bytes = (event.payload.map_or(0, |payload| payload.get().len()) as u64)
+            .checked_mul(2)
+            .and_then(|bytes| bytes.checked_add(size_of::<PendingExtension<'_>>() as u64))
+            .ok_or_else(|| {
+                ImportError::invalid_data("glTF extension payload byte count overflow")
+            })?;
+        let charge = self
+            .budget
+            .reserve("glTF extension metadata bytes", bytes)?;
+        try_reserve(&mut self.inspection.custom, 1, "glTF extension sites")?;
+        self.inspection.custom.push(event);
+        charge.commit();
+        Ok(())
     }
 }
 
-impl<'de> DeserializeSeed<'de> for JsonCheck<'_> {
+impl<'de> DeserializeSeed<'de> for JsonCheck<'_, 'de> {
     type Value = ();
 
-    fn deserialize<D: Deserializer<'de>>(self, input: D) -> Result<(), D::Error> {
+    fn deserialize<D: Deserializer<'de>>(mut self, input: D) -> Result<(), D::Error> {
+        self.checkpoint()?;
         if self.strict && self.path.extensions_parent().is_some() {
             input.deserialize_map(self)
         } else {
@@ -396,7 +510,7 @@ impl<'de> DeserializeSeed<'de> for JsonCheck<'_> {
     }
 }
 
-impl<'de> de::Visitor<'de> for JsonCheck<'_> {
+impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
     type Value = ();
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -452,22 +566,24 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_> {
     fn visit_map<M: de::MapAccess<'de>>(mut self, mut entries: M) -> Result<(), M::Error> {
         let path = self.path;
         if let Some(parent) = path.extensions_parent() {
-            let host = parent.extension_host();
+            let site = parent.extension_site();
+            let host = match (site, parent) {
+                (Some(site), _) => ExtensionHost::Entity(site.host()),
+                (_, JsonPath::Index(JsonPath::Field(JsonPath::Root, "buffers"), _)) => {
+                    ExtensionHost::Buffer
+                }
+                (_, JsonPath::Index(JsonPath::Field(JsonPath::Root, "bufferViews"), _)) => {
+                    ExtensionHost::BufferView
+                }
+                _ => ExtensionHost::Other,
+            };
+            let mut seen_custom = HashSet::new();
             while let Some(JsonKey(name)) = entries.next_key()? {
+                self.checkpoint()?;
+                let entry_path = JsonPath::Field(&path, &name);
                 if let Some(extension) = SupportedExtension::named(&name) {
-                    let entry_path = JsonPath::Field(&path, &name);
                     if let Some(problem) = extension.host_problem(host) {
-                        if self.strict || self.inspection.invalid_hosts.len() < self.max_diagnostics
-                        {
-                            let action = if self.strict { "" } else { "ignored " };
-                            let message = format!(
-                                "{action}glTF extension {name} has an invalid host at {entry_path} ({problem})"
-                            );
-                            if self.strict {
-                                return Err(de::Error::custom(message));
-                            }
-                            self.inspection.invalid_hosts.push(message);
-                        }
+                        self.invalid_host(entry_path, &name, problem)?;
                         entries.next_value::<de::IgnoredAny>()?;
                     } else {
                         entries.next_value_seed(self.child(entry_path))?;
@@ -475,6 +591,46 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_> {
                         if self.strict && !present.contains(name.as_ref()) {
                             present.insert(name.into_owned());
                         }
+                    }
+                } else if let Some(registered) = self.registry.get(&name) {
+                    let allowed = site.is_some_and(|site| registered.hosts.contains(&site.host()));
+                    let payload = if allowed {
+                        let payload = entries.next_value::<&'de RawValue>()?;
+                        if !payload.get().starts_with('{') {
+                            return Err(de::Error::custom(format!(
+                                "expected a JSON object for glTF extension at {entry_path}"
+                            )));
+                        }
+                        Some(payload)
+                    } else {
+                        self.invalid_host(
+                            entry_path,
+                            &name,
+                            "host is outside the extension declaration",
+                        )?;
+                        self.inspection.misplaced_custom.insert(registered.name);
+                        entries.next_value::<de::IgnoredAny>()?;
+                        None
+                    };
+                    let Some(site) = site else { continue };
+                    if seen_custom.contains(registered.name) {
+                        return Err(de::Error::custom(format!(
+                            "duplicate glTF extension at {entry_path}"
+                        )));
+                    }
+                    seen_custom.insert(registered.name);
+                    if let Err(error) = self.capture(PendingExtension {
+                        name: registered.name,
+                        site,
+                        payload,
+                    }) {
+                        self.inspection.import_error = Some(error);
+                        return Err(de::Error::custom(
+                            "glTF extension site exceeds the import budget",
+                        ));
+                    }
+                    if self.strict {
+                        self.inspection.present_supported.insert(name.into_owned());
                     }
                 } else {
                     self.inspection.unknown.insert(name.into_owned());
@@ -593,12 +749,30 @@ mod tests {
             ],
             "extensions":{"VENDOR_optional":{}}
         }"#;
+        let registry = ImportExtensions::default();
+        let budget = SharedByteBudget::new(u64::MAX);
+        let cancellation = CancellationToken::new();
         for limit in [0, 1] {
-            let inspection = inspect_json(document, ImportMode::Lenient, limit).unwrap();
+            let inspection = inspect_json(
+                document,
+                ImportMode::Lenient,
+                limit,
+                &registry,
+                &budget,
+                &cancellation,
+            )
+            .unwrap();
             assert_eq!(inspection.invalid_hosts.len(), limit);
             assert!(inspection.unknown.contains("VENDOR_optional"));
         }
-        let Err(error) = inspect_json(document, ImportMode::Strict, 0) else {
+        let Err(InspectionError::Json(error)) = inspect_json(
+            document,
+            ImportMode::Strict,
+            0,
+            &registry,
+            &budget,
+            &cancellation,
+        ) else {
             panic!("strict inspection must reject a wrong host with a zero diagnostic budget");
         };
         assert!(

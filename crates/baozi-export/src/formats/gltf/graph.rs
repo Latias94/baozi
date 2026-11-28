@@ -6,12 +6,12 @@ use glam::{DMat3, DQuat, DVec3};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Builder, extension, extension_metadata_key, geometry::MeshVariants, metadata_value,
-    object_extras, unit,
+    Builder, GltfExtensionTarget as Target, extension, extension_metadata_key,
+    geometry::MeshVariants, metadata_value, object_extras, unit,
 };
 use crate::ExportError;
 
-const LIGHTS: &str = "KHR_lights_punctual";
+pub(super) const LIGHTS: &str = "KHR_lights_punctual";
 const INSTANCING: &str = "EXT_mesh_gpu_instancing";
 
 pub(super) struct Graph {
@@ -21,9 +21,9 @@ pub(super) struct Graph {
 }
 
 impl Graph {
-    pub fn write(
-        builder: &mut Builder<'_, '_>,
-        scene: &Scene,
+    pub fn write<'scene>(
+        builder: &mut Builder<'scene, '_>,
+        scene: &'scene Scene,
         meshes: &[MeshVariants],
     ) -> Result<Self, ExportError> {
         let mut graph = Self {
@@ -31,9 +31,14 @@ impl Graph {
             roots: scene.roots.iter().map(|root| root.index()).collect(),
             instance_nodes: vec![Vec::new(); scene.mesh_instances.len()],
         };
-        for node in &scene.nodes {
+        for (id, node) in scene.nodes_iter() {
             builder.ctx.check_cancelled()?;
-            let mut output = builder.entity_object(node.name.as_deref(), &node.metadata, "node")?;
+            let mut output = builder.host_object(
+                Some(Target::Node(id)),
+                node.name.as_deref(),
+                &node.metadata,
+                "node",
+            )?;
             transform(builder, &mut output, node.transform)?;
             if !node.children.is_empty() {
                 output.insert(
@@ -48,9 +53,14 @@ impl Graph {
         let mut camera_ids = Vec::with_capacity(scene.cameras.len());
         for camera in &scene.cameras {
             builder.ctx.check_cancelled()?;
-            let payload = write_camera(builder, camera)?;
-            camera_ids.push(payload.as_ref().map(|_| cameras.len()));
-            cameras.extend(payload.map(Value::Object));
+            let id = cameras.len();
+            let payload = write_camera(builder, id, camera)?;
+            camera_ids.push(payload.as_ref().map(|_| id));
+            if let Some(payload) = payload {
+                cameras.push(Value::Object(payload));
+            } else {
+                builder.omit_extension_host(Target::Camera(id))?;
+            }
         }
         builder.array("cameras", cameras);
 
@@ -58,9 +68,14 @@ impl Graph {
         let mut light_ids = Vec::with_capacity(scene.lights.len());
         for light in &scene.lights {
             builder.ctx.check_cancelled()?;
-            let payload = write_light(builder, light)?;
-            light_ids.push(payload.as_ref().map(|_| lights.len()));
-            lights.extend(payload.map(Value::Object));
+            let id = lights.len();
+            let payload = write_light(builder, id, light)?;
+            light_ids.push(payload.as_ref().map(|_| id));
+            if let Some(payload) = payload {
+                lights.push(Value::Object(payload));
+            } else {
+                builder.omit_extension_host(Target::Light(id))?;
+            }
         }
         if !lights.is_empty() {
             builder.root_extension(LIGHTS, json!({"lights": lights}));
@@ -73,13 +88,7 @@ impl Graph {
             for &instance in &node.mesh_instances {
                 builder.ctx.check_cancelled()?;
                 let source = &scene[instance];
-                let variants = meshes[source.mesh.index()];
-                let mesh = if source.skin.is_some() {
-                    variants.skinned
-                } else {
-                    variants.rigid
-                };
-                if let Some(mesh) = mesh {
+                if let Some(mesh) = meshes[source.mesh.index()].index(source.skin.is_some()) {
                     graph.instance_nodes[instance.index()] =
                         graph.place_mesh(builder, index, mesh, source)?;
                 }
@@ -117,7 +126,7 @@ impl Graph {
         for (source, mapping) in scene.meshes.iter().zip(meshes) {
             builder.ctx.check_cancelled()?;
             if !mapping.placed
-                && let Some(mesh) = mapping.rigid
+                && let Some(mesh) = mapping.index(false)
             {
                 let index = graph.nodes.len();
                 let mut node = Map::new();
@@ -132,10 +141,10 @@ impl Graph {
         Ok(graph)
     }
 
-    fn write_skins(
+    fn write_skins<'scene>(
         &mut self,
-        builder: &mut Builder<'_, '_>,
-        scene: &Scene,
+        builder: &mut Builder<'scene, '_>,
+        scene: &'scene Scene,
     ) -> Result<Vec<Value>, ExportError> {
         if scene.skins.is_empty() {
             return Ok(Vec::new());
@@ -143,9 +152,14 @@ impl Graph {
         let hierarchy = hierarchy_ranges(scene);
         let mut skins = Vec::with_capacity(scene.skins.len());
         let mut common_root_needed = false;
-        for skin in &scene.skins {
+        for (index, skin) in scene.skins.iter().enumerate() {
             builder.ctx.check_cancelled()?;
-            let mut output = builder.entity_object(skin.name.as_deref(), &skin.metadata, "skin")?;
+            let mut output = builder.host_object(
+                Some(Target::Skin(index)),
+                skin.name.as_deref(),
+                &skin.metadata,
+                "skin",
+            )?;
             let joints: Vec<_> = skin.joints.iter().map(|joint| joint.0).collect();
             let root = hierarchy[skin.joints[0].index()].root;
             common_root_needed |= skin
@@ -352,11 +366,16 @@ impl Graph {
         Ok(self.child(owner, child))
     }
 
-    pub fn finish(self, builder: &mut Builder<'_, '_>, scene: &Scene) -> Result<(), ExportError> {
+    pub fn finish<'scene>(
+        self,
+        builder: &mut Builder<'scene, '_>,
+        scene: &'scene Scene,
+    ) -> Result<(), ExportError> {
         builder.array("nodes", self.nodes.into_iter().map(Value::Object).collect());
+        static EMPTY: MetadataMap = MetadataMap::new();
         let metadata = match scene.metadata.get("gltf.scene") {
             Some(MetadataValue::Map(metadata)) => metadata,
-            _ => &MetadataMap::new(),
+            _ => &EMPTY,
         };
         let mut output = builder.entity_object(scene.name.as_deref(), metadata, "scene")?;
         if !self.roots.is_empty() {
@@ -402,11 +421,17 @@ fn hierarchy_ranges(scene: &Scene) -> Vec<HierarchyRange> {
     ranges
 }
 
-fn write_camera(
-    builder: &mut Builder<'_, '_>,
-    camera: &Camera,
+fn write_camera<'scene>(
+    builder: &mut Builder<'scene, '_>,
+    index: usize,
+    camera: &'scene Camera,
 ) -> Result<Option<Map<String, Value>>, ExportError> {
-    let mut output = builder.entity_object(camera.name.as_deref(), &camera.metadata, "camera")?;
+    let mut output = builder.host_object(
+        Some(Target::Camera(index)),
+        camera.name.as_deref(),
+        &camera.metadata,
+        "camera",
+    )?;
     if let Some(optics) = camera.physical_optics {
         object_extras(&mut output).insert("baoziPhysicalOptics".into(), json!({
             "focalLengthMm": optics.focal_length_mm, "sensorWidthMm": optics.sensor_width_mm, "sensorHeightMm": optics.sensor_height_mm,
@@ -475,11 +500,17 @@ fn camera_axes(camera: &Camera) -> LocalAxes {
     }
 }
 
-fn write_light(
-    builder: &mut Builder<'_, '_>,
-    light: &Light,
+fn write_light<'scene>(
+    builder: &mut Builder<'scene, '_>,
+    index: usize,
+    light: &'scene Light,
 ) -> Result<Option<Map<String, Value>>, ExportError> {
-    let mut output = builder.entity_object(light.name.as_deref(), &light.metadata, "light")?;
+    let mut output = builder.host_object(
+        Some(Target::Light(index)),
+        light.name.as_deref(),
+        &light.metadata,
+        "light",
+    )?;
     let (kind, range) = match light.kind {
         LightKind::Directional => ("directional", None),
         LightKind::Point { range } => ("point", range),

@@ -96,6 +96,7 @@ dependencies = [
  "baozi-postprocess",
  "base64",
  "criterion",
+ "png",
  "rawzip",
  "rayon",
  "serde_json",
@@ -177,7 +178,6 @@ dependencies = [
  "baozi-core",
  "baozi-import",
  "flate2",
- "quick-xml",
  "rawzip",
 ]
 
@@ -244,6 +244,7 @@ dependencies = [
  "flate2",
  "fluent-uri",
  "memchr",
+ "quick-xml",
  "rawzip",
  "thiserror",
  "tracing",

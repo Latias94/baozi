@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt};
+use std::{borrow::Cow, collections::TryReserveError, fmt};
 
 use fluent_uri::{Uri, UriRef};
 
@@ -40,10 +40,11 @@ pub struct AssetPath(String);
 
 impl AssetPath {
     /// Normalizes a local path or stores an opaque URI spelling.
+    /// The exact spelling `.` denotes the relative root for directory listing.
     pub fn new(path: impl AsRef<str>) -> Result<Self, PathError> {
         let path = path.as_ref();
         validate_input(path)?;
-        if has_uri_scheme(path) {
+        if path == "." || has_uri_scheme(path) {
             return Ok(Self(path.to_owned()));
         }
         normalize_local(path).map(Self)
@@ -71,7 +72,7 @@ impl AssetPath {
             tail.rsplit_once('/').map_or("", |(directory, _)| directory)
         };
         if prefix.is_empty() && directory.is_empty() {
-            return Self::new(reference);
+            return normalize_local(reference).map(Self);
         }
 
         let mut joined = String::from(directory);
@@ -134,6 +135,46 @@ impl AssetPath {
     /// Returns whether the path has a URI scheme.
     pub fn is_uri(&self) -> bool {
         has_uri_scheme(&self.0)
+    }
+
+    pub(crate) fn is_relative_root(&self) -> bool {
+        self.0 == "."
+    }
+
+    /// Copies parts that already form a normalized path when concatenated.
+    pub(crate) fn try_from_normalized_parts(parts: &[&str]) -> Result<Self, TryReserveError> {
+        let length = parts
+            .iter()
+            .map(|part| part.len())
+            .fold(0, usize::saturating_add);
+        let mut path = String::new();
+        path.try_reserve_exact(length)?;
+        for part in parts {
+            path.push_str(part);
+        }
+        Ok(Self(path))
+    }
+
+    /// Borrows the normalized direct child leading to this local path, including its directory prefix.
+    pub(crate) fn child_of(&self, directory: &Self) -> Option<&str> {
+        if self.is_uri() || self.is_relative_root() {
+            return None;
+        }
+        let (prefix, tail, _) = local_prefix(self.as_str());
+        let (dir_prefix, dir_tail, _) = local_prefix(directory.as_str());
+        if prefix != dir_prefix {
+            return None;
+        }
+        let remainder = if dir_tail.is_empty() || directory.is_relative_root() {
+            tail
+        } else {
+            tail.strip_prefix(dir_tail)?.strip_prefix('/')?
+        };
+        if remainder.is_empty() {
+            return None;
+        }
+        let component_len = remainder.find('/').unwrap_or(remainder.len());
+        Some(&self.0[..self.0.len() - remainder.len() + component_len])
     }
 }
 

@@ -21,6 +21,7 @@ fs = []
 archive = ["dep:flate2", "dep:rawzip"]
 encoding_rs = ["dep:encoding_rs"]
 tracing = ["dep:tracing"]
+xml = ["dep:quick-xml"]
 
 [dependencies]
 baozi-core.workspace = true
@@ -30,5 +31,6 @@ base64.workspace = true
 fluent-uri.workspace = true
 encoding_rs = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
+quick-xml = { workspace = true, optional = true }
 rawzip = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }

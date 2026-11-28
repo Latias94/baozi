@@ -62,6 +62,25 @@ pub(crate) struct RawPrimitive {
     extras: Option<Box<RawValue>>,
 }
 
+impl RawPrimitive {
+    pub(crate) fn draco_accessor_ids(
+        &self,
+    ) -> Result<impl Iterator<Item = usize> + '_, ImportError> {
+        let compression = extension::<crate::draco::Compression>(
+            self.extensions.as_ref(),
+            crate::draco::EXTENSION,
+        )?;
+        Ok(compression.into_iter().flat_map(|definition| {
+            self.indices.into_iter().chain(
+                definition
+                    .attributes
+                    .into_keys()
+                    .filter_map(|name| self.attributes.get(&name).map(|index| index.0)),
+            )
+        }))
+    }
+}
+
 #[derive(Deserialize)]
 struct MaterialVariants {
     mappings: Vec<MaterialMapping>,

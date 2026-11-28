@@ -175,18 +175,18 @@ appearance_properties! {
 }
 
 pub(crate) struct Appearance {
-    #[cfg(feature = "vrm")]
     pub(crate) material_ids: Vec<Option<MaterialId>>,
+    pub(crate) texture_ids: Vec<Option<u32>>,
     image_checks: Vec<(usize, ImageFormat)>,
 }
 
 impl Appearance {
     pub(crate) fn validate_images(
-        self,
+        &mut self,
         scene: &mut Scene,
         ctx: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
-        texture_extensions::validate_images(scene, self.image_checks, ctx)
+        texture_extensions::validate_images(scene, std::mem::take(&mut self.image_checks), ctx)
     }
 }
 
@@ -307,10 +307,10 @@ pub(crate) fn read_appearance(
         scene.samplers.push(read_sampler(raw)?);
     }
     ctx.check_cancelled()?;
-    update_ids(scene, &material_ids, &textures, &samplers)?;
+    let texture_ids = update_ids(scene, &material_ids, &textures, &samplers)?;
     Ok(Appearance {
-        #[cfg(feature = "vrm")]
         material_ids,
+        texture_ids,
         image_checks,
     })
 }

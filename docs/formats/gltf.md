@@ -82,6 +82,11 @@ glTF objects and declared in `extensionsUsed`.
 Lenient mode reports each unknown extension once and preserves its raw JSON on objects retained
 with metadata. Document extras are stored under `extras`, and `/asset/extras` under `asset.extras`.
 
+Register a handler with `GltfOptions::with_extension` to recognize a custom extension in Strict
+mode. The handler can resolve selected scene IDs and use the import's byte budget to decode its
+binary data. Pair it with `GltfExportExtensions` to emit custom payloads and buffer views.
+[Extension authoring](../contributing/format-onboarding.md#extending-the-gltf-codec)
+
 The importer retains authored UV slot numbers even when a file skips a set. Missing UV slots
 are zero-filled within the geometry budget. Component-aware tolerances distinguish valid
 quantized normals, tangents and weights from values that need repair. Lenient mode also handles

@@ -1,19 +1,16 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use baozi_import::{ImportContext, ImportError, ImportLimits, SourceLocation};
-use quick_xml::{
-    NsReader, XmlVersion,
-    escape::resolve_xml_entity,
-    events::{BytesStart, Event, attributes::Attributes},
-    name::ResolveResult,
+use baozi_import::{
+    ImportContext, ImportError, ImportErrorKind, SourceLocation,
+    util::xml::{Attribute, Event, StartTag, XmlOptions, XmlReader},
 };
+use quick_xml::{NsReader, events::Event as ProbeEvent};
 
 use crate::{invalid, push};
 
 const NAMESPACE_14: &str = "http://www.collada.org/2005/11/COLLADASchema";
 const NAMESPACE_15: &str = "http://www.collada.org/2008/03/COLLADASchema";
-const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
 const MAX_ATTRIBUTES: usize = 256;
 const NO_ELEMENT: u32 = u32::MAX;
 
@@ -29,11 +26,6 @@ struct Row<'a> {
     attributes: Range<usize>,
     first_child: u32,
     next_sibling: u32,
-}
-
-struct Attribute<'a> {
-    key: &'a str,
-    value: Cow<'a, str>,
 }
 
 #[derive(Clone, Copy)]
@@ -62,8 +54,8 @@ impl<'a> Element<'a> {
     pub(crate) fn attr(self, key: &str) -> Option<&'a str> {
         self.document.attributes[self.row().attributes.clone()]
             .iter()
-            .find(|attribute| attribute.key == key)
-            .map(|attribute| attribute.value.as_ref())
+            .find(|attribute| attribute.name == key)
+            .map(Attribute::value)
     }
 
     pub(crate) fn child(self, name: &str) -> Option<Self> {
@@ -106,11 +98,11 @@ pub(crate) fn matches_header(header: &[u8]) -> bool {
     let mut reader = NsReader::from_reader(header);
     loop {
         match reader.read_event() {
-            Ok(Event::Start(tag) | Event::Empty(tag)) => {
+            Ok(ProbeEvent::Start(tag) | ProbeEvent::Empty(tag)) => {
                 return tag.local_name().into_inner() == "COLLADA";
             }
-            Ok(Event::Decl(_) | Event::Comment(_) | Event::PI(_)) => {}
-            Ok(Event::Text(text)) if text.trim().is_empty() => {}
+            Ok(ProbeEvent::Decl(_) | ProbeEvent::Comment(_) | ProbeEvent::PI(_)) => {}
+            Ok(ProbeEvent::Text(text)) if text.trim().is_empty() => {}
             _ => return false,
         }
     }
@@ -122,11 +114,16 @@ impl<'a> Document<'a> {
         context: &mut ImportContext<'_>,
     ) -> Result<Self, ImportError> {
         let input = std::str::from_utf8(bytes).map_err(|_| invalid("XML input must be UTF-8"))?;
-        let input = input.strip_prefix('\u{feff}').unwrap_or(input);
-        let mut reader = NsReader::from_str(input);
-        reader.config_mut().check_comments = true;
-        let mut parser = Parser {
+        let reader = XmlReader::new(
             input,
+            XmlOptions {
+                max_depth: context.limits().max_depth.clamp(8, 256),
+                max_attributes: Some(MAX_ATTRIBUTES),
+                require_attribute_namespace: false,
+                ..XmlOptions::default()
+            },
+        );
+        let mut parser = Parser {
             reader,
             stack: Vec::new(),
             document: Self {
@@ -137,11 +134,8 @@ impl<'a> Document<'a> {
             namespace: None,
         };
         parser.read(context).map_err(|error| {
-            if matches!(
-                error.kind(),
-                baozi_import::ImportErrorKind::InvalidData { .. }
-            ) {
-                let pos = parser.reader.buffer_position() as usize;
+            if matches!(error.kind(), ImportErrorKind::InvalidData { .. }) {
+                let pos = parser.reader.position();
                 error.with_location(
                     SourceLocation::new(context.source_path().clone()).with_byte_span(pos..pos),
                 )
@@ -162,7 +156,7 @@ impl<'a> Document<'a> {
     pub(crate) fn get(&self, id: &str) -> Option<Element<'_>> {
         let row = self
             .ids
-            .binary_search_by(|&(value, _)| self.attributes[value].value.as_ref().cmp(id))
+            .binary_search_by(|&(value, _)| self.attributes[value].value().cmp(id))
             .ok()?;
         Some(Element {
             document: self,
@@ -177,8 +171,7 @@ struct Frame {
 }
 
 struct Parser<'a> {
-    input: &'a str,
-    reader: NsReader<&'a [u8]>,
+    reader: XmlReader<'a>,
     stack: Vec<Frame>,
     document: Document<'a>,
     namespace: Option<&'static str>,
@@ -186,10 +179,13 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn read(&mut self, context: &mut ImportContext<'_>) -> Result<(), ImportError> {
-        let mut at_start = true;
+        let mut attributes = Vec::new();
         loop {
-            context.check_cancelled()?;
-            match self.reader.read_event().map_err(xml_error)? {
+            match self
+                .reader
+                .read_event(&mut attributes, context)
+                .map_err(xml_error)?
+            {
                 Event::Start(start) => self.start(start, false, context)?,
                 Event::Empty(start) => self.start(start, true, context)?,
                 Event::End(_) => {
@@ -204,29 +200,12 @@ impl<'a> Parser<'a> {
                     }
                 }
                 Event::CData(text) => self.text(text.into_inner(), context)?,
-                Event::GeneralRef(entity) => {
-                    let mut buffer = [0; 4];
-                    let text = match entity.resolve_char_ref().map_err(xml_error)? {
-                        Some(character) => &*character.encode_utf8(&mut buffer),
-                        None => resolve_xml_entity(&entity)
-                            .ok_or_else(|| invalid("unknown XML entity reference"))?,
-                    };
-                    self.append_entity(text, context)?;
+                Event::Reference(character) => {
+                    self.append_entity(character.encode_utf8(&mut [0; 4]), context)?;
                 }
-                Event::Decl(declaration) if at_start => {
-                    let encoding = declaration.encoding().transpose().map_err(xml_error)?;
-                    if declaration.version().map_err(xml_error)? != "1.0"
-                        || encoding.is_some_and(|name| !name.eq_ignore_ascii_case("UTF-8"))
-                    {
-                        return Err(invalid("expected a UTF-8 XML 1.0 declaration"));
-                    }
-                }
-                Event::Decl(_) => return Err(invalid("unexpected XML declaration")),
-                Event::DocType(_) => return Err(invalid("XML document types are not supported")),
                 Event::Eof => break,
-                Event::Comment(_) | Event::PI(_) => {}
+                Event::Declaration | Event::Comment(_) | Event::ProcessingInstruction(_) => {}
             }
-            at_start = false;
         }
         if !self.stack.is_empty() || self.document.rows.is_empty() {
             return Err(invalid("expected one complete COLLADA root element"));
@@ -234,12 +213,12 @@ impl<'a> Parser<'a> {
         let attributes = &self.document.attributes;
         self.document
             .ids
-            .sort_unstable_by(|a, b| attributes[a.0].value.cmp(&attributes[b.0].value));
+            .sort_unstable_by(|a, b| attributes[a.0].value().cmp(attributes[b.0].value()));
         if self
             .document
             .ids
             .windows(2)
-            .any(|pair| attributes[pair[0].0].value == attributes[pair[1].0].value)
+            .any(|pair| attributes[pair[0].0].value() == attributes[pair[1].0].value())
         {
             return Err(invalid("duplicate XML ID"));
         }
@@ -248,42 +227,19 @@ impl<'a> Parser<'a> {
 
     fn start(
         &mut self,
-        start: BytesStart<'a>,
+        mut start: StartTag<'a, '_>,
         empty: bool,
         context: &mut ImportContext<'_>,
     ) -> Result<(), ImportError> {
-        let depth = self.stack.len() + 1;
-        ImportLimits::check_count(
-            "COLLADA XML depth",
-            depth,
-            context.limits().max_depth.clamp(8, 256),
-        )?;
         if self.stack.is_empty() && !self.document.rows.is_empty() {
             return Err(invalid("more than one XML root"));
         }
 
-        // A slice reader reports offsets in the admitted input, so tag names and ordinary
-        // attribute values can borrow the source without keeping quick-xml event objects.
-        let end = (self.reader.buffer_position() as usize)
-            .checked_sub(1 + usize::from(empty))
-            .ok_or_else(|| invalid("invalid XML tag offset"))?;
-        let raw_offset = end
-            .checked_sub(start.len())
-            .ok_or_else(|| invalid("invalid XML tag length"))?;
-        let raw = self
-            .input
-            .get(raw_offset..end)
-            .filter(|raw| *raw == &*start)
-            .ok_or_else(|| invalid("invalid XML tag span"))?;
-        let name_end = start.name().into_inner().len();
-        let raw_name = &raw[..name_end];
-        let local = raw_name.rsplit_once(':').map_or(raw_name, |(_, name)| name);
-        let namespace = self.reader.resolver().resolve_element(start.name()).0;
-        let namespace = match namespace {
-            ResolveResult::Bound(uri) => uri.into_inner(),
-            ResolveResult::Unbound => "",
-            ResolveResult::Unknown(_) => return Err(invalid("undeclared XML namespace prefix")),
-        };
+        let local = start.local_name();
+        let namespace = self
+            .reader
+            .element_namespace(start.name())
+            .unwrap_or_default();
         if self.document.rows.is_empty() {
             if local != "COLLADA" {
                 return Err(invalid("expected COLLADA root element"));
@@ -297,42 +253,15 @@ impl<'a> Parser<'a> {
         }
         let accepted = self.namespace == Some(namespace)
             && self.stack.last().is_none_or(|frame| frame.id != NO_ELEMENT);
-        let offset = self.document.attributes.len();
-        for (index, attribute) in Attributes::new(raw, name_end).enumerate() {
-            ImportLimits::check_count("COLLADA XML attributes", index + 1, MAX_ATTRIBUTES)?;
-            let attribute = attribute.map_err(xml_error)?;
-            ImportLimits::check_count(
-                "COLLADA XML attribute bytes",
-                attribute.value.len(),
-                MAX_ATTRIBUTE_BYTES,
-            )?;
-            if attribute.value.contains('<') {
-                return Err(invalid("unescaped '<' in XML attribute"));
-            }
-            let value = attribute
-                .normalized_value(XmlVersion::Implicit1_0)
-                .map_err(xml_error)?;
-            if accepted
-                && !attribute.key.into_inner().contains(':')
-                && attribute.key.into_inner() != "xmlns"
-            {
-                if matches!(&value, Cow::Owned(_)) {
-                    context
-                        .reserve_bytes("COLLADA normalized XML attributes", value.len() as u64)?
-                        .commit();
-                }
-                push(
-                    &mut self.document.attributes,
-                    Attribute {
-                        key: attribute.key.into_inner(),
-                        value,
-                    },
-                    context,
-                )?;
-            }
-        }
         let mut id = NO_ELEMENT;
         if accepted {
+            let offset = self.document.attributes.len();
+            for attribute in start.drain_attributes() {
+                if attribute.name.contains(':') || attribute.name == "xmlns" {
+                    continue;
+                }
+                push(&mut self.document.attributes, attribute, context)?;
+            }
             id = u32::try_from(self.document.rows.len())
                 .ok()
                 .filter(|&id| id != NO_ELEMENT)
@@ -340,9 +269,9 @@ impl<'a> Parser<'a> {
             let attributes = offset..self.document.attributes.len();
             if let Some(index) = attributes
                 .clone()
-                .find(|&index| self.document.attributes[index].key == "id")
+                .find(|&index| self.document.attributes[index].name == "id")
             {
-                let value = &self.document.attributes[index].value;
+                let value = self.document.attributes[index].value();
                 if value.trim().is_empty() || value.contains(['#', ':', '/']) {
                     return Err(invalid("invalid XML ID"));
                 }
@@ -468,6 +397,22 @@ fn append(
     Ok(())
 }
 
-fn xml_error(error: impl std::fmt::Display) -> ImportError {
-    invalid(format_args!("invalid XML: {error}"))
+fn xml_error(error: ImportError) -> ImportError {
+    match error.kind() {
+        ImportErrorKind::InvalidData { message, .. } => invalid(message),
+        ImportErrorKind::LimitExceeded {
+            resource,
+            maximum,
+            actual,
+        } => {
+            let resource = match *resource {
+                "XML depth" => "COLLADA XML depth",
+                "XML attributes" => "COLLADA XML attributes",
+                "XML attribute bytes" => "COLLADA XML attribute bytes",
+                _ => return error,
+            };
+            ImportError::limit_exceeded(resource, *actual, *maximum)
+        }
+        _ => error,
+    }
 }

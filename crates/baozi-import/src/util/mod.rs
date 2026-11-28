@@ -3,3 +3,5 @@
 pub mod binary;
 pub mod text;
 pub mod uri;
+#[cfg(feature = "xml")]
+pub mod xml;

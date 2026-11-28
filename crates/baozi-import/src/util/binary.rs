@@ -1,12 +1,18 @@
 //! Bounded reads of binary slices and endian-aware fields.
 
-use crate::{ImportError, SourceLocation};
+use baozi_core::{Mat4, Quat, Vec2, Vec3};
+
+use crate::{
+    CancellationToken, ImportError, ImportLimits, SharedByteBudget, SourceLocation,
+    control::check_cancelled, try_reserve_exact,
+};
 
 /// Reads binary fields from a byte slice, tracking the current byte offset.
 /// Failed reads and skips report the requested byte span and leave the offset unchanged.
 #[derive(Debug, Clone)]
 pub struct BinaryReader<'a> {
     bytes: &'a [u8],
+    start: usize,
     position: usize,
 }
 
@@ -29,12 +35,16 @@ macro_rules! endian_reads {
 impl<'a> BinaryReader<'a> {
     /// Reads from the beginning of the supplied slice.
     pub const fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, position: 0 }
+        Self {
+            bytes,
+            start: 0,
+            position: 0,
+        }
     }
 
-    /// Returns the byte offset of the next read.
+    /// Returns the offset of the next read from the original input, including in a sub-reader.
     pub const fn position(&self) -> usize {
-        self.position
+        self.start + self.position
     }
 
     /// Returns the number of bytes still available.
@@ -54,8 +64,8 @@ impl<'a> BinaryReader<'a> {
 
     /// Borrows the next `length` bytes and advances the reader.
     pub fn read_slice(&mut self, length: usize) -> Result<&'a [u8], ImportError> {
-        let start = self.position;
         if length > self.remaining() {
+            let start = self.position();
             return Err(ImportError::invalid_at(
                 format!(
                     "cannot read {length} bytes at offset {start} ({} bytes remaining)",
@@ -67,6 +77,7 @@ impl<'a> BinaryReader<'a> {
                 },
             ));
         }
+        let start = self.position;
         let end = start + length;
         self.position = end;
         Ok(&self.bytes[start..end])
@@ -75,6 +86,110 @@ impl<'a> BinaryReader<'a> {
     /// Advances the reader by `length` bytes.
     pub fn skip(&mut self, length: usize) -> Result<(), ImportError> {
         self.read_slice(length).map(|_| ())
+    }
+
+    /// Advances by `length` bytes and returns an independent reader limited to those bytes.
+    /// Errors from the sub-reader report absolute offsets in the original input.
+    pub fn sub_reader(&mut self, length: usize) -> Result<Self, ImportError> {
+        let start = self.position();
+        let bytes = self.read_slice(length)?;
+        Ok(Self {
+            start,
+            ..Self::new(bytes)
+        })
+    }
+
+    /// Reads a fixed-width field and returns its bytes before the first NUL, if any.
+    /// The full field is consumed. Text decoding is left to the format.
+    pub fn read_fixed_cstr(&mut self, length: usize) -> Result<&'a [u8], ImportError> {
+        let field = self.read_slice(length)?;
+        Ok(&field[..memchr::memchr(0, field).unwrap_or(field.len())])
+    }
+
+    /// Reads little-endian `f32` components in XY order.
+    pub fn read_vec2_le(&mut self) -> Result<Vec2, ImportError> {
+        Ok(Vec2::from_array(self.f32_components()?))
+    }
+
+    /// Reads little-endian `f32` components in XYZ order.
+    pub fn read_vec3_le(&mut self) -> Result<Vec3, ImportError> {
+        Ok(Vec3::from_array(self.f32_components()?))
+    }
+
+    /// Reads a little-endian `f32` quaternion in XYZW order without normalizing it.
+    pub fn read_quat_le(&mut self) -> Result<Quat, ImportError> {
+        Ok(Quat::from_array(self.f32_components()?))
+    }
+
+    /// Reads three rows of four little-endian `f32` values, including the translation column.
+    /// The implicit bottom row is `[0, 0, 0, 1]`.
+    pub fn read_mat3x4_le(&mut self) -> Result<Mat4, ImportError> {
+        let values: [f32; 12] = self.f32_components()?;
+        Ok(Mat4::from_cols_array_2d(std::array::from_fn(|column| {
+            [
+                values[column],
+                values[4 + column],
+                values[8 + column],
+                [0.0, 0.0, 0.0, 1.0][column],
+            ]
+        })))
+    }
+
+    /// Reads four columns of four little-endian `f32` values in column-major order.
+    pub fn read_mat4_le(&mut self) -> Result<Mat4, ImportError> {
+        let values: [f32; 16] = self.f32_components()?;
+        Ok(Mat4::from_cols_array_2d(std::array::from_fn(|column| {
+            std::array::from_fn(|row| values[4 * column + row])
+        })))
+    }
+
+    fn f32_components<const N: usize>(&mut self) -> Result<[f32; N], ImportError> {
+        let bytes = self.read_slice(N * size_of::<f32>())?;
+        let (components, _) = bytes.as_chunks::<4>();
+        Ok(std::array::from_fn(|index| {
+            f32::from_le_bytes(components[index])
+        }))
+    }
+
+    /// Reads `count` values under a format-specific count limit and a shared byte budget.
+    /// The vector's storage is charged on success. On error the cursor and that charge are
+    /// rolled back. A callback that allocates additional storage must budget it separately.
+    pub fn read_vec_bounded<T>(
+        &mut self,
+        count: usize,
+        max_count: usize,
+        budget: &SharedByteBudget,
+        cancel: &CancellationToken,
+        mut read: impl FnMut(&mut Self) -> Result<T, ImportError>,
+    ) -> Result<Vec<T>, ImportError> {
+        const RESOURCE: &str = "binary array";
+        check_cancelled(cancel)?;
+        ImportLimits::check_count("binary array elements", count, max_count)?;
+        let length = (count as u64)
+            .checked_mul(size_of::<T>() as u64)
+            .ok_or_else(|| ImportError::invalid_data("binary array byte count overflow"))?;
+        let charge = budget.reserve(RESOURCE, length)?;
+        let mut values = Vec::new();
+        try_reserve_exact(&mut values, count, RESOURCE)?;
+        let mut reader = self.clone();
+        for index in 0..count {
+            if index.is_multiple_of(256) {
+                check_cancelled(cancel)?;
+            }
+            values.push(read(&mut reader)?);
+        }
+        check_cancelled(cancel)?;
+        if !std::ptr::eq(reader.bytes, self.bytes)
+            || reader.start != self.start
+            || reader.position < self.position
+        {
+            return Err(ImportError::invalid_data(
+                "binary array decoder replaced or rewound its reader",
+            ));
+        }
+        self.position = reader.position;
+        charge.commit();
+        Ok(values)
     }
 
     /// Reads an unsigned byte.
@@ -111,7 +226,6 @@ impl<'a> BinaryReader<'a> {
 mod tests {
     use super::*;
     use crate::ImportErrorKind;
-
     #[test]
     fn slices_arrays_and_skips_advance_by_the_requested_length() {
         let mut reader = BinaryReader::new(b"fixture");
@@ -163,5 +277,98 @@ mod tests {
         assert_eq!(reader.read_f32_be().unwrap().to_bits(), 1.0_f32.to_bits());
         assert_eq!(reader.read_f64_le().unwrap().to_bits(), 2.5_f64.to_bits());
         assert_eq!(reader.remaining(), 0);
+    }
+
+    #[test]
+    fn sub_reader_retains_offsets_and_fixed_strings_consume_padding() {
+        let mut reader = BinaryReader::new(b"head\0x\0\0abcdend");
+        reader.skip(4).unwrap();
+        let mut record = reader.sub_reader(8).unwrap();
+        assert_eq!(reader.position(), 12);
+        assert_eq!(record.position(), 4);
+        assert_eq!(record.read_fixed_cstr(4).unwrap(), b"");
+        assert_eq!(record.read_fixed_cstr(4).unwrap(), b"abcd");
+        let error = record.sub_reader(4).unwrap_err();
+        let ImportErrorKind::InvalidData {
+            location: Some(location),
+            ..
+        } = error.kind()
+        else {
+            panic!("expected a byte span")
+        };
+        assert_eq!(location.byte_span, Some(12..16));
+        assert_eq!(reader.read_slice(3).unwrap(), b"end");
+    }
+
+    #[test]
+    fn geometry_readers_preserve_authored_component_and_matrix_order() {
+        let mut values = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
+        values.extend([1.0, 0.0, 0.0, 6.0, 0.0, 1.0, 0.0, 7.0, 0.0, 0.0, 1.0, 8.0]);
+        let matrix = [
+            [2.0, 3.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [5.0, 6.0, 7.0, 1.0],
+        ];
+        values.extend(matrix.into_iter().flatten());
+        let bytes: Vec<_> = values.into_iter().flat_map(f32::to_le_bytes).collect();
+        let mut reader = BinaryReader::new(&bytes);
+        assert_eq!(reader.read_vec2_le().unwrap().to_array(), [1.0, 2.0]);
+        assert_eq!(reader.read_vec3_le().unwrap().to_array(), [3.0, 4.0, 5.0]);
+        assert_eq!(
+            reader.read_quat_le().unwrap().to_array(),
+            [6.0, 7.0, 8.0, 9.0]
+        );
+        assert_eq!(
+            reader.read_mat3x4_le().unwrap().columns[3],
+            [6.0, 7.0, 8.0, 1.0]
+        );
+        assert_eq!(reader.read_mat4_le().unwrap().columns, matrix);
+        assert!(reader.is_empty());
+    }
+
+    #[test]
+    fn bounded_vector_rolls_back_the_cursor_and_charge_on_failure() {
+        let budget = SharedByteBudget::new(8);
+        let cancel = CancellationToken::new();
+        let mut reader = BinaryReader::new(&[1, 2, 3]);
+        let read = |reader: &mut BinaryReader<'_>| reader.read_u8().map(u32::from);
+        for (count, maximum) in [(3, 2), (3, 3)] {
+            let error = reader
+                .read_vec_bounded(count, maximum, &budget, &cancel, read)
+                .unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                ImportErrorKind::LimitExceeded { .. }
+            ));
+        }
+        reader
+            .read_vec_bounded(2, 2, &budget, &cancel, |reader| {
+                reader.read_u16_le().map(u32::from)
+            })
+            .unwrap_err();
+        assert_eq!((reader.position(), budget.used()), (0, 0));
+        reader
+            .read_vec_bounded(1, 1, &budget, &cancel, |reader| {
+                *reader = BinaryReader::new(b"other");
+                read(reader)
+            })
+            .unwrap_err();
+        assert_eq!((reader.position(), budget.used()), (0, 0));
+        let values = reader
+            .read_vec_bounded(2, 2, &budget, &cancel, read)
+            .unwrap();
+        assert_eq!(values, [1, 2]);
+        assert_eq!((reader.position(), budget.used()), (2, 8));
+
+        let budget = SharedByteBudget::new(8);
+        let error = reader
+            .read_vec_bounded(1, 1, &budget, &cancel, |reader| {
+                cancel.cancel();
+                read(reader)
+            })
+            .unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+        assert_eq!((reader.position(), budget.used()), (2, 0));
     }
 }

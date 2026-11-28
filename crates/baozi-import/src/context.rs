@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::ZipAssetIo;
 use crate::budget::{ByteReservation, SharedByteBudget};
 use crate::control::check_cancelled;
+use crate::io::check_directory_count;
 use crate::limits::{try_reserve, try_reserve_exact, try_reserve_map};
 use crate::options::{ImportOption, ImportOptions};
 use crate::{
@@ -222,6 +223,24 @@ impl<'a> ImportContext<'a> {
         resolved.map_err(|error| ImportError::reference(origin, reference, error))
     }
 
+    /// Lists direct children of a directory in the configured asset backend.
+    /// Pass a backend path, such as `AssetPath::new(".")` for a local namespace's root.
+    /// Each listing is capped at [`ImportLimits::max_files`]. Its paths and list storage
+    /// count toward the shared byte budget. Opening a listed asset admits its file and contents.
+    pub fn list_dir(&self, dir: &AssetPath) -> Result<Vec<AssetPath>, ImportError> {
+        self.check_cancelled()?;
+        let io = self
+            .io
+            .ok_or_else(|| ImportError::asset(dir, IoError::NoBackend))?;
+        let max_entries = self.limits().max_files;
+        let listing = io.list_dir_bounded(dir, max_entries, &self.byte_budget, self.cancellation());
+        self.check_cancelled()?;
+        let children = listing.map_err(|error| ImportError::asset(dir, error))?;
+        check_directory_count(children.len(), max_entries)
+            .map_err(|error| ImportError::asset(dir, error))?;
+        Ok(children)
+    }
+
     /// Opens a declared sidecar, sharing cached bytes when available or returning a bounded stream.
     /// The file and its admitted byte length count toward the same budget as [`Self::read_relative`].
     /// Reopening a streamed path charges only growth past its previous largest admission.
@@ -304,9 +323,14 @@ impl<'a> ImportContext<'a> {
         }
     }
 
+    /// Borrows the active import's cooperative cancellation token.
+    pub fn cancellation(&self) -> &CancellationToken {
+        self.options.cancellation()
+    }
+
     /// Returns a cancellation error if the caller has requested cancellation.
     pub fn check_cancelled(&self) -> Result<(), ImportError> {
-        check_cancelled(self.options.cancellation())
+        check_cancelled(self.cancellation())
     }
 
     /// Clones the shared byte ledger used for resources and decoded allocations.
