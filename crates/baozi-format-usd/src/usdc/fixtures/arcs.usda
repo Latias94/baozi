@@ -1,0 +1,46 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 0.5
+    upAxis = "Z"
+)
+
+def Xform "World" (
+    variants = { string layout = "withLocalReference" }
+    prepend variantSets = "layout"
+)
+{
+    def Xform "Template"
+    {
+        def Mesh "Panel"
+        {
+            uniform token subdivisionScheme = "none"
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+        }
+    }
+    variantSet "layout" = {
+        "simple" {}
+        "withLocalReference" {
+            def Xform "LocalReference" (prepend references = </World/Template>)
+            {
+                double3 xformOp:translate = (10, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate"]
+            }
+        }
+    }
+    def Xform "ExternalReference" (prepend references = @./parts/panel.usdc@)
+    {
+    }
+    def Xform "LocalPayload" (append payload = </World/Template/Panel>)
+    {
+        double3 xformOp:translate = (0, 10, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Xform "ExternalPayload" (append payload = @./parts/panel.usda@</Root/Quad>)
+    {
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}

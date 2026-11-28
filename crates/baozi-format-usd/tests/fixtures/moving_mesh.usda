@@ -1,0 +1,32 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+    startTimeCode = 24
+    endTimeCode = 48
+    timeCodesPerSecond = 24
+)
+
+def Xform "World" {
+    double3 xformOp:translate = (0.25, -0.5, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+
+    def Mesh "Panel" {
+        double3 xformOp:translate.timeSamples = {
+            24: (0, 0, 0),
+            48: (0.75, 0.5, 0)
+        }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 3, 2, 1]
+        point3f[] points = [(-0.5, -0.5, 0), (0.5, -0.5, 0), (0.5, 0.5, 0), (-0.5, 0.5, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (0, 1), (1, 1), (1, 0)] (
+            interpolation = "faceVarying"
+        )
+        color3f[] primvars:displayColor = [(1, 0.5, 0.25)] (
+            interpolation = "constant"
+        )
+    }
+}

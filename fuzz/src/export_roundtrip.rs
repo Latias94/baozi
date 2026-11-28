@@ -11,7 +11,7 @@ use baozi::{
 
 use crate::support::{
     PARSER_LIMITS, assert_scene_reads, importer, read_3mf, read_collada, read_fbx, read_gltf,
-    read_obj, read_ply, read_stl,
+    read_obj, read_ply, read_stl, read_usd,
 };
 
 const READBACK_LIMITS: ImportLimits = ImportLimits {
@@ -44,7 +44,7 @@ pub fn run(data: &[u8]) -> bool {
         4 => read_3mf(source, import_mode),
         5 => read_fbx(source, import_mode),
         6 => read_collada(source, import_mode),
-        _ => read_obj(source, import_mode),
+        _ => read_usd(source, import_mode),
     };
     let Ok(report) = report else {
         return false;
@@ -115,6 +115,7 @@ fn corpus_reaches_each_export_writer_and_strict_readback() {
         include_bytes!("../corpus/export_roundtrip/binary_fbx.bin").as_slice(),
         include_bytes!("../corpus/export_roundtrip/triangle_collada.bin").as_slice(),
         include_bytes!("../corpus/export_roundtrip/assembly_threemf.bin").as_slice(),
+        include_bytes!("../corpus/export_roundtrip/animated_usdz.bin").as_slice(),
     ] {
         assert!(run(seed));
     }

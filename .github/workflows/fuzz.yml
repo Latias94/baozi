@@ -38,6 +38,7 @@ jobs:
           - threemf_import
           - fbx_import
           - collada_import
+          - usd_import
           - registry_detection
           - edit_lifecycle
           - export_roundtrip

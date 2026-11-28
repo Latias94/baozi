@@ -31,7 +31,8 @@ foundations:
 
 ## v2 Foundation
 
-The default importer covers glTF/GLB, VRM 1.0, FBX, COLLADA, 3MF, OBJ/MTL, PLY, and STL.
+The default importer covers glTF/GLB, VRM 1.0, FBX, COLLADA, OpenUSD runtime assets, 3MF,
+OBJ/MTL, PLY, and STL.
 The optional `export` feature writes GLB/glTF, STL, OBJ/MTL, PLY, and 3MF. The installable `baozi` CLI
 lists scenes and external dependencies before decoding geometry. The `archive` feature exposes
 the bounded ZIP namespace used by the 3MF importer.
@@ -53,4 +54,5 @@ official VRM samples and larger glTF extension assets.
 | **P2** | `baozi-eval` | Samples animation, skinning, morphs, and VRM node constraints and packs vertex and index streams for GPU use |
 | **P2** | Asset conditioning | QEM simplification, opaque overdraw optimization, and first-use vertex layout |
 | **P2** | Exporter and CLI | Native mesh writers, scene and dependency listings, semantic `diff`, and static pose baking |
-| **P2** | BVH / PMX / USD | Demand-driven motion-capture, avatar, and composed-stage profiles |
+| **P1** | OpenUSD | Bounded USDA, USDC, and USDZ with preview materials and sampled linear skinning |
+| **P2** | BVH / PMX | Demand-driven motion-capture and avatar profiles |

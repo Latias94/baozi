@@ -8,6 +8,8 @@ pub use baozi_format_collada as collada;
 pub use baozi_format_fbx as fbx;
 #[cfg(feature = "format-gltf")]
 pub use baozi_format_gltf as gltf;
+#[cfg(feature = "format-usd")]
+pub use baozi_format_usd as usd;
 #[cfg(feature = "format-obj")]
 pub mod obj;
 #[cfg(feature = "format-ply")]
@@ -44,5 +46,9 @@ pub(crate) fn register(registry: &mut baozi_import::FormatRegistry) {
     #[cfg(feature = "format-collada")]
     registry
         .register(collada::ColladaImporter)
+        .expect("unique built-in format ID");
+    #[cfg(feature = "format-usd")]
+    registry
+        .register(usd::UsdImporter)
         .expect("unique built-in format ID");
 }

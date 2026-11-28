@@ -19,6 +19,13 @@ The fixtures retain their upstream license notices. The COLLADA folder includes 
 Source License 1.0 and its copyright notice for the applicable assets.
 [Fixture inventory](tools/consumers/assets/fixtures/references/README.md) · [Assimp license](tools/consumers/assets/fixtures/references/assimp/LICENSE) · [COLLADA license](tools/consumers/assets/fixtures/references/assimp/test/models/Collada/licence.md)
 
+## Pixar OpenUSD
+
+The Crate decoder tests include `pixar-lbs-0.8.usdc`, a binary encoding of Pixar's
+`testUsdSkelBakeSkinning/lbs.usda` at commit `363a7c8da8d1937072a5f0989e91faf72eb1fa76`.
+It retains its upstream Tomorrow Open Source Technology License 1.0 and notice.
+[License](crates/baozi-format-usd/src/usdc/fixtures/OpenUSD-LICENSE.txt) · [Notice](crates/baozi-format-usd/src/usdc/fixtures/OpenUSD-NOTICE.txt)
+
 ## gltf-rs
 
 The former gltf-rs `gltf` and `gltf-json` 1.4.1 decoder used release revision

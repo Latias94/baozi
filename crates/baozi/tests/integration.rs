@@ -22,6 +22,8 @@ fn default_importer_lists_only_enabled_formats() {
         "fbx",
         #[cfg(feature = "format-collada")]
         "collada",
+        #[cfg(feature = "format-usd")]
+        "usd",
     ];
     let importer = Importer::default().with_mode(ImportMode::Lenient);
     let ids: Vec<_> = importer

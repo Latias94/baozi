@@ -1,0 +1,501 @@
+use std::borrow::Cow;
+
+use baozi_core::Scene;
+use baozi_import::{
+    CancellationToken, DecodeBudget, FormatImporter, FormatInfo, ImportContext, ImportError,
+    ImportErrorKind, ImportLimits, ImportOptions, Importer,
+};
+
+use crate::layer::{Layer, ListOp, Specifier, Value, field};
+
+use super::{MAX_NESTING, lexer::Lexer, read};
+
+const DECODED_BYTES: &str = "USDA test decoded bytes";
+
+struct ParserTest<F>(F);
+
+impl<F> FormatImporter for ParserTest<F>
+where
+    F: Fn(&[u8], &DecodeBudget, &ImportContext<'_>) -> Result<(), ImportError>
+        + Send
+        + Sync
+        + 'static,
+{
+    fn info(&self) -> FormatInfo {
+        FormatInfo {
+            id: "usda-parser-test",
+            name: "USDA parser test",
+            extensions: &["usda"],
+        }
+    }
+
+    fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+        let bytes = ctx.read_primary()?;
+        let budget = DecodeBudget::new(*ctx.limits(), ctx.budget()).with_resource(DECODED_BYTES);
+        self.0(&bytes, &budget, ctx)?;
+        Ok(Scene::default())
+    }
+}
+
+fn run<F>(data: &[u8], options: &ImportOptions, action: F) -> Result<(), ImportError>
+where
+    ParserTest<F>: FormatImporter,
+{
+    Importer::default()
+        .with_format(ParserTest(action))
+        .read_bytes_with("layer.usda", data, options)?;
+    Ok(())
+}
+
+fn parse<F>(data: &[u8], options: &ImportOptions, check: F) -> Result<(), ImportError>
+where
+    F: Fn(&Layer<'_>) + Send + Sync + 'static,
+{
+    run(
+        data,
+        options,
+        move |bytes: &[u8], budget: &DecodeBudget, ctx: &ImportContext<'_>| {
+            check(&read(bytes, budget, ctx)?);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn reads_static_and_animated_specs_in_preorder() {
+    let text = br#"#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = .01
+    timeCodesPerSecond = 24
+    upAxis = "Z"
+)
+def Xform "World" (
+    kind = "component"
+)
+{
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    double3 xformOp:translate = (-0, 1.0e+1, -2.)
+    double3 xformOp:translate.timeSamples = {
+        24: None,
+        12.5: (0, 1, 9),
+        -0: (9, 9, 9),
+        12.5: (0, 1, 2),
+        0: (0, 0, 0),
+    }
+    def Mesh "Triangle"
+    {
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        uniform token subdivisionScheme = "none"
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (0, 1)] (interpolation = "vertex")
+    }
+    over "Extra"
+    {
+        def Scope "Inside" {}
+    }
+}
+class "Schema" {}
+"#;
+    parse(text, &ImportOptions::default(), |layer| {
+        assert_eq!(field(&layer.fields, "upAxis").and_then(Value::text), Some("Z"));
+        assert_eq!(field(&layer.fields, "metersPerUnit").and_then(Value::number), Some(0.01));
+        assert_eq!(layer.prims.iter().map(|prim| prim.parent).collect::<Vec<_>>(), [None, Some(0), Some(0), Some(2), None]);
+        let root = &layer.prims[0];
+        assert!(matches!(root.name, Cow::Borrowed("World")));
+        assert_eq!(root.type_name, "Xform");
+        assert_eq!(layer.prims[2].specifier, Specifier::Over);
+        assert_eq!(layer.prims[2].type_name, "");
+        assert_eq!(layer.prims[4].specifier, Specifier::Class);
+
+        let offset = root.value("xformOp:translate").and_then(Value::sequence).unwrap();
+        assert!(matches!(offset, [Value::Float(zero), Value::Float(10.0), Value::Float(-2.0)] if zero.is_sign_negative()));
+        let Some(Value::Dictionary(samples)) = root.value("xformOp:translate.timeSamples") else {
+            panic!("missing time samples");
+        };
+        assert_eq!(samples.len(), 3);
+        assert_eq!(samples[0].0.number().unwrap().to_bits(), (-0.0f64).to_bits());
+        assert!(matches!(&samples[0].1, Value::Tuple(items) if items[0].number() == Some(0.0)));
+        assert!(matches!(&samples[1], (Value::Float(12.5), Value::Tuple(items)) if items[2].number() == Some(2.0)));
+        assert!(matches!(samples[2], (Value::Float(24.0), Value::None)));
+        let mesh = &layer.prims[1];
+        assert_eq!(mesh.value("points").unwrap().sequence().unwrap().len(), 3);
+        let uv = mesh.property("primvars:st").unwrap();
+        assert!(matches!(uv.type_name, Cow::Borrowed("texCoord2f[]")));
+        assert_eq!(field(&uv.fields, "interpolation").and_then(Value::text), Some("vertex"));
+    }).unwrap();
+}
+
+#[test]
+fn preserves_arcs_variants_and_property_targets() {
+    let text = br#"#usda 1.0
+(
+    subLayers = [@base.usda@ (offset = 2; scale = 0.5)]
+    relocates = {</Old>: </New>}
+)
+def Material "Mat" (
+    prepend references = [@look.usda@</Material>, </Local> (offset = -3), @default.usda@<>]
+    payload = None
+    prepend variantSets = "look"
+    variants = { string look = "light" }
+)
+{
+    token outputs:surface.connect = </Mat/Shader.outputs:surface>
+    prepend rel material:binding = [</Mat>]
+    rel link.default = <../Target>
+    token outputs:preview
+    variantSet "look" = {
+        "light" {
+            string value = "braces {} <!-- are text"
+            def Shader "VariantOnly" {}
+        }
+        "dark" (customData = { string nested = "[}" }) {}
+    }
+    def Shader "Shader" {}
+}
+"#;
+    parse(text, &ImportOptions::default(), |layer| {
+        let sublayers = field(&layer.fields, "subLayers").and_then(Value::sequence).unwrap();
+        assert!(matches!(&sublayers[0], Value::Reference(arc) if arc.asset.as_deref() == Some("base.usda") && arc.target.is_none() && arc.offset == 2.0 && arc.scale == 0.5));
+        assert!(matches!(field(&layer.fields, "relocates"), Some(Value::Dictionary(rows)) if matches!(&rows[0], (Value::Path(from), Value::Path(to)) if from == "/Old" && to == "/New")));
+        assert_eq!(layer.prims.len(), 2);
+        let material = &layer.prims[0];
+        let references = &material.fields[0];
+        assert_eq!(references.operation, Some(ListOp::Prepend));
+        let references = references.value.sequence().unwrap();
+        assert!(matches!(&references[0], Value::Reference(arc) if arc.asset.as_deref() == Some("look.usda") && arc.target.as_deref() == Some("/Material") && arc.offset == 0.0 && arc.scale == 1.0));
+        assert!(matches!(&references[1], Value::Reference(arc) if arc.asset.is_none() && arc.target.as_deref() == Some("/Local") && arc.offset == -3.0));
+        assert!(matches!(&references[2], Value::Reference(arc) if arc.asset.as_deref() == Some("default.usda") && arc.target.is_none()));
+        assert!(matches!(field(&material.fields, "payload"), Some(Value::None)));
+        assert!(matches!(field(&material.fields, "variants"), Some(Value::Dictionary(variants)) if variants[0].1.text() == Some("light")));
+        assert_eq!(field(&material.fields, "variantSets").and_then(Value::text), Some("look"));
+        assert_eq!(field(&material.fields, "variantSet").and_then(Value::text), Some("look"));
+        assert!(matches!(material.value("outputs:surface.connect"), Some(Value::Path(target)) if target == "/Mat/Shader.outputs:surface"));
+        let binding = material.property("material:binding").unwrap();
+        assert_eq!(binding.type_name, "rel");
+        assert_eq!(binding.fields[0].name, "targetPaths");
+        assert_eq!(binding.fields[0].operation, Some(ListOp::Prepend));
+        assert!(matches!(binding.value.as_ref().and_then(Value::sequence), Some([Value::Path(target)]) if target == "/Mat"));
+        assert_eq!(material.value("link.default").and_then(Value::text), Some("../Target"));
+        assert!(material.property("outputs:preview").unwrap().value.is_none());
+    }).unwrap();
+}
+
+#[test]
+fn decodes_strings_assets_and_typed_dictionary_values() {
+    let text = br#"#usda 1.0 # banner
+// comment before the layer metadata
+(
+    customLayerData = {
+        bool enabled = YES
+        dictionary nested = {
+            string "note key" = '''first line
+second "line"'''
+        }
+    }
+)
+def Scope 'Root' {
+    string text = "\303\251\t\"quoted\" and \\"
+    /* Block comment between properties. */
+    asset image = @@@textures/a\@@@b@@@@
+    asset literal = @textures\windows.png@
+    bool [ ] flags = [false, 1, 'no']
+    token word = "true"
+    double point . timeSamples = { 0:inf, 1:nan, 2:-inf }
+}
+"#;
+    parse(text, &ImportOptions::default(), |layer| {
+        let Some(Value::Dictionary(data)) = field(&layer.fields, "customLayerData") else { panic!("missing layer dictionary") };
+        assert!(matches!(&data[0], (Value::Text(key), Value::Bool(true)) if key == "enabled"));
+        assert!(matches!(&data[1].1, Value::Dictionary(dict) if dict[0].1.text() == Some("first line\nsecond \"line\"")));
+        let root = &layer.prims[0];
+        assert!(matches!(root.value("text"), Some(Value::Text(Cow::Owned(text))) if text == "é\t\"quoted\" and \\"));
+        assert!(matches!(root.value("image"), Some(Value::Asset(text)) if text == "textures/a@@@b@"));
+        assert!(matches!(root.value("literal"), Some(Value::Asset(Cow::Borrowed(r"textures\windows.png")))));
+        assert_eq!(root.property("flags").unwrap().type_name, "bool[]");
+        assert!(matches!(root.value("flags").and_then(Value::sequence), Some([Value::Bool(false), Value::Bool(true), Value::Bool(false)])));
+        assert!(matches!(root.value("word"), Some(Value::Text(text)) if text == "true"));
+        let Some(Value::Dictionary(samples)) = root.value("point.timeSamples") else { panic!("missing time samples") };
+        assert_eq!(samples[0].1.number(), Some(f64::INFINITY));
+        assert!(samples[1].1.number().unwrap().is_nan());
+        assert_eq!(samples[2].1.number(), Some(f64::NEG_INFINITY));
+    }).unwrap();
+}
+
+#[test]
+fn rounds_authored_float_and_half_values_before_widening() {
+    let text = br#"#usda 1.0
+def "Precision"
+{
+    point3f[] points = [(0.1, 16777217, -0)]
+    half3[] scales.timeSamples = { 2: [(1.0004883, 1.0006, 5.96e-8)] }
+    quath rotation = (0.3333, 0, 0, 1)
+    half tooBig = 65520
+    half tiny = -1e-99
+    float tooNegative = -3.5e38
+    double unrounded = 0.1
+    int integer = 16777217
+}
+"#;
+    parse(text, &ImportOptions::default(), |layer| {
+        let prim = &layer.prims[0];
+        let points = prim.value("points").unwrap().sequence().unwrap()[0]
+            .sequence()
+            .unwrap();
+        assert_eq!(points[0].number(), Some(0.10000000149011612));
+        assert!(matches!(points[1], Value::Float(16777216.0)));
+        assert_eq!(points[2].number().unwrap().to_bits(), (-0.0f64).to_bits());
+        let Some(Value::Dictionary(samples)) = prim.value("scales.timeSamples") else {
+            panic!("missing half samples");
+        };
+        let scale = samples[0].1.sequence().unwrap()[0].sequence().unwrap();
+        assert!(matches!(
+            scale,
+            [
+                Value::Float(1.0),
+                Value::Float(1.0009765625),
+                Value::Float(5.960464477539063e-8)
+            ]
+        ));
+        assert_eq!(
+            prim.value("rotation").unwrap().sequence().unwrap()[0].number(),
+            Some(0.333251953125)
+        );
+        assert_eq!(
+            prim.value("tooBig").and_then(Value::number),
+            Some(f64::INFINITY)
+        );
+        assert_eq!(
+            prim.value("tiny")
+                .and_then(Value::number)
+                .unwrap()
+                .to_bits(),
+            (-0.0f64).to_bits()
+        );
+        assert_eq!(
+            prim.value("tooNegative").and_then(Value::number),
+            Some(f64::NEG_INFINITY)
+        );
+        assert_eq!(prim.value("unrounded").and_then(Value::number), Some(0.1));
+        assert_eq!(
+            prim.value("integer").and_then(Value::integer),
+            Some(16777217)
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn applies_a_disjoint_authored_variant_before_the_next_sibling() {
+    let text = br#"#usda 1.0
+def Xform "Root" (
+    kind = "component"
+    variants = { string style = "chosen" }
+    prepend variantSets = ["style"]
+)
+{
+    variantSet "style" = {
+        "other" {
+            def Scope "Unselected" {}
+        }
+        "chosen" {
+            double3 xformOp:translate = (1, 2, 3)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+            def Xform "VariantChild"
+            {
+                def Scope "Nested" {}
+            }
+        }
+    }
+    def Xform "LocalChild"
+    {
+        def Scope "LocalNested" {}
+    }
+}
+def Scope "Next" {}
+"#;
+    parse(text, &ImportOptions::default(), |layer| {
+        assert_eq!(
+            layer
+                .prims
+                .iter()
+                .map(|p| (p.name.as_ref(), p.parent))
+                .collect::<Vec<_>>(),
+            [
+                ("Root", None),
+                ("VariantChild", Some(0)),
+                ("Nested", Some(1)),
+                ("LocalChild", Some(0)),
+                ("LocalNested", Some(3)),
+                ("Next", None),
+            ]
+        );
+        let root = &layer.prims[0];
+        assert!(root.value("xformOp:translate").is_some());
+        assert_eq!(root.fields.len(), 1);
+        assert_eq!(root.fields[0].name, "kind");
+    })
+    .unwrap();
+}
+
+#[test]
+fn retains_variant_diagnostics_when_selected_opinions_need_composition() {
+    for local in [
+        "def Scope \"Child\" {}",
+        "float value = 7",
+        "reorder nameChildren = [\"Child\"]",
+    ] {
+        let text = format!(
+            r#"#usda 1.0
+def "Root" (
+    add variantSets = "style"
+    variants = {{ string style = "chosen" }}
+)
+{{
+    variantSet "style" = {{
+        "chosen" {{
+            float value.timeSamples = {{ 1: 1 }}
+            def Scope "Child" {{}}
+            def Scope "VariantOnly" {{}}
+        }}
+    }}
+    {local}
+}}
+"#
+        );
+        parse(text.as_bytes(), &ImportOptions::default(), |layer| {
+            let root = &layer.prims[0];
+            assert_eq!(
+                field(&root.fields, "variantSet").and_then(Value::text),
+                Some("style")
+            );
+            assert!(field(&root.fields, "variants").is_some());
+            assert!(root.value("value.timeSamples").is_none());
+            assert!(layer.prims.iter().all(|prim| prim.name != "VariantOnly"));
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn handles_multibyte_text_at_a_scan_boundary() {
+    let prefix = "\u{feff}#usda 1.0\ndef Scope \"Root\" {\n string long = \"";
+    let text = "a".repeat(4095 - prefix.len()) + "雪" + &"b".repeat(5000);
+    let source = format!("{prefix}{text}\"\n}}\n");
+    parse(source.as_bytes(), &ImportOptions::default(), move |layer| {
+        assert_eq!(
+            layer.prims[0].value("long").and_then(Value::text),
+            Some(text.as_str())
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn rejects_malformed_text_at_a_source_span() {
+    for data in [
+        &b"#usda 1.1\n"[..],
+        b"#usda 1.0\n# invalid comment byte: \xff\n",
+        b"#usda 1.0\n/* missing end",
+        b"#usda 1.0\ndef Xform \"broken\" { string a = \"\"\"missing end }",
+        b"#usda 1.0\ndef Mesh \"broken\" { int[] a = [1 2] }",
+        b"#usda 1.0\ndef Xform \"broken\" { double x = 1e+ }",
+        b"#usda 1.0\ndef Xform \"broken\" { rel a = </Broken[> }",
+        b"#usda 1.0\ndef Xform \"broken\" { double x.timeSamples = { nan: 0 } }",
+        b"#usda 1.0\ndef Xform \"broken\" { variantSet \"a\" = { \"b\" { string t = [\"x\" } } }",
+    ] {
+        let error = parse(data, &ImportOptions::default(), |_| {}).unwrap_err();
+        assert!(
+            matches!(error.kind(), ImportErrorKind::InvalidData { .. }),
+            "{error}"
+        );
+        let span = error.location().unwrap().byte_span.as_ref().unwrap();
+        assert!(span.end <= data.len(), "{error}");
+    }
+}
+
+#[test]
+fn enforces_prim_value_and_allocation_limits() {
+    let prims = b"#usda 1.0\ndef Xform \"Root\" {\n def Xform \"Child\" {}\n}\n";
+    for (limits, resource) in [
+        (
+            ImportLimits {
+                max_depth: 1,
+                ..Default::default()
+            },
+            "USDA prim depth",
+        ),
+        (
+            ImportLimits {
+                max_nodes: 1,
+                ..Default::default()
+            },
+            "USDA prims",
+        ),
+        (
+            ImportLimits {
+                max_total_bytes: prims.len() as u64 + 1,
+                ..Default::default()
+            },
+            DECODED_BYTES,
+        ),
+    ] {
+        let error =
+            parse(prims, &ImportOptions::default().with_limits(limits), |_| {}).unwrap_err();
+        assert!(
+            matches!(error.kind(), ImportErrorKind::LimitExceeded { resource: actual, .. } if *actual == resource),
+            "{error}"
+        );
+    }
+
+    let deep_value = format!(
+        "#usda 1.0\ndef Scope \"Root\" {{\n int[] value = {}1{}\n}}\n",
+        "[".repeat(MAX_NESTING + 1),
+        "]".repeat(MAX_NESTING + 1)
+    );
+    let error = parse(deep_value.as_bytes(), &ImportOptions::default(), |_| {}).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ImportErrorKind::LimitExceeded {
+            resource: "USDA value nesting",
+            ..
+        }
+    ));
+
+    let escaped = format!("#usda 1.0\n(\"{}\")\n", "\\n".repeat(5000));
+    let options = ImportOptions::default().with_limits(ImportLimits {
+        max_total_bytes: escaped.len() as u64 + 1,
+        ..Default::default()
+    });
+    let error = parse(escaped.as_bytes(), &options, |_| {}).unwrap_err();
+    assert!(
+        matches!(error.kind(), ImportErrorKind::LimitExceeded { resource: DECODED_BYTES, actual, .. } if *actual == (escaped.len() + 10000) as u64)
+    );
+}
+
+#[test]
+fn polls_cancellation_within_long_token_scans() {
+    let source = format!(
+        "#usda 1.0\ndef /*{}*/ Scope \"Root\" {{}}\n",
+        "x".repeat(64 * 1024)
+    );
+    let cancellation = CancellationToken::default();
+    let options = ImportOptions::default().with_cancellation(cancellation.clone());
+    let error = run(
+        source.as_bytes(),
+        &options,
+        move |bytes: &[u8], budget: &DecodeBudget, ctx: &ImportContext<'_>| {
+            let mut lex = Lexer::new(bytes, budget, ctx)?;
+            let first = lex.next()?;
+            assert_eq!(lex.raw(first), b"def");
+            cancellation.cancel();
+            let Err(error) = lex.next() else {
+                panic!("lexer returned a token after cancelling a long scan");
+            };
+            Err(error)
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
+}

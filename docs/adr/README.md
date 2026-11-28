@@ -185,3 +185,4 @@ an ID above the maximum.
 | [0048](0048-direct-source-facts-without-derivation-graphs.md) | Direct Source Facts Without Derivation Graphs | Superseded | Historical (superseded by 0049) |
 | [0049](0049-fearless-architecture-reset-and-ecosystem-foundation.md) | Fearless Pre-Release Architecture Reset and Rust Ecosystem Foundation | Accepted | Normative (Controlling Charter) |
 | [0050](0050-ecosystem-extensibility-and-api-stability-contract.md) | Ecosystem Extensibility and API Stability Contract | Proposed | Candidate |
+| [0051](0051-usd-runtime-profile.md) | OpenUSD Runtime Profile Boundary | Proposed | Non-authoritative |

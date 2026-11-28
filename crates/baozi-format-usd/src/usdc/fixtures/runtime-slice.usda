@@ -1,0 +1,25 @@
+#usda 1.0
+(
+    defaultPrim = "Root"
+    metersPerUnit = 0.5
+    upAxis = "Z"
+)
+
+def Xform "Root"
+{
+    double3 xformOp:translate = (1, 2, 3)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    def Mesh "Quad"
+    {
+        float3[] extent = [(0, 0, 0), (2, 1, 0)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0)]
+        uniform token orientation = "rightHanded"
+        uniform token subdivisionScheme = "none"
+        normal3f[] normals = [(0, 0, 1)] (interpolation = "constant")
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "faceVarying")
+        int[] primvars:st:indices = [0, 1, 2, 3]
+        color3f[] primvars:displayColor = [(0.25, 0.5, 0.75)] (interpolation = "constant")
+    }
+}

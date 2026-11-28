@@ -1,0 +1,63 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+    customLayerData = {
+        string purpose = "Crate fixture"
+        dictionary nested = {
+            int version = 8
+        }
+    }
+)
+
+def Xform "World"
+{
+    def Mesh "Triangle" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (0, 1)] (interpolation = "vertex")
+        prepend rel material:binding = </World/Looks/Paint>
+    }
+    def Scope "Looks"
+    {
+        def Material "Paint"
+        {
+            delete token outputs:surface.connect = </World/Looks/Paint/Old.outputs:surface>
+            append token outputs:surface.connect = </World/Looks/Paint/Surface.outputs:surface>
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </World/Looks/Paint/Texture.outputs:rgb>
+                float inputs:roughness = 0.25
+                token outputs:surface
+            }
+            def Shader "Texture"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./textures/checker.png@
+                token inputs:sourceColorSpace = "sRGB"
+                float2 inputs:st.connect = </World/Looks/Paint/Place.outputs:result>
+                float3 outputs:rgb
+            }
+            def Shader "Place"
+            {
+                uniform token info:id = "UsdTransform2d"
+                append float2 inputs:in.connect = </World/Looks/Paint/ReadUv.outputs:result>
+                float2 inputs:scale = (2, 3)
+                float inputs:rotation = 45
+                float2 inputs:translation = (0.25, 0.5)
+                float2 outputs:result
+            }
+            def Shader "ReadUv"
+            {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                token inputs:varname = "st"
+                float2 outputs:result
+            }
+        }
+    }
+}

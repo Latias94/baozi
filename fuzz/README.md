@@ -1,6 +1,6 @@
 # Baozi fuzz targets
 
-The ten cargo-fuzz targets exercise the public Baozi v2 APIs. Each format target registers its own
+The eleven cargo-fuzz targets exercise the public Baozi v2 APIs. Each format target registers its own
 `FormatImporter` in a `baozi::Importer`. The lifecycle target also runs `Pipeline` steps on the
 owned `Scene`. The round-trip target exports imported scenes and reads the result back in Strict
 mode. The targets share their input drivers with the deterministic regressions.
@@ -14,6 +14,7 @@ mode. The targets share their input drivers with the deterministic regressions.
 | `threemf_import` | Raw ZIP input starting with `PK`, or an XML model payload wrapped in a checksummed 3MF package. |
 | `fbx_import` | Raw FBX 7.x ASCII or binary, including zlib-compressed property arrays. |
 | `collada_import` | Raw COLLADA 1.4 or 1.5 XML, including indexed geometry, node instances, skinning, and animation. |
+| `usd_import` | USDA 1.0, USDC Crate 0.8.0, and aligned USDZ packages, including Mesh primvars and sampled UsdSkel. |
 | `registry_detection` | A ten-byte control prefix and up to 4,097 primary bytes. Four synthetic format plugins exercise highest confidence, ties, unknown formats, case-insensitive extensions and the 4,096-byte probe boundary. The target checks the result on repeated reads in both registration orders. |
 | `edit_lifecycle` | A four-byte header and an OBJ, PLY, or self-contained glTF/GLB payload up to 8,192 bytes. |
 | `export_roundtrip` | A one-byte control prefix and a bounded input asset. The target exports admitted scenes to GLB, embedded glTF, or 3MF and reads successful exports in Strict mode. |
@@ -21,7 +22,7 @@ mode. The targets share their input drivers with the deterministic regressions.
 The parser targets use memory-only IO, run both `Strict` and `Lenient`, and assert that any
 `Strict` success also succeeds in `Lenient`. Each input is capped at 16 KiB
 before the drivers copy it. Import limits also cap an individual file or image at 16 KiB, total
-bytes at 32 KiB including embedded buffers (96 KiB for COLLADA's XML index and decoded scene),
+bytes at 32 KiB including embedded buffers (96 KiB for COLLADA and 192 KiB for OpenUSD),
 files at four (five entries for 3MF), meshes at 32, nodes at 128,
 hierarchy depth at 32, vertices at 1,024, corner indices at 3,072 and diagnostics at 16. Successful
 imports sample up to 16 primitives, 16 corners per primitive, 16 roots and 16 mesh instances via
@@ -57,7 +58,7 @@ cancelled normal pass.
 
 | Control bits | Meaning |
 | --- | --- |
-| 0–2 | Values 0–6 select glTF/GLB, OBJ, PLY, STL, 3MF, FBX, and COLLADA in order. Value 7 selects OBJ. The 3MF driver expects a ZIP package. |
+| 0–2 | Values 0–7 select glTF/GLB, OBJ, PLY, STL, 3MF, FBX, COLLADA, and OpenUSD in order. The 3MF driver expects a ZIP package. |
 | 3 | `0` writes GLB, `1` writes glTF with an embedded buffer. Ignored for 3MF output. |
 | 4 | `0` imports in Lenient mode, `1` imports in Strict mode. |
 | 5 | `0` exports in Lenient mode, `1` exports in Strict mode. |
@@ -81,7 +82,8 @@ ASCII and binary STL facet normals. 3MF regressions verify cube geometry, shared
 an open triangle from a model XML seed wrapped in a 3MF package, rejection of malformed XML, and
 decompression limits. FBX regressions compare triangle geometry from ASCII and deflated binary
 arrays and exercise Strict GLB readback. COLLADA regressions cover 1.4 geometry, 1.5 SIDREF skin
-and animation, node cycles, and Strict GLB readback. glTF regressions check scene selection, authored material and light factors,
+and animation, node cycles, and Strict GLB readback. OpenUSD seeds compare equivalent scenes
+across the three encodings and reach skinning and animation. glTF regressions check scene selection, authored material and light factors,
 strided quantization, implicit positive zero and alpha, and equivalent triangle geometry from
 GLB, embedded buffers and an external sidecar. Extension seeds cover GPU instancing, material
 variants, VRM expressions and spring joints, and meshopt index sequences and filters. Lenient recovery preserves valid geometry with
@@ -94,7 +96,7 @@ Verify the checked-in seed bytes with `shasum -a 256 -c --quiet SHA256SUMS` from
 ## Serial validation and retained campaigns
 
 Refresh the standalone lockfile after dependency changes, then run the seed suite and build the
-ten fuzz binaries from the repository root.
+eleven fuzz binaries from the repository root.
 
 ```text
 cargo +1.88.0 test --locked --manifest-path fuzz/Cargo.toml
@@ -116,7 +118,7 @@ with the same target and scratch directory resumes from the saved corpus.
 Retain the exit status, logs, source revision and dirty diff, `rustc -Vv`, cargo-fuzz version,
 arguments, resulting corpus and any crashes.
 
-The scheduled workflow uploads corpus and logs for all ten targets. A manual run can set
+The scheduled workflow uploads corpus and logs for all eleven targets. A manual run can set
 `resume_run_id` to a previous **Scheduled Fuzz** run in this repository. Each matrix job restores
 its own `corpus/<target>/` entries from the corresponding artifact and records the run ID in
 `environment.log`. A missing artifact or empty corpus fails that job.

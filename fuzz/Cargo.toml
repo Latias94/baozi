@@ -77,6 +77,14 @@ doc = false
 bench = false
 
 [[bin]]
+name = "usd_import"
+path = "fuzz_targets/usd_import.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "registry_detection"
 path = "fuzz_targets/registry_detection.rs"
 required-features = ["fuzzing"]

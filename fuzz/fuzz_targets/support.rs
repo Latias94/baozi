@@ -4,7 +4,7 @@ use baozi::{
     AssetPath, ImportError, ImportLimits, ImportMode, ImportReport, Importer, MemoryAssetIo, Scene,
     formats::{
         collada::ColladaImporter, fbx::FbxImporter, gltf::GltfImporter, obj::ObjImporter,
-        ply::PlyImporter, stl::StlImporter, threemf::ThreeMfImporter,
+        ply::PlyImporter, stl::StlImporter, threemf::ThreeMfImporter, usd::UsdImporter,
     },
     import::{FormatImporter, FormatRegistry},
 };
@@ -102,6 +102,24 @@ pub fn read_collada(data: &[u8], mode: ImportMode) -> Result<ImportReport, Impor
             .map(|mode| importer(ColladaImporter, limits).with_mode(mode))
     });
     importers[usize::from(mode == ImportMode::Strict)].read_bytes("fuzz.dae", data)
+}
+
+pub fn read_usd(data: &[u8], mode: ImportMode) -> Result<ImportReport, ImportError> {
+    static IMPORTERS: OnceLock<[Importer; 2]> = OnceLock::new();
+    let importers = IMPORTERS.get_or_init(|| {
+        let limits = ImportLimits {
+            max_total_bytes: 192 * 1024,
+            ..PARSER_LIMITS
+        };
+        [ImportMode::Lenient, ImportMode::Strict]
+            .map(|mode| importer(UsdImporter, limits).with_mode(mode))
+    });
+    let name = if data.starts_with(b"PK") {
+        "fuzz.usdz"
+    } else {
+        "fuzz.usd"
+    };
+    importers[usize::from(mode == ImportMode::Strict)].read_bytes(name, data)
 }
 
 /// Wraps a raw model XML input in the minimal 3MF package used by the fuzzer.

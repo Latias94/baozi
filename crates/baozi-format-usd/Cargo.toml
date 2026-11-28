@@ -1,0 +1,25 @@
+[package]
+name = "baozi-format-usd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-format-usd"
+authors.workspace = true
+description = "Bounded OpenUSD runtime scene import for Baozi"
+readme = "README.md"
+keywords = ["3d", "usd", "usdz", "mesh", "import"]
+categories = ["parser-implementations", "rendering::data-formats"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+baozi-core.workspace = true
+baozi-import = { workspace = true, features = ["archive"] }
+glam.workspace = true
+half = { version = "2", default-features = false }
+
+[dev-dependencies]
+baozi-eval.workspace = true

@@ -1,0 +1,76 @@
+# OpenUSD skeletal animation oracle
+
+The reference is Pixar OpenUSD `v25.11` at commit `363a7c8da8d1937072a5f0989e91faf72eb1fa76`. Its `testUsdSkelBakeSkinning/lbs.usda` fixture supplies a three-joint rig, inherited skeleton bindings, a relative animation target, vertex influences, and a nonidentity geometry bind transform. The original fixture has SHA-256 `6cd9b7044478d907a41271ff1272a8b7707b065cb94a68492a77ce90a13830dc`. [Pinned Pixar fixture](https://github.com/PixarAnimationStudios/OpenUSD/blob/363a7c8da8d1937072a5f0989e91faf72eb1fa76/pxr/usd/usdSkel/testenv/testUsdSkelBakeSkinning/lbs.usda)
+
+## Generate the inputs and reference points
+
+Use the Python bindings from `usd-core==25.11` and `usdzip` from OpenUSD 25.11. Run the Python block with the desired output directory as its sole argument. It retains the original Skeleton, SkelAnimation, and three Mesh prims. It removes the BasisCurves, Sphere, Cube, and Cylinder siblings so the result enters Baozi's Strict mesh profile. [OpenUSD runtime profile](../adr/0051-usd-runtime-profile.md)
+
+```python
+import hashlib
+import os
+import sys
+from pathlib import Path
+from urllib.request import urlopen
+
+os.environ["USD_WRITE_NEW_USDC_FILES_AS_VERSION"] = "0.8.0"
+from pxr import Usd, UsdGeom, UsdSkel
+
+revision = "363a7c8da8d1937072a5f0989e91faf72eb1fa76"
+source = (
+    f"https://raw.githubusercontent.com/PixarAnimationStudios/OpenUSD/{revision}/"
+    "pxr/usd/usdSkel/testenv/testUsdSkelBakeSkinning/lbs.usda"
+)
+out = Path(sys.argv[1]).resolve()
+out.mkdir(parents=True, exist_ok=True)
+with urlopen(source, timeout=30) as response:
+    body = response.read()
+assert hashlib.sha256(body).hexdigest() == (
+    "6cd9b7044478d907a41271ff1272a8b7707b065cb94a68492a77ce90a13830dc"
+)
+(out / "pixar-lbs.usda").write_bytes(body)
+assert Usd.GetVersion() == (0, 25, 11)
+stage = Usd.Stage.Open(str(out / "pixar-lbs.usda"))
+root = UsdSkel.Root.Get(stage, "/Root")
+meshes = []
+for child in root.GetPrim().GetChildren():
+    if child.IsA(UsdGeom.Mesh):
+        meshes.append(UsdGeom.Mesh(child))
+    elif child.GetTypeName() != "Skeleton":
+        assert stage.RemovePrim(child.GetPath())
+assert len(meshes) == 3
+
+for suffix in ("usda", "usdc"):
+    assert stage.GetRootLayer().Export(str(out / f"lbs.{suffix}"))
+assert (out / "lbs.usdc").read_bytes()[:11] == b"PXR-USDC\x00\x08\x00"
+
+cache = UsdSkel.Cache()
+assert cache.Populate(root, Usd.PrimDefaultPredicate)
+skeleton = UsdSkel.Skeleton.Get(stage, "/Root/Skeleton")
+query = cache.GetSkelQuery(skeleton)
+assert query
+with (out / "points.txt").open("w") as rows:
+    for sample in (None, 1, 7.5, 14, 19.25, 30):
+        time = Usd.TimeCode.Default() if sample is None else Usd.TimeCode(sample)
+        world = UsdGeom.XformCache(time).GetLocalToWorldTransform(skeleton.GetPrim())
+        palette = query.ComputeSkinningTransforms(time)
+        assert len(palette) == 3
+        for mesh in meshes:
+            prim = mesh.GetPrim()
+            points = mesh.GetPointsAttr().Get(time)
+            skin = cache.GetSkinningQuery(prim)
+            assert skin.ComputeSkinnedPoints(palette, points, time)
+            for point in points:
+                print("rest" if sample is None else sample, prim.GetName(),
+                      *world.Transform(point), file=rows)
+```
+
+From the output directory, run `usdzip lbs.usdz lbs.usda`. `points.txt` contains the sample time code or `rest`, the Mesh name, and a deformed world-space position in each row.
+
+## Compare the Baozi scene
+
+1. Import `lbs.usda`, `lbs.usdc`, and `lbs.usdz` with `UsdImporter` in Strict mode. Each report should have no diagnostics, three mesh instances sharing one skin, three joint nodes in its palette, and nine animation channels.
+2. Use `SceneEvaluator::evaluate_rest` for `rest` and `SceneEvaluator::evaluate_clip` at `(time_code - 1) / 24` seconds for the numeric rows. Read each instance's `ScenePose::skin_palette` and apply each vertex's `InfluenceRows` to its mesh-local position. Use world-space matrices from the palette.
+3. For each Mesh and sample, compare the multisets of points because importer vertex order can differ from authored point order. Match each Baozi point to the nearest unused Pixar point using maximum absolute component distance. Run `compute_animated_bounds` on the original scene for each pose as a separate check.
+
+On Rust 1.88, the three encodings each matched 384 reference positions across six poses. The largest absolute component difference was **`1.21e-7`** in stage length units for each encoding. The two fractional samples exercised interpolation at time codes 7.5 and 19.25. Animated bounds evaluation succeeded for every pose. The repository's smaller skeletal regression exercises all three encodings in `all_encodings_preserve_skeletal_motion_and_geometry_bind`. [USD integration tests](../../crates/baozi-format-usd/tests/usd.rs)

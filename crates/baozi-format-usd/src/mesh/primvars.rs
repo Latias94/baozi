@@ -1,0 +1,446 @@
+use std::collections::HashMap;
+
+use baozi_core::{
+    AttributeDomain, ColorChannel, ColorInterpretation, Primitive, TexcoordChannel, TexcoordValues,
+    TypedAttribute,
+};
+use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportErrorKind};
+
+use crate::layer::{Prim, Property, Value, field, push};
+
+use super::projection::{Projection, Site};
+use super::topology::Topology;
+use super::{
+    Opinion, checkpoint, index, owned_name, recover, reserve_map_entry, scalar, split_opinion,
+    tuple,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Interpolation {
+    Constant,
+    Vertex,
+    Face,
+    Corner,
+}
+
+impl Interpolation {
+    fn read(property: &Property<'_>, default: Self) -> Result<Self, ImportError> {
+        let Some(value) = field(&property.fields, "interpolation") else {
+            return Ok(default);
+        };
+        match value.text() {
+            Some("constant") => Ok(Self::Constant),
+            Some("vertex" | "varying") => Ok(Self::Vertex),
+            Some("uniform") => Ok(Self::Face),
+            Some("faceVarying") => Ok(Self::Corner),
+            value => Err(ImportError::invalid_data(format!(
+                "unsupported interpolation {value:?}"
+            ))),
+        }
+    }
+
+    fn length(self, topology: &Topology) -> usize {
+        match self {
+            Self::Constant => 1,
+            Self::Vertex => topology.points.len(),
+            Self::Face => topology.face_count(),
+            Self::Corner => topology.indices.len(),
+        }
+    }
+
+    fn domain(self) -> AttributeDomain {
+        match self {
+            Self::Constant | Self::Vertex => AttributeDomain::Vertex,
+            Self::Face => AttributeDomain::Face,
+            Self::Corner => AttributeDomain::Corner,
+        }
+    }
+
+    fn common(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Constant, other) => other,
+            (this, Self::Constant) => this,
+            (this, other) if this == other => this,
+            _ => Self::Corner,
+        }
+    }
+}
+
+struct Primvar<const N: usize> {
+    interpolation: Interpolation,
+    values: Vec<[f32; N]>,
+    indices: Option<Vec<usize>>,
+}
+
+impl<const N: usize> Primvar<N> {
+    fn read<'data>(
+        prim: &Prim<'data>,
+        opinion: &Opinion<'_, 'data>,
+        indices: Option<&Opinion<'_, 'data>>,
+        default: Interpolation,
+        topology: &Topology,
+        budget: &DecodeBudget,
+        context: &mut ImportContext<'_>,
+    ) -> Result<Option<Self>, ImportError> {
+        let Some(property) = opinion.attribute() else {
+            return Ok(None);
+        };
+        let Some(values) = opinion.value(prim, context)? else {
+            return Ok(None);
+        };
+        let indices = match indices {
+            Some(opinion) => opinion.value(prim, context)?,
+            None => None,
+        };
+        let decoded = (|| {
+            let interpolation = Interpolation::read(property, default)?;
+            if field(&property.fields, "elementSize")
+                .is_some_and(|value| value.integer() != Some(1))
+            {
+                return Err(ImportError::invalid_data("unsupported elementSize"));
+            }
+            let unassigned =
+                field(&property.fields, "unauthoredValuesIndex").and_then(Value::integer);
+            let values = match values {
+                Value::Array(values) => values.as_slice(),
+                value
+                    if interpolation == Interpolation::Constant
+                        && !property.type_name.ends_with("[]") =>
+                {
+                    std::slice::from_ref(value)
+                }
+                _ => {
+                    return Err(ImportError::invalid_data(
+                        "expected an array of attribute values",
+                    ));
+                }
+            };
+            let expected = interpolation.length(topology);
+            let indices = match indices {
+                Some(Value::Array(indices)) if indices.len() == expected => {
+                    let mut decoded = budget.array(expected, "OpenUSD primvar indices")?;
+                    for (row, value) in indices.iter().enumerate() {
+                        checkpoint(row, context)?;
+                        let value = index(value, values.len())
+                            .filter(|&value| Some(value as i64) != unassigned)
+                            .ok_or_else(|| {
+                                ImportError::invalid_data(format!(
+                                    "index {row} is out of range or unauthored"
+                                ))
+                            })?;
+                        decoded.push(value);
+                    }
+                    Some(decoded)
+                }
+                None if values.len() == expected => None,
+                _ => {
+                    return Err(ImportError::invalid_data(format!(
+                        "interpolation requires {expected} elements"
+                    )));
+                }
+            };
+            let mut decoded = budget.array(values.len(), "OpenUSD primvar values")?;
+            for (row, value) in values.iter().enumerate() {
+                checkpoint(row, context)?;
+                let value = if N == 1 {
+                    scalar(value).map(|value| [value; N])
+                } else {
+                    tuple(value)
+                };
+                decoded.push(value.ok_or_else(|| {
+                    ImportError::invalid_data(format!(
+                        "value {row} needs {N} finite float components"
+                    ))
+                })?);
+            }
+            Ok(Self {
+                interpolation,
+                values: decoded,
+                indices,
+            })
+        })();
+        match decoded {
+            Ok(primvar) => Ok(Some(primvar)),
+            Err(error) => {
+                let ImportErrorKind::InvalidData { message, .. } = error.kind() else {
+                    return Err(error);
+                };
+                recover(
+                    prim,
+                    "usd.primvar",
+                    format_args!("ignoring {} ({message})", split_opinion(&property.name).0),
+                    context,
+                )?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn at(&self, site: &Site) -> [f32; N] {
+        let row = match self.interpolation {
+            Interpolation::Constant => 0,
+            Interpolation::Vertex => site.point,
+            Interpolation::Face => site.face,
+            Interpolation::Corner => site.corner,
+        };
+        let value = self.indices.as_ref().map_or(row, |indices| indices[row]);
+        self.values[value]
+    }
+
+    fn project(
+        &self,
+        projection: &Projection<'_>,
+        budget: &DecodeBudget,
+        context: &ImportContext<'_>,
+    ) -> Result<Vec<[f32; N]>, ImportError> {
+        projection.sample(
+            self.interpolation.domain(),
+            |site| self.at(&site),
+            budget,
+            context,
+        )
+    }
+}
+
+enum Uv {
+    Vec2(Primvar<2>),
+    Vec3(Primvar<3>),
+}
+
+impl Uv {
+    fn width(name: &str, type_name: &str) -> Option<usize> {
+        let type_name = type_name.strip_suffix("[]").unwrap_or(type_name);
+        match type_name {
+            "texCoord2f" | "texCoord2d" | "texCoord2h" | "float2" | "double2" | "half2" => Some(2),
+            "texCoord3f" | "texCoord3d" | "texCoord3h" => Some(3),
+            "float3" | "double3" | "half3" if matches!(name, "st" | "uv" | "texCoords") => Some(3),
+            _ if matches!(name, "st" | "uv" | "texCoords") => Some(0),
+            _ => None,
+        }
+    }
+}
+
+pub(super) struct Primvars<'a> {
+    normal: Option<Primvar<3>>,
+    uv: Vec<(&'a str, Uv)>,
+    color: Option<Primvar<3>>,
+    opacity: Option<Primvar<1>>,
+    color_space: ColorInterpretation,
+}
+
+#[derive(Default)]
+struct PrimvarOpinions<'a, 'data> {
+    value: Opinion<'a, 'data>,
+    indices: Opinion<'a, 'data>,
+}
+
+impl<'a> Primvars<'a> {
+    pub(super) fn read(
+        prim: &'a Prim<'_>,
+        topology: &Topology,
+        budget: &DecodeBudget,
+        context: &mut ImportContext<'_>,
+    ) -> Result<Self, ImportError> {
+        let mut by_name = HashMap::new();
+        let mut opinions = Vec::<(&str, PrimvarOpinions<'_, '_>)>::new();
+        for (row, property) in prim.properties.iter().enumerate() {
+            checkpoint(row, context)?;
+            let (name, kind) = split_opinion(&property.name);
+            let Some(name) = name.strip_prefix("primvars:") else {
+                continue;
+            };
+            let index_name = name.strip_suffix(":indices");
+            let name = index_name.unwrap_or(name);
+            if name.is_empty() || name.starts_with("skel:") {
+                continue;
+            }
+            let ordinal = if let Some(&ordinal) = by_name.get(name) {
+                ordinal
+            } else {
+                let ordinal = opinions.len();
+                reserve_map_entry(&mut by_name, budget, "OpenUSD primvar names")?;
+                push(&mut opinions, (name, PrimvarOpinions::default()), budget)?;
+                by_name.insert(name, ordinal);
+                ordinal
+            };
+            let opinion = &mut opinions[ordinal].1;
+            if index_name.is_some() {
+                opinion.indices.set(kind, property);
+            } else {
+                opinion.value.set(kind, property);
+            }
+        }
+
+        let mut result = Self {
+            normal: None,
+            uv: Vec::new(),
+            color: None,
+            opacity: None,
+            color_space: ColorInterpretation::LinearColor,
+        };
+        for (row, (name, opinion)) in opinions.into_iter().enumerate() {
+            checkpoint(row, context)?;
+            let Some(property) = opinion.value.attribute() else {
+                continue;
+            };
+            let indexed_by = Some(&opinion.indices);
+            let attribute = &opinion.value;
+            let default = Interpolation::Constant;
+            match name {
+                "normals" => {
+                    result.normal = Primvar::read(
+                        prim, attribute, indexed_by, default, topology, budget, context,
+                    )?;
+                }
+                "displayColor" => {
+                    result.color = Primvar::read(
+                        prim, attribute, indexed_by, default, topology, budget, context,
+                    )?;
+                    if result.color.is_some() {
+                        result.color_space = color_space(prim, property, context)?;
+                    }
+                }
+                "displayOpacity" => {
+                    result.opacity = Primvar::read(
+                        prim, attribute, indexed_by, default, topology, budget, context,
+                    )?;
+                }
+                _ => {
+                    let uv = match Uv::width(name, &property.type_name) {
+                        Some(2) => Primvar::read(
+                            prim, attribute, indexed_by, default, topology, budget, context,
+                        )?
+                        .map(Uv::Vec2),
+                        Some(3) => Primvar::read(
+                            prim, attribute, indexed_by, default, topology, budget, context,
+                        )?
+                        .map(Uv::Vec3),
+                        Some(_) => {
+                            if attribute.value(prim, context)?.is_some() {
+                                recover(
+                                    prim,
+                                    "usd.primvar",
+                                    format_args!(
+                                        "ignoring {} with unsupported UV type {}",
+                                        property.name, property.type_name
+                                    ),
+                                    context,
+                                )?;
+                            }
+                            None
+                        }
+                        None => None,
+                    };
+                    if let Some(uv) = uv {
+                        push(&mut result.uv, (name, uv), budget)?;
+                    }
+                }
+            }
+        }
+        if result.normal.is_none() {
+            let normals = Opinion::find(prim, "normals", context)?;
+            result.normal = Primvar::read(
+                prim,
+                &normals,
+                None,
+                Interpolation::Vertex,
+                topology,
+                budget,
+                context,
+            )?;
+        }
+        result
+            .uv
+            .sort_unstable_by_key(|&(name, _)| (name != "st", name));
+        Ok(result)
+    }
+
+    pub(super) fn apply(
+        &self,
+        primitive: &mut Primitive,
+        projection: &Projection<'_>,
+        budget: &DecodeBudget,
+        context: &ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        primitive.normals = if let Some(normal) = &self.normal {
+            Some(TypedAttribute::new(
+                normal.interpolation.domain(),
+                normal.project(projection, budget, context)?,
+            ))
+        } else {
+            projection.faceted_normals(budget, context)?
+        };
+        primitive.texcoords = budget.array(self.uv.len(), "OpenUSD texture coordinate channels")?;
+        for &(name, ref uv) in &self.uv {
+            context.check_cancelled()?;
+            let (domain, values) = match uv {
+                Uv::Vec2(uv) => (
+                    uv.interpolation.domain(),
+                    TexcoordValues::Vec2(uv.project(projection, budget, context)?),
+                ),
+                Uv::Vec3(uv) => (
+                    uv.interpolation.domain(),
+                    TexcoordValues::Vec3(uv.project(projection, budget, context)?),
+                ),
+            };
+            let mut channel = TexcoordChannel::new(domain, values);
+            channel.name = Some(owned_name(name, budget)?);
+            primitive.texcoords.push(channel);
+        }
+        if self.color.is_some() || self.opacity.is_some() {
+            let color_interpolation = self
+                .color
+                .as_ref()
+                .map_or(Interpolation::Constant, |color| color.interpolation);
+            let opacity_interpolation = self
+                .opacity
+                .as_ref()
+                .map_or(Interpolation::Constant, |opacity| opacity.interpolation);
+            let domain = color_interpolation.common(opacity_interpolation).domain();
+            let values = projection.sample(
+                domain,
+                |site| {
+                    let [r, g, b] = self
+                        .color
+                        .as_ref()
+                        .map_or([1.0; 3], |color| color.at(&site));
+                    let [a] = self
+                        .opacity
+                        .as_ref()
+                        .map_or([1.0], |opacity| opacity.at(&site));
+                    [r, g, b, a]
+                },
+                budget,
+                context,
+            )?;
+            let mut channel = ColorChannel::new(domain, self.color_space, values);
+            channel.name = Some(owned_name("displayColor", budget)?);
+            primitive.colors = budget.array(1, "OpenUSD color channels")?;
+            primitive.colors.push(channel);
+        }
+        Ok(())
+    }
+}
+
+fn color_space(
+    prim: &Prim<'_>,
+    property: &Property<'_>,
+    context: &mut ImportContext<'_>,
+) -> Result<ColorInterpretation, ImportError> {
+    let Some(space) = field(&property.fields, "colorSpace") else {
+        return Ok(ColorInterpretation::LinearColor);
+    };
+    match space.text() {
+        Some("lin_rec709" | "lin_srgb" | "raw" | "") => Ok(ColorInterpretation::LinearColor),
+        Some("srgb_rec709" | "srgb") => Ok(ColorInterpretation::SrgbColor),
+        name => {
+            recover(
+                prim,
+                "usd.display_color_space",
+                format_args!("displayColor colorSpace {name:?} is unsupported; using linear RGB"),
+                context,
+            )?;
+            Ok(ColorInterpretation::LinearColor)
+        }
+    }
+}

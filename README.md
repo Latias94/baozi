@@ -33,6 +33,7 @@ loads self-contained assets. Implement `baozi::import::AssetIo` for application 
 | VRM 1.0 | `format-vrm` | Humanoid and expression bindings, SpringBone, node constraints, and MToon |
 | FBX 7.1–7.7 | `format-fbx` | Binary and ASCII meshes, pivots, materials, skinning, blend shapes, and animation |
 | COLLADA 1.4 / 1.5 | `format-collada` | F64 meshes, shared node instances, skinning, position morphs, and animation |
+| OpenUSD | `format-usd` | USDA 1.0, USDC Crate 0.8.0, and USDZ with meshes, Preview Surface, and skeletal animation |
 | 3MF | `format-3mf` | Build assemblies, shared meshes, units, base materials, corner colors and textured UVs |
 | Wavefront OBJ / MTL | `format-obj` | Polygons, corner attributes, smoothing groups, materials, sidecar textures |
 | PLY | `format-ply` | ASCII and binary geometry, F64 positions, colors, corner UVs, custom scalar properties |

@@ -8,10 +8,38 @@ use baozi::{
 
 use crate::support::{
     PARSER_LIMITS, assert_loaded_assets, importer, only_primitive, package_xml, read_3mf,
-    read_collada, read_fbx, read_obj, read_ply, read_stl, read_with_sidecar,
+    read_collada, read_fbx, read_obj, read_ply, read_stl, read_usd, read_with_sidecar,
 };
 
 const TRIANGLE: [[f32; 3]; 3] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+
+#[test]
+fn usd_seeds_cover_text_crate_and_aligned_package() {
+    let sources = [
+        &include_bytes!("../corpus/usd_import/moving_mesh.usda")[..],
+        &include_bytes!("../corpus/usd_import/moving_mesh.usdc")[..],
+        &include_bytes!("../corpus/usd_import/moving_mesh.usdz")[..],
+    ];
+    for mode in [Lenient, ImportMode::Strict] {
+        let [text, crate_file, package] =
+            sources.map(|source| read_usd(source, mode).unwrap().scene);
+        assert_eq!(text, crate_file);
+        assert_eq!(text, package);
+        assert_eq!(
+            only_primitive(&text).polygon_face_sizes.as_deref(),
+            Some(&[4][..])
+        );
+        assert_eq!(text.animations[0].duration, 1.0);
+        let skinned = read_usd(
+            include_bytes!("../corpus/usd_import/animated_skin.usdc"),
+            mode,
+        )
+        .unwrap()
+        .scene;
+        assert_eq!(skinned.skins[0].joints.len(), 2);
+        assert!(only_primitive(&skinned).influences.is_some());
+    }
+}
 
 #[test]
 fn collada_seeds_preserve_geometry_and_deformation_and_reject_node_cycles() {

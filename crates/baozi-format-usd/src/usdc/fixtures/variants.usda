@@ -1,0 +1,52 @@
+#usda 1.0
+(
+    subLayers = [@./worldstatic.usda@ (offset = 7; scale = 0.25)]
+)
+
+def Xform "Root" (
+    variants = { string look = "red" }
+    prepend variantSets = "look"
+)
+{
+    def Xform "Zulu" {}
+    def Xform "Alpha" {}
+    delete rel sampleTargets = [</A>, </Dead>]
+    add rel sampleTargets = [</Extra>, </A>]
+    prepend rel sampleTargets = [</Spare>, </A>, </FirstFollower>, </B>, </LastFollower>]
+    append rel sampleTargets = [</Tail>, </Extra>]
+    reorder rel sampleTargets = [</B>, </A>]
+    variantSet "look" = {
+        "red" {
+            double3 xformOp:translate = (1, 2, 3)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+            custom matrix4d authoredMatrix.timeSamples = {
+                3: ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)),
+                7: ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (4, 5, 6, 1))
+            }
+            def Mesh "MeshRed" {
+                color3f[] primvars:displayColor = [(1, 0, 0)]
+            }
+        }
+        "blue" {
+            def Mesh "MeshBlue" {
+                color3f[] primvars:displayColor = [(0, 0, 1)]
+            }
+        }
+    }
+}
+
+def Xform "Conflicting" (
+    variants = { string look = "red" }
+    prepend variantSets = "look"
+)
+{
+    def Xform "Local" {}
+    variantSet "look" = {
+        "red" {
+            over "Local" {
+                bool visibilityOpinion = true
+            }
+            def Xform "VariantOnly" {}
+        }
+    }
+}

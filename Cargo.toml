@@ -9,6 +9,7 @@ members = [
     "crates/baozi-format-3mf",
     "crates/baozi-format-fbx",
     "crates/baozi-format-collada",
+    "crates/baozi-format-usd",
     "crates/baozi-export",
     "crates/baozi",
     "crates/baozi-cli",
@@ -34,6 +35,7 @@ baozi-format-gltf = { path = "crates/baozi-format-gltf", version = "0.1.0" }
 baozi-format-3mf = { path = "crates/baozi-format-3mf", version = "0.1.0" }
 baozi-format-fbx = { path = "crates/baozi-format-fbx", version = "0.1.0" }
 baozi-format-collada = { path = "crates/baozi-format-collada", version = "0.1.0" }
+baozi-format-usd = { path = "crates/baozi-format-usd", version = "0.1.0" }
 baozi-export = { path = "crates/baozi-export", version = "0.1.0", default-features = false }
 criterion = { version = "0.8", default-features = false }
 baozi-core = { path = "crates/baozi-core", version = "0.1.0" }

@@ -1,0 +1,54 @@
+# OpenUSD runtime import
+
+Enable `baozi/format-usd` or register `baozi_format_usd::UsdImporter`. It opens USDA 1.0,
+USDC Crate 0.8.0, and USDZ packages with a USDA or USDC root. A `.usd` file can contain either
+layer encoding. USDZ entries are stored, unencrypted, and aligned to 64 bytes. The first file
+in the archive supplies the stage.
+
+```sh
+baozi inspect asset.usdz --strict
+baozi list-deps asset.usda --json
+baozi convert asset.usdc scene.glb --strict --loss-policy lenient
+```
+
+## Geometry and animation
+
+The stage's up axis and scale carry into `SceneSpace`. With neither field authored, OpenUSD's
+Y-up and centimeter defaults apply. The importer retains triangles, polygons, corner orientation,
+authored normals, named UV sets, and display color and opacity. Faces designated as holes are
+omitted from the draw geometry. Material subsets split a mesh into primitives and remap attributes
+in their original domains.
+
+Ordered transform stacks retain translations, axis and Euler rotations, quaternion orientation,
+scales, affine matrices, inverse pivot ops, and reset semantics. Transform time samples are rebased
+from time codes to seconds. Camera projections and supported distant, point, and rectangular
+emitters are retained. OpenUSD sphere and disk shapes lack a matching Baozi emitter. Strict rejects
+that loss and Lenient can approximate them with point lights.
+
+UsdSkel import supports inherited skeleton bindings, rest and bind transforms, remapped joint
+lists, geometry bind transforms, linear skinning, and sampled joint TRS. Use `baozi-eval` to evaluate
+the scene and vertex-domain streams. The renderer's preparation pipeline unifies corner attributes
+before evaluating vertex normals. [Pixar deformation oracle](../testing/usd-oracle.md)
+
+## Materials and composition
+
+`UsdPreviewSurface` supports metallic-roughness and specular workflows. `UsdUVTexture`,
+`UsdPrimvarReader_float2`, and `UsdTransform2d` resolve supported texture channels, UV sets,
+address modes, and transforms. Image bytes use the namespace of the layer that declares the
+asset. `list-deps` reports paths declared by the root layer of a standalone file. USDZ members
+remain in the package namespace.
+
+A prim may select one local default variant with disjoint opinions and use a single reference or
+payload to a prim in the same document or a sibling layer. Unresolved optional projections and
+unsupported opinions produce diagnostics in Lenient and errors in Strict. General sublayer stacks,
+layer offsets, interacting variant sets, overlapping composition opinions, USD blend shapes,
+dual-quaternion skinning, animated matrix ops, and procedural prim types are outside this profile.
+Subdivision output is the authored control cage in Lenient mode, with a diagnostic.
+
+## Verification
+
+The shared import budget covers compressed table decoding, typed arrays, scene projection, and
+dependencies. Both modes enforce structural limits, lexical confinement, and cancellation.
+Cross-encoding tests exercise scene equality and animated bounds. Headless tests compare draw IDs
+and shaded pixels through Strict GLB readback. GLB export can report separate representation losses
+for source precision, polygons, units, or animation target types. [Runtime profile decision](../adr/0051-usd-runtime-profile.md)
